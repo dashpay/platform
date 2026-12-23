@@ -1,6 +1,8 @@
 package org.dashfoundation.dashsdk.reactnative
 
 import java.security.GeneralSecurityException
+import org.dashfoundation.dashsdk.batch.BatchError
+import org.dashfoundation.dashsdk.batch.BatchException
 import org.dashfoundation.dashsdk.errors.ConsensusErrorKind
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.NativeResultCode
@@ -8,6 +10,7 @@ import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.security.KeySecurityPolicyUnavailableException
 import org.dashfoundation.dashsdk.security.KeystoreDeviceLockedException
+import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
 import org.dashfoundation.dashsdk.wallet.WalletCreateRollbackException
 
 /**
@@ -22,6 +25,12 @@ internal data class ErrorInfo(
     val delivery: String?,
     val retryable: Boolean,
     val message: String,
+    /** `HeldAssetLock`: the outpoint a `lockHeld` delivery carries, `null` otherwise. */
+    val heldAssetLock: Map<String, Any?>? = null,
+    /** `BatchIntent`: the signed batch a batch error names, `null` otherwise. */
+    val batchIntent: Map<String, Any?>? = null,
+    /** A batch error's `mayStillExecute`, `null` for any other error. */
+    val batchMayStillExecute: Boolean? = null,
 ) {
     /** The fields as the map the promise rejects with. */
     fun toMap(): Map<String, Any?> = mapOf(
@@ -30,8 +39,11 @@ internal data class ErrorInfo(
         "consensusCode" to consensusCode,
         "consensusKind" to consensusKind,
         "delivery" to delivery,
+        "heldAssetLock" to heldAssetLock,
         "retryable" to retryable,
         "message" to message,
+        "batchIntent" to batchIntent,
+        "batchMayStillExecute" to batchMayStillExecute,
     )
 
     companion object {
@@ -46,7 +58,8 @@ internal data class ErrorInfo(
          *   itself, without a Rust result, `wallet` for a
          *   [DashSdkError.PlatformWallet] and `sdk` for any other, with no
          *   code. Its consensus rejection ([DashSdkError.consensusError]),
-         *   [DashSdkError.delivery], [DashSdkError.isRetryable], and its
+         *   [DashSdkError.delivery] with [DashSdkError.heldAssetLock],
+         *   [DashSdkError.isRetryable], and its
          *   [DashSdkError.userMessage], the SDK's text for people;
          * - a [DashSDKException] that escaped the SDK's mapping: the same,
          *   after the SDK's own [DashSdkError.fromNative];
@@ -58,6 +71,8 @@ internal data class ErrorInfo(
          * - a [WalletCreateRollbackException] (`createWallet` failed and so
          *   did its rollback): the fields of the failure it wraps, with its
          *   own message, which says what was left behind;
+         * - a [BatchException] (a failed batch call): the fields of the SDK
+         *   error it wraps, with the batch's own ([ofBatch]);
          * - anything else, an SDK precondition (`IllegalArgumentException`,
          *   `IllegalStateException`) or a [BridgeException] of this module:
          *   `bridge`, not retryable.
@@ -67,6 +82,7 @@ internal data class ErrorInfo(
          * and its message does not.
          */
         fun of(error: Throwable): ErrorInfo = when (error) {
+            is BatchException -> ofBatch(error.error, error.underlying, error.mayStillExecute)
             is DashSdkError -> ofSdkError(error)
             is DashSDKException -> ofSdkError(DashSdkError.fromNative(error))
             is GeneralSecurityException,
@@ -82,6 +98,24 @@ internal data class ErrorInfo(
                 wrapped.copy(message = messageOf(error))
             }
             else -> plain("bridge", error)
+        }
+
+        /**
+         * A failed batch call ([BatchException]): the fields of the SDK error
+         * it wraps ([BatchException.underlying]), the signed batch its
+         * [BatchError] names and [BatchException.mayStillExecute], which
+         * also holds when the wrapped error is `maybeSent`. A record whose
+         * ids are not base58 text (Rust writes only base58) crosses as
+         * `null` rather than failing the rejection: `batchMayStillExecute`
+         * always crosses.
+         */
+        fun ofBatch(error: BatchError, underlying: DashSdkError, mayStillExecute: Boolean): ErrorInfo {
+            val intent = try {
+                error.intent?.let(BatchMarshal::intent)
+            } catch (_: BridgeException) {
+                null
+            }
+            return ofSdkError(underlying).copy(batchIntent = intent, batchMayStillExecute = mayStillExecute)
         }
 
         private fun ofSdkError(error: DashSdkError): ErrorInfo {
@@ -111,8 +145,16 @@ internal data class ErrorInfo(
                 },
                 retryable = error.isRetryable,
                 message = error.userMessage.ifEmpty { messageOf(error) },
+                heldAssetLock = error.heldAssetLock?.let(::heldAssetLock),
             )
         }
+
+        /** `HeldAssetLock`: the txid in display order, the output index and the stored outpoint text. */
+        private fun heldAssetLock(outPoint: AssetLockBuiltOutPoint): Map<String, Any?> = mapOf(
+            "txid" to Marshal.displayHex(outPoint.txid),
+            "vout" to Integer.toUnsignedLong(outPoint.vout).toDouble(),
+            "outPointHex" to outPoint.outPointHex,
+        )
 
         private fun plain(domain: String, error: Throwable) =
             ErrorInfo(domain, null, null, null, null, false, messageOf(error))

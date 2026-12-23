@@ -220,6 +220,20 @@ class IdentityRegistration internal constructor(
      * Rust names it as held, and an earlier send of the same lock may still
      * confirm. A lock that already has its proof is never refused for its
      * amount.
+     *
+     * A lock pays the registration of the identity slot it was built for,
+     * with the keys the wallet derives there. Rust refuses, before the lock
+     * is relayed or anything is signed, an [identityIndex] other than
+     * [lock]'s [TrackedAssetLock.registrationIndex]
+     * ([DashSdkError.PlatformWallet.AssetLockRegistrationSlotMismatch], not
+     * sent, the lock still tracked), and [keys] whose rows are not all the
+     * keys the wallet derives at [identityIndex] for their key ids and types
+     * ([DashSdkError.PlatformWallet.IdentityKeysNotDerivedAtSlot], the lock
+     * held for a resume). For that check Rust reads the seed through
+     * [coreSignerHandle]'s resolver once, before submitting. This wrapper
+     * checks neither: the rule lives once, in Rust, for every host
+     * (← Swift `ManagedPlatformWallet.resumeIdentityWithAssetLock`, which
+     * gets the same refusals).
      */
     suspend fun resumeWithExistingAssetLock(
         walletHandle: Long,
@@ -233,13 +247,6 @@ class IdentityRegistration internal constructor(
             "registration recovery requires funding type 0, got ${lock.fundingType.raw}"
         }
         require(identityIndex >= 0) { "identityIndex must be non-negative, got $identityIndex" }
-        require(identityIndex == lock.registrationIndex) {
-            "identityIndex $identityIndex does not match tracked lock registrationIndex ${lock.registrationIndex}"
-        }
-        require(keys.identityIndex == lock.registrationIndex) {
-            "registration keys use identityIndex ${keys.identityIndex}, expected tracked lock " +
-                "registrationIndex ${lock.registrationIndex}"
-        }
         val native = mapNativeErrors {
             resumeNative.call(
                 walletHandle = walletHandle,

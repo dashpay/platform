@@ -1,8 +1,10 @@
 /**
  * The device smoke test, `e2e/smoke.yaml`, finds every element by its
- * testID. This file renders the app and fails when the flow names an id the
- * app does not render, so renaming a testID breaks this test instead of the
- * nightly device run. It also checks the texts the flow waits for.
+ * testID. This file replays the flow's steps on the app, in order, against
+ * the mocked native module: each tap presses (or, for an input, focuses) the
+ * element, each wait and assertion needs its element shown at that step. So
+ * a renamed testID or a screen moved to another tab breaks this test instead
+ * of the nightly device run. It also checks the texts the flow waits for.
  *
  * @format
  */
@@ -10,20 +12,21 @@
 
 import fs from 'fs';
 import path from 'path';
+import * as sdk from '@dashevo/react-native-sdk';
 import {
+  allByTestId,
   FILES,
   inputValue,
+  isShown,
+  open,
+  press,
   renderApp,
-  renderedTestIds,
+  shownTestIds,
   text,
+  type,
   unmountApp,
 } from '../jest/harness';
-import { resetNativeModule } from '../jest/nativeDashSdkMock';
-
-jest.mock('../../src/NativeDashSdk', () => ({
-  __esModule: true,
-  default: require('../jest/nativeDashSdkMock').nativeModule,
-}));
+import { nativeModule, resetNativeModule } from '../jest/nativeDashSdkMock';
 
 const E2E = path.join(__dirname, '..', 'e2e');
 
@@ -45,6 +48,35 @@ function selectorIds(flow: string): string[] {
     ...flow.matchAll(/(?<![\w-])id:\s*(?:"([^"]*)"|'([^']*)'|([^\s,}#]+))/g),
   ].map(match => match[1] ?? match[2] ?? match[3]);
 }
+
+/** One top-level command of a flow: its name and its text, nested lines included. */
+interface Step {
+  command: string;
+  block: string;
+}
+
+/** The flow's commands in order, after its header (`---`). */
+function flowSteps(flow: string): Step[] {
+  const body = flow.slice(flow.indexOf('\n---\n') + 5);
+  const found: Step[] = [];
+  for (const line of body.split('\n')) {
+    const start = /^- (\w+)/.exec(line);
+    if (start !== null) {
+      found.push({ command: start[1], block: line });
+    } else if (found.length > 0) {
+      found[found.length - 1].block += `\n${line}`;
+    }
+  }
+  return found;
+}
+
+/** What the native mock resolves with for the calls the flow makes. */
+const FLOW_RESULTS: Record<string, unknown> = {
+  openManager: 'manager-1',
+  createWallet: 'ab'.repeat(32),
+  searchNames: [{ fullName: 'alice.dash', identityId: 'cd'.repeat(32) }],
+  resolveName: 'cd'.repeat(32),
+};
 
 /** Every file a flow names in `runFlow:` or `file:`, relative to that flow. */
 function referencedFiles(flow: string): string[] {
@@ -77,10 +109,48 @@ test('should only use literal testIDs in the smoke flow', () => {
   }
 });
 
-test('should render every testID the smoke flow uses', () => {
-  const rendered = renderedTestIds();
-  const missing = [...new Set(FLOW_IDS)].filter(id => !rendered.has(id));
-  expect(missing).toStrictEqual([]);
+test('should find each element of the smoke flow shown at the step that uses it', async () => {
+  let focused: string | null = null;
+  const replayed: string[] = [];
+  for (const { command, block } of flowSteps(SMOKE)) {
+    const id = selectorIds(block)[0];
+    if (command === 'inputText') {
+      expect(focused).not.toBeNull();
+      await type(focused as string, 'typed by the flow');
+      continue;
+    }
+    if (id === undefined) {
+      continue;
+    }
+    replayed.push(id);
+    // Maestro's waits and taps need the element on screen.
+    expect([command, id, shownTestIds().has(id)]).toStrictEqual([
+      command,
+      id,
+      true,
+    ]);
+    if (command !== 'tapOn') {
+      continue;
+    }
+    const nodes = allByTestId(id).filter(isShown);
+    if (nodes.some(node => typeof node.props.onChangeText === 'function')) {
+      focused = id;
+      continue;
+    }
+    const call = /^(\w+)-button$/.exec(id)?.[1];
+    if (
+      call !== undefined &&
+      typeof (sdk as Record<string, unknown>)[call] === 'function'
+    ) {
+      nativeModule[call].mockResolvedValue(FLOW_RESULTS[call] ?? null);
+    }
+    await press(id);
+  }
+  // A miss here means flowSteps() no longer reads the flow.
+  expect(replayed.length).toBeGreaterThan(50);
+  expect(replayed).toEqual(
+    expect.arrayContaining(['tab-wallets', 'open-wallet', 'back-button']),
+  );
 });
 
 test('should press the button of every step of the smoke test', () => {
@@ -130,9 +200,10 @@ test('should name only flows and scripts that exist', () => {
   );
 });
 
-test('should render the texts the smoke flow waits for in its format', () => {
+test('should render the texts the smoke flow waits for in its format', async () => {
   // The flow waits for `subscriptions: 1`, `received: [1-9][0-9]*` and
   // `in flight: 0`, and expects the suggested shielded store path.
+  await open('wallet');
   expect(text('events-status')).toBe('subscriptions: 0');
   expect(text('events-count')).toBe('received: 0');
   expect(text('inflight-status')).toBe('in flight: 0');

@@ -1,7 +1,13 @@
 use super::*;
 
 mod transfer_tests {
+    use super::super::reference_test_setup::{
+        assert_recipient_does_not_exist, assert_successful, create_document, process_and_commit,
+    };
     use super::*;
+    use crate::platform_types::state_transitions_processing_result::StateTransitionsProcessingResult;
+    use dpp::document::Document;
+    use dpp::identifier::Identifier;
     use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
     use dpp::tokens::token_payment_info::TokenPaymentInfo;
 
@@ -10,7 +16,10 @@ mod transfer_tests {
     ) {
         run_document_transfer_on_document_type_that_is_transferable_that_has_no_owner_indices_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            1997860, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+10_100 in fees), and a transfer for looking its
+            // recipient up (+10_000).
+            2017960, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
         .await;
     }
@@ -216,7 +225,10 @@ mod transfer_tests {
     async fn test_document_transfer_on_document_type_that_is_transferable_before_creator_id() {
         run_document_transfer_on_document_type_that_is_transferable_before_creator_id_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            3381700, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+10_100 in fees), and a transfer for looking its
+            // recipient up (+10_000).
+            3401800, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
         .await;
     }
@@ -505,7 +517,10 @@ mod transfer_tests {
         run_document_transfer_on_document_type_that_is_transferable_at_protocol_version(
             PlatformVersion::latest().protocol_version,
             // v14: transferred documents carry the contract-version stamp
-            3644600, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+10_100 in fees), and a transfer for looking its
+            // recipient up (+10_000).
+            3664700, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
         .await;
     }
@@ -806,7 +821,10 @@ mod transfer_tests {
     async fn test_document_transfer_on_document_type_that_is_transferable_contract_v0() {
         run_document_transfer_on_document_type_that_is_transferable_contract_v0_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            3381700, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+10_100 in fees), and a transfer for looking its
+            // recipient up (+10_000).
+            3401800, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
         .await;
     }
@@ -1094,7 +1112,9 @@ mod transfer_tests {
     async fn test_document_transfer_on_document_type_that_is_not_transferable() {
         run_document_transfer_on_document_type_that_is_not_transferable_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            457000,
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+10_100 in fees).
+            467100,
         )
         .await;
     }
@@ -1490,7 +1510,9 @@ mod transfer_tests {
     async fn test_document_transfer_that_does_not_yet_exist() {
         run_document_transfer_that_does_not_yet_exist_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            521700,
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+10_100 in fees).
+            531800,
         )
         .await;
     }
@@ -1506,7 +1528,10 @@ mod transfer_tests {
     async fn test_document_delete_after_transfer() {
         run_document_delete_after_transfer_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            4005460, // v14: stamped documents (see transferable baseline note)
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+10_100 in fees), and a transfer for looking its
+            // recipient up (+10_000).
+            4025560, // v14: stamped documents (see transferable baseline note)
         )
         .await;
     }
@@ -1789,7 +1814,13 @@ mod transfer_tests {
 
         assert_eq!(processing_result.valid_count(), 0);
 
-        assert_eq!(processing_result.aggregated_fees().processing_fee, 571240);
+        // From protocol version 16 an identity signature also pays for hashing the
+        // transition's signable bytes, one block of this delete's.
+        let signed_bytes_hash_fee = if protocol_version >= 16 { 5_100 } else { 0 };
+        assert_eq!(
+            processing_result.aggregated_fees().processing_fee,
+            571240 + signed_bytes_hash_fee
+        );
 
         let issues = platform
             .drive
@@ -3176,5 +3207,135 @@ mod transfer_tests {
                 .collect::<Vec<_>>()
                 .join(" | ")
         );
+    }
+
+    /// The identifier of no identity
+    const NO_IDENTITY: Identifier = Identifier::new([7u8; 32]);
+
+    /// A card, of a type without permissions, that its owner transfers to [`NO_IDENTITY`] at
+    /// `platform_version`: the result, the card before the transfer, the card stored after it,
+    /// and what the transfer took from its owner's balance
+    async fn transfer_a_card_to_no_identity(
+        platform_version: &PlatformVersion,
+    ) -> (StateTransitionsProcessingResult, Document, Document, u64) {
+        let mut platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(platform_version.protocol_version)
+            .build_with_mock_rpc()
+            .set_initial_state_structure();
+        let contract = json_document_to_contract(
+            "tests/supporting_files/contract/crypto-card-game/crypto-card-game-all-transferable-no-owner-indexes.json",
+            true,
+            platform_version,
+        )
+        .expect("expected to get data contract");
+        platform
+            .drive
+            .apply_contract(
+                &contract,
+                BlockInfo::default(),
+                true,
+                StorageFlags::optional_default_as_cow(),
+                None,
+                platform_version,
+            )
+            .expect("expected to apply contract successfully");
+        let (owner, signer, key) = setup_identity(&mut platform, 958, dash_to_credits!(0.1));
+        let platform_state = platform.state.load_full();
+        let card_type = contract
+            .document_type_for_name("card")
+            .expect("expected the card type");
+
+        let (card, result) = create_document(
+            &platform,
+            &platform_state,
+            &contract,
+            "card",
+            &[("attack", 4.into()), ("defense", 7.into())],
+            owner.id(),
+            &key,
+            2,
+            &signer,
+            &mut StdRng::seed_from_u64(433),
+            platform_version,
+        )
+        .await;
+        assert_successful(&result, "the owner creates a card");
+        let stored_card = || {
+            platform
+                .drive
+                .query_documents(
+                    DriveDocumentQuery::new_primary_key_single_item_query(
+                        &contract,
+                        card_type,
+                        card.id(),
+                    ),
+                    None,
+                    false,
+                    None,
+                    Some(platform_version.protocol_version),
+                )
+                .expect("expected to query the card")
+                .documents_owned()
+                .pop()
+                .expect("expected the card")
+        };
+        let balance = || {
+            platform
+                .drive
+                .fetch_identity_balance(owner.id().to_buffer(), None, platform_version)
+                .expect("expected to fetch the balance")
+                .expect("expected a balance")
+        };
+        let before = stored_card();
+        let balance_before = balance();
+
+        let mut transferred = before.clone();
+        transferred
+            .increment_revision()
+            .expect("revision increments");
+        let transfer = BatchTransition::new_document_transfer_transition_from_document(
+            transferred,
+            card_type,
+            NO_IDENTITY,
+            &key,
+            3,
+            0,
+            None,
+            &signer,
+            platform_version,
+            None,
+        )
+        .await
+        .expect("expected the transfer transition");
+        let result = process_and_commit(&platform, &platform_state, &transfer, platform_version);
+        (result, before, stored_card(), balance_before - balance())
+    }
+
+    #[tokio::test]
+    async fn should_refuse_a_transfer_to_a_recipient_that_is_no_identity() {
+        let (result, before, after, paid) =
+            transfer_a_card_to_no_identity(PlatformVersion::latest()).await;
+
+        assert_eq!(
+            assert_recipient_does_not_exist(&result, NO_IDENTITY, "a type without permissions"),
+            476140, // 10_000 of it for looking the recipient up
+        );
+        assert_eq!(
+            after, before,
+            "the refused transfer leaves the card as it was"
+        );
+        assert!(paid > 0, "the sender pays for the refusal");
+    }
+
+    /// Protocol version 15 does not look the recipient up, and stays as it was.
+    #[tokio::test]
+    async fn should_not_look_up_the_recipient_of_a_transfer_at_protocol_version_15() {
+        let (result, _, after, _) = transfer_a_card_to_no_identity(
+            PlatformVersion::get(15).expect("expected protocol version 15"),
+        )
+        .await;
+
+        assert_successful(&result, "protocol version 15 checks no recipient");
+        assert_eq!(after.owner_id(), NO_IDENTITY);
     }
 }

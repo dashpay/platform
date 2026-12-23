@@ -18,6 +18,9 @@ import java.lang.ref.Reference
  * Execute one atomic batch using caller-owned native IdentityPublicKeyHandle
  * and SignerHandle pointers. Both must stay live until this call returns.
  * Rust checks the fee floor and the signing key. Admission may require a higher reserve.
+ * [proveStateBeforeBlock] `false` asks the node for no state before the
+ * batch's block, and [BatchResult.stateBeforeBlock] is then
+ * [StateBeforeBlockVerification.NotInResponse].
  *
  * @throws BatchException Do not re-sign if the intent is unresolved or
  *   `underlying.delivery == PaymentDelivery.MAYBE_SENT`. Any other exception
@@ -30,9 +33,19 @@ internal suspend fun Sdk.executeBatch(
     keyHandle: Long,
     signerHandle: Long,
     userFeeIncrease: UShort = 0u,
+    proveStateBeforeBlock: Boolean = true,
 ): BatchResult = queryGate.submitBatch(items) { json, error ->
     try {
-        BatchNative.executeSdk(handle, ownerId, json, keyHandle, signerHandle, userFeeIncrease.toInt(), error)
+        BatchNative.executeSdk(
+            handle,
+            ownerId,
+            json,
+            keyHandle,
+            signerHandle,
+            userFeeIncrease.toInt(),
+            proveStateBeforeBlock,
+            error,
+        )
     } finally {
         // The gate protects against explicit close. Keep the cleaner from reclaiming the borrowed handle too.
         Reference.reachabilityFence(this)
@@ -82,6 +95,17 @@ suspend fun PlatformWalletManager.resolvePendingBatch(
 ): BatchIntent = teardownGate.batchCall(BatchJson::resolved) { error ->
     withBatchWallet(walletId) { handle ->
         BatchNative.resolvePendingBatch(handle, identityId, intentId.hexToByteArray(), error)
+    }
+}
+
+/** Resend the stored signed bytes. Do not sign again while the batch remains unresolved. */
+suspend fun PlatformWalletManager.retryPendingBatch(
+    walletId: ByteArray,
+    identityId: ByteArray,
+    intentId: String,
+): BatchIntent = teardownGate.batchCall(BatchJson::resolved) { error ->
+    withBatchWallet(walletId) { handle ->
+        BatchNative.retryPendingBatch(handle, identityId, intentId.hexToByteArray(), error)
     }
 }
 

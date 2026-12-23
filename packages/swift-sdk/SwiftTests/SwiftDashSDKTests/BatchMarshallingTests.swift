@@ -22,7 +22,9 @@ final class BatchMarshallingTests: XCTestCase {
      "protocol_version": 16, "chain_id": "dash-test-1"}
     """
 
-    private static func outcomeJSON(receipt: String) -> String {
+    private static let notInResponse = #"{"type": "not_in_response", "tag": 0}"#
+
+    private static func outcomeJSON(receipt: String, stateBeforeBlock: String = notInResponse) -> String {
         """
         {
           "items": [
@@ -52,7 +54,8 @@ final class BatchMarshallingTests: XCTestCase {
           "guarantee": {"type": "affected_state", "tag": 1},
           "owner_balance": 18446744073709551615,
           "metadata": \(metadataJSON),
-          "receipt": \(receipt)
+          "receipt": \(receipt),
+          "state_before_block": \(stateBeforeBlock)
         }
         """
     }
@@ -84,6 +87,35 @@ final class BatchMarshallingTests: XCTestCase {
 
     // MARK: Results
 
+    func testShouldRoundTripOpaquePairsAndTheNativeId() throws {
+        let tx = Data([255, 0, 128])
+        let bytes = Data([0, 255, 1])
+        let pair = try TransitionPair(transaction: tx, witness: bytes)
+        XCTAssertEqual(pair.transaction, tx)
+        XCTAssertEqual(pair.witness, bytes)
+        XCTAssertEqual(pair.id.toHexString(), "ef192b7af54e943f206ab27075ec1805384c972c9959fc5820f1fa7d5268fcef")
+        for witness in [nil, Data()] {
+            let pruned = try TransitionPair(transaction: tx, witness: witness)
+            XCTAssertNil(pruned.witness)
+            XCTAssertEqual(pruned.id, pair.id)
+        }
+    }
+
+    func testShouldReadStoredPairsAndOlderAttempts() throws {
+        let json = Self.intentJSON(state: Self.unresolved, wallet: true)
+            .replacingOccurrences(of: #""form": "split""#, with: #""form": "split", "transaction": "ff00", "witness": "0080""#)
+        let record = try BatchIntent.decode(walletRecordJSON: json)
+        XCTAssertEqual(record.attempts.first?.transaction, Data([255, 0]))
+        XCTAssertEqual(record.attempts.first?.witness, Data([0, 128]))
+        XCTAssertEqual(record.attempts.first?.id, Self.id(2))
+        XCTAssertNil(record.attempts.last?.transaction)
+        XCTAssertNil(record.attempts.last?.witness)
+
+        let outcome = Self.outcomeJSON(receipt: Self.receiptJSON)
+        let success = try BatchResult.decode(sdkJSON: #"\#(outcome.dropLast()), "intent": \#(json)}"#)
+        XCTAssertEqual(success.intent?.attempts, record.attempts)
+    }
+
     func testShouldDeliverAKindTheSdkDoesNotModelAsOther() throws {
         let json = """
         {
@@ -107,7 +139,8 @@ final class BatchMarshallingTests: XCTestCase {
           "guarantee": {"type": "future_guarantee", "tag": 5},
           "owner_balance": null,
           "metadata": \(Self.metadataJSON),
-          "receipt": null
+          "receipt": null,
+          "state_before_block": {"type": "future_before", "tag": 3, "n": 1}
         }
         """
         let result = try BatchResult.decode(sdkJSON: json)
@@ -129,6 +162,7 @@ final class BatchMarshallingTests: XCTestCase {
         XCTAssertEqual(result.items[1].entries[1].state,
                        .value(.other(BatchOtherValue(type: "future_value", tag: 12, fields: ["n": 5]))))
         XCTAssertEqual(result.guarantee, .other(BatchOtherValue(type: "future_guarantee", tag: 5, fields: [:])))
+        XCTAssertEqual(result.stateBeforeBlock, .other(BatchOtherValue(type: "future_before", tag: 3, fields: ["n": 1])))
 
         // A known name under a tag it never had is not that kind.
         XCTAssertEqual(result.items[2].kind, .other(BatchOtherValue(type: "token_mint", tag: 77, fields: [:])))
@@ -171,7 +205,7 @@ final class BatchMarshallingTests: XCTestCase {
 
         // The execution, a part of its own.
         XCTAssertEqual(proved.receipt, VerifiedTransactionReceipt(blockHeight: 42, code: 0, gasUsed: 123))
-        XCTAssertNil(proved.intent, "the SDK's call keeps no record")
+        XCTAssertNil(proved.intent, "older SDK outcomes omit the intent")
 
         // An answer without a receipt says so, and keeps the final state as it is.
         let unproved = try BatchResult.decode(sdkJSON: Self.outcomeJSON(receipt: "null"))
@@ -199,6 +233,65 @@ final class BatchMarshallingTests: XCTestCase {
         XCTAssertEqual(intent.wallet?.firstContract, Self.id(3))
         XCTAssertEqual(intent.wallet?.heldNonces, [BatchIntent.NonceRange(contractId: Self.id(3), first: 4, last: 6)])
         XCTAssertEqual(intent.wallet?.notesSpentElsewhere, [Self.id(8)])
+    }
+
+    func testShouldReadTheStateBeforeTheBlockBesideTheOutcome() throws {
+        let verified = """
+        {"type": "verified", "tag": 2,
+         "items": [{"item_index": 0, "kind": {"type": "token_mint", "tag": 9},
+                    "entries": [{"key": {"type": "token_balance", "tag": 2, "token_id": "\(Self.token)", "identity_id": "\(Self.owner)"},
+                                 "state": {"type": "absent", "tag": 1}}]}],
+         "batch_entries": [{"key": {"type": "identity_credit_balance", "tag": 10, "identity_id": "\(Self.owner)"},
+                            "state": {"type": "value", "tag": 0, "value": {"type": "credits", "tag": 1, "credits": 7}}}],
+         "owner_balance": 7,
+         "metadata": {"height": 41, "core_chain_locked_height": 1000, "epoch": 7, "time_ms": 1699999999000,
+                      "protocol_version": 16, "chain_id": "dash-test-1"}}
+        """
+        let result = try BatchResult.decode(sdkJSON: Self.outcomeJSON(receipt: Self.receiptJSON, stateBeforeBlock: verified))
+        XCTAssertEqual(result.stateBeforeBlock, .verified(BatchStateBeforeBlock(
+            items: [BatchItemResult(itemIndex: 0, kind: .tokenMint, entries: [StateEntry(
+                key: .tokenBalance(tokenId: Self.id(5), identityId: Self.id(1)), state: .absent)])],
+            batchEntries: [StateEntry(key: .identityCreditBalance(identityId: Self.id(1)), state: .value(.credits(7)))],
+            ownerBalance: 7,
+            metadata: BatchResponseMetadata(
+                height: 41, coreChainLockedHeight: 1000, epoch: 7, timeMs: 1_699_999_999_000,
+                protocolVersion: 16, chainId: "dash-test-1"))))
+        // The outcome's own final state is unchanged beside it.
+        XCTAssertEqual(result.metadata.height, 42)
+        XCTAssertEqual(result.ownerBalance, UInt64.max)
+
+        // Missing or unread: ordinary results, said as such.
+        XCTAssertEqual(try BatchResult.decode(sdkJSON: Self.outcomeJSON(receipt: "null")).stateBeforeBlock, .notInResponse)
+        let unread = Self.outcomeJSON(receipt: "null", stateBeforeBlock: #"{"type": "not_readable", "tag": 1}"#)
+        XCTAssertEqual(try BatchResult.decode(sdkJSON: unread).stateBeforeBlock, .notReadable)
+
+        // Rust's own `other` keeps its debug form; a known name under another tag is not that case.
+        let other = Self.outcomeJSON(receipt: "null", stateBeforeBlock: #"{"type": "other", "tag": 255, "debug": "x"}"#)
+        XCTAssertEqual(try BatchResult.decode(sdkJSON: other).stateBeforeBlock,
+                       .other(BatchOtherValue(type: "other", tag: 255, fields: ["debug": "x"])))
+        let renamed = Self.outcomeJSON(receipt: "null", stateBeforeBlock: #"{"type": "verified", "tag": 7}"#)
+        XCTAssertEqual(try BatchResult.decode(sdkJSON: renamed).stateBeforeBlock,
+                       .other(BatchOtherValue(type: "verified", tag: 7, fields: [:])))
+
+        // The wallet's envelope carries it the same way.
+        let wallet = try BatchResult.decode(walletJSON: """
+        {"result": \(Self.outcomeJSON(receipt: Self.receiptJSON, stateBeforeBlock: verified)),
+         "intent": \(Self.intentJSON(state: Self.unresolved, wallet: true))}
+        """)
+        XCTAssertEqual(wallet.stateBeforeBlock, result.stateBeforeBlock)
+    }
+
+    func testShouldRefuseAnOutcomeWithoutItsStateBeforeTheBlock() {
+        let missing = Self.outcomeJSON(receipt: "null")
+            .replacingOccurrences(of: #","# + "\n" + #"  "state_before_block": \#(Self.notInResponse)"#, with: "")
+        XCTAssertFalse(missing.contains("state_before_block"))
+        XCTAssertThrowsError(try BatchExecution.run([], shape: .outcome) { _ in
+            BatchNativeOutput(succeeded: true, resultJSON: missing, errorMessage: "", errorJSON: nil)
+        }) { error in
+            guard case .unreadableOutcome = error as? BatchError else {
+                return XCTFail("expected an unreadable outcome, got \(error)")
+            }
+        }
     }
 
     func testShouldRefuseAWalletSuccessWithoutItsRecord() {
@@ -233,6 +326,42 @@ final class BatchMarshallingTests: XCTestCase {
         XCTAssertEqual(power, .groupSignerPower(memberPower: 3, totalPower: nil))
     }
 
+    func testShouldReadIdentityRevisionAddressAndCreditPoolKeysAndTheirValues() throws {
+        func key(_ json: String) throws -> StateKey { try StateKey(json: BatchJSONValue(json: json), path: "k") }
+        func value(_ json: String) throws -> StateValue { try StateValue(json: BatchJSONValue(json: json), path: "v") }
+        let address = Data([0]) + Data(repeating: 9, count: 20)
+
+        XCTAssertEqual(try key(#"{"type": "identity_revision", "tag": 11, "identity_id": "\#(Self.owner)"}"#),
+                       .identityRevision(identityId: Self.id(1)))
+        XCTAssertEqual(try key(#"{"type": "address_balance", "tag": 12, "address": "\#(address.toHexString())"}"#),
+                       .addressBalance(address: address))
+        XCTAssertEqual(try key(#"{"type": "credit_pool_nullifier", "tag": 13, "nullifier": "\#(Self.hex(7))"}"#),
+                       .creditPoolNullifier(nullifier: Self.id(7)))
+        XCTAssertEqual(try value(#"{"type": "revision", "tag": 8, "revision": 2}"#), .revision(2))
+        XCTAssertEqual(try value(#"{"type": "address_funds", "tag": 9, "nonce": 4, "balance": 18446744073709551615}"#),
+                       .addressFunds(nonce: 4, balance: UInt64.max))
+
+        // Each in a batch outcome's own entries, read the same way.
+        let outcome = Self.outcomeJSON(receipt: "null").replacingOccurrences(
+            of: #"{"key": {"type": "identity_credit_balance", "tag": 10, "identity_id": "\#(Self.owner)"}"#,
+            with: #"{"key": {"type": "identity_revision", "tag": 11, "identity_id": "\#(Self.owner)"}"#)
+            .replacingOccurrences(
+                of: #"{"type": "credits", "tag": 1, "credits": 18446744073709551615}"#,
+                with: #"{"type": "revision", "tag": 8, "revision": 5}"#)
+        XCTAssertEqual(try BatchResult.decode(sdkJSON: outcome).batchEntries, [StateEntry(
+            key: .identityRevision(identityId: Self.id(1)), state: .value(.revision(5)))])
+
+        // Missing parts are refused; a nonce past 32 bits is not an address nonce.
+        XCTAssertThrowsError(try key(#"{"type": "address_balance", "tag": 12}"#))
+        XCTAssertThrowsError(try value(#"{"type": "revision", "tag": 8}"#))
+        XCTAssertThrowsError(try value(#"{"type": "address_funds", "tag": 9, "nonce": 4294967296, "balance": 1}"#))
+        // A known name under another tag is not that key or value.
+        XCTAssertEqual(try key(#"{"type": "identity_revision", "tag": 12}"#),
+                       .other(BatchOtherValue(type: "identity_revision", tag: 12, fields: [:])))
+        XCTAssertEqual(try value(#"{"type": "revision", "tag": 9}"#),
+                       .other(BatchOtherValue(type: "revision", tag: 9, fields: [:])))
+    }
+
     func testShouldRefuseADocumentValueWithoutItsDocument() throws {
         func outcome(_ value: String) -> String {
             """
@@ -241,7 +370,7 @@ final class BatchMarshallingTests: XCTestCase {
                                            "document_type": "note", "document_id": "\(Self.b58(9))", "contested": false},
                                    "state": {"type": "value", "tag": 0, "value": \(value)}}]}],
              "batch_entries": [], "guarantee": {"type": "affected_state", "tag": 1}, "owner_balance": null,
-             "metadata": \(Self.metadataJSON), "receipt": null}
+             "metadata": \(Self.metadataJSON), "receipt": null, "state_before_block": \(Self.notInResponse)}
             """
         }
         // A known document value whose document is missing, null or not an

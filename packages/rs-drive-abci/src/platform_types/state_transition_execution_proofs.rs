@@ -12,7 +12,11 @@
 //! transition's keys before it commits the block and again after, and keeps the pair for the
 //! client to fetch. It does so from protocol version 16 on, for the kinds a client can read
 //! the state before (`is_captured`): before that version it proves none, and a registration
-//! only holds its slot.
+//! only holds its slot. Both sides are made by `Drive::prove_state_transition`, the prover a
+//! wait's own proof comes from, so the side after the block is the proof a wait without a
+//! pair returns for the same block, and the side before it the same query a block earlier.
+//! That holds for a batch of several items too, which that prover hands to its merged prover
+//! where the block's version has one that takes the batch.
 //!
 //! None of this is consensus. It reads committed state, writes nothing to it, and a failure
 //! to prove never fails a block. The bounds below are this node's own limits: what it keeps in
@@ -30,7 +34,6 @@ use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use dapi_grpc::platform::v0::{Proof, ResponseMetadata};
-use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
@@ -114,6 +117,12 @@ pub const AFTER_BLOCK_PROVING_TIME_BUDGET: Duration = Duration::from_millis(500)
 /// set for proofs that hold a large value: the proof of a data contract was measured at about
 /// 2.4 times the contract it stores, a quarter of a megabyte for the largest contract Drive
 /// stores, so a block can keep the pairs of about thirty of those.
+///
+/// A batch of several items is proved as one proof of every key its items name, at most
+/// `max_batch_proof_keys` of them, and the prover makes none larger than
+/// `max_batch_proof_bytes`. That limit is as large as this one, so one such side can be as
+/// large as a block's whole allowance: its pair then does not fit and is not kept, as any
+/// other that does not.
 pub const MAX_PROVED_BYTES_PER_BLOCK: usize = 16 * 1024 * 1024;
 
 /// How many bytes of proofs are kept at once. A pair that would go past this is not kept, and
@@ -696,18 +705,20 @@ impl<C> Platform<C> {
             if !waiting.contains(&hash) {
                 continue;
             }
-            let state_transition =
-                match StateTransition::deserialize_from_bytes_untrusted(raw_state_transition) {
-                    Ok(state_transition) => state_transition,
-                    Err(error) => {
-                        tracing::warn!(
-                            state_transition_hash = hex::encode(hash),
-                            ?error,
-                            "cannot decode a registered state transition to prove it"
-                        );
-                        continue;
-                    }
-                };
+            let state_transition = match StateTransition::deserialize_committed_for_proof(
+                raw_state_transition,
+                platform_version,
+            ) {
+                Ok(state_transition) => state_transition,
+                Err(error) => {
+                    tracing::warn!(
+                        state_transition_hash = hex::encode(hash),
+                        ?error,
+                        "cannot decode a registered state transition to prove it"
+                    );
+                    continue;
+                }
+            };
             if !is_captured(&state_transition, platform_version) {
                 tracing::debug!(
                     state_transition_hash = hex::encode(hash),
@@ -928,6 +939,11 @@ impl<C> Platform<C> {
 /// version: a client can read the state before it, and the prover declares its proof to be of
 /// a fixed set of keys, so that making it while a block is finalized costs a bounded amount of
 /// work. Each side is checked with the version of the block it is of.
+///
+/// A batch of several items is among them where the version's merged prover takes it: its
+/// keys follow from its items and their contracts and are bounded before a contract is looked
+/// up. At a version that takes one item per batch no proof of such a batch can be made, and
+/// it is not captured.
 fn is_captured(state_transition: &StateTransition, platform_version: &PlatformVersion) -> bool {
     Drive::state_transition_prior_state_is_readable(state_transition, platform_version)
         .unwrap_or(false)
@@ -938,6 +954,16 @@ fn is_captured(state_transition: &StateTransition, platform_version: &PlatformVe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dpp::prelude::Identifier;
+    use dpp::state_transition::batch_transition::batched_transition::{
+        BatchedTransition, DocumentTransition,
+    };
+    use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
+    use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
+    use dpp::state_transition::batch_transition::document_create_transition::{
+        DocumentCreateTransition, DocumentCreateTransitionV0,
+    };
+    use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
 
     const A: RegistrationLease = [1; 16];
     const B: RegistrationLease = [2; 16];
@@ -973,6 +999,75 @@ mod tests {
         let mut lease = [0; 16];
         lease[..8].copy_from_slice(&(index as u64).to_be_bytes());
         lease
+    }
+
+    /// A batch of `items` creates of documents, in the wire form that carries several.
+    fn batch_of(items: u8) -> StateTransition {
+        let transitions = (1..=items)
+            .map(|n| {
+                BatchedTransition::Document(DocumentTransition::Create(
+                    DocumentCreateTransition::V0(DocumentCreateTransitionV0 {
+                        base: DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
+                            id: Identifier::from([n; 32]),
+                            identity_contract_nonce: u64::from(n),
+                            document_type_name: "note".to_string(),
+                            data_contract_id: Identifier::from([9; 32]),
+                        }),
+                        entropy: [n; 32],
+                        data: Default::default(),
+                        prefunded_voting_balance: None,
+                    }),
+                ))
+            })
+            .collect();
+        StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+            owner_id: Identifier::from([7; 32]),
+            transitions,
+            ..Default::default()
+        }))
+    }
+
+    #[test]
+    fn should_capture_a_batch_of_several_items_where_the_version_proves_one() {
+        let network = PlatformVersion::latest();
+        // The version a node runs once a batch takes several items
+        let mut several = network.clone();
+        several.system_limits.max_transitions_in_documents_batch = 10;
+
+        // One item is proved at either
+        assert!(is_captured(&batch_of(1), network));
+        assert!(is_captured(&batch_of(1), &several));
+
+        // Several are proved where the merged prover takes them: their keys follow from the
+        // items and their contracts, and are bounded before a contract is looked up
+        assert!(is_captured(&batch_of(2), &several));
+        assert!(is_captured(&batch_of(10), &several));
+        // Not past the items a batch takes, where the prover refuses the batch
+        assert!(!is_captured(&batch_of(11), &several));
+        // Nor while a batch takes one item, as on the network today
+        assert_eq!(network.system_limits.max_transitions_in_documents_batch, 1);
+        assert!(!is_captured(&batch_of(2), network));
+        // Nor without the merged prover
+        let mut without_merged_prover = several.clone();
+        without_merged_prover
+            .drive
+            .methods
+            .prove
+            .prove_batch_state_transition = None;
+        assert!(!is_captured(&batch_of(2), &without_merged_prover));
+        // A merged prover this build does not know proves nothing here
+        let mut unknown_merged_prover = several.clone();
+        unknown_merged_prover
+            .drive
+            .methods
+            .prove
+            .prove_batch_state_transition = Some(255);
+        assert!(!is_captured(&batch_of(2), &unknown_merged_prover));
+
+        // Before protocol version 16 no state before a block is proved, of any batch
+        let before = PlatformVersion::get(15).expect("expected protocol version 15");
+        assert!(!is_captured(&batch_of(1), before));
+        assert!(!is_captured(&batch_of(2), before));
     }
 
     #[test]

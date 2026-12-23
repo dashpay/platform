@@ -4,65 +4,30 @@ pub use v0::*;
 
 use crate::shielded::SerializedAction;
 use crate::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
-use platform_value::{BinaryData, Identifier};
 
 impl PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0
     for PrivateDocumentCreateFromShieldedPoolTransition
 {
-    fn data_contract_id(&self) -> Identifier {
-        match self {
-            PrivateDocumentCreateFromShieldedPoolTransition::V0(v0) => v0.data_contract_id,
-            PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => v1.data_contract_id,
-        }
-    }
-
-    fn set_data_contract_id(&mut self, data_contract_id: Identifier) {
+    fn targets(&self) -> Vec<PrivateDocumentEntriesTargetRef<'_>> {
         match self {
             PrivateDocumentCreateFromShieldedPoolTransition::V0(v0) => {
-                v0.data_contract_id = data_contract_id
+                vec![PrivateDocumentEntriesTargetRef {
+                    data_contract_id: v0.data_contract_id,
+                    document_type_name: &v0.document_type_name,
+                    bucket: 0,
+                    entries: &v0.entries,
+                }]
             }
-            PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => {
-                v1.data_contract_id = data_contract_id
-            }
-        }
-    }
-
-    fn document_type_name(&self) -> &str {
-        match self {
-            PrivateDocumentCreateFromShieldedPoolTransition::V0(v0) => &v0.document_type_name,
-            PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => &v1.document_type_name,
-        }
-    }
-
-    fn bucket(&self) -> u16 {
-        match self {
-            PrivateDocumentCreateFromShieldedPoolTransition::V0(_) => 0,
-            PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => v1.bucket,
-        }
-    }
-
-    fn set_document_type_name(&mut self, document_type_name: String) {
-        match self {
-            PrivateDocumentCreateFromShieldedPoolTransition::V0(v0) => {
-                v0.document_type_name = document_type_name
-            }
-            PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => {
-                v1.document_type_name = document_type_name
-            }
-        }
-    }
-
-    fn entries(&self) -> &[BinaryData] {
-        match self {
-            PrivateDocumentCreateFromShieldedPoolTransition::V0(v0) => &v0.entries,
-            PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => &v1.entries,
-        }
-    }
-
-    fn set_entries(&mut self, entries: Vec<BinaryData>) {
-        match self {
-            PrivateDocumentCreateFromShieldedPoolTransition::V0(v0) => v0.entries = entries,
-            PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => v1.entries = entries,
+            PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => v1
+                .targets
+                .iter()
+                .map(|target| PrivateDocumentEntriesTargetRef {
+                    data_contract_id: target.data_contract_id,
+                    document_type_name: &target.document_type_name,
+                    bucket: target.bucket,
+                    entries: &target.entries,
+                })
+                .collect(),
         }
     }
 

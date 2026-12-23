@@ -338,11 +338,20 @@ Handle `other` using its original tag or raw path, key or bytes. A singleton
 retains its ordinary proof under `result`. A `VerifiedTransactionReceipt`
 independently authenticates `blockHeight`, `code` and `gasUsed`. Merged execution is
 unresolved without it.
-Strict `broadcastAndWait` and `waitForResponse` accept a merged snapshot only
-with a verified receipt carrying code zero. A verified nonzero code proves a
-paid refusal. A V1 error without a receipt raises `ExecutionNotProved`.
-Check the original transaction before resubmitting. Use `waitForAffectedState`
-or `broadcastAndWaitForAffectedState` to accept a verified snapshot alone.
+From protocol version 16 every wait uses V1, which carries a receipt when the
+node can supply one. Strict `broadcastAndWait` and `waitForResponse` accept a
+result whose proof only authenticates the affected state (a merged snapshot, a
+balance transfer, an identity create or a document delete from protocol version
+16, among others) only with a verified receipt carrying code zero. A verified
+nonzero code proves a paid refusal. A V1 transition refusal without a receipt raises
+`ExecutionNotProved`, except that `broadcastAndWait` still settles a batch's or
+a contract create's or update's refusal when a proved block shows it.
+`broadcastAndWait` returns a proved refusal as Platform's verdict only for those
+kinds and leaves any other kind's unconfirmed, as an asset-lock or
+address-funded flow cannot account for its charge. A node
+that reports it could not build the proof is a node failure: the wait asks
+another node. Check the original transaction before resubmitting. Use `waitForAffectedState` or
+`broadcastAndWaitForAffectedState` to accept a verified snapshot alone.
 
 Both the local floor and a higher node reserve can produce a `BatchError`
 with kind `InsufficientBalance` and `required` and `found` credits. An app can
@@ -350,6 +359,126 @@ provide the reserve once by funding the identity or sending credits. The
 unused portion stays available after success. For `Refused` or `MissingDetail`,
 inspect `error.refusal.receipt` and `provedIncludedPaid`. A node's consensus
 detail, message and item index are unverified hints.
+
+### The state before the block
+
+From protocol version 16 a wait also asks the node for a proof of the same keys
+at the block before the one that executed the transition. Every wait result
+carries the answer as `wait.stateBeforeBlock`, a `StateBeforeBlockVerification`:
+
+```js
+const wait = await client.broadcastAndWait(transition);
+const before = wait.stateBeforeBlock.verified;
+if (before) {
+  // Verified against the quorum signature of its own block, one below wait.metadata.height
+  console.log(before.metadata.height, before.metadata.timeMs);
+  console.log(before.result, before.ownerBalance); // the keys before the block, wait.result after it
+} else {
+  console.log(wait.stateBeforeBlock.type); // 'notInResponse' or 'notReadable'
+}
+```
+
+`type` is `verified`, `notInResponse` or `notReadable`. `before.result` uses the
+proof result classes of `wait.result`: a batch is read per item as a
+`VerifiedBatchFinalState`, a credit transfer as a `VerifiedBalanceTransfer`, a
+top-up or credit withdrawal as a `VerifiedPartialIdentity`, and other kinds as
+`VerifiedStateEntries`. `before.ownerBalance` is the owner's balance in that
+block for the kinds whose proof carries it, and undefined otherwise.
+
+A missing state before the block is normal: a node proves it only when the wait
+reached it before that block was finalized, and within its limits, so a wait
+that starts after the block, such as one for a transition sent earlier, does
+not have it. It comes only beside the transition's receipt in that block, so
+`wait.receipt` is set whenever `stateBeforeBlock.type` is not `notInResponse`. That is `notInResponse`, as is a
+network before protocol version 16. `notReadable` means the answer carries it
+but this SDK has no reader for it. A state before the block that the answer
+carries and that does not verify fails the whole wait, as a failing proof of
+the block itself does. Pass `{ proveStateBeforeBlock: false }` in the put
+settings to not ask for it. The typed methods (`documentCreate`, `tokenMint`,
+`identityTopUp` and the like) return their usual values and do not expose it.
+To read it, submit through `buildBatch`, `signIdentityTransition`, a raw
+transition or one of the full-transition waits above.
+
+### Transaction and witness bytes
+
+`RawStateTransition` holds a `transaction` and an optional `witness` as
+`Uint8Array` values. Its `id()` returns the Rust-computed SHA-256 of the
+transaction bytes.
+
+`broadcastRawStateTransition(raw, settings?)` sends the stored bytes.
+`waitForRawStateTransition(raw, guarantee?, settings?)` and
+`broadcastRawStateTransitionAndWait(raw, guarantee?, settings?)` return the
+same verified result as the existing full-transition waits. They default to
+`ExecutionProved` and can accept `AffectedState` explicitly. Omit the witness
+for legacy transactions. `verifiedTransitionReceipt(raw, settings?)` checks
+inclusion and the result for the exact transaction bytes and can also use a
+transaction whose witness is unavailable. It returns `undefined` when the
+SDK has no verified receipt.
+
+Use `signIdentityTransition(transition, key, signer)` for a transition
+authorized by one identity key. For a credit transfer, request an affected-state
+proof explicitly. The fourth submit argument is optional.
+
+```js
+const intent = await client.signIdentityTransition(transition, key, signer);
+await persistAttempt(intent.firstAttempt);
+const wait = await intent.submitWithBeforeFallbackSend(
+  signer, persistAttempt, 'AffectedState', { waitTimeoutMs: 10_000 },
+);
+```
+
+Use the `'AffectedState'` proof guarantee to verify the resulting balances.
+If an execution-proof wait returns `ExecutionNotProved`, reconcile the
+retained attempt with `verifiedTransitionReceipt(intent.currentAttempt)`.
+That outcome is separate from a definite witness refusal.
+
+The callback receives the legacy pair if Rust needs to switch forms. Store
+that pair alongside the original and resolve the callback only after the
+write succeeds. A throw or rejection surfaces as a persistence error. The
+intent retains the same pair as `currentAttempt` and retries the callback
+on the next submission.
+For a batch, `await intent.attempts()` returns copies of all signed pairs
+retained by Rust. Use `await intent.submitWithBeforeFallbackSend(persistAttempt)`
+to persist the legacy fallback. A persistence failure has `isRetriable === true`.
+Retry the same method to persist the same attempt before it is sent.
+
+`WasmSdkError.isWitnessesForbidden` exposes the SDK's
+classification for raw sends. To let Rust handle a legacy retry for a
+transition with one identity signature, use `signIdentityTransition` and
+`submitWithBeforeFallbackSend`. Pass `0n` for `verifiedMaxWitnessBytes` only
+when the network's verified limit is zero.
+
+### Subscribing to state transitions
+
+From protocol version 16, `subscribeToEvents(filters, options?)` streams the committed state transitions that match any of 1 to 16 filters, block by block. It resolves once the first stream is open, to a `StateTransitionSubscription`:
+
+```js
+const subscription = await client.subscribeToEvents([
+  { type: 'documents', dataContractId, documentTypeName: 'note', actions: [{ action: 'create' }] },
+  { type: 'addresses', addresses: [platformAddress], role: 'sender' },
+], { fromBlockHeight: savedResumeHeight }); // a bigint, or leave it out for a live start
+
+try {
+  for (;;) {
+    const event = await subscription.next();
+    if (event === undefined) break; // closed
+    if (event.type === 'stateTransition') {
+      handle(event.blockHeight, event.stateTransitionHash, event.stateTransition, event.stateTransitionBytes);
+    } else if (event.type === 'checkpoint') {
+      save(subscription.resumeHeight); // event.blockHeight + 1
+    } // 'interrupted': read what you watch another way until 'resumed'
+  }
+} finally {
+  save(subscription.resumeHeight);
+  subscription.free();
+}
+```
+
+- `next()` resolves `undefined` once the subscription is closed, by `close()` or by freeing it, including a `next()` that was waiting. It rejects with a `WasmSdkError` when the subscription cannot continue, and every later call rejects too. Calls made while one waits settle in the order they were made.
+- `resumeHeight` (a bigint) is the height to pass as `fromBlockHeight` after a restart. It never goes down and stays readable after a close or an error, until the object is freed.
+- Filters and options are plain objects and are checked before anything is sent; their full TypeScript types are `StateTransitionFilter` and `SubscribeToEventsOptions`. Where clauses take the format `getDocuments` takes. Options left out keep the Rust SDK's defaults.
+- Only transitions that executed successfully are delivered. With proofs on (the default) each executed in the block the quorum signed at `blockHeight`; `matchedFilters` and `matchedBatchPositions` are the node's word, not proved. Delivery is at least once: key what you do by `blockHeight` and `stateTransitionHash`.
+- Until the network is proven to run protocol version 16, `subscribeToEvents` rejects with a `ProtocolVersionNotActive` error and opens no stream.
 
 ### Giving up a DPNS name
 

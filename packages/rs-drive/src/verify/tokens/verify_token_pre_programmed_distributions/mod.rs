@@ -1,4 +1,5 @@
 mod v0;
+mod v1;
 
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
@@ -35,6 +36,11 @@ impl Drive {
     /// - `Error::Drive(DriveError::UnknownVersionMismatch)` if the platform version is unsupported.
     /// - `Error::Proof(ProofError::WrongElementCount)` if the number of elements in the proof is incorrect.
     /// - `Error::Proof(ProofError::InvalidSumItemValue)` if the element does not represent a valid sum item.
+    ///
+    /// # Versions
+    /// - 0: refuses the proof of a token one of whose recipients has claimed, as the proof also
+    ///   carries the token's last-claim tree, whose key is not a release time.
+    /// - 1: verifies the same proof and leaves the last-claim tree's items out of the result.
     pub fn verify_token_pre_programmed_distributions<
         T: FromIterator<(TimestampMillis, D)>,
         D: FromIterator<(Identifier, TokenAmount)>,
@@ -61,9 +67,17 @@ impl Drive {
                 verify_subset_of_proof,
                 platform_version,
             ),
+            1 => Self::verify_token_pre_programmed_distributions_v1(
+                proof,
+                token_id,
+                start_at,
+                limit,
+                verify_subset_of_proof,
+                platform_version,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "verify_token_pre_programmed_distributions".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }
@@ -104,7 +118,7 @@ mod tests {
 
         assert!(
             matches!(result, Err(Error::Drive(DriveError::UnknownVersionMismatch { method, known_versions, received }))
-                if method == "verify_token_pre_programmed_distributions" && known_versions == vec![0] && received == 255
+                if method == "verify_token_pre_programmed_distributions" && known_versions == vec![0, 1] && received == 255
             )
         );
     }

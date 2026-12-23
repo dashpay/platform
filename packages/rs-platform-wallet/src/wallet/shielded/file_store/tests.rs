@@ -179,7 +179,7 @@ fn should_drop_a_private_contact_payment_with_its_record() {
             .collect::<Vec<_>>(),
         vec![(other, [4; 32])]
     );
-    store.purge_all_subwallets().unwrap();
+    store.purge_wallet(other.wallet_id).unwrap();
     assert!(store.private_contact_payments.is_empty());
     drop(store);
     let _ = std::fs::remove_file(&path);
@@ -788,7 +788,7 @@ fn purge_clears_durable_redrive_rows_but_tree_reset_does_not() {
     }
     {
         let mut store = fixtures::open_store(&path);
-        store.purge_all_subwallets().unwrap();
+        store.purge_wallet(id_b.wallet_id).unwrap();
         assert!(store.pending_redrives(id_b).unwrap().is_empty());
     }
     {
@@ -908,6 +908,36 @@ fn tree_size_tracks_leaf_count_across_reload() {
     let _ = std::fs::remove_file(&path);
 
     assert_eq!(size, N);
+}
+
+#[test]
+fn should_leave_the_tree_whole_when_a_reset_fails_half_way() {
+    let path = temp_tree_path("reset_fails");
+    let mut store = fixtures::open_store(&path);
+    for leaf in 1..=6u8 {
+        store.append_commitment(&[leaf; 32], true).unwrap();
+    }
+    store.checkpoint_tree(6).unwrap();
+    let anchor = store.tree_anchor().unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER refuse BEFORE DELETE ON commitment_tree_shards
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .unwrap();
+
+    assert!(store.reset_commitment_tree().is_err());
+    drop(store);
+    let mut store = fixtures::open_store(&path);
+    assert_eq!(store.tree_size().unwrap(), 6);
+    assert_eq!(store.tree_anchor().unwrap(), anchor);
+    assert!(store.witness_at_depth(0, 0).unwrap().is_some());
+
+    conn.execute_batch("DROP TRIGGER refuse;").unwrap();
+    store.reset_commitment_tree().unwrap();
+    assert_eq!(store.tree_size().unwrap(), 0);
+    drop(store);
+    let _ = std::fs::remove_file(&path);
 }
 
 #[test]
@@ -1119,7 +1149,6 @@ fn should_keep_a_journal_record_until_it_is_discharged() {
     assert!(store.pending_redrives(id).unwrap().is_empty());
     store.purge_subwallet(id).unwrap();
     store.purge_wallet(wallet_id).unwrap();
-    store.purge_all_subwallets().unwrap();
     drop(store);
     let mut store = fixtures::open_store(&path);
     assert!(store
@@ -1425,7 +1454,7 @@ fn should_raise_the_balance_change_signal_on_every_balance_mutation() {
     assert_raised("mark_spent");
     store.set_last_synced_note_index(id, 7).unwrap();
     assert_raised("set_last_synced_note_index");
-    store.restore_balance_metadata(id, 9, true, false);
+    store.restore_balance_metadata(id, 9, true, false).unwrap();
     assert_raised("restore_balance_metadata");
     store.purge_subwallet(id).unwrap();
     assert_raised("purge_subwallet");
@@ -1435,8 +1464,8 @@ fn should_raise_the_balance_change_signal_on_every_balance_mutation() {
     assert_raised("purge_wallet");
     store.save_note(id, &note(3, 50)).unwrap();
     assert_raised("save_note");
-    store.purge_all_subwallets().unwrap();
-    assert_raised("purge_all_subwallets");
+    store.rewind_scan_positions();
+    assert_raised("rewind_scan_positions");
 
     let _ = store.local_account_balance(id).unwrap();
     let _ = store.get_unspent_notes(id).unwrap();

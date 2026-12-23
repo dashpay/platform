@@ -538,6 +538,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             wallets.insert(wallet_id, Arc::clone(&platform_wallet));
             wallets
         });
+        // The manager holds a wallet: the resume loop runs from here on.
+        self.resume_pending_operations();
         #[cfg(feature = "shielded")]
         self.restore_private_payments_configured_since(&platform_wallet)
             .await;

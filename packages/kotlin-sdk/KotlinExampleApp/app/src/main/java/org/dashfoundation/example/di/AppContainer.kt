@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.example.services.shielded.asWalletDrainWallet
@@ -176,7 +177,7 @@ class AppContainer(private val context: Context) {
         org.dashfoundation.dashsdk.services.PlatformBalanceSyncService(database)
 
     /** Shielded (Orchard) sync state reflected to the UI (A-M4). */
-    val shieldedService = org.dashfoundation.dashsdk.services.ShieldedService(database)
+    val shieldedService = org.dashfoundation.dashsdk.services.ShieldedService()
 
     private var spvOverlayJob: kotlinx.coroutines.Job? = null
     private var rebindJob: kotlinx.coroutines.Job? = null
@@ -194,6 +195,9 @@ class AppContainer(private val context: Context) {
                 val activatedManager = walletManagerStore.activate(sdk.network, sdk)
                 // The manager now serves the SDK its SPV quorum keys.
                 appState.refreshQuorumSource()
+                // Rust starts every manager with streaming off: apply the
+                // saved preference before its sync loops start the watch.
+                applyStreamPlatformAddresses(activatedManager)
                 // Open the shielded store before any wallet is loaded or
                 // created: this app's persister keeps the private contact
                 // request scan state, so Rust holds every wallet published
@@ -258,6 +262,41 @@ class AppContainer(private val context: Context) {
                         isSyncing = p.isSyncing,
                     ).takeIf { p.isSyncing },
                 )
+            }
+        }
+    }
+
+    /**
+     * Held while the stream preference is applied to a manager, so the last
+     * change is the one each manager keeps.
+     */
+    private val streamPreferenceLock = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * Save the Sync tab's "Stream platform addresses" preference and apply
+     * it to the active manager.
+     */
+    fun setStreamPlatformAddresses(enabled: Boolean) {
+        appState.setStreamPlatformAddresses(enabled)
+        val manager = walletManagerStore.activeManager.value ?: return
+        applicationScope.launch { applyStreamPlatformAddresses(manager) }
+    }
+
+    /**
+     * Set [manager]'s platform address streaming to the saved preference,
+     * read under [streamPreferenceLock] so the latest pick wins. A failure is
+     * logged: the manager keeps polling, which is the default.
+     */
+    private suspend fun applyStreamPlatformAddresses(
+        manager: org.dashfoundation.dashsdk.wallet.PlatformWalletManager,
+    ) {
+        streamPreferenceLock.withLock {
+            try {
+                manager.setStreamPlatformAddresses(appState.streamPlatformAddresses.value)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w(TAG, "Failed to apply the platform address streaming preference", e)
             }
         }
     }
@@ -475,7 +514,7 @@ class AppContainer(private val context: Context) {
         try {
             if (dataStore.data.first()[ONCE_PER_IDENTITY_BACKFILL_DONE] == true) return
             val contracts = database.dataContractDao().observeWithTokens().first()
-            val filled = org.dashfoundation.example.services.tokens.TokenMaterializer
+            val filled = org.dashfoundation.dashsdk.persistence.tokens.TokenMaterializer
                 .backfillOncePerIdentityDistributions(contracts, database.tokenDao())
             dataStore.edit { it[ONCE_PER_IDENTITY_BACKFILL_DONE] = true }
             android.util.Log.i(TAG, "Backfilled $filled once-per-identity token blocks")
@@ -496,7 +535,7 @@ class AppContainer(private val context: Context) {
     private suspend fun rederiveTokenRules() {
         try {
             val contracts = database.dataContractDao().observeWithTokens().first()
-            val rewritten = org.dashfoundation.example.services.tokens.TokenMaterializer
+            val rewritten = org.dashfoundation.dashsdk.persistence.tokens.TokenMaterializer
                 .rederiveRules(contracts, database.tokenDao())
             if (rewritten > 0) {
                 android.util.Log.i(TAG, "Re-derived the rules of $rewritten token rows")

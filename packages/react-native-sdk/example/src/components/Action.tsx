@@ -14,13 +14,25 @@
  * press number (`call`) to tell them apart. Each press is also listed as
  * `<call> #<press>` in the bar's in-flight list until it settles
  * (`inflight.tsx`).
+ *
+ * A call whose result is a secret (a mnemonic, a private key) sets `secret`:
+ * a result it resolved with is masked until `<call>-reveal-button` is
+ * pressed, and masked again when the next call ends. Errors are not masked.
+ * A screen drops a shown result for good by changing `clearKey`: the output
+ * empties and the status returns to `idle`, and a press still in flight then
+ * is dropped when it ends (no output, no `onSuccess`), so a late result
+ * cannot bring a cleared secret back. `clearKey` takes effect when the
+ * Action renders again; a screen that clears from a promise callback also
+ * passes `clearEpoch`, a ref it bumps in that same callback, so a press that
+ * settles before that render is dropped too.
  */
-import React, { ReactNode, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import React, { ReactNode, useEffect, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { failureText, successText } from '../format';
 import { useInFlightTracker } from '../inflight';
 import { monospace, usePalette } from '../theme';
 import { Button, Section } from './fields';
+import { IdText } from './identified';
 
 export type ActionStatus = 'idle' | 'running' | 'ok' | 'error';
 
@@ -29,15 +41,27 @@ export function Action<T>({
   note,
   run,
   onSuccess,
+  secret = false,
+  clearKey,
+  clearEpoch,
   children,
 }: {
   /** The SDK function this section calls; the prefix of its testIDs. */
   call: string;
   note?: string;
+  /** Masks the output until revealed: the result is a secret. */
+  secret?: boolean;
   /** Makes the one SDK call. */
   run: () => Promise<T>;
   /** Called with the value of a call that resolved, after it is shown. */
   onSuccess?: (value: T) => void;
+  /** Each change clears the last result and hides it again. */
+  clearKey?: number;
+  /**
+   * Read when a press starts and when it settles: a press during which it
+   * changed is dropped. The screen bumps it at the moment it clears.
+   */
+  clearEpoch?: { readonly current: number };
   children?: ReactNode;
 }) {
   const palette = usePalette();
@@ -48,12 +72,30 @@ export function Action<T>({
     outcome: 'ok' | 'error';
     text: string;
   } | null>(null);
+  const [revealed, setRevealed] = useState(false);
+
+  // Counts clears; a press made before the latest one is dropped when it ends.
+  const clears = useRef(0);
+  const firstClearKey = useRef(clearKey);
+  useEffect(() => {
+    if (clearKey === firstClearKey.current) {
+      return;
+    }
+    firstClearKey.current = clearKey;
+    clears.current += 1;
+    setRevealed(false);
+    setLast(null);
+  }, [clearKey]);
 
   const press = () => {
     presses.current += 1;
     const number = presses.current;
     setInFlight(count => count + 1);
     const settled = track(`${call} #${number}`);
+    const clearsAtPress = clears.current;
+    const epochAtPress = clearEpoch?.current;
+    const cleared = () =>
+      clears.current !== clearsAtPress || clearEpoch?.current !== epochAtPress;
     let promise: Promise<T>;
     try {
       promise = run();
@@ -63,10 +105,18 @@ export function Action<T>({
     promise
       .then(
         value => {
+          if (cleared()) {
+            return;
+          }
+          setRevealed(false);
           setLast({ outcome: 'ok', text: successText(number, value) });
           onSuccess?.(value);
         },
         error => {
+          if (cleared()) {
+            return;
+          }
+          setRevealed(false);
           setLast({ outcome: 'error', text: failureText(number, error) });
         },
       )
@@ -76,6 +126,7 @@ export function Action<T>({
       });
   };
 
+  const masked = secret && !revealed && last?.outcome === 'ok';
   const status: ActionStatus =
     inFlight > 0 ? 'running' : last?.outcome ?? 'idle';
   const statusColor = {
@@ -91,14 +142,26 @@ export function Action<T>({
       <View style={styles.row}>
         <Button testID={`${call}-button`} title={call} onPress={press} />
         <View style={[styles.dot, { backgroundColor: statusColor }]} />
-        <Text
+        <IdText
           testID={`${call}-status`}
           style={[styles.status, { color: statusColor }]}
         >
           {status}
-        </Text>
+        </IdText>
+        {secret && last?.outcome === 'ok' ? (
+          <Pressable
+            testID={`${call}-reveal-button`}
+            accessibilityRole="button"
+            onPress={() => setRevealed(shown => !shown)}
+            style={styles.reveal}
+          >
+            <Text style={{ color: palette.accent }}>
+              {revealed ? 'hide' : 'reveal'}
+            </Text>
+          </Pressable>
+        ) : null}
       </View>
-      <Text
+      <IdText
         testID={`${call}-output`}
         selectable
         style={[
@@ -107,8 +170,8 @@ export function Action<T>({
           last === null ? styles.outputEmpty : null,
         ]}
       >
-        {last?.text ?? ''}
-      </Text>
+        {masked ? '(secret: press reveal to show)' : last?.text ?? ''}
+      </IdText>
     </Section>
   );
 }
@@ -139,5 +202,10 @@ const styles = StyleSheet.create({
   },
   outputEmpty: {
     padding: 0,
+  },
+  reveal: {
+    marginLeft: 'auto',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
   },
 });

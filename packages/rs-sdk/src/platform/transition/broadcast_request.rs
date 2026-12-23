@@ -8,15 +8,24 @@ use dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, WaitForStateTransitionResultRequest,
 };
 
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::{signer::Signer, IdentityPublicKey};
 use dpp::serialization::PlatformSerializable;
-
-use dpp::state_transition::{validate_state_transition_bytes_size, StateTransition};
+use dpp::state_transition::split_form::{
+    validate_broadcast_size, DeclaredWitnessBytes, DecodedStateTransition, RawStateTransition,
+    SplitStateTransition, StateTransitionForm,
+};
+use dpp::state_transition::{
+    validate_state_transition_bytes_size, GetDataContractSecurityLevelRequirementFn,
+    StateTransition, StateTransitionSigningOptions,
+};
 use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
 
+use super::validation::ensure_valid_state_transition_structure;
 use crate::error::Error;
 
-/// Helpers for building requests for the legacy state transition form.
+/// Helpers for building requests for signed legacy transitions and raw transaction/witness pairs.
 ///
 /// ## Example
 ///
@@ -53,7 +62,7 @@ pub trait BroadcastRequestForStateTransition: Send + Debug + Clone {
         &self,
     ) -> Result<BroadcastStateTransitionRequest, Error>;
 
-    /// Builds a proof wait request for the hash of the legacy serialization.
+    /// Builds a proof wait request for the hash of the transaction field alone.
     fn wait_for_state_transition_result_request(
         &self,
     ) -> Result<WaitForStateTransitionResultRequest, Error>;
@@ -74,6 +83,153 @@ impl BroadcastRequestForStateTransition for StateTransition {
     ) -> Result<WaitForStateTransitionResultRequest, Error> {
         Ok(wait_request(self.transaction_id()?))
     }
+}
+
+impl BroadcastRequestForStateTransition for RawStateTransition {
+    fn broadcast_request_for_state_transition(
+        &self,
+    ) -> Result<BroadcastStateTransitionRequest, Error> {
+        let witness = self.witness.clone().unwrap_or_default();
+        if (self.form() == StateTransitionForm::Split) == witness.is_empty() {
+            return Err(Error::InvalidRequest(
+                "a split transaction requires its witness and a legacy transaction forbids one"
+                    .into(),
+            ));
+        }
+        Ok(BroadcastStateTransitionRequest {
+            state_transition: self.transaction.clone(),
+            witness,
+        })
+    }
+
+    fn wait_for_state_transition_result_request(
+        &self,
+    ) -> Result<WaitForStateTransitionResultRequest, Error> {
+        Ok(wait_request(self.id()))
+    }
+}
+
+/// Build the wire request without re-encoding either field. Pruned transactions
+/// can still be looked up by id, but cannot be sent.
+pub fn checked_raw_broadcast_request(
+    raw: &RawStateTransition,
+    platform_version: &PlatformVersion,
+) -> Result<BroadcastStateTransitionRequest, Error> {
+    let request = raw.broadcast_request_for_state_transition()?;
+    validate_broadcast_size(
+        &request.state_transition,
+        &request.witness,
+        platform_version,
+    )?;
+    Ok(request)
+}
+
+/// Decode the signed bytes for state proof verification and local delivery checks.
+/// A missing sidecar cannot be used to reconstruct a pending submission.
+pub fn decode_submission(
+    raw: &RawStateTransition,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, Error> {
+    match raw.decode(None, platform_version)? {
+        DecodedStateTransition::Legacy(transition) => Ok(transition),
+        DecodedStateTransition::Split(SplitStateTransition::V0(split)) if split.witness_present => {
+            Ok(split.transition)
+        }
+        DecodedStateTransition::Split(_) => {
+            Err(Error::InvalidRequest("missing transition witness".into()))
+        }
+    }
+}
+
+/// Maximum witness bytes for signing, or zero to select legacy. A verified
+/// network limit supersedes the default only when the codec is available.
+pub fn witness_limit(verified: Option<u64>, platform_version: &PlatformVersion) -> u64 {
+    if platform_version
+        .dpp
+        .state_transition_serialization_versions
+        .split_form
+        .is_none()
+    {
+        return 0;
+    }
+    verified.unwrap_or_else(|| {
+        if platform_version.consensus.segregated_witness_active {
+            u64::try_from(platform_version.consensus.max_witness_bytes).unwrap_or_default()
+        } else {
+            0
+        }
+    })
+}
+
+/// Sign a transition with one identity signature and no other authorizations.
+/// For documents and shielded bundles use BatchBuilder with its contract and
+/// bundle signers. Keep the returned bytes for every retry and proof wait.
+/// A verified limit overrides the network default. Zero selects legacy.
+pub async fn sign_identity_transition<S: Signer<IdentityPublicKey>>(
+    mut transition: StateTransition,
+    key: &IdentityPublicKey,
+    signer: &S,
+    verified_max_witness_bytes: Option<u64>,
+    platform_version: &PlatformVersion,
+) -> Result<RawStateTransition, Error> {
+    let limit = witness_limit(verified_max_witness_bytes, platform_version);
+    if limit == 0 {
+        return sign_legacy_identity_transition(transition, key, signer, platform_version).await;
+    }
+    // A single identity signature is the only slot this helper authorizes.
+    let declared = DeclaredWitnessBytes {
+        has_identity_key_slot: true,
+        ..Default::default()
+    }
+    .total(Some(key.key_type()))?;
+    if declared > limit {
+        return Err(Error::InvalidRequest(
+            "transition exceeds the verified block witness limit".into(),
+        ));
+    }
+    let requirement = None::<GetDataContractSecurityLevelRequirementFn>;
+    transition
+        .sign_external_split(
+            key,
+            signer,
+            requirement,
+            StateTransitionSigningOptions::default(),
+            platform_version,
+        )
+        .await?;
+    ensure_valid_state_transition_structure(&transition, platform_version)?;
+    let raw = RawStateTransition::split(&transition, Some(key.key_type()), platform_version)?;
+    if raw
+        .witness
+        .as_ref()
+        .is_some_and(|bytes| bytes.len() as u64 > limit)
+    {
+        return Err(Error::InvalidRequest(
+            "transition exceeds the verified block witness limit".into(),
+        ));
+    }
+    checked_raw_broadcast_request(&raw, platform_version)?;
+    Ok(raw)
+}
+
+pub(super) async fn sign_legacy_identity_transition<S: Signer<IdentityPublicKey>>(
+    mut transition: StateTransition,
+    key: &IdentityPublicKey,
+    signer: &S,
+    platform_version: &PlatformVersion,
+) -> Result<RawStateTransition, Error> {
+    transition
+        .sign_external(
+            key,
+            signer,
+            None::<GetDataContractSecurityLevelRequirementFn>,
+        )
+        .await?;
+    ensure_valid_state_transition_structure(&transition, platform_version)?;
+    Ok(RawStateTransition {
+        transaction: checked_broadcast_request(&transition, platform_version)?.state_transition,
+        witness: None,
+    })
 }
 
 /// The legacy broadcast request for `transition`, refused with the typed
@@ -123,30 +279,47 @@ impl<'a> TransitionSubmission<'a> {
         self.id
     }
 
-    pub(super) fn wait_request_v1(&self) -> WaitForStateTransitionResultRequest {
-        WaitForStateTransitionResultRequest {
-            version: Some(Version::V1(WaitForStateTransitionResultRequestV1 {
-                state_transition_hash: self.id.to_vec(),
-                prove: true,
-                request_user_balance: false,
-                prove_state_before_block: false,
-            })),
-        }
-    }
-
-    pub(super) fn wait_request(&self) -> WaitForStateTransitionResultRequest {
-        wait_request(self.id)
+    /// The version 1 wait, which a node serves from protocol version 16 for every kind of
+    /// state transition, with the receipt of the transaction's inclusion. With
+    /// `prove_state_before_block` it also asks for the proof of the transition's keys at the
+    /// block before the one that executed it. Only the mock and the tests build it from a
+    /// submission; the SDK's own waits build it from the wait policy.
+    #[cfg(any(test, feature = "mocks"))]
+    pub(super) fn wait_request_v1(
+        &self,
+        prove_state_before_block: bool,
+    ) -> WaitForStateTransitionResultRequest {
+        wait_request_v1(self.id, prove_state_before_block)
     }
 }
 
-fn wait_request(id: [u8; 32]) -> WaitForStateTransitionResultRequest {
+/// The version 1 wait for the transaction `id` names.
+pub(super) fn wait_request_v1(
+    id: [u8; 32],
+    prove_state_before_block: bool,
+) -> WaitForStateTransitionResultRequest {
+    WaitForStateTransitionResultRequest {
+        version: Some(Version::V1(WaitForStateTransitionResultRequestV1 {
+            state_transition_hash: id.to_vec(),
+            prove: true,
+            request_user_balance: false,
+            prove_state_before_block,
+        })),
+    }
+}
+
+/// The version 0 wait for the transaction `id` names.
+pub(super) fn wait_request(id: [u8; 32]) -> WaitForStateTransitionResultRequest {
     WaitForStateTransitionResultRequest {
         version: Some(Version::V0(WaitForStateTransitionResultRequestV0 {
             state_transition_hash: id.to_vec(),
             prove: true,
             // A proof of an owned, fee-paying transition carries the owner's balance itself.
             request_user_balance: false,
-            // The SDK does not read the state before the block yet.
+            // The SDK waits with version 0 only below protocol version 16, where no node
+            // proves the state before a block, so it does not ask for it. A node sends that
+            // state only beside the receipt that proves the transition is in the block, and
+            // `wait_with_verifier` refuses an answer that carries the state without the receipt.
             prove_state_before_block: false,
         })),
     }

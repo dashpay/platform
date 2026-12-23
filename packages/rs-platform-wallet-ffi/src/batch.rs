@@ -75,10 +75,7 @@ pub fn pending_batch_to_json(batch: &PendingBatch) -> Value {
         attempts: batch
             .attempts
             .iter()
-            .map(|attempt| BatchIntentAttempt {
-                id: attempt.id,
-                form: attempt.form(),
-            })
+            .map(|attempt| BatchIntentAttempt { raw: attempt.raw() })
             .collect(),
         state,
     });
@@ -338,6 +335,54 @@ fn lookup_error(error: PlatformWalletError) -> PlatformWalletFFIResult {
         PlatformWalletFFIResultCode::ErrorPendingBatchLookup,
         error.to_string(),
     )
+}
+
+/// Resend the exact attempt stored by the wallet without signing. The returned
+/// record can still be unresolved. Free the JSON with `platform_wallet_string_free`.
+/// On failure, consult the pending records before making any further submission.
+///
+/// # Safety
+/// Both ids must point to 32 readable bytes. The output slot must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_batch_retry_pending(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    intent_id: *const u8,
+    out_result_json: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    let class = pending_batch_recovery_failure_payment_class();
+    let result = catch_panic_to_code(
+        "retry pending batch",
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        Some(class),
+        "Do not sign again until resolved.",
+        || {
+            check_ptr!(out_result_json);
+            *out_result_json = ptr::null_mut();
+            check_ptr!(identity_id);
+            check_ptr!(intent_id);
+            unwrap_result_or_return!(ensure_not_on_runtime("retry pending batch"));
+            let identity_id = unwrap_result_or_return!(read_identifier(identity_id));
+            let intent_id = *intent_id.cast::<[u8; 32]>();
+            let wallet = unwrap_option_or_return!(
+                PLATFORM_WALLET_STORAGE.with_item(wallet_handle, Clone::clone)
+            );
+            let batch = unwrap_result_or_return!(block_on_worker(async move {
+                let store = wallet.pending_batch_store()?;
+                wallet
+                    .identity()
+                    .retry_pending_batch(&identity_id, intent_id, &*store)
+                    .await
+            }));
+            unwrap_result_or_return!(write_json(out_result_json, &pending_batch_to_json(&batch)));
+            PlatformWalletFFIResult::ok()
+        },
+    );
+    if result.code == PlatformWalletFFIResultCode::Success {
+        result
+    } else {
+        result.with_payment_class(class)
+    }
 }
 
 /// Reconcile a stored batch by proof, without signing or broadcasting. Call only after

@@ -1489,6 +1489,7 @@ mod tests {
             BlockProvingBudget, MAX_PROVED_BYTES_PER_BLOCK,
         };
         use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
+        use dapi_grpc::platform::v0::tenderdash_block_proof::BlockId as ProofBlockId;
         use dpp::address_funds::PlatformAddress;
         use dpp::dash_to_credits;
         use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -1520,11 +1521,14 @@ mod tests {
         use dpp::state_transition::proof_result::EntryState;
         use dpp::state_transition::proof_result::StateTransitionProofResult;
         use dpp::state_transition::proof_result::{StateEntry, StateKey};
+        use dpp::state_transition::split_form::RawStateTransition;
         use dpp::state_transition::StateTransition;
         use dpp::system_data_contracts::load_system_data_contract;
         use dpp::util::hash::hash_single;
+        use dpp::version::mocks::v8_test::TEST_PLATFORM_V8;
         use drive::drive::Drive;
         use drive::verify::grovedb_proof_envelope::require_supported_grovedb_proof_envelope;
+        use drive_proof_verifier::block_proof::block_id_hash;
         use rand::rngs::StdRng;
         use rand::SeedableRng;
         use simple_signer::signer::SimpleSigner;
@@ -1807,6 +1811,26 @@ mod tests {
             assert_eq!(proof.after.metadata.height, 2);
             assert_eq!(proof.after.metadata.time_ms, SECOND_BLOCK_TIME_MS);
 
+            // Each side names its block by the hash a client derives from the id of that
+            // block: the hash it compares with a wait's transaction receipt, whose block
+            // proof carries the id as Tenderdash serves it. Every block here is finalized
+            // with the same id.
+            let finalized = finalize_block_request(String::new(), [0; 32], 2, 0)
+                .block_id
+                .expect("the finalize request names its block");
+            let parts = finalized
+                .part_set_header
+                .expect("the block id has its part set header");
+            let named_by_a_client = block_id_hash(&ProofBlockId {
+                hash: finalized.hash,
+                part_set_total: parts.total,
+                part_set_hash: parts.hash,
+                state_id: finalized.state_id,
+            })
+            .expect("the block id is hashed");
+            assert_eq!(proof.after.proof.block_id_hash, named_by_a_client);
+            assert_eq!(proof.before.proof.block_id_hash, named_by_a_client);
+
             // And verifies against the state that block left
             let (root_before, sender_before, recipient_before) =
                 transfer_balances_in(&registered, &proof.before.proof.grovedb_proof);
@@ -2078,8 +2102,8 @@ mod tests {
             }
         }
 
-        /// A registered batch of two items, whose kind is decoded and not proved: a wait
-        /// answers a batch of several items with no state before its block.
+        /// A registered batch of two items, which is decoded and not proved: the network's
+        /// version takes one item per batch, so no proof is made of a batch of several.
         fn registered_batch_of_two_items(
             platform: &TempPlatform<MockCoreRPCLike>,
             n: u8,
@@ -2134,8 +2158,8 @@ mod tests {
                 .register(hash_single(&transfer), LEASE)
                 .expect("expected to register");
 
-            // Three registered batches of two items, each decoded to learn that its kind is
-            // not proved, come before the transfer
+            // Three registered batches of two items, each decoded to learn that it is not
+            // proved, come before the transfer
             let mut block = (1..=3)
                 .map(|n| registered_batch_of_two_items(&platform, n))
                 .collect::<Vec<_>>();
@@ -2356,6 +2380,39 @@ mod tests {
                 .all(|entry| matches!(entry.state, EntryState::Value(_))));
         }
 
+        #[test]
+        fn should_prove_the_state_before_a_registered_committed_split_update() {
+            let mut platform = platform();
+            let alice = sender(&mut platform, 238);
+            let app = FullAbciApplication::new(&platform.platform);
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None).unwrap();
+            let mut state = (**platform.state.load()).clone();
+            state.set_current_protocol_version_in_consensus(TEST_PLATFORM_V8.protocol_version);
+            platform.state.store(Arc::new(state));
+
+            let update = StateTransition::IdentityUpdate(
+                IdentityUpdateTransitionV0 {
+                    identity_id: alice.identity.id(),
+                    revision: 1,
+                    disable_public_keys: vec![0],
+                    signature: vec![7; 65].into(),
+                    ..Default::default()
+                }
+                .into(),
+            );
+            let raw = RawStateTransition::split(&update, None, &TEST_PLATFORM_V8).unwrap();
+            let hash = raw.id();
+            platform
+                .state_transition_execution_proofs
+                .register(hash, LEASE)
+                .unwrap();
+            let pending =
+                platform.prove_registered_state_transitions_before_block(&[raw.transaction]);
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].hash(), hash);
+            assert!(!pending[0].before_grovedb_proof().is_empty());
+        }
+
         #[tokio::test]
         async fn should_prove_the_state_before_a_registered_batch_of_one_item() {
             let platform = platform();
@@ -2400,16 +2457,29 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn should_not_prove_the_state_before_a_registered_batch_of_several_items() {
+        async fn should_not_prove_a_registered_batch_of_several_items_while_a_batch_takes_one() {
             let platform = platform();
             let app = FullAbciApplication::new(&platform.platform);
+            let platform_version = PlatformVersion::latest();
 
             finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
                 .expect("the first block must finalize");
 
-            // A wait answers a batch of several items with no state before its block, so
-            // proving one would be for nobody
-            let (_, raw) = registered_preorder_creates(&platform, 2);
+            // The network's version takes one item per batch: a batch of several does not
+            // execute, and the prover makes no proof of one. The pair of such a batch is
+            // proved at a version that takes it, which
+            // `tests/atomic_batch_replay.rs` runs a block at
+            assert_eq!(
+                platform_version
+                    .system_limits
+                    .max_transitions_in_documents_batch,
+                1
+            );
+            let (batch, raw) = registered_preorder_creates(&platform, 2);
+            assert!(
+                !Drive::state_transition_proof_has_fixed_keys(&batch, platform_version)
+                    .expect("expected the prover to answer")
+            );
 
             assert!(platform
                 .prove_registered_state_transitions_before_block(&[raw])

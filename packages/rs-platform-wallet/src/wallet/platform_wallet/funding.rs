@@ -2,14 +2,57 @@ use super::*;
 use crate::WalletResult;
 
 impl PlatformWallet {
-    async fn shielded_shield_plan_for_account(
+    /// The shield plan of `payment_account` from the balances the wallet holds.
+    ///
+    /// `kinds` says whether the `P2pqkh` addresses the wallet holds in the account, with the
+    /// credits the last proof for each showed, are candidates beside the `P2pkh` ones. They
+    /// are only where the network and this SDK have the address type.
+    ///
+    /// `signs_for`, when given, leaves out a `P2pqkh` address it answers `false` for: the
+    /// shield passes its signer, which was made from the addresses the wallet held before the
+    /// shield waited for its turn, so an address derived and funded meanwhile is not chosen
+    /// and then left unsigned after the proof.
+    ///
+    /// # Errors
+    /// A failure to learn the network's version is a refusal before dispatch: nothing has
+    /// been fetched, proved or sent by then.
+    pub(super) async fn shielded_shield_plan_for_account(
         &self,
         payment_account: u32,
+        kinds: ShieldInputKinds,
+        signs_for: Option<&(dyn Fn(&PlatformAddress) -> bool + Sync)>,
     ) -> WalletResult<ShieldedShieldInputPlan> {
-        let wallet_manager = self.wallet_manager().read().await;
-        let wallet_info = wallet_manager
-            .get_wallet_info(&self.wallet_id())
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?;
+        // Both kinds of balance are read under one hold of the wallet's ledger, which
+        // a transition's reconciliation writes both under: a transfer between the wallet's
+        // own addresses of the two kinds is counted on one side only. Whether the network
+        // has the `P2pqkh` type may have to be asked of it, which is not done under the
+        // lock: when the account turns out to hold a funded `P2pqkh` address, the lock is
+        // given up, the question is asked once, and both kinds are read again.
+        let mut p2pqkh_active = match kinds {
+            ShieldInputKinds::P2pkhOnly => Some(false),
+            ShieldInputKinds::WithHeldP2pqkh => None,
+        };
+        let (wallet_info, p2pqkh_candidates) = loop {
+            let wallet_info = self.ledger().read().await?;
+            let funded = match p2pqkh_active {
+                Some(false) => Vec::new(),
+                _ => self.platform().funded_p2pqkh_addresses(payment_account),
+            };
+            if funded.is_empty() || p2pqkh_active.is_some() {
+                let held: Vec<_> = funded
+                    .into_iter()
+                    .filter(|(address, _, _)| signs_for.is_none_or(|signs_for| signs_for(address)))
+                    .collect();
+                break (wallet_info, held);
+            }
+            drop(wallet_info);
+            p2pqkh_active = Some(
+                self.platform()
+                    .p2pqkh_addresses_active()
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?,
+            );
+        };
         let account = ChildIndex::new(payment_account)
             .ok()
             .and_then(|index| {
@@ -39,9 +82,18 @@ impl PlatformWallet {
                 let balance = account.address_credit_balance(&p2pkh);
                 (balance > 0).then_some((PlatformAddress::P2pkh(p2pkh.to_bytes()), balance))
             })
+            .chain(
+                p2pqkh_candidates
+                    .iter()
+                    .map(|(address, balance, _)| (*address, *balance)),
+            )
+            .collect();
+        let p2pqkh_key_types = p2pqkh_candidates
+            .into_iter()
+            .map(|(address, _, key_type)| (address, key_type))
             .collect();
 
-        plan_shield_inputs(candidates, self.sdk().version())
+        plan_shield_inputs_of_key_types(candidates, &p2pqkh_key_types, self.sdk().version())
     }
 
     /// Return a cached capacity snapshot for shielding from one Platform
@@ -51,7 +103,7 @@ impl PlatformWallet {
         payment_account: u32,
     ) -> WalletResult<ShieldedShieldPreflight> {
         Ok(self
-            .shielded_shield_plan_for_account(payment_account)
+            .shielded_shield_plan_for_account(payment_account, ShieldInputKinds::P2pkhOnly, None)
             .await?
             .preflight)
     }
@@ -61,12 +113,11 @@ impl PlatformWallet {
     ///
     /// Admitted for its whole run: a handle to a wallet removed, or re-created under the same id,
     /// since it was taken is refused with [`PlatformWalletError::WalletRemovedBeforeSend`], and one
-    /// whose keys are not bound on `coordinator`, or were bound before its last Clear, with
-    /// [`PlatformWalletError::ShieldedNotBound`], before anything is read, signed or sent. The call
-    /// takes the wallet generation's lifecycle gate and `coordinator`'s operation admission itself
-    /// and holds them until it returns, and takes the wallet's shielded configuration lock for its
-    /// binding check, so a caller must hold none of them: a removal or a Clear queued in between
-    /// would deadlock it.
+    /// whose keys are not bound on `coordinator` with [`PlatformWalletError::ShieldedNotBound`],
+    /// before anything is read, signed or sent. The call takes the wallet generation's lifecycle
+    /// gate itself and holds it until it returns, and takes the wallet's shielded configuration
+    /// lock for its binding check, so a caller must hold neither: a removal queued in between would
+    /// deadlock it.
     pub async fn shielded_shield_from_account<S, P>(
         &self,
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
@@ -84,6 +135,7 @@ impl PlatformWallet {
             coordinator,
             shielded_account,
             payment_account,
+            ShieldInputKinds::P2pkhOnly,
             None,
             amount,
             [0u8; 36], // empty memo
@@ -106,12 +158,11 @@ impl PlatformWallet {
     ///
     /// Admitted for its whole run: a handle to a wallet removed, or re-created under the same id,
     /// since it was taken is refused with [`PlatformWalletError::WalletRemovedBeforeSend`], and one
-    /// whose keys are not bound on `coordinator`, or were bound before its last Clear, with
-    /// [`PlatformWalletError::ShieldedNotBound`], before anything is read, signed or sent. The call
-    /// takes the wallet generation's lifecycle gate and `coordinator`'s operation admission itself
-    /// and holds them until it returns, and takes the wallet's shielded configuration lock for its
-    /// binding check, so a caller must hold none of them: a removal or a Clear queued in between
-    /// would deadlock it.
+    /// whose keys are not bound on `coordinator` with [`PlatformWalletError::ShieldedNotBound`],
+    /// before anything is read, signed or sent. The call takes the wallet generation's lifecycle
+    /// gate itself and holds it until it returns, and takes the wallet's shielded configuration
+    /// lock for its binding check, so a caller must hold neither: a removal queued in between would
+    /// deadlock it.
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_shield_from_account_to_recipient<S, P>(
         &self,
@@ -140,6 +191,7 @@ impl PlatformWallet {
             coordinator,
             shielded_account,
             payment_account,
+            ShieldInputKinds::P2pkhOnly,
             Some(recipient),
             amount,
             memo,
@@ -150,11 +202,12 @@ impl PlatformWallet {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn shielded_shield_from_account_impl<S, P>(
+    pub(super) async fn shielded_shield_from_account_impl<S, P>(
         &self,
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
         shielded_account: u32,
         payment_account: u32,
+        kinds: ShieldInputKinds,
         recipient: Option<grovedb_commitment_tree::PaymentAddress>,
         amount: u64,
         memo: [u8; 36],
@@ -175,9 +228,16 @@ impl PlatformWallet {
             self.admit_single_flight_shielded_spend(coordinator).await?;
 
         let inputs = self
-            .shielded_shield_plan_for_account(payment_account)
+            .shielded_shield_plan_for_account(
+                payment_account,
+                kinds,
+                Some(&|address| signer.can_sign_with(address)),
+            )
             .await?
             .select_inputs(amount)?;
+        // Before the proof is paid for: an operation sent with an unknown outcome may still spend
+        // from these addresses, with the nonce the shield would sign.
+        self.platform().ensure_no_pending_spend(inputs.keys())?;
 
         let keyset = {
             let guard = self.shielded().keys.read().await;
@@ -247,12 +307,11 @@ impl PlatformWallet {
     ///
     /// Admitted for its whole run: a handle to a wallet removed, or re-created under the same id,
     /// since it was taken is refused with [`PlatformWalletError::WalletRemovedBeforeSend`], and one
-    /// whose keys are not bound on `coordinator`, or were bound before its last Clear, with
-    /// [`PlatformWalletError::ShieldedNotBound`], before anything is read, signed or sent. The call
-    /// takes the wallet generation's lifecycle gate and `coordinator`'s operation admission itself
-    /// and holds them until it returns, and takes the wallet's shielded configuration lock for its
-    /// binding check, so a caller must hold none of them: a removal or a Clear queued in between
-    /// would deadlock it.
+    /// whose keys are not bound on `coordinator` with [`PlatformWalletError::ShieldedNotBound`],
+    /// before anything is read, signed or sent. The call takes the wallet generation's lifecycle
+    /// gate itself and holds it until it returns, and takes the wallet's shielded configuration
+    /// lock for its binding check, so a caller must hold neither: a removal queued in between would
+    /// deadlock it.
     pub async fn shielded_shield_from_identity<S, P>(
         &self,
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
@@ -285,12 +344,11 @@ impl PlatformWallet {
     ///
     /// Admitted for its whole run: a handle to a wallet removed, or re-created under the same id,
     /// since it was taken is refused with [`PlatformWalletError::WalletRemovedBeforeSend`], and one
-    /// whose keys are not bound on `coordinator`, or were bound before its last Clear, with
-    /// [`PlatformWalletError::ShieldedNotBound`], before anything is read, signed or sent. The call
-    /// takes the wallet generation's lifecycle gate and `coordinator`'s operation admission itself
-    /// and holds them until it returns, and takes the wallet's shielded configuration lock for its
-    /// binding check, so a caller must hold none of them: a removal or a Clear queued in between
-    /// would deadlock it.
+    /// whose keys are not bound on `coordinator` with [`PlatformWalletError::ShieldedNotBound`],
+    /// before anything is read, signed or sent. The call takes the wallet generation's lifecycle
+    /// gate itself and holds it until it returns, and takes the wallet's shielded configuration
+    /// lock for its binding check, so a caller must hold neither: a removal queued in between would
+    /// deadlock it.
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_shield_from_identity_to_recipient<S, P>(
         &self,
@@ -354,8 +412,7 @@ impl PlatformWallet {
             self.admit_single_flight_shielded_spend(coordinator).await?;
 
         let identity = {
-            let wm = self.wallet_manager().read().await;
-            let info = wm.get_wallet_info(&self.wallet_id()).ok_or_else(|| {
+            let info = self.ledger().read().await.map_err(|_| {
                 PlatformWalletError::WalletNotFound(
                     "Wallet info not found in wallet manager".to_string(),
                 )
@@ -397,9 +454,10 @@ impl PlatformWallet {
             .await?;
 
         {
-            let mut wm = self.wallet_manager().write().await;
-            let managed = wm
-                .get_wallet_info_mut(&self.wallet_id())
+            let mut state = self.ledger().write().await;
+            let managed = state
+                .as_mut()
+                .ok()
                 .and_then(|info| info.identity_manager.managed_identity_mut(identity_id));
             if let Some(managed) = managed {
                 new_balance = managed.persist_confirmed_balance(

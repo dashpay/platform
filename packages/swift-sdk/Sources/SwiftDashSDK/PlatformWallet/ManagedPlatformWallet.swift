@@ -7,20 +7,29 @@ import DashSDKFFI
 /// and lock-free balance reads.
 ///
 /// `@unchecked Sendable`: the only instance state is an immutable
-/// `Handle` (UInt64) and an immutable 32-byte `walletId`. All mutable
-/// state lives behind the Rust-side `Arc<RwLock<WalletManager<...>>>`,
-/// which is already thread-safe. Making the class Sendable lets call
-/// sites `await` async FFI methods from `@MainActor` contexts without
-/// having to juggle `Task.detached { ... }` wrappers.
+/// `Handle` (UInt64), an immutable 32-byte `walletId` and a weak
+/// `manager` reference written once at `init` (weak loads are atomic).
+/// All mutable state lives behind the Rust-side
+/// `Arc<RwLock<WalletManager<...>>>`, which is already thread-safe. Making
+/// the class Sendable lets call sites `await` async FFI methods from
+/// `@MainActor` contexts without having to juggle `Task.detached { ... }`
+/// wrappers.
 public final class ManagedPlatformWallet: @unchecked Sendable {
     let handle: Handle
 
     /// The 32-byte wallet identifier.
     public let walletId: Data
 
-    init(handle: Handle, walletId: Data) {
+    /// The manager that made this wallet, `nil` for one made outside a
+    /// manager. Weak, so a wallet does not keep its manager alive. Handed to
+    /// `platformAddressWallet()`, whose async calls hold this manager's
+    /// native-operation admission so its `shutdown()` waits for them.
+    weak var manager: PlatformWalletManager?
+
+    init(handle: Handle, walletId: Data, manager: PlatformWalletManager? = nil) {
         self.handle = handle
         self.walletId = walletId
+        self.manager = manager
     }
 
     deinit {
@@ -169,7 +178,9 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
     /// Get the platform address wallet for BLAST sync, transfers, and withdrawals.
     ///
     /// Each call returns a new handle (cheap clone — all Arc internals).
-    /// The caller is responsible for the returned object's lifetime.
+    /// The caller is responsible for the returned object's lifetime. The
+    /// address wallet's async calls are counted against this wallet's
+    /// manager's `shutdown()` (see `ManagedPlatformAddressWallet`).
     public func platformAddressWallet() throws -> ManagedPlatformAddressWallet {
         var platformHandle: Handle = NULL_HANDLE
 
@@ -177,7 +188,7 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
 
         try result.check()
 
-        return ManagedPlatformAddressWallet(handle: platformHandle)
+        return ManagedPlatformAddressWallet(handle: platformHandle, manager: manager)
     }
 
     /// Get the core wallet for UTXO management, addresses, and transactions.
@@ -2552,7 +2563,7 @@ extension ManagedPlatformWallet {
     /// identity, as the network holds it now, lacks an enabled key of either
     /// role, the key an exchange is written to (an `ML_KEM_768_ECDH_P384`
     /// DECRYPTION key of MEDIUM level) and the key that signs the exchanges
-    /// it writes (an `ML_DSA_65_ECDSA_P384` AUTHENTICATION key of HIGH level),
+    /// it writes (an `ECDSA_P384` AUTHENTICATION key of MEDIUM level),
     /// whichever it lacks. Where none is needed this returns `[]`, and neither
     /// the resolver nor the persister is called: `[]` means no update is
     /// needed, so do not call `updateIdentity` with no keys.
@@ -2964,7 +2975,9 @@ extension ManagedPlatformWallet {
     ///   1. broadcasts the DPNS preorder + domain documents (signing
     ///      via the supplied `signer.handle`),
     ///   2. appends the new `DpnsNameInfo` to
-    ///      `ManagedIdentity.dpns_names`,
+    ///      `ManagedIdentity.dpns_names`, or, for a contested name
+    ///      (not owned until its contest ends), its normalized label to
+    ///      `ManagedIdentity.contested_dpns_names`,
     ///   3. queues the updated identity in the persister so the
     ///      SwiftData `PersistentIdentity` row refreshes via the
     ///      `on_persist_identities_fn` callback.
@@ -3694,6 +3707,9 @@ extension ManagedPlatformWallet {
     /// preflight found the identity and `.maybeSent` when Platform refused
     /// the claim; neither is retryable.
     ///
+    /// `.invitationVoucherTooSmall` is Platform's refusal of a voucher that
+    /// does not pay for the new identity: this attempt did not consume it.
+    ///
     /// Returns the freshly-registered invitee `ManagedIdentity`.
     public func claimInvitation(
         uri: String,
@@ -3832,6 +3848,46 @@ extension ManagedPlatformWallet {
                 }
                 try result.check()
                 return InvitationClaimStatus(out)
+            }
+        }.value
+    }
+
+    /// Whether an invitation's voucher looks large enough to claim now, from
+    /// ``invitationAmountCheck(amountDuffs:)``.
+    public struct InvitationAmountCheck: Equatable, Sendable {
+        /// Rust's estimate, in duffs, of what a claim takes from the voucher
+        /// at the network's protocol version.
+        public let estimatedDuffs: UInt64
+        /// The voucher is below the estimate. The estimate errs high, so the
+        /// claim may still succeed: warn, never refuse it or drop the link.
+        public let mayBeTooSmall: Bool
+
+        public init(estimatedDuffs: UInt64, mayBeTooSmall: Bool) {
+            self.estimatedDuffs = estimatedDuffs
+            self.mayBeTooSmall = mayBeTooSmall
+        }
+    }
+
+    /// Whether an invitation holding `amountDuffs`
+    /// (``InvitationClaimStatus/amountDuffs``) looks large enough to claim
+    /// now, for a screen to warn first. Advice only: Platform decides, and its
+    /// refusal (`.invitationVoucherTooSmall`) does not consume the voucher.
+    /// Bridges `platform_wallet_invitation_amount_check`.
+    ///
+    /// The call blocks on the network, so it runs on a detached task, off the
+    /// caller's actor. Throws as ``invitationMinimumDuffs()`` does.
+    public func invitationAmountCheck(amountDuffs: UInt64) async throws -> InvitationAmountCheck {
+        let handle = self.handle
+        return try await Task.detached(priority: .userInitiated) { [self] () -> InvitationAmountCheck in
+            // Pins the wallet, whose `deinit` destroys `handle`, for the call.
+            try withExtendedLifetime(self) {
+                var estimatedDuffs: UInt64 = 0
+                var mayBeTooSmall = false
+                try platform_wallet_invitation_amount_check(
+                    handle, amountDuffs, &estimatedDuffs, &mayBeTooSmall
+                ).check()
+                return InvitationAmountCheck(
+                    estimatedDuffs: estimatedDuffs, mayBeTooSmall: mayBeTooSmall)
             }
         }.value
     }
@@ -4251,8 +4307,8 @@ extension ManagedPlatformWallet {
     ///
     /// Convenient for UI layers that track identities by ID and don't
     /// hold a live `ManagedIdentity` handle. Returns `nil` when the
-    /// identity has no cached profile; throws `.identityNotFound`
-    /// when the wallet doesn't know this identity.
+    /// identity has no cached profile; throws `.notFound`, with a
+    /// message naming the identity, when the wallet doesn't hold it.
     ///
     /// Sync, lock-free — call `syncDashPayProfiles()` first when you
     /// want the freshest on-chain data.
@@ -4336,7 +4392,8 @@ extension ManagedPlatformWallet {
     ///
     /// Returns the number of identities for which a `profile` document
     /// was found on-chain. Identities with no on-chain profile have
-    /// their local cache cleared (if any).
+    /// their local cache cleared (if any). Throws when the profiles
+    /// cannot be fetched, leaving every cached profile as it was.
     ///
     /// Blocks the Rust side on an 8 MB tokio worker until the sync
     /// completes — expected to be driven from an async context so the
@@ -4855,6 +4912,23 @@ extension ManagedPlatformWallet {
     /// withdrawal is 28,360,000 credits (versions 12 and 13: 1,000,000).
     /// Nothing here checks the minimum: a smaller amount is signed and
     /// broadcast, and the node refuses it.
+    ///
+    /// The withdrawal is one of the wallet's pending operations
+    /// (`PlatformWalletManager.pendingOperations(walletId:)`): Rust keeps
+    /// its signed bytes before sending them, sends the same bytes again
+    /// after a restart, and reports its outcome through
+    /// `lastResolvedPendingOperation` once it is proved. While its outcome
+    /// is not known, a second withdrawal of the same identity throws
+    /// `PlatformWalletError.pendingOperationInProgress` and nothing is
+    /// signed. `.earlierOperationExecuted` means an earlier withdrawal
+    /// turned out to have executed; calling again withdraws again. An error
+    /// whose `payment` class is `.maybeSent`, a node's own refusal
+    /// included, usually leaves the operation open: do not withdraw again
+    /// until it is resolved or the user gives up on it. The class does not
+    /// say whether the record is open: a withdrawal proved to have failed in
+    /// a block carries the same class, and its record is closed unless
+    /// the proved balance is still to be stored, so read
+    /// `pendingOperations(walletId:)` to know.
     public func withdrawCredits(
         identityId: Identifier,
         amount: UInt64,
@@ -5215,6 +5289,13 @@ extension ManagedPlatformWallet {
     /// identity; check `isSigned` and `ownerId` before showing the
     /// sheet, then sign `serialized` after approval.
     public func parseStateTransition(_ bytes: Data) throws -> ParsedStateTransition {
+        try Self.parseStateTransition(bytes)
+    }
+
+    /// ``parseStateTransition(_:)`` without a wallet: the parse reads only
+    /// the bytes. ``StateTransitionEvent/parsedStateTransition()`` decodes
+    /// a subscription's transitions with it.
+    public static func parseStateTransition(_ bytes: Data) throws -> ParsedStateTransition {
         guard !bytes.isEmpty else {
             throw PlatformWalletError.deserialization(
                 "State transition bytes are empty"
@@ -6223,12 +6304,17 @@ extension ManagedPlatformWallet {
     /// row, so the transition carries the values that identify its entries
     /// and `deleteDocument(...)` (ids only) is refused for it. Any other
     /// document type is refused here before anything is signed.
-    /// `documentId` is the id `createDocument` returned and `propertiesJSON`
-    /// the document's own properties as it was created with them, in
-    /// `createDocument`'s format. A type whose entries commit to
-    /// `$createdAt` also needs that timestamp as a `"$createdAt"` number of
-    /// milliseconds in the same object; no other `$` field and no property
-    /// the type does not declare is accepted. Routes through
+    /// Take `documentId` from the document as a search returns it (its
+    /// `$id`), not from `createDocument`'s result, which can differ:
+    /// Platform identifies the entries by their values and does not match
+    /// `documentId` against them. `propertiesJSON` is the document's own
+    /// properties as it was created with them, in `createDocument`'s
+    /// format. A type whose entries commit to `$createdAt` also needs that
+    /// timestamp as a `"$createdAt"` number of milliseconds in the same
+    /// object; no other `$` field and no property the type does not declare
+    /// is accepted. A refusal before anything is signed has delivery
+    /// `.notSent`; only a failure from signing onward can be `.maybeSent`.
+    /// Routes through
     /// `IdentityWallet::delete_document_by_values_with_signer` (via
     /// `platform_wallet_document_delete_by_values`).
     public func deleteDocument(
@@ -6710,6 +6796,26 @@ extension ManagedPlatformWallet {
     /// shared in the invitation link). Defaults to `false`: generic resume
     /// surfaces are refused invitation locks by the Rust funding resolver.
     /// Only the invitation reclaim flow passes `true`.
+    ///
+    /// A lock pays the registration of the identity slot it was built for,
+    /// with the keys the wallet derives at that slot. Rust refuses, before
+    /// the lock is relayed or anything is signed:
+    /// - an `identityIndex` other than the tracked registration lock's
+    ///   recorded registration index
+    ///   (`PlatformWalletError.assetLockRegistrationSlotMismatch`, code 114,
+    ///   not sent, the lock still tracked): resume it with the recorded slot.
+    ///   An invitation lock reclaimed with `consumeInvitationVoucher: true`
+    ///   registers at any slot.
+    /// - `identityPubkeys` that are not all the keys the wallet derives at
+    ///   that slot for their key ids and types
+    ///   (`PlatformWalletError.identityKeysNotDerivedAtSlot`, code 115, the
+    ///   lock named as held while a resume can still take it on): derive the
+    ///   keys at the lock's slot again and resume with them.
+    ///
+    /// Neither is retryable as it is. The rule lives in Rust; this wrapper
+    /// checks neither. For the key check Rust asks the mnemonic resolver for
+    /// the seed once, before submitting (not only after Platform accepted, as
+    /// `registerIdentityWithFunding` does).
     public func resumeIdentityWithAssetLock(
         outPointTxid: Data,
         outPointVout: UInt32,
@@ -6733,8 +6839,8 @@ extension ManagedPlatformWallet {
         // `registerIdentityWithFunding` — the credit-output private key
         // is fetched per-call from Keychain, signed, zeroed; no priv
         // key ever lives in Rust memory across operations. Rust also
-        // reads the seed through it after Platform accepted, inside the
-        // same synchronous call, to check the registered keys against it.
+        // reads the seed through it before submitting, inside the same
+        // synchronous call, to check the keys against the lock's slot.
         let coreSigner = MnemonicResolver()
         return try await Task.detached(priority: .userInitiated) {
             () -> (Identifier, ManagedIdentity) in

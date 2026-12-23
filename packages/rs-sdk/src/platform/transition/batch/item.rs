@@ -68,7 +68,7 @@ impl BatchItem<'_> {
             } => (action, *document, document_type, payment, options),
         };
         let signer = match action {
-            DocumentAction::Create { .. } => document.owner_id(),
+            DocumentAction::Create { .. } => options.create_batch_owner_id(document.owner_id())?,
             DocumentAction::Purchase { .. } => owner,
             DocumentAction::Delete => {
                 options.delete_batch_owner_id(ty, document.owner_id(), platform_version)?

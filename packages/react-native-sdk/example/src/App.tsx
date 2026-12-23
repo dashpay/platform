@@ -2,21 +2,22 @@
  * Example app of `@dashevo/react-native-sdk`. Every button makes one SDK call
  * with what the form holds and shows what came back, unchanged. The app adds
  * no validation, defaults, retries or caching of its own: see the README.
+ *
+ * Laid out like the Swift and Kotlin example apps: five bottom tabs, each a
+ * home list of screens (`navigation/`), filled from one registry per area
+ * (`screens/<area>/index.ts`). The session bar above every screen holds the
+ * handles each call uses and the calls still running; the event log is on
+ * the Sync tab's home.
  */
-import React, { useState } from 'react';
-import {
-  Pressable,
-  ScrollView,
-  StatusBar,
-  StyleSheet,
-  Text,
-  useColorScheme,
-  View,
-} from 'react-native';
+import React from 'react';
+import { StatusBar, StyleSheet, useColorScheme } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { EventLog } from './components/EventLog';
 import { SessionBar } from './components/SessionBar';
 import { InFlightProvider } from './inflight';
-import { SCREENS } from './screens';
+import { Navigator } from './navigation/Navigator';
+import { StreamPlatformAddressesApplier } from './screens/sync/PlatformAddressStreaming';
+import { SyncIndicator } from './screens/sync/SyncIndicator';
 import { SessionProvider } from './session';
 import { usePalette } from './theme';
 
@@ -25,73 +26,17 @@ export interface AppProps {
   filesDirectory?: string;
 }
 
-function TabBar({
-  active,
-  onSelect,
-}: {
-  active: string;
-  onSelect: (key: string) => void;
-}) {
+function Shell() {
   const palette = usePalette();
-  return (
-    <View
-      testID="tab-bar"
-      accessibilityRole="tablist"
-      style={[
-        styles.tabBar,
-        { backgroundColor: palette.surface, borderColor: palette.border },
-      ]}
-    >
-      {SCREENS.map(({ key, title }) => {
-        const selected = key === active;
-        return (
-          <Pressable
-            key={key}
-            testID={`tab-${key}`}
-            accessibilityRole="tab"
-            accessibilityState={{ selected }}
-            onPress={() => onSelect(key)}
-            style={[
-              styles.tab,
-              selected ? { borderBottomColor: palette.accent } : null,
-            ]}
-          >
-            <Text
-              style={[
-                styles.tabText,
-                { color: selected ? palette.accent : palette.muted },
-              ]}
-            >
-              {title}
-            </Text>
-          </Pressable>
-        );
-      })}
-    </View>
-  );
-}
-
-function Screens() {
-  const palette = usePalette();
-  const [active, setActive] = useState(SCREENS[0].key);
   return (
     <SafeAreaView
       style={[styles.fill, { backgroundColor: palette.background }]}
-      edges={['top', 'left', 'right']}
+      edges={['top', 'left', 'right', 'bottom']}
     >
       <SessionBar />
-      <TabBar active={active} onSelect={setActive} />
-      {SCREENS.map(({ key, Component }) => (
-        <ScrollView
-          key={key}
-          testID={`screen-${key}`}
-          style={[styles.fill, key === active ? null : styles.hidden]}
-          contentContainerStyle={styles.content}
-          keyboardShouldPersistTaps="handled"
-        >
-          <Component />
-        </ScrollView>
-      ))}
+      <SyncIndicator />
+      <StreamPlatformAddressesApplier />
+      <Navigator homeFooters={{ sync: <EventLog /> }} />
     </SafeAreaView>
   );
 }
@@ -103,7 +48,7 @@ export default function App({ filesDirectory = '' }: AppProps) {
       <StatusBar barStyle={isDarkMode ? 'light-content' : 'dark-content'} />
       <SessionProvider filesDirectory={filesDirectory}>
         <InFlightProvider>
-          <Screens />
+          <Shell />
         </InFlightProvider>
       </SessionProvider>
     </SafeAreaProvider>
@@ -113,26 +58,5 @@ export default function App({ filesDirectory = '' }: AppProps) {
 const styles = StyleSheet.create({
   fill: {
     flex: 1,
-  },
-  hidden: {
-    display: 'none',
-  },
-  content: {
-    padding: 12,
-    paddingBottom: 48,
-  },
-  tabBar: {
-    flexDirection: 'row',
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  tab: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: 10,
-    borderBottomWidth: 2,
-    borderBottomColor: 'transparent',
-  },
-  tabText: {
-    fontWeight: '600',
   },
 });

@@ -566,6 +566,7 @@ jobs:
             --package drive-abci \
             --package dash-sdk \
             --package sdk-address-scan-tests \
+            --package platform-wallet-admission-tests \
             --package dash-context-provider \
             --package drive-proof-verifier \
             --package dash-platform-queries \

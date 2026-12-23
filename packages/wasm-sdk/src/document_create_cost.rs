@@ -2,6 +2,7 @@
 //! (`drive::drive::document::cost`) from the contract alone.
 
 use crate::error::WasmSdkError;
+use crate::queries::utils::refuse_unknown_keys;
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dash_sdk::dpp::identity::KeyType;
 use dash_sdk::dpp::version::PlatformVersion;
@@ -99,7 +100,11 @@ export interface DocumentCreateCost {
     /** The type whose tree the element is in, when it is a preallocated index's. */
     referringType?: string;
   }>;
-  /** The processing fee, part by part; `exact: false` parts are estimated from the assumptions. */
+  /**
+   * The processing fee, part by part; `exact: false` parts are estimated from the assumptions.
+   * From protocol version 16 `signedBytesHash` is the exact charge for hashing the batch's
+   * signable bytes, which the node adds where it checks the identity signature.
+   */
   processing: Array<{ code: string; text: string; credits: DocumentCostScenarios; exact: boolean }>;
   processingCredits: DocumentCostScenarios;
   /**
@@ -158,25 +163,6 @@ struct FieldOption {
     length: Option<u32>,
 }
 
-/// Refuses a key of `object` that is not one of `known`: `serde_wasm_bindgen`
-/// reads only the keys a struct names, so a misspelled option would be
-/// silently ignored.
-fn refuse_unknown_keys(object: &JsValue, known: &[&str], what: &str) -> Result<(), WasmSdkError> {
-    let Some(object) = object.dyn_ref::<js_sys::Object>() else {
-        return Ok(());
-    };
-    for key in js_sys::Object::keys(object).iter() {
-        let key = key.as_string().unwrap_or_default();
-        if !known.contains(&key.as_str()) {
-            return Err(WasmSdkError::invalid_argument(format!(
-                "unknown {what} {key:?}; expected one of {}",
-                known.join(", ")
-            )));
-        }
-    }
-    Ok(())
-}
-
 fn key_type(name: &str) -> Result<KeyType, WasmSdkError> {
     Ok(match name {
         "ECDSA_SECP256K1" => KeyType::ECDSA_SECP256K1,
@@ -201,7 +187,8 @@ fn key_type(name: &str) -> Result<KeyType, WasmSdkError> {
 /// What creating a document of the type `documentTypeName` of `contract`
 /// costs: the storage every element it writes adds (exact, split by index
 /// into the layers an index shares with others and its own), the processing
-/// (the fixed charges of a signed batch, exact, and the writes' work,
+/// (the fixed charges of a signed batch, exact, including from protocol
+/// version 16 the hash of its signable bytes, and the writes' work,
 /// estimated), the signed batch's archive fee, what the contract adds (action
 /// fees, a token cost, a contest's vote fund) and what a delete refunds.
 ///

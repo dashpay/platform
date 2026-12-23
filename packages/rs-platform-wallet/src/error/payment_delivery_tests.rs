@@ -20,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 170;
+const VARIANT_COUNT: usize = 179;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -146,7 +146,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::TokenConfigurationUnavailable { .. } => 118,
         E::TokenShieldedInsufficientBalance { .. } => 119,
         E::TokenShieldedPoolSpendPending { .. } => 120,
-        E::ShieldedOperationInProgress => 121,
+        E::KeyExchangeSigningCutOffStale { .. } => 121,
         E::InvitationClaimedByThisWallet { .. } => 122,
         E::InvitationAlreadyClaimed { .. } => 123,
         E::InvitationKeysAlreadyRegistered { .. } => 124,
@@ -195,6 +195,15 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::PendingBatchStoreUnavailable => 167,
         E::PendingOperationStore(_) => 168,
         E::PendingBatchResolution(_) => 169,
+        E::PendingOperationInProgress { .. } => 170,
+        E::EarlierOperationExecuted { .. } => 171,
+        E::AssetLockRegistrationSlotMismatch { .. } => 172,
+        E::IdentityKeysNotDerivedAtSlot { .. } => 173,
+        E::PendingOperationNotAbandoned { .. } => 174,
+        E::AddressFeeAboveLimit { .. } => 175,
+        E::KeyExchangeSigningTurnedOff { .. } => 176,
+        E::InvitationVoucherTooSmall { .. } => 177,
+        E::NewIdentityKeysRefused(_) => 178,
     }
 }
 
@@ -224,6 +233,15 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::WalletRemovedBeforeKeysStored(s()), NotSent),
         (E::P2pqkhAddressStorageUnsupported, NotSent),
         (E::PendingOperationStore(s()), NotSent),
+        (E::PendingOperationInProgress { operation: s() }, NotSent),
+        (E::EarlierOperationExecuted { operation: s() }, NotSent),
+        (
+            E::PendingOperationNotAbandoned {
+                operation: s(),
+                reason: s(),
+            },
+            NotSent,
+        ),
         (
             E::IdentityUpdateKeysAlreadyHeld {
                 identity_id: Identifier::default(),
@@ -239,6 +257,7 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             },
             NotSent,
         ),
+        (E::NewIdentityKeysRefused(s()), NotSent),
         (
             E::NewIdentityClassicalDashPayKeys {
                 key_ids: vec![4, 5],
@@ -250,6 +269,22 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             E::IdentityFundingBelowMinimum {
                 funding_duffs: 1,
                 minimum_duffs: 2,
+            },
+            NotSent,
+        ),
+        (
+            E::AssetLockRegistrationSlotMismatch {
+                out_point: out_point(),
+                recorded_identity_index: 0,
+                requested_identity_index: 1,
+            },
+            NotSent,
+        ),
+        (
+            E::IdentityKeysNotDerivedAtSlot {
+                out_point: out_point(),
+                identity_index: 0,
+                key_ids: vec![1],
             },
             NotSent,
         ),
@@ -416,6 +451,13 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             E::AssetLockFeeAboveCeiling {
                 fee_duffs: 2,
                 max_fee_duffs: 1,
+            },
+            NotSent,
+        ),
+        (
+            E::AddressFeeAboveLimit {
+                fee_credits: 2,
+                max_fee_credits: 1,
             },
             NotSent,
         ),
@@ -829,7 +871,6 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             NotSent,
         ),
         (E::TokenShieldedPoolSpendPending { token_id: id() }, NotSent),
-        (E::ShieldedOperationInProgress, NotSent),
         (
             E::InvitationClaimedByThisWallet { identity_id: id() },
             MaybeSent,
@@ -846,6 +887,14 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             E::InvitationKeysAlreadyRegistered {
                 identity_id: None,
                 rejection: Some(dash_sdk::Error::Generic(s())),
+            },
+            MaybeSent,
+        ),
+        (
+            E::InvitationVoucherTooSmall {
+                amount_duffs: 1,
+                required_duffs: 2,
+                rejection: dash_sdk::Error::Generic(s()),
             },
             MaybeSent,
         ),
@@ -899,6 +948,14 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::KeyExchangeScanBehind { entries_left: 1 }, NotSent),
         (E::KeyExchangeNotSealed("no".into()), NotSent),
         (E::KeyExchangeSigningKeyNotHeld { identity: id() }, NotSent),
+        (E::KeyExchangeSigningTurnedOff { off_since_ms: 1 }, NotSent),
+        (
+            E::KeyExchangeSigningCutOffStale {
+                proved_at_height: 1,
+                needed_height: 2,
+            },
+            NotSent,
+        ),
         (
             E::KeyExchangeShieldedBalanceNotKnown { account: 0 },
             NotSent,
@@ -985,7 +1042,6 @@ fn retryable_when_not_sent(error: &PlatformWalletError) -> bool {
             | PlatformWalletError::BalanceHistoryInconsistentHeights { .. }
             | PlatformWalletError::ShieldedBalanceBusy
             | PlatformWalletError::PlatformAddressStateBusy
-            | PlatformWalletError::ShieldedOperationInProgress
             | PlatformWalletError::TokenConfigurationUnavailable { .. }
             | PlatformWalletError::ShieldedSpendNotExecuted { .. }
             // A key exchange's reads: a node that was behind, buckets not
@@ -997,6 +1053,8 @@ fn retryable_when_not_sent(error: &PlatformWalletError) -> bool {
             // A paying account no scan of this process has read yet.
             | PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { .. }
             | PlatformWalletError::KeyExchangeKeyNoLongerInForce { .. }
+            // A node behind on the switch: the next send reads it again.
+            | PlatformWalletError::KeyExchangeSigningCutOffStale { .. }
             | PlatformWalletError::KeyExchangeRecipientKeysUnsettled {
                 more_keys: false,
                 ..

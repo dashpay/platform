@@ -4,9 +4,7 @@ use crate::execution::check_tx::{inactive_batch_error, CheckTxLevel, CheckTxResu
 use crate::execution::platform_events::state_transition_processing::process_batch::eligible;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::execution_operation::ValidationOperation;
-use crate::execution::validation::state_transition::check_tx_verification::{
-    state_transition_to_execution_event_for_check_tx, CheckTxExecutionEvent,
-};
+use crate::execution::validation::state_transition::check_tx_verification::state_transition_to_execution_event_for_check_tx;
 use crate::execution::validation::state_transition::processor::traits::shielded_proof::ShieldedProofAdmissionKey;
 use crate::execution::validation::state_transition::processor::traits::shielded_proof::{
     validate_batch_token_pool_nullifiers_unspent, StateTransitionHasShieldedProofValidationV0,
@@ -230,13 +228,9 @@ where
 
         // We should run the execution event in dry run (estimated fees)
         // to see if we would have enough fees for the transition
-        if let Some(CheckTxExecutionEvent {
-            event: execution_event,
-            reserved_bounds,
-        }) = validation_result.into_data()?
-        {
+        if let Some(checked) = validation_result.into_data()? {
             let validation_result = self.validate_fees_of_event(
-                &execution_event,
+                &checked.event,
                 platform_ref.state.last_block_info(),
                 None,
                 platform_version,
@@ -246,7 +240,7 @@ where
 
             check_tx_result.gas_wanted = gas_wanted_without_reservations(
                 &estimated_fee_result,
-                &reserved_bounds,
+                &checked.reserved_bounds,
                 state_transition.user_fee_increase(),
                 platform_version,
             )?;
@@ -268,10 +262,24 @@ where
                     .state_transition_processing
                     .validate_fees_of_event,
                 &state_transition,
-                &execution_event,
+                &checked.event,
             ) {
                 check_tx_result.gas_wanted =
                     check_tx_result.gas_wanted.saturating_sub(*registration);
+            }
+
+            // The estimate says whether the signer of a sponsored batch could pay for a refusal
+            // of it. If not, its state is validated now, before any proof it carries.
+            if errors.is_empty() {
+                let result = checked.validate_state_unless_signer_covers_a_refusal(
+                    &estimated_fee_result,
+                    platform_ref,
+                    &state_transition,
+                    None,
+                    check_tx_level,
+                    platform_version,
+                )?;
+                errors.extend(result.errors);
             }
             check_tx_result.fee_result = Some(estimated_fee_result);
 
@@ -872,7 +880,11 @@ mod tests {
             // more for each of the contract's four types, none declaring permissions)
             // and DashPay v4 adds the private type `privateContactRequestV2`: a fifth document
             // type to register, without an index, and its definition's bytes
-            28018224000
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+380_100 in fees).
+            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
+            // (`creationRestrictionMode` 2 in both definitions, +840 in fees)
+            28018604940
         );
 
         let check_result = platform
@@ -1578,7 +1590,11 @@ mod tests {
             // more for each of the contract's four types, none declaring permissions)
             // and DashPay v4 adds the private type `privateContactRequestV2`: a fifth document
             // type to register, without an index, and its definition's bytes
-            28036448000
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+760_200 in fees).
+            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
+            // (`creationRestrictionMode` 2 in both definitions, +1_680 in fees for the two)
+            28037209880
         );
 
         let check_result = platform
@@ -2341,7 +2357,11 @@ mod tests {
             // more for each of the contract's four types, none declaring permissions)
             // and DashPay v4 adds the private type `privateContactRequestV2`: a fifth document
             // type to register, without an index, and its definition's bytes
-            28018224000
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+380_100 in fees).
+            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
+            // (`creationRestrictionMode` 2 in both definitions, +840 in fees)
+            28018604940
         );
 
         platform
@@ -2458,7 +2478,11 @@ mod tests {
             // and DashPay v4 adds the private type `privateContactRequestV2`: a sixth document
             // type in the updated contract, without an index, and its definition's bytes, read
             // and stored
-            33003679570
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+415_100 in fees).
+            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
+            // (`creationRestrictionMode` 2 in both definitions, read and stored: +960 in fees)
+            33004095630
         );
 
         let check_result = platform

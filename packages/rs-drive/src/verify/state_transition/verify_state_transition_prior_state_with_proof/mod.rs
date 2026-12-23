@@ -18,8 +18,13 @@ impl Drive {
     /// The state before a block is proved and read from protocol version 16 on: at an earlier
     /// version the answer is `false` for every kind. Generation 0 reads the kinds whose proof
     /// names keys that can be listed: credit transfers, top-ups and credit withdrawals of an
-    /// identity, a batch of one document or token item, and every other kind, read as
-    /// entries. Only a batch of several items is left out.
+    /// identity, a batch of document and token items, and every other kind, read as
+    /// entries.
+    ///
+    /// A batch is read with one item, or with several in the newer wire form. Whether a
+    /// batch of several items was proved at all follows from the version of the node that
+    /// made the proof, which this does not know: where that node's merged prover
+    /// (`prove_batch_state_transition`) does not take the batch, the reader answers `None`.
     ///
     /// The kinds that create, update or top up an identity are read from a producer whose
     /// proof names the keys the transition names (generation 2 of `prove_state_transition`,
@@ -74,6 +79,10 @@ impl Drive {
     /// refused: an identity created in the same block as a transfer to it has no balance
     /// before, and a document has no entry before its create.
     ///
+    /// For a batch the state read is the one the block before left for each item's keys.
+    /// Items of one batch that name the same key are each given that one state, so the pair
+    /// shows what the block changed and not what one item left for the next.
+    ///
     /// # Parameters
     ///
     /// - `state_transition`: the state transition the proof was made for.
@@ -93,7 +102,8 @@ impl Drive {
     ///
     /// `None` when the state before this state transition is not read: for a kind
     /// [`Self::state_transition_prior_state_is_readable`] refuses, without reading the proof,
-    /// for a producer at a version that proves no state before a block, and for a transition
+    /// for a producer at a version that proves no state before a block or no batch of several
+    /// items, and for a transition
     /// the prover refuses to prove or whose keys cannot be listed. Otherwise the root hash of
     /// the proof and the state it holds, as the affected state: `VerifiedBalanceTransfer` for
     /// a credit transfer, `VerifiedPartialIdentity` for a top-up or a credit withdrawal, with

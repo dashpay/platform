@@ -8,6 +8,7 @@
 
 import { NATIVE_ERROR_CODE } from '@dashevo/react-native-sdk';
 import {
+  open,
   output,
   press,
   renderApp,
@@ -21,17 +22,13 @@ import {
   resetNativeModule,
 } from '../jest/nativeDashSdkMock';
 
-jest.mock('../../src/NativeDashSdk', () => ({
-  __esModule: true,
-  default: require('../jest/nativeDashSdkMock').nativeModule,
-}));
-
 beforeEach(async () => {
   resetNativeModule();
   await renderApp();
   await type('session-managerId-input', 'm');
   await type('session-walletId-input', 'w');
   await type('session-identityId-input', 'i');
+  await open('contacts');
 });
 
 afterEach(unmountApp);

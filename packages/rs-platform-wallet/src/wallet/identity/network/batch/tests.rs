@@ -1,15 +1,19 @@
+use super::super::test_versions::batch_version;
 use super::super::signing_key::tests::wallet_with_identity_on;
 use super::submit::BatchKeyRequirement;
 use super::*;
 use crate::error::{PaymentDelivery, PlatformWalletError};
 use crate::wallet::platform_wallet::PlatformWallet;
+use crate::test_support::prelude::FixtureWallets;
+use crate::wallet::core::WalletGeneration;
 use async_trait::async_trait;
 use dash_sdk::dapi_client::mock::MockResult;
+use dash_sdk::platform::types::epoch::EpochQuery;
+use dash_sdk::platform::LimitQuery;
+use dash_sdk::query_types::ExtendedEpochInfos;
+use dpp::block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo};
 use dash_sdk::dapi_client::transport::{TransportError, TransportRequest};
-use dash_sdk::dapi_client::{DapiClientError, DumpData, ExecutionResponse};
-use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_request::{
-    Version as WaitRequestVersion, WaitForStateTransitionResultRequestV1,
-};
+use dash_sdk::dapi_client::{DapiClientError, DumpData, ExecutionError, ExecutionResponse};
 use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
     wait_for_state_transition_result_response_v1::{
         Error as WaitError, Result as WaitResult, TransactionReceipt,
@@ -31,13 +35,14 @@ use dash_sdk::dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, GetBlocksRequest,
     GetBlocksResponse, GetRecentStateTransitionStatusRequest,
     GetRecentStateTransitionStatusResponse, ResponseMetadata,
-    WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
+    WaitForStateTransitionResultResponse,
 };
 use dash_sdk::dapi_grpc::tonic::{Code, Status};
 use dash_sdk::platform::transition::batch::{
     BatchAttempt, BatchBuilder, BatchBundleSigner, BatchError, BatchItem, BundleSignatures,
     DocumentAction, SplitBatchTransport, VerifiedTransactionReceipt,
 };
+use dash_sdk::platform::transition::broadcast::default_wait_request;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::query_types::{IdentityBalance, IdentityContractNonceFetcher};
 use dash_sdk::{Error, Sdk, SdkBuilder};
@@ -71,17 +76,9 @@ use dpp::state_transition::batch_transition::token_unshield_transition::TokenUns
 use dpp::state_transition::batch_transition::BatchTransitionV1;
 use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
 use dpp::tokens::calculate_token_id;
-use dpp::version::fee::v5::FEE_VERSION5;
-use dpp::version::{FeatureVersionBounds, PlatformVersion};
+use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive_proof_verifier::block_proof::fixtures::{block_answer, owner_answer, TestQuorum};
-use platform_version::version::mocks::{
-    v2_test::TEST_PLATFORM_V2,
-    v3_test::TEST_PLATFORM_V3, v4_test::TEST_PLATFORM_V4, v6_test::TEST_PLATFORM_V6,
-    v7_test::TEST_PLATFORM_V7, v8_test::TEST_PLATFORM_V8,
-    TEST_PROTOCOL_VERSION_SHIFT_BYTES,
-};
-use platform_version::version::PLATFORM_TEST_VERSIONS;
 use secp256k1::{PublicKey, SecretKey};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -140,42 +137,6 @@ fn owner(keys: Vec<IdentityPublicKey>) -> Identity {
         revision: 0,
     }
     .into()
-}
-
-/// A test protocol version: the latest one with room for a few items and the split codec, as
-/// the cap and the segregated witness will be once they are raised. The SDK reads its version
-/// tables by number, so the version is registered with the test versions, beside the default
-/// ones other tests of this binary look up by number.
-fn batch_version() -> &'static PlatformVersion {
-    const BATCH_TEST_PROTOCOL_VERSION: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES) + 0xBA7C;
-    let versions = PLATFORM_TEST_VERSIONS.get_or_init(|| {
-        let mut version = PlatformVersion::latest().clone();
-        version.protocol_version = BATCH_TEST_PROTOCOL_VERSION;
-        version.system_limits.max_transitions_in_documents_batch = 6;
-        version
-            .dpp
-            .state_transition_serialization_versions
-            .split_form = Some(FeatureVersionBounds {
-            min_version: 0,
-            max_version: 0,
-            default_current_version: 0,
-        });
-        version.dpp.methods.archive_fee = Some(0);
-        version.fee_version = FEE_VERSION5;
-        vec![
-            TEST_PLATFORM_V2,
-            TEST_PLATFORM_V3,
-            TEST_PLATFORM_V4,
-            TEST_PLATFORM_V6,
-            TEST_PLATFORM_V7,
-            TEST_PLATFORM_V8,
-            version,
-        ]
-    });
-    versions
-        .iter()
-        .find(|version| version.protocol_version == BATCH_TEST_PROTOCOL_VERSION)
-        .expect("the batch test version is registered before any other test version")
 }
 
 async fn batch_sdk(stored: u64) -> Sdk {
@@ -332,7 +293,7 @@ impl SplitBatchTransport for Forbidden {
     async fn broadcast_pair(&self, raw: &RawStateTransition, _: PutSettings) -> Result<(), Error> {
         assert_eq!(raw.form(), StateTransitionForm::Split);
         self.0.fetch_add(1, Ordering::SeqCst);
-        let mut status = Status::new(Code::InvalidArgument, "WitnessesForbidden");
+        let mut status = Status::new(Code::FailedPrecondition, "WitnessesForbidden");
         status
             .metadata_mut()
             .insert("code", "-32008".parse().unwrap());
@@ -388,16 +349,9 @@ impl Answers {
         attempt: &RawStateTransition,
         answer: WaitForStateTransitionResultResponseV1,
     ) -> &Self {
-        let request = WaitForStateTransitionResultRequest {
-            version: Some(WaitRequestVersion::V1(
-                WaitForStateTransitionResultRequestV1 {
-                    state_transition_hash: attempt.id().to_vec(),
-                    prove: true,
-                    request_user_balance: false,
-                    prove_state_before_block: false,
-                },
-            )),
-        };
+        // The wait the SDK sends for the batch's version, so this fixture follows the SDK's
+        // request and not a copy of it
+        let request = default_wait_request(attempt.id(), batch_version());
         let answer: WaitForStateTransitionResultResponse = answer.into();
         self.save(&request, &Ok(response(answer)));
         self
@@ -405,12 +359,12 @@ impl Answers {
 
     /// The node reports `attempt` committed at `height`, and the block at `height` proves it
     /// there with result `code`.
-    fn included(&self, attempt: &PendingBatchAttempt, height: u64, code: u32) -> &Self {
+    fn included(&self, attempt: &RawStateTransition, height: u64, code: u32) -> &Self {
         self.save(
             &GetRecentStateTransitionStatusRequest {
                 version: Some(StatusRequestVersion::V0(
                     GetRecentStateTransitionStatusRequestV0 {
-                        state_transition_hash: attempt.id.to_vec(),
+                        state_transition_hash: attempt.id().to_vec(),
                     },
                 )),
             },
@@ -455,6 +409,15 @@ impl Answers {
             .load_expectations_sync(self.0.path())
             .unwrap();
     }
+}
+
+pub(in super::super) fn expect_inclusion(
+    sdk: &Sdk,
+    attempt: &RawStateTransition,
+    height: u64,
+    code: u32,
+) {
+    Answers::new().included(attempt, height, code).load(sdk);
 }
 
 fn receipt(attempt: &RawStateTransition, code: u32) -> TransactionReceipt {
@@ -711,6 +674,10 @@ async fn should_submit_once_in_the_legacy_form_after_witnesses_forbidden() {
     assert_eq!(relay.0.load(Ordering::SeqCst), 1);
     let record = batch.record().clone();
     assert_eq!(record.intent_id, split_attempt.id());
+    assert_eq!(
+        record.protocol_version,
+        Some(batch_version().protocol_version)
+    );
     assert_eq!(record.attempts.len(), 2);
     assert_eq!(record.attempts[0].raw(), split_attempt);
     assert_eq!(record.attempts[1].raw(), legacy);
@@ -723,6 +690,27 @@ async fn should_submit_once_in_the_legacy_form_after_witnesses_forbidden() {
         vec![record.clone()]
     );
     assert_eq!(next_singleton_nonce(&sdk).await, 3);
+    drop(batch);
+    let restarted = batch_sdk(0).await;
+    Answers::new().accept(&legacy).load(&restarted);
+    let wallet = wallet_on(&restarted).await;
+    let recovered = wallet
+        .identity()
+        .retry_pending_batch(&OWNER, record.intent_id, &store)
+        .await
+        .unwrap();
+    assert_eq!(recovered, record);
+    assert_eq!(
+        restarted
+            .clone()
+            .mock()
+            .request_count(&BroadcastStateTransitionRequest {
+                state_transition: legacy.transaction,
+                witness: Vec::new(),
+            })
+            .await,
+        1
+    );
 }
 
 #[tokio::test]
@@ -1850,7 +1838,7 @@ async fn should_keep_a_stored_batch_until_its_nonces_are_settled() {
     // proof is still at block 49, before the inclusion, so nothing can be settled yet.
     let restarted = batch_sdk(0).await;
     Answers::new()
-        .included(&earlier.attempts[0], 50, 10431)
+        .included(&earlier.attempts[0].raw(), 50, 10431)
         .load(&restarted);
     set_stored_nonce(&restarted, 1, 49).await;
     let wallet = wallet_on(&restarted).await;
@@ -1950,4 +1938,353 @@ async fn should_refuse_a_pool_deposit_its_store_cannot_record() {
         .await
         .is_err());
     assert!(store.unresolved_batches().await.unwrap().is_empty());
+}
+
+async fn expect_network_version(sdk: &mut Sdk, network_at: u32) {
+    let epoch = ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
+        index: 0,
+        first_block_time: 0,
+        first_block_height: 0,
+        first_core_block_height: 0,
+        fee_multiplier_permille: 0,
+        protocol_version: network_at,
+    });
+    sdk.mock().set_response_protocol_version(network_at);
+    sdk.mock()
+        .expect_fetch::<ExtendedEpochInfo, _>(
+            LimitQuery {
+                query: EpochQuery::genesis(),
+                limit: Some(1),
+                start_info: None,
+            },
+            Some(epoch.clone()),
+        )
+        .await
+        .expect("expects the epoch probe");
+    sdk.mock()
+        .expect_fetch_many::<_, ExtendedEpochInfo, _, ExtendedEpochInfos>(
+            LimitQuery {
+                query: EpochQuery::ascending_from(0),
+                limit: Some(2),
+                start_info: None,
+            },
+            Some(ExtendedEpochInfos::from_iter([(0, Some(epoch))])),
+        )
+        .await
+        .expect("expects the epoch refresh");
+}
+
+async fn stored_split_batch(store: &InMemoryPendingBatchStore) -> PendingBatch {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let relay = Forbidden(AtomicUsize::new(0));
+    wallet
+        .identity()
+        .prepare_batch(&OWNER, two_mints(), &TestSigner, split(&relay), store)
+        .await
+        .unwrap()
+        .into_record()
+}
+
+#[tokio::test]
+async fn should_resend_the_stored_split_pair_after_restart_without_a_signer() {
+    let store = InMemoryPendingBatchStore::default();
+    let mut saved = stored_split_batch(&store).await;
+    // Simulate a store that predates construction version tracking.
+    saved.protocol_version = None;
+    store.store_pending_batch(&saved).await.unwrap();
+    let intent_id = saved.intent_id;
+    let raw = saved.attempts[0].raw();
+    let mut sdk = SdkBuilder::new_mock()
+        .with_initial_version(PlatformVersion::latest())
+        .build()
+        .unwrap();
+    let network_at = batch_version().protocol_version;
+    expect_network_version(&mut sdk, network_at).await;
+    sdk.mock()
+        .expect_fetch((OWNER, CONTRACT), Some(IdentityContractNonceFetcher(0)))
+        .await
+        .unwrap();
+    sdk.mock().set_response_height(42);
+    let wallet = wallet_on(&sdk).await;
+    let request = BroadcastStateTransitionRequest {
+        state_transition: raw.transaction,
+        witness: raw.witness.unwrap(),
+    };
+    let answers = Answers::new();
+    answers.save(&request, &Ok(response(BroadcastStateTransitionResponse {})));
+    answers.load(&sdk);
+    let mut record = wallet
+        .identity()
+        .retry_pending_batch(&OWNER, intent_id, &store)
+        .await
+        .unwrap();
+    assert_eq!(sdk.protocol_version_number(), network_at);
+    assert_eq!(sdk.clone().mock().request_count(&request).await, 1);
+    assert_eq!(next_singleton_nonce(&sdk).await, 3);
+
+    record.attempts[0].witness.as_mut().unwrap()[0] ^= 1;
+    store.store_pending_batch(&record).await.unwrap();
+    assert!(wallet
+        .identity()
+        .retry_pending_batch(&OWNER, intent_id, &store)
+        .await
+        .is_err());
+    record.attempts[0].witness.as_mut().unwrap()[0] ^= 1;
+    record.attempts[0].id[0] ^= 1;
+    store.store_pending_batch(&record).await.unwrap();
+    assert!(wallet
+        .identity()
+        .retry_pending_batch(&OWNER, intent_id, &store)
+        .await
+        .is_err());
+    assert_eq!(sdk.clone().mock().request_count(&request).await, 1);
+}
+
+#[tokio::test]
+async fn should_resolve_a_committed_hint_on_batch_retry_only_from_a_proved_block() {
+    let store = InMemoryPendingBatchStore::default();
+    let record = {
+        let sdk = batch_sdk(0).await;
+        let wallet = wallet_on(&sdk).await;
+        let relay = Forbidden(AtomicUsize::new(0));
+        wallet
+            .identity()
+            .prepare_batch(&OWNER, two_mints(), &TestSigner, split(&relay), &store)
+            .await
+            .unwrap()
+            .into_record()
+    };
+    let attempt = &record.attempts[0];
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let request = BroadcastStateTransitionRequest {
+        state_transition: attempt.transaction.clone(),
+        witness: attempt.witness.clone().unwrap(),
+    };
+    let mut status = Status::already_exists("committed");
+    status
+        .metadata_mut()
+        .insert("code", "-32006".parse().unwrap());
+    status
+        .metadata_mut()
+        .insert("dash-committed-height", "9999".parse().unwrap());
+    let answers = Answers::new();
+    answers.save(
+        &request,
+        &Err(ExecutionError {
+            inner: DapiClientError::Transport(TransportError::Grpc(status)),
+            address: None,
+            retries: 0,
+            possibly_accepted: true,
+        }),
+    );
+    answers.included(&attempt.raw(), 41, 0).load(&sdk);
+    let resolved = wallet
+        .identity()
+        .retry_pending_batch(&OWNER, record.intent_id, &store)
+        .await
+        .unwrap();
+    assert!(
+        matches!(resolved.state, PendingBatchState::Included { attempt_id, receipt }
+        if attempt_id == attempt.id && receipt.block_height == 41 && receipt.code == 0),
+        "{:?}",
+        resolved.state
+    );
+    assert_eq!(sdk.clone().mock().request_count(&request).await, 1);
+    assert!(store
+        .pending_batches(record.wallet_id, OWNER)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn should_reconcile_mismatched_attempt_by_nonce_without_ever_resending() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let identity = wallet.identity();
+    let store = InMemoryPendingBatchStore::default();
+    let mut record = identity
+        .prepare_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
+        .await
+        .unwrap()
+        .into_record();
+    let request = BroadcastStateTransitionRequest {
+        state_transition: record.attempts[0].transaction.clone(),
+        witness: vec![],
+    };
+    record.attempts[0].id[0] ^= 1;
+    store.store_pending_batch(&record).await.unwrap();
+    identity
+        .retry_pending_batch(&OWNER, record.intent_id, &store)
+        .await
+        .unwrap_err();
+    assert_eq!(sdk.clone().mock().request_count(&request).await, 0);
+    let error = identity
+        .resolve_pending_batch(record.clone(), &store)
+        .await
+        .unwrap_err();
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    set_stored_nonce(&sdk, 1, 43).await;
+    let settled = identity
+        .resolve_pending_batch(record, &store)
+        .await
+        .unwrap();
+    assert_eq!(settled.state, PendingBatchState::FirstNonceConsumed);
+    assert!(store
+        .pending_batches(settled.wallet_id, OWNER)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn should_classify_missing_and_corrupt_retry_records_as_maybe_sent() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let identity = wallet.identity();
+    let store = InMemoryPendingBatchStore::default();
+    let mut record = identity
+        .prepare_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
+        .await
+        .unwrap()
+        .into_record();
+    record.attempts[0].transaction.clear();
+    store.store_pending_batch(&record).await.unwrap();
+    for id in [[7; 32], record.intent_id] {
+        let error = identity
+            .retry_pending_batch(&OWNER, id, &store)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::MaybeSent,
+            "{error}"
+        );
+        assert!(!error.is_retryable());
+        assert!(matches!(
+            error,
+            PlatformWalletError::PendingBatchResolution(_)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn should_block_batch_retry_during_teardown_and_refuse_the_old_generation() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let identity = wallet.identity();
+    let store = InMemoryPendingBatchStore::default();
+    let record = identity
+        .prepare_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
+        .await
+        .unwrap()
+        .into_record();
+    let attempt = record.attempts[0].raw();
+    Answers::new().accept(&attempt).load(&sdk);
+    let guard = identity.core.generation().teardown_guard().await;
+    let mut retry = Box::pin(identity.retry_pending_batch(&OWNER, record.intent_id, &store));
+    assert!(futures::poll!(&mut retry).is_pending());
+    identity
+        .core
+        .wallet_manager
+        .write()
+        .await
+        .info_mut(&identity.core.wallet_id)
+        .generation = Arc::new(WalletGeneration::new());
+    drop(guard);
+    let error = retry.await.unwrap_err();
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert!(
+        matches!(error, PlatformWalletError::PendingBatchResolution(inner) if matches!(*inner, PlatformWalletError::WalletRemovedBeforeSend(_)))
+    );
+    assert_eq!(
+        sdk.clone()
+            .mock()
+            .request_count(&BroadcastStateTransitionRequest {
+                state_transition: attempt.transaction,
+                witness: vec![]
+            })
+            .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn should_replay_with_the_validated_codec_when_sdk_advances_during_admission() {
+    let store = InMemoryPendingBatchStore::default();
+    let mut record = stored_split_batch(&store).await;
+    record.protocol_version = None;
+    store.store_pending_batch(&record).await.unwrap();
+    let mut sdk = SdkBuilder::new_mock()
+        .with_initial_version(batch_version())
+        .build()
+        .unwrap();
+    let upgraded = batch_version().protocol_version + 1;
+    expect_network_version(&mut sdk, upgraded).await;
+    let wallet = wallet_on(&sdk).await;
+    let identity = wallet.identity();
+    let raw = record.attempts[0].raw();
+    let request = BroadcastStateTransitionRequest {
+        state_transition: raw.transaction.clone(),
+        witness: raw.witness.clone().unwrap(),
+    };
+    let answers = Answers::new();
+    answers.save(&request, &Ok(response(BroadcastStateTransitionResponse {})));
+    answers.load(&sdk);
+
+    // The generation guard stops dispatch just after the retained bytes are validated.
+    let guard = identity.core.generation().teardown_guard().await;
+    let mut retry = Box::pin(identity.retry_pending_batch(&OWNER, record.intent_id, &store));
+    assert!(futures::poll!(&mut retry).is_pending());
+    assert_eq!(sdk.refresh_protocol_version().await.unwrap(), upgraded);
+    assert!(raw.decode(None, sdk.version()).is_err());
+    drop(guard);
+    retry.await.unwrap();
+    assert_eq!(sdk.mock().request_count(&request).await, 1);
+}
+
+#[tokio::test]
+async fn should_replay_a_persisted_batch_under_its_signing_version() {
+    let store = InMemoryPendingBatchStore::default();
+    let mut record = stored_split_batch(&store).await;
+    let upgraded = PlatformVersion::get(batch_version().protocol_version + 1).unwrap();
+    let mut sdk = SdkBuilder::new_mock()
+        .with_version(upgraded)
+        .build()
+        .unwrap();
+    let wallet = wallet_on(&sdk).await;
+    let raw = record.attempts[0].raw();
+    assert!(raw.decode(None, upgraded).is_err());
+    let request = BroadcastStateTransitionRequest {
+        state_transition: raw.transaction,
+        witness: raw.witness.unwrap(),
+    };
+    let answers = Answers::new();
+    answers.save(&request, &Ok(response(BroadcastStateTransitionResponse {})));
+    answers.load(&sdk);
+    let restored = wallet
+        .identity()
+        .retry_pending_batch(&OWNER, record.intent_id, &store)
+        .await
+        .unwrap();
+    assert_eq!(
+        restored.protocol_version,
+        Some(batch_version().protocol_version)
+    );
+    assert_eq!(restored, record);
+
+    record.protocol_version = Some(u32::MAX);
+    store.store_pending_batch(&record).await.unwrap();
+    let error = wallet
+        .identity()
+        .retry_pending_batch(&OWNER, record.intent_id, &store)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, PlatformWalletError::PendingBatchResolution(inner)
+        if matches!(*inner, PlatformWalletError::InvalidParameter(_)))
+    );
+    assert_eq!(sdk.mock().request_count(&request).await, 1);
 }

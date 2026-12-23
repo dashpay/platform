@@ -168,6 +168,24 @@ extension ManagedPlatformWallet {
     ///   `.maybeSent`: read `mayStillExecute`, never the absence of a record,
     ///   before signing the items again.
     public func resolvePendingBatch(identityId: Identifier, intentId: Data) async throws -> BatchIntent {
+        try await recoverBatch(identityId: identityId, intentId: intentId, call: platform_wallet_batch_resolve_pending)
+    }
+
+    /// Resend the stored attempt without signing again. The returned record may still be unresolved.
+    public func retryPendingBatch(identityId: Identifier, intentId: Data) async throws -> BatchIntent {
+        try await recoverBatch(identityId: identityId, intentId: intentId) { wallet, identity, intent, output, _ in
+            platform_wallet_batch_retry_pending(wallet, identity, intent, output)
+        }
+    }
+
+    private func recoverBatch(
+        identityId: Identifier,
+        intentId: Data,
+        call: @escaping @Sendable (
+            UInt64, UnsafePointer<UInt8>?, UnsafePointer<UInt8>?,
+            UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+        ) -> PlatformWalletFFIResult
+    ) async throws -> BatchIntent {
         // The FFI reads exactly 32 bytes of each id. Refused here, before
         // Rust can class the failure, so the error has no class and reads as
         // possibly sent.
@@ -191,7 +209,7 @@ extension ManagedPlatformWallet {
             let result = withExtendedLifetime(self) {
                 identityId.withUnsafeBytes { identity in
                     intentId.withUnsafeBytes { intent in
-                        platform_wallet_batch_resolve_pending(
+                        call(
                             handle,
                             identity.bindMemory(to: UInt8.self).baseAddress,
                             intent.bindMemory(to: UInt8.self).baseAddress,

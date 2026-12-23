@@ -652,6 +652,8 @@ internal object WalletManagerNative {
     external fun walletFundFromAssetLock(
         walletHandle: Long,
         amountDuffs: Long,
+        hasMaxFeeDuffs: Boolean,
+        maxFeeDuffs: Long,
         accountIndex: Int,
         platformAccountIndex: Int,
         recipientsBlob: ByteArray,
@@ -691,6 +693,8 @@ internal object WalletManagerNative {
     external fun walletFundFromAssetLockExternal(
         walletHandle: Long,
         amountDuffs: Long,
+        hasMaxFeeDuffs: Boolean,
+        maxFeeDuffs: Long,
         accountIndex: Int,
         platformAccountIndex: Int,
         recipientsBlob: ByteArray,
@@ -730,6 +734,8 @@ internal object WalletManagerNative {
     external fun walletFundFromAssetLockTyped(
         walletHandle: Long,
         amountDuffs: Long,
+        hasMaxFeeDuffs: Boolean,
+        maxFeeDuffs: Long,
         accountIndex: Int,
         platformAccountIndex: Int,
         recipientsBlob: ByteArray,
@@ -760,6 +766,8 @@ internal object WalletManagerNative {
     external fun walletFundFromAssetLockExternalTyped(
         walletHandle: Long,
         amountDuffs: Long,
+        hasMaxFeeDuffs: Boolean,
+        maxFeeDuffs: Long,
         accountIndex: Int,
         platformAccountIndex: Int,
         recipientsBlob: ByteArray,
@@ -896,8 +904,7 @@ internal object WalletManagerNative {
     external fun platformAddressSyncIsRunning(managerHandle: Long): Boolean
 
     /**
-     * Reset the platform-address (BLAST) sync state — the native half of the
-     * Sync tab's "Clear" action (#3959). Quiesces the loop (leaves it
+     * Reset the platform-address (BLAST) sync state (#3959). Quiesces the loop (leaves it
      * restartable, does NOT auto-restart), then clears each wallet's credit
      * balances + the provider watermark/seed so the next start is a full
      * rescan; the durable address bijection is preserved.
@@ -907,10 +914,11 @@ internal object WalletManagerNative {
     /**
      * Run one platform-address sync pass across all registered wallets now,
      * independent of the background loop (never starts or stops it). Blocks
-     * for the pass; call on `Dispatchers.IO`. A no-op when a pass is already
+     * for the pass; call on `Dispatchers.IO`. Returns the pass's id (the one
+     * its sync events carry), or 0 when no pass ran because one was already
      * in flight. Per-wallet failures arrive as sync events, not exceptions.
      */
-    external fun platformAddressSyncNow(managerHandle: Long)
+    external fun platformAddressSyncNow(managerHandle: Long): Long
 
     /**
      * Whether a platform-address sync **pass is in flight right now** (loop
@@ -922,6 +930,20 @@ internal object WalletManagerNative {
 
     /** Unix seconds of the last completed platform-address sync pass, or 0 if none ran. */
     external fun platformAddressSyncLastSyncUnixSeconds(managerHandle: Long): Long
+
+    // ── State transition watch (`state_transition_watch.rs`) ──────────
+
+    /** Bridges `platform_wallet_manager_state_transition_watch_is_running`. */
+    external fun stateTransitionWatchIsRunning(managerHandle: Long): Boolean
+
+    /** Bridges `platform_wallet_manager_state_transition_watch_is_streaming`. */
+    external fun stateTransitionWatchIsStreaming(managerHandle: Long): Boolean
+
+    /** Bridges `platform_wallet_manager_state_transition_watch_set_stream_platform_addresses`. */
+    external fun stateTransitionWatchSetStreamPlatformAddresses(managerHandle: Long, enabled: Boolean)
+
+    /** Bridges `platform_wallet_manager_state_transition_watch_streams_platform_addresses`. */
+    external fun stateTransitionWatchStreamsPlatformAddresses(managerHandle: Long): Boolean
 
     external fun identitySyncStart(managerHandle: Long)
     external fun identitySyncStop(managerHandle: Long)
@@ -959,9 +981,8 @@ internal object WalletManagerNative {
      * Whether a shielded sync **pass is in flight right now** — distinct from
      * [shieldedSyncIsRunning], which reports whether the background *loop* is
      * alive (and stays `true` for the loop's whole lifetime, even while it
-     * sleeps between passes). Drives the UI "isSyncing" mirror; gating the
-     * shielded "Clear" button on the loop-alive flag would pin it disabled
-     * forever. Only present when the native library is built with shielded.
+     * sleeps between passes). Drives the UI "isSyncing" mirror.
+     * Only present when the native library is built with shielded.
      */
     external fun shieldedSyncIsSyncing(managerHandle: Long): Boolean
 
@@ -1004,25 +1025,10 @@ internal object WalletManagerNative {
     external fun shieldedSyncNow(managerHandle: Long)
 
     /**
-     * Reset the Rust-side shielded state — stop the background sync loop,
-     * drop every wallet registration from the network-scoped coordinator,
-     * empty the shared commitment tree, and reset the caught-up cooldown.
-     * The per-network SQLite file stays on disk (contents reset). Throws on
-     * a store-reset failure. Only present when the native library is built
-     * with shielded.
+     * Restart sync for one wallet ([walletId], 32 bytes) without deleting
+     * anything. Marshals `platform_wallet_manager_resync_wallet`.
      */
-    external fun shieldedClear(managerHandle: Long)
-
-    /**
-     * The ordinary (non-identity) shielded account indices bound on
-     * [walletId] (32 bytes), ascending: the list to pass back to
-     * [shieldedBind] after [shieldedClear], which drops the registration
-     * but not the keys the wallet holds. Identity accounts are left out
-     * because a bind adds them itself. Empty for a wallet never bound;
-     * throws for an unknown wallet. Only present when the native library
-     * is built with shielded.
-     */
-    external fun shieldedOrdinaryAccounts(managerHandle: Long, walletId: ByteArray): IntArray
+    external fun resyncWallet(managerHandle: Long, walletId: ByteArray)
 
     /**
      * Start the Core SPV client — flattened form of

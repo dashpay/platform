@@ -40,7 +40,8 @@ pub(super) fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
             wallet_id    BLOB    NOT NULL,
             identity_id  BLOB    NOT NULL,
             first_contract BLOB  NOT NULL,
-            sequence     INTEGER NOT NULL
+            sequence     INTEGER NOT NULL,
+            protocol_version INTEGER
         );
         CREATE TABLE IF NOT EXISTS shielded_pending_batch_attempts (
             intent_id    BLOB    NOT NULL,
@@ -63,7 +64,20 @@ pub(super) fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
             nullifier    BLOB    NOT NULL,
             PRIMARY KEY (intent_id, nullifier)
         );",
-    )
+    )?;
+    // Existing rows have no reliable construction version. Leave them NULL
+    // so replay can discover the appropriate codec from verified metadata.
+    let columns = conn
+        .prepare("PRAGMA table_info(shielded_pending_batches)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !columns.iter().any(|column| column == "protocol_version") {
+        conn.execute(
+            "ALTER TABLE shielded_pending_batches ADD COLUMN protocol_version INTEGER",
+            [],
+        )?;
+    }
+    Ok(())
 }
 
 const CHILD_TABLES: [&str; 3] = [
@@ -144,14 +158,15 @@ fn write(tx: &Connection, batch: &PendingBatch) -> Result<(), PlatformWalletErro
         };
         tx.execute(
             "INSERT INTO shielded_pending_batches \
-             (intent_id, wallet_id, identity_id, first_contract, sequence) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+             (intent_id, wallet_id, identity_id, first_contract, sequence, protocol_version) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 batch.intent_id.as_slice(),
                 batch.wallet_id.as_slice(),
                 batch.identity_id.as_slice(),
                 batch.first_contract.as_slice(),
-                sequence
+                sequence,
+                batch.protocol_version
             ],
         )
         .map_err(storage("write"))?;
@@ -223,7 +238,7 @@ fn read(
 ) -> Result<Vec<PendingBatch>, PlatformWalletError> {
     let mut statement = conn
         .prepare(&format!(
-            "SELECT intent_id, wallet_id, identity_id, first_contract \
+            "SELECT intent_id, wallet_id, identity_id, first_contract, protocol_version \
              FROM shielded_pending_batches {filter} ORDER BY sequence"
         ))
         .map_err(storage("read"))?;
@@ -234,13 +249,14 @@ fn read(
                 row.get::<_, Vec<u8>>(1)?,
                 row.get::<_, Vec<u8>>(2)?,
                 row.get::<_, Vec<u8>>(3)?,
+                row.get::<_, Option<u32>>(4)?,
             ))
         })
         .map_err(storage("read"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(storage("read"))?;
     let mut batches = Vec::with_capacity(intents.len());
-    for (intent_id, wallet_id, identity_id, first_contract) in intents {
+    for (intent_id, wallet_id, identity_id, first_contract, protocol_version) in intents {
         let intent_id = bytes32(intent_id, "intent id")?;
         let wallet_id: WalletId = bytes32(wallet_id, "wallet id")?;
         let identity_id = Identifier::new(bytes32(identity_id, "identity id")?);
@@ -312,6 +328,7 @@ fn read(
             .collect::<Result<Vec<_>, _>>()?;
         batches.push(PendingBatch {
             intent_id,
+            protocol_version,
             wallet_id,
             identity_id,
             attempts,

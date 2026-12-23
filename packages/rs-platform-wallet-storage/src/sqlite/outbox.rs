@@ -26,12 +26,13 @@ use dpp::util::hash::hash_single;
 use platform_wallet::outbox::kind::OperationKind;
 use platform_wallet::outbox::record::{
     Attempt, DispatchState, Gate, IntentKey, NewOperation, NotAllowed, OperationId, OperationState,
-    PendingOperation, StoredState, STATE_RECORDED,
+    OperationSummary, PendingOperation, StoredState, STATE_RECORDED,
 };
 use platform_wallet::outbox::store::{
     InsertOutcome, OutboxStore, OutboxStoreError, CLOSED_RETENTION,
 };
 use platform_wallet::wallet::platform_wallet::WalletId;
+use platform_wallet::PendingOperationStoreStatus;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::sqlite::config::Synchronous;
@@ -347,7 +348,7 @@ impl SqliteOutboxStore {
         {
             let mut statement = conn
                 .prepare_cached(
-                    "SELECT bytes, st_hash, protocol_version, dispatch FROM outbox_attempts
+                    "SELECT bytes, st_hash, protocol_version, dispatch, witness FROM outbox_attempts
                      WHERE op_id = ?1 ORDER BY seq",
                 )
                 .map_err(storage("read attempts"))?;
@@ -358,11 +359,12 @@ impl SqliteOutboxStore {
                         row.get::<_, Vec<u8>>(1)?,
                         row.get::<_, i64>(2)?,
                         row.get::<_, i64>(3)?,
+                        row.get::<_, Option<Vec<u8>>>(4)?,
                     ))
                 })
                 .map_err(storage("read attempts"))?;
             for attempt in rows {
-                let (bytes, hash, protocol_version, dispatch) =
+                let (bytes, hash, protocol_version, dispatch, witness) =
                     attempt.map_err(storage("read attempts"))?;
                 let read = (|| {
                     let hash = <[u8; 32]>::try_from(hash.as_slice()).ok()?;
@@ -373,6 +375,7 @@ impl SqliteOutboxStore {
                     }
                     Some(Attempt {
                         bytes,
+                        witness,
                         hash,
                         protocol_version: u32::try_from(protocol_version).ok()?,
                         dispatch: DispatchState::from_tag(u8::try_from(dispatch).ok()?)?,
@@ -491,8 +494,8 @@ impl SqliteOutboxStore {
                 } else {
                     tx.execute(
                         "INSERT INTO outbox_attempts
-                             (op_id, seq, bytes, st_hash, protocol_version, dispatch)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                             (op_id, seq, bytes, st_hash, protocol_version, dispatch, witness)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                         params![
                             id.0.as_slice(),
                             seq,
@@ -500,6 +503,7 @@ impl SqliteOutboxStore {
                             attempt.hash.as_slice(),
                             attempt.protocol_version,
                             attempt.dispatch.tag(),
+                            attempt.witness,
                         ],
                     )
                     .map_err(storage("insert attempt"))?;
@@ -537,6 +541,10 @@ impl SqliteOutboxStore {
 }
 
 impl OutboxStore for SqliteOutboxStore {
+    fn status(&self) -> PendingOperationStoreStatus {
+        PendingOperationStoreStatus::File
+    }
+
     fn insert(&self, new: NewOperation) -> Result<InsertOutcome, OutboxStoreError> {
         self.write(|tx| {
             let holder: Option<Vec<u8>> = tx
@@ -648,6 +656,57 @@ impl OutboxStore for SqliteOutboxStore {
         self.change(id, |operation| operation.note_rebroadcast(at))
     }
 
+    fn abandon(
+        &self,
+        wallet_id: WalletId,
+        id: OperationId,
+        at: u64,
+    ) -> Result<(), OutboxStoreError> {
+        let owner: Option<Vec<u8>> = self.snapshot(|conn| {
+            conn.query_row(
+                "SELECT wallet_id FROM outbox_operations WHERE op_id = ?1",
+                params![id.0.as_slice()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage("read owner"))
+        })?;
+        if owner.as_deref() != Some(wallet_id.as_slice()) {
+            return Err(OutboxStoreError::NotFound(id));
+        }
+        match self.change(id, |operation| operation.abandon(at)) {
+            // A row this build cannot read is closed on its plain columns:
+            // another build wrote it, so no send of this process holds it,
+            // and this build can never resolve it.
+            Err(OutboxStoreError::Unreadable(_)) => self.write(|tx| {
+                let state = OperationState::Abandoned.encode();
+                let closed = tx
+                    .execute(
+                        "UPDATE outbox_operations
+                         SET state = ?2, state_height = NULL, state_detail = NULL, open = 0,
+                             closed_at = ?3
+                         WHERE op_id = ?1 AND open = 1",
+                        params![id.0.as_slice(), state.tag, as_i64(at, "time")?],
+                    )
+                    .map_err(storage("abandon operation"))?;
+                if closed == 0 {
+                    return Err(OutboxStoreError::Unreadable(id));
+                }
+                tx.execute(
+                    "DELETE FROM outbox_gates WHERE op_id = ?1",
+                    params![id.0.as_slice()],
+                )
+                .map_err(storage("release gates"))?;
+                Ok(())
+            }),
+            changed => changed,
+        }
+    }
+
+    fn summaries(&self, wallet_id: WalletId) -> Result<Vec<OperationSummary>, OutboxStoreError> {
+        self.snapshot(|conn| Self::summaries_of(conn, wallet_id))
+    }
+
     fn get(&self, id: OperationId) -> Result<Option<PendingOperation>, OutboxStoreError> {
         match self.snapshot(|conn| Self::read(conn, id))? {
             Some(Stored::Readable(operation)) => Ok(Some(*operation)),
@@ -693,6 +752,97 @@ impl OutboxStore for SqliteOutboxStore {
 }
 
 impl SqliteOutboxStore {
+    /// Every row of the wallet, oldest first: a readable one as the record
+    /// it is, an unreadable one by its plain columns.
+    fn summaries_of(
+        conn: &Connection,
+        wallet_id: WalletId,
+    ) -> Result<Vec<OperationSummary>, OutboxStoreError> {
+        type Row = (
+            Vec<u8>,
+            i64,
+            Vec<u8>,
+            i64,
+            Option<i64>,
+            Option<i64>,
+            bool,
+            bool,
+            i64,
+            Option<i64>,
+            i64,
+            Option<i64>,
+        );
+        let rows: Vec<Row> = {
+            let mut statement = conn
+                .prepare_cached(
+                    "SELECT op_id, kind, payload, state, state_height, state_detail, applied,
+                            open, created_at, last_attempt_at, rebroadcasts, closed_at
+                     FROM outbox_operations
+                     WHERE wallet_id = ?1 ORDER BY created_at, op_id",
+                )
+                .map_err(storage("list operations"))?;
+            let rows = statement
+                .query_map(params![wallet_id.as_slice()], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
+                        row.get(9)?,
+                        row.get(10)?,
+                        row.get(11)?,
+                    ))
+                })
+                .map_err(storage("list operations"))?;
+            rows.collect::<Result<_, _>>()
+                .map_err(storage("list operations"))?
+        };
+        let time = |value: i64| u64::try_from(value).unwrap_or(0);
+        let mut all = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id = operation_id(&row.0)?;
+            if let Some(Stored::Readable(operation)) = Self::read(conn, id)? {
+                all.push(OperationSummary::of(&operation));
+                continue;
+            }
+            let (_, kind, payload, state, state_height, state_detail, applied, open, ..) = row;
+            let kind_tag = u16::try_from(kind).unwrap_or(u16::MAX);
+            let state = (|| {
+                OperationState::decode(StoredState {
+                    tag: u8::try_from(state).ok()?,
+                    height: match state_height {
+                        Some(height) => Some(u64::try_from(height).ok()?),
+                        None => None,
+                    },
+                    detail: match state_detail {
+                        Some(detail) => Some(u32::try_from(detail).ok()?),
+                        None => None,
+                    },
+                })
+            })();
+            all.push(OperationSummary {
+                id,
+                wallet_id,
+                kind_tag,
+                kind: OperationKind::decode(kind_tag, &payload),
+                state,
+                readable: false,
+                applied,
+                open,
+                created_at: time(row.8),
+                last_attempt_at: row.9.map(time),
+                rebroadcasts: u32::try_from(row.10).unwrap_or(u32::MAX),
+                closed_at: row.11.map(time),
+            });
+        }
+        Ok(all)
+    }
+
     fn open_operations_of(
         conn: &Connection,
         wallet_id: WalletId,
