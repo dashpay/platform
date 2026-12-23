@@ -368,6 +368,29 @@ internal object FundingNative {
     )
 
     /**
+     * [sendShieldedTip] against a plan (bridges
+     * `platform_wallet_manager_send_shielded_tip_with_plan`). [planDigest] is
+     * the 32-byte digest of a transfer plan of the paying account; code 1077
+     * (`ErrorShieldedPlanChanged`) refuses a plan that no longer holds, with
+     * nothing reserved or sent.
+     */
+    @Suppress("LongParameterList")
+    external fun sendShieldedTipWithPlan(
+        managerHandle: Long,
+        walletId: ByteArray,
+        resolverHandle: Long,
+        sourceIdentityId: ByteArray?,
+        sourceAccount: Int,
+        username: String,
+        expectedIdentityId: ByteArray,
+        expectedAddress: ByteArray,
+        contactIdentityId: ByteArray?,
+        amount: Long,
+        memoText: String?,
+        planDigest: ByteArray,
+    )
+
+    /**
      * The shielded balance of the wallet identity [identityId]'s own account
      * (bridges `platform_wallet_manager_shielded_identity_balance`). Reads
      * local state only.
