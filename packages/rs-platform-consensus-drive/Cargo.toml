@@ -11,15 +11,18 @@ publish = false
 clap = { version = "4.4.10", features = ["derive"] }
 dotenvy = "0.15.7"
 drive-abci = { path = "../rs-drive-abci" }
+mimalloc = { version = "0.1.48", default-features = false }
 platform-consensus = { path = "../rs-platform-consensus" }
 platform-consensus-cli = { path = "../rs-platform-consensus-cli" }
 platform-consensus-node = { path = "../rs-platform-consensus-node", features = ["rocksdb"] }
 platform-consensus-sim = { path = "../rs-platform-consensus-sim" }
 prost = { version = "0.14", default-features = false, features = ["std"] }
 tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", rev = "45cb8e63512de21649bba219c174416af9be39a4", features = ["grpc"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
+tokio-util = "0.7"
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }
+url = "2.3.1"
 
 [dev-dependencies]
 base64 = "0.22.1"

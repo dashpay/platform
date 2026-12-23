@@ -2,28 +2,36 @@
 
 use std::error::Error;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand};
-use drive_abci::config::{FromEnv, PlatformConfig};
-use drive_abci::platform_types::platform::Platform;
-use drive_abci::rpc::core::DefaultCoreRPC;
+use drive_abci::config::PlatformConfig;
+use mimalloc::MiMalloc;
 use platform_consensus::proto::abci::ResponseProcessProposal;
 use platform_consensus::{decode, Bls, Time};
-use platform_consensus_cli::{read_genesis, run, AppParts, Home};
-use platform_consensus_drive::{DriveApplication, DriveChecker};
-use platform_consensus_node::{Follower, Genesis, NoSnapshots, RocksDatabase};
+use platform_consensus_cli::{read_genesis, run, told_to_stop, AppParts, Home};
+use platform_consensus_drive::{read_config, rotate_logs, start_logs, stop_on_panic, Drive};
+use platform_consensus_node::{Follower, Genesis, NoSnapshots, RocksDatabase, Store};
 use platform_consensus_sim::corpus;
+use tokio::runtime::{Builder, Handle};
+use tokio::task::spawn_blocking;
+use tokio_util::sync::CancellationToken;
+use tracing::error;
 use tracing_subscriber::EnvFilter;
+
+/// Drive copies its state for each block in many small pieces, which this is much faster at.
+#[global_allocator]
+static ALLOCATOR: MiMalloc = MiMalloc;
 
 #[derive(Parser)]
 #[command(about)]
 struct Arguments {
-    /// Drive's settings, as `drive-abci` reads them.
+    /// Drive's settings, as `drive-abci` reads them. Without a file they come from `.env` and the
+    /// environment.
     #[arg(long)]
-    config: PathBuf,
+    config: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -63,54 +71,9 @@ struct NodeArguments {
     new_chain: bool,
 }
 
-type Core = Arc<DefaultCoreRPC>;
-
-/// Drive with the settings of a file, open until the process ends.
-struct Drive {
-    platform: Arc<Platform<DefaultCoreRPC>>,
-    config: PlatformConfig,
-}
-
-impl Drive {
-    fn open(config: &Path) -> Result<Self, Box<dyn Error>> {
-        dotenvy::from_path(config)?;
-        let config = PlatformConfig::from_env()?;
-        let core = &config.core.consensus_rpc;
-        let core = DefaultCoreRPC::open(&core.url(), core.username.clone(), core.password.clone())?;
-        let platform =
-            Platform::open_with_client(config.db_path.clone(), Some(config.clone()), core, None)?;
-        Ok(Self {
-            platform: Arc::new(platform),
-            config,
-        })
-    }
-
-    fn application(&self) -> DriveApplication<DefaultCoreRPC> {
-        DriveApplication::new(Box::leak(Box::new(self.platform.clone())))
-    }
-
-    fn checker(&self) -> Result<DriveChecker<DefaultCoreRPC>, Box<dyn Error>> {
-        let core = &self.config.core.check_tx_rpc;
-        let core: Core = Arc::new(DefaultCoreRPC::open(
-            &core.url(),
-            core.username.clone(),
-            core.password.clone(),
-        )?);
-        Ok(DriveChecker::new(self.platform.clone(), core))
-    }
-}
-
 /// What nodes may word differently is not part of an answer.
 fn essence(mut response: ResponseProcessProposal) -> ResponseProcessProposal {
     response.events.clear();
-    // Newer versions of Drive leave out this field, which is part of no hash.
-    if let Some(version) = response
-        .consensus_param_updates
-        .as_mut()
-        .and_then(|params| params.version.as_mut())
-    {
-        version.app_version = 0;
-    }
     for result in &mut response.tx_results {
         result.log.clear();
         result.info.clear();
@@ -159,7 +122,7 @@ fn replay(mut follower: Follower, arguments: &ReplayArguments) -> Result<(), Box
                 return Ok(());
             }
             follower
-                .apply(&record.block, &record.commit)
+                .apply(&record.block, &record.commit, None)
                 .map_err(|error| format!("height {height}: {error}"))?;
             run += 1;
             let answer = follower.store().response(height)?.ok_or("no answer")?;
@@ -185,36 +148,81 @@ fn replay(mut follower: Follower, arguments: &ReplayArguments) -> Result<(), Box
     Ok(())
 }
 
-async fn run_node(node: &NodeArguments, drive: &Drive) -> Result<(), Box<dyn Error>> {
+/// Runs Drive with everything its own program has, and the engine in it.
+async fn run_node(node: &NodeArguments, config: PlatformConfig) -> Result<(), Box<dyn Error>> {
     let home = Home::read(&node.home)?;
     let genesis = read_genesis(&home)?;
+    let cancel = CancellationToken::new();
+    stop_on_panic(cancel.clone());
+    tokio::spawn(rotate_logs(start_logs(&config)?));
+    let stopper = cancel.clone();
+    tokio::spawn(async move {
+        if let Err(error) = told_to_stop().await {
+            error!(%error, "cannot tell when to stop");
+        }
+        stopper.cancel();
+    });
+    let opened = {
+        let cancel = cancel.clone();
+        // Its errors stay on the thread they came from.
+        spawn_blocking(move || Drive::start(config, &cancel).map_err(|error| error.to_string()))
+    };
+    let Some(drive) = opened.await?? else {
+        return Ok(());
+    };
+    drive.answer_queries(&Handle::current(), cancel.clone());
     let parts = AppParts {
         app: Box::new(drive.application()),
-        checker: Arc::new(drive.checker()?),
+        checker: drive.checker()?,
         snapshots: Arc::new(NoSnapshots),
         queries: None,
         version: env!("CARGO_PKG_VERSION").to_string(),
     };
-    run(&home, genesis, Some(parts), node.new_chain).await
+    let result = run(
+        &home,
+        genesis,
+        Some(parts),
+        node.new_chain,
+        cancel.cancelled(),
+    )
+    .await;
+    let is_wanted = !cancel.is_cancelled();
+    cancel.cancel();
+    result?;
+    match is_wanted {
+        true => Err("the engine ended by itself".into()),
+        false => Ok(()),
+    }
 }
 
+/// Some of what Drive does goes deep, as its own program knows.
+const STACK_SIZE: usize = 8 << 20;
+
 fn main() -> Result<(), Box<dyn Error>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
-        .init();
     let arguments = Arguments::parse();
-    let drive = Drive::open(&arguments.config)?;
+    let config = read_config(arguments.config.as_deref())?;
     match &arguments.command {
         Command::Replay(replayed) => {
+            tracing_subscriber::fmt()
+                .with_env_filter(
+                    EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
+                )
+                .init();
+            let drive = Drive::open(config)?;
             fs::create_dir_all(&replayed.data)?;
             let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
             let text = fs::read_to_string(&replayed.genesis)?;
             let genesis = Genesis::read(&text, Time(now.try_into()?).canonical())?;
-            let database = Arc::new(RocksDatabase::open(&replayed.data.join("blocks"))?);
+            let database = RocksDatabase::open(&replayed.data.join("blocks"))?;
+            let store = Store::new(Arc::new(database));
             let app = Box::new(drive.application());
-            let follower = Follower::open(app, database, Arc::new(Bls), &genesis)?;
+            let follower = Follower::open(app, store, Arc::new(Bls), &genesis)?;
             replay(follower, replayed)
         }
-        Command::Node(node) => tokio::runtime::Runtime::new()?.block_on(run_node(node, &drive)),
+        Command::Node(node) => Builder::new_multi_thread()
+            .thread_stack_size(STACK_SIZE)
+            .enable_all()
+            .build()?
+            .block_on(run_node(node, config)),
     }
 }

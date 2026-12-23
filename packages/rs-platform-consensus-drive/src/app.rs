@@ -7,6 +7,7 @@ use drive_abci::platform_types::platform::Platform;
 use drive_abci::platform_types::platform_state::PlatformStateV0Methods;
 use drive_abci::platform_types::validator_set::ValidatorSetExt;
 use drive_abci::rpc::core::CoreRPCLike;
+use platform_consensus::machine::Witnessed;
 use platform_consensus::proto::abci::{
     RequestExtendVote, RequestFinalizeBlock, RequestInitChain, RequestPrepareProposal,
     RequestProcessProposal, RequestVerifyVoteExtension, ResponseCheckTx, ResponseExtendVote,
@@ -47,16 +48,16 @@ impl<C: CoreRPCLike + Send + Sync + 'static> DriveChecker<C> {
 }
 
 impl<C: CoreRPCLike + Send + Sync + 'static> Checker for DriveChecker<C> {
-    fn check(&self, transaction: &[u8], is_again: bool) -> Result<ResponseCheckTx, String> {
+    fn check(&self, offered: &Witnessed, is_again: bool) -> Result<ResponseCheckTx, String> {
         let check_type = if is_again {
             CheckTxType::Recheck
         } else {
             CheckTxType::New
         };
         let request = Request::new(RequestCheckTx {
-            tx: transaction.to_vec(),
+            tx: offered.transaction.clone(),
             r#type: check_type.into(),
-            ..RequestCheckTx::default()
+            witness: offered.witness.clone(),
         });
         let response = Handle::current()
             .block_on(self.0.check_tx(request))
