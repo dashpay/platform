@@ -22,7 +22,10 @@ on:
       - 'scripts/tests/**'
       - '.github/workflows/kotlin-sdk-build.yml'
       - '.github/scripts/kotlin-instrumented-tests.sh'
+      - '.github/actions/kotlin-build-env/**'
       - '.github/actions/rust/**'
+      - '.github/actions/sccache/**'
+      - '.github/runner-image.json'
       - '.github/runner-requirements.json'
       - '.github/scripts/runner-image.py'
 
@@ -34,12 +37,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  select-runner:
-    name: Select compatible runner image
+  plan:
+    name: Find the build image
     if: >-
       github.event_name != 'pull_request'
       || github.event.pull_request.head.repo.full_name == github.repository
       || github.event.pull_request.head.repo.owner.login == 'thepastaclaw'
+    runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      image: ${{ steps.plan.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Look up the published image, unless this PR changes it
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/runner-image.py image
+
+  # Only for a PR that changes .github/runner-requirements.json: its image does
+  # not exist yet, and the image promotion needs this job to pass on one of the
+  # PR's own candidate runners. The wait can outlast a light runner.
+  select-runner:
+    name: Wait for the candidate image
+    needs: plan
+    if: ${{ needs.plan.outputs.image == '' }}
     runs-on: ubuntu-24.04
     # Allow the separate 90-minute build and publication/queue window to finish.
     timeout-minutes: 135
@@ -54,7 +81,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Select provisioned pool or wait for the exact PR candidate
+      - name: Wait for the exact PR candidate
         id: select
         env:
           GH_TOKEN: ${{ github.token }}
@@ -62,46 +89,36 @@ jobs:
 
   kotlin-sdk-build:
     name: Kotlin SDK build + tests (x86_64 emulator)
-    needs: select-runner
-    runs-on: ${{ fromJSON(needs.select-runner.outputs.labels) }}
-    # Fork PRs must not execute on a persistent runner. Keep this guard in sync
-    # with tests-rs-workspace.yml.
+    needs: [plan, select-runner]
     if: >-
-      github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository
-      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw'
-    timeout-minutes: 120
+      !cancelled() && needs.plan.result == 'success'
+      && (needs.plan.outputs.image != '' || needs.select-runner.result == 'success')
+    # A fresh VM per job, with the pinned image as the job container. A
+    # candidate runner already is that image, so it gets no container.
+    runs-on: ${{ fromJSON(needs.select-runner.outputs.labels || '["self-hosted", "Linux", "X64", "dash-x64-build"]') }}
+    container:
+      image: ${{ needs.plan.outputs.image }}
+      # 993 is the kvm group of the VM, which owns /dev/kvm.
+      options: --init --cap-drop ALL --security-opt no-new-privileges --device /dev/kvm --group-add 993
+      volumes:
+        # The image has no zstd, and without it actions/cache misses every
+        # cache that another job saved.
+        - /usr/bin/zstd:/usr/local/bin/zstd:ro
+    # The VM is destroyed after 90 minutes.
+    timeout-minutes: 85
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Set up the Kotlin build environment
+        uses: ./.github/actions/kotlin-build-env
         with:
-          # Preserve target/ and other untracked build outputs between runs.
-          clean: false
-
-      # The persistent runner image is the versioned CI environment. Keep
-      # dependency installation out of the job: it required sudo and made a
-      # CI job capable of mutating its container. Rebuild the runner image when
-      # one of these requirements changes instead.
-      - name: Verify exact runner requirements and load versions
-        run: python3 .github/scripts/runner-image.py verify
-
-      - name: Verify runner image dependencies
-        run: |
-          set -euo pipefail
-
-          missing=()
-          for tool in cmake curl jq python3 rustup unzip zip; do
-            command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
-          done
-          for pkg in build-essential libpulse0 libssl-dev libx11-xcb1 pkg-config; do
-            dpkg -s "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
-          done
-          if [ ${#missing[@]} -gt 0 ]; then
-            echo "::error::Self-hosted runner image is missing: ${missing[*]}"
-            echo "::error::Provision these in the pinned runner image; CI jobs must not install host packages."
-            exit 1
-          fi
+          cache_key_id: ${{ secrets.CACHE_KEY_ID }}
+          cache_secret_key: ${{ secrets.CACHE_SECRET_KEY }}
+          cache_bucket: ${{ vars.CACHE_S3_BUCKET }}
+          cache_region: ${{ vars.CACHE_REGION }}
+          cache_endpoint: ${{ vars.CACHE_S3_ENDPOINT }}
 
       # The rendered parity summary is not committed; it is published in this
       # job's summary instead. An invalid manifest still fails the step.
@@ -109,59 +126,6 @@ jobs:
         run: |
           python3 scripts/check_sdk_parity_manifest.py --print-summary >> "$GITHUB_STEP_SUMMARY"
           python3 -m unittest discover -s scripts/tests -p 'test_*.py'
-
-      - name: Verify repository-pinned JDK
-        run: |
-          JAVA_HOME_RESOLVED=$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")
-          JAVA_VERSION_OUTPUT=$("$JAVA_HOME_RESOLVED/bin/java" -version 2>&1)
-          printf '%s\n' "$JAVA_VERSION_OUTPUT"
-          printf '%s\n' "$JAVA_VERSION_OUTPUT" | grep -E "version \"${CI_JAVA_MAJOR}([.]|\")"
-          echo "JAVA_HOME=$JAVA_HOME_RESOLVED" >> "$GITHUB_ENV"
-          echo "$JAVA_HOME_RESOLVED/bin" >> "$GITHUB_PATH"
-
-      - name: Verify prebaked Android SDK
-        run: |
-          set -euo pipefail
-          test "${ANDROID_HOME:-}" = /opt/android-sdk
-          test -x "$ANDROID_HOME/ndk/$CI_ANDROID_NDK/ndk-build"
-          test -x "$ANDROID_HOME/build-tools/$CI_ANDROID_BUILD_TOOLS/aapt2"
-          test -f "$ANDROID_HOME/platforms/android-$CI_ANDROID_API/android.jar"
-          test -f "$ANDROID_HOME/system-images/android-$CI_ANDROID_API/default/x86_64/system.img"
-          command -v ci-android-emulator
-          command -v adb
-          # Do not run setup-android/sdkmanager: the SDK is pinned and root-owned.
-
-      - name: Set up repository-pinned Rust toolchain
-        uses: ./.github/actions/rust
-        with:
-          target: x86_64-linux-android
-          cache: false
-
-      # Pinned: this runner is persistent, so cargo-ndk is provisioned in the
-      # image and checked here before the NDK build can start.
-      - name: Verify repository-pinned cargo-ndk
-        run: |
-          set -euo pipefail
-          cargo ndk --version
-          cargo ndk --version | grep -Fx "cargo-ndk $CI_CARGO_NDK_VERSION"
-
-      - name: Verify repository-pinned protoc
-        run: |
-          set -euo pipefail
-          protoc --version
-          # protoc is part of the runner image. Installing it into /usr/local
-          # from a job required sudo and made the CI container mutable.
-          protoc --version | grep -Fx "libprotoc $CI_PROTOC_VERSION"
-
-      # KVM is the only host device this job needs. The container receives it
-      # through the kvm group; no Docker socket or host package-management
-      # access is required.
-      - name: Verify KVM access
-        run: |
-          test -c /dev/kvm
-          test -r /dev/kvm
-          test -w /dev/kvm
-          ls -l /dev/kvm
 
       # Includes the test-only JNI hooks the instrumented suite needs. This
       # library is never published: release-kotlin-sdk.yml builds its own.

@@ -155,9 +155,8 @@ refreshes it.
 ### Issue 5: `connectedDebugAndroidTest` hangs with no device
 
 The task waits forever if no emulator is booted. Check
-`adb devices` first. In CI the emulator is provided by
-`reactivecircus/android-emulator-runner` (see
-`.github/workflows/kotlin-sdk-build.yml`).
+`adb devices` first. In CI the runner image's `ci-android-emulator` boots the
+emulator (see `.github/workflows/kotlin-sdk-build.yml`).
 
 ### Issue 6: Room schema drift
 

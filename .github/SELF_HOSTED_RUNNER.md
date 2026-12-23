@@ -4,7 +4,7 @@
 
 Source, locked dependencies, deployment examples and publishing workflow:
 **[dashpay/dash-selfhosted-image](https://github.com/dashpay/dash-selfhosted-image)**.
-Use its `linux/amd64` contract-1 image for persistent Linux `kotlin-ci` / `rust-ci`
+Use its `linux/amd64` contract-1 image for persistent Linux `rust-ci`
 runners, or its native `linux/arm64` Rust-only image on Apple Silicon Linux VMs.
 The shared Rust action requires `/opt/ci/contract-version` to be `1` on
 self-hosted Linux and fails early if an old/native runner picks up the job.
@@ -38,11 +38,23 @@ GMP remains in both image manifests because the pinned trusted publisher require
 it. Rust no longer needs it after the legacy BLS crate removal; dropping it from
 the images requires updating the publisher contract first.
 
-The SDK is image-owned. The persistent Kotlin workflow uses the image's
+The SDK is image-owned. The Kotlin workflows use the image's
 `ci-android-emulator` wrapper to create user-writable AVDs, boot with KVM, and stop
 the emulator after testing. It does **not** run setup-android, sdkmanager, or an
 emulator action that upgrades image packages at job runtime. Lockscreen/PIN and
 unlocked-device checks remain in `.github/scripts/kotlin-instrumented-tests.sh`.
+
+## Kotlin SDK jobs
+
+The pull request and nightly Kotlin jobs run on `dash-x64-build`: a fresh VM per
+job, with this image as the job container. [runner-image.json](runner-image.json)
+names the image's digest and the fingerprint of the requirements it was built from.
+
+A PR that changes `runner-requirements.json` runs its Kotlin job on its own
+candidate runner instead. Before it merges, record its candidate digest and the new
+fingerprint in `runner-image.json`; the script tests fail until it matches.
+
+`kotlin-ci` runners now serve only older development branches.
 
 ## Runtime privileges
 
@@ -173,14 +185,13 @@ existing Swift/Homebrew dependencies and registrations; generic Rust jobs now
 use the Linux image pool. Do not silently install tools or swallow failures in
 persistent jobs.
 
-Kotlin release builds use persistent `kotlin-ci` capacity and retain their separate
+Kotlin release builds use the trusted release pool and retain their separate
 release hardening: forcibly reinstall cargo-ndk 4.1.2 and verify a fresh protoc
 download by checksum. A version-only check of a binary left by a previous job is
 not a substitute for these release checks. Release attachment and Maven
 publication stay on separate GitHub-hosted jobs, keeping publishing credentials
 off the persistent build runner.
 
-Docker publication and Kotlin nightly jobs remain on ephemeral GitHub-hosted
-runners; the nightly job explicitly installs cargo-ndk 4.1.2. Any future self-hosted
+Docker publication remains on ephemeral GitHub-hosted runners. Any future self-hosted
 job that genuinely needs Docker must use separately isolated capacity; the
-persistent Rust/Kotlin runner must not regain the host Docker socket.
+persistent Rust runner must not regain the host Docker socket.

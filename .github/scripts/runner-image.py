@@ -14,6 +14,7 @@ import urllib.request
 
 MANIFEST = ".github/runner-requirements.json"
 ARM64_MANIFEST = ".github/runner-requirements.arm64.json"
+IMAGE_RECORD = ".github/runner-image.json"
 REPO = "dashpay/platform"
 # Only this already-provisioned AMD64 contract may use legacy generic labels.
 LEGACY_AMD64_FINGERPRINT = "d272d01bcf3dfa620bbab1e9f31c3e1987862d33ec876bbad83c80f29de41a58"
@@ -127,6 +128,27 @@ def ordinary_labels(manifest, kind, arch=None, validation=False):
     return fallback
 
 
+def published_image(manifest, path=IMAGE_RECORD):
+    record = json.loads(Path(path).read_text())
+    require(set(record) == {"manifest_sha256", "image"}, "Unsupported image record")
+    require(re.fullmatch(r"dashpay/dash-selfhosted-image@sha256:[0-9a-f]{64}", record["image"]),
+            "Pin the image to an immutable digest")
+    require(record["manifest_sha256"] == fingerprint(manifest),
+            f"{IMAGE_RECORD} is for other requirements; record the image built for {MANIFEST} "
+            f"(manifest_sha256 {fingerprint(manifest)})")
+    return record["image"]
+
+
+def image(manifest, output):
+    """Output the image to run as a job container, or nothing if this PR changes it."""
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    changed = "pull_request" in event and changed_requirements(event["pull_request"])
+    reference = "" if changed else published_image(manifest)
+    with open(output, "a") as handle:
+        handle.write(f"image={reference}\n")
+    print(reference or "This PR changes the image requirements; its candidate image is needed")
+
+
 def select(manifest, kind, output, wait_seconds, arch=None, validation=False):
     require(arch in (None, "", "X64", "ARM64"), "Unsupported runner architecture")
     require(not arch or kind == "rust", "Architecture selection is only supported for Rust")
@@ -209,7 +231,7 @@ def select(manifest, kind, output, wait_seconds, arch=None, validation=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["env", "verify", "select"])
+    parser.add_argument("command", choices=["env", "verify", "select", "image"])
     parser.add_argument("--manifest")
     parser.add_argument("--env", default=os.environ.get("GITHUB_ENV"))
     parser.add_argument("--output", default=os.environ.get("GITHUB_OUTPUT"))
@@ -218,8 +240,12 @@ def main():
     parser.add_argument("--validation", action="store_true")
     parser.add_argument("--wait-seconds", type=int, default=7200)
     args = parser.parse_args()
-    manifest_path = args.manifest or (MANIFEST if args.command == "select" else runtime_manifest())
+    manifest_path = args.manifest or (MANIFEST if args.command in ("select", "image") else runtime_manifest())
     manifest = read_manifest(manifest_path)
+    if args.command == "image":
+        require(args.output, "The image lookup needs an output file")
+        image(manifest, args.output)
+        return
     if args.command == "select":
         require(args.kind and args.output, "Runner selection needs kind and output")
         select(manifest, args.kind, args.output, args.wait_seconds, args.arch, args.validation)

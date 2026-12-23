@@ -1,0 +1,120 @@
+---
+name: "Kotlin build environment"
+description: |
+  Check that the job runs in the pinned runner image with KVM, and set up the
+  Rust toolchain and compile cache for the Android native library.
+inputs:
+  cache_key_id:
+    description: Compile cache access key ID; compiles without a cache if empty
+    default: ""
+  cache_secret_key:
+    description: Compile cache secret access key
+    default: ""
+  cache_bucket:
+    description: Compile cache bucket
+    default: ""
+  cache_region:
+    description: Compile cache region
+    default: ""
+  cache_endpoint:
+    description: Compile cache endpoint
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    # A job container's HOME is an empty directory. The image keeps its Rust
+    # toolchain in this one, and caches from other jobs use the same path.
+    - name: Use the image's home directory
+      shell: bash
+      run: echo "HOME=/home/runner" >> "$GITHUB_ENV"
+
+    - name: Verify exact runner requirements and load versions
+      shell: bash
+      run: python3 .github/scripts/runner-image.py verify
+
+    - name: Verify runner image dependencies
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        missing=()
+        for tool in cmake curl jq python3 rustup unzip zip; do
+          command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+        done
+        for pkg in build-essential libpulse0 libssl-dev libx11-xcb1 pkg-config; do
+          dpkg -s "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+        done
+        if [ ${#missing[@]} -gt 0 ]; then
+          echo "::error::The runner image is missing: ${missing[*]}"
+          echo "::error::Provision these in the pinned runner image; CI jobs must not install host packages."
+          exit 1
+        fi
+
+    - name: Verify repository-pinned JDK
+      shell: bash
+      run: |
+        JAVA_HOME_RESOLVED=$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")
+        JAVA_VERSION_OUTPUT=$("$JAVA_HOME_RESOLVED/bin/java" -version 2>&1)
+        printf '%s\n' "$JAVA_VERSION_OUTPUT"
+        printf '%s\n' "$JAVA_VERSION_OUTPUT" | grep -E "version \"${CI_JAVA_MAJOR}([.]|\")"
+        echo "JAVA_HOME=$JAVA_HOME_RESOLVED" >> "$GITHUB_ENV"
+        echo "$JAVA_HOME_RESOLVED/bin" >> "$GITHUB_PATH"
+
+    - name: Verify prebaked Android SDK
+      shell: bash
+      run: |
+        set -euo pipefail
+        test "${ANDROID_HOME:-}" = /opt/android-sdk
+        test -x "$ANDROID_HOME/ndk/$CI_ANDROID_NDK/ndk-build"
+        test -x "$ANDROID_HOME/build-tools/$CI_ANDROID_BUILD_TOOLS/aapt2"
+        test -f "$ANDROID_HOME/platforms/android-$CI_ANDROID_API/android.jar"
+        test -f "$ANDROID_HOME/system-images/android-$CI_ANDROID_API/default/x86_64/system.img"
+        command -v ci-android-emulator
+        command -v adb
+        # Do not run setup-android/sdkmanager: the SDK is pinned and root-owned.
+
+    - name: Set up repository-pinned Rust toolchain
+      uses: ./.github/actions/rust
+      with:
+        target: x86_64-linux-android
+
+    - name: Verify repository-pinned cargo-ndk
+      shell: bash
+      run: |
+        set -euo pipefail
+        cargo ndk --version
+        cargo ndk --version | grep -Fx "cargo-ndk $CI_CARGO_NDK_VERSION"
+
+    - name: Verify repository-pinned protoc
+      shell: bash
+      run: |
+        set -euo pipefail
+        protoc --version
+        protoc --version | grep -Fx "libprotoc $CI_PROTOC_VERSION"
+
+    - name: Verify KVM access
+      shell: bash
+      run: |
+        ls -ln /dev/kvm
+        id
+        test -r /dev/kvm
+        test -w /dev/kvm
+
+    - name: Set up the compile cache
+      uses: ./.github/actions/sccache
+      with:
+        bucket: ${{ inputs.cache_bucket }}
+        region: ${{ inputs.cache_region }}
+        endpoint: ${{ inputs.cache_endpoint }}
+        access_key_id: ${{ inputs.cache_key_id }}
+        secret_access_key: ${{ inputs.cache_secret_key }}
+        platform: linux/amd64
+
+    # build_android.sh puts the NDK first in PATH, so the compile cache's bare
+    # `clang` would compile host code with the NDK's compiler.
+    - name: Keep the host C compiler
+      shell: bash
+      run: |
+        echo "CC=/usr/bin/clang" >> "$GITHUB_ENV"
+        echo "CXX=/usr/bin/clang++" >> "$GITHUB_ENV"

@@ -3,11 +3,12 @@
 # because it can't resolve it against the GitHub-hosted runner names.
 #
 # `rust-ci` must be applied to every runner allowed to take the Rust workspace
-# test job, and `kotlin-ci` to every runner allowed to take the Kotlin SDK job
-# (Settings -> Actions -> Runners -> <runner> -> Labels).
+# test job (Settings -> Actions -> Runners -> <runner> -> Labels). `kotlin-ci` is
+# only used by older branches; the Kotlin SDK jobs run on `dash-x64-build`.
 self-hosted-runner:
   labels:
     - rust-ci
     - kotlin-ci
     - npm-build
     - npm-pr
+    - dash-x64-build
