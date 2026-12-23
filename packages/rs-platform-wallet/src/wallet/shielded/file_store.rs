@@ -495,7 +495,13 @@ impl FileBackedShieldedStore {
         Ok(spends
             .into_iter()
             .filter_map(|(account, activity_id)| {
-                let activity_id = activity_id.try_into().ok()?;
+                let Ok(activity_id) = <[u8; 32]>::try_from(activity_id.as_slice()) else {
+                    tracing::warn!(
+                        account,
+                        "a staged tip's activity id does not read back; the tip stays undecided"
+                    );
+                    return None;
+                };
                 Some((SubwalletId::new(wallet_id, account), activity_id))
             })
             .collect())
