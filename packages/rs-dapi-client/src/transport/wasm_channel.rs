@@ -11,8 +11,8 @@ use dapi_grpc::core::v0::core_client::CoreClient;
 use dapi_grpc::platform::v0::platform_client::PlatformClient;
 use dapi_grpc::tonic::{self as tonic, Status};
 use futures::channel::oneshot;
-use futures::future::BoxFuture;
-use futures::{FutureExt, TryFutureExt};
+use futures::future::{select, BoxFuture, Either};
+use futures::{pin_mut, FutureExt, TryFutureExt};
 use http::Response;
 use tonic_web_wasm_client::Client;
 use wasm_bindgen_futures::spawn_local;
@@ -155,7 +155,7 @@ pub fn into_send_sleep(dur: Duration) -> BoxFuture<'static, ()> {
         dur
     };
 
-    into_send(gloo_timers::future::sleep(dur)).boxed()
+    into_send_cancel_on_drop(gloo_timers::future::sleep(dur)).boxed()
 }
 
 /// Convert a future into a boxed future that can be sent between threads.
@@ -163,9 +163,13 @@ pub fn into_send_sleep(dur: Duration) -> BoxFuture<'static, ()> {
 /// This is a workaround using oneshot channel to synchronize.
 /// It spawns a local task that sends the result of the future to the channel.
 ///
+/// `f` runs to completion even when the returned future is dropped, which is what a request in
+/// flight wants. A future that holds a resource until it is dropped wants
+/// [into_send_cancel_on_drop] instead.
+///
 /// ## Panics
 ///
-/// It panics if the receiver is dropped (e.g. `f` panics or is cancelled) before the sender sends the result.
+/// It panics if the sender is dropped (e.g. `f` panics) before it sends the result.
 fn into_send<'a, F: Future + 'static>(f: F) -> BoxFuture<'a, F::Output>
 where
     F::Output: Send,
@@ -173,6 +177,30 @@ where
     let (tx, rx) = oneshot::channel::<F::Output>();
     spawn_local(async move {
         tx.send(f.await).ok();
+    });
+
+    rx.unwrap_or_else(|e| panic!("Failed to receive result: {:?}", e))
+        .boxed()
+}
+
+/// As [into_send], but dropping the returned future drops `f` instead of leaving it to finish.
+///
+/// The spawned task owns `f`, so [into_send] keeps it running after its caller has stopped
+/// waiting for it. A [gloo_timers] sleep clears its `setTimeout` only when it is dropped, so one
+/// left to finish stays armed for the rest of its duration. A wait that completes before its own
+/// time limit leaves exactly that behind, and the armed timer holds Node's event loop open until
+/// it fires -- a process that should have exited waits out the whole `waitTimeoutMs`.
+fn into_send_cancel_on_drop<'a, F: Future + 'static>(f: F) -> BoxFuture<'a, F::Output>
+where
+    F::Output: Send,
+{
+    let (mut tx, rx) = oneshot::channel::<F::Output>();
+    spawn_local(async move {
+        pin_mut!(f);
+        // `cancellation` resolves once the caller drops the receiver, and returning here drops `f`.
+        if let Either::Left((output, _)) = select(f, tx.cancellation()).await {
+            tx.send(output).ok();
+        }
     });
 
     rx.unwrap_or_else(|e| panic!("Failed to receive result: {:?}", e))
