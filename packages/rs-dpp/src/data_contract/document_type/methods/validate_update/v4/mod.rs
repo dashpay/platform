@@ -9,6 +9,12 @@
 //! rules, with the roles they name, are compared after it, for a type held as its schema or as
 //! its definition alike, so that no change the earlier rules do not see (a role whose
 //! declaration parses differently) passes either.
+//!
+//! Since the rules are frozen, what the update requires of a document has to be covered by the
+//! rules as they are ([`required_coverage`]): an update adding a required property no rule
+//! covers would leave a type nobody can write.
+
+mod required_coverage;
 
 use crate::consensus::state::data_contract::document_type_update_error::DocumentTypeUpdateError;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
@@ -42,7 +48,7 @@ impl DocumentTypeRef<'_> {
                 .into(),
             ));
         }
-        Ok(result)
+        Ok(self.validate_added_requirements_covered(new_document_type))
     }
 }
 

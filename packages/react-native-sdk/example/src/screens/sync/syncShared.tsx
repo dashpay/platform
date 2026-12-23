@@ -13,6 +13,7 @@ import type {
 } from '@dashevo/react-native-sdk';
 import { useSession } from '../../session';
 import { monospace, usePalette } from '../../theme';
+import { IdText } from '../../components/identified';
 
 /**
  * Calls `handle` with every event of the manager `managerId` while the
@@ -145,9 +146,9 @@ export function StatusRow({
   return (
     <View style={styles.row}>
       <Text style={[styles.label, { color: palette.muted }]}>{label}</Text>
-      <Text testID={testID} style={[styles.value, { color: palette.text }]}>
+      <IdText testID={testID} style={[styles.value, { color: palette.text }]}>
         {value}
-      </Text>
+      </IdText>
     </View>
   );
 }

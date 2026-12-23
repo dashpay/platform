@@ -14,7 +14,6 @@
  * An unfinished funding or drain is resumed from the Pending fundings screen.
  */
 import React, { useState } from 'react';
-import { Text } from 'react-native';
 import {
   addListener,
   isDashSdkError,
@@ -39,6 +38,7 @@ import { optionalText, requiredNumberArg, withoutOmitted } from '../../inputs';
 import { useSession } from '../../session';
 import { usePalette } from '../../theme';
 import { drainStore, newOperationId } from './shieldedLogic';
+import { IdText } from '../../components/identified';
 
 const PREVIEW_STATUSES: readonly WalletDrainPreviewStatus[] = [
   'ready',
@@ -199,12 +199,12 @@ export function ShieldedFundScreen() {
           value={fundOperationId}
           onChangeText={setFundOperationId}
         />
-        <Text
+        <IdText
           testID="shieldedFundFromAssetLock-progress"
           style={{ color: palette.muted }}
         >
           {`progress: ${fundProgress}`}
-        </Text>
+        </IdText>
       </Action>
 
       <Section

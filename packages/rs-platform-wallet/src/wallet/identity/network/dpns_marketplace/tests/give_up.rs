@@ -1199,13 +1199,14 @@ async fn should_hold_a_give_up_signed_by_the_next_key_while_it_is_unconfirmed() 
     use dash_sdk::dapi_client::transport::TransportRequest;
     use dash_sdk::dapi_client::{DumpData, ExecutionResponse};
     use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
-        wait_for_state_transition_result_response_v0::Result as WaitResult, Version as WaitVersion,
-        WaitForStateTransitionResultResponseV0,
+        wait_for_state_transition_result_response_v1::Result as WaitResult, Version as WaitVersion,
+        WaitForStateTransitionResultResponseV1,
     };
     use dash_sdk::dapi_grpc::platform::v0::{
         BroadcastStateTransitionResponse, Proof, ResponseMetadata,
         WaitForStateTransitionResultResponse,
     };
+    use dash_sdk::platform::transition::broadcast::default_wait_request;
 
     fn save<R: TransportRequest>(
         directory: &tempfile::TempDir,
@@ -1285,15 +1286,16 @@ async fn should_hold_a_give_up_signed_by_the_next_key_while_it_is_unconfirmed() 
         );
         save(
             &directory,
-            &delete.wait_for_state_transition_result_request().unwrap(),
+            // From protocol version 16 the wait is version 1
+            &default_wait_request(delete.transaction_id().unwrap(), PlatformVersion::latest()),
             &Ok(response(WaitForStateTransitionResultResponse {
-                version: Some(WaitVersion::V0(WaitForStateTransitionResultResponseV0 {
+                version: Some(WaitVersion::V1(WaitForStateTransitionResultResponseV1 {
                     result: Some(WaitResult::Proof(Proof::default())),
                     metadata: Some(ResponseMetadata {
                         protocol_version: PlatformVersion::latest().protocol_version,
                         ..Default::default()
                     }),
-                    state_before_block: None,
+                    ..Default::default()
                 })),
             })),
         );

@@ -1,7 +1,8 @@
 /**
  * Sync: Core SPV sync and Platform sync status: starting and stopping the
  * sync loops, their progress and its events (the Sync tab of the reference
- * apps), the DAPI address ban list, and the masternodes a wallet owns.
+ * apps), the state transition watch that wakes them, the DAPI address ban
+ * list, and the masternodes a wallet owns.
  *
  * The calls go over the native module `DashSdkSync`
  * (`NativeDashSdkSync.ts`). The calls that start, stop and run the shielded
@@ -367,6 +368,14 @@ export function spvTipUnixSeconds(managerId: ManagerId): Promise<UInt64String | 
  * Stop SPV first (both reference apps offer it only while SPV is stopped).
  * iOS refuses it while a start or a stop is running.
  *
+ * The wallets keep their scan heights: the next `startSpv` syncs headers,
+ * filter headers and the masternode list again, from the checkpoint at or
+ * below its `startFromHeight`, or without one below the lowest birth height
+ * of the manager's wallets, never lower on mainnet than the height HD
+ * wallets began at (on testnet, genesis for 0), and scans no filter again
+ * (`rescanSpvFilters` does). Headers download fast, so `spvSyncProgress` can
+ * read the tip again a few seconds after the start.
+ *
  * iOS: `PlatformWalletManager.clearSpvStorage()`, which the Swift SDK only
  * has as a blocking call on the main actor: the app's main thread waits
  * until the store is deleted (and a running client stopped), as it does in
@@ -383,7 +392,8 @@ export function clearSpvStorage(managerId: ManagerId): Promise<void> {
  * blocks were first scanned). It does not scan itself: a running SPV client
  * acts on it at its next step, a stopped one when it starts. A height at or
  * above the wallet's current scan height changes nothing. The rewind is kept
- * in memory only: after the app ends before the scan used it, ask again.
+ * in memory only: after the app ends before the scan used it, ask again
+ * ({@link resyncWallet} rewinds it durably, to the wallet's birth height).
  * The reference apps rewind every wallet of the network, one call each.
  *
  * iOS: `PlatformWalletManager.spvRescanFilters(walletId:fromHeight:)`.
@@ -391,6 +401,27 @@ export function clearSpvStorage(managerId: ManagerId): Promise<void> {
  */
 export function rescanSpvFilters(managerId: ManagerId, walletId: WalletId, fromHeight: number): Promise<void> {
   return call(() => NativeDashSdkSync.rescanSpvFilters(managerId, walletId, fromHeight));
+}
+
+/**
+ * Restarts sync for the wallet: its Core filters from the wallet's birth
+ * height, its Platform address balances with a full scan, and the shielded
+ * pools from their first note. For a wallet whose synced data is wrong or
+ * stuck.
+ *
+ * Deletes nothing, and the host deletes no stored row either: history, keys,
+ * contacts and unresolved payments stay, and the scans correct what is held
+ * as they read it again. The shielded pools are scanned once per network, so
+ * that scan restarts for the manager's other wallets too; a shielded note can
+ * be spent again once the scan reaches it.
+ *
+ * Starts no recurring sync: a running one starts over on its next pass.
+ *
+ * iOS: `PlatformWalletManager.resyncWallet(walletId:)`.
+ * Android: `resyncWallet(walletId)`.
+ */
+export function resyncWallet(managerId: ManagerId, walletId: WalletId): Promise<void> {
+  return call(() => NativeDashSdkSync.resyncWallet(managerId, walletId));
 }
 
 /**
@@ -461,11 +492,9 @@ export function syncPlatformAddressNow(managerId: ManagerId): Promise<UInt64Stri
  * Resets the Platform address sync, so the next pass syncs every wallet from
  * the start: stops the recurring sync and leaves it stopped, and drops each
  * wallet's balances and the sync's position held in memory. It changes no
- * stored balance row: both SDKs leave that to the host (the Swift app
- * clears its rows itself, and on Android the Kotlin SDK's
- * `PlatformBalanceSyncService.clearLocalState` does), and this package never
- * writes the SDKs' stores. So a balance read from the stored rows shows the
- * old value until the next pass rewrites it.
+ * stored balance row: both SDKs leave that to the host, and this package
+ * never writes the SDKs' stores. So a balance read from the stored rows shows
+ * the old value until the next pass rewrites it.
  * `resetPlatformAddressSyncState()` in both SDKs.
  */
 export function resetPlatformAddressSyncState(managerId: ManagerId): Promise<void> {
@@ -489,6 +518,66 @@ export function lastPlatformAddressSyncUnixSeconds(managerId: ManagerId): Promis
  */
 export function lastPlatformAddressSyncEvent(managerId: ManagerId): Promise<PlatformAddressSyncEvent | null> {
   return call(() => NativeDashSdkSync.lastPlatformAddressSyncEvent(managerId));
+}
+
+// ---------------------------------------------------------------------------
+// State transition watch
+// ---------------------------------------------------------------------------
+//
+// The manager's own event subscription (protocol version 16), which Rust
+// runs to wake the Platform address and DashPay syncs on a matching
+// transition, so their timers are only a backstop while it streams. Rust
+// decides what it subscribes to and when it runs; these read and set it.
+
+/**
+ * Whether the state transition watch's thread runs. The Platform address
+ * and DashPay syncs start it when their loops start.
+ * `isStateTransitionWatchRunning()` in both SDKs.
+ */
+export function isStateTransitionWatchRunning(managerId: ManagerId): Promise<boolean> {
+  return call(() => NativeDashSdkSync.isStateTransitionWatchRunning(managerId));
+}
+
+/**
+ * Whether a working stream covers at least one running sync, whose timer is
+ * then only a backstop. `isStateTransitionWatchStreaming()` in both SDKs.
+ */
+export function isStateTransitionWatchStreaming(managerId: ManagerId): Promise<boolean> {
+  return call(() => NativeDashSdkSync.isStateTransitionWatchStreaming(managerId));
+}
+
+/**
+ * Streams the wallets' Platform addresses too, so the Platform address sync
+ * runs on a match and polls only as a backstop; `false` stops it. Off by
+ * default on every new manager, so a host that keeps the choice sets it
+ * again on each manager it opens.
+ *
+ * **What it reveals:** the subscription names every address a wallet has
+ * derived, used or not, in one request to each node it streams from, for as
+ * long as it runs, so those nodes learn which addresses belong together.
+ * The Platform address sync on its own reads balances in chunks of the
+ * address tree that hide each address among others, and names an address
+ * only when it spends from it. Turn this on only where faster balance
+ * updates are worth that.
+ *
+ * A transition that failed is never streamed, though it can still change an
+ * address's balance (a failed spend still pays its fee); the backstop pass
+ * shows it.
+ *
+ * iOS: `PlatformWalletManager.setStreamPlatformAddresses(_:)`.
+ * Android: `PlatformWalletManager.setStreamPlatformAddresses(enabled)`.
+ */
+export function setStreamPlatformAddresses(managerId: ManagerId, enabled: boolean): Promise<void> {
+  return call(() => NativeDashSdkSync.setStreamPlatformAddresses(managerId, enabled));
+}
+
+/**
+ * Whether the wallets' Platform addresses are streamed; see
+ * {@link setStreamPlatformAddresses}. `streamsPlatformAddresses()` in both
+ * SDKs.
+ */
+export function streamsPlatformAddresses(managerId: ManagerId): Promise<boolean> {
+  return call(() => NativeDashSdkSync.streamsPlatformAddresses(managerId));
 }
 
 // ---------------------------------------------------------------------------
@@ -533,7 +622,7 @@ export function isShieldedSyncRunning(managerId: ManagerId): Promise<boolean> {
 
 /**
  * Whether a shielded sync pass is running now: what a "syncing" indicator
- * shows, and what a Clear waits for. `isShieldedSyncing()` in both SDKs.
+ * shows. `isShieldedSyncing()` in both SDKs.
  */
 export function isShieldedSyncing(managerId: ManagerId): Promise<boolean> {
   return call(() => NativeDashSdkSync.isShieldedSyncing(managerId));
@@ -546,26 +635,6 @@ export function isShieldedSyncing(managerId: ManagerId): Promise<boolean> {
  */
 export function lastShieldedSyncUnixSeconds(managerId: ManagerId): Promise<UInt64String> {
   return call(() => NativeDashSdkSync.lastShieldedSyncUnixSeconds(managerId));
-}
-
-/**
- * Resets the shielded state held for every wallet of the manager, so the
- * next {@link bindShielded} and sync rebuild it from the start: stops the
- * recurring shielded sync, drops every wallet's registration and empties the
- * shared note commitment tree (its file stays). Refused, with nothing
- * changed, while a shielded operation runs (wallet error
- * `shieldedOperationInProgress`): call it again once that has ended. On iOS
- * it is also refused while {@link stopShieldedSync} is still running; the
- * Swift app stops the sync and waits for that first.
- *
- * It removes no stored row (shielded notes, activity): both SDKs leave that
- * to the host, and this package never writes the SDKs' stores.
- *
- * iOS: `PlatformWalletManager.clearShielded()`.
- * Android: `clearShieldedStorage()`.
- */
-export function clearShielded(managerId: ManagerId): Promise<void> {
-  return call(() => NativeDashSdkSync.clearShielded(managerId));
 }
 
 // ---------------------------------------------------------------------------

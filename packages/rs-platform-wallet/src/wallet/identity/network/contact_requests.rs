@@ -10,8 +10,11 @@ pub(super) use ingest::*;
 mod seed_provider;
 use crate::WalletResult;
 use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use dpp::data_contract::document_type::restricted_creation::CreationRestrictionMode;
 use dpp::data_contract::document_type::DocumentTypeRef;
+use dpp::data_contracts::SystemDataContract;
 use dpp::document::DocumentV0Getters;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -40,7 +43,7 @@ use crate::wallet::identity::ManagedIdentity;
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 
-use super::contact_claim::{generation_info_mut, ContactClaim};
+use super::contact_claim::ContactClaim;
 use super::private_contact_requests::with_journaled_marker;
 use crate::broadcast_outcome::{
     broadcast_tracking_delivery, carries_consensus_rejection, BroadcastDelivery,
@@ -55,7 +58,8 @@ use dash_sdk::platform::private_document_seal::seal_private_document;
 use dash_sdk::platform::private_document_seal::PrivateDocumentEntryRequest;
 use dash_sdk::platform::transition::outcome::{OutcomeEvidence, TransitionOutcome};
 use dash_sdk::platform::transition::waitable::Waitable;
-use dash_sdk::platform::{DocumentQuery, FetchMany};
+use dash_sdk::platform::{DataContract, DocumentQuery, Fetch, FetchMany};
+use dash_sdk::RequestSettings;
 use dpp::document::Document;
 use dpp::identity::KeyID;
 use dpp::platform_value::BinaryData;
@@ -328,6 +332,28 @@ pub(super) enum ReplyOutcome {
     AlreadyReplied,
 }
 
+/// The DashPay document type a public contact request is created as.
+const CONTACT_REQUEST_DOCUMENT_TYPE_NAME: &str = "contactRequest";
+
+/// Refuses to create a document of `document_type` when its data contract closes the type to
+/// new documents (`creationRestrictionMode` "no creation allowed"), as
+/// [`PlatformWalletError::DocumentTypeClosedToNewDocuments`]. The rule is the contract's; the
+/// wallet keeps no protocol version for it. A type only its contract's owner creates is left
+/// to the network, which knows the owner.
+fn refuse_document_type_closed_to_new_documents(
+    document_type: DocumentTypeRef<'_>,
+) -> WalletResult<()> {
+    match document_type.creation_restriction_mode() {
+        CreationRestrictionMode::NoCreationAllowed => {
+            Err(PlatformWalletError::DocumentTypeClosedToNewDocuments {
+                contract_id: document_type.data_contract_id(),
+                document_type_name: document_type.name().clone(),
+            })
+        }
+        CreationRestrictionMode::NoRestrictions | CreationRestrictionMode::OwnerOnly => Ok(()),
+    }
+}
+
 pub(super) fn sent_contact_request_query(
     sender: &Identifier,
     recipient: &Identifier,
@@ -425,6 +451,33 @@ impl AutoAcceptProofSource {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
+    /// Refuses a contact request of DashPay's `document_type_name` where the DashPay contract
+    /// the network holds closes that type to new documents: from protocol version 16,
+    /// `contactRequest` (a create the network charges for refusing) and
+    /// `privateContactRequest`.
+    ///
+    /// The contract is fetched and proved from the network on every call, never taken from
+    /// the SDK's context provider: a provider that keeps the contract it was first given goes
+    /// on serving the DashPay from before a protocol upgrade, which leaves both types open.
+    /// A contract that cannot be read refuses the send, as not sent; a network with no
+    /// DashPay, or a DashPay without the type, says nothing of it, and the send goes on to
+    /// the checks it had.
+    pub(super) async fn refuse_dashpay_type_closed_to_new_documents(
+        &self,
+        document_type_name: &str,
+    ) -> WalletResult<()> {
+        let contract = DataContract::fetch(&self.core.sdk, SystemDataContract::Dashpay.id())
+            .await
+            .map_err(|error| PlatformWalletError::Sdk(error).before_dispatch())?;
+        let Some(contract) = contract else {
+            return Ok(());
+        };
+        match contract.document_type_for_name(document_type_name) {
+            Ok(document_type) => refuse_document_type_closed_to_new_documents(document_type),
+            Err(_) => Ok(()),
+        }
+    }
+
     /// Send a public contact request or adopt an equivalent request already proved on Platform.
     /// `signer` signs the document transition. `crypto` provides the friendship xpub, ECDH secret
     /// and masked DIP-15 account reference without exporting a private scalar. The wallet resolves
@@ -554,11 +607,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         adopt_reply: bool,
         store_read: bool,
     ) -> WalletResult<Option<ContactClaim>> {
-        let mut wm = self.core.wallet_manager.write().await;
-        let managed = generation_info_mut(&mut wm, &self.core.wallet_id, self.core.generation())
-            .ok_or_else(|| {
-                PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
-            })?
+        let mut state = self.core.ledger().write().await.map_err(|_| {
+            PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
+        })?;
+        let managed = state
             .identity_manager
             .managed_identity_mut(sender)
             .ok_or(PlatformWalletError::IdentityNotFound(*sender))?;
@@ -591,8 +643,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         identity_id: &Identifier,
     ) -> WalletResult<Identity> {
-        let wm = self.core.wallet_manager.read().await;
-        self.current_wallet_info(&wm)
+        self.core
+            .ledger()
+            .read()
+            .await
             .map_err(|_| {
                 PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
             })?
@@ -633,6 +687,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 recipient_identity_id,
                 auto_accept_proof,
                 crypto,
+                None,
             )
             .await?;
 
@@ -692,6 +747,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .prepare_contact_request(shielded_address.as_ref().map(|derived| derived.address))
             .await
             .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?;
+        // Before a signing key is chosen: a request found on Platform above is still adopted
+        // where the type is closed.
+        self.refuse_dashpay_type_closed_to_new_documents(CONTACT_REQUEST_DOCUMENT_TYPE_NAME)
+            .await?;
         let attempts = SigningAttempts::new(signer);
         let select_signing_key = || async {
             let identity = self.sender_identity_now(sender_identity_id).await?;
@@ -848,9 +907,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         contact_xpub: ExtendedPubKey,
     ) -> WalletResult<ContactRequest> {
         {
-            let mut wm = self.core.wallet_manager.write().await;
-            let managed = self
-                .current_wallet_info_mut(&mut wm)?
+            let mut state = self.core.ledger().write().await?;
+            let managed = state
                 .identity_manager
                 .managed_identity_mut(sender)
                 .ok_or(PlatformWalletError::IdentityNotFound(*sender))?;
@@ -885,9 +943,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         contact_xpub: ExtendedPubKey,
     ) -> WalletResult<Option<ContactRequest>> {
         {
-            let mut wm = self.core.wallet_manager.write().await;
-            let managed = self
-                .current_wallet_info_mut(&mut wm)?
+            let mut state = self.core.ledger().write().await?;
+            let managed = state
                 .identity_manager
                 .managed_identity_mut(sender)
                 .ok_or(PlatformWalletError::IdentityNotFound(*sender))?;
@@ -974,11 +1031,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         sender: &Identifier,
         recipient: &Identifier,
     ) -> WalletResult<bool> {
-        let wm = self.core.wallet_manager.read().await;
         Ok(self
             .core
-            .registered_info(&wm)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))?
+            .ledger()
+            .read()
+            .await?
             .identity_manager
             .managed_identity(sender)
             .ok_or(PlatformWalletError::IdentityNotFound(*sender))?
@@ -1001,9 +1058,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         broadcast_again: bool,
     ) -> WalletResult<Option<ContactRequest>> {
         let held = {
-            let wm = self.core.wallet_manager.read().await;
-            self.core
-                .registered_info(&wm)
+            let state = self.core.ledger().read().await;
+            state
+                .as_deref()
+                .ok()
                 .and_then(|info| info.identity_manager.managed_identity(sender))
                 .and_then(|managed| {
                     managed
@@ -1068,10 +1126,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .await
             }
             None => {
-                let mut wm = self.core.wallet_manager.write().await;
-                if let Some(managed) =
-                    generation_info_mut(&mut wm, &self.core.wallet_id, self.core.generation())
-                        .and_then(|info| info.identity_manager.managed_identity_mut(sender))
+                let mut state = self.core.ledger().write().await;
+                if let Some(managed) = state
+                    .as_deref_mut()
+                    .ok()
+                    .and_then(|info| info.identity_manager.managed_identity_mut(sender))
                 {
                     managed.settle_unconfirmed_public_request(recipient, held.attempt);
                 }
@@ -1086,12 +1145,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         recipient: &Identifier,
         attempt: u64,
     ) -> bool {
-        let wm = self.core.wallet_manager.read().await;
+        let state = self.core.ledger().read().await;
         if self.persister.private_payments_unrestored() {
             return false;
         }
-        self.core
-            .registered_info(&wm)
+        state
+            .as_deref()
+            .ok()
             .and_then(|info| info.identity_manager.managed_identity(sender))
             .is_some_and(|managed| {
                 let dashpay = managed.dashpay();
@@ -1128,9 +1188,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
     async fn settle_unconfirmed_public_requests(&self) {
         let pairs: Vec<(Identifier, Identifier)> = {
-            let wm = self.core.wallet_manager.read().await;
-            self.core
-                .registered_info(&wm)
+            let state = self.core.ledger().read().await;
+            state
+                .as_deref()
+                .ok()
                 .map(|info| {
                     info.identity_manager
                         .all_identities()
@@ -1156,12 +1217,15 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
     }
 
+    /// `recipient_lookup` goes over the SDK's settings for the fetch of the recipient: a private
+    /// request gives `PRIVATE_RECIPIENT_LOOKUP`, a public one `None`, as it publishes the pair.
     pub(super) async fn prepare_contact_request<C>(
         &self,
         sender_identity_id: &Identifier,
         recipient_identity_id: &Identifier,
         auto_accept_proof: AutoAcceptProofSource,
         crypto: &C,
+        recipient_lookup: Option<RequestSettings>,
     ) -> WalletResult<PreparedContactRequest>
     where
         C: ContactCryptoProvider + Sync,
@@ -1182,8 +1246,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let recipient_identity = {
             use dash_sdk::platform::Fetch;
-            Identity::fetch(&self.core.sdk, *recipient_identity_id)
+            Identity::fetch_with_metadata(&self.core.sdk, *recipient_identity_id, recipient_lookup)
                 .await
+                .map(|(identity, _)| identity)
                 .map_err(PlatformWalletError::identity_failure(
                     "Failed to fetch recipient identity",
                 ))?
@@ -1269,9 +1334,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         //     (rotation) request broadcastable. The HMAC+mask runs in the
         //     signer (keyed by the raw scalar at `sender_enc_path`).
         let prior_reference = {
-            let wm = self.core.wallet_manager.read().await;
-            self.core
-                .registered_info(&wm)
+            let state = self.core.ledger().read().await;
+            state
+                .as_deref()
+                .ok()
                 .and_then(|info| info.identity_manager.managed_identity(sender_identity_id))
                 .and_then(|managed| managed.prior_sent_account_reference(recipient_identity_id))
         };
@@ -1744,14 +1810,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .max();
 
             let candidates = {
-                let mut wm = self.core.wallet_manager.write().await;
-                let Some((wallet, info)) = wm
-                    .get_wallet_mut_and_info_mut(&self.core.wallet_id)
-                    .filter(|(_, info)| self.core.owns(info))
-                else {
+                let Ok(mut state) = self.core.ledger().write().await else {
                     report.unpersisted_identities.push(identity_id);
                     continue;
                 };
+                let (wallet, info) = state.wallet_mut_and_info_mut();
                 let managed = match info.identity_manager.managed_identity_mut(&identity_id) {
                     Some(m) => m,
                     None => {
@@ -1939,8 +2002,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         };
 
         let to_enqueue: Vec<Identifier> = {
-            let wm = self.core.wallet_manager.read().await;
-            let Some(info) = self.core.registered_info(&wm) else {
+            let Ok(info) = self.core.ledger().read().await else {
                 return;
             };
             let Some(managed) = info.identity_manager.managed_identity(identity_id) else {
@@ -1983,8 +2045,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             })
             .collect();
 
-        let mut wm = self.core.wallet_manager.write().await;
-        let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
+        let Ok(mut info) = self.core.ledger().write().await else {
             return;
         };
         let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) else {
@@ -2086,9 +2147,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let contact_id = candidate.contact_id;
 
         let is_ours = {
-            let wm = self.core.wallet_manager.read().await;
-            self.core
-                .registered_info(&wm)
+            let state = self.core.ledger().read().await;
+            state
+                .as_deref()
+                .ok()
                 .and_then(|info| info.identity_manager.managed_identity(identity_id))
                 .map(|managed| managed.identity_index.is_some())
                 .unwrap_or(false)
@@ -2146,8 +2208,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             });
         }
 
-        let mut wm = self.core.wallet_manager.write().await;
-        let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
+        let Ok(mut info) = self.core.ledger().write().await else {
             return;
         };
         let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) else {
@@ -2180,9 +2241,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// wallet (in-memory): the `RegisterReceiving` / `RegisterExternal` ops that
     /// build a contact's payment account and need a signer unlock to complete.
     pub async fn pending_contact_crypto_count(&self) -> usize {
-        let wm = self.core.wallet_manager.read().await;
-        self.core
-            .registered_info(&wm)
+        let state = self.core.ledger().read().await;
+        state
+            .as_deref()
+            .ok()
             .map(|info| {
                 info.identity_manager
                     .managed_identities()
@@ -2199,9 +2261,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// drain whenever anything is queued, or ContactInfoDecrypt-only queues would never be applied.
     /// Signerless / public read; no persistence.
     pub async fn drainable_contact_crypto_count(&self) -> usize {
-        let wm = self.core.wallet_manager.read().await;
-        self.core
-            .registered_info(&wm)
+        let state = self.core.ledger().read().await;
+        state
+            .as_deref()
+            .ok()
             .map(|info| {
                 info.identity_manager
                     .managed_identities()
@@ -2219,9 +2282,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         use crate::changeset::{PendingContactCryptoKey, PendingContactCryptoOp};
 
         let entries: Vec<crate::changeset::PendingContactCrypto> = {
-            let wm = self.core.wallet_manager.read().await;
-            self.core
-                .registered_info(&wm)
+            let state = self.core.ledger().read().await;
+            state
+                .as_deref()
+                .ok()
                 .map(|info| {
                     info.identity_manager
                         .managed_identities()
@@ -2243,8 +2307,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .map(|e| e.owner_identity_id)
                 .collect();
             if !owners.is_empty() {
-                let wm = self.core.wallet_manager.read().await;
-                if let Some(info) = self.core.registered_info(&wm) {
+                if let Ok(info) = self.core.ledger().read().await {
                     for owner in owners {
                         let Some(managed) = info.identity_manager.managed_identity(&owner) else {
                             continue;
@@ -2340,9 +2403,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     contact_encryption_key_index,
                 } => {
                     let identity_index = {
-                        let wm = self.core.wallet_manager.read().await;
-                        self.core
-                            .registered_info(&wm)
+                        let state = self.core.ledger().read().await;
+                        state
+                            .as_deref()
+                            .ok()
                             .and_then(|info| {
                                 info.identity_manager
                                     .managed_identity(&entry.owner_identity_id)
@@ -2374,9 +2438,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     };
 
                     let our_identity = {
-                        let wm = self.core.wallet_manager.read().await;
-                        self.core
-                            .registered_info(&wm)
+                        let state = self.core.ledger().read().await;
+                        state
+                            .as_deref()
+                            .ok()
                             .and_then(|info| {
                                 info.identity_manager
                                     .managed_identity(&entry.owner_identity_id)
@@ -2711,9 +2776,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .collect();
 
         let removed: Vec<crate::changeset::PendingContactCryptoKey> = {
-            let mut wm = self.core.wallet_manager.write().await;
-            match self.core.registered_info_mut(&mut wm) {
-                Some(info) => {
+            match self.core.ledger().write().await {
+                Ok(mut info) => {
                     let mut removed = Vec::new();
                     for snap in &cleared_snapshots {
                         if let Some(managed) = info
@@ -2728,7 +2792,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     }
                     removed
                 }
-                None => Vec::new(),
+                Err(_) => Vec::new(),
             }
         };
         if removed.is_empty() {
@@ -2766,9 +2830,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         };
 
         let entries: Vec<crate::changeset::PendingContactCrypto> = {
-            let wm = self.core.wallet_manager.read().await;
-            self.core
-                .registered_info(&wm)
+            let state = self.core.ledger().read().await;
+            state
+                .as_deref()
+                .ok()
                 .map(|info| {
                     info.identity_manager
                         .managed_identities()
@@ -2813,8 +2878,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             let sender = entry.contact_id; // the scanner (request $ownerId)
 
             let request = {
-                let wm = self.core.wallet_manager.read().await;
-                let Some(info) = self.core.registered_info(&wm) else {
+                let Ok(info) = self.core.ledger().read().await else {
                     // Removed or replaced since the snapshot: the queue is no longer this
                     // handle's to decide, and an entry it cannot read is not a resolved one.
                     break;
@@ -2926,8 +2990,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
 
         {
-            let mut wm = self.core.wallet_manager.write().await;
-            let Some(info) = self.core.registered_info_mut(&mut wm) else {
+            let Ok(mut info) = self.core.ledger().write().await else {
                 // The store is keyed by wallet id: a handle to a removed or replaced
                 // registration must not dequeue the entries of the one that holds the id now.
                 return;
@@ -3019,8 +3082,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         identity_id: &Identifier,
         contact_id: &Identifier,
     ) {
-        let mut wm = self.core.wallet_manager.write().await;
-        let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
+        let Ok(mut info) = self.core.ledger().write().await else {
             return;
         };
         let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) else {
@@ -3054,8 +3116,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         contact_id: &Identifier,
         built_from_ciphertext: &[u8],
     ) {
-        let mut wm = self.core.wallet_manager.write().await;
-        let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
+        let Ok(mut info) = self.core.ledger().write().await else {
             return;
         };
         let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) else {
@@ -3121,8 +3182,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         contact_id: &Identifier,
         shared_key: &[u8; 32],
     ) {
-        let mut wm = self.core.wallet_manager.write().await;
-        let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
+        let Ok(mut info) = self.core.ledger().write().await else {
             return;
         };
         let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) else {
@@ -3196,8 +3256,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             return;
         };
 
-        let mut wm = self.core.wallet_manager.write().await;
-        let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
+        let Ok(mut info) = self.core.ledger().write().await else {
             return;
         };
         let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) else {
@@ -3243,8 +3302,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         shared_key: &[u8; 32],
     ) -> Option<ContactShieldedAddressRead> {
         let (ciphertext, profile_address) = {
-            let wm = self.core.wallet_manager.read().await;
-            let Ok(info) = self.current_wallet_info(&wm) else {
+            let Ok(info) = self.core.ledger().read().await else {
                 return None;
             };
             let managed = info.identity_manager.managed_identity(identity_id)?;
@@ -3387,9 +3445,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     }
 
     pub(super) async fn needs_private_reply(&self, request: &ContactRequest) -> bool {
-        let wm = self.core.wallet_manager.read().await;
-        self.core
-            .registered_info(&wm)
+        let state = self.core.ledger().read().await;
+        state
+            .as_deref()
+            .ok()
             .and_then(|info| {
                 info.identity_manager
                     .managed_identity(&request.recipient_id)
@@ -3457,9 +3516,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 "Accept: reciprocal already on Platform — adopting instead of re-broadcasting"
             );
             {
-                let mut wm = self.core.wallet_manager.write().await;
-                let managed = self
-                    .current_wallet_info_mut(&mut wm)?
+                let mut state = self.core.ledger().write().await?;
+                let managed = state
                     .identity_manager
                     .managed_identity_mut(&our_identity_id)
                     .ok_or(PlatformWalletError::IdentityNotFound(our_identity_id))?;
@@ -3521,8 +3579,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             );
         }
 
-        let wm = self.core.wallet_manager.read().await;
-        let info = self.current_wallet_info(&wm)?;
+        let info = self.core.ledger().read().await?;
         let managed = info
             .identity_manager
             .managed_identity(&our_identity_id)
@@ -3557,10 +3614,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .ok_or(PlatformWalletError::IdentityNotFound(*contact_id))?;
 
         let (our_identity, identity_index) = {
-            let wm = self.core.wallet_manager.read().await;
-            let managed = self
-                .core
-                .registered_info(&wm)
+            let state = self.core.ledger().read().await;
+            let managed = state
+                .as_deref()
+                .ok()
                 .and_then(|info| info.identity_manager.managed_identity(our_identity_id))
                 .ok_or(PlatformWalletError::IdentityNotFound(*our_identity_id))?;
             let index = managed

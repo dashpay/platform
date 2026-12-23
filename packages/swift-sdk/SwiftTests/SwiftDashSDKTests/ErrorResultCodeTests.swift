@@ -22,6 +22,8 @@ final class ErrorResultCodeTests: XCTestCase {
             return "{\"identityId\":null}"
         case .errorInvitationClaimedByThisWallet:
             return "{\"identityId\":\"id\"}"
+        case .errorInvitationVoucherTooSmall:
+            return #"{"amountDuffs":1,"requiredDuffs":2}"#
         case .errorAssetLockFeeAboveCeiling:
             return "{\"feeDuffs\":2,\"maxFeeDuffs\":1}"
         case .errorIdentityFundingBelowMinimum:
@@ -34,6 +36,10 @@ final class ErrorResultCodeTests: XCTestCase {
             return "{\"outPoint\":\"ab:0\",\"recordedIdentityIndex\":1,\"requestedIdentityIndex\":2}"
         case .errorIdentityKeysNotDerivedAtSlot:
             return "{\"outPoint\":\"ab:0\",\"identityIndex\":1,\"keyIds\":[0]}"
+        case .errorAddressFeeAboveLimit:
+            return "{\"feeCredits\":2,\"maxFeeCredits\":1}"
+        case .errorPendingOperationInProgress, .errorEarlierOperationExecuted:
+            return "{\"operationId\":\"000102030405060708090a0b0c0d0e0f\"}"
         default:
             return "detail"
         }
@@ -54,7 +60,7 @@ final class ErrorResultCodeTests: XCTestCase {
         }
         // The mirror's codes other than `success`. A code added to or removed
         // from the mirror changes this number, so this test is read again.
-        XCTAssertEqual(checked, 96, "the mirror's codes were not all visited")
+        XCTAssertEqual(checked, 103, "the mirror's codes were not all visited")
     }
 
     /// The catch-all builds two cases, and a detail that does not decode

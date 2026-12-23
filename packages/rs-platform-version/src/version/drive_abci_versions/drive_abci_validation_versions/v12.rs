@@ -9,6 +9,8 @@ use super::{
 /// Drive ABCI validation versions 12, introduced in protocol version 16 with the emergency
 /// switches. Differs from v11 in:
 ///
+/// - Identity credit withdrawal `transform_into_action` 2 charges for resolving the
+///   destination, including on refusal. Only a valid withdrawal pays for signing.
 /// - `validate_emergency_switches`, `Some(0)` rather than `None`: a state transition that a
 ///   paused or switched-off emergency switch gates is refused without a fee, in check tx and
 ///   in a block.
@@ -64,12 +66,12 @@ use super::{
 ///   past its `ttl` does not hold, whether or not the block-end cleanup has removed it.
 /// - the batch `transform_into_action`, 3 rather than 2: each document transition is transformed
 ///   by the per-document generation 1. On a document type with `permissions` a replace is not
-///   held to the stored owner: it is written in the stored owner's name, its storage with
-///   whoever holds it, carries what the permission decision reads, and is refused before any
+///   held to the stored owner: it is written in the stored owner's name, carries who holds the
+///   document's storage and what the permission decision reads, and is refused before any
 ///   read when no rule could permit it; a create carries its change set; a delete no rule
 ///   could permit whoever owns the document is refused before any read; a delete carries the
 ///   bar contract moderation let it through under; a transfer and a price update are not held
-///   to the stored owner, a price update keeps the document's storage with whoever holds it,
+///   to the stored owner, a price update carries who holds the document's storage,
 ///   and a transfer, a price update and a purchase no rule could permit are refused before
 ///   any read and carry the stored document. Every replace names its stored owner. Every
 ///   other type is transformed as before.
@@ -93,6 +95,7 @@ use super::{
 ///   document type with permissions the type's rules decide the action first, as they decide
 ///   a replace. The price update reads its own slot, which every earlier table sets to 0 as
 ///   it sets the transfer's.
+///   On every document type the transfer's also refuses a recipient that is no identity.
 /// - the batch `token_claim_to_pool_transition_structure_validation`, 1 rather than 0:
 ///   a version 1 claim signs an amount in `1..=i64::MAX`. Version 0 keeps its structure checks.
 /// - `validate_identity_public_keys_limits`, `Some(1)` rather than `Some(0)`: a temporary
@@ -108,10 +111,21 @@ use super::{
 ///   `shielded_withdrawal` 2 and `shield_from_asset_lock` 3 reserve the same charge.
 ///   `identity_create_from_shielded_pool.state` 2 adds it before capping the fallback penalty.
 ///   DPP's `validate_withdrawal_structure` 2 leaves the net bounds to the fee gate when enabled.
+/// - the private document create from shielded pool `transform_into_action`, 1 rather than 0:
+///   an append to a private type that declares `creationRestrictionMode` 2 (nobody creates,
+///   which a private type may declare from this protocol version) is refused without a fee.
+///   DashPay v4 closes `privateContactRequest` this way.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         validate_minimum_shielded_fee: 1,
         state_transitions: DriveAbciStateTransitionValidationVersions {
+            identity_credit_withdrawal_state_transition:
+                DriveAbciStateTransitionValidationVersion {
+                    transform_into_action: 2, // changed: charge the TRANSFER key read even on refusal
+                    ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                        .state_transitions
+                        .identity_credit_withdrawal_state_transition
+                },
             unshield_state_transition: DriveAbciStateTransitionValidationVersion {
                 transform_into_action: 1,
                 ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
@@ -124,6 +138,13 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                     ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
                         .state_transitions
                         .identity_top_up_from_shielded_pool_state_transition
+                },
+            private_document_create_from_shielded_pool_state_transition:
+                DriveAbciStateTransitionValidationVersion {
+                    transform_into_action: 1, // refuses an append to a private type closed to new entries
+                    ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                        .state_transitions
+                        .private_document_create_from_shielded_pool_state_transition
                 },
             shielded_withdrawal_state_transition: DriveAbciStateTransitionValidationVersion {
                 transform_into_action: 2,
@@ -184,7 +205,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                 document_replace_transition_state_validation: 3,     // permissions decide a replace
                 document_delete_transition_state_validation: 2,      // permissions decide a delete
                 document_erase_transition_state_validation: Some(1), // permissions decide a first erase
-                document_transfer_transition_state_validation: 1, // permissions decide a transfer
+                document_transfer_transition_state_validation: 1, // permissions decide a transfer, and its recipient is an identity
                 document_update_price_transition_state_validation: 1, // permissions decide a price update
                 document_purchase_transition_state_validation: 1, // permissions decide a purchase
                 permission_reservation: Some(0), // check tx reserves the permission reads

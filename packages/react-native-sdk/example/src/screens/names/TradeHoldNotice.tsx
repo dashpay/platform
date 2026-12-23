@@ -5,11 +5,11 @@
  * refuses without calling the SDK, as the reference apps start no trade.
  */
 import React from 'react';
-import { Text } from 'react-native';
 import { Button, Section } from '../../components/fields';
 import { usePalette } from '../../theme';
 import { releaseTradeHold } from './state';
 import type { TradeHold } from './state';
+import { IdText } from '../../components/identified';
 
 /** `hold` is the screen's `useTradeHold()`. */
 export function TradeHoldNotice({ hold }: { hold: TradeHold | undefined }) {
@@ -19,10 +19,10 @@ export function TradeHoldNotice({ hold }: { hold: TradeHold | undefined }) {
   }
   return (
     <Section title="Trades on hold" testID="tradeHold-section">
-      <Text testID="tradeHold-text" style={{ color: palette.error }}>
+      <IdText testID="tradeHold-text" style={{ color: palette.error }}>
         {`${hold.trade} may still execute (${hold.message}). Check the name's history before another trade: ` +
           'until the hold is released, every trade is refused.'}
-      </Text>
+      </IdText>
       <Button testID="tradeHold-release-button" title="Release the hold" onPress={releaseTradeHold} />
     </Section>
   );

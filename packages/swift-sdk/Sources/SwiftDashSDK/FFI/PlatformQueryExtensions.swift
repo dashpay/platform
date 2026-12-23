@@ -738,12 +738,23 @@ extension SDK {
     }
 
     /// Get data contract history
+    ///
+    /// The stored versions of the keep-history contract `id` (base58): the
+    /// newest `limit` versions stored after `startAtMs`, listed oldest first,
+    /// each `["time_ms": ..., "version": ..., "contract": ["id": ..., "owner_id": ...]]`:
+    /// `time_ms` is when that version was stored (milliseconds since the Unix
+    /// epoch) and `version` is the contract's version. A nil `limit` leaves
+    /// the count to Platform (10, also the most it accepts); a nil
+    /// `startAtMs` is 0 (no time filter). `offset` must be nil or 0: the read
+    /// asks for proofs, and Platform refuses an offset on a proved read. An
+    /// empty array is a verified empty history, for example of a contract
+    /// that does not keep history.
     public func dataContractGetHistory(id: String, limit: UInt32?, offset: UInt32?, startAtMs: UInt64? = nil) async throws -> [[String: Any]] {
         guard let handle = handle else {
             throw SDKError.invalidState("SDK not initialized")
         }
 
-        let result = dash_sdk_data_contract_fetch_history(handle, id, limit ?? 100, offset ?? 0, startAtMs ?? 0)
+        let result = dash_sdk_data_contract_fetch_history(handle, id, limit ?? 0, offset ?? 0, startAtMs ?? 0)
 
         // The result is a JSON object with an "entries" field containing the array
         let jsonObject = try processJSONResult(result)
@@ -2071,6 +2082,39 @@ extension SDK {
         proTxHash: Data,
         votingPrivateKey: Data
     ) async throws {
+        try await castContestedResourceVote(
+            dataContractId: dataContractId, documentTypeName: documentTypeName, indexName: indexName,
+            indexValues: indexValues, choice: choice, proTxHash: proTxHash,
+            votingPrivateKey: votingPrivateKey, waitEvidence: .discard)
+    }
+
+    /// ``castContestedResourceVote(dataContractId:documentTypeName:indexName:indexValues:choice:proTxHash:votingPrivateKey:)``
+    /// with the evidence of its wait: what Rust verified about the vote.
+    public nonisolated func castContestedResourceVoteWithWaitResult(
+        dataContractId: String,
+        documentTypeName: String,
+        indexName: String,
+        indexValues: [String],
+        choice: ContestedResourceVoteChoice,
+        proTxHash: Data,
+        votingPrivateKey: Data
+    ) async throws -> WaitEvidence {
+        try await castContestedResourceVote(
+            dataContractId: dataContractId, documentTypeName: documentTypeName, indexName: indexName,
+            indexValues: indexValues, choice: choice, proTxHash: proTxHash,
+            votingPrivateKey: votingPrivateKey, waitEvidence: .keep)
+    }
+
+    private nonisolated func castContestedResourceVote<Evidence>(
+        dataContractId: String,
+        documentTypeName: String,
+        indexName: String,
+        indexValues: [String],
+        choice: ContestedResourceVoteChoice,
+        proTxHash: Data,
+        votingPrivateKey: Data,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         guard proTxHash.count == 32 else {
             throw SDKError.invalidParameter("proTxHash must be exactly 32 bytes")
         }
@@ -2095,24 +2139,30 @@ extension SDK {
         ])
         let networkValue = network.ffiValue
 
-        try await performBlockingQuery { handle in
-            let result = proTxHash.withUnsafeBytes { proTxPtr in
-                votingPrivateKey.withUnsafeBytes { keyPtr in
-                    dash_sdk_contested_resource_cast_vote(
-                        handle,
-                        dataContractId,
-                        documentTypeName,
-                        indexName,
-                        indexValuesJson,
-                        voteChoiceTag,
-                        contenderId,
-                        proTxPtr.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                        keyPtr.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                        networkValue
-                    )
+        return try await performBlockingQuery { handle in
+            var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+            defer { dash_sdk_string_free(waitEvidenceJSON) }
+            let result = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                proTxHash.withUnsafeBytes { proTxPtr in
+                    votingPrivateKey.withUnsafeBytes { keyPtr in
+                        dash_sdk_contested_resource_cast_vote_with_wait_result(
+                            handle,
+                            dataContractId,
+                            documentTypeName,
+                            indexName,
+                            indexValuesJson,
+                            voteChoiceTag,
+                            contenderId,
+                            proTxPtr.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                            keyPtr.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                            networkValue,
+                            waitResultOut
+                        )
+                    }
                 }
             }
             try Self.processVoidResult(result)
+            return try waitEvidence.read(waitEvidenceJSON)
         }
     }
 
@@ -2157,6 +2207,41 @@ extension SDK {
         votingAddress: Data,
         signer: KeychainSigner
     ) async throws {
+        try await castContestedResourceVote(
+            dataContractId: dataContractId, documentTypeName: documentTypeName, indexName: indexName,
+            indexValues: indexValues, choice: choice, proTxHash: proTxHash,
+            votingAddress: votingAddress, signer: signer, waitEvidence: .discard)
+    }
+
+    /// ``castContestedResourceVote(dataContractId:documentTypeName:indexName:indexValues:choice:proTxHash:votingAddress:signer:)``
+    /// with the evidence of its wait: what Rust verified about the vote.
+    public nonisolated func castContestedResourceVoteWithWaitResult(
+        dataContractId: String,
+        documentTypeName: String,
+        indexName: String,
+        indexValues: [String],
+        choice: ContestedResourceVoteChoice,
+        proTxHash: Data,
+        votingAddress: Data,
+        signer: KeychainSigner
+    ) async throws -> WaitEvidence {
+        try await castContestedResourceVote(
+            dataContractId: dataContractId, documentTypeName: documentTypeName, indexName: indexName,
+            indexValues: indexValues, choice: choice, proTxHash: proTxHash,
+            votingAddress: votingAddress, signer: signer, waitEvidence: .keep)
+    }
+
+    private nonisolated func castContestedResourceVote<Evidence>(
+        dataContractId: String,
+        documentTypeName: String,
+        indexName: String,
+        indexValues: [String],
+        choice: ContestedResourceVoteChoice,
+        proTxHash: Data,
+        votingAddress: Data,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         guard proTxHash.count == 32 else {
             throw SDKError.invalidParameter("proTxHash must be exactly 32 bytes")
         }
@@ -2180,30 +2265,36 @@ extension SDK {
             ("contenderId", contenderId),
         ])
 
-        try await performBlockingQuery { handle in
+        return try await performBlockingQuery { handle in
+            var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+            defer { dash_sdk_string_free(waitEvidenceJSON) }
             // The signer's FFI handle holds an unretained pointer to
             // `signer`, so pin it for the whole call (see the lifetime
             // contract on `KeychainSigner`).
             let result = withExtendedLifetime(signer) {
-                proTxHash.withUnsafeBytes { proTxPtr in
-                    votingAddress.withUnsafeBytes { addressPtr in
-                        dash_sdk_contested_resource_cast_vote_with_signer(
-                            handle,
-                            dataContractId,
-                            documentTypeName,
-                            indexName,
-                            indexValuesJson,
-                            voteChoiceTag,
-                            contenderId,
-                            proTxPtr.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                            addressPtr.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                            signer.handle
-                        )
+                waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                    proTxHash.withUnsafeBytes { proTxPtr in
+                        votingAddress.withUnsafeBytes { addressPtr in
+                            dash_sdk_contested_resource_cast_vote_with_signer_with_wait_result(
+                                handle,
+                                dataContractId,
+                                documentTypeName,
+                                indexName,
+                                indexValuesJson,
+                                voteChoiceTag,
+                                contenderId,
+                                proTxPtr.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                addressPtr.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                signer.handle,
+                                waitResultOut
+                            )
+                        }
                     }
                 }
             }
             // Keeps the Rust error code (e.g. InvalidParameter); no data on success.
             try DecisionProposalFFI.throwIfFailed(result)
+            return try waitEvidence.read(waitEvidenceJSON)
         }
     }
 
@@ -2309,12 +2400,15 @@ extension SDK {
     }
 
     /// Get protocol version upgrade vote status
+    ///
+    /// A nil `count` asks for the SDK's default page (100 entries); the FFI
+    /// reads a count of 0 as "not given".
     public func getProtocolVersionUpgradeVoteStatus(startProTxHash: String?, count: UInt32?) async throws -> [[String: Any]] {
         guard let handle = handle else {
             throw SDKError.invalidState("SDK not initialized")
         }
 
-        let result = dash_sdk_protocol_version_get_upgrade_vote_status(handle, startProTxHash, count ?? 100)
+        let result = dash_sdk_protocol_version_get_upgrade_vote_status(handle, startProTxHash, count ?? 0)
         return try processJSONArrayResult(result)
     }
 
@@ -2328,10 +2422,13 @@ extension SDK {
     // MARK: - Epoch & Block Queries
 
     /// Get epochs info
+    ///
+    /// A nil `count` asks for the SDK's default page (100 entries); the FFI
+    /// reads a count of 0 as "not given".
     public func getEpochsInfo(startEpoch: UInt32?, count: UInt32?, ascending: Bool) async throws -> [[String: Any]] {
         let startEpochString = startEpoch.map { String($0) }
         let json = try await performBlockingQuery { handle in
-            let result = dash_sdk_system_get_epochs_info(handle, startEpochString, count ?? 100, ascending)
+            let result = dash_sdk_system_get_epochs_info(handle, startEpochString, count ?? 0, ascending)
             if result.error == nil && result.data == nil {
                 return "[]"
             }
@@ -2644,20 +2741,15 @@ extension SDK {
 
         let result = dash_sdk_token_get_perpetual_distribution_last_claim(handle, tokenId, identityId)
 
-        // Special handling for this query - null means no claim found
         if let error = result.error {
-            let errorMessage = error.pointee.message != nil ? String(cString: error.pointee.message!) : "Unknown error"
+            let sdkError = SDKError.fromDashSDKError(error.pointee)
             dash_sdk_error_free(error)
-            throw SDKError.internalError(errorMessage)
+            throw sdkError
         }
 
         guard let dataPtr = result.data else {
-            // No claim found - return empty dictionary
-            return [:]
-        }
-
-        // Check if the pointer is null (no claim found)
-        if dataPtr == UnsafeMutableRawPointer(bitPattern: 0) {
+            // Null data and no error means no claim found: Platform proved
+            // the identity has made no claim, returned as an empty dictionary.
             return [:]
         }
 

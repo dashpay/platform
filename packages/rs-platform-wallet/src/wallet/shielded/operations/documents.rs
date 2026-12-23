@@ -516,9 +516,13 @@ pub(super) fn test_document_context(st: &StateTransition) -> SpendContext {
     let StateTransition::PrivateDocumentCreateFromShieldedPool(document) = st else {
         panic!("expected a document")
     };
+    let targets = document.targets();
+    let [target] = targets.as_slice() else {
+        panic!("expected a document appending to one store")
+    };
     let fee_kind = ShieldedFeeKind::PrivateDocumentCreate {
-        entry_count: document.entries().len(),
-        entry_size: document.entries()[0].len() as u32,
+        entry_count: target.entries.len(),
+        entry_size: target.entries[0].len() as u32,
     };
     let pv = PlatformVersion::latest();
     SpendContext {

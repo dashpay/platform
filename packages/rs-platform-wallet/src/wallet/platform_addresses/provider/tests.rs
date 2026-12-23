@@ -3,6 +3,7 @@ use crate::test_support::{prelude::*, RecordingPersister};
 use crate::wallet::core::WalletGeneration;
 use dash_sdk::query_types::AddressInfo;
 use key_wallet::bip32::ExtendedPrivKey;
+use tokio::sync::RwLock;
 
 const WALLET: WalletId = [3u8; 32];
 const ACCOUNT: u32 = 0;
@@ -120,10 +121,9 @@ fn provider_tracking_address(
     pending.insert((wallet_id, ACCOUNT, 0u32), addr);
 
     PlatformPaymentAddressProvider {
-        wallet_manager,
+        ledger: Arc::new(WalletLedger::unbound(wallet_manager, wallet_id)),
         per_wallet,
         per_wallet_in_sync: BTreeMap::new(),
-        registration: None,
         pending,
         sync_height: 0,
         sync_timestamp: 0,
@@ -372,18 +372,32 @@ async fn reconcile_seam_wallet(
     use crate::wallet::asset_lock::manager::AssetLockManager;
     use crate::wallet::persister::WalletPersister;
     use crate::wallet::platform_addresses::PlatformAddressWallet;
+    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
+    use key_wallet::wallet::Wallet;
     use tokio::sync::Notify;
 
     let sdk = fixtures::mock_sdk();
-    let wallet_manager = Arc::new(RwLock::new(WalletManager::new(sdk.network)));
-    let persister = WalletPersister::new(WALLET, recorder);
+    let mut registry = WalletManager::new(sdk.network);
+    let registered = Wallet::new_random(sdk.network, WalletAccountCreationOptions::None)
+        .expect("a wallet with no accounts");
+    let info = PlatformWalletInfo::fixture(ManagedWalletInfo::from_wallet_with_name(
+        &registered,
+        "reconcile seam".to_string(),
+        0,
+    ));
+    let wallet_id = registry
+        .insert_wallet(registered, info)
+        .expect("the wallet registers");
+    let wallet_manager = Arc::new(RwLock::new(registry));
+    let persister = WalletPersister::new(wallet_id, recorder);
     let event_manager = Arc::new(PlatformEventManager::new(Vec::new()));
     let spv = Arc::new(SpvRuntime::new(Arc::clone(&wallet_manager), event_manager));
     let broadcaster = Arc::new(SpvBroadcaster::new(spv));
     let asset_locks = Arc::new(AssetLockManager::new(
         Arc::clone(&sdk),
         Arc::clone(&wallet_manager),
-        WALLET,
+        wallet_id,
         Arc::new(Notify::new()),
         broadcaster,
         persister.clone(),
@@ -393,7 +407,7 @@ async fn reconcile_seam_wallet(
     let wallet = PlatformAddressWallet::new_unbound(
         sdk,
         Arc::clone(&wallet_manager),
-        WALLET,
+        wallet_id,
         asset_locks,
         persister,
     );
@@ -406,8 +420,12 @@ async fn reconcile_address_infos_persists_decremented_balance() {
     let (wallet, wallet_manager) = reconcile_seam_wallet(recorder.clone()).await;
 
     let addr = p2pkh(0x11);
-    let provider =
-        provider_tracking_address(Arc::clone(&wallet_manager), WALLET, addr, funds(100, 1));
+    let provider = provider_tracking_address(
+        Arc::clone(&wallet_manager),
+        wallet.wallet_id,
+        addr,
+        funds(100, 1),
+    );
     *wallet.provider.write().await = Some(provider);
 
     let spent = PlatformAddress::P2pkh([0x11; 20]);
@@ -443,8 +461,12 @@ async fn reconcile_pins_committed_credit_and_keeps_watermark() {
     let (wallet, wallet_manager) = reconcile_seam_wallet(recorder).await;
 
     let addr = p2pkh(0x11);
-    let mut provider =
-        provider_tracking_address(Arc::clone(&wallet_manager), WALLET, addr, funds(100, 1));
+    let mut provider = provider_tracking_address(
+        Arc::clone(&wallet_manager),
+        wallet.wallet_id,
+        addr,
+        funds(100, 1),
+    );
     provider.set_stored_sync_state(10, 20, 30);
     *wallet.provider.write().await = Some(provider);
 
@@ -473,8 +495,12 @@ async fn reconcile_keeps_watermark_on_input_only_drain() {
     let (wallet, wallet_manager) = reconcile_seam_wallet(recorder).await;
 
     let addr = p2pkh(0x11);
-    let mut provider =
-        provider_tracking_address(Arc::clone(&wallet_manager), WALLET, addr, funds(100, 1));
+    let mut provider = provider_tracking_address(
+        Arc::clone(&wallet_manager),
+        wallet.wallet_id,
+        addr,
+        funds(100, 1),
+    );
     provider.set_stored_sync_state(10, 20, 30);
     *wallet.provider.write().await = Some(provider);
 
@@ -502,7 +528,7 @@ async fn reconcile_skips_entry_identical_to_committed_seed() {
     let addr = p2pkh(0x11);
     let mut provider = provider_tracking_address(
         Arc::clone(&wallet_manager),
-        WALLET,
+        wallet.wallet_id,
         addr,
         funds_at(600, 1, 42),
     );

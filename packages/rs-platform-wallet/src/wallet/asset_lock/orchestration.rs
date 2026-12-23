@@ -239,10 +239,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) -> Option<u64> {
         self.status_needing_a_send(out_point).await?;
         let amount = {
-            let wm = self.core.wallet_manager.read().await;
-            self.core
-                .registered_info(&wm)
-                .and_then(|info| info.tracked_asset_locks.get(out_point))
+            let info = self.core.read_info().await.ok()?;
+            info.tracked_asset_locks
+                .get(out_point)
                 .map(|lock| lock.amount)
         }?;
         if self
@@ -366,6 +365,18 @@ where
     })
 }
 
+/// Check deprecation independently of activation. A caller that can name the
+/// inactive address type can then report it instead of the whole transition.
+pub(crate) fn refuse_deprecated_addresses(
+    credited: &[&PlatformAddress],
+    platform_version: &PlatformVersion,
+) -> WalletResult<()> {
+    refuse_unless_valid(validate_credited_address_types(
+        credited.iter().copied(),
+        platform_version,
+    ))
+}
+
 pub(crate) async fn refuse_uncreditable_addresses<Fut>(
     credited: &[&PlatformAddress],
     transition_type: StateTransitionType,
@@ -376,10 +387,7 @@ pub(crate) async fn refuse_uncreditable_addresses<Fut>(
 where
     Fut: Future<Output = Result<u32, dash_sdk::Error>>,
 {
-    refuse_unless_valid(validate_credited_address_types(
-        credited.iter().copied(),
-        sdk_version,
-    ))?;
+    refuse_deprecated_addresses(credited, sdk_version)?;
     if !sends_core_lock || !validity_depends_on_network_version(credited) {
         return Ok(());
     }
@@ -493,8 +501,11 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::PendingOperationStore(..)
         | E::PendingOperationInProgress { .. }
         | E::EarlierOperationExecuted { .. }
+        | E::PendingOperationNotAbandoned { .. }
         | E::IdentityKeysNeedNewerSdkVersion { .. }
         | E::NewIdentityClassicalDashPayKeys { .. }
+        | E::NewIdentityKeysRefused(_)
+        | E::DocumentTypeClosedToNewDocuments { .. }
         | E::IdentityFundingBelowMinimum { .. }
         | E::IdentityKeysNotDerivedAtSlot { .. }
         | E::PreparedPaymentAddressTaken(..)
@@ -509,6 +520,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::InvitationClaimedByThisWallet { .. }
         | E::InvitationAlreadyClaimed { .. }
         | E::InvitationKeysAlreadyRegistered { .. }
+        | E::InvitationVoucherTooSmall { .. }
         | E::InvitationNotReady(..)
         | E::Persistence(..)
         | E::ContactRequestNotFound(..)
@@ -590,6 +602,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::ShieldedSpendTooManyNotes { .. }
         | E::ShieldedWithdrawalAmountOutOfRange { .. }
         | E::WithdrawalAmountOutOfRange { .. }
+        | E::AddressFeeAboveLimit { .. }
         | E::NetworkProtocolVersionUnsupported { .. }
         | E::PlatformShieldCapacityExceeded { .. }
         | E::ShieldedBuildError(..)
@@ -625,7 +638,6 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::TokenBurnFromPoolNotPermitted { .. }
         | E::TokenShieldedInsufficientBalance { .. }
         | E::TokenShieldedPoolSpendPending { .. }
-        | E::ShieldedOperationInProgress
         | E::MasternodeVotingKeyNotInWallet { .. }
         | E::KeyExchangeNoShieldedFunds { .. }
         | E::KeyExchangeSigningKeyMissing { .. }
@@ -640,6 +652,8 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::KeyExchangeSigningKeyNotHeld { .. }
         | E::KeyExchangeShieldedBalanceNotKnown { .. }
         | E::KeyExchangeKeyNoLongerInForce { .. }
+        | E::KeyExchangeSigningTurnedOff { .. }
+        | E::KeyExchangeSigningCutOffStale { .. }
         | E::KeyExchangeNotSealed(..)
         | E::KeyExchangeSecretNotReopened { .. }
         | E::KeyExchangeSecretNotYetReopened { .. }

@@ -190,7 +190,7 @@ pub(crate) fn prove_and_sign_split<P: OrchardProver>(
 
 /// Proves `bundles`, the bundles of one transition in slot order, and signs each of them;
 /// returns the transition with its bundle signatures and without any other signature, together
-/// with its signed part, which its other slots sign afterwards.
+/// with the shared prefix used to sign the remaining slots.
 ///
 /// `assemble` builds the transition from serialized bundles given in the same order, with every
 /// declaration of its other slots in place: the signing key id, the keys being added, the
@@ -375,7 +375,7 @@ pub(crate) fn unsigned_token_batch(
 }
 
 /// Signs a batch whose bundles already carry their signatures with the identity key, over the
-/// split signed part, and returns its split form. `document_security_level` is the security
+/// slot zero message, and returns its split form. `document_security_level` is the security
 /// level the document type of a batch with a document transition requires; a batch of token
 /// transitions requires a critical key and takes `None`.
 pub(crate) async fn sign_split_batch<S: Signer<IdentityPublicKey>>(

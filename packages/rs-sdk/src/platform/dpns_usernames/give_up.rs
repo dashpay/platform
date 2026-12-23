@@ -16,7 +16,8 @@ use crate::platform::documents::document_query::DocumentQuery;
 use crate::platform::documents::transitions::{
     DocumentDeleteResult, DocumentDeleteTransitionBuilder,
 };
-use crate::platform::transition::put_document::PutDocument;
+use crate::platform::transition::broadcast::TypedWaitResult;
+use crate::platform::transition::put_document::PutDocumentWithWaitResult;
 use crate::platform::{DataContract, Document, Fetch, FetchMany};
 use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::ResponseMetadata;
@@ -578,7 +579,7 @@ impl Sdk {
         registered: RegisteredDpnsDomain,
         identity_public_key: &IdentityPublicKey,
         signer: &S,
-    ) -> Result<DocumentDeleteResult, Error> {
+    ) -> Result<TypedWaitResult<DocumentDeleteResult>, Error> {
         if registered.is_contested {
             let label = registered
                 .domain
@@ -591,7 +592,7 @@ impl Sdk {
                 "the DPNS name {label}.dash is contested: it can not be deleted, only tombstoned"
             )));
         }
-        self.document_delete(
+        self.document_delete_with_wait_result(
             DocumentDeleteTransitionBuilder::from_document(
                 registered.dpns_contract,
                 DOMAIN.to_string(),
@@ -658,6 +659,20 @@ impl Sdk {
         identity_public_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<DocumentDeleteResult, Error> {
+        self.delete_dpns_name_with_wait_result(name, identity_public_key, signer)
+            .await
+            .map(|waited| waited.value)
+    }
+
+    /// [`Sdk::delete_dpns_name`] that returns the delete's result with what its wait
+    /// established: the guarantee, the owner's balance, the metadata, the receipt and the state
+    /// before the transition's block.
+    pub async fn delete_dpns_name_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        name: &str,
+        identity_public_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<DocumentDeleteResult>, Error> {
         let normalized_label = registered_dpns_label(name)?;
         let Some(registered) = self
             .registered_dpns_domain(normalized_label.clone())
@@ -699,6 +714,19 @@ impl Sdk {
         identity_public_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<DocumentDeleteResult, Error> {
+        self.delete_dpns_domain_with_wait_result(domain, identity_public_key, signer)
+            .await
+            .map(|waited| waited.value)
+    }
+
+    /// [`Sdk::delete_dpns_domain`] that returns the delete's result with what its wait
+    /// established, as [`Sdk::delete_dpns_name_with_wait_result`] does.
+    pub async fn delete_dpns_domain_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        domain: Document,
+        identity_public_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<DocumentDeleteResult>, Error> {
         self.require_network_gives_up_names().await?;
         let dpns_contract = self.fetch_dpns_contract().await?;
         let registered = self.judged_dpns_domain(dpns_contract, domain)?;
@@ -737,6 +765,21 @@ impl Sdk {
         identity_public_key: IdentityPublicKey,
         signer: &S,
     ) -> Result<Document, Error> {
+        self.tombstone_dpns_name_with_wait_result(name, owner_id, identity_public_key, signer)
+            .await
+            .map(|waited| waited.value)
+    }
+
+    /// [`Sdk::tombstone_dpns_name`] that returns the stored tombstone document with what its
+    /// wait established: the guarantee, the owner's balance, the metadata, the receipt and the
+    /// state before the transition's block.
+    pub async fn tombstone_dpns_name_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        name: &str,
+        owner_id: Identifier,
+        identity_public_key: IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<Document>, Error> {
         let normalized_label = registered_dpns_label(name)?;
         // The contract the network stores now, as for a registration: one cached before the
         // upgrade to DPNS v3 declares no tombstone
@@ -787,7 +830,7 @@ impl Sdk {
         });
 
         tombstone
-            .put_to_platform_and_wait_for_response(
+            .put_to_platform_and_wait_for_response_with_wait_result(
                 self,
                 tombstone_document_type,
                 None, // entropy: generated together with the id once the nonce is known

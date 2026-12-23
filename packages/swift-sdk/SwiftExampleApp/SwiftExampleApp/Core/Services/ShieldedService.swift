@@ -71,16 +71,6 @@ class ShieldedService: ObservableObject {
     /// Last error from a shielded operation. Cleared on a successful
     /// pass.
     @Published var lastError: String?
-    /// Set when Rust refused a Clear because a shielded operation is in
-    /// flight. Kept apart from `lastError` because a refused Clear leaves
-    /// sync running, and a sync pass that completes clears `lastError`,
-    /// which would hide the retry instruction before the user reads it.
-    /// Cleared only when the user dismisses it or starts another Clear.
-    @Published var clearRefusalNotice: String?
-    /// Bumped by `clearLocalState` once it has reached the shielded reset.
-    /// Views showing wallet-owned shielded state re-read on a change.
-    @Published private(set) var localStateClearCount: UInt64 = 0
-
     /// A wallet's identity-shield recovery records changed outside a sync
     /// (Stop Retrying). Every open recovery list for that wallet re-reads;
     /// `sequence` makes a repeat for the same wallet a new value.
@@ -150,7 +140,7 @@ class ShieldedService: ObservableObject {
     @Published var lastSyncDuration: TimeInterval?
 
     /// Maximum wall-clock observed across every completed sync pass
-    /// since the last `bind()` / `reset()` / `clearLocalState`. Used
+    /// since the last `bind()` / `reset()`. Used
     /// to preserve the cold-sync headline number when subsequent
     /// steady-state passes (3 s deltas) would otherwise clobber
     /// `lastSyncDuration` in the UI. Nil until the first completed
@@ -189,13 +179,13 @@ class ShieldedService: ObservableObject {
     @Published var currentTreeTotal: UInt64?
 
     /// Subscription to `walletManager.$currentShieldedSyncScanned`
-    /// and `…BlockHeight` for live progress. Created in `bind` /
-    /// `bind`, dropped in `reset` / `clearLocalState`.
+    /// and `…BlockHeight` for live progress. Created in
+    /// `bind`, dropped in `reset`.
     private var progressCancellable: AnyCancellable?
 
     /// Subscription to `walletManager.$currentShieldedTreeCommitted`
     /// and `…Total` for the "checked / committed-to-tree" bar. Created
-    /// in `bind`, dropped in `reset` / `clearLocalState`.
+    /// in `bind`, dropped in `reset`.
     private var treeProgressCancellable: AnyCancellable?
 
     /// `Date()` at the moment `isSyncing` flipped false → true.
@@ -455,14 +445,10 @@ class ShieldedService: ObservableObject {
 
         // No "already bound" fast path on purpose: the only cheap probe,
         // `shieldedDefaultAddress`, reflects the wallet-level sub-wallet
-        // binding — which SURVIVES `clearShielded` (Clear drops only the
-        // coordinator registrations; there is no sub-wallet unbind FFI).
-        // Skipping on that signal would silently leave post-Clear wallets
-        // unregistered (sync passes would never scan them again). Coordinator
-        // registration has no cheap query, so we always re-bind; the
-        // mnemonic read + ZIP-32 re-derivation is low-millisecond per wallet
-        // and rebind fires are rare (wallet-set change, network switch,
-        // Sync Now).
+        // binding, not the coordinator registration, which has no cheap
+        // query. So we always re-bind; the mnemonic read + ZIP-32
+        // re-derivation is low-millisecond per wallet and rebind fires are
+        // rare (wallet-set change, network switch, Sync Now).
         do {
             try walletManager.configureShielded(dbPath: dbPath)
             try walletManager.bindShielded(
@@ -565,13 +551,9 @@ class ShieldedService: ObservableObject {
             fields: startFields
         )
 
-        // If we're unbound (typically because the user pressed
-        // Clear earlier) but still have the bind credentials,
-        // re-bind first so the next `syncShieldedNow()` call
-        // has a Rust-side shielded sub-wallet to walk. Without
-        // this, post-Clear Sync Now would no-op forever and the
-        // user has no path back to a synced state from this
-        // screen.
+        // If the bind failed earlier but its credentials are still here,
+        // re-bind first so the next `syncShieldedNow()` call has a
+        // Rust-side shielded sub-wallet to walk.
         if !isBound, canResume {
             guard
                 let walletId = boundWalletId,
@@ -593,14 +575,10 @@ class ShieldedService: ObservableObject {
             // fleet).
         }
 
-        // Re-register any loaded wallet that lost its engine binding — see
-        // prior comment (post-Clear recovery): `clearShielded` drops EVERY
-        // wallet, and a detail-view `switchTo` in between re-binds only the
-        // wallet being viewed, so the recovery branch above may not even
-        // run. This runs on every Sync Now: with no cheap
-        // coordinator-registration probe (see `bindEngine`), each pass
-        // re-derives every other wallet's keys (low-millisecond per wallet)
-        // — the price of correct post-Clear re-registration. Track whether
+        // Register every other loaded wallet again, so one whose bind failed
+        // gets another try. There is no cheap coordinator-registration
+        // probe (see `bindEngine`), so each pass re-derives every other
+        // wallet's keys (low-millisecond per wallet). Track whether
         // ANYTHING is registered: if the mirror bind failed AND no other
         // wallet bound, a sync pass would skip every wallet and produce a
         // meaningless result over the bind error the user needs to see.
@@ -706,13 +684,9 @@ class ShieldedService: ObservableObject {
         case notStarted(String)
     }
 
-    /// Whether the service has enough stashed state to perform a
-    /// `bind` on demand from a Clear → Sync Now flow. Distinct
-    /// from [`isBound`]: after Clear we are not currently bound,
-    /// but the credentials live on so [`manualSync`] can rebind
-    /// without the user navigating away from the Sync Status
-    /// screen. False on a fresh session (no bind has ever run)
-    /// or after [`reset`].
+    /// Whether the service has enough stashed state for [`manualSync`] to
+    /// `bind` on demand after a failed bind. Distinct from [`isBound`].
+    /// False on a fresh session (no bind has ever run) or after [`reset`].
     var canResume: Bool {
         walletManager != nil
             && boundWalletId != nil
@@ -766,282 +740,6 @@ class ShieldedService: ObservableObject {
         syncTickTimer = nil
     }
 
-    /// Wipe every wallet's persisted shielded state and stop. The
-    /// service is left unbound, but the stashed bind credentials
-    /// (`walletManager` / `boundWalletId` / `network` / `resolver`
-    /// / `boundAccounts`) survive so [`manualSync`] can rebind on
-    /// demand without the user navigating away. The "Sync Now"
-    /// button on the Sync Status screen is the path back —
-    /// pressing it self-binds + syncs from a clean SQLite tree
-    /// and an empty SwiftData snapshot.
-    ///
-    /// The user reaches this through the Clear button on the
-    /// **global** Sync Status surface, not a per-wallet screen.
-    /// "Clear" therefore wipes every wallet's shielded rows and
-    /// empties the per-network commitment tree, so the rebind on
-    /// the next Sync Now walks the cmx stream from genesis.
-    ///
-    /// What survives the reset:
-    ///   * The per-network commitment-tree SQLite file at
-    ///     `dbPath(for:)`. `clearShielded` empties the tree through
-    ///     the live Rust store but leaves the open database file in
-    ///     place. Unlinking that file or its sidecars under the live
-    ///     connection risks SQLite corruption.
-    ///   * The stashed credentials on the service itself — bare
-    ///     [`reset`] would nil them, leaving the user with no
-    ///     path back to a synced state from this screen. The
-    ///     inline soft-cleanup below only zeroes the published
-    ///     mirror; [`canResume`] therefore stays `true` and the
-    ///     Sync Now button stays usable.
-    ///
-    /// Per-wallet scoping was tried first and rejected because the
-    /// Clear button doesn't carry wallet context — other wallets'
-    /// `PersistentShieldedSyncState` rows would silently survive
-    /// (the symptom the user reported when "Clear" left a row
-    /// behind for a non-active wallet).
-    func clearLocalState(modelContext: ModelContext) async {
-        // Capture the manager before the soft-cleanup below
-        // touches anything, so we can stop the background loop
-        // first. (We used to capture `network` here too for the
-        // per-network SQLite delete; that step is gone — see
-        // doc above for why.)
-        let managerForStop = walletManager
-        // A new attempt supersedes an earlier refusal, whatever its outcome.
-        clearRefusalNotice = nil
-        SDKLogger.event(
-            "shielded_reset_started",
-            category: .shielded,
-            fields: ["wallet_count": .integer(Int64(walletManager?.wallets.count ?? 0))]
-        )
-
-        // 1) Reset the Rust-side shielded state BEFORE touching
-        //    state on disk. The Swift `ShieldedService` is
-        //    per-wallet-at-a-time, but the Rust
-        //    `PlatformWalletManager` keeps **every** wallet that
-        //    ever ran `bind_shielded` registered on the
-        //    network-scoped coordinator. Without this call the
-        //    coordinator's next sync iterates the still-registered
-        //    wallets and the persister callback immediately
-        //    re-creates the `PersistentShieldedNote` /
-        //    `PersistentShieldedSyncState` rows we're about to
-        //    delete (the "Clear left a row behind / re-derived a
-        //    fresh row" symptom from before). `clearShielded`
-        //    does three things on the Rust side in one call:
-        //      - stops the background sync loop
-        //      - drops every wallet registration from the
-        //        coordinator (`accounts` + `persisters` maps)
-        //      - resets the network-wide caught-up cooldown
-        //    The single SQLite commitment-tree file stays open;
-        //    the next `bindShielded` call repopulates the
-        //    registries and the next sync re-saves notes via
-        //    the changeset path. This reset is load-bearing: if it
-        //    cannot run, abort the host-row wipe so the tree file and
-        //    SwiftData rows cannot diverge.
-        //
-        //    Re-binding scope after Clear: `clearShielded` drops
-        //    EVERY wallet (not just the mirror's `firstWallet`)
-        //    from the coordinator. "Sync Now" (`manualSync()`)
-        //    UNCONDITIONALLY re-registers EVERY loaded wallet on each
-        //    tap: the mirror wallet via `bind(...)` (in the recovery
-        //    branch, only when unbound), and every OTHER loaded wallet
-        //    via a `engineBindOtherWallets` / `bindEngine` pass that
-        //    runs on every Sync Now regardless of the recovery branch.
-        //    That unconditional pass matters because a detail-view
-        //    `switchTo` between Clear and Sync Now re-binds only the
-        //    viewed wallet (flipping `isBound` true and skipping the
-        //    recovery branch), which would otherwise leave the other
-        //    wallets engine-unregistered. The pass is also best-effort
-        //    across the mirror: a mirror-bind FAILURE (missing mnemonic
-        //    / declined resolver) no longer bails Sync Now — the engine
-        //    pass still runs so every OTHER wallet with an intact
-        //    mnemonic re-registers, and Sync Now only bails when NOTHING
-        //    registered (mirror + every other bind failed). So
-        //    cross-wallet shielded flows (SH-14/15/16) come back
-        //    immediately on the first post-Clear Sync Now, not only on
-        //    the next `rebindWalletScopedServices()` fire.
-        //    `rebindWalletScopedServices` remains the recovery path for
-        //    wallets loaded LATER (a wallet added after the Clear isn't
-        //    in the manager's set at Sync-Now time); it re-`bindEngine`s
-        //    every wallet on any wallet-set change or network switch. We
-        //    keep the WIPE scope global on purpose (see the class-level
-        //    doc below) — this note is about the re-BIND scope.
-        //
-        //    `prepareForShieldedRebind()` runs once Rust has acted on the
-        //    Clear (`afterResetAttempt`), in the same synchronous MainActor
-        //    turn as `clearShielded()`, so no queued event is delivered
-        //    between the two; the only thing `clearShielded()` publishes on
-        //    the way is the progress reset, which the rebind prep repeats.
-        //    A Clear Rust refused because a shielded operation is in flight
-        //    changed nothing there: the wallet is still bound and the loop
-        //    still runs, so the service is left exactly as it was.
-        guard let managerForStop else {
-            prepareForShieldedRebind()
-            lastError = "Failed to reset shielded state: no wallet manager is bound."
-            SDKLogger.event(
-                "shielded_reset_failed",
-                category: .shielded,
-                severity: .error,
-                fields: ["reason": .publicText("manager_unavailable")]
-            )
-            return
-        }
-
-        do {
-            try Self.executeClearPersistenceSequence(
-                resetRustState: {
-                    try managerForStop.clearShielded()
-                },
-                afterResetAttempt: {
-                    prepareForShieldedRebind()
-                    // Clear purges wallet-owned shielded state (recovery
-                    // records, the local balance) without a sync event.
-                    // Signal every attempt Rust acted on, failed ones
-                    // included: the native clear can purge before a later
-                    // error is returned. A refused Clear purged nothing.
-                    localStateClearCount &+= 1
-                },
-                clearHostState: {
-                    // Delete every shielded SwiftData row across all
-                    // wallets on this device. The Clear button is on the
-                    // global Sync Status surface, so this is intentionally
-                    // global rather than wallet-scoped.
-                    try modelContext.delete(model: PersistentShieldedNote.self)
-                    try modelContext.delete(model: PersistentShieldedOutgoingNote.self)
-                    try modelContext.delete(model: PersistentShieldedSyncState.self)
-                    try modelContext.delete(model: PersistentShieldedActivity.self)
-                    // Viewing keys are included so a corrupted row cannot
-                    // outlive Clear; the next bind re-persists them.
-                    try modelContext.delete(model: PersistentShieldedViewingKey.self)
-                    try modelContext.save()
-                }
-            )
-        } catch {
-            let phase: String
-            let underlyingError: Error
-            switch error {
-            case .refusedDuringShieldedOperation:
-                // Expected while a payment or wallet setup runs; Rust kept
-                // everything, so this is a refusal to report, not a failure.
-                // `lastError` keeps whatever sync status it had: the Clear
-                // changed nothing.
-                clearRefusalNotice = Self.clearRefusedDuringShieldedOperationMessage
-                SDKLogger.event(
-                    "shielded_reset_refused",
-                    category: .shielded,
-                    severity: .warning,
-                    fields: ["reason": .publicText("shielded_operation_in_progress")]
-                )
-                return
-            case .rustReset(let error):
-                phase = "rust_state"
-                underlyingError = error
-                lastError =
-                    "Failed to reset shielded state: \(error.localizedDescription)"
-            case .hostPersistence(let error):
-                phase = "host_persistence"
-                underlyingError = error
-                lastError =
-                    "Failed to wipe persisted shielded state: "
-                    + error.localizedDescription
-            }
-            SDKLogger.event(
-                "shielded_reset_failed",
-                category: .shielded,
-                severity: .error,
-                fields: ["phase": .publicText(phase)],
-                error: underlyingError
-            )
-            return
-        }
-
-        // 3) Finish zeroing the published mirror. The subscriptions
-        //    were cancelled once Rust had reset. Keep the bind credentials
-        //    (walletManager / boundWalletId / network / resolver
-        //    / boundAccounts) so [`manualSync`] can re-bind on
-        //    the next Sync Now tap. Bare [`reset`] would nil
-        //    them and leave the user stranded on this screen.
-        shieldedBalance = 0
-        lastNewNotes = 0
-        lastNewlySpent = 0
-        lastSyncTime = nil
-        lastError = nil
-        orchardDisplayAddress = nil
-        SDKLogger.event(
-            "shielded_reset_completed",
-            category: .shielded
-        )
-        addressesByAccount = [:]
-        syncCountSinceLaunch = 0
-        totalScanned = 0
-        totalNewNotes = 0
-        totalNewlySpent = 0
-        lastSyncDuration = nil
-        longestSyncDuration = nil
-    }
-
-    enum ClearLocalStateFailure: Error {
-        /// Rust refused the Clear because a shielded operation is in flight.
-        /// Nothing changed there, so nothing changes here either.
-        case refusedDuringShieldedOperation
-        case rustReset(Error)
-        case hostPersistence(Error)
-    }
-
-    /// Shown when Clear is tapped while a shielded operation is in flight.
-    /// KotlinExampleApp shows the same text.
-    static let clearRefusedDuringShieldedOperationMessage =
-        "A shielded payment or wallet setup is in progress. Try Clear again when it finishes."
-
-    /// Enforces reset-before-delete ordering for the two persistence halves.
-    /// Kept separate from the user-facing operation so tests can exercise
-    /// failure ordering without exposing a reset bypass on `clearLocalState`.
-    ///
-    /// `afterResetAttempt` runs once Rust has acted on the Clear, whether the
-    /// reset succeeded or failed, and before the host wipe. It does not run
-    /// when Rust refused the Clear because a shielded operation is in
-    /// flight: Rust changed nothing then, so the host keeps its binding,
-    /// subscriptions and rows.
-    static func executeClearPersistenceSequence(
-        resetRustState: () throws -> Void,
-        afterResetAttempt: () -> Void,
-        clearHostState: () throws -> Void
-    ) throws(ClearLocalStateFailure) {
-        do {
-            try resetRustState()
-        } catch PlatformWalletError.shieldedOperationInProgress(_, _) {
-            throw ClearLocalStateFailure.refusedDuringShieldedOperation
-        } catch {
-            afterResetAttempt()
-            throw ClearLocalStateFailure.rustReset(error)
-        }
-        afterResetAttempt()
-        do {
-            try clearHostState()
-        } catch {
-            throw ClearLocalStateFailure.hostPersistence(error)
-        }
-    }
-
-    /// A clear attempt Rust acted on quiesced Rust before it could report
-    /// success or failure, and a store failure may occur after one reset half
-    /// has already landed. Treat every such attempt as requiring a fresh bind
-    /// while retaining the persisted host rows until the whole sequence
-    /// succeeds. A Clear Rust refused because an operation is in flight
-    /// quiesced nothing and does not come here.
-    private func prepareForShieldedRebind() {
-        syncStateCancellable?.cancel()
-        syncEventCancellable?.cancel()
-        progressCancellable?.cancel()
-        treeProgressCancellable?.cancel()
-        isBound = false
-        isSyncing = false
-        endSyncTiming()
-        currentSyncScanned = nil
-        currentSyncBlockHeight = nil
-        currentTreeCommitted = nil
-        currentTreeTotal = nil
-    }
-
     // MARK: - Sync timing brackets
 
     /// Open the timing bracket for a sync pass: stamp the start, zero
@@ -1090,16 +788,10 @@ class ShieldedService: ObservableObject {
     // MARK: - Sync event handling
 
     private func handleShieldedSyncEvent(_ event: ShieldedSyncEvent) {
-        // Drop completion events that arrive while unbound. Clear
-        // (`clearLocalState`) sets `isBound = false` and cancels this
-        // subscription, but the Rust completion event is hopped onto the
-        // main actor and a final, already-dispatched one can land just
-        // after Clear returns — applying it would briefly repopulate the
-        // mirror Clear just zeroed. The Rust quiesce barrier already
-        // guarantees no *persistence* happens after Clear; this guards
-        // the in-memory display mirror. `bind()` sets `isBound = true`
-        // before its sync events flow, so a legitimate post-bind event
-        // is never dropped.
+        // Drop completion events that arrive while unbound: a final,
+        // already-dispatched one can land after the subscription is
+        // cancelled. `bind()` sets `isBound = true` before its sync events
+        // flow, so a legitimate post-bind event is never dropped.
         guard isBound else { return }
         guard let walletId = boundWalletId,
               let result = event.result(for: walletId) else {
@@ -1147,9 +839,8 @@ class ShieldedService: ObservableObject {
                 // passes. Clamp to >= 0
                 // defensively — should never be negative with
                 // Swift-edge endpoints, but if the start timestamp
-                // is missing (e.g. event arrived without a paired
-                // start, post-Clear race) we surface nil rather
-                // than a misleading number.
+                // is missing (event arrived without a paired start)
+                // we surface nil rather than a misleading number.
                 if let started = currentSyncStartedAt {
                     let elapsed = max(0, Date().timeIntervalSince(started))
                     lastSyncDuration = elapsed

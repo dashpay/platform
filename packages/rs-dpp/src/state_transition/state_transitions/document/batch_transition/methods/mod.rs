@@ -79,8 +79,9 @@ pub struct StateTransitionCreationOptions {
     /// it does not own, as one the document type's permissions grant the action from protocol
     /// version 16. The batch names it as its owner and the identity contract nonce and key are
     /// its own; the document keeps its owner. `None` signs as the document's owner. A create
-    /// is signed by the document's owner and a purchase by the buyer, so their builders ignore
-    /// it.
+    /// is signed by the document's owner, so its builders refuse one naming another identity
+    /// ([`Self::create_batch_owner_id`]). A purchase is signed by the buyer, and its builders
+    /// ignore this.
     pub signer_identity_id: Option<Identifier>,
 }
 
@@ -167,11 +168,37 @@ impl StateTransitionCreationOptions {
         Ok(owner_id)
     }
 
+    /// The identity a create of a document owned by `document_owner_id` is signed as: that
+    /// owner, whom the create makes its owner. Options naming another signer are refused here,
+    /// before a caller reserves a nonce: no protocol version lets an identity create a document
+    /// in another's name, and dropping the signer would send a create its caller did not ask
+    /// for, such as a replace put at the document's first revision.
+    pub fn create_batch_owner_id(
+        &self,
+        document_owner_id: Identifier,
+    ) -> Result<Identifier, ProtocolError> {
+        match self.signer_identity_id {
+            Some(signer_id) if signer_id != document_owner_id => {
+                Err(ProtocolError::NotSupported(format!(
+                    "a create is signed by the document's owner {document_owner_id}, not by \
+                     {signer_id}"
+                )))
+            }
+            _ => Ok(document_owner_id),
+        }
+    }
+
     /// The identity an erase of a document owned by `document_owner_id` is signed as: the
     /// options' signer, or the document's owner. Any identity may continue an erasure already
     /// committed, on any document type, so only the protocol version is checked: one without
     /// document permissions (`authorize_document_action`) refuses a signer other than the
     /// owner here, before a caller reserves its nonce.
+    ///
+    /// Protocol version 15 has erasures and no document permissions, and there too any identity
+    /// may continue one. To sign a continuation there, name the submitter as the document's
+    /// owner instead of as the options' signer (`DocumentEraseTransitionBuilder::new` in the
+    /// SDK takes the submitter as its `owner_id`). An erase carries the document's id and not
+    /// its owner, so naming the submitter either way builds the same transition.
     pub fn erase_batch_owner_id(
         &self,
         document_owner_id: Identifier,
@@ -200,11 +227,11 @@ impl StateTransitionCreationOptions {
     }
 
     /// The identity a `write` of a document of `document_type` owned by `document_owner_id` is
-    /// signed as, which a rule reads as `$actorId`: on a create the document's owner, whom the
-    /// create makes its owner, whatever signer the options name; on another write of a stored
-    /// document [`Self::batch_owner_id`], refused as it refuses; on an erase
-    /// [`Self::erase_batch_owner_id`], as the erase builder signs it. The builders sign with it
-    /// and the client pre-checks judge with it, so the two cannot disagree on who acts.
+    /// signed as, which a rule reads as `$actorId`: on a create
+    /// [`Self::create_batch_owner_id`], on another write of a stored document
+    /// [`Self::batch_owner_id`] and on an erase [`Self::erase_batch_owner_id`], each refused as
+    /// that one refuses. The builders sign with it and the client pre-checks judge with it, so
+    /// the two cannot disagree on who acts.
     pub fn write_signer_id(
         &self,
         write: DocumentWriteKind,
@@ -213,7 +240,7 @@ impl StateTransitionCreationOptions {
         platform_version: &PlatformVersion,
     ) -> Result<Identifier, ProtocolError> {
         match write {
-            DocumentWriteKind::Create => Ok(document_owner_id),
+            DocumentWriteKind::Create => self.create_batch_owner_id(document_owner_id),
             DocumentWriteKind::StoredDocument => {
                 self.batch_owner_id(document_type, document_owner_id, platform_version)
             }
@@ -1903,12 +1930,12 @@ mod signer_option_tests {
         }
     }
 
-    /// A create makes its signer the document's owner, so naming another signer must not
-    /// change who a pre-check judges as acting, while every other write is signed as named on
-    /// a type with permissions and refused on one without, as the builders refuse it, but an
-    /// erase, whose continuation any identity may send.
+    /// A create makes its signer the document's owner, so one naming another signer is refused
+    /// on every type and at every version, while every other write is signed as named on a type
+    /// with permissions and refused on one without, as the builders refuse it, but an erase,
+    /// whose continuation any identity may send.
     #[test]
-    fn should_sign_a_create_as_its_owner_and_any_other_write_as_named() {
+    fn should_sign_a_create_as_its_owner_alone_and_any_other_write_as_named() {
         let version = PlatformVersion::latest();
         let (create, stored) = (DocumentWriteKind::Create, DocumentWriteKind::StoredDocument);
         let permissioned = DataContract::from_value(
@@ -1924,24 +1951,12 @@ mod signer_option_tests {
         let named = signed_by(Some(EDITOR));
         assert_eq!(
             named
-                .write_signer_id(create, document_type, OWNER, version)
-                .ok(),
-            Some(OWNER)
-        );
-        assert_eq!(
-            named
                 .write_signer_id(stored, document_type, OWNER, version)
                 .ok(),
             Some(EDITOR)
         );
 
         let unnamed = signed_by(None);
-        assert_eq!(
-            unnamed
-                .write_signer_id(create, document_type, OWNER, version)
-                .ok(),
-            Some(OWNER)
-        );
         assert_eq!(
             unnamed
                 .write_signer_id(stored, document_type, OWNER, version)
@@ -1957,12 +1972,27 @@ mod signer_option_tests {
         let owner_only = dpns
             .document_type_for_name("domain")
             .expect("the domain type");
-        assert_eq!(
-            named
-                .write_signer_id(create, owner_only, OWNER, version)
-                .ok(),
-            Some(OWNER)
-        );
+        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        for (created_type, at) in [
+            (document_type, version),
+            (owner_only, version),
+            (owner_only, version_15),
+        ] {
+            for options in [unnamed, signed_by(Some(OWNER))] {
+                assert_eq!(
+                    options
+                        .write_signer_id(create, created_type, OWNER, at)
+                        .ok(),
+                    Some(OWNER)
+                );
+            }
+            let refused = named.write_signer_id(create, created_type, OWNER, at);
+            assert!(
+                matches!(&refused, Err(ProtocolError::NotSupported(reason))
+                    if reason.contains(&format!("{OWNER}")) && reason.contains(&format!("{EDITOR}"))),
+                "expected a refusal naming the owner and the signer, got {refused:?}"
+            );
+        }
         assert!(matches!(
             named.write_signer_id(stored, owner_only, OWNER, version),
             Err(ProtocolError::NotSupported(_))

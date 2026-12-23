@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::prelude::*;
+use crate::test_support::{prelude::*, RecordingPersister};
 
 use crate::wallet::shielded::{
     activity::{
@@ -290,7 +290,11 @@ async fn should_require_scoped_acknowledgement_and_preserve_unknown_recovery_acr
         }
     }
     restarted
-        .derive_activity_into_changeset(&[(id, keys)], &mut ShieldedChangeSet::default())
+        .derive_activity_into_changeset(
+            &[(id, keys)],
+            &BTreeMap::new(),
+            &mut ShieldedChangeSet::default(),
+        )
         .await
         .unwrap();
     assert!(restarted
@@ -498,7 +502,7 @@ async fn should_reconcile_identity_debit_outputs_without_live_activity_in_merged
     }
     let mut changeset = ShieldedChangeSet::default();
     coordinator
-        .derive_activity_into_changeset(&subwallets, &mut changeset)
+        .derive_activity_into_changeset(&subwallets, &BTreeMap::new(), &mut changeset)
         .await
         .unwrap();
     {
@@ -513,7 +517,7 @@ async fn should_reconcile_identity_debit_outputs_without_live_activity_in_merged
     }
     for _ in 0..2 {
         coordinator
-            .derive_activity_into_changeset(&subwallets, &mut changeset)
+            .derive_activity_into_changeset(&subwallets, &BTreeMap::new(), &mut changeset)
             .await
             .unwrap();
         assert!(coordinator
@@ -598,7 +602,11 @@ async fn should_confirm_a_pending_spend_whose_own_change_the_scan_found() {
         store.save_note(id, &change).unwrap();
     }
     coordinator
-        .derive_activity_into_changeset(&[(id, keys)], &mut ShieldedChangeSet::default())
+        .derive_activity_into_changeset(
+            &[(id, keys)],
+            &BTreeMap::new(),
+            &mut ShieldedChangeSet::default(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -714,7 +722,11 @@ async fn should_keep_a_landed_spend_pending_until_a_later_pass_reads_its_change(
     .await
     .unwrap();
     coordinator
-        .derive_activity_into_changeset(&subwallets, &mut ShieldedChangeSet::default())
+        .derive_activity_into_changeset(
+            &subwallets,
+            &BTreeMap::new(),
+            &mut ShieldedChangeSet::default(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -750,7 +762,11 @@ async fn should_keep_a_landed_spend_pending_until_a_later_pass_reads_its_change(
     .await
     .unwrap();
     coordinator
-        .derive_activity_into_changeset(&subwallets, &mut ShieldedChangeSet::default())
+        .derive_activity_into_changeset(
+            &subwallets,
+            &BTreeMap::new(),
+            &mut ShieldedChangeSet::default(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -924,7 +940,11 @@ async fn should_confirm_a_built_token_purchase_from_its_fee_bundle_change() {
             .any(|note| note.nullifier == input_nf && note.is_spent));
     }
     coordinator
-        .derive_activity_into_changeset(&[(id, views)], &mut ShieldedChangeSet::default())
+        .derive_activity_into_changeset(
+            &[(id, views)],
+            &BTreeMap::new(),
+            &mut ShieldedChangeSet::default(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -1095,7 +1115,11 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
         store.mark_spent(id, &input_nf).unwrap();
     }
     coordinator
-        .derive_activity_into_changeset(&[(id, views)], &mut ShieldedChangeSet::default())
+        .derive_activity_into_changeset(
+            &[(id, views)],
+            &BTreeMap::new(),
+            &mut ShieldedChangeSet::default(),
+        )
         .await
         .unwrap();
     let rows = coordinator
@@ -1841,174 +1865,223 @@ async fn should_list_a_watched_token_pool_until_the_wallet_goes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A wallet scanned up to `position` over a tree of `position` leaves, holding one spent and one
+/// unspent note and an unresolved spend, whose host is `recorder`.
+async fn scanned_wallet(
+    coordinator: &NetworkShieldedCoordinator,
+    wallet_id: WalletId,
+    position: u8,
+    recorder: &Arc<RecordingPersistence>,
+) -> (SubwalletId, PendingRedrive) {
+    let views = fixtures::orchard_keys(&[wallet_id[0]; 64], 0).viewing_keys();
+    coordinator
+        .register_wallet(
+            wallet_id,
+            BTreeMap::from([(0, views)]),
+            WalletPersister::new(wallet_id, recorder.clone()),
+        )
+        .await
+        .unwrap();
+    let id = SubwalletId::new(wallet_id, 0);
+    let unresolved = fixtures::redrive([wallet_id[0]; 32], [0x32; 32], vec![], vec![0x33; 64]);
+    let mut store = coordinator.store().write().await;
+    for leaf in store.tree_size().unwrap()..u64::from(position) {
+        store
+            .append_commitment(&[leaf as u8 + 1; 32], true)
+            .unwrap();
+    }
+    store.checkpoint_tree(u32::from(position)).unwrap();
+    store
+        .save_note(id, &test_note([wallet_id[0]; 32], 0, false))
+        .unwrap();
+    store
+        .save_note(id, &test_note([wallet_id[0] + 1; 32], 1, false))
+        .unwrap();
+    store.mark_spent(id, &[wallet_id[0] + 1; 32]).unwrap();
+    store.arm_redrive(id, unresolved.clone()).unwrap();
+    store
+        .set_last_synced_note_index(id, u64::from(position))
+        .unwrap();
+    (id, unresolved)
+}
+
 #[tokio::test]
-async fn clear_success_empties_tree_and_registries() {
-    let dir = temp_dir("clear_ok");
+async fn should_restart_the_scan_of_every_wallet_and_delete_nothing() {
+    let dir = temp_dir("restart_scan");
     let coordinator = coordinator_with_one_wallet(&dir).await;
+    let hosts = [
+        Arc::new(RecordingPersistence::default()),
+        Arc::new(RecordingPersistence::default()),
+    ];
+    let wallets = [
+        scanned_wallet(&coordinator, [0x11; 32], 8, &hosts[0]).await,
+        scanned_wallet(&coordinator, [0x22; 32], 8, &hosts[1]).await,
+    ];
+    coordinator.mark_hydrated([0x11; 32], true).await;
+    coordinator.anchor_cache().insert(
+        Arc::new([[0x5C; 32]].into_iter().collect()),
+        coordinator.anchor_cache().stamp(),
+        0,
+        100,
+    );
+    *coordinator.last_caught_up_at.lock().unwrap() = Some(Instant::now());
+    let registered = coordinator.registered_subwallets().await;
+
+    coordinator.restart_scan().await.unwrap();
 
     {
-        let mut store = coordinator.store().write().await;
-        store.append_commitment(&[7u8; 32], true).unwrap();
-        assert_eq!(store.tree_size().unwrap(), 1);
+        let store = coordinator.store().read().await;
+        assert_eq!(store.tree_size().unwrap(), 0);
+        for ((id, unresolved), host) in wallets.iter().zip(&hosts) {
+            assert_eq!(store.last_synced_note_index(*id).unwrap(), 0);
+            assert_eq!(store.get_all_notes(*id).unwrap().len(), 2);
+            assert_eq!(store.get_unspent_notes(*id).unwrap().len(), 1);
+            assert_eq!(
+                store.pending_redrives(*id).unwrap(),
+                vec![unresolved.clone()]
+            );
+            let rounds = host.0.lock().unwrap();
+            assert_eq!(rounds.len(), 1);
+            assert_eq!(rounds[0].synced_indices, BTreeMap::from([(*id, 0)]));
+        }
     }
-    assert!(!coordinator.accounts.read().await.is_empty());
-    assert!(!coordinator.persisters.read().await.is_empty());
+    assert_eq!(coordinator.registered_subwallets().await, registered);
+    assert!(coordinator.is_hydrated([0x11; 32]).await);
+    assert!(coordinator.anchor_cache().get(0).is_none());
+    assert!(coordinator.last_caught_up_at.lock().unwrap().is_none());
 
-    coordinator.clear().await.unwrap();
+    let reopened = FileBackedShieldedStore::open_file_view(dir.join("tree.sqlite"), 100).unwrap();
+    assert_eq!(reopened.tree_size().unwrap(), 0);
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
-    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
-    assert!(coordinator.accounts.read().await.is_empty());
-    assert!(coordinator.persisters.read().await.is_empty());
+#[cfg(unix)]
+#[tokio::test]
+async fn should_rewind_the_positions_when_the_tree_cannot_be_emptied() {
+    let dir = temp_dir("restart_scan_tree_error");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let host = Arc::new(RecordingPersistence::default());
+    let (id, unresolved) = scanned_wallet(&coordinator, [0x11; 32], 8, &host).await;
+    // Break the tree reset's reopen.
+    std::fs::remove_dir_all(&dir).unwrap();
 
+    assert!(coordinator.restart_scan().await.is_err());
+
+    let store = coordinator.store().read().await;
+    assert_eq!(store.last_synced_note_index(id).unwrap(), 0);
+    assert_eq!(store.get_all_notes(id).unwrap().len(), 2);
+    assert_eq!(store.pending_redrives(id).unwrap(), vec![unresolved]);
+}
+
+#[tokio::test]
+async fn should_hand_the_host_the_position_again_when_a_restart_is_repeated() {
+    let dir = temp_dir("restart_scan_repeated");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let host = Arc::new(RecordingPersistence::default());
+    let (id, _) = scanned_wallet(&coordinator, [0x11; 32], 8, &host).await;
+
+    coordinator.restart_scan().await.unwrap();
+    coordinator.restart_scan().await.unwrap();
+
+    let rounds = host.0.lock().unwrap();
+    assert_eq!(rounds.len(), 2);
+    assert_eq!(rounds[1].synced_indices, BTreeMap::from([(id, 0)]));
+    drop(rounds);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
-async fn should_refuse_a_clear_at_once_and_change_nothing_while_an_operation_is_admitted() {
-    let dir = temp_dir("clear_refused");
+async fn should_change_nothing_but_stay_due_when_a_host_refuses_the_first_position() {
+    let dir = temp_dir("restart_scan_host_refuses");
     let coordinator = coordinator_with_one_wallet(&dir).await;
-    let id = SubwalletId::new([0x11; 32], 0);
-    {
-        let mut store = coordinator.store().write().await;
-        store.append_commitment(&[7u8; 32], true).unwrap();
-        store
-            .save_note(id, &test_note([0xF0; 32], 3, false))
-            .unwrap();
-    }
-    let generation = coordinator.clear_generation();
+    let recorder = Arc::new(RecordingPersistence::default());
+    let (id, _) = scanned_wallet(&coordinator, [0x11; 32], 8, &recorder).await;
+    let refusing = Arc::new(RecordingPersister::new());
+    let views = coordinator.accounts.read().await[&id].clone();
+    coordinator
+        .register_wallet(
+            id.wallet_id,
+            BTreeMap::from([(0, views)]),
+            WalletPersister::new(id.wallet_id, refusing.clone()),
+        )
+        .await
+        .unwrap();
+    refusing.refuse_stores(Some(PersistenceErrorKind::Transient));
 
-    let operation = coordinator.operation_guard().await;
-    let refused = futures::poll!(std::pin::pin!(coordinator.clear()));
     assert_matches!(
-        refused,
-        std::task::Poll::Ready(Err(PlatformWalletError::ShieldedOperationInProgress))
+        coordinator.restart_scan().await,
+        Err(PlatformWalletError::PersisterStore(_))
     );
     {
         let store = coordinator.store().read().await;
-        assert_eq!(store.tree_size().unwrap(), 1);
-        assert_eq!(store.get_all_notes(id).unwrap().len(), 1);
-    }
-    assert_eq!(coordinator.registered_subwallets().await, vec![id]);
-    assert!(!coordinator.persisters.read().await.is_empty());
-    assert_eq!(coordinator.clear_generation(), generation);
-
-    drop(operation);
-    coordinator.clear().await.unwrap();
-    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
-    assert!(coordinator.registered_subwallets().await.is_empty());
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[tokio::test]
-async fn should_make_an_operation_wait_for_an_admitted_clear() {
-    let dir = temp_dir("operation_behind_clear");
-    let coordinator = coordinator_with_one_wallet(&dir).await;
-
-    let admission = coordinator.try_admit_clear().unwrap();
-    let mut operation = std::pin::pin!(coordinator.operation_guard());
-    assert!(futures::poll!(operation.as_mut()).is_pending());
-    assert!(matches!(
-        coordinator.try_admit_clear(),
-        Err(PlatformWalletError::ShieldedOperationInProgress)
-    ));
-
-    admission.clear().await.unwrap();
-    let _operation = operation.await;
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[tokio::test]
-async fn clear_resets_the_persisted_on_disk_store_not_just_memory() {
-    let dir = temp_dir("clear_ondisk");
-    let db_path = dir.join("tree.sqlite");
-    let coordinator = coordinator_with_one_wallet(&dir).await;
-    let wallet_id: WalletId = [0x11; 32];
-    let id = SubwalletId::new(wallet_id, 0);
-
-    {
-        let mut store = coordinator.store().write().await;
-        for i in 0..8u8 {
-            store.append_commitment(&[i + 1; 32], true).unwrap();
-        }
-        store.checkpoint_tree(8).unwrap();
-        store.set_last_synced_note_index(id, 8).unwrap();
         assert_eq!(store.tree_size().unwrap(), 8);
         assert_eq!(store.last_synced_note_index(id).unwrap(), 8);
+        assert!(store.is_restart_due().unwrap());
     }
 
-    coordinator.clear().await.unwrap();
-
-    let reopened = FileBackedShieldedStore::open_file_view(&db_path, 100).unwrap();
-    assert_eq!(reopened.tree_size().unwrap(), 0);
-    assert_eq!(reopened.last_synced_note_index(id).unwrap(), 0);
-    drop(reopened);
-
+    refusing.refuse_stores(None);
+    coordinator.restart_scan().await.unwrap();
+    {
+        let store = coordinator.store().read().await;
+        assert_eq!(store.tree_size().unwrap(), 0);
+        assert!(!store.is_restart_due().unwrap());
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[cfg(unix)]
+/// A bind reads the host's rows before it installs them, so a restart can land in between.
 #[tokio::test]
-async fn clear_failure_preserves_registries() {
-    let dir = temp_dir("clear_err");
+async fn should_not_take_a_position_read_before_a_restart_from_the_host() {
+    use crate::changeset::{ShieldedSubwalletStartState, ShieldedSyncStartState};
+
+    let dir = temp_dir("restart_scan_stale_position");
     let coordinator = coordinator_with_one_wallet(&dir).await;
-    let guard_id = SubwalletId::new([0x11; 32], 0);
-    let identity_guard = fixtures::redrive([0x31; 32], [0x32; 32], vec![], vec![0x33; 64]);
+    let host = Arc::new(RecordingPersistence::default());
+    let (id, _) = scanned_wallet(&coordinator, [0x11; 32], 8, &host).await;
+    let read_before = ShieldedSyncStartState {
+        per_subwallet: BTreeMap::from([(
+            id,
+            ShieldedSubwalletStartState {
+                has_sync_state: true,
+                last_synced_index: 8,
+                ..Default::default()
+            },
+        )]),
+        ..Default::default()
+    };
+
+    coordinator.restart_scan().await.unwrap();
     coordinator
-        .store()
-        .write()
+        .restore_for_wallet(id.wallet_id, &read_before)
         .await
-        .arm_redrive(guard_id, identity_guard.clone())
         .unwrap();
-    assert!(!coordinator.accounts.read().await.is_empty());
-    assert!(!coordinator.persisters.read().await.is_empty());
 
-    std::fs::remove_dir_all(&dir).unwrap();
-
-    let result = coordinator.clear().await;
-    assert!(result.is_err());
-    assert!(!coordinator.accounts.read().await.is_empty());
-    assert!(!coordinator.persisters.read().await.is_empty());
-    assert_eq!(
-        coordinator
-            .store()
-            .read()
-            .await
-            .pending_redrives(guard_id)
-            .expect("identity guard after failed clear"),
-        vec![identity_guard]
-    );
+    let store = coordinator.store().read().await;
+    assert_eq!(store.last_synced_note_index(id).unwrap(), 0);
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn clear_failure_still_invalidates_hydration_and_snapshots() {
-    let dir = temp_dir("clear_err_hydration");
-    let coordinator = coordinator_with_one_wallet(&dir).await;
-    let wallet_id: WalletId = [0x11; 32];
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn should_restart_the_scan_only_after_an_install_in_flight() {
+    let dir = temp_dir("restart_scan_vs_install");
+    let coordinator = Arc::new(coordinator_with_one_wallet(&dir).await);
+    let host = Arc::new(RecordingPersistence::default());
+    let (id, _) = scanned_wallet(&coordinator, [0x11; 32], 8, &host).await;
 
-    coordinator.mark_hydrated(wallet_id, true).await;
-    coordinator
-        .store()
-        .write()
-        .await
-        .set_last_synced_note_index(SubwalletId::new(wallet_id, 0), 0)
-        .unwrap();
-    let generation_before = coordinator.clear_generation();
+    let install = coordinator.begin_install(id.wallet_id).await;
+    let restart = {
+        let coordinator = Arc::clone(&coordinator);
+        tokio::spawn(async move { coordinator.restart_scan().await })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 8);
 
-    // Break the tree reset's reopen. The subwallet purge must not run
-    // after this failure.
-    std::fs::remove_dir_all(&dir).unwrap();
-
-    let result = coordinator.clear().await;
-    assert!(result.is_err());
-    assert_eq!(
-        coordinator.local_balance_snapshot(wallet_id).await.unwrap(),
-        ShieldedLocalBalanceState::RestoreIncomplete
-    );
-    assert!(!coordinator.is_hydrated(wallet_id).await);
-    assert_ne!(coordinator.clear_generation(), generation_before);
+    drop(install);
+    restart.await.unwrap().unwrap();
+    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -2183,7 +2256,7 @@ async fn should_invalidate_in_flight_sync_snapshots_on_conflicting_lifecycle_cha
     assert!(!watch.still_current(&pass));
 
     let watch = coordinator.store_epoch.watch();
-    coordinator.clear().await.unwrap();
+    coordinator.restart_scan().await.unwrap();
     assert!(!watch.still_current(&[]));
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -2302,18 +2375,35 @@ async fn should_not_queue_a_completed_pass_to_state_purged_after_its_commit() {
     assert!(delivered(&same_keys).is_empty());
 
     let epoch = coordinator.store_epoch.watch();
-    coordinator.clear().await.unwrap();
-    let after_clear = rebind(&[0]).await;
+    coordinator.restart_scan().await.unwrap();
+    let mut found = ShieldedChangeSet::default();
+    found.record_note(account(0), test_note([0xE1; 32], 3, false));
+    found.record_synced_index(account(0), 4096);
+    coordinator.queue_pass_changeset(&epoch, found).await;
+    {
+        let rounds = same_keys.0.lock().unwrap();
+        let round = rounds
+            .last()
+            .expect("the notes the pass found are delivered");
+        assert_eq!(round.notes_saved[&account(0)].len(), 1);
+        assert!(
+            round.synced_indices.is_empty(),
+            "the position is not: the scan starts over"
+        );
+    }
+
+    let epoch = coordinator.store_epoch.watch();
+    coordinator.unregister_wallet(wallet_id).await;
+    let purged = rebind(&[0]).await;
+    coordinator.restart_scan().await.unwrap();
     queue_pass(epoch, &[0]).await;
-    assert!(delivered(&after_clear).is_empty());
+    assert!(delivered(&purged).is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
 async fn should_queue_a_pass_to_a_dropped_account_kept_for_its_spend() {
-    use crate::wallet::shielded::store::PendingRedrive;
-
     let dir = temp_dir("fan_out_after_kept_drop");
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let wallet_id: WalletId = [0x11; 32];
@@ -2745,91 +2835,6 @@ async fn should_keep_writers_but_not_readers_out_during_a_spend_round() {
 }
 
 #[tokio::test]
-async fn should_not_let_a_delayed_spend_round_recreate_a_note_after_clear() {
-    let dir = temp_dir("spend_round_vs_clear");
-    let coordinator = coordinator_with_one_wallet(&dir).await;
-    let wallet_id: WalletId = [0x11; 32];
-    let id = SubwalletId::new(wallet_id, 0);
-    let recorder = Arc::new(RecordingPersistence::default());
-
-    let note = test_note([0xA6; 32], 12, false);
-    coordinator
-        .store()
-        .write()
-        .await
-        .save_note(id, &note)
-        .unwrap();
-    let (parked_tx, parked_rx) = tokio::sync::oneshot::channel::<()>();
-    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    let mut park = Some((parked_tx, release_rx));
-    *recorder.1.lock().unwrap() = Some(Box::new(move || {
-        if let Some((parked, release)) = park.take() {
-            let _ = parked.send(());
-            let _ = release.recv();
-        }
-    }));
-    let spend = {
-        let store = Arc::clone(coordinator.store());
-        let persister = WalletPersister::new(wallet_id, recorder.clone());
-        let note = note.clone();
-        std::thread::spawn(move || {
-            tokio::runtime::Builder::new_current_thread()
-                .build()
-                .unwrap()
-                .block_on(super::super::operations::mark_notes_spent(
-                    &store,
-                    Some(&persister),
-                    wallet_id,
-                    id,
-                    std::slice::from_ref(&note),
-                ))
-        })
-    };
-    tokio::time::timeout(Duration::from_secs(5), parked_rx)
-        .await
-        .expect("timed out waiting for the spend's host round")
-        .unwrap();
-
-    let clear = coordinator.clear();
-    tokio::pin!(clear);
-    let wiped_at = match tokio::time::timeout(Duration::from_millis(200), clear.as_mut()).await {
-        Ok(cleared) => {
-            cleared.unwrap();
-            let wiped_at = recorder.0.lock().unwrap().len();
-            release_tx.send(()).unwrap();
-            wiped_at
-        }
-        Err(_) => {
-            release_tx.send(()).unwrap();
-            clear.await.unwrap();
-            recorder.0.lock().unwrap().len()
-        }
-    };
-    spend.join().unwrap().unwrap();
-
-    {
-        let rounds = recorder.0.lock().unwrap();
-        assert_eq!(rounds.len(), 1);
-        assert!(rounds[0].notes_saved.contains_key(&id));
-        let recreated: Vec<_> = rounds[wiped_at..]
-            .iter()
-            .filter_map(|round| round.notes_saved.get(&id))
-            .flatten()
-            .collect();
-        assert!(recreated.is_empty());
-    }
-    assert!(coordinator
-        .store()
-        .read()
-        .await
-        .get_note(id, &note.nullifier)
-        .unwrap()
-        .is_none());
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[tokio::test]
 async fn changed_set_reregister_keeps_retained_account_state_and_purges_dropped() {
     let dir = temp_dir("reg_partial_purge");
     let coordinator = coordinator_with_one_wallet(&dir).await;
@@ -3087,6 +3092,10 @@ async fn restore_skips_a_snapshot_produced_under_a_different_viewing_key() {
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let wallet_id: WalletId = [0x11; 32];
     let id = SubwalletId::new(wallet_id, 0);
+    for leaf in 0..8u8 {
+        let mut store = coordinator.store().write().await;
+        store.append_commitment(&[leaf + 1; 32], true).unwrap();
+    }
 
     let old_key = fixtures::orchard_keys(&[0x99u8; 64], 0).viewing_keys();
     let mut snapshot = ShieldedSyncStartState::default();
@@ -3094,7 +3103,7 @@ async fn restore_skips_a_snapshot_produced_under_a_different_viewing_key() {
         id,
         ShieldedSubwalletStartState {
             notes: vec![test_note([0xD0; 32], 7, false)],
-            last_synced_index: 5_000,
+            last_synced_index: 8,
             ..Default::default()
         },
     );
@@ -3124,7 +3133,7 @@ async fn restore_skips_a_snapshot_produced_under_a_different_viewing_key() {
 
     let store = coordinator.store().read().await;
     assert_eq!(store.get_all_notes(id).unwrap().len(), 1);
-    assert_eq!(store.last_synced_note_index(id).unwrap(), 5_000);
+    assert_eq!(store.last_synced_note_index(id).unwrap(), 8);
     drop(store);
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -3147,73 +3156,6 @@ async fn install_transaction_blocks_unregister_until_it_commits() {
 
     drop(install);
     remover.await.unwrap();
-    assert!(coordinator.registered_subwallets().await.is_empty());
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn clear_waits_for_an_in_flight_install_transaction() {
-    let dir = temp_dir("clear_vs_install");
-    let coordinator = Arc::new(coordinator_with_one_wallet(&dir).await);
-    let wallet_id: WalletId = [0x11; 32];
-    let id = SubwalletId::new(wallet_id, 0);
-    {
-        let mut store = coordinator.store().write().await;
-        store
-            .save_note(id, &test_note([0xF0; 32], 3, false))
-            .unwrap();
-    }
-
-    let install = coordinator.begin_install(wallet_id).await;
-    let clearer = {
-        let coordinator = Arc::clone(&coordinator);
-        tokio::spawn(async move { coordinator.clear().await })
-    };
-
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!coordinator.registered_subwallets().await.is_empty());
-    assert_eq!(
-        coordinator
-            .store()
-            .read()
-            .await
-            .get_all_notes(id)
-            .unwrap()
-            .len(),
-        1
-    );
-
-    drop(install);
-    clearer.await.unwrap().unwrap();
-    assert!(coordinator.registered_subwallets().await.is_empty());
-    assert!(coordinator
-        .store()
-        .read()
-        .await
-        .get_all_notes(id)
-        .unwrap()
-        .is_empty());
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn should_wait_for_an_in_flight_sync_pass_on_clear() {
-    let dir = temp_dir("clear_vs_sync");
-    let coordinator = Arc::new(coordinator_with_one_wallet(&dir).await);
-
-    let pass = coordinator.sync_pass.lock().await;
-    let clearer = {
-        let coordinator = Arc::clone(&coordinator);
-        tokio::spawn(async move { coordinator.clear().await })
-    };
-
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!coordinator.registered_subwallets().await.is_empty());
-
-    drop(pass);
-    clearer.await.unwrap().unwrap();
     assert!(coordinator.registered_subwallets().await.is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -3964,19 +3906,102 @@ async fn should_populate_the_spend_cache_from_the_stranded_release_fetch() {
 }
 
 #[tokio::test]
-async fn should_invalidate_the_recorded_anchor_cache_on_clear() {
-    let dir = temp_dir("clear_anchor_cache");
+async fn should_give_each_receipt_the_memo_its_sender_wrote() {
+    use crate::wallet::shielded::{shielded_memo_text, tip_payment_tests};
+    use dpp::shielded::ShieldedMemo;
+
+    let dir = temp_dir("receipt_memos");
     let coordinator = coordinator_with_one_wallet(&dir).await;
-    coordinator.anchor_cache().insert(
-        Arc::new([[0x5C; 32]].into_iter().collect()),
-        coordinator.anchor_cache().stamp(),
-        0,
-        100,
-    );
+    let id = SubwalletId::new([0x11; 32], 0);
+    let views = coordinator.accounts.read().await[&id].clone();
+    // A second wallet on the same coordinator, as two wallets of one manager are.
+    let other_wallet: WalletId = [0x22; 32];
+    let other_id = SubwalletId::new(other_wallet, 0);
+    let other_views = fixtures::orchard_keys(&[0x99; 64], 0).viewing_keys();
+    coordinator
+        .register_wallet(
+            other_wallet,
+            BTreeMap::from([(0, other_views.clone())]),
+            WalletPersister::new(other_wallet, Arc::new(NoPlatformPersistence)),
+        )
+        .await
+        .unwrap();
 
-    coordinator.clear().await.unwrap();
+    let sender = fixtures::orchard_keys(&[0x33; 64], 0).outgoing_viewing_key;
+    let memo = |text: &str| ShieldedMemo::text(text).unwrap().to_bytes();
+    let output = |recipient, value, text: &str| {
+        let action =
+            tip_payment_tests::output_with_memo(recipient, Some(sender.clone()), value, memo(text));
+        ShieldedEncryptedNote {
+            cmx: action.cmx.to_vec(),
+            nullifier: action.nullifier.to_vec(),
+            cv_net: action.cv_net.to_vec(),
+            encrypted_note: action.encrypted_note,
+        }
+    };
+    let notes = vec![
+        output(views.default_address, 1_000, "to the first wallet"),
+        output(other_views.default_address, 2_000, "to the other wallet"),
+    ];
+    // The stream hands the first subwallet's notes over decrypted, without their memos; the scan
+    // decrypts the others itself.
+    let (note, address) = try_decrypt_note(&views.prepared_ivk, &notes[0]).unwrap();
+    let decrypted = vec![DecryptedNote {
+        position: 0,
+        note,
+        address,
+        nullifier: note.nullifier(&views.full_viewing_key).to_bytes(),
+        cmx: notes[0].cmx.as_slice().try_into().unwrap(),
+    }];
+    let subwallets = [(id, views), (other_id, other_views)];
+    let epoch = StoreEpoch::default();
+    let result = sync_notes_from_stream(
+        coordinator.store(),
+        &epoch.watch(),
+        &subwallets,
+        None,
+        &CancellationToken::new(),
+        move |_, _| {
+            futures::stream::iter([Ok(ShieldedChunkBatch {
+                start_index: 0,
+                notes,
+                decrypted,
+                block_height: 300,
+                is_partial: true,
+                total_count: 2,
+            })])
+        },
+    )
+    .await
+    .unwrap()
+    .finished();
+    coordinator
+        .derive_activity_into_changeset(
+            &subwallets,
+            &result.received_memos,
+            &mut ShieldedChangeSet::default(),
+        )
+        .await
+        .unwrap();
 
-    assert!(coordinator.anchor_cache().get(0).is_none());
+    for (subwallet, text) in [
+        (id, "to the first wallet"),
+        (other_id, "to the other wallet"),
+    ] {
+        let rows = coordinator
+            .store()
+            .read()
+            .await
+            .get_activity(subwallet, 0, usize::MAX)
+            .unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].kind, ShieldedActivityKind::Received);
+        assert_eq!(rows[0].memo.as_deref(), Some(&memo(text)[..]));
+        assert_eq!(
+            shielded_memo_text(rows[0].memo.as_deref().unwrap()).as_deref(),
+            Some(text)
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4065,6 +4090,7 @@ async fn end_pass_covering(
     coordinator
         .settle_activity(
             subwallets,
+            &BTreeMap::new(),
             &mut ShieldedChangeSet::default(),
             covered_height,
             &CancellationToken::new(),

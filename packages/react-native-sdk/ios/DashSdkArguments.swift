@@ -18,7 +18,8 @@ struct DashSdkBridgeError: Error {
 /// React Native does not check an argument's type against the spec. An
 /// object argument arrives as whatever JavaScript passed (an `NSDictionary`
 /// for an object, an `NSNumber`, `NSString` or `NSArray` otherwise, `nil` for
-/// `undefined`), and so does every field in it. Here:
+/// `undefined`), and so does every field in it, except that a field whose
+/// value is `null` is left out (see `nullFieldsKey`). Here:
 ///
 /// - an object must be an `NSDictionary`;
 /// - a required field must be present and of its type; an optional field is
@@ -132,6 +133,27 @@ enum DashSdkArguments {
             throw DashSdkBridgeError("\(name) must be an integer from 0 to \(UInt32.max)")
         }
         return integer
+    }
+
+    // MARK: - Fields
+
+    /// The field naming an object's `null` fields: `NULL_FIELDS` in
+    /// `src/internal/null-fields.ts`. React Native on iOS leaves a field
+    /// whose value is `null` out of the object it passes, unless the host
+    /// turns on `enableModuleArgumentNSNullConversionIOS`, which makes it
+    /// `NSNull`. So a `null` field cannot be told from a missing one, and
+    /// JavaScript adds this list to the objects where the two differ.
+    static let nullFieldsKey = "$nullFields"
+
+    /// Whether `key` is in the object at all, `null` included: it holds a
+    /// value or `NSNull`, or its `nullFieldsKey` list names it. A list that
+    /// is not an array, and an element that is not a string, are ignored.
+    static func has(_ fields: NSDictionary, _ key: String) -> Bool {
+        if fields[key] != nil {
+            return true
+        }
+        guard let names = fields[nullFieldsKey] as? NSArray else { return false }
+        return names.contains { ($0 as? String) == key }
     }
 
     // MARK: - Encodings of strings

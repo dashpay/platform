@@ -1033,8 +1033,8 @@ export function revealIdentityPrivateKey(
 // ---------------------------------------------------------------------------
 
 /**
- * The identity's public keys, as the SDK's JSON text (an object); `null` on
- * Android when there is none.
+ * The identity's public keys, as the SDK's JSON text (an object keyed by key
+ * id); `{}` on both platforms when Platform has no such identity.
  *
  * iOS: `SDK.identityGetKeys(identityId:)`. Android: `Sdk.identities.fetchPublicKeys(identityId)`.
  */
@@ -1062,7 +1062,8 @@ export function getIdentitiesContractKeys(
 }
 
 /**
- * The identity's nonce. `null` on Android when not found.
+ * The identity's nonce. `null` on Android when Platform has no such identity
+ * (iOS rejects with the SDK's not-found error).
  *
  * iOS: `SDK.identityGetNonce(identityId:)`. Android: `Sdk.identities.fetchNonce(identityId)`.
  */
@@ -1074,7 +1075,8 @@ export function getIdentityNonce(
 }
 
 /**
- * The identity's nonce for one contract. `null` on Android when not found.
+ * The identity's nonce for one contract. `null` on Android when Platform
+ * holds none for the pair (iOS rejects with the SDK's not-found error).
  *
  * iOS: `SDK.identityGetContractNonce(identityId:contractId:)`. Android:
  * `Sdk.identities.fetchContractNonce(identityId, contractId)`.
@@ -1092,7 +1094,8 @@ export function getIdentityContractNonce(
 }
 
 /**
- * The identity's balance. `null` on Android when not found.
+ * The identity's balance. `null` on Android when Platform has no such
+ * identity (iOS rejects with the SDK's not-found error).
  *
  * iOS: `SDK.identityGetBalance(identityId:)`. Android: `Sdk.identities.fetchBalance(identityId)`.
  */
@@ -1121,7 +1124,8 @@ export function getIdentitiesBalances(
 
 /**
  * The identity's balance and revision, as the SDK's JSON text (an object).
- * `null` on Android when not found.
+ * `null` on Android when Platform has no such identity (iOS rejects with the
+ * SDK's not-found error).
  *
  * iOS: `SDK.identityGetBalanceAndRevision(identityId:)`. Android:
  * `Sdk.identities.fetchBalanceAndRevision(identityId)`.

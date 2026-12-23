@@ -7,11 +7,12 @@
  * testIDs of a flow `name`: `<name>-button`, `<name>-status` (`idle`,
  * `running`, `ok` or `error`) and `<name>-output` (JSON of the last run).
  */
-import React, { ReactNode, useState } from 'react';
+import React, { ReactNode, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { failureText, successText } from '../../format';
 import { monospace, usePalette } from '../../theme';
 import { Button } from '../../components/fields';
+import { IdText } from '../../components/identified';
 
 /** A row of a list; tapping it opens its detail. */
 export function Row({
@@ -59,27 +60,34 @@ export function Line({
   return (
     <View style={styles.line}>
       <Text style={[styles.label, { color: palette.muted }]}>{label}</Text>
-      <Text
+      <IdText
         testID={testID}
         selectable
         style={[styles.value, { color: palette.text }]}
       >
         {value}
-      </Text>
+      </IdText>
     </View>
   );
 }
 
-/** A button running a flow of several calls, with its status and output. */
+/**
+ * A button running a flow of several calls, with its status and output.
+ * Each change of `clearKey` empties the output and returns the status to
+ * `idle`; a run still in flight then shows its own outcome when it ends, so
+ * the flow itself must refuse a result that is no longer wanted.
+ */
 export function Flow({
   name,
   title,
   run,
+  clearKey,
   children,
 }: {
   name: string;
   title: string;
   run: () => Promise<unknown>;
+  clearKey?: number;
   children?: ReactNode;
 }) {
   const palette = usePalette();
@@ -87,6 +95,15 @@ export function Flow({
     'idle',
   );
   const [text, setText] = useState('');
+  const firstClearKey = useRef(clearKey);
+  useEffect(() => {
+    if (clearKey === firstClearKey.current) {
+      return;
+    }
+    firstClearKey.current = clearKey;
+    setStatus('idle');
+    setText('');
+  }, [clearKey]);
   const press = () => {
     setStatus('running');
     let promise: Promise<unknown>;
@@ -111,15 +128,15 @@ export function Flow({
       {children}
       <View style={styles.flowRow}>
         <Button testID={`${name}-button`} title={title} onPress={press} />
-        <Text
+        <IdText
           testID={`${name}-status`}
           style={[styles.status, { color: palette.muted }]}
         >
           {status}
-        </Text>
+        </IdText>
       </View>
       {text === '' ? null : (
-        <Text
+        <IdText
           testID={`${name}-output`}
           selectable
           style={[
@@ -128,7 +145,7 @@ export function Flow({
           ]}
         >
           {text}
-        </Text>
+        </IdText>
       )}
     </View>
   );
