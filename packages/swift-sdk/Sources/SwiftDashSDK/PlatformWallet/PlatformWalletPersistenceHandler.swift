@@ -94,8 +94,9 @@ public enum PlatformWalletPersistRC {
 //
 // Known coverage deviation: the deferred contact-crypto queue
 // (`PlatformWalletChangeSet.pending_contact_crypto_added/_cleared`) has no
-// persister vtable slot, so it is NOT durable on this host — a restart
-// before a signer-backed drain relies on the recurring sweep to re-enqueue.
+// persister vtable slot, so it is NOT durable on this host. After a restart
+// Rust queues the account builds missing for the restored contacts again when
+// it loads the wallet; every other entry waits for the recurring sweep.
 public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     static func shouldRestoreProviderSpecialTransaction(
         walletId: Data,
