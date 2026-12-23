@@ -85,7 +85,9 @@ jobs:
       github.event_name != 'pull_request'
       || github.event.pull_request.head.repo.full_name == github.repository
       || github.event.pull_request.head.repo.owner.login == 'thepastaclaw'
-    timeout-minutes: 90
+    # A full run takes about 45 minutes on the Linux hosts, but the VMs on Macs
+    # need two to three times as long and were often cut off at 90 minutes.
+    timeout-minutes: 120
     defaults:
       run:
         # Self-hosted macOS runners may keep their work directory on a volume
