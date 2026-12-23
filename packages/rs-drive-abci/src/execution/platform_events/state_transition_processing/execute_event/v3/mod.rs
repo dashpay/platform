@@ -45,22 +45,14 @@ impl<C> Platform<C>
 where
     C: CoreRPCLike,
 {
-    /// Apply the writes and meter them once. A sponsored batch bills the signer's
-    /// bid separately, before any fixed or archive charge enters the fee.
-    #[allow(clippy::too_many_arguments)]
-    fn apply_and_meter_v3(
+    /// Meter and filter each write set before its refunds enter payer totals.
+    pub(in crate::execution::platform_events::state_transition_processing) fn apply_writes_with_refunds_v3(
         &self,
         operations: Vec<DriveOperation>,
-        execution_operations: &[ValidationOperation],
-        user_fee_increase: UserFeeIncrease,
-        sponsored: bool,
-        additional_fixed_fee_cost: Option<Credits>,
-        archive_fee: Credits,
         block_info: &BlockInfo,
         transaction: &Transaction,
-        block_credit_mints: &mut Credits,
         platform_version: &PlatformVersion,
-    ) -> Result<(FeeResult, Credits), Error> {
+    ) -> Result<FeeResult, Error> {
         #[cfg(test)]
         let reserved = refund_read_reservation(
             &self.drive,
@@ -69,7 +61,6 @@ where
             Some(transaction),
             platform_version,
         )?;
-        let credit_mints = DriveOperation::credit_mints(&operations);
         let mut fee = self
             .drive
             .apply_drive_operations(
@@ -103,6 +94,32 @@ where
             );
         }
 
+        Ok(fee)
+    }
+
+    /// Apply the writes and meter them once. A sponsored batch bills the signer's
+    /// bid separately, before any fixed or archive charge enters the fee.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_and_meter_v3(
+        &self,
+        operations: Vec<DriveOperation>,
+        execution_operations: &[ValidationOperation],
+        user_fee_increase: UserFeeIncrease,
+        sponsored: bool,
+        additional_fixed_fee_cost: Option<Credits>,
+        archive_fee: Credits,
+        block_info: &BlockInfo,
+        transaction: &Transaction,
+        block_credit_mints: &mut Credits,
+        platform_version: &PlatformVersion,
+    ) -> Result<(FeeResult, Credits), Error> {
+        let credit_mints = DriveOperation::credit_mints(&operations);
+        let mut fee = self.apply_writes_with_refunds_v3(
+            operations,
+            block_info,
+            transaction,
+            platform_version,
+        )?;
         *block_credit_mints = block_credit_mints
             .checked_add(credit_mints)
             .ok_or(ProtocolError::Overflow("block credit mints"))?;
