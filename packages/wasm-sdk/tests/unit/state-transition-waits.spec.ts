@@ -62,7 +62,7 @@ async function withFixture(
   ) => Promise<void>,
   batch?: sdk.StateTransition,
   reply?: 'paid' | 'unverified' | 'legacy' | 'success' | 'execution' | 'pair' | 'tampered-pair',
-  hangWait = false,
+  hungWaits = 0,
 ): Promise<void> {
   const pair = reply === 'pair' || reply === 'tampered-pair';
   let vector = vectors.snapshot;
@@ -153,7 +153,7 @@ async function withFixture(
         }
         await checkRequest(request, vector.wait_request_bytes);
         counts.waits += 1;
-        if (hangWait) {
+        if (counts.waits <= hungWaits) {
           return new Promise<Response>(() => {});
         }
         return respond(grpcResponse(responseBytes));
@@ -282,9 +282,28 @@ describe('Verified state transition waits', () => {
         } finally {
           raw.free();
         }
-      }, undefined, undefined, true);
+      }, undefined, undefined, 1);
     });
   }
+
+  // A panic in the timer never settles the wait and keeps the client borrowed. The second wait and
+  // the fixture's `client.free()` both need the first to have ended cleanly.
+  it('should complete a second wait on the same client after a timeout', async () => {
+    await withFixture(async (client, transition, counts) => {
+      const error = await client.waitForAffectedState(transition, { waitTimeoutMs: 100 })
+        .catch((cause: unknown) => cause);
+      if (!(error instanceof sdk.WasmSdkError)) {
+        throw new Error('Expected a typed timeout');
+      }
+      expect(error.kind).to.equal(sdk.WasmSdkErrorKind.TimeoutReached);
+      error.free();
+
+      const wait = await client.waitForAffectedState(transition, { waitTimeoutMs: 500 });
+      expect(wait.guarantee).to.equal('AffectedState');
+      expect(counts).to.deep.equal({ broadcasts: 0, waits: 2 });
+      wait.free();
+    }, undefined, undefined, 1);
+  });
 
   it('should authenticate and return an affected-state result through the public JS API', async () => {
     await withFixture(async (client, transition, counts) => {
