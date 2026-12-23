@@ -1474,6 +1474,19 @@ pub(super) async fn tip_race_fixture(
     Identifier,
     Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
 ) {
+    tip_race_fixture_at(tag, PlatformVersion::latest()).await
+}
+
+/// [`tip_race_fixture`] with its SDK pinned at `version`.
+pub(super) async fn tip_race_fixture_at(
+    tag: &str,
+    version: &'static PlatformVersion,
+) -> (
+    PlatformWallet,
+    [u8; 64],
+    Identifier,
+    Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
+) {
     let phrase = crate::test_support::MESSAGE_SIGNING_TEST_MNEMONIC;
     let seed = key_wallet::Mnemonic::from_phrase(phrase)
         .unwrap()
@@ -1495,7 +1508,7 @@ pub(super) async fn tip_race_fixture(
     let sdk = dash_sdk::SdkBuilder::new_mock()
         .with_network(Network::Testnet)
         .with_dump_dir(&mock_dir)
-        .with_version(PlatformVersion::latest())
+        .with_version(version)
         .build()
         .unwrap();
     let persister = Arc::new(CapturingPersistence::default());
