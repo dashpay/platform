@@ -3,8 +3,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::error::Error;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
@@ -24,7 +23,7 @@ use platform_consensus::proto::types::DuplicateVoteEvidence;
 use platform_consensus::{decode, Block, Bls, ChainState, Commit, Message, PartSet, Time, SECOND};
 use platform_consensus_sim::corpus::{self, Record};
 use platform_consensus_sim::history;
-use prost::Message as _;
+use platform_consensus_sim::wal::read_log;
 
 /// Replays the log of a Tenderdash node that follows a chain.
 #[derive(Parser)]
@@ -40,30 +39,6 @@ struct Arguments {
     /// Say more about the heights that differ.
     #[arg(long)]
     verbose: bool,
-}
-
-/// Reads the parts of the log in order. The one that is being written comes last.
-fn read_log(directory: &Path) -> Result<Vec<TimedWalMessage>, Box<dyn Error>> {
-    let mut paths: Vec<PathBuf> = fs::read_dir(directory)?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<Result<_, _>>()?;
-    paths.sort_by_key(|path| (path.extension().is_none(), path.clone()));
-    let mut bytes = Vec::new();
-    for path in paths {
-        bytes.extend(fs::read(path)?);
-    }
-    let mut messages = Vec::new();
-    let mut rest = bytes.as_slice();
-    // A checksum, a length and the message. The last one may be cut short.
-    while let Some((head, tail)) = rest.split_at_checked(8) {
-        let length = u32::from_be_bytes(head[4..].try_into()?) as usize;
-        let Some((message, tail)) = tail.split_at_checked(length) else {
-            break;
-        };
-        messages.push(TimedWalMessage::decode(message)?);
-        rest = tail;
-    }
-    Ok(messages)
 }
 
 /// The application and the stores, as far as the records tell.

@@ -8,6 +8,7 @@ pub mod mutate;
 pub mod recorded;
 pub mod rpc;
 pub mod steps;
+pub mod wal;
 pub mod world;
 
 use platform_consensus::proto::abci::ResponseProcessProposal;

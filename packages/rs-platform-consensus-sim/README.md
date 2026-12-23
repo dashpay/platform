@@ -28,6 +28,10 @@ their logs, splits the network, silences proposers and has validators vote twice
 same blocks while each of them is killed and comes back. Tenderdash is the released program; both kinds of nodes run the
 same simulated application, Tenderdash over its socket protocol.
 
+**Moves:** networks whose nodes go from Tenderdash to the engine and back, all at once or one by one, stopped or killed,
+end with the same blocks on every node and no validator that signed two things at one position, by Tenderdash's logs and
+what the engine asked its signer for. Tenderdash is the released program, with the application of its end-to-end tests.
+
 **End-to-end networks:** the tests of Tenderdash's own end-to-end networks that pass when the engine runs in some or all
 of their nodes, next to those that pass with Tenderdash alone. The networks run in Docker with Tenderdash's test
 application, restart, kill, pause and disconnect nodes, change validators, and start nodes from snapshots.
@@ -58,6 +62,15 @@ cargo run --release -p platform-consensus-sim --bin reject -- /tmp/corpus/testne
 cargo run --release -p platform-consensus-sim --bin steps -- --oracle /tmp/rce-oracle --runs 1000
 cargo run --release -p platform-consensus-sim --bin simulate -- --runs 1000
 cargo run --release -p platform-consensus-sim --bin mixed -- --tenderdash "$(which tenderdash)" --directory /tmp/mixed
+```
+
+`moves` runs the engine's program and Tenderdash's test application, which is built with
+`go build -o /tmp/e2e-app ./test/e2e/node` in Tenderdash's checkout:
+
+```bash
+cargo build --release -p platform-consensus-cli
+cargo run --release -p platform-consensus-sim --bin moves -- --tenderdash "$(which tenderdash)" --app /tmp/e2e-app \
+  --engine target/release/platform-consensus --directory /tmp/moves --validators 4 --kill
 ```
 
 `wal` takes the log of a node that follows a chain, from a copy of its home, and a dump that begins a little before the

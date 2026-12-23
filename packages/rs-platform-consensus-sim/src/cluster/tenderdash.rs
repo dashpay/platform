@@ -123,6 +123,26 @@ fn genesis_file(genesis: &Genesis, set: &ValidatorSet) -> Result<Value, String> 
 /// Writes a node's files, unless they are there, and starts it.
 pub(super) fn run(setup: &Setup<'_>) -> Result<Tenderdash, String> {
     let failed = |error: io::Error| error.to_string();
+    write_files(setup)?;
+    let log = File::options()
+        .create(true)
+        .append(true)
+        .open(setup.home.join("log.txt"))
+        .map_err(failed)?;
+    Command::new(setup.program)
+        .args(["start", "--home"])
+        .arg(&setup.home)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone().map_err(failed)?)
+        .stderr(log)
+        .spawn()
+        .map(Tenderdash)
+        .map_err(failed)
+}
+
+/// Writes a node's files, except for those that are there already.
+pub(super) fn write_files(setup: &Setup<'_>) -> Result<(), String> {
+    let failed = |error: io::Error| error.to_string();
     let config = setup.home.join("config");
     if !config.exists() {
         fs::create_dir_all(&config).map_err(failed)?;
@@ -199,19 +219,5 @@ indexer = ["null"]
         peers.join(","),
         setup.state_sync,
     );
-    fs::write(config.join("config.toml"), settings).map_err(failed)?;
-    let log = File::options()
-        .create(true)
-        .append(true)
-        .open(setup.home.join("log.txt"))
-        .map_err(failed)?;
-    Command::new(setup.program)
-        .args(["start", "--home"])
-        .arg(&setup.home)
-        .stdin(Stdio::null())
-        .stdout(log.try_clone().map_err(failed)?)
-        .stderr(log)
-        .spawn()
-        .map(Tenderdash)
-        .map_err(failed)
+    fs::write(config.join("config.toml"), settings).map_err(failed)
 }
