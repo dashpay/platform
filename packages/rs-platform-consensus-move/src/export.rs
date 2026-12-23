@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display};
 use std::fs;
 use std::io;
@@ -240,7 +240,10 @@ pub fn export(node: &Node<'_>) -> Result<Exported, MoveError> {
             ..record.clone()
         })?;
     }
-    log.write(&Wal::new(&places.wal), last > theirs)?;
+    // A log that cannot tell what was signed has to stay like that, for the next import.
+    if node.voter.is_none() || record.is_some() {
+        log.write(&Wal::new(&places.wal), last > theirs)?;
+    }
     if let Some((path, record)) = places.sign_state.as_ref().zip(record.as_ref()) {
         write_sign_state(path, record)?;
     }
@@ -752,12 +755,17 @@ fn write_state(
         level.put(&key(&[keys::VALIDATORS, height]), &info.encode_to_vec())?;
         news.tell(height, next);
     }
-    let mut version_changes = Vec::new();
+    let version = |params: &Option<StoredParams>| {
+        let version = params.as_ref().and_then(|params| params.version.as_ref());
+        version.map_or(0, |version| version.consensus)
+    };
+    let mut version_changes = BTreeMap::new();
     let mut last_version = None;
     let (mut last_digest, mut last_params) = (None, None);
     if covered.is_some() {
         last_digest = store.digests(first - 1)?.params;
         last_params = StoredParams::at(store, first - 1)?;
+        last_version = Some(version(&last_params));
     }
     for height in first..=next {
         // The headers from before the first block have none.
@@ -775,11 +783,11 @@ fn write_state(
                     .as_ref()
                     .map(Message::encode_to_vec)
                     .unwrap_or_default();
-                let version = params.as_ref().and_then(|params| params.version.as_ref());
-                let version = version.map_or(0, |version| version.consensus);
+                let version = version(&params);
                 if last_version != Some(version) {
                     last_version = Some(version);
-                    version_changes.push((version, height));
+                    // The first time counts.
+                    version_changes.entry(version).or_insert(height);
                 }
             }
             (last_digest, last_params) = (digest, params);
@@ -798,10 +806,10 @@ fn write_state(
     }
     if state.params.consensus_version >= WITNESS_VERSION {
         for (version, height) in version_changes {
-            level.put(
-                &key(&[keys::VERSION_ACTIVATION, version.into()]),
-                &key(&[height]),
-            )?;
+            let place = key(&[keys::VERSION_ACTIVATION, version.into()]);
+            if level.get(&place)?.is_none() {
+                level.put(&place, &key(&[height]))?;
+            }
         }
     }
 

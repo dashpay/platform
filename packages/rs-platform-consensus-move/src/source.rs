@@ -244,6 +244,10 @@ impl Tenderdash {
 
     /// The heights from `first` to `last`, whose blocks are all there.
     pub(crate) fn blocks(&mut self, first: i64, last: i64) -> Result<Blocks, MoveError> {
+        let previous = match self.meta(first - 1)? {
+            Some(meta) => Some(named_next(first - 1, &meta)?),
+            None => None,
+        };
         let last_commit = self.blocks.get(&key(&[keys::SEEN_COMMIT]))?;
         let last_commit = last_commit
             .map(|bytes| Commit::decode(&bytes).map_err(at(last)))
@@ -269,7 +273,7 @@ impl Tenderdash {
             last_commit,
             responses: Lookup::new(self.states.entries(keys::RESPONSE, first)?),
             sets: Sets::new(self, first)?,
-            previous: None,
+            previous,
         })
     }
 
@@ -537,7 +541,21 @@ pub(crate) struct Blocks {
     responses: Lookup,
     sets: Sets,
     /// The last block's ID, and the hashes its header has for the next height.
-    previous: Option<(BlockId, Vec<u8>, Vec<u8>)>,
+    previous: Option<Named>,
+}
+
+/// What a header says about the next block: the ID it has to name, and the hashes of its validators
+/// and parameters.
+type Named = (BlockId, Vec<u8>, Vec<u8>);
+
+fn named_next(height: i64, meta: &BlockMeta) -> Result<Named, MoveError> {
+    let header = meta.header.as_ref();
+    let header = header.ok_or_else(|| at(height)("no header"))?;
+    Ok((
+        BlockId::from_proto(meta.block_id.as_ref()).map_err(at(height))?,
+        header.next_validators_hash.clone(),
+        header.next_consensus_hash.clone(),
+    ))
 }
 
 impl Blocks {
@@ -651,17 +669,15 @@ impl Blocks {
         let status = self
             .witness_status
             .get(&key(&[keys::WITNESS_STATUS, height]));
-        self.previous = Some((
-            id,
-            header.next_validators_hash.clone(),
-            header.next_consensus_hash.clone(),
-        ));
+        let omits_witnesses =
+            block.witnesses.is_some() && omits_witnesses(status.as_deref()).map_err(at(height))?;
+        self.previous = Some(named_next(height, &meta)?);
         Ok(Kept {
             block,
             parts,
             commit,
             witnesses,
-            omits_witnesses: status == Some(vec![WITNESSES_OMITTED]),
+            omits_witnesses,
             validators,
             params: encoded_params,
             response,
@@ -685,6 +701,16 @@ impl Blocks {
             }
         }
         Ok(Some(parts))
+    }
+}
+
+/// Whether a node did without the witnesses of a block, by the status that it stored.
+pub(crate) fn omits_witnesses(status: Option<&[u8]>) -> Result<bool, &'static str> {
+    match status {
+        Some([WITNESSES_VALIDATED]) => Ok(false),
+        // Tenderdash counts those without a status among the ones it did not check.
+        Some([WITNESSES_OMITTED]) | None => Ok(true),
+        _ => Err("its witnesses have an odd status"),
     }
 }
 

@@ -65,8 +65,9 @@ impl Shared {
             }
             if !state.tasks.is_empty() {
                 let is_vote = |task: &&Task| matches!(task, Task::Vote(..));
-                let votes = state.tasks.iter().take_while(is_vote).count();
-                let share = votes.div_ceil(self.threads).clamp(1, MAX_TOGETHER);
+                let waiting = state.tasks.iter().take(self.threads * MAX_TOGETHER);
+                let votes = waiting.take_while(is_vote).count();
+                let share = votes.div_ceil(self.threads).max(1);
                 return Some(state.tasks.drain(..share).collect());
             }
             state = self

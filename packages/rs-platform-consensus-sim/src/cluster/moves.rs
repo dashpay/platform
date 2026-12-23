@@ -345,19 +345,31 @@ impl MovingNetwork {
         Ok(start.elapsed())
     }
 
-    /// Checks that all nodes have the same blocks up to a height.
-    pub fn check_blocks(&self, height: i64) -> Result<(), String> {
+    /// Checks that all nodes have the same blocks up to a height. Gives how many of them have
+    /// witnesses. A chain that allows them must have some.
+    pub fn check_blocks(&self, height: i64) -> Result<usize, String> {
+        let mut witnessed = 0;
         for height in 1..=height {
             let params = json!({"height": height.to_string()});
-            let ids: Vec<_> = (0..self.members.len())
-                .map(|index| Some(self.ask(index, "block", &params)?["block_id"].to_string()))
+            let blocks: Vec<_> = (0..self.members.len())
+                .map(|index| {
+                    let answer = self.ask(index, "block", &params)?;
+                    let witnesses = answer["block"].get("witness_part_set_header").cloned();
+                    Some((answer["block_id"].clone(), witnesses))
+                })
                 .collect();
-            let is_same = ids.iter().all(|id| id.is_some() && *id == ids[0]);
-            if !is_same {
-                return Err(format!("the blocks at height {height} differ: {ids:?}"));
+            let [Some((_, witnesses)), others @ ..] = &blocks[..] else {
+                return Err(format!("node 0 has no block at height {height}"));
+            };
+            if others.iter().any(|block| *block != blocks[0]) {
+                return Err(format!("the blocks at height {height} differ: {blocks:?}"));
             }
+            witnessed += usize::from(witnesses.is_some());
         }
-        Ok(())
+        if self.settings.consensus_version >= WITNESS_VERSION && witnessed == 0 {
+            return Err("no block has witnesses".to_string());
+        }
+        Ok(witnessed)
     }
 
     /// Checks that no validator signed two things for one position, by Tenderdash's logs and what

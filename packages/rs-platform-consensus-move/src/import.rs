@@ -5,12 +5,13 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use platform_consensus::{BlockId, Bls, ChainState, Commit, ValidatorSet};
+use platform_consensus::{Bls, ChainState};
 use platform_consensus_node::{write_log, Past, PastBlock, RocksDatabase, Store};
 use platform_consensus_safety::{Record, RecordStore};
 use tracing::{info, warn};
 
 use crate::error::{at, MoveError};
+use crate::export::export;
 use crate::place::{replace, Owner, Places};
 use crate::signed;
 use crate::source::{self, Kept, Locks, Tenderdash};
@@ -18,8 +19,8 @@ use crate::wal::{Entry, Wal};
 
 /// How often to tell how far it is.
 pub(crate) const NEWS: Duration = Duration::from_secs(5);
-/// The commits that are checked at a time, and by how many threads at most.
-const COMMITS: usize = 1024;
+/// The blocks whose commits are checked at a time, and by how many threads at most.
+const CHECKED: usize = 128;
 const THREADS: usize = 8;
 
 /// The node whose data is moved.
@@ -103,52 +104,27 @@ impl Display for Imported {
     }
 }
 
-/// Checks commits on many threads.
-struct Commits<'a> {
-    chain_id: &'a str,
-    waiting: Vec<(Arc<ValidatorSet>, BlockId, Commit)>,
-}
-
-impl Commits<'_> {
-    fn add(&mut self, kept: &Kept) -> Result<(), MoveError> {
-        self.waiting.push((
-            kept.validators.clone(),
-            kept.block.id.clone(),
-            kept.commit.clone(),
-        ));
-        match self.waiting.len() >= COMMITS {
-            true => self.check(),
-            false => Ok(()),
-        }
-    }
-
-    fn check(&mut self) -> Result<(), MoveError> {
-        let waiting = std::mem::take(&mut self.waiting);
-        let threads = thread::available_parallelism().map_or(1, |threads| threads.get());
-        let share = waiting.len().div_ceil(threads.min(THREADS)).max(1);
-        thread::scope(|scope| {
-            let checks: Vec<_> = waiting
-                .chunks(share)
-                .map(|commits| scope.spawn(|| self.check_some(commits)))
-                .collect();
-            checks.into_iter().try_for_each(|check| {
-                check
-                    .join()
-                    .map_err(|_| MoveError::refused("a check of commits failed"))?
-            })
+/// Checks the commits of blocks on many threads.
+fn check_commits(chain_id: &str, blocks: &[Kept]) -> Result<(), MoveError> {
+    let threads = thread::available_parallelism().map_or(1, |threads| threads.get());
+    let share = blocks.len().div_ceil(threads.min(THREADS)).max(1);
+    let check = |kept: &Kept| {
+        let (id, commit) = (&kept.block.id, &kept.commit);
+        kept.validators
+            .verify_commit(&Bls, chain_id, id, commit.height, commit)
+            .map_err(at(commit.height))
+    };
+    thread::scope(|scope| {
+        let checks: Vec<_> = blocks
+            .chunks(share)
+            .map(|blocks| scope.spawn(|| blocks.iter().try_for_each(check)))
+            .collect();
+        checks.into_iter().try_for_each(|checked| {
+            checked
+                .join()
+                .map_err(|_| MoveError::refused("a check of commits failed"))?
         })
-    }
-
-    fn check_some(
-        &self,
-        commits: &[(Arc<ValidatorSet>, BlockId, Commit)],
-    ) -> Result<(), MoveError> {
-        commits.iter().try_for_each(|(validators, id, commit)| {
-            validators
-                .verify_commit(&Bls, self.chain_id, id, commit.height, commit)
-                .map_err(at(commit.height))
-        })
-    }
+    })
 }
 
 fn open_store(directory: &std::path::Path) -> Result<Store, MoveError> {
@@ -165,19 +141,18 @@ fn agree(store: &Store, source: &mut Tenderdash, height: i64) -> Result<bool, Mo
 /// Takes over what a stopped Tenderdash stored, so that the engine goes on where it stopped. What
 /// is there already from an earlier import stays, and one that was interrupted goes on.
 ///
-/// With `verify_commits` the signatures of all commits are checked too.
+/// With `verify_commits` the signatures of the commits it takes are checked too. An export that was
+/// interrupted is finished first, as only Tenderdash's files can tell then what was signed last.
 pub fn import(node: &Node<'_>, verify_commits: bool) -> Result<Imported, MoveError> {
     let places = node.places;
+    if places.owner()? == Some(Owner::Nobody) && places.blocks().exists() {
+        info!("finishing the export that was interrupted");
+        export(node)?;
+    }
     if !source::has_data(&places.data) {
         let place = places.data.display();
         let reason = format!("Tenderdash has no data in {place}");
-        return match places.owner()? {
-            // An export that did not come to an end.
-            Some(Owner::Nobody) => Err(MoveError::refused(format!(
-                "{reason}, and an export was interrupted. Run `export` again"
-            ))),
-            _ => Ok(Imported::Nothing(reason)),
-        };
+        return Ok(Imported::Nothing(reason));
     }
     places.check_backend()?;
     let _locks = Locks::take(&places.data)?;
@@ -215,8 +190,10 @@ pub fn import(node: &Node<'_>, verify_commits: bool) -> Result<Imported, MoveErr
     let stored = store.range()?;
     let first = range.map_or(0, |(_, first, _)| first);
     let fits = match stored {
-        Some((_, engine)) => engine + 1 >= first && agree(&store, &mut source, engine.min(last))?,
-        None => true,
+        Some((_, engine)) if range.is_some() => {
+            engine + 1 >= first && agree(&store, &mut source, engine.min(last))?
+        }
+        _ => true,
     };
     if !fits {
         // It is from another chain, or leaves a gap.
@@ -314,36 +291,40 @@ fn take_blocks(
     commits_of: Option<&str>,
 ) -> Result<(), MoveError> {
     let mut past = Past::new(store.clone());
-    let mut commits = commits_of.map(|chain_id| Commits {
-        chain_id,
-        waiting: Vec::new(),
-    });
+    let at_a_time = commits_of.map_or(1, |_| CHECKED);
     let mut told = Instant::now();
     let mut blocks = source.blocks(first, last)?;
     info!(first, last, "taking over blocks");
-    while let Some(kept) = blocks.next()? {
-        if let Some(commits) = &mut commits {
-            commits.add(&kept)?;
+    loop {
+        let mut some = Vec::new();
+        while some.len() < at_a_time {
+            let Some(kept) = blocks.next()? else { break };
+            some.push(kept);
         }
-        past.add(&PastBlock {
-            block: &kept.block,
-            parts: &kept.parts,
-            commit: &kept.commit,
-            witnesses: kept.witnesses.as_ref(),
-            omits_witnesses: kept.omits_witnesses,
-            validators: &kept.validators,
-            params: &kept.params,
-            response: kept.response.as_deref(),
-        })?;
-        if told.elapsed() >= NEWS {
+        if some.is_empty() {
+            return Ok(past.finish()?);
+        }
+        // An import that goes on does not look at what is stored.
+        if let Some(chain_id) = commits_of {
+            check_commits(chain_id, &some)?;
+        }
+        for kept in &some {
+            past.add(&PastBlock {
+                block: &kept.block,
+                parts: &kept.parts,
+                commit: &kept.commit,
+                witnesses: kept.witnesses.as_ref(),
+                omits_witnesses: kept.omits_witnesses,
+                validators: &kept.validators,
+                params: &kept.params,
+                response: kept.response.as_deref(),
+            })?;
+        }
+        if let Some(kept) = some.last().filter(|_| told.elapsed() >= NEWS) {
             told = Instant::now();
             info!(height = kept.block.height(), last, "taking over blocks");
         }
     }
-    if let Some(commits) = &mut commits {
-        commits.check()?;
-    }
-    Ok(past.finish()?)
 }
 
 /// What waited in the engine can be in a block by now.

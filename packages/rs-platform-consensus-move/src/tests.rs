@@ -22,7 +22,7 @@ use crate::keys::{self, key};
 use crate::level::Level;
 use crate::place::{Owner, Places};
 use crate::signed::{self, Signed};
-use crate::source::{Locks, ParamsInfo, Responses, Tenderdash, BLOCKS, STATES};
+use crate::source::{omits_witnesses, Locks, ParamsInfo, Responses, Tenderdash, BLOCKS, STATES};
 use crate::wal::{Entry, Wal};
 
 const TWO: &str = "tenderdash2";
@@ -158,6 +158,15 @@ fn signing(imported: Imported) -> Signing {
         Imported::Done { signing, .. } => signing,
         Imported::Nothing(reason) => panic!("nothing was done: {reason}"),
     }
+}
+
+/// Changes one of Tenderdash's databases.
+fn change(home: &Home, name: &str, change: impl FnOnce(&mut Level)) {
+    let scratch = home.places.data.join("changing");
+    let mut level = Level::open(&home.places.data.join(name), &scratch).expect("it opens");
+    change(&mut level);
+    let finished = level.finish().expect("it writes");
+    finished.publish().expect("it is there");
 }
 
 /// Everything in one of Tenderdash's databases.
@@ -507,6 +516,14 @@ fn should_stay_silent_when_the_log_does_not_tell() {
         assert_eq!(home.record(), None);
         // A new chain would let the guard sign at once.
         assert!(home.places.check().expect("it can start").is_imported);
+
+        // It is no wiser after a visit to Tenderdash's side.
+        home.export().expect("it is exported");
+        let again = home.import().expect("it is imported");
+        assert!(
+            matches!(&self::signing(again), Signing::Unknown(_)),
+            "{reason}"
+        );
     }
 }
 
@@ -648,6 +665,77 @@ fn should_leave_the_data_to_one_program_at_a_time() {
     assert!(refusal(home.places.check()).contains("went back"));
     home.import().expect("it is imported again");
     assert_eq!(home.record(), Some(record));
+}
+
+#[test]
+fn should_finish_an_export_before_it_takes_over_again() {
+    let home = Home::new(TWO);
+    home.import().expect("it is imported");
+    let (last, record) = (home.last(), home.record());
+    for database in [BLOCKS, STATES] {
+        // They are there, and empty.
+        change(&home, database, |level| {
+            for kind in 0..=20 {
+                let entries = level.entries(kind, 0).expect("it reads");
+                for (key, _) in entries.collect::<Vec<_>>() {
+                    level.delete(&key);
+                }
+            }
+            level.delete(&key(&[keys::STATE]));
+        });
+    }
+    home.places.set_owner(Owner::Nobody).expect("it writes");
+
+    home.import().expect("it is imported again");
+    assert_eq!(home.last(), last);
+    assert_eq!(home.store().range().expect("it reads"), Some((1, last)));
+    assert_eq!(home.record(), record);
+}
+
+#[test]
+fn should_refuse_a_bad_commit_however_often_it_is_asked() {
+    let home = Home::new(TWO);
+    change(&home, BLOCKS, |level| {
+        let place = key(&[keys::SEEN_COMMIT_AT, 2]);
+        let commit = level.get(&place).expect("it reads").expect("a commit");
+        let mut commit = pb::Commit::decode(commit.as_slice()).expect("it decodes");
+        let other = level.get(&key(&[keys::SEEN_COMMIT_AT, 3]));
+        let other = other.expect("it reads").expect("a commit");
+        let other = pb::Commit::decode(other.as_slice()).expect("it decodes");
+        commit.threshold_block_signature = other.threshold_block_signature;
+        level
+            .put(&place, &commit.encode_to_vec())
+            .expect("it writes");
+    });
+    for _ in 0..2 {
+        assert!(refusal(home.import()).contains("height 2"));
+    }
+}
+
+#[test]
+fn should_check_where_an_import_goes_on() {
+    let home = Home::new(TWO);
+    change(&home, BLOCKS, |level| {
+        let place = key(&[keys::BLOCK_META, 4]);
+        let meta = level.get(&place).expect("it reads").expect("a block");
+        let mut meta = pb::BlockMeta::decode(meta.as_slice()).expect("it decodes");
+        let header = meta.header.as_mut().expect("a header");
+        header.next_validators_hash = vec![1; 32];
+        level.put(&place, &meta.encode_to_vec()).expect("it writes");
+    });
+    let mut tenderdash = home.tenderdash();
+    let mut blocks = tenderdash.blocks(5, home.last()).expect("they are there");
+    assert!(refusal(blocks.next().map(|_| ())).contains("names other validators"));
+}
+
+#[test]
+fn should_not_take_unchecked_witnesses_for_checked_ones() {
+    assert_eq!(omits_witnesses(Some(&[1])), Ok(false));
+    assert_eq!(omits_witnesses(Some(&[2])), Ok(true));
+    assert_eq!(omits_witnesses(None), Ok(true));
+    for odd in [&[][..], &[0], &[3], &[1, 1]] {
+        assert!(omits_witnesses(Some(odd)).is_err(), "{odd:?}");
+    }
 }
 
 #[test]

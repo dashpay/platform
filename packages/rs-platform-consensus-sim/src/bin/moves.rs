@@ -169,14 +169,14 @@ fn main() -> Result<(), String> {
             }
         }
     }
-    network.check_blocks(height)?;
+    let witnessed = network.check_blocks(height)?;
     for index in &all {
         network.stop(*index, false)?;
     }
     let signed = network.check_signatures()?;
     println!(
-        "all nodes have the same {height} blocks, and nobody signed twice: {signed} positions \
-         looked at; {waited} exports had to wait for a block"
+        "all nodes have the same {height} blocks, {witnessed} of them with witnesses, and nobody \
+         signed twice: {signed} positions looked at; {waited} exports had to wait for a block"
     );
     Ok(())
 }
