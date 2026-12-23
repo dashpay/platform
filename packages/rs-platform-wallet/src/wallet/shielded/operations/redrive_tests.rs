@@ -431,8 +431,11 @@ async fn should_refuse_a_zero_pool_top_up_before_the_activation_check() {
     .await;
 
     match result {
-        Err(PlatformWalletError::ShieldedBuildError(reason)) => {
-            assert!(reason.contains("amount must be > 0"), "{reason}")
+        Err(PlatformWalletError::RefusedBeforeDispatch { source }) => {
+            assert!(
+                source.to_string().contains("amount must be > 0"),
+                "{source}"
+            )
         }
         other => panic!("expected the zero-amount refusal, got {other:?}"),
     }
@@ -1968,6 +1971,7 @@ impl SpendPath {
                 &transition,
                 "transfer",
                 SpendResultWait::ExecutionProved,
+                None,
             )
             .await
             .map(|_| ()),
@@ -2147,6 +2151,7 @@ async fn should_restore_a_spend_that_exited_between_its_broadcast_and_its_result
         &transition,
         "transfer",
         None,
+        None,
         || Ok(()),
         || {
             let durable = FileBackedShieldedStore::open_file_view(&path, 100).unwrap();
@@ -2241,6 +2246,7 @@ async fn should_release_a_failed_spend_s_notes_only_when_its_transition_cannot_e
             &mut spend.reservation,
             &transition,
             "transfer",
+            None,
             None,
             || Ok(()),
             || async {
@@ -3444,6 +3450,7 @@ async fn should_not_redrive_after_a_restart_a_spend_refused_right_after_its_reco
         &mut reservation,
         &transition,
         "transfer",
+        None,
         Some(context),
         || Err(moved),
         || async {
@@ -4070,4 +4077,68 @@ async fn should_read_a_created_identity_whole_without_proof_that_its_create_exec
     assert_eq!(identity, other_device);
 
     assert_unread(await_identity_create_at_revision(0, false, None).await);
+}
+
+/// The id of a create of two or more notes says which notes were spent, not by whom: another
+/// device with the seed that spends the same notes makes the same id with its own slot's keys.
+/// The identity found under the id is this create's only while it holds every key submitted;
+/// keys it gained since do not matter. One with other keys leaves the create unconfirmed.
+#[tokio::test(start_paused = true)]
+async fn should_not_take_an_identity_another_create_of_the_same_notes_made() {
+    let identity_id = Identifier::from(CREATED_IDENTITY);
+    let transition = identity_create_spending(&[spend_note()]);
+    let node: dash_sdk::sdk::Address = ENDPOINT.parse().unwrap();
+    let submitted = named_keys();
+    let other = Identity::random_identity(3, Some(43), PlatformVersion::latest())
+        .unwrap()
+        .public_keys()
+        .clone();
+    let mut later = submitted.clone();
+    let added = other.iter().find(|(id, _)| !submitted.contains_key(id));
+    later.extend(added.map(|(id, key)| (*id, key.clone())));
+    assert_eq!(later.len(), submitted.len() + 1);
+    let mut one_differs = submitted.clone();
+    one_differs.insert(0, other[&0].clone());
+    let mut one_missing = submitted.clone();
+    one_missing.pop_last();
+
+    for (what, on_chain, own) in [
+        ("its own", submitted.clone(), true),
+        ("its own, a key added since", later, true),
+        ("another create's", other, false),
+        ("one key differs", one_differs, false),
+        ("one key missing", one_missing, false),
+    ] {
+        let mut sdk = fixtures::latest_sdk();
+        let on_chain =
+            Identity::new_with_id_and_keys(identity_id, on_chain, sdk.version()).unwrap();
+        sdk.mock()
+            .expect_fetch(identity_id, Some(on_chain.clone()))
+            .await
+            .unwrap();
+        let result = await_identity_create(
+            &Arc::new(sdk),
+            Some(&node),
+            &transition,
+            identity_id,
+            submitted.clone(),
+        )
+        .await;
+        if own {
+            let created = result.map_err(|failure| failure.error).unwrap();
+            assert_eq!(created, (identity_id, on_chain), "{what}");
+            continue;
+        }
+        let Err(failure) = result else {
+            panic!("{what}: not this create's identity");
+        };
+        assert!(!failure.never_delivered, "{what}: it was sent");
+        assert_matches!(
+            &failure.error,
+            PlatformWalletError::ShieldedBroadcastUnconfirmed { reason, .. }
+                if reason.contains("other keys than the ones submitted"),
+            "{what}: {:?}",
+            failure.error
+        );
+    }
 }

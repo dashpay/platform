@@ -324,6 +324,105 @@ mod zero_amount_tests {
             assert_matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(message)
                     if message.starts_with(expected),
                 "{spend:?} returned {result:?} while {held:?} was held");
+            assert_eq!(
+                error.payment_delivery(),
+                crate::PaymentDelivery::NotSent,
+                "{spend:?}: {error:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn should_report_a_refused_destination_or_shield_amount_as_not_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let coordinator = coordinator_at(dir.path());
+        let wallet = platform_wallet_with(Arc::new(CapturingPersistence::default())).await;
+        let seed = [0x42; 64];
+        wallet
+            .bind_shielded(&seed, &[0], &coordinator)
+            .await
+            .unwrap();
+        let foreign_platform =
+            PlatformAddress::P2pkh([0x11; 20]).to_bech32m_string(Network::Mainnet);
+        let foreign_core = dashcore::Address::dummy(Network::Mainnet, 1).to_string();
+        let address_signer = simple_signer::signer::SimpleSigner::default();
+        let identity_id = identifier(0x11);
+        let invalid_orchard = [0xFF; 43];
+
+        let mut refusals = Vec::new();
+        for address in [foreign_platform.as_str(), "no address"] {
+            refusals.push(
+                wallet
+                    .shielded_unshield_to(&coordinator, &seed, 0, address, 1, PanicProver)
+                    .await,
+            );
+        }
+        for address in [foreign_core.as_str(), "no address"] {
+            refusals.push(
+                wallet
+                    .shielded_withdraw_to(&coordinator, &seed, 0, address, 1, 1, PanicProver)
+                    .await,
+            );
+        }
+        refusals.push(
+            wallet
+                .shielded_shield_from_account(&coordinator, 0, 0, 0, &address_signer, PanicProver)
+                .await,
+        );
+        refusals.push(
+            wallet
+                .shielded_shield_from_account_to_recipient(
+                    &coordinator,
+                    0,
+                    0,
+                    &invalid_orchard,
+                    1,
+                    [0; 36],
+                    &address_signer,
+                    PanicProver,
+                )
+                .await,
+        );
+        refusals.push(
+            wallet
+                .shielded_shield_from_identity(
+                    &coordinator,
+                    0,
+                    &identity_id,
+                    0,
+                    &address_signer,
+                    PanicProver,
+                )
+                .await
+                .map(drop),
+        );
+        refusals.push(
+            wallet
+                .shielded_shield_from_identity_to_recipient(
+                    &coordinator,
+                    0,
+                    &identity_id,
+                    &invalid_orchard,
+                    1,
+                    [0; 36],
+                    &address_signer,
+                    PanicProver,
+                )
+                .await
+                .map(drop),
+        );
+        for (index, refused) in refusals.into_iter().enumerate() {
+            let error = refused.unwrap_err();
+            assert_matches!(
+                error.dispatched_source(),
+                PlatformWalletError::ShieldedBuildError(_),
+                "refusal {index}: {error:?}"
+            );
+            assert_eq!(
+                error.payment_delivery(),
+                crate::PaymentDelivery::NotSent,
+                "refusal {index}: {error:?}"
+            );
         }
     }
 
@@ -1375,6 +1474,19 @@ pub(super) async fn tip_race_fixture(
     Identifier,
     Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
 ) {
+    tip_race_fixture_at(tag, PlatformVersion::latest()).await
+}
+
+/// [`tip_race_fixture`] with its SDK pinned at `version`.
+pub(super) async fn tip_race_fixture_at(
+    tag: &str,
+    version: &'static PlatformVersion,
+) -> (
+    PlatformWallet,
+    [u8; 64],
+    Identifier,
+    Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
+) {
     let phrase = crate::test_support::MESSAGE_SIGNING_TEST_MNEMONIC;
     let seed = key_wallet::Mnemonic::from_phrase(phrase)
         .unwrap()
@@ -1396,7 +1508,7 @@ pub(super) async fn tip_race_fixture(
     let sdk = dash_sdk::SdkBuilder::new_mock()
         .with_network(Network::Testnet)
         .with_dump_dir(&mock_dir)
-        .with_version(PlatformVersion::latest())
+        .with_version(version)
         .build()
         .unwrap();
     let persister = Arc::new(CapturingPersistence::default());

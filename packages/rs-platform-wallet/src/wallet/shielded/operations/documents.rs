@@ -324,6 +324,7 @@ where
             selected_notes,
             &state_transition,
             "private document create from shielded pool",
+            None,
             private_contact,
             Some(payment_started),
             Some(spend_context),

@@ -201,7 +201,7 @@ async fn wallet_with_a_stored_profile_on_a_network_at(
     platform_version: &'static PlatformVersion,
     stored: BTreeMap<String, Value>,
 ) -> Arc<PlatformWallet> {
-    use super::super::signing_key::tests::wallet_with_signing_keys_on;
+    use crate::test_support::signing::wallet_with_signing_keys_on;
     use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
     use dash_sdk::query_types::{Documents, IdentityContractNonceFetcher};
     use dash_sdk::{platform::DocumentQuery, Sdk};
@@ -271,7 +271,7 @@ fn reached_the_broadcast(error: &PlatformWalletError) -> bool {
 
 #[tokio::test]
 async fn should_refuse_a_new_older_platform_address_before_signing_on_a_dashpay_v4_network() {
-    use super::super::signing_key::tests::MismatchedStoredKeys;
+    use crate::test_support::signing::MismatchedStoredKeys;
 
     let owner = Identifier::default();
     let update = |address: PlatformAddress| ProfileUpdate {
@@ -341,7 +341,7 @@ async fn should_refuse_a_new_older_platform_address_before_signing_on_a_dashpay_
 
 #[tokio::test]
 async fn should_change_an_older_platform_address_on_a_network_before_dashpay_v4() {
-    use super::super::signing_key::tests::MismatchedStoredKeys;
+    use crate::test_support::signing::MismatchedStoredKeys;
 
     let owner = Identifier::default();
     let version_15 = PlatformVersion::get(15).unwrap();

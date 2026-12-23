@@ -154,7 +154,10 @@ pub struct EventHandlerCallbacksExtension {
     /// user gave up on it. `operation` is the row
     /// `platform_wallet_manager_pending_operations` now lists for it, valid
     /// only for the duration of the call; copy what you keep. No replay: an
-    /// operation closed while no manager ran is found by listing.
+    /// operation closed while no manager ran is found by listing. One
+    /// exception: an operation the host's storage held in a form this build
+    /// could not decode is removed when the user gives up on it, so it is
+    /// announced as abandoned and no longer listed.
     ///
     /// Runs inside the wallet call or the resume pass that closed the
     /// operation, which can hold the wallet's lifecycle gate: hand the row

@@ -146,6 +146,10 @@ class ResultsTest {
             mapOf("kind" to "unchanged"),
             Results.tipReview(ShieldedTipReview(recipient, ShieldedTipRecipientChange.Unchanged, false))["change"],
         )
+        assertEquals(
+            mapOf("kind" to "maybePaid", "recipient" to expectedRecipient),
+            Results.tipReview(ShieldedTipReview(recipient, ShieldedTipRecipientChange.MaybePaid(recipient), false))["change"],
+        )
     }
 
     @Test

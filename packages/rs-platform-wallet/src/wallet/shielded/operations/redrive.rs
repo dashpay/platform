@@ -38,6 +38,42 @@ pub(in crate::wallet::shielded) async fn settle_affected_state_spend<S: Shielded
     Ok(())
 }
 
+/// The bookkeeping of a shielded transfer whose own transition executed (its
+/// result was proved): a tip's recipient is confirmed in the write that
+/// deletes the transfer's record ([`ShieldedStore::clear_redrive`]), before
+/// the notes are marked spent, which would delete the record without deciding
+/// the tip; then the notes are marked spent ([`finalize_pending`]). Each
+/// failure is logged: the tip's settle confirms its recipient again, and the
+/// next sync marks the notes.
+pub(crate) async fn mark_transfer_executed<S: ShieldedStore>(
+    store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
+    wallet_id: WalletId,
+    id: SubwalletId,
+    pending_entry: &Option<ShieldedActivityEntry>,
+    selected_notes: &[ShieldedNote],
+    tip: Option<&TipStage>,
+) {
+    if let (Some(_), Some(entry)) = (tip, pending_entry) {
+        if let Err(e) = store.write().await.clear_redrive(id, &entry.id) {
+            warn!(
+                account = id.account_index,
+                activity_id = %hex::encode(entry.id),
+                error = %e,
+                "a sent tip's record was not settled with its recipient"
+            );
+        }
+    }
+    if let Err(e) = finalize_pending(store, persister, wallet_id, id, selected_notes).await {
+        warn!(
+            account = id.account_index,
+            error = %e,
+            "Shielded transfer broadcast succeeded but local spent-state update failed; will \
+             heal on next sync"
+        );
+    }
+}
+
 pub(super) async fn finalize_pending<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -126,6 +162,8 @@ pub(super) struct ProvedSpend {
     pub(super) execution: Option<ExecutionAmounts>,
 }
 
+/// `tip`, for a shielded transfer that pays a tip, is staged with the record
+/// ([`ShieldedStore::arm_tip_redrive`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -141,6 +179,7 @@ pub(super) async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
     state_transition: &StateTransition,
     operation: &'static str,
     wait: SpendResultWait,
+    tip: Option<&TipStage>,
 ) -> Result<ProvedSpend, SpendFailure> {
     let (proof, metadata) = save_spend_then_broadcast(
         store,
@@ -153,6 +192,7 @@ pub(super) async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
         reservation,
         state_transition,
         operation,
+        tip,
         Some(dispatch_check.spend_context()),
         || dispatch_check.ensure_holds(),
         || {
@@ -171,6 +211,8 @@ pub(super) async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
     })
 }
 
+/// A tip's recipient (`tip`) is staged with the record, in the same write
+/// ([`ShieldedStore::arm_tip_redrive`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn save_spend_then_broadcast<S, R, B, Fut, T>(
     store: &Arc<RwLock<S>>,
@@ -183,6 +225,7 @@ pub(super) async fn save_spend_then_broadcast<S, R, B, Fut, T>(
     reservation: &mut NoteReservation<S>,
     state_transition: &StateTransition,
     operation: &'static str,
+    tip: Option<&TipStage>,
     context: Option<SpendContext>,
     still_dispatchable: R,
     broadcast: B,
@@ -203,6 +246,7 @@ where
         notes,
         state_transition,
         operation,
+        tip,
         None,
         None,
         context,
@@ -317,6 +361,7 @@ pub(crate) async fn arm_redrive_before_broadcast<S: ShieldedStore>(
         nullifiers,
         state_transition,
         operation,
+        None,
         private_contact,
         payment_started,
         anchor_recorded_at,
@@ -326,6 +371,37 @@ pub(crate) async fn arm_redrive_before_broadcast<S: ShieldedStore>(
     .map(drop)
 }
 
+/// [`arm_redrive_with_context`] for a shielded transfer `state_transition` of
+/// `id` paying the tip `tip`, keyed by `activity_id`.
+#[cfg(test)]
+pub(crate) async fn arm_tip_redrive_before_broadcast<S: ShieldedStore>(
+    store: &Arc<RwLock<S>>,
+    id: SubwalletId,
+    activity_id: [u8; 32],
+    nullifiers: Vec<[u8; 32]>,
+    state_transition: &StateTransition,
+    tip: &TipStage,
+) -> WalletResult<()> {
+    arm_redrive_with_context(
+        store,
+        id,
+        Some(activity_id),
+        [0; 32],
+        nullifiers,
+        state_transition,
+        "transfer",
+        Some(tip),
+        None,
+        None,
+        0,
+        None,
+    )
+    .await
+}
+
+/// A transfer paying a tip stages its recipient `tip` in the record's write
+/// ([`ShieldedStore::arm_tip_redrive`]); a spend pays a private contact
+/// request or a tip, never both.
 #[allow(clippy::too_many_arguments)]
 /// Returns the store write guard the record was saved under, so a caller can hand the spend's
 /// row to the host before any other writer sees the record.
@@ -337,6 +413,7 @@ pub(super) async fn arm_redrive_with_context<'a, S: ShieldedStore>(
     nullifiers: Vec<[u8; 32]>,
     state_transition: &StateTransition,
     operation: &'static str,
+    tip: Option<&TipStage>,
     private_contact: Option<PrivateContactPayment>,
     payment_started: Option<&PaymentStarted>,
     anchor_recorded_at: u64,
@@ -380,8 +457,8 @@ pub(super) async fn arm_redrive_with_context<'a, S: ShieldedStore>(
         anchor_height: Some(anchor_recorded_at),
     };
     let mut store = store.write().await;
-    match journal {
-        Some((payment, entries)) => store.arm_private_contact_payment(
+    match (journal, tip) {
+        (Some((payment, entries)), None) => store.arm_private_contact_payment(
             id,
             redrive,
             payment,
@@ -389,7 +466,14 @@ pub(super) async fn arm_redrive_with_context<'a, S: ShieldedStore>(
             anchor_recorded_at,
             payment_started.and_then(PaymentStarted::store_position),
         ),
-        None => store.arm_redrive(id, redrive),
+        (None, Some(tip)) => store.arm_tip_redrive(id, redrive, tip),
+        (None, None) => store.arm_redrive(id, redrive),
+        (Some(_), Some(_)) => {
+            return Err(PlatformWalletError::ShieldedBuildError(format!(
+                "{operation}: a spend pays a private contact request or a tip, not both, so it \
+                 is not broadcast"
+            )))
+        }
     }
     .map_err(|e| {
         PlatformWalletError::ShieldedStoreError(format!(

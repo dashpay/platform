@@ -42,7 +42,16 @@ pub struct Probe {
     pub attribution: Attribution,
     /// Whether applying an outcome stores a changeset.
     pub stores: bool,
+    /// Whether the operation takes a further attempt after its dispatch.
+    pub further_attempts: bool,
 }
+
+/// The bit of a stored probe's flags that says it stores a changeset.
+#[cfg(any(test, feature = "test-utils"))]
+const PROBE_STORES: u8 = 1;
+/// The bit of a stored probe's flags that says it takes further attempts.
+#[cfg(any(test, feature = "test-utils"))]
+const PROBE_FURTHER_ATTEMPTS: u8 = 2;
 
 /// The stored tag of [`OperationKind::Probe`]. Tags are never reused; real
 /// kinds start at 1.
@@ -173,6 +182,15 @@ pub enum Attribution {
     NotLanded,
     /// The kind cannot tell.
     Unknown,
+    /// Proved state shows the operation's input consumed, so it can no
+    /// longer execute, and nothing shows whether it was the operation that
+    /// consumed it: the input is one that others can spend too. What a kind
+    /// answers when the engine has no generic read of the input
+    /// ([`Evidence::NoGenericAnswer`]) and the kind read it itself.
+    InputConsumed {
+        /// The height by which the input was consumed.
+        by_height: u64,
+    },
 }
 
 /// The proof that an outcome is durably in the wallet's state, without which
@@ -263,8 +281,15 @@ impl OperationKind {
                     Attribution::Landed { height } => (0u8, height),
                     Attribution::NotLanded => (1, 0),
                     Attribution::Unknown => (2, 0),
+                    Attribution::InputConsumed { by_height } => (3, by_height),
                 };
-                let mut payload = vec![1, attribution, u8::from(probe.stores)];
+                let flags = if probe.stores { PROBE_STORES } else { 0 }
+                    | if probe.further_attempts {
+                        PROBE_FURTHER_ATTEMPTS
+                    } else {
+                        0
+                    };
+                let mut payload = vec![1, attribution, flags];
                 payload.extend_from_slice(&height.to_le_bytes());
                 payload
             }
@@ -283,21 +308,47 @@ impl OperationKind {
             }
             #[cfg(any(test, feature = "test-utils"))]
             KIND_PROBE => {
-                let &[1, attribution, stores, ref height @ ..] = payload else {
+                let &[1, attribution, flags, ref height @ ..] = payload else {
                     return None;
                 };
+                if flags & !(PROBE_STORES | PROBE_FURTHER_ATTEMPTS) != 0 {
+                    return None;
+                }
                 let height = u64::from_le_bytes(<[u8; 8]>::try_from(height).ok()?);
                 Some(OperationKind::Probe(Probe {
                     attribution: match attribution {
                         0 => Attribution::Landed { height },
                         1 => Attribution::NotLanded,
                         2 => Attribution::Unknown,
+                        3 => Attribution::InputConsumed { by_height: height },
                         _ => return None,
                     },
-                    stores: stores != 0,
+                    stores: flags & PROBE_STORES != 0,
+                    further_attempts: flags & PROBE_FURTHER_ATTEMPTS != 0,
                 }))
             }
             _ => None,
+        }
+    }
+
+    /// Whether an operation of this kind takes a further signed attempt
+    /// after it is dispatched
+    /// ([`PendingOperation::record_attempt`] has the rule). Only a kind
+    /// whose transitions all spend one asset lock outpoint may: Platform
+    /// consumes the outpoint for one of them, so the attempts exclude each
+    /// other. A proved paid failure of one attempt closes the operation
+    /// without waiting for the others, so such a kind may opt in only once
+    /// it is shown that a paid failure of one attempt rules the others out.
+    /// The same identity keys in every attempt are needed for that and may
+    /// not be enough: a check that depends on the block, such as a key's
+    /// expiry against the block time, can fail one attempt and pass a later
+    /// one. No kind does yet.
+    pub fn allows_further_attempts(&self) -> bool {
+        match self {
+            OperationKind::IdentityTopUpFromAddresses(_)
+            | OperationKind::IdentityCreditWithdrawal(_) => false,
+            #[cfg(any(test, feature = "test-utils"))]
+            OperationKind::Probe(probe) => probe.further_attempts,
         }
     }
 

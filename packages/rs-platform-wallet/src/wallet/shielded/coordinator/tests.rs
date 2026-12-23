@@ -11,8 +11,10 @@ use crate::wallet::shielded::{
         settle_affected_state_spend, shielded_actions, PrivateDocumentPurpose,
     },
     prover::CachedOrchardProver,
-    store::{InMemoryShieldedStore, PendingRedrive, PrivateContactPayment, ShieldedNote},
+    store::{InMemoryShieldedStore, PendingRedrive, PrivateContactPayment, ShieldedNote, TipStage},
     sync::sync_notes_from_stream,
+    tip_payment::ShieldedTipSource,
+    tip_recipients::payer_key,
 };
 use dash_sdk::platform::shielded::{
     notes_sync::types::{DecryptedNote, ShieldedChunkBatch},
@@ -495,7 +497,7 @@ async fn should_reconcile_identity_debit_outputs_without_live_activity_in_merged
         let mut store = coordinator.store().write().await;
         store.arm_redrive(id, guard.clone()).unwrap();
         for (position, cmx) in [unrelated, cmxs[0]].into_iter().enumerate() {
-            let mut note = test_note([position as u8; 32], position as u64, false);
+            let mut note = test_note([position as u8 + 1; 32], position as u64, false);
             note.cmx = cmx;
             store.save_note(id, &note).unwrap();
         }
@@ -509,9 +511,13 @@ async fn should_reconcile_identity_debit_outputs_without_live_activity_in_merged
         let mut store = coordinator.store().write().await;
         assert_eq!(store.pending_redrives(id).unwrap(), vec![guard.clone()]);
         let entries = store.get_activity(id, 0, usize::MAX).unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_ne!(entries[0].id, guard.activity_id);
-        let mut note = test_note([2; 32], 2, false);
+        assert_eq!(entries.len(), 2);
+        for cmx in [unrelated, cmxs[0]] {
+            let receipt_id = compute_activity_id(&[cmx]);
+            assert_ne!(receipt_id, guard.activity_id);
+            assert!(entries.iter().any(|entry| entry.id == receipt_id));
+        }
+        let mut note = test_note([3; 32], 2, false);
         note.cmx = cmxs[1];
         store.save_note(id, &note).unwrap();
     }
@@ -520,13 +526,15 @@ async fn should_reconcile_identity_debit_outputs_without_live_activity_in_merged
             .derive_activity_into_changeset(&subwallets, &BTreeMap::new(), &mut changeset)
             .await
             .unwrap();
-        assert!(coordinator
-            .store()
-            .read()
-            .await
-            .pending_redrives(id)
-            .unwrap()
-            .is_empty());
+        let store = coordinator.store().read().await;
+        assert!(store.pending_redrives(id).unwrap().is_empty());
+        let entries = store.get_activity(id, 0, usize::MAX).unwrap();
+        assert_eq!(entries.len(), 3);
+        for cmx in [unrelated, cmxs[0], cmxs[1]] {
+            assert!(entries
+                .iter()
+                .any(|entry| entry.id == compute_activity_id(&[cmx])));
+        }
     }
     let path = coordinator.db_path.clone();
     drop(coordinator);
@@ -614,6 +622,96 @@ async fn should_confirm_a_pending_spend_whose_own_change_the_scan_found() {
         ShieldedActivityStatus::Confirmed
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A tip whose record went when a restore brought its note back spent is
+/// undecided. The scan finding its own change proves it executed, so it is
+/// confirmed, also when its row reads confirmed already; a tip staged after it
+/// is another payment and stays as it is.
+#[tokio::test]
+async fn should_confirm_an_undecided_tip_whose_own_change_the_scan_found() {
+    for (case, row_confirmed) in [("pending_row", false), ("confirmed_row", true)] {
+        let dir = temp_dir(&format!("undecided_tip_{case}"));
+        let (coordinator, id, keys, row) = coordinator_with_pending_purchase(&dir).await;
+        let payer = payer_key(ShieldedTipSource::Account(0));
+        let stage = |byte: u8| TipStage {
+            payer: payer.clone(),
+            label: "a11ce".to_string(),
+            recipient: ([byte; 32], [byte; 43]),
+        };
+        let (paid, later) = (stage(5), stage(6));
+        {
+            let mut store = coordinator.store().write().await;
+            if row_confirmed {
+                let mut confirmed = row.clone();
+                confirmed.status = ShieldedActivityStatus::Confirmed;
+                confirmed.block_height = Some(7);
+                store.save_activity(id, &confirmed).unwrap();
+            }
+            let record = fixtures::redrive(row.id, [0x52; 32], vec![PURCHASE_INPUT_NF], vec![1]);
+            store.arm_tip_redrive(id, record, &paid).unwrap();
+            store.mark_spent(id, &PURCHASE_INPUT_NF).unwrap();
+            assert_eq!(
+                store
+                    .staged_tip_recipients(id.wallet_id, &payer, "a11ce")
+                    .unwrap(),
+                vec![(paid.recipient, false)],
+                "{case}: a note seen spent decides nothing"
+            );
+            let record = fixtures::redrive([0xE1; 32], [0x52; 32], vec![[0xE2; 32]], vec![1]);
+            store.arm_tip_redrive(id, record, &later).unwrap();
+        }
+        let derive = || async {
+            coordinator
+                .derive_activity_into_changeset(
+                    &[(id, keys.clone())],
+                    &BTreeMap::new(),
+                    &mut ShieldedChangeSet::default(),
+                )
+                .await
+                .unwrap()
+        };
+
+        derive().await;
+        assert_eq!(
+            coordinator
+                .store()
+                .read()
+                .await
+                .confirmed_tip_recipient(id.wallet_id, &payer, "a11ce")
+                .unwrap(),
+            None,
+            "{case}: no output of its own seen yet"
+        );
+
+        let mut change = test_note([0xC2; 32], 1, false);
+        change.cmx = PURCHASE_CHANGE_CMX;
+        change.value = 0;
+        coordinator
+            .store()
+            .write()
+            .await
+            .save_note(id, &change)
+            .unwrap();
+        derive().await;
+        let store = coordinator.store().read().await;
+        assert_eq!(
+            store
+                .confirmed_tip_recipient(id.wallet_id, &payer, "a11ce")
+                .unwrap(),
+            Some(paid.recipient),
+            "{case}"
+        );
+        assert_eq!(
+            store
+                .staged_tip_recipients(id.wallet_id, &payer, "a11ce")
+                .unwrap(),
+            vec![(later.recipient, true)],
+            "{case}: the later tip is still in flight"
+        );
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[tokio::test]

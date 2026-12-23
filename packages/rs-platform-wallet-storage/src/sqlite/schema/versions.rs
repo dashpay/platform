@@ -39,6 +39,7 @@ pub enum Domain {
     DpnsNameStates,
     IdentityScanState,
     KeyExchanges,
+    DashPayBackfill,
     #[cfg(feature = "shielded")]
     ShieldedViewingKeys,
 }
@@ -65,6 +66,7 @@ impl Domain {
             Domain::DpnsNameStates => "dpns_name_states",
             Domain::IdentityScanState => "identity_scan_states",
             Domain::KeyExchanges => "key_exchanges",
+            Domain::DashPayBackfill => "dashpay_backfill",
             #[cfg(feature = "shielded")]
             Domain::ShieldedViewingKeys => "shielded_viewing_keys",
         }
@@ -73,6 +75,30 @@ impl Domain {
     /// Every domain, for coverage tests.
     #[cfg(any(test, feature = "__test-helpers"))]
     #[cfg(feature = "shielded")]
+    pub const ALL: [Domain; 19] = [
+        Domain::Core,
+        Domain::Identities,
+        Domain::IdentityKeys,
+        Domain::Contacts,
+        Domain::PlatformAddresses,
+        Domain::AssetLocks,
+        Domain::TokenBalances,
+        Domain::DashpayProfiles,
+        Domain::DashpayPaymentsOverlay,
+        Domain::Wallets,
+        Domain::AccountRegistrations,
+        Domain::CoreAddressPool,
+        Domain::PendingContactCrypto,
+        Domain::Invitations,
+        Domain::DpnsNameStates,
+        Domain::IdentityScanState,
+        Domain::KeyExchanges,
+        Domain::DashPayBackfill,
+        Domain::ShieldedViewingKeys,
+    ];
+
+    /// Every domain, for coverage tests without shielded persistence.
+    #[cfg(all(any(test, feature = "__test-helpers"), not(feature = "shielded")))]
     pub const ALL: [Domain; 18] = [
         Domain::Core,
         Domain::Identities,
@@ -91,29 +117,7 @@ impl Domain {
         Domain::DpnsNameStates,
         Domain::IdentityScanState,
         Domain::KeyExchanges,
-        Domain::ShieldedViewingKeys,
-    ];
-
-    /// Every domain, for coverage tests without shielded persistence.
-    #[cfg(all(any(test, feature = "__test-helpers"), not(feature = "shielded")))]
-    pub const ALL: [Domain; 17] = [
-        Domain::Core,
-        Domain::Identities,
-        Domain::IdentityKeys,
-        Domain::Contacts,
-        Domain::PlatformAddresses,
-        Domain::AssetLocks,
-        Domain::TokenBalances,
-        Domain::DashpayProfiles,
-        Domain::DashpayPaymentsOverlay,
-        Domain::Wallets,
-        Domain::AccountRegistrations,
-        Domain::CoreAddressPool,
-        Domain::PendingContactCrypto,
-        Domain::Invitations,
-        Domain::DpnsNameStates,
-        Domain::IdentityScanState,
-        Domain::KeyExchanges,
+        Domain::DashPayBackfill,
     ];
 }
 
@@ -149,10 +153,7 @@ pub fn touched_domains(cs: &PlatformWalletChangeSet) -> Vec<Domain> {
         dpns_name_states,
         identity_scan_state,
         key_exchanges,
-        // Not persisted by this backend yet (see `ClientWalletStartState::
-        // dashpay_backfill` on the load side): the record rides the FFI
-        // hosts' wallet row only, so it touches no domain here.
-        dashpay_backfill: _,
+        dashpay_backfill,
         // Not acted on by this backend yet: the stored pool rows of a rebuilt
         // outbound account are kept, as before the field existed.
         account_pool_resets: _,
@@ -224,6 +225,11 @@ pub fn touched_domains(cs: &PlatformWalletChangeSet) -> Vec<Domain> {
     }
     if present(key_exchanges) {
         out.push(Domain::KeyExchanges);
+    }
+    // Every write is the whole record and an empty one clears the stored
+    // record, so presence alone is a change, the same as the scan verdict.
+    if dashpay_backfill.is_some() {
+        out.push(Domain::DashPayBackfill);
     }
     #[cfg(feature = "shielded")]
     if shielded
