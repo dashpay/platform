@@ -5872,7 +5872,13 @@ async fn should_wallet_drain_pool_standard_families_without_change() {
     );
     let second = Arc::new(AssetLockOperationContext::new([12; 16]));
     let _second_registration = manager.register_wallet_drain_operation(second.clone());
-    assert!(manager.begin_wallet_drain(&second).await.is_err());
+    let refused = manager.begin_wallet_drain(&second).await.unwrap_err();
+    assert_matches!(
+        refused.dispatched_source(),
+        PlatformWalletError::AssetLockTransaction(message)
+            if message.contains("another wallet drain is pending")
+    );
+    assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
     assert_eq!(
         second.snapshot().state,
         super::AssetLockOperationState::NotSent
