@@ -4487,8 +4487,11 @@ impl PlatformWalletPersistence for FFIPersister {
                     continue;
                 };
                 // The check before the round let recipients through only for
-                // an attested host, and attestation needs this slot.
+                // an attested host, and attestation needs this slot; should
+                // one still arrive without it, the round fails rather than
+                // committing the row without its payees.
                 let Some(cb) = recipients_writer else {
+                    outcome.record(1);
                     continue;
                 };
                 let bytes = recipients.to_bytes();
