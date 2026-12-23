@@ -60,13 +60,25 @@ refuses inside a call's `run` only after an earlier result set it, so each
 call's own button still reaches the module once on a freshly opened screen,
 as `Coverage.test.tsx` checks.
 
+A screen that needs another area's call makes it the same way: from a flow
+button of its own (`Flow` in `src/screens/wallet/parts.tsx`; testIDs
+`<name>-button`, `<name>-status`, `<name>-output`) whose name is not a
+call's, while the call keeps its one `Action` on its own area's screen.
+Examples are the Start SPV shortcut (`src/screens/sync/StartSpv.tsx`) on the
+screens that spend Core funds, and the wallet masternode picker of the
+contest screen. What such a flow read for one manager, wallet or identity is
+not shown once the session names another (`useScoped`, `src/scoped.ts`).
+`__tests__/CrossArea.test.tsx` tests these flows.
+
 ## Layout
 
 - **Tabs.** The bottom bar's five tabs (`src/navigation/tabs.ts`). Each tab
   keeps its own stack of screens while another tab is shown.
 - **Home.** A tab shows a home list: its sections and, in each, one row per
   screen. A row pushes its screen. The Sync tab's home also shows the event
-  log, so a subscription lasts while the app is used elsewhere.
+  log, so a subscription lasts while the app is used elsewhere, and the
+  DashPay tab's home the session wallet's unlock banner and what the session
+  identity received from contacts.
 - **Screens.** A pushed screen shows a back control in the bar above it.
   Screens can push further screens (detail views) with parameters
   (`useNavigation().push(key, params)`). Every screen of a stack stays
@@ -127,6 +139,7 @@ fill in a handle or a field, which stays editable:
 | `loadWallets` | `walletId`, with the first id, when the list is not empty |
 | `walletIdentityIds`, `discoverIdentities` | `identityId`, with the first id, when the list is not empty |
 | `parseShieldedTipAmount` | `sendShieldedTip`'s `amount`, with the credits returned |
+| `prepareShieldedIdentityKeys` (this app's step, not a package call) | `shieldedIdentityCreateFromPool`'s `identityIndex` and `keys`. Changing `managerId` or `walletId` clears them, and so does a creation that succeeds |
 | `reviewShieldedTip` | `sendShieldedTip`'s `expectedRecipient`, with the JSON of the `recipient` returned |
 | `masternodeWithdrawalKeys` | `masternodeWithdraw`'s `signingKey`, with the result's `preferredSigningKey` (the Swift SDK's choice; `omitted` when it names none). Its `destinationAddress` stays empty, so the SDK pays the registered payout address unless one is typed. Changing `managerId`, `walletId`, `proTxHash` or `ownerKeyIndexHint` clears the keys, the key and the destination |
 

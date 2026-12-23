@@ -199,6 +199,7 @@
     "platform_wallet_manager_shielded_identity_top_up_from_pool": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_preview_identity_key_limits_update": "packages/rs-platform-wallet-ffi/src/identity_key_limits.rs",
     "platform_wallet_update_identity_key_limits_as_reviewed_with_signer": "packages/rs-platform-wallet-ffi/src/identity_key_limits.rs",
+    "platform_wallet_temporary_classical_key_bounds": "packages/rs-platform-wallet-ffi/src/identity_temporary_key_bounds.rs",
     "platform_wallet_refresh_identity": "packages/rs-platform-wallet-ffi/src/wallet.rs",
     "platform_wallet_manager_shielded_token_unshield": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_token_spend_preview": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
@@ -261,7 +262,11 @@
     "platform_wallet_manager_pending_operations": "packages/rs-platform-wallet-ffi/src/pending_operations.rs",
     "platform_wallet_manager_abandon_pending_operation": "packages/rs-platform-wallet-ffi/src/pending_operations.rs",
     "platform_wallet_manager_pending_operation_store_status": "packages/rs-platform-wallet-ffi/src/pending_operations.rs",
-    "platform_wallet_pending_operation_store_check": "packages/rs-platform-wallet-ffi/src/pending_operation_store.rs"
+    "platform_wallet_pending_operation_store_check": "packages/rs-platform-wallet-ffi/src/pending_operation_store.rs",
+    "platform_wallet_plan_contract_save": "packages/rs-platform-wallet-ffi/src/data_contract.rs",
+    "on_persist_transaction_accounting_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
+    "on_load_core_history_for_accounting_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
+    "on_persist_core_history_accounted_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs"
   },
   "capabilities": [
     {
@@ -2151,6 +2156,115 @@
       ]
     },
     {
+      "id": "persistence.transaction_accounting",
+      "title": "Each wallet stores and shows its own amount, direction and fee of a shared Core transaction",
+      "area": "persistence",
+      "shared_apis": [
+        "on_persist_transaction_accounting_fn",
+        "on_load_core_history_for_accounting_fn",
+        "on_persist_core_history_accounted_fn"
+      ],
+      "required_persistence_capabilities": [
+        "atomic_changesets"
+      ],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "supported",
+          "restart": "tested",
+          "reason": null
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "supported",
+          "restart": "tested",
+          "reason": null
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/persistence.rs",
+          "id": "should_backfill_accounting_through_the_extension_in_one_round",
+          "command": "cargo test -p platform-wallet-ffi --lib should_backfill_accounting_through_the_extension_in_one_round",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/TransactionAccountingTests.swift",
+          "id": "testShouldKeepBothPerspectivesAcrossReopenInEitherWriteOrder",
+          "command": "swift test --package-path packages/swift-sdk --filter TransactionAccountingTests",
+          "covers_restart": true
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/TransactionAccountingTests.swift",
+          "id": "testShouldDropTheBackfillsRowsAndMarkerWhenItsRoundFails",
+          "command": "swift test --package-path packages/swift-sdk --filter TransactionAccountingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/TransactionAccountingPersistenceTest.kt",
+          "id": "shouldKeepBothSidesOfAPaymentAcrossAReopenInEitherWriteOrder",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/TransactionAccountingPersistenceTest.kt",
+          "id": "shouldOfferAnUpgradedStoresHistoryInsteadOfCopyingTheSharedValues",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/TransactionAccountingPersistenceTest.kt",
+          "id": "shouldOfferTheHistoryAgainWhenTheBackfillsRoundIsRolledBack",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/wallet/WalletTransactionTextTest.kt",
+          "id": "should say a side Rust has not worked out is unavailable",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/persistence.rs",
+          "id": "should_pack_accounting_rows_into_parallel_columns",
+          "command": "cargo test -p rs-unified-sdk-jni --lib should_pack_accounting_rows_into_parallel_columns",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/persistence/DashDatabaseMigrationTest.kt",
+          "id": "shouldAddPerWalletAccountingMigrating24To25",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/WalletManagerRoundTripTest.kt",
+          "id": "theLoadBackfillGivesEachWalletItsOwnSideOfAPayment",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": true
+        }
+      ]
+    },
+    {
       "id": "network.masternode_discovery",
       "title": "Canonical masternode endpoint discovery",
       "area": "shared_policy",
@@ -2491,6 +2605,69 @@
           "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/services/transitions/StateTransitionDefinitionsTest.kt",
           "id": "document create routes to its dedicated bridged screen",
           "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "contracts.save_with_tokens",
+      "title": "A fetched data contract is saved on the device with its token rows by one SDK call",
+      "area": "persistence",
+      "shared_apis": [
+        "platform_wallet_plan_contract_save"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "SDK.saveDataContract fetches a contract, asks Rust (plan_contract_save) what the save does to the stored row and writes the contract, its tokens, document types and keywords in one save; DataContractStore.save is the same for a contract the caller holds. The contract search, Load Contract, Update Contract and the token configuration forms use them. Partial until TEST_PLAN DC-01 is run again on a simulator with the SDK call. A save is one local write after a read, so there is nothing to resume."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "Sdk.saveDataContract and DashDatabase.storeDataContract do the same over Room, in one transaction, through ContractSaveNative; Local Data Contracts, Update Contract and Update Max Supply use them. Partial until TEST_PLAN DC-01 is run again on an emulator. Room holds no document type, index or property rows: the Kotlin screens read them from the stored contract JSON."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/DataContractStoreTests.swift",
+          "id": "testShouldKeepWhatTheUserHasWhenAContractIsSavedAgain",
+          "command": "swift test --package-path packages/swift-sdk --filter DataContractStoreTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DC-01",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/DataContractStoreTest.kt",
+          "id": "should_keep_what_the_user_has_when_a_contract_is_saved_again",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*DataContractStoreTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest.kt",
+          "id": "contractSaveSymbolBindsAndPlansASave",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "DC-01",
           "covers_restart": false
         }
       ]
@@ -6546,6 +6723,55 @@
       ]
     },
     {
+      "id": "identity.temporary_key_bounds",
+      "title": "Read the longest a temporary classical key may last and the most credits it may carry, at the network's protocol version",
+      "area": "shared_policy",
+      "shared_apis": [
+        "platform_wallet_temporary_classical_key_bounds"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "ManagedPlatformWallet.temporaryClassicalKeyBounds marshals only: platform-wallet reads both bounds from the SystemLimits of the protocol version the network runs now. SwiftExampleApp does not show them yet, and no public network runs protocol version 16, so the call has not been run against one."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "rs-unified-sdk-jni and the Kotlin SDK do not bridge the export."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/temporary_key_bounds.rs",
+          "id": "should_give_the_bounds_of_the_version_the_network_runs",
+          "command": "cargo test -p platform-wallet --lib temporary_key_bounds",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/identity_temporary_key_bounds.rs",
+          "id": "should_carry_each_bound_as_a_flag_and_a_value",
+          "command": "cargo test -p platform-wallet-ffi --lib identity_temporary_key_bounds",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/TemporaryClassicalKeyBoundsTests.swift",
+          "id": "testCarriesEachBoundWhoseFlagIsSet",
+          "command": "swift test --package-path packages/swift-sdk --filter TemporaryClassicalKeyBoundsTests",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
       "id": "identity.key_limits_update",
       "title": "Show an identity key's budget and expiry and raise them from a reviewed preview",
       "area": "example_app",
@@ -7639,7 +7865,7 @@
           "host": "shared",
           "kind": "unit",
           "file": "packages/rs-platform-wallet/src/wallet/shielded/operations/token_shielded_transfer_tests.rs",
-          "id": "should_refuse_a_zero_token_transfer_before_any_request",
+          "id": "should_refuse_a_zero_token_spend_as_not_sent_before_any_request",
           "command": "cargo test -p platform-wallet --features shielded --lib wallet::shielded::operations::token_shielded_transfer_tests",
           "covers_restart": false
         },
