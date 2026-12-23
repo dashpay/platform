@@ -163,9 +163,9 @@ export class DocumentsFacade {
   }
 
   /**
-   * Deletes a document and resolves once the proof shows it gone. For an
-   * indexOnly type the proof shows the document's entry gone at the proof's
-   * block, not that this delete removed it: no stronger proof exists for one.
+   * Deletes a document and resolves once the proof shows it gone at the
+   * proof's block. It does not show that this delete removed it: an earlier
+   * delete, or a document that never existed, leaves the same proof.
    * A delete carries no revision: pass the document as fetched.
    *
    * To write a document another identity owns, where the document type's

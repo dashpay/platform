@@ -211,7 +211,6 @@ impl StoreEpoch {
         let mut generations = self.lock();
         generations.tree += 1;
         generations.wallets.clear();
-        generations.purges.clear();
     }
 }
 
@@ -232,8 +231,15 @@ impl EpochWatch<'_> {
     }
 
     pub(super) fn state_kept(&self, id: &SubwalletId) -> bool {
-        let now = self.epoch.lock();
-        now.tree == self.observed.tree && now.purges(id) == self.observed.purges(id)
+        self.tree_kept() && self.not_purged(id)
+    }
+
+    pub(super) fn tree_kept(&self) -> bool {
+        self.epoch.lock().tree == self.observed.tree
+    }
+
+    pub(super) fn not_purged(&self, id: &SubwalletId) -> bool {
+        self.epoch.lock().purges(id) == self.observed.purges(id)
     }
 }
 
@@ -386,10 +392,9 @@ where
         (watermarks, min_idx.unwrap_or(0), tree_size)
     };
     // A commitment is appended as the tree's next leaf, so the scan must reach the tree's end
-    // before it reads anything new: it never starts past `tree_size`. A scan position ahead of
-    // the tree is what a Clear leaves when the host hands back the position it stored before it,
-    // or when the Clear reset the tree and failed to purge the ledger. Positions the tree holds
-    // are skipped below, and each subwallet still saves no note below its own scan position.
+    // before it reads anything new: it never starts past `tree_size`. A restored
+    // position is held to the tree's size already; this holds for any other. Positions the tree
+    // holds are skipped below, and each subwallet still saves no note below its own scan position.
     let scan_from = already_have.min(tree_size);
     let aligned_start = (scan_from / CHUNK_SIZE) * CHUNK_SIZE;
 
@@ -637,12 +642,19 @@ where
             let is_spent = store
                 .is_note_spent(*id, &nullifier)
                 .map_err(PlatformWalletError::shielded_store)?;
+            let held = store
+                .get_note(*id, &nullifier)
+                .map_err(PlatformWalletError::shielded_store)?;
             let shielded_note = super::store::ShieldedNote {
                 note_data,
                 position: d.position,
                 cmx: d.cmx,
                 nullifier,
-                block_height: d.block_height,
+                // Activity groups notes by height. A repeated scan proves them all at today's, and
+                // would hide a recovered note among the ones that already have an entry.
+                block_height: held
+                    .as_ref()
+                    .map_or(d.block_height, |note| note.block_height),
                 is_spent,
                 value,
             };
@@ -653,7 +665,9 @@ where
                 received_memos.entry(*id).or_default().insert(d.cmx, memo);
             }
             changeset.record_note(*id, shielded_note);
-            *per_subwallet_new_notes.entry(*id).or_default() += 1;
+            if held.is_none() {
+                *per_subwallet_new_notes.entry(*id).or_default() += 1;
+            }
         }
     }
 

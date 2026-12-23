@@ -6,7 +6,8 @@ use platform_value::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The top-level properties a create sets or a replace changes, as a permission decision
-/// judges them: compared as the document stores them, `$`-keys left out, and the properties
+/// judges them: compared as the document stores them, `$`-keys left out (a type with
+/// permissions declares no property under one, `validate_permissions` 0), and the properties
 /// whose value the writer does not choose left out: a top-level `generatedFrom` property,
 /// whether the write sends it or not, and any other property the platform filled in.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

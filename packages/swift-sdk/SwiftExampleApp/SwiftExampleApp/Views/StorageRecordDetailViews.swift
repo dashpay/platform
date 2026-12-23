@@ -1568,12 +1568,7 @@ struct PlatformAddressesSyncStateStorageDetailView: View {
     var body: some View {
         Form {
             Section("Scope") {
-                // `walletId` is the 32-byte unique scope key for this
-                // sync-state row. The current persistence layer writes a
-                // network-scoped key (one row per network) rather than a
-                // concrete wallet id, but the column name is preserved
-                // for schema compatibility — see model header doc.
-                FieldRow(label: "Scope Key (Hex)", value: hexString(record.walletId))
+                FieldRow(label: "Wallet ID", value: hexString(record.walletId))
             }
             Section("Sync Watermark") {
                 FieldRow(label: "Network", value: record.network.displayName)

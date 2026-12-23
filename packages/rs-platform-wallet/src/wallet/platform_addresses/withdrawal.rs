@@ -49,8 +49,8 @@ use dash_sdk::query_types::AddressInfo;
 ///
 /// Every per-input amount in [`inputs`](Self::inputs) is sized from the address's **authoritative
 /// on-chain balance** — the value [`plan_withdrawal`](PlatformAddressWallet::plan_withdrawal)
-/// fetches with `AddressInfo::fetch_many`, which is the SAME balance the spend path re-fetches and
-/// hard-checks in `fetch_inputs_with_nonce` before signing. The plan is therefore never built from
+/// fetches with `AddressInfo::fetch_many`; the AUTO spend path signs from that same read, with the
+/// nonces it returned, and reads nothing else before signing. The plan is therefore never built from
 /// the wallet's cached `address_credit_balance` (which a stale or racing sync could double or lag
 /// behind chain), so a preflight can never approve — nor the AUTO spend select — an input amount
 /// that exceeds what the address actually holds, which would otherwise fail with
@@ -228,8 +228,11 @@ impl PlatformAddressWallet {
                 let address_signer = NoStoredKeyAddressSigner::new(address_signer);
                 // Planning signs and sends nothing, so a failure there,
                 // including its balance read, is refused before dispatch.
-                let plan = self
-                    .plan_withdrawal(
+                // The transition is signed with the nonces from that same
+                // read: a second read after planning could fail too, and its
+                // failure would read as possibly sent.
+                let (plan, nonces) = self
+                    .plan_withdrawal_with_nonces(
                         account_index,
                         amount,
                         core_fee_per_byte,
@@ -240,9 +243,10 @@ impl PlatformAddressWallet {
                     .map_err(PlatformWalletError::before_dispatch)?;
                 self.ensure_no_pending_spend(plan.inputs.keys())?;
                 refuse_fee_above_limit(plan.estimated_fee, max_fee_credits)?;
+                let inputs = inputs_with_next_nonce(plan.inputs, &nonces)?;
                 self.sdk
-                    .withdraw_address_funds(
-                        plan.inputs,
+                    .withdraw_address_funds_with_nonce(
+                        inputs,
                         None,
                         plan.fee_strategy,
                         core_fee_per_byte,
@@ -354,6 +358,27 @@ impl PlatformAddressWallet {
         address_signer: &S,
         explicit_version: Option<&PlatformVersion>,
     ) -> WalletResult<WithdrawalPlan> {
+        self.plan_withdrawal_with_nonces(
+            account_index,
+            amount,
+            core_fee_per_byte,
+            address_signer,
+            explicit_version,
+        )
+        .await
+        .map(|(plan, _)| plan)
+    }
+
+    /// [`plan_withdrawal`](Self::plan_withdrawal), with the current nonce of
+    /// every funded address from the same balance read.
+    async fn plan_withdrawal_with_nonces<S: Signer<PlatformAddress>>(
+        &self,
+        account_index: u32,
+        amount: Option<Credits>,
+        core_fee_per_byte: u32,
+        address_signer: &S,
+        explicit_version: Option<&PlatformVersion>,
+    ) -> WalletResult<(WithdrawalPlan, BTreeMap<PlatformAddress, AddressNonce>)> {
         let (candidate_addresses, p2pqkh_key_types) = self
             .spendable_candidate_addresses(account_index, address_signer, explicit_version)
             .await?;
@@ -383,6 +408,7 @@ impl PlatformAddressWallet {
             explicit_version,
         )
         .await
+        .map(|(plan, _)| plan)
     }
 
     async fn plan_withdrawal_among(
@@ -392,7 +418,7 @@ impl PlatformAddressWallet {
         amount: Option<Credits>,
         core_fee_per_byte: u32,
         explicit_version: Option<&PlatformVersion>,
-    ) -> WalletResult<WithdrawalPlan> {
+    ) -> WalletResult<(WithdrawalPlan, BTreeMap<PlatformAddress, AddressNonce>)> {
         // The same rate `withdraw` submits for this input, so a preflight at 0
         // plans what the withdrawal at 0 pays.
         let core_fee_per_byte = core_fee_per_byte_or_default(core_fee_per_byte);
@@ -412,9 +438,15 @@ impl PlatformAddressWallet {
             .query
             .max_returned_elements as usize;
         let mut funded: Vec<(PlatformAddress, Credits)> = Vec::new();
+        let mut nonces = BTreeMap::new();
         for batch in address_lookup_batches(candidate_addresses, lookup_limit) {
             let on_chain: dash_sdk::query_types::AddressInfos =
                 AddressInfo::fetch_many(self.sdk.as_ref(), batch).await?;
+            nonces.extend(
+                on_chain
+                    .iter()
+                    .filter_map(|(address, info)| info.as_ref().map(|info| (*address, info.nonce))),
+            );
             funded.extend(
                 on_chain
                     .into_iter()
@@ -426,7 +458,7 @@ impl PlatformAddressWallet {
 
         let selected = select_withdrawable_inputs(funded, platform_version)?;
 
-        match amount {
+        let plan = match amount {
             None => reserve_withdrawal_fee_on_largest_input(
                 selected,
                 p2pqkh_key_types,
@@ -440,8 +472,31 @@ impl PlatformAddressWallet {
                 core_fee_per_byte,
                 platform_version,
             ),
-        }
+        }?;
+        Ok((plan, nonces))
     }
+}
+
+/// The plan's inputs with the nonce each must be signed with: one past the
+/// nonce the planning read returned.
+fn inputs_with_next_nonce(
+    inputs: BTreeMap<PlatformAddress, Credits>,
+    nonces: &BTreeMap<PlatformAddress, AddressNonce>,
+) -> WalletResult<BTreeMap<PlatformAddress, (AddressNonce, Credits)>> {
+    inputs
+        .into_iter()
+        .map(|(address, credits)| {
+            let next = nonces
+                .get(&address)
+                .and_then(|nonce| nonce.checked_add(1))
+                .ok_or_else(|| {
+                    PlatformWalletError::InvalidParameter(format!(
+                        "{address:?} has no nonce left to fund a withdrawal"
+                    ))
+                })?;
+            Ok((address, (next, credits)))
+        })
+        .collect()
 }
 
 fn select_withdrawable_inputs<I>(

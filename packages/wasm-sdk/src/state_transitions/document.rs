@@ -508,7 +508,8 @@ impl WasmSdk {
         apply_action_fee_agreement_option(&options, &mut settings)?;
         apply_signer_identity_option(&options, &mut settings)?;
         // A grantee's replace of a document still at the initial revision would be put as a
-        // create its owner signs: rs-sdk refuses it, as an invalid argument
+        // create, which only its owner signs. The put refuses it too, but only once the contract
+        // is fetched: rs-sdk says here which revision to correct, as an invalid argument
         ensure_a_replace_keeps_its_signer(
             &document,
             settings
@@ -630,10 +631,9 @@ impl WasmSdk {
     /// 3. Broadcasts and waits for confirmation
     ///
     /// @param options - Delete options including document (or document identifiers), identity key, and signer
-    /// @returns Promise that resolves when the document is deleted. For an indexOnly
-    ///          document type the proof shows the document's entry gone at the proof's
-    ///          block, not that this delete removed it: no stronger proof exists for
-    ///          such a document.
+    /// @returns Promise that resolves when the document is gone. The proof shows it gone
+    ///          at the proof's block, not that this delete removed it: an earlier delete,
+    ///          or a document that never existed, leaves the same proof.
     #[wasm_bindgen(js_name = "documentDelete")]
     pub async fn document_delete(
         &self,

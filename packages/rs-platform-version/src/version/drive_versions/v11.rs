@@ -80,9 +80,10 @@ use crate::version::drive_versions::{
 ///   `document_update_price_transition` 2 write a replace and a price update in the name of
 ///   the stored document's owner, its storage flags naming whoever holds its storage, and bump
 ///   the signer's nonce, for the writes document permissions grant to another identity. A write
-///   by the owner is written as before. `estimated_contract_fetch_cost` `Some(0)` (`None` in
-///   every earlier table) prices, without reading state, the fetch of a stored contract of the
-///   most it can take, which check tx reserves for each other contract a permission role reads.
+///   by the owner is written as before, its storage flags naming the owner, whoever held the
+///   storage. `estimated_contract_fetch_cost` `Some(0)` (`None` in every earlier table) prices,
+///   without reading state, the fetch of a stored contract of the most it can take, which check
+///   tx reserves for each other contract a permission role reads.
 /// * **Batch final state**: `prove_batch_state_transition` is `Some(0)`.
 ///   It and verifier generation 2 require a batch limit above one. The singleton
 ///   layout is the one `prove_state_transition` 1 introduced.

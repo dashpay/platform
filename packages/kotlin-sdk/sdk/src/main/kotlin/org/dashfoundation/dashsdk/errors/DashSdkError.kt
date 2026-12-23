@@ -463,6 +463,29 @@ sealed class DashSdkError(
         )
 
         /**
+         * Code 109: Platform refused the invitation claim because the
+         * voucher, holding [amountDuffs], does not pay for the identity it
+         * would create, which needs [requiredDuffs] (both Platform's
+         * figures). Platform charges nothing for this refusal and does not
+         * consume the voucher. An earlier attempt may have reduced its balance.
+         * The invitee needs a larger one. Rust classes the refusal as
+         * [PaymentDelivery.MAYBE_SENT], as every refusal a node answers is.
+         * Both figures come from the native message, the stable JSON
+         * `{"amountDuffs":<u64>,"requiredDuffs":<u64>}`; a message that does
+         * not decode maps to [Generic] with code 109.
+         * ← Swift `PlatformWalletError.invitationVoucherTooSmall`.
+         */
+        class InvitationVoucherTooSmall(
+            val amountDuffs: ULong,
+            val requiredDuffs: ULong,
+            cause: Throwable? = null,
+        ) : PlatformWallet(
+            "The invitation holds $amountDuffs duffs, but the identity it would create needs " +
+                "$requiredDuffs duffs. This attempt did not consume the invitation.",
+            cause,
+        )
+
+        /**
          * Code 65: the invitation claim could not verify Platform's answers
          * yet. Nothing was broadcast; retry once synced (Rust classes it
          * [PaymentDelivery.NOT_SENT] and retryable).
@@ -504,7 +527,7 @@ sealed class DashSdkError(
          * next shielded sync checkpoints the tree. For a token pool note, a sync
          * gets past it only when its scan reads the missing positions; a gap
          * before the point the scan resumes from returns this after every sync
-         * until a scan starts at or before it (a shielded Clear restarts the
+         * until a scan starts at or before it (a wallet resync restarts the
          * scan from position 0). The message is the wallet's diagnostic, which
          * says how to get past it, with no "try again shortly" prefix. Only
          * those cases: a store that cannot produce the path arrives as the
@@ -1153,23 +1176,6 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
-         * `ErrorShieldedOperationInProgress` (native code 84). A shielded
-         * Clear was refused because a shielded operation is in flight on the
-         * wallet manager: a bind, an account being added, a token pool
-         * transfer or unshield, a DashPay profile write, a tip address
-         * preparation, or another Clear. Rust does not make Clear wait for
-         * it. Clear returned at once and changed nothing (the sync loop keeps
-         * running, no registration, note or tree leaf was touched), so the
-         * host keeps its Room rows and offers Clear again once the operation
-         * has finished. The SDK's own lifecycle guard raises it too, before
-         * Rust is asked: that one carries no payment class ([delivery] `null`,
-         * not [isRetryable]), since the class and retry are Rust's to give.
-         * ← Swift `PlatformWalletError.shieldedOperationInProgress`.
-         */
-        class ShieldedOperationInProgress(message: String, cause: Throwable? = null) :
-            PlatformWallet(message, cause)
-
-        /**
          * `ErrorShieldedTipPending` (native code 85). A shielded tip was
          * refused before anything was built or sent: another tip from this
          * wallet is being sent, or an earlier shielded payment to the same
@@ -1199,10 +1205,9 @@ sealed class DashSdkError(
         /**
          * `ErrorShieldedBalanceBusy` (native code 87). A local shielded
          * balance read did not finish within its wait budget (the wallet's
-         * state or its shielded store was held, by a scan for instance), or
-         * a shielded Clear was running. Nothing failed and nothing changed:
-         * keep the last state shown and read again later.
-         * The only error of `shieldedIdentityBalance` that means retry.
+         * state or its shielded store was held, by a scan for instance).
+         * Nothing failed and nothing changed: keep the last state shown and
+         * read again later. The only error of `shieldedIdentityBalance` that means retry.
          * ← Swift `PlatformWalletError.shieldedBalanceBusy`.
          */
         class ShieldedBalanceBusy(message: String, cause: Throwable? = null) :
@@ -1739,7 +1744,6 @@ sealed class DashSdkError(
             80 -> PlatformWallet.IdentityLookupFailed(message, cause) // ErrorIdentityLookupFailed
             81 -> PlatformWallet.NetworkProtocolVersionUnsupported(message, cause) // ErrorNetworkProtocolVersionUnsupported
             83 -> PlatformWallet.BalanceHistoryInconsistentHeights(message, cause) // ErrorBalanceHistoryInconsistentHeights
-            84 -> PlatformWallet.ShieldedOperationInProgress(message, cause) // ErrorShieldedOperationInProgress
             85 -> PlatformWallet.ShieldedTipPending(message, cause) // ErrorShieldedTipPending
             86 -> PlatformWallet.ShieldedTipRecipientMismatch(message, cause) // ErrorShieldedTipRecipientMismatch
             87 -> PlatformWallet.ShieldedBalanceBusy(message, cause) // ErrorShieldedBalanceBusy
@@ -1772,6 +1776,17 @@ sealed class DashSdkError(
                     PlatformWallet.IdentityUpdateKeysAlreadyHeld(
                         identityId = detail.requiredString("identityId"),
                         keyIds = detail.requiredU32List("keyIds"),
+                        cause = cause,
+                    )
+                }.getOrNull()
+            } ?: PlatformWallet.Generic(code, message, cause)
+            // ErrorInvitationVoucherTooSmall: 108 is held by an open branch
+            // (ERROR_CODE_REGISTRY.md).
+            109 -> parseErrorDetail(message)?.let { detail ->
+                runCatching {
+                    PlatformWallet.InvitationVoucherTooSmall(
+                        amountDuffs = detail.requiredULong("amountDuffs"),
+                        requiredDuffs = detail.requiredULong("requiredDuffs"),
                         cause = cause,
                     )
                 }.getOrNull()

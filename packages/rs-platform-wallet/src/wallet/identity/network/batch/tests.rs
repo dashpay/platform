@@ -14,9 +14,6 @@ use dash_sdk::query_types::ExtendedEpochInfos;
 use dpp::block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo};
 use dash_sdk::dapi_client::transport::{TransportError, TransportRequest};
 use dash_sdk::dapi_client::{DapiClientError, DumpData, ExecutionError, ExecutionResponse};
-use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_request::{
-    Version as WaitRequestVersion, WaitForStateTransitionResultRequestV1,
-};
 use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
     wait_for_state_transition_result_response_v1::{
         Error as WaitError, Result as WaitResult, TransactionReceipt,
@@ -38,13 +35,14 @@ use dash_sdk::dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, GetBlocksRequest,
     GetBlocksResponse, GetRecentStateTransitionStatusRequest,
     GetRecentStateTransitionStatusResponse, ResponseMetadata,
-    WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
+    WaitForStateTransitionResultResponse,
 };
 use dash_sdk::dapi_grpc::tonic::{Code, Status};
 use dash_sdk::platform::transition::batch::{
     BatchAttempt, BatchBuilder, BatchBundleSigner, BatchError, BatchItem, BundleSignatures,
     DocumentAction, SplitBatchTransport, VerifiedTransactionReceipt,
 };
+use dash_sdk::platform::transition::broadcast::default_wait_request;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::query_types::{IdentityBalance, IdentityContractNonceFetcher};
 use dash_sdk::{Error, Sdk, SdkBuilder};
@@ -351,16 +349,9 @@ impl Answers {
         attempt: &RawStateTransition,
         answer: WaitForStateTransitionResultResponseV1,
     ) -> &Self {
-        let request = WaitForStateTransitionResultRequest {
-            version: Some(WaitRequestVersion::V1(
-                WaitForStateTransitionResultRequestV1 {
-                    state_transition_hash: attempt.id().to_vec(),
-                    prove: true,
-                    request_user_balance: false,
-                    prove_state_before_block: false,
-                },
-            )),
-        };
+        // The wait the SDK sends for the batch's version, so this fixture follows the SDK's
+        // request and not a copy of it
+        let request = default_wait_request(attempt.id(), batch_version());
         let answer: WaitForStateTransitionResultResponse = answer.into();
         self.save(&request, &Ok(response(answer)));
         self

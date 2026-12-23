@@ -20,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 178;
+const VARIANT_COUNT: usize = 179;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -146,7 +146,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::TokenConfigurationUnavailable { .. } => 118,
         E::TokenShieldedInsufficientBalance { .. } => 119,
         E::TokenShieldedPoolSpendPending { .. } => 120,
-        E::ShieldedOperationInProgress => 121,
+        E::KeyExchangeSigningCutOffStale { .. } => 121,
         E::InvitationClaimedByThisWallet { .. } => 122,
         E::InvitationAlreadyClaimed { .. } => 123,
         E::InvitationKeysAlreadyRegistered { .. } => 124,
@@ -202,7 +202,8 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::PendingOperationNotAbandoned { .. } => 174,
         E::AddressFeeAboveLimit { .. } => 175,
         E::KeyExchangeSigningTurnedOff { .. } => 176,
-        E::KeyExchangeSigningCutOffStale { .. } => 177,
+        E::InvitationVoucherTooSmall { .. } => 177,
+        E::NewIdentityKeysRefused(_) => 178,
     }
 }
 
@@ -256,6 +257,7 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             },
             NotSent,
         ),
+        (E::NewIdentityKeysRefused(s()), NotSent),
         (
             E::NewIdentityClassicalDashPayKeys {
                 key_ids: vec![4, 5],
@@ -869,7 +871,6 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             NotSent,
         ),
         (E::TokenShieldedPoolSpendPending { token_id: id() }, NotSent),
-        (E::ShieldedOperationInProgress, NotSent),
         (
             E::InvitationClaimedByThisWallet { identity_id: id() },
             MaybeSent,
@@ -886,6 +887,14 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             E::InvitationKeysAlreadyRegistered {
                 identity_id: None,
                 rejection: Some(dash_sdk::Error::Generic(s())),
+            },
+            MaybeSent,
+        ),
+        (
+            E::InvitationVoucherTooSmall {
+                amount_duffs: 1,
+                required_duffs: 2,
+                rejection: dash_sdk::Error::Generic(s()),
             },
             MaybeSent,
         ),
@@ -1033,7 +1042,6 @@ fn retryable_when_not_sent(error: &PlatformWalletError) -> bool {
             | PlatformWalletError::BalanceHistoryInconsistentHeights { .. }
             | PlatformWalletError::ShieldedBalanceBusy
             | PlatformWalletError::PlatformAddressStateBusy
-            | PlatformWalletError::ShieldedOperationInProgress
             | PlatformWalletError::TokenConfigurationUnavailable { .. }
             | PlatformWalletError::ShieldedSpendNotExecuted { .. }
             // A key exchange's reads: a node that was behind, buckets not

@@ -108,7 +108,8 @@ struct PendingOperationsView: View {
     static let abandonWarning =
         "This is not a cancel. The operation was handed to the network, or may have been: "
         + "it may already have executed, and it may still execute later. "
-        + "Stopping only makes the wallet forget it and frees the addresses it holds. "
+        + "Stopping only makes the wallet forget it and stop holding the addresses or the "
+        + "identity it spends from. "
         + "It does not make sending again safe: if the operation executed, or executes later, "
         + "a new one can execute too, and you would pay twice. "
         + "Check the balance before you send again."
@@ -175,6 +176,8 @@ struct PendingOperationsView: View {
         switch kind {
         case .identityTopUpFromAddresses(let identityId):
             return "Identity top-up from addresses → \(identityId.toBase58String().prefix(8))…"
+        case .identityCreditWithdrawal(let identityId):
+            return "Identity credit withdrawal ← \(identityId.toBase58String().prefix(8))…"
         case .unknown(let tag):
             return "Unknown operation (kind \(tag))"
         }

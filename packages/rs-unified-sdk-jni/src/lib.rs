@@ -78,6 +78,7 @@ mod transition;
 mod tx_decode;
 #[cfg(feature = "test-hooks")]
 mod verdict_round_test_hook;
+mod wait_result;
 mod wallet_dpns_names;
 mod wallet_drain;
 mod wallet_manager;

@@ -48,11 +48,8 @@ pub trait PlatformEventHandler: EventHandler {
     /// Fired after each [`ShieldedSyncManager`] pass completes, including passes that produced no
     /// updates or skipped every wallet because none had a bound shielded sub-wallet yet.
     ///
-    /// Called from inside the pass, before it counts as finished, so a stop or a Clear that drains
-    /// the pass waits for this to return: hand the event on and return. Do not wait here for a
-    /// shielded operation (a bind, an added account, a transfer): during a Clear it waits for the
-    /// Clear while the Clear waits for this handler, until `PlatformWalletManager::clear_shielded`
-    /// returns `ShutdownIncomplete` with the sync loop stopped.
+    /// Called from inside the pass, before it counts as finished, so a stop that drains the pass
+    /// waits for this to return: hand the event on and return.
     ///
     /// [`ShieldedSyncManager`]: crate::manager::shielded_sync::ShieldedSyncManager
     #[cfg(feature = "shielded")]
@@ -63,7 +60,7 @@ pub trait PlatformEventHandler: EventHandler {
     ///
     /// Called from inside the pass, like
     /// [`on_shielded_sync_completed`](Self::on_shielded_sync_completed): hand the event on and
-    /// return, and do not wait here for a shielded operation, for the reason given there.
+    /// return.
     #[cfg(feature = "shielded")]
     fn on_shielded_sync_progress(&self, _cumulative_scanned: u64, _block_height: u64) {}
 
@@ -72,7 +69,7 @@ pub trait PlatformEventHandler: EventHandler {
     ///
     /// Called from inside the pass, like
     /// [`on_shielded_sync_completed`](Self::on_shielded_sync_completed): hand the event on and
-    /// return, and do not wait here for a shielded operation, for the reason given there.
+    /// return.
     #[cfg(feature = "shielded")]
     fn on_shielded_tree_progress(&self, _leaves_committed: u64, _total_target: u64) {}
 
