@@ -260,6 +260,9 @@
     "platform_wallet_manager_state_transition_watch_is_streaming": "packages/rs-platform-wallet-ffi/src/state_transition_watch.rs",
     "platform_wallet_manager_state_transition_watch_set_stream_platform_addresses": "packages/rs-platform-wallet-ffi/src/state_transition_watch.rs",
     "platform_wallet_manager_state_transition_watch_streams_platform_addresses": "packages/rs-platform-wallet-ffi/src/state_transition_watch.rs",
+    "platform_wallet_review_app_transition": "packages/rs-platform-wallet-ffi/src/app_transition.rs",
+    "platform_wallet_sign_app_transition": "packages/rs-platform-wallet-ffi/src/app_transition.rs",
+    "platform_wallet_submit_app_transition": "packages/rs-platform-wallet-ffi/src/app_transition.rs",
     "platform_wallet_manager_create_with_sdk_and_options": "packages/rs-platform-wallet-ffi/src/manager.rs",
     "platform_wallet_manager_pending_operations": "packages/rs-platform-wallet-ffi/src/pending_operations.rs",
     "platform_wallet_manager_abandon_pending_operation": "packages/rs-platform-wallet-ffi/src/pending_operations.rs",
@@ -9693,6 +9696,81 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest.kt",
           "id": "should_round_trip_opaque_transition_pairs_and_keep_the_native_id",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "transition.app_signing",
+      "title": "Review, sign and submit a state transition an app built (App Connect dashpay://sign)",
+      "area": "correctness",
+      "shared_apis": [
+        "platform_wallet_review_app_transition",
+        "platform_wallet_sign_app_transition",
+        "platform_wallet_submit_app_transition"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": null
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": null
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/AppTransitionTests.swift",
+          "id": "testShouldReadEachRefusalStatus",
+          "command": "swift test --package-path packages/swift-sdk --filter AppTransitionTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/AppTransitionTests.swift",
+          "id": "testShouldReadEachOutcomeAndAnUnknownOneAsPending",
+          "command": "swift test --package-path packages/swift-sdk --filter AppTransitionTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/identity/AppTransitionCodecTest.kt",
+          "id": "should throw each refusal as its own exception",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/identity/AppTransitionCodecTest.kt",
+          "id": "should report an outcome it cannot read as pending",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/app_transition/tests.rs",
+          "id": "should_review_and_sign_the_vector_as_published",
+          "command": "cargo test -p platform-wallet --lib app_transition",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/app_transition/tests.rs",
+          "id": "should_look_up_a_refusal_when_a_copy_may_have_been_sent",
+          "command": "cargo test -p platform-wallet --lib app_transition",
           "covers_restart": false
         }
       ]

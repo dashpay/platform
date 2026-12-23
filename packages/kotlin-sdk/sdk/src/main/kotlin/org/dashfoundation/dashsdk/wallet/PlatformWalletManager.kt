@@ -1170,6 +1170,13 @@ class PlatformWalletManager(
         org.dashfoundation.dashsdk.identity.IdentityUpdates(teardownGate) { signerHandle }
 
     /**
+     * Review, sign and submit a state transition an app built (App Connect
+     * `dashpay://sign`), signed by this manager's signer. ← `AppTransition.swift`.
+     */
+    val appTransitions: org.dashfoundation.dashsdk.identity.AppTransitions =
+        org.dashfoundation.dashsdk.identity.AppTransitions(teardownGate) { signerHandle }
+
+    /**
      * Document purchase + set-price bridge — the document state-transition
      * slice of `ManagedPlatformWallet.swift` (driven by Swift
      * `DocumentWithPriceView`). Stateless; callers thread the wallet handle +

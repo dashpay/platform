@@ -353,7 +353,7 @@ impl IdentityWallet {
 /// another representation (Drive indexes an identity's keys by that hash, so an
 /// `ECDSA_HASH160` key carrying the hash of a held `ECDSA_SECP256K1` key is the same key), as
 /// [`PlatformWalletError::IdentityUpdateKeysAlreadyHeld`], made before anything was sent.
-fn refuse_keys_the_identity_already_holds(
+pub(super) fn refuse_keys_the_identity_already_holds(
     identity: &Identity,
     add_public_keys: &[IdentityPublicKey],
 ) -> WalletResult<()> {
@@ -406,7 +406,7 @@ fn refuse_keys_the_identity_already_holds(
 ///
 /// Before protocol version 16 no key is a temporary classical key and the structure check is
 /// the earlier one, so nothing is refused there that the network takes.
-fn refuse_added_keys_the_network_refuses(
+pub(super) fn refuse_added_keys_the_network_refuses(
     add_public_keys: &[IdentityPublicKey],
     proved_time: Option<TimestampMillis>,
     platform_version: &PlatformVersion,
