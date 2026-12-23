@@ -618,9 +618,10 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// destination script, so this needs no Core address and touches no receive
     /// pool. It does, however, issue **one DAPI proof query**
     /// (`AddressInfo::fetch_many`) to read the account's authoritative on-chain
-    /// balances — the SAME balances the spend path re-fetches and hard-checks —
-    /// so the gate can never approve what the spend then rejects, even when the
-    /// wallet's cached balance is stale or doubled. Because it makes a network
+    /// balances — the same query the spend path makes again, plans from, and
+    /// signs with no further read — so the gate can never approve what the
+    /// spend then rejects, even when the wallet's cached balance is stale or
+    /// doubled. Because it makes a network
     /// round trip and verifies a GroveDB proof, it **must not run on the main
     /// actor**; this method is `async` and dispatches the FFI call onto a
     /// detached task. Callers driving it from input changes (account/fee
