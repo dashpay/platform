@@ -41,15 +41,18 @@
 //! - While it is open, the host still refuses an insert with its intent key
 //!   or one of its gate keys, by the row's plain fields, and names it.
 //! - Its gates are in those plain fields only, so a question about a gate
-//!   ([`OutboxStore::gate_holder`]) is answered as held by that row, whatever
-//!   the gate: a spend that asks first is refused until the row is gone.
+//!   ([`OutboxStore::gate_holder`]) is refused as
+//!   [`OutboxStoreError::Unreadable`] with that row's id, whatever the
+//!   gate: a spend that asks first is refused until the row is gone.
 //! - It is listed as open and unreadable, with no kind and no times, and
 //!   abandoning it removes the row: there is no layout to write it back
 //!   closed in. Its bytes may be on the network, as with any abandoned
 //!   operation.
-//! - A body too short to say which row it is cannot be listed or abandoned;
-//!   removing the wallet removes it. A closed row whose body does not decode
-//!   holds nothing and is left out.
+//! - A body too short to say which row it is cannot be listed or abandoned.
+//!   While such a row is open, the wallet's list and a question about a
+//!   gate fail instead of leaving it out; inserts are still taken, and
+//!   removing the wallet removes it. A closed row whose body does not
+//!   decode holds nothing and is left out.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -523,6 +526,14 @@ fn host(error: String) -> OutboxStoreError {
     OutboxStoreError::Storage(error)
 }
 
+/// The answer to a question that an open row whose body does not even say
+/// which row it is leaves without a true answer.
+fn unnamed_open_row() -> OutboxStoreError {
+    OutboxStoreError::Storage(
+        "an open pending operation is stored in a form this build cannot read".to_string(),
+    )
+}
+
 /// The rows of a wallet, as far as this build reads them.
 #[derive(Default)]
 struct Listing {
@@ -872,6 +883,11 @@ impl OutboxStore for HostOutboxStore {
     fn summaries(&self, wallet_id: WalletId) -> Result<Vec<OperationSummary>, OutboxStoreError> {
         let _adapter = self.lock()?;
         let listing = self.records(wallet_id, false)?;
+        // A list that left out an open row would read as a wallet with
+        // nothing pending.
+        if listing.unnamed_open {
+            return Err(unnamed_open_row());
+        }
         // Their times are not known, so they are listed first, by id.
         Ok(listing
             .undecoded_open
@@ -926,14 +942,16 @@ impl OutboxStore for HostOutboxStore {
         }
         // The gates of an open row whose body does not decode are in the
         // host's plain fields, which it compares on an insert and does not
-        // hand back. So such a row is answered as holding whatever is asked
-        // about: a gate shown free here could be one it holds.
-        match (gates.first(), open.undecoded_open.first()) {
-            (Some(gate), Some(by)) => Ok(Some((*gate, *by))),
-            (Some(_), None) if open.unnamed_open => Err(OutboxStoreError::Storage(
-                "an open pending operation is stored in a form this build cannot read".to_string(),
-            )),
-            _ => Ok(None),
+        // hand back. A gate shown free here could be one such a row holds,
+        // and naming the row as its holder would claim what is not known,
+        // so the question is refused, with the row's id where it has one.
+        if gates.is_empty() {
+            return Ok(None);
+        }
+        match open.undecoded_open.first() {
+            Some(id) => Err(OutboxStoreError::Unreadable(*id)),
+            None if open.unnamed_open => Err(unnamed_open_row()),
+            None => Ok(None),
         }
     }
 

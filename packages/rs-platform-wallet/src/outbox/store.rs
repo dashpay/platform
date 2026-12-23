@@ -214,7 +214,9 @@ pub trait OutboxStore: Send + Sync + 'static {
     /// cannot read: those are listed by their plain values, with
     /// [`OperationSummary::readable`] false. An open record the store cannot
     /// decode at all is listed first, with its id and its wallet's id as
-    /// its only values: no kind, no state, and zero for its times.
+    /// its only values: no kind, no state, and zero for its times. A store
+    /// that cannot tell even the id of an open record fails the call rather
+    /// than leave the record out.
     fn summaries(&self, wallet_id: WalletId) -> Result<Vec<OperationSummary>, OutboxStoreError>;
 
     /// The operation with this id, open or closed.
@@ -228,8 +230,10 @@ pub trait OutboxStore: Send + Sync + 'static {
     ) -> Result<Vec<PendingOperation>, OutboxStoreError>;
 
     /// The first of `gates` an open operation of the wallet holds, and that
-    /// operation. An open record whose gates the store cannot tell is
-    /// answered as holding the first of `gates`.
+    /// operation. While the wallet has an open record whose gates the store
+    /// cannot tell, and no readable operation holds one of `gates`, the
+    /// answer is [`OutboxStoreError::Unreadable`] with that record's id: the
+    /// gates are neither free nor known to be held.
     fn gate_holder(
         &self,
         wallet_id: WalletId,

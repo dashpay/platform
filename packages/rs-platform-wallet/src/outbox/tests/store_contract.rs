@@ -199,10 +199,10 @@ fn should_keep_recording_beside_an_open_row_of_a_version_it_does_not_read() {
 }
 
 /// The gates of a row whose body does not decode are known to the host
-/// alone, so a question about any gate is answered as held by that row
-/// rather than as free.
+/// alone, so a question about a gate no readable operation holds is
+/// refused, naming that row, rather than answered as free.
 #[test]
-fn should_answer_every_gate_as_held_by_an_open_row_it_cannot_decode() {
+fn should_refuse_a_gate_question_beside_an_open_row_it_cannot_decode() {
     let rows = Arc::new(MemoryRows::default());
     let store = HostOutboxStore::new(Arc::clone(&rows) as Arc<dyn OperationRowStore>);
     let id = dispatched(&store, WALLET, probe(Attribution::Unknown));
@@ -220,12 +220,10 @@ fn should_answer_every_gate_as_held_by_an_open_row_it_cannot_decode() {
         store.gate_holder(WALLET, &[gate(5)]).expect("holder"),
         Some((gate(5), readable))
     );
-    assert_eq!(
-        store
-            .gate_holder(WALLET, &[gate(9), gate(1)])
-            .expect("holder"),
-        Some((gate(9), id))
-    );
+    assert!(matches!(
+        store.gate_holder(WALLET, &[gate(9), gate(1)]),
+        Err(OutboxStoreError::Unreadable(unread)) if unread == id
+    ));
     assert_eq!(store.gate_holder(WALLET, &[]).expect("holder"), None);
     assert_eq!(
         store.gate_holder(OTHER_WALLET, &[gate(1)]).expect("holder"),
@@ -273,8 +271,8 @@ fn should_remove_an_open_row_it_cannot_decode_when_it_is_abandoned() {
 
 /// An open row whose body is too short to say which row it is cannot be
 /// listed or given up on. It still holds only its own intent key and gates
-/// for an insert; a question about a gate fails instead of showing the gate
-/// as free; removing the wallet removes the row.
+/// for an insert; the list and a question about a gate fail instead of
+/// leaving it out; removing the wallet removes the row.
 #[test]
 fn should_keep_recording_beside_an_open_row_whose_body_names_no_row() {
     let rows = Arc::new(MemoryRows::default());
@@ -283,7 +281,10 @@ fn should_keep_recording_beside_an_open_row_whose_body_names_no_row() {
 
     rows.truncate_body(id.0);
 
-    assert!(store.summaries(WALLET).expect("listed").is_empty());
+    assert!(matches!(
+        store.summaries(WALLET),
+        Err(OutboxStoreError::Storage(_))
+    ));
     assert!(store.open_operations(WALLET).expect("listed").is_empty());
     assert!(matches!(
         store.gate_holder(WALLET, &[gate(1)]),
