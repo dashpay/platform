@@ -336,7 +336,7 @@ Limits the moderators' deletion to a window after a document's last change. Once
 ### How it works
 
 - The window is measured from the document's `$updatedAt`, or from its `$createdAt` on a type that does not record `$updatedAt`. A deletion at exactly that time plus the window still passes; after it, every moderator is refused, the contract owner included. On a type that sets [`deleteSettled`](#moderatorabilitiesdeletesettled), the seated team may still delete it together.
-- A replace or a price update moves `$updatedAt`, so it opens the window again, also when it changes nothing. It does so whoever signs it: on a type with [`permissions`](permissions.md#moderation) that may be an identity other than the owner. A transfer, a purchase or a moderator's [field change](moderator-abilities.md#changefields) does not move it.
+- A replace or a price update moves `$updatedAt` where the type records it, so it opens the window again, also when it changes nothing. It does so whoever signs it: on a type with [`permissions`](permissions.md#moderation) that may be an identity other than the owner. A transfer, a purchase or a moderator's [field change](moderator-abilities.md#changefields) does not move it. A window measured from `$createdAt` never opens again.
 - A restored document comes back with its old `$updatedAt`, so it may already be settled.
 - The window says nothing about the document's own owner, whose deletion `canBeDeleted` rules at any age.
 
