@@ -3,6 +3,7 @@ use crate::error::payment_delivery_tests::table;
 use crate::test_support::prelude::*;
 use dashcore::Txid;
 use std::collections::HashSet;
+use std::mem::discriminant;
 
 #[test]
 fn should_read_a_resume_refusal_through_the_payment_class_wrappers() {
@@ -43,7 +44,7 @@ fn should_refuse_a_resume_for_exactly_the_listed_variants() {
         );
         assert_eq!(refuses_resume(&error), expected, "{error:?}");
         if expected {
-            refusing.insert(std::mem::discriminant(&error));
+            refusing.insert(discriminant(&error));
         }
     }
     assert_eq!(refusing.len(), 9);
