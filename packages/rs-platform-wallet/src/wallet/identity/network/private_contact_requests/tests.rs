@@ -396,6 +396,9 @@ async fn wallet(
     wallet_on(Arc::new(NoPersistence), phrase, own, known, entries).await
 }
 
+/// [`wallet_at`] at protocol version 15, the last whose DashPay takes a new `contactRequest`
+/// and a new `privateContactRequest`: from 16 the contract closes both, and the wallet refuses
+/// to send either.
 async fn wallet_on<P: PlatformWalletPersistence + 'static>(
     persistence: Arc<P>,
     phrase: &str,
@@ -403,16 +406,7 @@ async fn wallet_on<P: PlatformWalletPersistence + 'static>(
     known: &[&Identity],
     entries: Vec<Vec<u8>>,
 ) -> (PlatformWalletManager<P>, Arc<PlatformWallet>) {
-    wallet_at(
-        persistence,
-        phrase,
-        own,
-        known,
-        entries,
-        PlatformVersion::latest(),
-        None,
-    )
-    .await
+    wallet_at(persistence, phrase, own, known, entries, classical(), None).await
 }
 
 async fn wallet_at<P: PlatformWalletPersistence + 'static>(
@@ -626,7 +620,7 @@ async fn should_hold_an_identity_reloaded_marking_an_unresolved_private_payment(
         let kept = Arc::new(scan_state_snapshot(&before, &alice.id(), true).await);
 
         let manager = PlatformWalletManager::new(
-            Arc::new(dashpay_sdk(&[&alice, &bob], vec![], PlatformVersion::latest(), None).await),
+            Arc::new(dashpay_sdk(&[&alice, &bob], vec![], classical(), None).await),
             Arc::clone(&kept),
             Arc::new(NoopEventHandler),
         );
@@ -1447,7 +1441,7 @@ async fn should_not_hold_an_identity_reloaded_with_its_marker_cleared() {
     let (_before_manager, before) = alice_with(&alice, &bob).await;
     let kept = Arc::new(scan_state_snapshot(&before, &alice.id(), false).await);
     let manager = PlatformWalletManager::new(
-        Arc::new(dashpay_sdk(&[&alice, &bob], vec![], PlatformVersion::latest(), None).await),
+        Arc::new(dashpay_sdk(&[&alice, &bob], vec![], classical(), None).await),
         Arc::clone(&kept),
         Arc::new(NoopEventHandler),
     );
@@ -1608,7 +1602,7 @@ async fn should_keep_a_restored_hold_for_a_backend_that_no_longer_attests_the_sc
     let mut kept = scan_state_snapshot(&before, &alice.id(), true).await;
     kept.capabilities = PersistenceCapabilities::NONE;
     let manager = PlatformWalletManager::new(
-        Arc::new(dashpay_sdk(&[&alice, &bob], vec![], PlatformVersion::latest(), None).await),
+        Arc::new(dashpay_sdk(&[&alice, &bob], vec![], classical(), None).await),
         Arc::new(kept),
         Arc::new(NoopEventHandler),
     );
@@ -1729,7 +1723,7 @@ async fn should_make_a_private_payment_s_marker_durable_before_paying() {
     let unresolved = last_marker(&buffered.durable.lock().unwrap(), &alice.id()) == Some(true);
     let kept = Arc::new(scan_state_snapshot(&alice_wallet, &alice.id(), unresolved).await);
     let manager = PlatformWalletManager::new(
-        Arc::new(dashpay_sdk(&[&alice, &bob], vec![], PlatformVersion::latest(), None).await),
+        Arc::new(dashpay_sdk(&[&alice, &bob], vec![], classical(), None).await),
         kept,
         Arc::new(NoopEventHandler),
     );
@@ -1923,9 +1917,7 @@ async fn should_hold_a_pair_from_its_journal_when_its_saved_payment_does_not_rea
 
         for relaunch in 0..2 {
             let restarted_manager = PlatformWalletManager::new(
-                Arc::new(
-                    dashpay_sdk(&[&alice, &bob], vec![], PlatformVersion::latest(), None).await,
-                ),
+                Arc::new(dashpay_sdk(&[&alice, &bob], vec![], classical(), None).await),
                 Arc::clone(&kept),
                 Arc::new(NoopEventHandler),
             );
@@ -5288,7 +5280,7 @@ async fn alice_bound_at_her_slot() -> (
 }
 
 /// A signer that, the first time it signs, binds Bob's seed's keys as the keys of Alice's identity
-/// shielded account, as a Clear and a bind with another seed would while the request is signed:
+/// shielded account, as a bind with another seed would while the request is signed:
 /// after the address is derived and before the request leaves the wallet.
 #[cfg(feature = "shielded")]
 struct RekeyingSigner {
@@ -5457,7 +5449,7 @@ async fn should_refuse_a_private_request_whose_address_keys_were_replaced_before
 
 #[cfg(feature = "shielded")]
 #[tokio::test]
-async fn should_refuse_a_clear_while_a_private_contact_request_is_paid_for_from_the_pool() {
+async fn should_hold_removal_while_a_private_contact_request_is_paid_for_from_the_pool() {
     use dpp::shielded::builder::OrchardProver;
     use grovedb_commitment_tree::ProvingKey;
 
@@ -5507,26 +5499,18 @@ async fn should_refuse_a_clear_while_a_private_contact_request_is_paid_for_from_
         NoProver,
     ));
     let deadline = tokio::time::Instant::now() + REACHED;
-    while !coordinator.has_admitted_operation() {
+    while !pending_to(&alice_wallet, ALICE, &bob).await {
         assert!(tokio::time::Instant::now() < deadline);
         if let Ok(sent) = tokio::time::timeout(Duration::from_millis(5), &mut send).await {
             panic!("the send returned before its payment was admitted: {sent:?}");
         }
     }
-    assert!(pending_to(&alice_wallet, ALICE, &bob).await);
     assert!(tokio::time::timeout(
         Duration::from_millis(100),
         alice_wallet.generation().teardown_guard(),
     )
     .await
     .is_err());
-    let refused = tokio::time::timeout(REACHED, coordinator.clear())
-        .await
-        .unwrap();
-    assert_matches!(
-        refused,
-        Err(PlatformWalletError::ShieldedOperationInProgress)
-    );
 
     let mut bind = Box::pin(futures::future::maybe_done(alice_wallet.bind_shielded(
         &alice_seed,
@@ -5557,8 +5541,6 @@ async fn should_refuse_a_clear_while_a_private_contact_request_is_paid_for_from_
     bind.as_mut().take_output().unwrap().unwrap();
     removed.unwrap();
     assert!(!coordinator.registered_wallets().await.contains(&wallet_id));
-    assert!(!coordinator.has_admitted_operation());
-    coordinator.clear().await.unwrap();
 }
 
 #[cfg(feature = "shielded")]
@@ -5859,7 +5841,7 @@ async fn should_keep_no_scan_state_for_a_backend_without_atomic_changesets() {
         1
     );
     let manager = PlatformWalletManager::new(
-        Arc::new(dashpay_sdk(&[&alice, &bob], vec![], PlatformVersion::latest(), None).await),
+        Arc::new(dashpay_sdk(&[&alice, &bob], vec![], classical(), None).await),
         Arc::new(kept),
         Arc::new(NoopEventHandler),
     );
@@ -8186,7 +8168,7 @@ async fn should_hold_the_journaled_pairs_of_a_wallet_re_created_under_its_id() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tree.sqlite");
         let manager = PlatformWalletManager::new(
-            Arc::new(dashpay_sdk(&[&alice, &bob], vec![], PlatformVersion::latest(), None).await),
+            Arc::new(dashpay_sdk(&[&alice, &bob], vec![], classical(), None).await),
             Arc::new(NoPersistence),
             Arc::new(NoopEventHandler),
         );
@@ -8302,7 +8284,7 @@ async fn manager_on<P: PlatformWalletPersistence + 'static>(
 ) -> PlatformWalletManager<P> {
     let (alice, bob) = (identity(ALICE_PHRASE, ALICE), identity(BOB_PHRASE, BOB));
     PlatformWalletManager::new(
-        Arc::new(dashpay_sdk(&[&alice, &bob], vec![], PlatformVersion::latest(), None).await),
+        Arc::new(dashpay_sdk(&[&alice, &bob], vec![], classical(), None).await),
         persistence,
         Arc::new(NoopEventHandler),
     )
@@ -8415,7 +8397,7 @@ async fn should_hold_a_loaded_identity_whose_record_a_persister_kept_marked() {
         )]),
     )]);
     let manager = PlatformWalletManager::new(
-        Arc::new(dashpay_sdk(&[&alice, &bob], vec![], PlatformVersion::latest(), None).await),
+        Arc::new(dashpay_sdk(&[&alice, &bob], vec![], classical(), None).await),
         Arc::new(kept),
         Arc::new(NoopEventHandler),
     );
@@ -9298,7 +9280,7 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unconfir
 
     let after = coordinator_at(db_path);
     let restarted_manager = PlatformWalletManager::new(
-        Arc::new(dashpay_sdk(&[&alice, &bob], vec![], PlatformVersion::latest(), None).await),
+        Arc::new(dashpay_sdk(&[&alice, &bob], vec![], classical(), None).await),
         kept,
         Arc::new(NoopEventHandler),
     );
@@ -10052,7 +10034,8 @@ async fn should_sign_a_public_request_with_the_next_key_the_signer_holds() {
 /// The key id of the key a key exchange is written to in the provisioning tests.
 const KEY_EXCHANGE_KEY_ID: KeyID = 4;
 
-/// The protocol version before the key exchange contract: no key is provisioned there.
+/// The protocol version before the key exchange contract: no key is provisioned there. It is
+/// also the last whose DashPay takes the two older kinds of contact request.
 fn classical() -> &'static PlatformVersion {
     PlatformVersion::get(15).expect("protocol version 15")
 }
@@ -10180,8 +10163,8 @@ async fn should_give_the_slot_of_the_key_exchange_keys_an_identity_lacks_and_der
         .await
         .expect("the wallet's own seed derives it");
     assert_eq!(derived.len(), 1);
-    assert_eq!(derived[0].key.key_type(), KeyType::ML_DSA_65_ECDSA_P384);
-    assert_eq!(derived[0].key.security_level(), SecurityLevel::HIGH);
+    assert_eq!(derived[0].key.key_type(), KeyType::ECDSA_P384);
+    assert_eq!(derived[0].key.security_level(), SecurityLevel::MEDIUM);
 
     let (_manager, alice_wallet) = wallet_proved_at(
         ALICE_PHRASE,
@@ -10744,4 +10727,173 @@ async fn should_not_choose_a_key_of_a_wallet_imported_again_while_the_first_was_
     assert!(private.is_err(), "{private:?}");
     assert_eq!(signer.asked(), vec![SIGNING_KEY_ID], "{private:?}");
     assert!(kept.lock().unwrap().is_empty());
+}
+
+/// Alice's wallet on a network whose DashPay is the one `platform_version` stores, with Bob
+/// known to it.
+async fn alice_on_dashpay_of(
+    alice: &Identity,
+    bob: &Identity,
+    platform_version: &'static PlatformVersion,
+) -> (PlatformWalletManager<NoPersistence>, Arc<PlatformWallet>) {
+    wallet_at(
+        Arc::new(NoPersistence),
+        ALICE_PHRASE,
+        alice,
+        &[alice, bob],
+        vec![],
+        platform_version,
+        None,
+    )
+    .await
+}
+
+fn counting_signer(phrase: &str, identity: &Identity) -> (CountingSigner, Arc<AtomicUsize>) {
+    let signed = Arc::new(AtomicUsize::new(0));
+    let counting = CountingSigner {
+        inner: signer(phrase, identity),
+        signed: Arc::clone(&signed),
+    };
+    (counting, signed)
+}
+
+fn assert_closed_to_new_documents<T: std::fmt::Debug>(sent: &WalletResult<T>, document_type: &str) {
+    let error = sent.as_ref().expect_err("a closed type takes no request");
+    assert_matches!(
+        error,
+        PlatformWalletError::DocumentTypeClosedToNewDocuments {
+            contract_id,
+            document_type_name,
+        } if *contract_id == dashpay_contract().unwrap().id()
+            && document_type_name == document_type,
+        "{error:?}"
+    );
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+}
+
+/// The DashPay a protocol version 16 network holds closes `contactRequest` to new documents,
+/// and the network charges for refusing a create of one. The wallet reads that from the
+/// contract and refuses before it asks the signer for anything, holds no pair for the request
+/// and tracks none: the same send is refused the same way again.
+#[tokio::test]
+async fn should_refuse_a_public_contact_request_before_signing_where_dashpay_closes_the_type() {
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let (signer, signed) = counting_signer(ALICE_PHRASE, &alice);
+    let (_manager, alice_wallet) =
+        alice_on_dashpay_of(&alice, &bob, PlatformVersion::latest()).await;
+
+    for _ in 0..2 {
+        let sent = alice_wallet
+            .test_dashpay()
+            .send_public(&alice, &bob, &signer, &alice_crypto)
+            .await;
+        assert_closed_to_new_documents(&sent, "contactRequest");
+    }
+
+    assert_eq!(signed.load(Ordering::SeqCst), 0);
+    assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none());
+    managed(&alice_wallet, ALICE, |managed| {
+        assert!(managed.dashpay().sent_contact_requests().is_empty());
+    })
+    .await;
+}
+
+/// The same for `privateContactRequest`: refused before the signer is asked and before the
+/// payment is built, with nothing left pending for the pair.
+#[tokio::test]
+async fn should_refuse_a_private_contact_request_before_signing_or_paying_where_dashpay_closes_the_type(
+) {
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let (signer, signed) = counting_signer(ALICE_PHRASE, &alice);
+    let (_manager, alice_wallet) =
+        alice_on_dashpay_of(&alice, &bob, PlatformVersion::latest()).await;
+    let paid = Arc::new(AtomicBool::new(false));
+
+    for _ in 0..2 {
+        let pay = {
+            let paid = Arc::clone(&paid);
+            move |_entry: BinaryData, _started: PaymentStarted| {
+                paid.store(true, Ordering::SeqCst);
+                std::future::ready(Ok(ResponseMetadata::default()))
+            }
+        };
+        let sent = alice_wallet
+            .test_dashpay()
+            .send_private(&alice, &bob, &signer, &alice_crypto, pay)
+            .await;
+        assert_closed_to_new_documents(&sent, PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME);
+    }
+
+    assert_eq!(signed.load(Ordering::SeqCst), 0);
+    assert!(!paid.load(Ordering::SeqCst));
+    assert!(!pending_to(&alice_wallet, ALICE, &bob).await);
+    managed(&alice_wallet, ALICE, |managed| {
+        assert!(managed.dashpay().sent_contact_requests().is_empty());
+    })
+    .await;
+}
+
+/// Accepting a request sends one back, so an accept is refused the same way where the reply's
+/// type is closed: nothing is signed and the pair is not held.
+#[tokio::test]
+async fn should_refuse_to_accept_with_a_public_reply_where_dashpay_closes_the_type() {
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let (signer, signed) = counting_signer(ALICE_PHRASE, &alice);
+    let request = public_request(&bob, &alice, 0);
+    let (_manager, alice_wallet) =
+        alice_on_dashpay_of(&alice, &bob, PlatformVersion::latest()).await;
+    track_incoming(&alice_wallet, &request).await;
+    let view = alice_wallet.test_dashpay();
+
+    let accepted = view
+        .accept_contact_request_with_external_signer(&request, &signer, &alice_crypto)
+        .await;
+
+    assert_closed_to_new_documents(&accepted, "contactRequest");
+    assert_eq!(signed.load(Ordering::SeqCst), 0);
+    assert!(!view
+        .public_contact_request_unconfirmed(&alice.id(), &bob.id())
+        .await
+        .unwrap());
+}
+
+/// A context provider that keeps the DashPay it was first given goes on serving the one from
+/// before a protocol upgrade, which leaves both types open. The wallet asks the network, not
+/// the provider: with the provider still on protocol version 15's DashPay and the network on
+/// the latest, both sends are refused before signing.
+#[tokio::test]
+async fn should_read_the_closed_type_from_the_network_and_not_from_a_provider_left_behind() {
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let (signer, signed) = counting_signer(ALICE_PHRASE, &alice);
+    let (_manager, alice_wallet) =
+        alice_on_dashpay_of(&alice, &bob, PlatformVersion::latest()).await;
+    let left_behind = dpp::system_data_contracts::load_system_data_contract(
+        dpp::data_contracts::SystemDataContract::Dashpay,
+        classical(),
+    )
+    .unwrap();
+    alice_wallet
+        .identity()
+        .core
+        .sdk
+        .set_context_provider(DashpayContractProvider(Arc::new(left_behind)))
+        .unwrap();
+
+    let public = alice_wallet
+        .test_dashpay()
+        .send_public(&alice, &bob, &signer, &alice_crypto)
+        .await;
+    assert_closed_to_new_documents(&public, "contactRequest");
+    let private = alice_wallet
+        .test_dashpay()
+        .send_private(&alice, &bob, &signer, &alice_crypto, |_entry, _started| {
+            std::future::ready(Ok(ResponseMetadata::default()))
+        })
+        .await;
+    assert_closed_to_new_documents(&private, PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME);
+    assert_eq!(signed.load(Ordering::SeqCst), 0);
 }

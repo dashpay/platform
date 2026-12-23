@@ -718,7 +718,38 @@ class PlatformWalletManager(
     suspend fun <T> withStoredMasternodeVotingKey(
         identifier: String,
         block: suspend (voter: MasternodeVotingSigner) -> T,
+    ): T = teardownGate.withOp { signWithStoredVotingKey(identifier, block) }
+
+    /**
+     * Runs [block] with a signer that can sign with the masternode voting key stored for the
+     * loaded masternode or evonode identity [identityId] on this manager's network, and with
+     * nothing else: [withStoredMasternodeVotingKey] with the identifier that identity's row
+     * names ([MasternodeVotingKeyStore.storedIdentifierOf]). The Android counterpart of Swift
+     * `KeychainSigner.withStoredMasternodeVotingKey(identityId:isolation:perform:)`, which also
+     * takes the identity id; for a host that keeps no identifier of its own, such as one that
+     * stored the identity with `MasternodeVotingKeyStore.storeLoadedIdentity`.
+     *
+     * @param identityId the loaded identity's 32-byte id, the one its row is stored under.
+     * @throws MasternodeVotingKeyNotStoredException when no row of [identityId] is stored on
+     *   this manager's network, the row names no voting key, or no readable key is stored
+     *   under the one it names.
+     * @throws IllegalArgumentException when [identityId] is not 32 bytes.
+     * @throws IllegalStateException once the manager is closing; and whatever [block] throws.
+     */
+    suspend fun <T> withStoredMasternodeVotingKey(
+        identityId: ByteArray,
+        block: suspend (voter: MasternodeVotingSigner) -> T,
     ): T = teardownGate.withOp {
+        val identifier = MasternodeVotingKeyStore.storedIdentifierOf(database, identityId, network.ffiValue)
+            ?: throw MasternodeVotingKeyNotStoredException()
+        signWithStoredVotingKey(identifier, block)
+    }
+
+    /** The body of both [withStoredMasternodeVotingKey] forms, inside the caller's teardown gate. */
+    private suspend fun <T> signWithStoredVotingKey(
+        identifier: String,
+        block: suspend (voter: MasternodeVotingSigner) -> T,
+    ): T {
         val keys = MasternodeVotingKeyStore(walletStorage)
         val votingAddress = try {
             keys.votingAddressOf(identifier)
@@ -738,7 +769,7 @@ class PlatformWalletManager(
             walletStorage, network, biometricGate, database.platformAddressDao(),
             KeystoreSigner.BoundKey(votingAddress, KeystoreSigner.KEY_TYPE_ECDSA_HASH160, identifier),
         )
-        try {
+        return try {
             val voter = MasternodeVotingSigner.create(votingAddress, dedicated)
             try {
                 block(voter)
@@ -1720,11 +1751,12 @@ class PlatformWalletManager(
             // verify the Keystore-resolved seed binds to this wallet and
             // drain any deferred contact-crypto. Best-effort, per wallet —
             // this call is LOAD-BEARING for DashPay recovery: the deferred
-            // contact-crypto queue is in-memory only (rebuilt by the sweep,
-            // cleared by the drain), so recovery is self-healing ONLY when
-            // every launch runs load → unlock → sweep. A banner-triggered
-            // unlock alone would leave contacts half-established after each
-            // process restart. Mirrors Swift `loadFromPersistor`.
+            // contact-crypto queue is in-memory only. The load just queued
+            // the accounts missing for the restored contacts, and this drain
+            // builds them, so the Core sync watches what those contacts pay
+            // to. A contact the sweep finds later is queued then, and waits
+            // for the next unlock or signer-present DashPay action. Mirrors
+            // Swift `loadFromPersistor`.
             try {
                 unlockWalletFromKeystore(managed)
             } catch (_: Exception) {
@@ -1936,14 +1968,13 @@ class PlatformWalletManager(
     }
 
     /**
-     * Reset the platform-address (BLAST) sync state — the native side of the
-     * Sync tab's "Clear" action (#3959), port of Swift
+     * Reset the platform-address (BLAST) sync state — port of Swift
      * `resetPlatformAddressSyncState()`. Quiesces the loop (leaves it
      * restartable, does NOT auto-restart), then clears each wallet's credit
      * balances and the provider watermark/seed so the next start rescans from
-     * scratch; the durable address derivation state is preserved. The
-     * caller (`PlatformBalanceSyncService.clearLocalState`) runs this FIRST,
-     * fail-closed, before clearing the Room mirror.
+     * scratch; the durable address derivation state is preserved. For a host
+     * that deletes its own platform-address rows afterwards; to recover a
+     * wallet without deleting anything use [resyncWallet].
      */
     suspend fun resetPlatformAddressSyncState() = withContext(Dispatchers.IO) {
         mapNativeErrors { WalletManagerNative.platformAddressSyncReset(managerHandle) }
@@ -2370,9 +2401,7 @@ class PlatformWalletManager(
      * `shieldedSyncIsSyncing`). Distinct from [isShieldedSyncRunning], which
      * reports whether the background *loop* is alive and stays `true` for its
      * whole lifetime (including between passes). Use this — not the loop-alive
-     * flag — for the UI "syncing…" indicator and for gating actions (like the
-     * shielded Clear button) that only need to avoid a pass mutating the store
-     * underneath them.
+     * flag — for the UI "syncing…" indicator.
      */
     suspend fun isShieldedSyncing(): Boolean = withContext(Dispatchers.IO) {
         mapNativeErrors { WalletManagerNative.shieldedSyncIsSyncing(managerHandle) }
@@ -2454,62 +2483,6 @@ class PlatformWalletManager(
     suspend fun syncShieldedNow() = withContext(Dispatchers.IO) {
         mapNativeErrors { WalletManagerNative.shieldedSyncNow(managerHandle) }
     }
-
-    /**
-     * Reset the Rust-side shielded state on this manager — port of Swift's
-     * `PlatformWalletManager.clearShielded()`
-     * (`PlatformWalletManagerShieldedSync.swift`). Quiesces the background
-     * sync loop, drops every wallet registration from the network-scoped
-     * coordinator, empties the shared commitment tree, and resets the
-     * caught-up cooldown, so the next [bindShielded] + sync cold-rebuilds
-     * from index 0.
-     *
-     * The per-network SQLite file stays on disk (its contents are reset);
-     * the host must wipe its own Room rows AFTER this succeeds
-     * ([org.dashfoundation.dashsdk.services.ShieldedService.clearLocalState]
-     * orders the two). Throws on a store-reset failure so the caller can
-     * fail closed and keep its rows rather than orphan a still-populated
-     * tree. Only meaningful on a shielded build ([Sdk.hasShielded]); the
-     * native entry point is absent otherwise and this throws.
-     *
-     * Does not wait for a shielded operation in flight (a bind, an added
-     * account, a token pool transfer or unshield, a profile write, a tip
-     * address preparation, a shielded tip being sent): while one runs this
-     * throws
-     * [DashSdkError.PlatformWallet.ShieldedOperationInProgress] at once,
-     * with nothing changed and the sync loop still running. Keep the Room
-     * rows and call it again once the operation has finished.
-     */
-    suspend fun clearShieldedStorage() = withContext(Dispatchers.IO) {
-        mapNativeErrors { WalletManagerNative.shieldedClear(managerHandle) }
-    }
-
-    /**
-     * The ordinary ZIP-32 shielded accounts Rust holds for [walletId], in
-     * ascending order: the accounts of its last [bindShielded], without the
-     * identity accounts Rust adds to a bind by itself. Empty for a wallet
-     * that was never bound on this manager.
-     *
-     * The list survives [clearShieldedStorage], which drops the wallet's
-     * registration on the coordinator but not the keys Rust holds for it. So
-     * it is what to pass to [bindShielded] to register the wallet again
-     * with the accounts it had. Rust is the source: the host keeps no copy
-     * of its own.
-     *
-     * Swift has no counterpart: its Clear registers nothing again, and its
-     * next Sync Now registers the other wallets with the default account.
-     * Only meaningful on a shielded build ([Sdk.hasShielded]); the native
-     * entry point is absent otherwise and this throws.
-     */
-    suspend fun shieldedOrdinaryAccounts(walletId: ByteArray): List<Int> =
-        withContext(Dispatchers.IO) {
-            require(walletId.size == 32) {
-                "walletId must be exactly 32 bytes, got ${walletId.size}"
-            }
-            mapNativeErrors {
-                WalletManagerNative.shieldedOrdinaryAccounts(managerHandle, walletId)
-            }.toList()
-        }
 
     // ── Shielded funding submits ──────────────────────────────────────
     //
@@ -3352,9 +3325,8 @@ class PlatformWalletManager(
      *
      * Throws [DashSdkError.PlatformWallet.ShieldedBalanceBusy] when the read
      * did not finish within its wait budget, because the wallet's state or
-     * its shielded store was held, and while a shielded Clear is running:
-     * the only error of this call that means keep the last state and read
-     * again later. Any other error is a
+     * its shielded store was held: the only error of this call that means
+     * keep the last state and read again later. Any other error is a
      * failure to show: [DashSdkError.NotFound] when the wallet holds no
      * identity [identityId], [DashSdkError.PlatformWallet.WalletOperation]
      * with the reason in the message otherwise.
@@ -4049,6 +4021,28 @@ class PlatformWalletManager(
 
     suspend fun stopSpv() = withContext(Dispatchers.IO) {
         mapNativeErrors { WalletManagerNative.spvStop(managerHandle) }
+    }
+
+    /**
+     * Restart sync for a wallet: its Core filters from the wallet's birth
+     * height, its Platform address balances with a full scan, and the
+     * shielded pools from their first note. Port of Swift's
+     * `PlatformWalletManager.resyncWallet(walletId:)`.
+     *
+     * The recovery for a wallet whose synced data is wrong or stuck. Deletes
+     * nothing, in Rust or in Room, and the caller deletes nothing either:
+     * history, keys, contacts and unresolved payments stay, and the scans
+     * correct the data held as they read it again. The shielded pools are
+     * scanned once per network, so that scan restarts for the network's
+     * other wallets too; a shielded note can be spent again once the scan
+     * reaches it.
+     *
+     * Starts no sync loop: a running one carries on from the start on its
+     * next pass. Safe to call again after an error.
+     */
+    suspend fun resyncWallet(walletId: ByteArray) = withContext(Dispatchers.IO) {
+        require(walletId.size == 32) { "walletId must be exactly 32 bytes" }
+        mapNativeErrors { WalletManagerNative.resyncWallet(managerHandle, walletId) }
     }
 
     /** Clear all persisted SPV storage (headers, filters, state). */

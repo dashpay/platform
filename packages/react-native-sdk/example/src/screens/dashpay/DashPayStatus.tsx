@@ -1,0 +1,158 @@
+/**
+ * What the reference apps show at the top of the DashPay tab
+ * (`DashPayTabView`, `DashPayTabScreen`), under this tab's home list: the
+ * wallet-locked banner with its Unlock, and what the session identity
+ * received from contacts.
+ *
+ * Both are read by a button, as this app makes no call by itself; the apps
+ * watch the SDK. The banner shows when the SDK reports a stored seed that is
+ * not this wallet's, contact setup being finished, or contact setup that
+ * waits for an unlock (`walletUnlockStatus`); only the last offers Unlock
+ * (`unlockWallet`). What was read for one wallet or identity is not shown
+ * for another.
+ *
+ * testIDs: the flows `dashpayStatus-read` and `dashpayStatus-unlock` (shown
+ * with the banner that offers it), `dashpayStatus-banner`,
+ * `dashpayStatus-received`.
+ */
+import React from 'react';
+import {
+  accountBalances,
+  unlockWallet,
+  walletUnlockStatus,
+} from '@dashevo/react-native-sdk';
+import type {
+  AccountBalance,
+  WalletUnlockStatus,
+} from '@dashevo/react-native-sdk';
+import { Section } from '../../components/fields';
+import { useScoped } from '../../scoped';
+import { useSession } from '../../session';
+import { Flow, Line, rowsOf } from '../wallet/parts';
+import { duffsToDash } from '../wallet/walletLogic';
+
+/** The account type of the funds a contact's payments arrive in (`AccountTypeTagFFI`). */
+const DASHPAY_RECEIVING_FUNDS = 12;
+
+/**
+ * What an identity received from contacts, in duffs: the confirmed and
+ * unconfirmed balances of its DashPay receiving accounts, as both reference
+ * apps add them up. These coins already count in the wallet's Core balance.
+ */
+export function receivedFromContacts(
+  balances: readonly AccountBalance[],
+  identityId: string,
+): string {
+  const own = identityId.toLowerCase();
+  return balances
+    .filter(
+      row =>
+        row.typeTag === DASHPAY_RECEIVING_FUNDS &&
+        row.userIdentityId.toLowerCase() === own,
+    )
+    .reduce(
+      (sum, row) => sum + BigInt(row.confirmed) + BigInt(row.unconfirmed),
+      0n,
+    )
+    .toString();
+}
+
+/** The banner's text, worded as the reference apps word it; `null` for no banner. */
+export function unlockBanner(status: WalletUnlockStatus | null): {
+  text: string;
+  offersUnlock: boolean;
+} | null {
+  if (status === null) {
+    return null;
+  }
+  if (status.seedMismatch) {
+    return {
+      text: "Seed verification failed: this wallet's stored seed does not match. DashPay signing is disabled.",
+      offersUnlock: false,
+    };
+  }
+  if (status.draining) {
+    return { text: 'Finishing contact setup…', offersUnlock: false };
+  }
+  const waiting = status.pendingAccountBuilds;
+  return waiting > 0
+    ? {
+        text: `${waiting} contact${
+          waiting === 1 ? '' : 's'
+        } waiting to finish setup`,
+        offersUnlock: true,
+      }
+    : null;
+}
+
+export function DashPayStatus() {
+  const { managerId, walletId, identityId } = useSession();
+  const [status, setStatus] = useScoped<WalletUnlockStatus>(
+    `${managerId}\n${walletId}`,
+  );
+  const [received, setReceived] = useScoped<string>(
+    `${managerId}\n${walletId}\n${identityId}`,
+  );
+  const banner = unlockBanner(status);
+
+  return (
+    <Section
+      title="DashPay status"
+      note="Of the session's wallet and identity."
+      testID="dashpayStatus"
+    >
+      {banner === null ? null : (
+        <Line
+          testID="dashpayStatus-banner"
+          label="wallet"
+          value={banner.text}
+        />
+      )}
+      {banner?.offersUnlock === true ? (
+        <Flow
+          name="dashpayStatus-unlock"
+          title="Unlock"
+          run={async () => {
+            let unlocked: boolean;
+            try {
+              unlocked = await unlockWallet(managerId, walletId);
+            } finally {
+              // Also after a refusal: a seed that is not the wallet's then
+              // shows as such in the banner.
+              await walletUnlockStatus(managerId, walletId).then(
+                after => setStatus(after ?? null),
+                () => undefined,
+              );
+            }
+            if (unlocked !== true) {
+              throw new Error(
+                "this wallet's mnemonic is not on this device, so contact setup cannot be finished here",
+              );
+            }
+            return unlocked;
+          }}
+        />
+      ) : null}
+      <Line
+        testID="dashpayStatus-received"
+        label="Received from contacts"
+        value={received === null ? '-' : `${duffsToDash(received)} DASH`}
+      />
+      <Flow
+        name="dashpayStatus-read"
+        title="Read"
+        run={async () => {
+          const [unlock, balances] = await Promise.all([
+            walletUnlockStatus(managerId, walletId),
+            accountBalances(managerId, walletId),
+          ]);
+          setStatus(unlock ?? null);
+          setReceived(
+            receivedFromContacts(rowsOf<AccountBalance>(balances), identityId),
+          );
+          return unlock ?? null;
+        }}
+      />
+    </Section>
+  );
+}

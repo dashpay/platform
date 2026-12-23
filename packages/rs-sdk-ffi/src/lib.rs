@@ -39,6 +39,7 @@ mod transition;
 mod types;
 mod utils;
 mod voting;
+pub mod wait_result;
 
 #[cfg(test)]
 mod test_utils;
@@ -71,6 +72,7 @@ pub use transition::*;
 pub use types::*;
 pub use utils::*;
 pub use voting::*;
+pub use wait_result::wait_result_to_json;
 
 /// Initialize the FFI library.
 /// This should be called once at app startup before using any other functions.

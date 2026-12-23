@@ -250,12 +250,11 @@ impl PlatformWallet {
     ///
     /// # Lock ordering
     ///
-    /// DashPay calls `pay` after signing and sealing, holding no lifecycle, admission, manager or
-    /// store locks. The callback takes the generation gate and then coordinator admission through
-    /// settlement, before accessing the manager or store. Neither gate is reentrant: a queued
-    /// removal can deadlock a second read. Do not wait for configuration or `shield_guard` here;
-    /// a bind can be queued behind unbounded funding. Removal waits and Clear is refused while
-    /// paying. A payment arriving during Clear waits with only the generation gate held.
+    /// DashPay calls `pay` after signing and sealing, holding no lifecycle, manager or store
+    /// locks. The callback takes the generation gate through settlement, before accessing the
+    /// manager or store. The gate is not reentrant: a queued removal can deadlock a second read. Do
+    /// not wait for configuration or `shield_guard` here; a bind can be queued behind unbounded
+    /// funding. Removal waits while paying.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn pay_private_contact_request<P>(
         &self,
@@ -271,13 +270,11 @@ impl PlatformWallet {
     where
         P: OrchardProver,
     {
-        // The generation's lifecycle gate and the coordinator's operation
-        // admission, held across the liveness check, the restore and the
-        // spend, before the shielded store and the wallet manager lock: a
-        // removal cannot complete in between, so a removed wallet's spend
-        // never records activity, recreating its shielded state, or reaches
-        // the network, and a Clear cannot purge the journal this reads and
-        // the spend writes. The DashPay send that calls this holds none of
+        // The generation's lifecycle gate, held across the liveness check, the
+        // restore and the spend, before the shielded store and the wallet
+        // manager lock: a removal cannot complete in between, so a removed
+        // wallet's spend never records activity, recreating its shielded
+        // state, or reaches the network. The DashPay send that calls this holds none of
         // the locks taken here (see "Lock ordering" above).
         let _admission = self.admit_shielded_payment(coordinator).await?;
         let journaled: Vec<(u32, [u8; 32])> = {
@@ -343,14 +340,13 @@ impl PlatformWallet {
     /// authority (see [`shielded_transfer_to`](Self::shielded_transfer_to)).
     ///
     /// Admitted from the liveness check until the spend returns ([`Self::admit_shielded_payment`]),
-    /// so a removal waits for it and a Clear is refused meanwhile. A wallet removed or re-created
+    /// so a removal waits for it. A wallet removed or re-created
     /// since this handle was taken is refused with
     /// [`PlatformWalletError::WalletRemovedBeforeSend`], and one whose keys are not bound on
-    /// `coordinator`, or were bound before its last Clear, with
-    /// [`PlatformWalletError::ShieldedNotBound`], with nothing recorded or paid. The entry is
-    /// sealed first, with nothing held, so `crypto` (the host's key resolution) holds back neither
-    /// a removal nor a Clear. The call takes the wallet generation's lifecycle gate and
-    /// `coordinator`'s operation admission itself, so a caller must hold neither.
+    /// `coordinator` with [`PlatformWalletError::ShieldedNotBound`], with nothing recorded or paid.
+    /// The entry is sealed first, with nothing held, so `crypto` (the host's key resolution) does
+    /// not hold back a removal. The call takes the wallet generation's lifecycle gate itself, so a
+    /// caller must not hold it.
     pub async fn create_private_document_entry<C, P>(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -491,7 +487,7 @@ impl PlatformWallet {
     /// read is served by a node one block behind sees no entry, and nothing
     /// remembers that an earlier read counted one. And a payment still
     /// waiting in a mempool when the wallet is restored from its seed
-    /// elsewhere, or after its shielded store was cleared, shows nowhere. The
+    /// elsewhere, or with its shielded store lost, shows nowhere. The
     /// first two need a durable record of the wallet's own key exchange
     /// payments (dashpay/platform#7030).
     ///
@@ -510,11 +506,10 @@ impl PlatformWallet {
     /// # Lock ordering
     ///
     /// As [`Self::create_private_document_entry`]: the entry is sealed with
-    /// nothing held but this wallet's key exchange turn, so `crypto` holds
-    /// back neither a removal nor a Clear. The lifecycle gate and
-    /// `coordinator`'s operation admission are taken for step 5 only, and
-    /// released before the buckets are read again. A caller must hold
-    /// neither.
+    /// nothing held but this wallet's key exchange turn, so `crypto` does
+    /// not hold back a removal. The lifecycle gate is taken for step 5
+    /// only, and released before the buckets are read again. A caller must
+    /// not hold it.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_key_exchange<C, P>(
         &self,

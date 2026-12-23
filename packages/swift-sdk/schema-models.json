@@ -42,6 +42,8 @@
     "PersistentLockedOutpoint": "packages/swift-sdk/Sources/SwiftDashSDK/Persistence/Models/PersistentLockedOutpoint.swift",
     "PersistentPlatformP2pqkhAddress": "packages/swift-sdk/Sources/SwiftDashSDK/Persistence/Models/PersistentPlatformP2pqkhAddress.swift",
     "PersistentDashpayPaymentAddresses": "packages/swift-sdk/Sources/SwiftDashSDK/Persistence/Models/PersistentDashpayPaymentAddresses.swift",
+    "PersistentPendingOperation": "packages/swift-sdk/Sources/SwiftDashSDK/Persistence/Models/PersistentPendingOperation.swift",
+    "PersistentPendingOperationGate": "packages/swift-sdk/Sources/SwiftDashSDK/Persistence/Models/PersistentPendingOperation.swift",
     "PersistentTransactionAccounting": "packages/swift-sdk/Sources/SwiftDashSDK/Persistence/Models/PersistentTransactionAccounting.swift"
   },
   "value_types": [

@@ -1489,6 +1489,7 @@ mod tests {
             BlockProvingBudget, MAX_PROVED_BYTES_PER_BLOCK,
         };
         use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
+        use dapi_grpc::platform::v0::tenderdash_block_proof::BlockId as ProofBlockId;
         use dpp::address_funds::PlatformAddress;
         use dpp::dash_to_credits;
         use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -1527,6 +1528,7 @@ mod tests {
         use dpp::version::mocks::v8_test::TEST_PLATFORM_V8;
         use drive::drive::Drive;
         use drive::verify::grovedb_proof_envelope::require_supported_grovedb_proof_envelope;
+        use drive_proof_verifier::block_proof::block_id_hash;
         use rand::rngs::StdRng;
         use rand::SeedableRng;
         use simple_signer::signer::SimpleSigner;
@@ -1808,6 +1810,26 @@ mod tests {
             assert_eq!(proof.before.metadata.time_ms, FIRST_BLOCK_TIME_MS);
             assert_eq!(proof.after.metadata.height, 2);
             assert_eq!(proof.after.metadata.time_ms, SECOND_BLOCK_TIME_MS);
+
+            // Each side names its block by the hash a client derives from the id of that
+            // block: the hash it compares with a wait's transaction receipt, whose block
+            // proof carries the id as Tenderdash serves it. Every block here is finalized
+            // with the same id.
+            let finalized = finalize_block_request(String::new(), [0; 32], 2, 0)
+                .block_id
+                .expect("the finalize request names its block");
+            let parts = finalized
+                .part_set_header
+                .expect("the block id has its part set header");
+            let named_by_a_client = block_id_hash(&ProofBlockId {
+                hash: finalized.hash,
+                part_set_total: parts.total,
+                part_set_hash: parts.hash,
+                state_id: finalized.state_id,
+            })
+            .expect("the block id is hashed");
+            assert_eq!(proof.after.proof.block_id_hash, named_by_a_client);
+            assert_eq!(proof.before.proof.block_id_hash, named_by_a_client);
 
             // And verifies against the state that block left
             let (root_before, sender_before, recipient_before) =

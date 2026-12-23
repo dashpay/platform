@@ -636,13 +636,15 @@ final class DashModelMigrationTests: XCTestCase {
     }
 
     /// V7 adds one optional contact-request column, one optional asset-lock
-    /// column, post-quantum addresses and wallet transaction accounting.
+    /// column, post-quantum addresses, wallet transaction accounting and
+    /// the two pending operation tables to the published V6.
     func testV7AddsAccountReferenceAndPostQuantumAddressesToPublishedV6() throws {
         let v6 = Schema(versionedSchema: DashSchemaV6.self)
         let v7 = Schema(versionedSchema: DashSchemaV7.self)
         XCTAssertEqual(
             Set(v7.entities.map(\.name)).symmetricDifference(v6.entities.map(\.name)),
-            ["PersistentPlatformP2pqkhAddress", "PersistentTransactionAccounting"])
+            ["PersistentPendingOperation", "PersistentPendingOperationGate",
+             "PersistentPlatformP2pqkhAddress", "PersistentTransactionAccounting"])
         let name = "PersistentDashpayContactRequest"
         let published = try XCTUnwrap(v6.entities.first { $0.name == name })
         let added = try XCTUnwrap(v7.entities.first { $0.name == name })
@@ -667,6 +669,7 @@ final class DashModelMigrationTests: XCTestCase {
         XCTAssertEqual(
             Set(current.entities.map(\.name)).subtracting(v4.entities.map(\.name)),
             ["PersistentDashpayPaymentAddresses", "PersistentLockedOutpoint",
+             "PersistentPendingOperation", "PersistentPendingOperationGate",
              "PersistentPlatformP2pqkhAddress", "PersistentTransactionAccounting",
              "PersistentPrivateContactRequestsPosition", "PersistentPrivateShieldedAddress"])
         XCTAssertEqual(Set(v4.entities.map(\.name)).subtracting(current.entities.map(\.name)), [])

@@ -93,7 +93,8 @@ use dpp::consensus::state::document::private_document_entry_size_mismatch_error:
 use dpp::consensus::basic::document::{
     BatchDocumentEraseError, BatchMintMissingRecipientError, MultipleBatchShieldedBundlesError,
     NonIncreasingBatchNonceError,
-    DuplicatePrivateDocumentEntryError, InvalidPrivateDocumentEntryCountError,
+    DuplicatePrivateDocumentEntryError, DuplicatePrivateDocumentTargetError,
+    InvalidPrivateDocumentEntryCountError, InvalidPrivateDocumentTargetCountError,
     InvalidPrivateDocumentEntrySizeError,
 };
 use dpp::consensus::state::document::document_delete_constraint_violated_error::DocumentDeleteConstraintViolatedError;
@@ -1555,6 +1556,12 @@ fn from_basic_error(basic_error: &BasicError) -> JsValue {
         }
         BasicError::TemporaryIdentityPublicKeyBudgetError(e) => {
             generic_consensus_error!(TemporaryIdentityPublicKeyBudgetError, e).into()
+        }
+        BasicError::InvalidPrivateDocumentTargetCountError(e) => {
+            generic_consensus_error!(InvalidPrivateDocumentTargetCountError, e).into()
+        }
+        BasicError::DuplicatePrivateDocumentTargetError(e) => {
+            generic_consensus_error!(DuplicatePrivateDocumentTargetError, e).into()
         }
         BasicError::NonIncreasingBatchNonceError(e) => {
             generic_consensus_error!(NonIncreasingBatchNonceError, e, item_index -> u16).into()

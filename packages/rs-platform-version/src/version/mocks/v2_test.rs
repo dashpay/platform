@@ -618,6 +618,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V1,
     fee_version: FEE_VERSION1,
     system_limits: SystemLimits {
+        max_transfer_keys_read_for_withdrawal: None,
         max_document_revisions_erased_per_transition: None,
         max_enum_violation_listed_values: None,
         max_enum_violation_listed_bytes: None,
@@ -641,6 +642,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         private_document_store_min_chunk_power: None,
         private_document_store_max_chunk_power: None,
         max_private_document_entries_per_transition: None,
+        max_private_document_targets_per_transition: None,
         max_private_document_buckets: None,
         max_private_document_stores_per_contract: None,
         max_references_per_document: 256,

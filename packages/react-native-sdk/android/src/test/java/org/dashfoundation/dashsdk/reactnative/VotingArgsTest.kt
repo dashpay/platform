@@ -126,21 +126,16 @@ class VotingArgsTest {
     }
 
     @Test
-    fun shouldReadAVoterAndRequireItsIdentifierOnlyToSign() {
+    fun shouldReadAVoterByItsIdentityIdAsIosDoes() {
         val identityId = "bb".repeat(32)
         val proTxHash = "ee".repeat(32)
-        val identifier = "mnvoting.$identityId.${"ff".repeat(20)}"
-        val voter = VotingMarshal.voter(
-            args("identityId", identityId, "proTxHash", proTxHash, "votingKeyIdentifier", identifier),
-        )
+        val voter = VotingMarshal.voter(args("identityId", identityId, "proTxHash", proTxHash))
         assertEquals(identityId, Marshal.hex(voter.identityId))
         assertEquals(proTxHash, Marshal.hex(voter.proTxHash))
-        assertEquals(identifier, voter.requireIdentifier())
 
-        val withoutIdentifier = VotingMarshal.voter(args("identityId", identityId, "proTxHash", proTxHash))
         assertEquals(
-            "voter.votingKeyIdentifier is missing: Android signs with the stored voting key it names",
-            refusal { withoutIdentifier.requireIdentifier() },
+            "args.identityId must be 32 bytes, got 20",
+            refusal { VotingMarshal.voter(args("identityId", "bb".repeat(20), "proTxHash", proTxHash)) },
         )
         assertEquals(
             "args.proTxHash must be 32 bytes, got 20",

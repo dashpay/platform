@@ -119,17 +119,8 @@ stop a device-to-device transfer, so it does not replace the rules.
   device's screen lock itself.
 
 **R8.** A host that enables R8 (`minifyEnabled`, which the React Native template turns on
-with `enableProguardInReleaseBuilds`) adds this rule to its ProGuard file until the Kotlin
-SDK ships it ([#7197](https://github.com/dashpay/platform/issues/7197)):
-
-```proguard
--keepclassmembers class * extends androidx.datastore.preferences.protobuf.GeneratedMessageLite {
-    <fields>;
-}
-```
-
-Without it, `createWallet` and every call that reads the stored mnemonic fail in a minified
-build.
+with `enableProguardInReleaseBuilds`) needs no rules of its own with a Kotlin SDK of version
+5.2.0 or later, whose library ships them.
 
 ## Values across the bridge
 
@@ -312,6 +303,18 @@ await stopDashPaySync(manager); // a pass already running ends by itself
 - Neither SDK announces an incoming contact request. Run the sync or `syncContactRequests`
   for public requests and `syncPrivateContactRequests` for private ones, then read
   `contactLists`.
+
+### Woken by a stream
+
+From protocol version 16, a running DashPay sync is also woken by an event subscription the
+manager keeps on new contact requests to the wallets' identities, and its timer then only
+runs as a backstop. `isStateTransitionWatchStreaming(manager)` says whether that stream
+works. Platform address sync can be woken the same way once
+`setStreamPlatformAddresses(manager, true)` is called, which tells the nodes which addresses
+belong together. [The Wallet's Stream Watch](../subscriptions/wallet-watch.md) explains both.
+
+An app can also subscribe to state transitions itself with `subscribeToEvents`: see
+[Subscribing from Each SDK](../subscriptions/sdks.md#react-native).
 
 ## Shielded payments
 

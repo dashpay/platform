@@ -69,6 +69,7 @@ pub unsafe extern "C" fn platform_address_wallet_transfer(
         fee_strategy_count,
         signer_address_handle,
         None,
+        None,
         out_changeset,
     )
 }
@@ -84,6 +85,11 @@ pub unsafe extern "C" fn platform_address_wallet_transfer(
 /// selected or signed. Whether an address of the decoded type may be
 /// credited is the wallet's and the protocol's decision: from protocol
 /// version 16 a P2PKH or P2SH output is refused with consensus error 10830.
+/// Below it a P2PQKH or P2PQSH output is refused before anything is asked
+/// or built, with `payment_delivery` `NotSent`:
+/// `ErrorProtocolVersionNotActive` (70) when the network does not have the
+/// address types yet, and `ErrorSdkPinnedBelowProtocolVersion` (75) when
+/// this SDK is pinned below them.
 ///
 /// The inputs are spent as on [`platform_address_wallet_transfer`]: from
 /// P2PKH addresses only. To spend from the wallet's own P2PQKH addresses use
@@ -131,6 +137,7 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed(
         fee_strategy,
         fee_strategy_count,
         signer_address_handle,
+        None,
         None,
         out_changeset,
     )
@@ -254,6 +261,7 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed_with_mnemonic_re
                 fee_strategy_count,
                 signer_address_handle,
                 Some(mnemonic_resolver_handle),
+                None,
                 out_changeset,
             )
         },
@@ -262,19 +270,21 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed_with_mnemonic_re
 
 /// What a host does after a transfer panicked: the panic may have come after
 /// the broadcast.
-const TRANSFER_PANIC_GUIDANCE: &str = "The transfer may have been sent. Do not retry it: sync \
+pub(super) const TRANSFER_PANIC_GUIDANCE: &str =
+    "The transfer may have been sent. Do not retry it: sync \
      the platform addresses and check their balances first.";
 
 /// Body of the transfer exports; `decode_inputs` and `decode_outputs` marshal
 /// the export's inputs and outputs into what the wallet takes. With a
 /// `mnemonic_resolver_handle` the transfer also signs for the `P2pqkh`
-/// addresses the wallet holds.
+/// addresses the wallet holds, and with `max_fee_credits` it is refused
+/// before anything is signed when it would keep more than that for its fee.
 ///
 /// # Safety
 /// As [`platform_address_wallet_transfer`], and a `mnemonic_resolver_handle`
 /// as on [`platform_address_wallet_transfer_typed_with_mnemonic_resolver`].
 #[allow(clippy::too_many_arguments)]
-unsafe fn transfer(
+pub(super) unsafe fn transfer(
     handle: Handle,
     account_index: u32,
     decode_inputs: impl FnOnce() -> Result<InputSelection, PlatformWalletFFIResult>,
@@ -283,6 +293,7 @@ unsafe fn transfer(
     fee_strategy_count: usize,
     signer_address_handle: *mut SignerHandle,
     mnemonic_resolver_handle: Option<*mut MnemonicResolverHandle>,
+    max_fee_credits: Option<Credits>,
     out_changeset: *mut PlatformAddressChangeSetFFI,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_changeset);
@@ -318,17 +329,20 @@ unsafe fn transfer(
     let wallet = unwrap_option_or_return!(option);
 
     let signs_for_p2pqkh = mnemonic_resolver_handle.is_some();
-    let (input_selection, seed) = match mnemonic_resolver_handle {
-        None => (input_selection, None),
+    let (input_selection, output_map, seed) = match mnemonic_resolver_handle {
+        None => (input_selection, output_map, None),
         Some(resolver) => {
-            // Before the seed is read: a transfer that needs none, or is
-            // refused, leaves the host's keychain alone.
+            // Let the wallet refuse known invalid destinations before accessing the keychain.
             let asked = wallet.clone();
-            let (needed, input_selection) = block_on_worker(async move {
+            let (needed, input_selection, output_map) = block_on_worker(async move {
                 let needed = asked
-                    .transfer_needs_p2pqkh_seed(account_index, &input_selection)
+                    .transfer_with_outputs_needs_p2pqkh_seed(
+                        account_index,
+                        &input_selection,
+                        &output_map,
+                    )
                     .await;
-                (needed, input_selection)
+                (needed, input_selection, output_map)
             });
             let seed = if unwrap_result_or_return!(needed) {
                 Some(unwrap_result_or_return!(resolve_seed_from_resolver(
@@ -338,7 +352,7 @@ unsafe fn transfer(
             } else {
                 None
             };
-            (input_selection, seed)
+            (input_selection, output_map, seed)
         }
     };
     let signer_addr = signer_address_handle as usize;
@@ -346,22 +360,24 @@ unsafe fn transfer(
         let address_signer: &VTableSigner = unsafe { &*(signer_addr as *const VTableSigner) };
         if signs_for_p2pqkh {
             return wallet
-                .transfer_with_p2pqkh_seed(
+                .transfer_with_p2pqkh_seed_within_fee_limit(
                     account_index,
                     input_selection,
                     output_map,
                     fee,
+                    max_fee_credits,
                     seed,
                     address_signer,
                 )
                 .await;
         }
         wallet
-            .transfer(
+            .transfer_within_fee_limit(
                 account_index,
                 input_selection,
                 output_map,
                 fee,
+                max_fee_credits,
                 None, // platform_version -> wallet SDK version
                 address_signer,
             )
@@ -377,17 +393,36 @@ mod tests {
     use super::*;
     use crate::runtime::runtime;
     use crate::test_fixtures::{
-        expect_balances, message, mock_sdk, noop_persister, p2pqkh_storing_persister, wallet_over,
-        CountingResolver, HostSigner,
+        expect_balances, message, mock_manager_over, mock_sdk as unseeded_mock_sdk, noop_persister,
+        p2pqkh_storing_persister, wallet_over, CountingResolver, HostSigner,
     };
     use dpp::version::PlatformVersion;
     use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
     use platform_wallet::wallet::platform_addresses::PlatformAddressWallet;
 
-    /// A platform-address wallet handle over a mock SDK whose account holds
-    /// no credits, and the call `transfer_typed` makes with `outputs`.
-    fn transfer_typed(outputs: &[PlatformAddressDestinationCreditFFI]) -> PlatformWalletFFIResult {
-        let manager = crate::test_fixtures::mock_manager();
+    /// A mock SDK on a network at protocol version `network`. A transfer asks
+    /// which version the network runs before it pays to an address, and a
+    /// mock SDK answers that only with a version a test gave it.
+    fn mock_sdk_on_network_at(network: u32) -> dash_sdk::Sdk {
+        let sdk = unseeded_mock_sdk();
+        sdk.mock_verified_protocol_version(network)
+            .expect("a mock SDK takes a verified version");
+        sdk
+    }
+
+    /// [`mock_sdk_on_network_at`] the latest protocol version.
+    fn mock_sdk() -> dash_sdk::Sdk {
+        mock_sdk_on_network_at(PlatformVersion::latest().protocol_version)
+    }
+
+    /// A platform-address wallet handle over a mock SDK, on a network at
+    /// protocol version `network`, whose account holds no credits, and the
+    /// call `transfer_typed` makes with `outputs`.
+    fn transfer_typed(
+        network: u32,
+        outputs: &[PlatformAddressDestinationCreditFFI],
+    ) -> PlatformWalletFFIResult {
+        let manager = mock_manager_over(mock_sdk_on_network_at(network), noop_persister());
         let wallet = runtime().block_on(async {
             manager
                 .create_wallet_from_seed_bytes(
@@ -439,15 +474,17 @@ mod tests {
     /// marshalling and reaches the wallet's transfer builder: its AUTO input
     /// selection, which takes the outputs, asks Platform for the account's
     /// balances (and the mock SDK, holding no expectation, fails that
-    /// request). A P2PKH destination reaches it too: refusing it from
-    /// protocol version 16 is the protocol's job, not the export's. A
-    /// malformed destination never gets that far: the export refuses it.
+    /// request). A P2PKH destination reaches it too, on a network that still
+    /// credits one: refusing it from protocol version 16 is the wallet's
+    /// job, with the protocol's rule, not the export's. A malformed
+    /// destination never gets that far: the export refuses it.
     #[test]
     fn should_hand_a_p2pqkh_destination_to_the_transfer_builder() {
+        let since = PlatformAddress::P2pqkh([0; 32]).initial_protocol_version();
         let p2pqkh = PlatformAddress::P2pqkh([0x33; 32]).to_bytes();
         let p2pkh = PlatformAddress::P2pkh([0x11; 20]).to_bytes();
-        for destination in [&p2pqkh, &p2pkh] {
-            let result = transfer_typed(&[output(destination)]);
+        for (network, destination) in [(since, &p2pqkh), (since - 1, &p2pkh)] {
+            let result = transfer_typed(network, &[output(destination)]);
             assert_ne!(
                 result.code,
                 PlatformWalletFFIResultCode::ErrorInvalidParameter
@@ -458,7 +495,7 @@ mod tests {
 
         let mut padded = p2pqkh.clone();
         padded.push(0);
-        let result = transfer_typed(&[output(&padded)]);
+        let result = transfer_typed(since, &[output(&padded)]);
         assert_eq!(
             result.code,
             PlatformWalletFFIResultCode::ErrorInvalidParameter
@@ -715,6 +752,8 @@ mod tests {
             .with_version(PlatformVersion::get(since - 1).expect("the version before"))
             .build()
             .expect("mock sdk");
+        sdk.mock_verified_protocol_version(since - 1)
+            .expect("a mock SDK takes a verified version");
         let wallet = wallet_over(sdk, p2pqkh_storing_persister());
         assert!(!wallet.p2pqkh_addresses().is_empty());
 
@@ -768,6 +807,88 @@ mod tests {
             PlatformWalletFFIPaymentDelivery::NotSent
         );
         assert_eq!(resolver.asked(), 0);
+    }
+
+    /// A payment to a post-quantum address of either type, from inputs the
+    /// wallet chooses, is refused on a network that does not have the types
+    /// yet with the same code, and as not sent: the host may let the person
+    /// pay another address at once.
+    #[test]
+    fn should_say_nothing_was_sent_to_a_post_quantum_address_the_network_does_not_have() {
+        let since = PlatformAddress::P2pqkh([0; 32]).initial_protocol_version();
+        for destination in [
+            PlatformAddress::P2pqkh([0x33; 32]),
+            PlatformAddress::P2pqsh([0x33; 32]),
+        ] {
+            // Without proofs the mock does not ask for the version it was given.
+            let sdk = dash_sdk::SdkBuilder::new_mock()
+                .with_network(dashcore::Network::Testnet)
+                .with_proofs(false)
+                .build()
+                .expect("mock sdk");
+            sdk.mock_verified_protocol_version(since - 1)
+                .expect("a mock SDK takes a verified version");
+            let wallet = wallet_over(sdk, p2pqkh_storing_persister());
+
+            let signer = HostSigner::default();
+            let resolver = CountingResolver::new(None);
+            let refused = transfer_to_with_resolver(destination, &wallet, None, &signer, &resolver);
+            assert_eq!(
+                refused.code,
+                PlatformWalletFFIResultCode::ErrorProtocolVersionNotActive,
+                "{destination}"
+            );
+            assert_eq!(
+                refused.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent,
+                "{destination}"
+            );
+            assert_eq!(resolver.asked(), 0);
+            assert!(signer.asked().is_empty());
+        }
+    }
+
+    #[test]
+    fn should_refuse_a_deprecated_output_before_reading_the_mnemonic_for_a_held_p2pqkh_input() {
+        let latest = PlatformVersion::latest();
+        let pinned = dash_sdk::SdkBuilder::new_mock()
+            .with_network(dashcore::Network::Testnet)
+            .with_version(latest)
+            .build()
+            .unwrap();
+        pinned
+            .mock_verified_protocol_version(latest.protocol_version)
+            .unwrap();
+        let cold = mock_sdk();
+        assert!(cold.protocol_version_number() < latest.protocol_version);
+        for sdk in [cold, pinned] {
+            let version = sdk.protocol_version_number();
+            let wallet = wallet_over(sdk, p2pqkh_storing_persister());
+            let own = [wallet.p2pqkh_addresses()[0].address()];
+            for destination in [
+                PlatformAddress::P2pkh([0x33; 20]),
+                PlatformAddress::P2sh([0x33; 20]),
+            ] {
+                for inputs in [Some(own.as_slice()), None] {
+                    let signer = HostSigner::default();
+                    let resolver = CountingResolver::new(None);
+                    let refused =
+                        transfer_to_with_resolver(destination, &wallet, inputs, &signer, &resolver);
+                    assert_eq!(
+                        resolver.asked(),
+                        0,
+                        "SDK {version}, {destination}: {}",
+                        message(&refused)
+                    );
+                    assert_eq!(refused.consensus_code, 10830);
+                    assert_eq!(
+                        refused.payment_delivery,
+                        PlatformWalletFFIPaymentDelivery::NotSent
+                    );
+                    assert!(signer.asked().is_empty());
+                }
+            }
+        }
     }
 
     /// A mnemonic the host cannot give, and one of another wallet, stop the

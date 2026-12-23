@@ -10,6 +10,7 @@
 
 import {
   open,
+  output,
   press,
   renderApp,
   shownTestIds,
@@ -128,6 +129,170 @@ test("should remember a loaded masternode and fill a vote's voter with it", asyn
   });
 });
 
+test('should store a loaded masternode with its voting key in one call, then vote with it by identity id', async () => {
+  nativeModule.loadAndStoreMasternodeIdentity.mockResolvedValue({
+    kind: 'saved',
+    role: 'voter',
+    identityId: 'cc'.repeat(32),
+    votingKeyCheck: { kind: 'valid' },
+    key: { kind: 'stored', identifier: 'mnvoting.x' },
+    checkRecorded: true,
+  });
+  nativeModule.castMultipleChoiceProposalVote.mockResolvedValue(undefined);
+  await open('masternodeLoad');
+  await type('masternodeLoad-proTxHash-input', PRO_TX);
+  await type('masternodeLoad-votingKey-input', 'aa'.repeat(32));
+  await press('loadAndStoreMasternodeIdentity-identityType-evonode');
+  await type('loadAndStoreMasternodeIdentity-alias-input', 'node');
+  await press('loadAndStoreMasternodeIdentity-button');
+  expect(text('loadAndStoreMasternodeIdentity-row-0-title')).toBe(
+    'Stored the voter identity',
+  );
+  expect(text('loadAndStoreMasternodeIdentity-row-1-title')).toBe(
+    'Voting key: stored',
+  );
+  expect(inputValue('storeMasternodeKey-identityId-input')).toBe(
+    'cc'.repeat(32),
+  );
+
+  await open('multipleChoiceProposal', { proposalId: PROPOSAL });
+  await press('castMultipleChoiceProposalVote-voter-row-0');
+  await press('castMultipleChoiceProposalVote-answer-abstain');
+  await press('castMultipleChoiceProposalVote-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    loadAndStoreMasternodeIdentity: [
+      [
+        'm',
+        {
+          proTxHash: PRO_TX,
+          identityType: 'evonode',
+          votingPrivateKey: 'aa'.repeat(32),
+          alias: 'node',
+        },
+      ],
+    ],
+    castMultipleChoiceProposalVote: [
+      [
+        'm',
+        PROPOSAL,
+        { kind: 'abstain' },
+        { identityId: 'cc'.repeat(32), proTxHash: PRO_TX },
+      ],
+    ],
+  });
+});
+
+test('should not offer a stored identity whose entered key was not stored as a voter', async () => {
+  const saved = (identityId: string, key: object) => ({
+    kind: 'saved',
+    role: 'owner',
+    identityId,
+    votingKeyCheck: { kind: 'valid' },
+    key,
+    checkRecorded: false,
+  });
+  nativeModule.loadAndStoreMasternodeIdentity
+    .mockResolvedValueOnce(
+      saved('ef'.repeat(32), { kind: 'stored', identifier: 'mnvoting.y' }),
+    )
+    .mockResolvedValueOnce(
+      saved('dd'.repeat(32), {
+        kind: 'conflicting',
+        storedKeyDigest: 'ab'.repeat(32),
+      }),
+    );
+  await open('masternodeLoad');
+  await type('masternodeLoad-proTxHash-input', PRO_TX);
+  await type('masternodeLoad-votingKey-input', 'aa'.repeat(32));
+  await press('loadAndStoreMasternodeIdentity-button');
+  await press('loadAndStoreMasternodeIdentity-button');
+  expect(text('loadAndStoreMasternodeIdentity-row-1-title')).toBe(
+    'Voting key: conflicting',
+  );
+  expect(text('loadAndStoreMasternodeIdentity-row-2-title')).toBe(
+    'Key check: valid',
+  );
+  expect(inputValue('storeMasternodeKey-identityId-input')).toBe(
+    'dd'.repeat(32),
+  );
+
+  await open('decisionProposal', { proposalId: PROPOSAL });
+  const voterRows = [...shownTestIds()].filter(id =>
+    /^castDecisionProposalVote-voter-row-\d+-title$/.test(id),
+  );
+  const titles = voterRows.map(row => text(row));
+  expect(titles.some(title => title.includes('efefefef'))).toBe(true);
+  expect(titles.some(title => title.includes('dddddddd'))).toBe(false);
+});
+
+test('should forget a stored voter when a reload of it keeps another key', async () => {
+  const saved = (key: object) => ({
+    kind: 'saved',
+    role: 'owner',
+    identityId: 'ab'.repeat(32),
+    votingKeyCheck: { kind: 'valid' },
+    key,
+    checkRecorded: true,
+  });
+  nativeModule.loadAndStoreMasternodeIdentity
+    .mockResolvedValueOnce(saved({ kind: 'stored', identifier: 'mnvoting.z' }))
+    .mockResolvedValueOnce(
+      saved({ kind: 'conflicting', storedKeyDigest: 'cd'.repeat(32) }),
+    );
+  const voterTitles = async () => {
+    await open('decisionProposal', { proposalId: PROPOSAL });
+    return [...shownTestIds()]
+      .filter(id => /^castDecisionProposalVote-voter-row-\d+-title$/.test(id))
+      .map(id => text(id));
+  };
+  await open('masternodeLoad');
+  await type('masternodeLoad-proTxHash-input', PRO_TX);
+  await type('masternodeLoad-votingKey-input', 'aa'.repeat(32));
+  await press('loadAndStoreMasternodeIdentity-button');
+  expect(
+    (await voterTitles()).some(title => title.includes('abababab')),
+  ).toBe(true);
+
+  await open('masternodeLoad');
+  await type('masternodeLoad-proTxHash-input', PRO_TX);
+  await type('masternodeLoad-votingKey-input', 'bb'.repeat(32));
+  await press('loadAndStoreMasternodeIdentity-button');
+  expect(
+    (await voterTitles()).some(title => title.includes('abababab')),
+  ).toBe(false);
+});
+
+test('should leave an empty alias out and remember nothing when the load refuses', async () => {
+  nativeModule.loadAndStoreMasternodeIdentity.mockResolvedValue({
+    kind: 'refused',
+    message: 'not a masternode',
+    votingKeyRefusedFor: null,
+    checkRecorded: false,
+  });
+  await open('masternodeLoad');
+  await type('masternodeLoad-proTxHash-input', PRO_TX);
+  await type('masternodeLoad-votingKey-input', 'aa'.repeat(32));
+  await press('loadAndStoreMasternodeIdentity-button');
+  expect(text('loadAndStoreMasternodeIdentity-row-0-title')).toBe(
+    'Refused (not recorded: the stored key could not be read; unlock and load again)',
+  );
+  expect(inputValue('storeMasternodeKey-identityId-input')).toBe('');
+
+  expect(nativeCalls()).toStrictEqual({
+    loadAndStoreMasternodeIdentity: [
+      [
+        'm',
+        {
+          proTxHash: PRO_TX,
+          identityType: 'masternode',
+          votingPrivateKey: 'aa'.repeat(32),
+        },
+      ],
+    ],
+  });
+});
+
 test('should vote on a contest at ["dash", <encoded label>], for a contender tapped in base58', async () => {
   nativeModule.normalizeDpnsLabel.mockResolvedValue('0xf0rd');
   nativeModule.contestedIndexValueText.mockResolvedValue('\\0xf0rd');
@@ -153,10 +318,6 @@ test('should vote on a contest at ["dash", <encoded label>], for a contender tap
   await press('fetchContestVoteState-row-0');
   await type('castContestedResourceVote-voterIdentityId-input', IDENTITY);
   await type('castContestedResourceVote-voterProTxHash-input', PRO_TX);
-  await type(
-    'castContestedResourceVote-votingKeyIdentifier-input',
-    'mnvoting.x',
-  );
   await press('castContestedResourceVote-button');
 
   expect(nativeCalls()).toStrictEqual({
@@ -172,13 +333,71 @@ test('should vote on a contest at ["dash", <encoded label>], for a contender tap
           indexName: 'parentNameAndLabel',
           indexValues: ['dash', '\\0xf0rd'],
           choice: { kind: 'towardsIdentity', identityId: IDENTITY_BASE58 },
-          voter: {
-            identityId: IDENTITY,
-            proTxHash: PRO_TX,
-            votingKeyIdentifier: 'mnvoting.x',
-          },
+          voter: { identityId: IDENTITY, proTxHash: PRO_TX },
         },
       ],
+    ],
+  });
+});
+
+test('should cast each vote with its wait evidence from the same fields, and show the evidence as it came', async () => {
+  const evidence = {
+    guarantee: { type: 'affectedState' },
+    executionProved: true,
+    ownerBalance: null,
+    metadata: { height: '120' },
+    receipt: { blockHeight: '120', code: 0, gasUsed: '1000' },
+    stateBeforeBlock: { type: 'notInResponse' },
+  };
+  const calls = [
+    'castContestedResourceVoteWithWaitResult',
+    'castDecisionProposalVoteWithWaitResult',
+    'castMultipleChoiceProposalVoteWithWaitResult',
+  ];
+  for (const call of calls) {
+    nativeModule[call].mockResolvedValue(evidence);
+  }
+  const voter = { identityId: IDENTITY, proTxHash: PRO_TX };
+
+  await open('contestDetail', { label: 'a11ce' });
+  await press('contestDetail-choice-lock');
+  await type('castContestedResourceVote-voterIdentityId-input', IDENTITY);
+  await type('castContestedResourceVote-voterProTxHash-input', PRO_TX);
+  await press('castContestedResourceVoteWithWaitResult-button');
+  expect(output(calls[0])).toMatchObject({ ok: true, value: evidence });
+
+  await open('decisionProposal', { proposalId: PROPOSAL });
+  await type('castDecisionProposalVote-voterIdentityId-input', IDENTITY);
+  await type('castDecisionProposalVote-voterProTxHash-input', PRO_TX);
+  await press('castDecisionProposalVote-choice-no');
+  await press('castDecisionProposalVoteWithWaitResult-button');
+  expect(output(calls[1])).toMatchObject({ ok: true, value: evidence });
+
+  await open('multipleChoiceProposal', { proposalId: PROPOSAL });
+  await type('castMultipleChoiceProposalVote-voterIdentityId-input', IDENTITY);
+  await type('castMultipleChoiceProposalVote-voterProTxHash-input', PRO_TX);
+  await press('castMultipleChoiceProposalVote-answer-choice');
+  await type('castMultipleChoiceProposalVote-choiceId-input', PROPOSAL);
+  await press('castMultipleChoiceProposalVoteWithWaitResult-button');
+  expect(output(calls[2])).toMatchObject({ ok: true, value: evidence });
+
+  expect(nativeCalls()).toStrictEqual({
+    castContestedResourceVoteWithWaitResult: [
+      [
+        'm',
+        {
+          dataContractId: 'GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec',
+          documentTypeName: 'domain',
+          indexName: 'parentNameAndLabel',
+          indexValues: ['dash', 'a11ce'],
+          choice: { kind: 'lock' },
+          voter,
+        },
+      ],
+    ],
+    castDecisionProposalVoteWithWaitResult: [['m', PROPOSAL, 'no', voter]],
+    castMultipleChoiceProposalVoteWithWaitResult: [
+      ['m', PROPOSAL, { kind: 'choice', choiceId: PROPOSAL }, voter],
     ],
   });
 });

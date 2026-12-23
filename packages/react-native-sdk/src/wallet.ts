@@ -149,10 +149,15 @@ export interface StoredTxo {
 }
 
 /**
- * One stored transaction: `PersistentTransaction` on iOS,
- * `TransactionEntity` on Android. `txid` and `blockHash` are in display
- * order (see {@link Txid}), as block explorers show them; the SDKs store
- * them reversed.
+ * One stored transaction as one wallet sees it: the `WalletTransaction` of
+ * either SDK, the row every wallet shares (`PersistentTransaction` on iOS,
+ * `TransactionEntity` on Android) with that wallet's own accounting
+ * (`PersistentTransactionAccounting`, `TransactionAccountingEntity`). `txid`
+ * and `blockHash` are in display order (see {@link Txid}), as block explorers
+ * show them; the SDKs store them reversed.
+ *
+ * A payment between two wallets of one manager is Outgoing for the payer and
+ * Incoming for the payee.
  */
 export interface StoredTransaction {
   txid: Txid;
@@ -165,13 +170,26 @@ export interface StoredTransaction {
   blockTimestamp: number;
   /** The position in its block; `null` when the row has none. */
   blockPosition: number | null;
-  /** 0 incoming, 1 outgoing, 2 internal, 3 CoinJoin. */
-  direction: number;
+  /**
+   * For this wallet: 0 incoming, 1 outgoing, 2 internal, 3 CoinJoin. `null`
+   * while the SDK has not yet worked out this wallet's side of the
+   * transaction (it is filled in later, never guessed).
+   */
+  direction: number | null;
   transactionType: string;
   /** The special transaction kind tag; 255 when not yet known. */
   transactionTypeKind: number;
-  /** The wallet's net change in duffs: a signed decimal string, negative for an outgoing payment. */
-  netAmount: string;
+  /**
+   * This wallet's net change in duffs: a signed decimal string, negative for
+   * an outgoing payment. `null` when not yet known, as for `direction`; a
+   * known zero is `"0"`.
+   */
+  netAmount: string | null;
+  /**
+   * The fee in duffs, known only to a wallet that funded every input; `null`
+   * for a payment received, one another wallet co-funded, or one not yet
+   * worked out.
+   */
   fee: UInt64String | null;
   label: string;
   firstSeen: UInt64String;
@@ -514,18 +532,26 @@ export function walletTxos(managerId: ManagerId, walletId: WalletId): Promise<St
 }
 
 /**
- * The stored transaction rows of the given txids, in display order (see
+ * The stored transactions of the given txids as wallet `walletId` sees them
+ * (see {@link StoredTransaction}), each txid in display order (see
  * {@link Txid}), as {@link StoredTxo} and {@link sendCoreTransaction} give
- * them. A txid without a row is left out; a value that is not 32 bytes of
- * hex is refused as a `bridge` error. The reference apps list a wallet's
- * transactions this way: the txids that created or spent its outputs.
+ * them. Each txid is read once, in no set order. A txid without a row is
+ * left out; a value that is not 32 bytes of hex is refused as a `bridge`
+ * error. The reference apps list a wallet's transactions this way: the txids
+ * that created or spent its outputs.
  *
- * iOS: the `PersistentTransaction` row of each txid. Android:
- * `transactionDao().getByTxids(txids)`. Both look the txids up in the wire
- * order the rows are keyed by.
+ * iOS: `WalletTransaction.history(for: walletId, from:)` of the
+ * `PersistentTransaction` row of each txid. Android:
+ * `transactionDao().getWalletTransactions(walletId, txids)`. Both leave out a
+ * txid the wallet has no part in, and look the txids up in the wire order the
+ * rows are keyed by.
  */
-export function storedTransactions(managerId: ManagerId, txids: Txid[]): Promise<StoredTransaction[]> {
-  return call(() => NativeDashSdkWallet.storedTransactions(managerId, txids));
+export function storedTransactions(
+  managerId: ManagerId,
+  walletId: WalletId,
+  txids: Txid[],
+): Promise<StoredTransaction[]> {
+  return call(() => NativeDashSdkWallet.storedTransactions(managerId, walletId, txids));
 }
 
 /**

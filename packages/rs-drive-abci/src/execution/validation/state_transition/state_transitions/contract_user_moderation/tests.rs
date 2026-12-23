@@ -96,6 +96,7 @@ mod moderated_document_reference;
 mod moderator_fields;
 mod preallocated_through_moderated_reference;
 mod referenced_rules;
+mod refund_without_balance;
 mod restore_constraints;
 mod retraction;
 mod seated_team;
@@ -4291,6 +4292,7 @@ async fn should_confirm_document_restore_without_contract_in_context_provider() 
                 ),
                 metadata: Some(metadata),
                 state_before_block: None,
+                transaction_receipt: None,
             },
         )),
     };

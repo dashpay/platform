@@ -3303,7 +3303,7 @@ dependencies = [
 [[package]]
 name = "grovedb"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
+source = "git+https://github.com/dashpay/grovedb?rev=e15cdacb69e45fae7a59e4f1072b84e37fa23505#e15cdacb69e45fae7a59e4f1072b84e37fa23505"
 dependencies = [
  "axum",
  "blake3",
@@ -3362,7 +3362,7 @@ dependencies = [
 [[package]]
 name = "grovedb-bulk-append-tree"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
+source = "git+https://github.com/dashpay/grovedb?rev=e15cdacb69e45fae7a59e4f1072b84e37fa23505#e15cdacb69e45fae7a59e4f1072b84e37fa23505"
 dependencies = [
  "blake3",
  "grovedb-bincode",
@@ -3380,7 +3380,7 @@ dependencies = [
 [[package]]
 name = "grovedb-commitment-tree"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
+source = "git+https://github.com/dashpay/grovedb?rev=e15cdacb69e45fae7a59e4f1072b84e37fa23505#e15cdacb69e45fae7a59e4f1072b84e37fa23505"
 dependencies = [
  "blake3",
  "grovedb-bulk-append-tree",
@@ -3397,7 +3397,7 @@ dependencies = [
 [[package]]
 name = "grovedb-costs"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
+source = "git+https://github.com/dashpay/grovedb?rev=e15cdacb69e45fae7a59e4f1072b84e37fa23505#e15cdacb69e45fae7a59e4f1072b84e37fa23505"
 dependencies = [
  "integer-encoding",
  "intmap",
@@ -3407,7 +3407,7 @@ dependencies = [
 [[package]]
 name = "grovedb-dense-fixed-sized-merkle-tree"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
+source = "git+https://github.com/dashpay/grovedb?rev=e15cdacb69e45fae7a59e4f1072b84e37fa23505#e15cdacb69e45fae7a59e4f1072b84e37fa23505"
 dependencies = [
  "blake3",
  "grovedb-bincode",
@@ -3421,7 +3421,7 @@ dependencies = [
 [[package]]
 name = "grovedb-element"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
+source = "git+https://github.com/dashpay/grovedb?rev=e15cdacb69e45fae7a59e4f1072b84e37fa23505#e15cdacb69e45fae7a59e4f1072b84e37fa23505"
 dependencies = [
  "grovedb-bincode",
  "grovedb-bincode-derive",
@@ -3437,7 +3437,7 @@ dependencies = [
 [[package]]
 name = "grovedb-epoch-based-storage-flags"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
+source = "git+https://github.com/dashpay/grovedb?rev=e15cdacb69e45fae7a59e4f1072b84e37fa23505#e15cdacb69e45fae7a59e4f1072b84e37fa23505"
 dependencies = [
  "grovedb-costs",
  "hex",
@@ -3449,7 +3449,7 @@ dependencies = [
 [[package]]
 name = "grovedb-merk"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
+source = "git+https://github.com/dashpay/grovedb?rev=e15cdacb69e45fae7a59e4f1072b84e37fa23505#e15cdacb69e45fae7a59e4f1072b84e37fa23505"
 dependencies = [
  "blake3",
  "byteorder",
@@ -3475,7 +3475,7 @@ dependencies = [
 [[package]]
 name = "grovedb-merkle-mountain-range"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
+source = "git+https://github.com/dashpay/grovedb?rev=e15cdacb69e45fae7a59e4f1072b84e37fa23505#e15cdacb69e45fae7a59e4f1072b84e37fa23505"
 dependencies = [
  "blake3",
  "grovedb-bincode",
@@ -3488,7 +3488,7 @@ dependencies = [
 [[package]]
 name = "grovedb-path"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
+source = "git+https://github.com/dashpay/grovedb?rev=e15cdacb69e45fae7a59e4f1072b84e37fa23505#e15cdacb69e45fae7a59e4f1072b84e37fa23505"
 dependencies = [
  "hex",
 ]
@@ -3496,7 +3496,7 @@ dependencies = [
 [[package]]
 name = "grovedb-private-document-store"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
+source = "git+https://github.com/dashpay/grovedb?rev=e15cdacb69e45fae7a59e4f1072b84e37fa23505#e15cdacb69e45fae7a59e4f1072b84e37fa23505"
 dependencies = [
  "blake3",
  "grovedb-bulk-append-tree",
@@ -3509,7 +3509,7 @@ dependencies = [
 [[package]]
 name = "grovedb-query"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
+source = "git+https://github.com/dashpay/grovedb?rev=e15cdacb69e45fae7a59e4f1072b84e37fa23505#e15cdacb69e45fae7a59e4f1072b84e37fa23505"
 dependencies = [
  "byteorder",
  "ed",
@@ -3525,7 +3525,7 @@ dependencies = [
 [[package]]
 name = "grovedb-storage"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
+source = "git+https://github.com/dashpay/grovedb?rev=e15cdacb69e45fae7a59e4f1072b84e37fa23505#e15cdacb69e45fae7a59e4f1072b84e37fa23505"
 dependencies = [
  "blake3",
  "grovedb-costs",
@@ -3545,7 +3545,7 @@ dependencies = [
 [[package]]
 name = "grovedb-version"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
+source = "git+https://github.com/dashpay/grovedb?rev=e15cdacb69e45fae7a59e4f1072b84e37fa23505#e15cdacb69e45fae7a59e4f1072b84e37fa23505"
 dependencies = [
  "thiserror 2.0.21",
  "versioned-feature-core",
@@ -3554,7 +3554,7 @@ dependencies = [
 [[package]]
 name = "grovedb-visualize"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
+source = "git+https://github.com/dashpay/grovedb?rev=e15cdacb69e45fae7a59e4f1072b84e37fa23505#e15cdacb69e45fae7a59e4f1072b84e37fa23505"
 dependencies = [
  "hex",
  "itertools 0.14.0",
@@ -3563,7 +3563,7 @@ dependencies = [
 [[package]]
 name = "grovedbg-types"
 version = "7.0.0"
-source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
+source = "git+https://github.com/dashpay/grovedb?rev=e15cdacb69e45fae7a59e4f1072b84e37fa23505#e15cdacb69e45fae7a59e4f1072b84e37fa23505"
 dependencies = [
  "serde",
  "serde_with",
@@ -5735,6 +5735,18 @@ dependencies = [
  "tracing-subscriber",
  "zeroize",
  "zip32",
+]
+
+[[package]]
+name = "platform-wallet-admission-tests"
+version = "5.1.1"
+dependencies = [
+ "dpp",
+ "drive-abci",
+ "platform-wallet",
+ "simple-signer",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]

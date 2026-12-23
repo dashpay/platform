@@ -103,7 +103,7 @@ pub enum ShieldedIdentityBalance {
     /// identity's.
     Unverified,
     /// The account is proved, but its ledger is not established: it is not
-    /// restored or scanned yet, as after a shielded Clear.
+    /// restored or scanned yet.
     Unavailable {
         /// The identity's shielded account.
         account: u32,
@@ -369,9 +369,6 @@ impl PlatformWallet {
             &recipient,
             previous.as_ref(),
         );
-        if coordinator.clear_in_progress() {
-            return Err(PlatformWalletError::ShieldedNotBound);
-        }
         self.ensure_shielded_bound_on(coordinator)?;
         self.ensure_shielded_attached()?;
         Ok(ShieldedTipReview {
@@ -410,7 +407,7 @@ impl PlatformWallet {
         memo: [u8; 36],
         prover: P,
     ) -> WalletResult<()> {
-        let (_sending, _lifecycle, _operation, _config, account, current) = async {
+        let (_sending, _lifecycle, _config, account, current) = async {
             ensure_expected_identity(expected_identity, &expected_recipient.identity_id)?;
             if !Arc::ptr_eq(
                 OwnedMutexGuard::mutex(&admission.0),
@@ -420,14 +417,8 @@ impl PlatformWallet {
                     "the shielded tip admission was taken on another wallet".to_string(),
                 ));
             }
-            let lifecycle = self.core().generation_payment_guard().await;
-            if !self.core().is_current_generation().await {
-                return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                    self.wallet_id(),
-                )));
-            }
+            let lifecycle = self.admit_current_generation().await?;
             coordinator.ensure_network(self.sdk().network)?;
-            let operation = coordinator.operation_guard().await;
             let config = self.shielded().config.lock().await;
             self.ensure_shielded_bound_on(coordinator)?;
             let account = self.tip_source_account(seed, source).await?;
@@ -437,7 +428,7 @@ impl PlatformWallet {
             ensure_recipient_unchanged(&current, expected_recipient)?;
             self.ensure_tip_source_selects(seed, source, account)
                 .await?;
-            Ok((admission, lifecycle, operation, config, account, current))
+            Ok((admission, lifecycle, config, account, current))
         }
         .await
         .map_err(PlatformWalletError::before_dispatch)?;
@@ -547,12 +538,10 @@ impl PlatformWallet {
     /// - [`ShieldedIdentityBalance::Available`] with its spendable credits.
     ///
     /// A host shows these states and does not add up stored notes, which cannot tell an empty
-    /// account from one whose ledger was cleared. Reads local state only. Fails with
-    /// [`PlatformWalletError::IdentityNotFound`] for an identity this wallet does not hold, with
+    /// account from one whose ledger is not established. Reads local state only. Fails with
+    /// [`PlatformWalletError::IdentityNotFound`] for an identity this wallet does not hold, and with
     /// [`PlatformWalletError::ShieldedNotBound`] for a `coordinator` other than the one the proved
-    /// account is bound on, and with [`PlatformWalletError::ShieldedBalanceBusy`] while a shielded
-    /// Clear is admitted and has not finished: the caller keeps the state it last read and reads
-    /// again. An identity whose account is not proved is `Unverified` whichever coordinator is
+    /// account is bound on. An identity whose account is not proved is `Unverified` whichever coordinator is
     /// passed.
     pub async fn shielded_identity_balance(
         &self,
@@ -574,12 +563,8 @@ impl PlatformWallet {
                 None
             }
         };
-        let clearing = coordinator.clear_in_progress();
         if self.prepared_shielded_identity_account(identity_id).await != Some(account) {
             return Ok(ShieldedIdentityBalance::Unverified);
-        }
-        if clearing {
-            return Err(PlatformWalletError::ShieldedBalanceBusy);
         }
         Ok(match established {
             Some(credits) => ShieldedIdentityBalance::Available { account, credits },
@@ -591,8 +576,7 @@ impl PlatformWallet {
     /// balance): the whole read is given [`SHIELDED_IDENTITY_BALANCE_WAIT`], and fails with
     /// [`PlatformWalletError::ShieldedBalanceBusy`] when it has not finished by then. What it waits
     /// for is the wallet's own state and the shielded store, which a scan or a spend can hold for
-    /// minutes; the error does not say which was held, nor whether it was a Clear in progress
-    /// instead. It is the one error of this read that means keep the state last read and read
+    /// minutes; the error does not say which was held. It is the one error of this read that means keep the state last read and read
     /// again; every other one is a failure.
     pub async fn shielded_identity_balance_now(
         &self,

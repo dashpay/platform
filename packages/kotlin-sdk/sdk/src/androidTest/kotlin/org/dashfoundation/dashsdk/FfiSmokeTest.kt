@@ -11,6 +11,7 @@ import org.dashfoundation.dashsdk.ffi.AddressHistoryNative
 import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
 import org.dashfoundation.dashsdk.ffi.BatchNative
 import org.dashfoundation.dashsdk.ffi.ContractModerationNative
+import org.dashfoundation.dashsdk.ffi.ContractSaveNative
 import org.dashfoundation.dashsdk.ffi.ContractUpdateNative
 import org.dashfoundation.dashsdk.ffi.CreditsNative
 import org.dashfoundation.dashsdk.ffi.DashSDKException
@@ -124,7 +125,7 @@ class FfiSmokeTest {
         NativeLoader.ensureLoaded()
         val error = arrayOfNulls<String>(1)
         val sdk = assertThrows(DashSDKException::class.java) {
-            BatchNative.executeSdk(0L, ByteArray(32), "[]", 0L, 0L, 0, error)
+            BatchNative.executeSdk(0L, ByteArray(32), "[]", 0L, 0L, 0, true, error)
         }
         assertEquals(1, sdk.code)
         val short = assertThrows(DashSDKException::class.java) {
@@ -563,17 +564,17 @@ class FfiSmokeTest {
     fun identityPrivateKeySignerKeyTypeSymbolBindsAndNamesTheSigningKeyTypes() {
         NativeLoader.ensureLoaded()
         // ECDSA_SECP256K1, ECDSA_HASH160, ML_DSA_65, SLH_DSA_SHA2_128S,
-        // ML_DSA_65_HASH256, ML_DSA_65_ECDSA_P384 (from its 80-byte seed and
-        // scalar) and ML_DSA_44.
-        for (keyType in listOf(0, 2, 5, 8, 9, 11, 12)) {
+        // ML_DSA_65_HASH256, ECDSA_P384 (from its 48-byte scalar),
+        // ML_DSA_65_ECDSA_P384 (from its 80-byte seed and scalar) and
+        // ML_DSA_44.
+        for (keyType in listOf(0, 2, 5, 8, 9, 10, 11, 12)) {
             assertTrue("key type $keyType", SignerNative.identityPrivateKeySignsKeyType(keyType))
         }
         // BLS12_381, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160, ML_KEM_768,
-        // ML_KEM_1024, ECDSA_P384 (Rust does not sign it from a stored
-        // private key yet), ML_KEM_768_ECDH_P384 (which signs nothing, as an
+        // ML_KEM_1024, ML_KEM_768_ECDH_P384 (which signs nothing, as an
         // ML-KEM key), a number that names no key type, the platform-address
         // tag, and values outside a byte.
-        for (keyType in listOf(1, 3, 4, 6, 7, 10, 13, 200, 0xFF, 256, -1)) {
+        for (keyType in listOf(1, 3, 4, 6, 7, 13, 200, 0xFF, 256, -1)) {
             assertFalse("key type $keyType", SignerNative.identityPrivateKeySignsKeyType(keyType))
         }
     }
@@ -744,6 +745,26 @@ class FfiSmokeTest {
             )
         }
         assertEquals(1, badVersion.code)
+    }
+
+    /**
+     * The `ContractSaveNative` export binds and its arguments arrive in order: the plan
+     * compares the fetched version with the stored one, and refuses another network's row
+     * and an answer older than the version asked for.
+     */
+    @Test
+    fun contractSaveSymbolBindsAndPlansASave() {
+        NativeLoader.ensureLoaded()
+        val id = "1".repeat(32) // 32 zero bytes
+        fun plan(hasStored: Boolean, stored: Long, sameNetwork: Boolean, minimum: Long): String =
+            ContractSaveNative.planContractSave(
+                "{\"id\":\"$id\",\"version\":2}", ByteArray(32), hasStored, stored, sameNetwork, minimum,
+            )
+        assertTrue(plan(false, 0, false, 2).contains("\"change\":\"added\""))
+        assertTrue(plan(true, 1, true, 0).contains("\"change\":\"updated\""))
+        assertTrue(plan(true, 3, true, 0).contains("\"change\":\"keptNewer\""))
+        assertThrows(DashSDKException::class.java) { plan(true, 1, false, 0) }
+        assertThrows(DashSDKException::class.java) { plan(false, 0, true, 3) }
     }
 
     /**
@@ -922,6 +943,24 @@ class FfiSmokeTest {
             DashpayNative.invitationMinimumDuffs(Long.MAX_VALUE)
         }
         assertEquals(1000 + 98, thrown.code)
+    }
+
+    /**
+     * `DashpayNative.invitationAmountCheck` and `invitationClaimStatusForThisWallet` bind
+     * with their descriptors: an unknown wallet handle is `NotFound` (98), and
+     * a malformed link is refused before the wallet is looked up, so neither
+     * reaches the network.
+     */
+    @Test
+    fun invitationClaimChecksBindAndRejectBadArguments() {
+        NativeLoader.ensureLoaded()
+        val unknown = assertThrows(DashSDKException::class.java) {
+            DashpayNative.invitationAmountCheck(Long.MAX_VALUE, 300_000L)
+        }
+        assertEquals(1000 + 98, unknown.code)
+        assertThrows(DashSDKException::class.java) {
+            DashpayNative.invitationClaimStatusForThisWallet(Long.MAX_VALUE, "https://not-an-invite")
+        }
     }
 
     /**

@@ -71,20 +71,12 @@ are data encrypted under Keystore-wrapped AES keys).
 - NDK r28+ required (16 KB page alignment). minSdk 29, target/compile 35.
 - The `shielded` cargo feature is ON by default for iOS parity.
 
-### Repo-on-exFAT gotcha
-
-This repo often lives on an exFAT volume where macOS materializes xattrs as
-`._*` AppleDouble files, which breaks proto-glob build scripts
-(tenderdash-proto). `build_android.sh` auto-creates and mounts an APFS sparse
-image (`dash-build.sparseimage` → `/Volumes/DashBuild`) and points
-`CARGO_TARGET_DIR` at it. Do the same for manual `cargo` commands, and
-relocate Gradle build dirs too (AAPT resource merging breaks on `._*` files
-the same way):
-
-```bash
-export CARGO_TARGET_DIR=/Volumes/DashBuild/cargo-target
-export DASH_GRADLE_BUILD_ROOT=/Volumes/DashBuild/gradle-build
-```
+- Gradle does not notice a rebuilt `.so`. After `build_android.sh`, run
+  `./gradlew :app:mergeDebugNativeLibs :app:assembleDebug`.
+- On macOS, a checkout on a non-APFS volume needs its build directories on an
+  APFS one. `build_android.sh` arranges that for its own Cargo run. Export
+  `CARGO_TARGET_DIR` for manual `cargo` commands and `DASH_GRADLE_BUILD_ROOT`
+  for Gradle.
 
 ## Testing
 

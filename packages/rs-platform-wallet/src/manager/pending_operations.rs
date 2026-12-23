@@ -41,6 +41,36 @@ use crate::wallet::PlatformWallet;
 /// The stack of the loop thread: a pass verifies proofs, as a sync pass does.
 const RESUME_STACK_BYTES: usize = 8 * 1024 * 1024;
 
+/// The operations a pass found still open, wallet by wallet, and whether
+/// every wallet could be listed.
+#[derive(Default)]
+struct OpenOperations {
+    ids: Vec<OperationId>,
+    a_listing_failed: bool,
+}
+
+impl OpenOperations {
+    /// One wallet's answer: its open operations, or `None` when they could
+    /// not be listed.
+    fn add(&mut self, wallet: Option<Vec<OperationId>>) {
+        match wallet {
+            Some(ids) => self.ids.extend(ids),
+            None => self.a_listing_failed = true,
+        }
+    }
+
+    /// Forget the schedule of every operation that is no longer open. Not
+    /// after a pass in which a wallet could not be listed: its operations
+    /// are not among `ids`, and forgetting them would have each looked at
+    /// again before its wait is over. The next pass that lists every
+    /// wallet prunes.
+    fn prune(&self, schedule: &ResumeSchedule) {
+        if !self.a_listing_failed {
+            schedule.keep_only(&self.ids);
+        }
+    }
+}
+
 /// The coordinator of the resume loop.
 pub struct PendingOperationsManager {
     wallets: Arc<ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>>,
@@ -112,15 +142,15 @@ impl PendingOperationsManager {
         let Admission::Admitted(_permit) = self.sync.admit_sweep() else {
             return;
         };
-        let mut open: Vec<OperationId> = Vec::new();
+        let mut open = OpenOperations::default();
         for wallet in self.snapshot() {
-            open.extend(
+            open.add(
                 wallet
                     .settle_due_operations(&self.policy, &self.schedule, now)
                     .await,
             );
         }
-        self.schedule.keep_only(&open);
+        open.prune(&self.schedule);
         self.sync.record_completed(SyncLoop::unix_now());
     }
 
@@ -135,15 +165,15 @@ impl PendingOperationsManager {
         let Admission::Admitted(_permit) = self.sync.admit_sweep() else {
             return false;
         };
-        let mut open: Vec<OperationId> = Vec::new();
+        let mut open = OpenOperations::default();
         for wallet in self.snapshot() {
-            open.extend(
+            open.add(
                 wallet
                     .settle_due_operations_from(source, &self.policy, &self.schedule, now)
                     .await,
             );
         }
-        self.schedule.keep_only(&open);
+        open.prune(&self.schedule);
         true
     }
 
@@ -230,7 +260,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ///
     /// Should the abandoned operation execute after all, the wallet's
     /// ordinary sync shows its effect on the balances; its record stays
-    /// closed.
+    /// closed. An operation a host's storage holds in a form this build
+    /// cannot decode at all (a later build wrote it) is removed from the
+    /// storage instead of closed.
     pub fn abandon_pending_operation(
         &self,
         wallet_id: &WalletId,
