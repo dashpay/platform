@@ -60,7 +60,10 @@ data class SavedDataContract(
  * ([org.dashfoundation.dashsdk.queries.Contracts.loadKnownContracts]), so a
  * failure of either stores nothing. A failure to store leaves the contract in
  * the SDK's context: it is the one Platform proved, stored or not. When the
- * stored version is kept, that one is put in the context.
+ * stored version is kept, that one is put in the context, unless its row holds
+ * no serialization ([DataContractEntity.binarySerialization] is null): then
+ * nothing is put in the context, and a save that fetches that version or a
+ * newer one stores it.
  *
  * @param name the name to store a new contract under; null or blank for one
  *   made from its token, its first document type or its id.

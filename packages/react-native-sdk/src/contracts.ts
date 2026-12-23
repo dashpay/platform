@@ -913,7 +913,9 @@ export function loadKnownContracts(managerId: ManagerId, contracts: KnownContrac
  * Saving a contract again brings it up to date and adds no second row. The
  * stored contract keeps its name, and its tokens keep their paused status,
  * balances and history. The contract is also put in the SDK's context, as
- * {@link loadKnownContracts} does; for `keptNewer`, the stored version is.
+ * {@link loadKnownContracts} does; for `keptNewer`, the stored version is,
+ * unless it was stored without its serialization: then nothing is, until a save
+ * fetches that version or a newer one.
  *
  * A failure stores nothing, with one exception on iOS: the contract was saved
  * but could not be read back. The error's message says so, and saving again

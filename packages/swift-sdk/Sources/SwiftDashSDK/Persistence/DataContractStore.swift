@@ -39,8 +39,11 @@ extension SDK {
     /// failure of either stores nothing. A failure to store leaves the
     /// contract in the SDK's context: it is the one Platform proved, stored
     /// or not. When the stored version is kept, that one is put in the
-    /// context. Nothing pending in `modelContext` is saved or discarded, and
-    /// the saved rows are visible there on return.
+    /// context, unless its row holds no serialization
+    /// (``PersistentDataContract/binarySerialization`` is `nil`): then nothing
+    /// is put in the context, and a save that fetches that version or a newer
+    /// one stores it. Nothing pending in `modelContext` is saved or discarded,
+    /// and the saved rows are visible there on return.
     ///
     /// One failure comes after the save: the rows are stored but could not be
     /// read again in `modelContext` (`SDKError.internalError`, whose message
