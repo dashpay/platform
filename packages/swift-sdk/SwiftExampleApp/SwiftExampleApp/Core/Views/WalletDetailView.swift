@@ -1183,6 +1183,7 @@ struct BalanceCardView: View {
         self.onPostQuantumAddresses = onPostQuantumAddresses
         self.onFundShielded = onFundShielded
         let walletId = wallet.walletId
+        let walletNetworkRaw = network.rawValue
         _addressBalances = Query(
             filter: #Predicate<PersistentPlatformAddress> { $0.walletId == walletId }
         )
