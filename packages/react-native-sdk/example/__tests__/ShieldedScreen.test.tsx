@@ -13,6 +13,7 @@ import {
   output,
   press,
   renderApp,
+  settle,
   text,
   type,
   unmountApp,
@@ -231,6 +232,36 @@ test('a tip from an identity, with every optional field and edited values, reach
       ],
     ],
   });
+});
+
+test('another payer drops the review, the recipient it filled and a review still running', async () => {
+  const review = {
+    recipient: RECIPIENT,
+    change: { kind: 'maybePaid', recipient: RECIPIENT },
+    unresolved: false,
+  };
+  nativeModule.reviewShieldedTip.mockResolvedValueOnce(review);
+  await type('sendShieldedTip-sourceAccount-input', '0');
+  await type('reviewShieldedTip-username-input', 'alice');
+  await press('reviewShieldedTip-button');
+  expect(inputValue('sendShieldedTip-expectedRecipient-input')).not.toBe('');
+
+  await type('sendShieldedTip-sourceAccount-input', '1');
+  expect(text('reviewShieldedTip-status')).toBe('idle');
+  expect(text('reviewShieldedTip-output')).toBe('');
+  expect(inputValue('sendShieldedTip-expectedRecipient-input')).toBe('');
+
+  let finish: (value: unknown) => void = () => {};
+  nativeModule.reviewShieldedTip.mockReturnValueOnce(
+    new Promise(resolve => {
+      finish = resolve;
+    }),
+  );
+  await press('reviewShieldedTip-button');
+  await press('sendShieldedTip-sourceKind-identity');
+  await settle(() => finish(review));
+  expect(text('reviewShieldedTip-output')).toBe('');
+  expect(inputValue('sendShieldedTip-expectedRecipient-input')).toBe('');
 });
 
 test('a maybeSent tip rejection shows every raw field', async () => {

@@ -157,8 +157,8 @@ internal object ShieldedTipMessages {
 
     const val RECIPIENT_CHANGED =
         "This username now pays a different identity or shielded address than the " +
-            "recipient this wallet last confirmed for it. Check the change with the " +
-            "recipient before you send."
+            "recipient this wallet last confirmed, or may have paid, for it. Check the " +
+            "change with the recipient before you send."
 
     const val NO_USERNAME =
         "No DashPay username is known for this contact. A tip is paid to the shielded " +
@@ -195,7 +195,8 @@ internal object ShieldedTipMessages {
         ShieldedTipRecipientChange.Unchanged ->
             "Same recipient as the one last confirmed for this username."
         is ShieldedTipRecipientChange.Changed ->
-            "Differs from the recipient last confirmed for this username. Previously: " +
+            "Differs from the recipient last confirmed, or possibly paid, for this username. " +
+                "Previously: " +
                 "identity ${change.previous.identityId.toBase58Short()}."
         is ShieldedTipRecipientChange.MaybePaid ->
             "An earlier tip to this username may already have been paid, to identity " +
