@@ -961,8 +961,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     - `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6` (`DRIVE_VERSION_V11`): the replace and the
 ///       price update conversions write in the name of the stored document's owner, its
 ///       storage flags naming whoever holds its storage, and bump the signer's nonce. A write
-///       by the owner is written as before. `document_from_replace_transition_action` 2 records
-///       as `$editorId` the identity writing a replace when it is not the document's owner.
+///       by the owner is written as before, its storage flags naming the owner, whoever held
+///       the storage. `document_from_replace_transition_action` 2 records as `$editorId` the
+///       identity writing a replace when it is not the document's owner.
 ///     - `$editorId`: on a document type with permissions a replace, a price update or a
 ///       transfer by an identity other than the stored owner records it as the revision's
 ///       editor, behind presence bit 2048 of document serialization format 3; one by the owner

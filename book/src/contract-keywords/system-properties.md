@@ -154,7 +154,7 @@ The two record the last time a moderator wrote the fields only moderators write,
 | A create that sets such a field, by a document owner who moderates the contract | to the block's time and the owner |
 | A replace that changes, adds or removes such a field, by an owner who moderates | to the block's time and the owner |
 
-Nothing else moves them: a replace that leaves those fields as they were, a transfer, a purchase and a price update keep them, and a restore puts them back as they were. They do not change `$updatedAt`, which stays the owner's. A document no moderator has written carries neither, and a type that keeps no fields for its moderators never records them.
+Nothing else moves them: a replace that leaves those fields as they were, a transfer, a purchase and a price update keep them, and a restore puts them back as they were. They do not change `$updatedAt`, which a replace or a price update moves, whoever signs it. A document no moderator has written carries neither, and a type that keeps no fields for its moderators never records them.
 
 Both may be indexed, on a type that lists `changeFields`, so an application can find what its moderators handled, by whom and in what order:
 

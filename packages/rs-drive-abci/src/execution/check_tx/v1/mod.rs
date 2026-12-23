@@ -278,6 +278,20 @@ impl<C: CoreRPCLike> Platform<C> {
                 ));
             }
             let estimate = fees.into_data()?;
+            let sponsored = event.validate_state_unless_signer_covers_a_refusal(
+                &estimate,
+                platform,
+                st,
+                Some((&input, &auth)),
+                level,
+                platform_version,
+            )?;
+            if !sponsored.is_valid() {
+                return Ok(ConsensusValidationResult::new_with_data_and_errors(
+                    result,
+                    sponsored.errors,
+                ));
+            }
             if let StateTransition::Batch(batch) = st {
                 let nullifiers = validate_batch_token_pool_nullifiers_unspent(
                     batch,

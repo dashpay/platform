@@ -217,8 +217,9 @@ pub(in crate::execution) fn transform_batch<C: CoreRPCLike>(
 /// Check tx only: transforms the batch validating it against the state, as a block would,
 /// whatever the validation mode says. The mode names where validation runs, and check tx leaves
 /// the state checks of the transformer to the block; check tx asks for them here for a batch
-/// whose signer relies on a gas sponsor (`relies_on_gas_sponsor_to_pay`), because nobody could
-/// be charged for its failure in a block.
+/// whose signer relies on a gas sponsor (`relies_on_gas_sponsor_to_pay`) or could not pay for a
+/// refusal of it (`validate_state_unless_signer_covers_a_refusal`), because nobody could be
+/// charged for its failure in a block.
 pub(in crate::execution::validation::state_transition) trait BatchTransitionCheckTxStateValidatingTransformer
 {
     /// Gas sponsorship starts with transformer v2, so earlier versions have no such batch and
