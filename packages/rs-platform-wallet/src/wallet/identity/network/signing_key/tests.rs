@@ -1,6 +1,8 @@
 use super::super::key_selection::tests::{refused_purposes, signature_refusal_of};
 use super::*;
 use crate::test_support::prelude::*;
+use dashcore::signer;
+use dpp::util::hash::ripemd160_sha256;
 use dpp::{
     consensus::{
         basic::identity::WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError,
@@ -10,6 +12,7 @@ use dpp::{
         core_script::CoreScript, identity_public_key::accessors::v0::IdentityPublicKeySettersV0,
     },
 };
+use secp256k1::{PublicKey, SecretKey};
 
 /// Test signer that can sign with the keys `F` accepts; selection must never sign.
 pub(crate) struct KeyFilter<F: Fn(&IdentityPublicKey) -> bool>(pub F);
@@ -62,13 +65,22 @@ impl MismatchedStoredKeys {
 
 #[async_trait]
 impl Signer<IdentityPublicKey> for MismatchedStoredKeys {
-    async fn sign(&self, key: &IdentityPublicKey, _: &[u8]) -> Result<BinaryData, ProtocolError> {
+    async fn sign(
+        &self,
+        key: &IdentityPublicKey,
+        data: &[u8],
+    ) -> Result<BinaryData, ProtocolError> {
         self.asked.lock().unwrap().push(key.id());
         if self.mismatched.contains(&key.id()) {
             Err(ProtocolError::Generic(format!(
                 "{SIGNER_KEY_UNAVAILABLE_PREFIX}the stored private key is not key {}'s",
                 key.id()
             )))
+        } else if key.purpose() == Purpose::TRANSFER {
+            // Split-form transfers verify the selected key's signature before broadcasting.
+            Ok(signer::sign(data, &transfer_secret(key.id()))?
+                .to_vec()
+                .into())
         } else {
             Ok(BinaryData::new(vec![7; 65]))
         }
@@ -1178,6 +1190,15 @@ async fn should_refuse_an_expired_owner_key_for_a_withdrawal_to_an_address_as_dr
     assert_eq!(error.consensus_error(), Some(&expected));
 }
 
+fn transfer_secret(id: KeyID) -> [u8; 32] {
+    [id as u8; 32]
+}
+
+fn transfer_public_key(id: KeyID) -> [u8; 33] {
+    PublicKey::from_secret_key(&SecretKey::from_secret_bytes(transfer_secret(id)).unwrap())
+        .serialize()
+}
+
 async fn wallet_with_transfer_keys() -> Arc<PlatformWallet> {
     let wallet = wallet_with_signing_keys_on(
         sdk_answering_the_identity_nonce().await,
@@ -1199,7 +1220,7 @@ async fn wallet_with_transfer_keys() -> Arc<PlatformWallet> {
                     purpose: Purpose::TRANSFER,
                     security_level: SecurityLevel::CRITICAL,
                     key_type: KeyType::ECDSA_SECP256K1,
-                    data: vec![id as u8; KeyType::ECDSA_SECP256K1.default_size()].into(),
+                    data: transfer_public_key(id).to_vec().into(),
                     ..Default::default()
                 }
                 .into(),
@@ -1270,11 +1291,18 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
     assert_eq!(signer.asked(), [3, 4], "{error:?}");
     assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
 
-    let identity = identity(
+    let mut identity = identity(
         Purpose::TRANSFER,
         SecurityLevel::CRITICAL,
         KeyType::ECDSA_HASH160,
     );
+    for key in identity.public_keys_mut().values_mut() {
+        key.set_data(
+            ripemd160_sha256(&transfer_public_key(key.id()))
+                .to_vec()
+                .into(),
+        );
+    }
     let wallet = wallet_with_signing_keys_on(
         sdk_answering_the_identity_nonce().await,
         Arc::new(NoPlatformPersistence),

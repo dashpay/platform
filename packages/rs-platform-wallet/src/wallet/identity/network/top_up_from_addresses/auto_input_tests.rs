@@ -192,7 +192,9 @@ fn should_keep_the_archive_fee_of_the_selected_inputs_on_top_of_the_reserve() {
         top_up_fee_for_selection(identity_id, RESERVE, 0, &candidates, &key_types, version)
             .expect("a fee")(inputs)
     };
-    let charging = version_charging_archive_fee();
+    // Legacy top-ups pay the transaction rate for every byte, including signatures.
+    let mut charging = version_charging_archive_fee();
+    charging.consensus.segregated_witness_active = false;
     for inputs in [
         vec![(classic, AMOUNT)],
         vec![(post_quantum, AMOUNT)],

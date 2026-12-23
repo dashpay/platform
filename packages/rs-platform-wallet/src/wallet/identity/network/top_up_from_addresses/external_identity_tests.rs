@@ -212,34 +212,7 @@ impl Fixture {
             .unwrap();
         sdk.set_context_provider(TestQuorum::new()).unwrap();
         let target = identity([9; 32]);
-        let transition = IdentityTopUpFromAddressesTransition::try_from_inputs_with_signer(
-            &target,
-            BTreeMap::from([(ADDRESS, (1, AMOUNT))]),
-            &AddressSigner::default(),
-            0,
-            sdk.version(),
-            None,
-        )
-        .await
-        .unwrap();
-        let transition = if version.consensus.segregated_witness_active {
-            transition
-                .sign_address_inputs_split(
-                    &BTreeMap::from([(ADDRESS, AddressInput::P2pkh(SECRET.as_slice()))]),
-                    version,
-                )
-                .unwrap()
-                .into_raw(version)
-                .unwrap()
-        } else {
-            RawStateTransition {
-                transaction: transition
-                    .broadcast_request_for_state_transition()
-                    .unwrap()
-                    .state_transition,
-                witness: None,
-            }
-        };
+        let transition = Self::expected_top_up(&target, version).await;
         let broadcast = transition.broadcast_request_for_state_transition().unwrap();
         // The wait the SDK sends at this version, answered in the same wire version
         let wait = default_wait_request(transition.id(), version);
@@ -406,19 +379,41 @@ impl Fixture {
         (broadcasts, waits, self.signer.0.load(Ordering::SeqCst))
     }
 
-    async fn submissions_for(&mut self, recipient: [u8; 32]) -> (usize, usize) {
+    async fn expected_top_up(target: &Identity, version: &PlatformVersion) -> RawStateTransition {
         let transition = IdentityTopUpFromAddressesTransition::try_from_inputs_with_signer(
-            &identity(recipient),
+            target,
             BTreeMap::from([(ADDRESS, (1, AMOUNT))]),
             &AddressSigner::default(),
             0,
-            self.sdk.version(),
+            version,
             None,
         )
         .await
         .unwrap();
+        if version.consensus.segregated_witness_active {
+            transition
+                .sign_address_inputs_split(
+                    &BTreeMap::from([(ADDRESS, AddressInput::P2pkh(SECRET.as_slice()))]),
+                    version,
+                )
+                .unwrap()
+                .into_raw(version)
+                .unwrap()
+        } else {
+            RawStateTransition {
+                transaction: transition
+                    .broadcast_request_for_state_transition()
+                    .unwrap()
+                    .state_transition,
+                witness: None,
+            }
+        }
+    }
+
+    async fn submissions_for(&mut self, recipient: [u8; 32]) -> (usize, usize) {
+        let transition = Self::expected_top_up(&identity(recipient), self.sdk.version()).await;
         let broadcast = transition.broadcast_request_for_state_transition().unwrap();
-        let wait = default_wait_request(transition.transaction_id().unwrap(), self.sdk.version());
+        let wait = default_wait_request(transition.id(), self.sdk.version());
         let broadcasts = self.sdk.mock().request_count(&broadcast).await;
         let waits = self.sdk.mock().request_count(&wait).await;
         (broadcasts, waits)
@@ -1130,9 +1125,11 @@ impl Signer<PlatformAddress> for OversizedSigner {
 
 #[tokio::test(flavor = "multi_thread")]
 #[allow(deprecated)]
-async fn should_refuse_an_oversized_top_up_as_not_sent_on_every_route() {
+async fn should_refuse_an_oversized_legacy_top_up_as_not_sent_on_every_route() {
+    // Only the legacy form can embed an arbitrary-length signature in the transaction.
+    let legacy = PlatformVersion::get(15).unwrap();
     for managed in [false, true] {
-        let mut fixture = Fixture::new(true).await;
+        let mut fixture = Fixture::in_version(Some(true), AMOUNT, legacy).await;
         let own = Identifier::from(OWN_IDENTITY);
         fixture.expect_own_identity_on_platform().await;
         let signer = OversizedSigner::default();
@@ -1351,8 +1348,8 @@ fn still_possible() -> TransitionOutcome {
 /// broadcast bytes, what it was signed over, and a hold on the address it
 /// spends from, so no other spend signs the same nonce.
 #[tokio::test(flavor = "multi_thread")]
-async fn should_keep_an_unconfirmed_top_up_recorded_with_its_bytes() {
-    let fixture = Fixture::new(true).await;
+async fn should_keep_an_unconfirmed_legacy_top_up_recorded_with_its_bytes() {
+    let fixture = Fixture::in_version(Some(true), AMOUNT, PlatformVersion::get(15).unwrap()).await;
 
     let record = fixture.unconfirmed_top_up().await;
 
