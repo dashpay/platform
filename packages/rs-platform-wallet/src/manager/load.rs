@@ -14,6 +14,7 @@ use crate::error::PlatformWalletError;
 use crate::wallet::address_pool_restore::{restore_address_rows, GapRows};
 use crate::wallet::asset_lock::funding_account::funding_family;
 use crate::wallet::core::WalletGeneration;
+use crate::wallet::identity::network::DashPayView;
 use crate::wallet::identity::IdentityManager;
 use crate::wallet::outpoint_locks::persist_outpoint_locks;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
@@ -21,7 +22,7 @@ use crate::wallet::PlatformWallet;
 
 use std::time::Duration;
 
-use crate::broadcaster::{BroadcastError, TransactionBroadcaster};
+use crate::broadcaster::{BroadcastError, SpvBroadcaster, TransactionBroadcaster};
 use dashcore::OutPoint;
 use dpp::prelude::Identifier;
 use key_wallet::account::account_collection::DashpayAccountKey;
@@ -249,6 +250,15 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                          restored markers are not trusted"
                     );
                 }
+            }
+            let queued =
+                DashPayView::<SpvBroadcaster>::queue_missing_contact_accounts(&mut platform_info);
+            if queued > 0 {
+                tracing::info!(
+                    wallet_id = %hex::encode(expected_wallet_id),
+                    queued,
+                    "load: queued the DashPay accounts missing for restored contacts"
+                );
             }
             crate::wallet::asset_lock::sync::recovery::seed_observed_input_conflicts(
                 &platform_info,
@@ -1028,6 +1038,9 @@ mod private_payment_hold_tests;
 
 #[cfg(test)]
 mod address_pool_restore_tests;
+
+#[cfg(test)]
+mod contact_account_load_tests;
 
 #[cfg(test)]
 mod masternode_collateral_load_tests;
