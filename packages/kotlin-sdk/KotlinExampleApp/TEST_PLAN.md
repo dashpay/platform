@@ -23,6 +23,8 @@ Every catalog row carries four orthogonal, machine-filterable fields plus option
 
 A test is **automatable now** only if Status is `✅`, `🧪`, or `⚠️` (reachable and drivable in the emulator) **and** `Tier ≠ Manual`. `Tier=Manual` marks implemented features that need a human on a physical device — the automated QA agent must **skip and flag them for manual testing**, never mark them failed.
 
+Rows that name an open release gate run after it is met. Tenderdash 3 coverage requires `#7211`, and `ACL-26` requires `#7423`.
+
 ### Generic pass criteria (apply per action type unless a row overrides)
 
 - **Write / state transition**: the broadcast returns a successful state-transition result (no consensus error), **and** the resulting state is observable — balance changes, a new row appears in Room, the object is fetchable from the network.
@@ -82,7 +84,7 @@ Most Platform actions have hard preconditions. Establish these fixtures before s
 |---|---|---|
 | ✅ | Implemented and reachable in the app UI. | Yes |
 | 🧪 | Reachable **only** via *Settings → Platform State Transitions* (demo builder). | Yes (builder) |
-| ⚠️ | UI exists but is **local-only / mock** — does not broadcast. | Partially (UI only) |
+| ⚠️ | UI exists but is **local-only / mock**, or the row names an open release gate. | UI-only checks, or once the named gate is met |
 | 🔌 | FFI / JNI wrapper exists, but **no UI** to trigger it. | No (SDK only) |
 | 🚫 | Not implemented anywhere (no FFI, no UI). | No |
 | ➖ | Retired — folded into another row. | n/a |
@@ -237,6 +239,7 @@ Most Platform actions have hard preconditions. Establish these fixtures before s
 | DC-14 | Read a contract group's owner and admins with a proof | Platform | Uncommon | ✅ | read-only, proof | `QueriesListScreen` → **Get Contract Group Info** (`queries.row.getContractGroupInfo`) → `QueryDetailScreen` → `sdk.groups.contractGroupInfo` → JNI `QueriesNative.contractGroupGetInfo` → `dash_sdk_contract_group_get_info` (proved; contract groups exist from protocol version 14). A contract group is not a token group: those are `TOK-18` and `TOK-19`. Needs the base58 id of an existing contract group on the network (this app cannot create one). Enter it in **Contract Group ID** (`queryDetail.input.contractGroupId`) and run. Pass: `queryDetail.resultText` shows `ownerId`, `adminIds` (empty for a group with a single owner), `name` and `description` (null when it has none), ids in base58. An id no group has: `queryDetail.errorText` reads "Contract group not found" (the proof shows no such group), which differs from a read that failed. *Decoding: `ContractGroupInfoDecodingTest`; binding: `ContractGroupInfoFfiTest`. Not yet run on an emulator.* |
 | ACL-18 | Register and view a contract with permissions (PV16, mirrors Swift `ACL-18`) | Platform | Common | ✅ | testnet, permissions | `DC-03` / `DC-02` screens using the shared `noticeboard` documents JSON fixture in [`qa-contract/plans/PLATFORM_PROTOCOL_TEST_PLAN.md`](../../../qa-contract/plans/PLATFORM_PROTOCOL_TEST_PLAN.md#shared-noticeboard-acl-fixture-json-for-acl-01-acl-03-acl-07-acl-08-and-mobile-acl-18acl-20) (`notice` with `anyonePosts`, `authorEdits`, `contractOwnerPins`, `authorDeletes`; `sealed` with `permissions: {}`; rehearse on PV16 devnet first). **Prerequisites:** Funded identity C on a PV16 network. **Pass:** Contract registers cleanly; `DC-02` lists `notice` and `sealed`; the app does not crash on the `permissions` key. |
 | ACL-20 | Update refusal for a changed permissions rule shows inline (PV16, mirrors Swift `ACL-20`) | Platform | Thorough | ✅ | testnet, permissions, negative | `UpdateContractScreen` (`DC-04`) on the `ACL-18` contract owned by C (rehearse on PV16 devnet first): change `authorEdits.fields` to `["text","status"]` → **Review Changes** → **Update Contract**. **Pass:** Refused with consensus code `10246` shown inline and stored contract unchanged. Restore the original `authorEdits.fields` (`["text"]`, or omit `notice` from the update JSON) so the rejected rule change is not resubmitted, then add a new document type `notice2` with its own `permissions` → **Review Changes** → **Update Contract** -> accepted. |
+| ACL-26 | A contract config update keeps the registered roles (PV16) | Platform | Thorough | ⚠️ | testnet, permissions, regression | Contracts → contract (owned by a wallet identity here) → **Update Contract** (`contractDetails.updateContract`) → `UpdateContractScreen` → **Review Changes** (`updateContract.reviewButton`), gated on `#7423`. **Prerequisites:** a protocol version 16 network; a contract with `config.roles` (the forum of `ACL-06`) owned by a local identity. **Steps & pass:** (1) Change a config field the update form offers and leave the roles out: the preview shows the roles unchanged, the update is accepted, and a proved fetch shows `config.roles` as registered; a member can still post. (2) An update whose config changes a role is refused in the preview with the consensus error, before a nonce is read or anything is signed. |
 
 ### 4.7 Documents — `Domain=Document`
 
@@ -268,7 +271,7 @@ Most Platform actions have hard preconditions. Establish these fixtures before s
 | DOC-26 | Delete an indexOnly document by its values | Platform | Uncommon | 🔌 |  | `DocumentTransactions.deleteByValues` → JNI `TransactionsNative.documentDeleteByValues` → `platform_wallet_document_delete_by_values`. An `indexOnly` document type keeps no document row, so its delete carries the values that identify its entries: the document's own properties as created, plus `"$createdAt"` (ms) for a type whose entries commit to it. Rust picks the owner's AUTHENTICATION key and refuses any other document type before signing. Returns the document id once a proof shows the entry absent, which for an index-only type does not prove this call removed it. A refusal and a failed broadcast both arrive as "may have been sent" (dashpay/platform#6977): read the state before trying again. No UI calls it: **Delete…** (`DOC-04`) deletes by id, which an indexOnly type refuses; `DocumentTypeDetailsScreen` marks such a type **Index Only**. *Binding: `DocumentDeleteByValuesFfiTest`.* |
 | DOC-27 | Page a document search with a startAfter document id | Platform | Uncommon | ✅ | read-only | `QueriesListScreen` → **Get Documents** (`queries.row.getDocuments`) → `QueryDetailScreen` → `sdk.documents.search(startAfter = …)` → JNI `QueriesNative.documentSearch` → `dash_sdk_document_search`. Enter the DPNS contract id (`queryDetail.input.contractId`), type `domain` (`queryDetail.input.documentType`) and Limit 5 (`queryDetail.input.limit`), run (`queryDetail.executeButton`), then copy the last document's `$id` into **Start After (base58 id)** (`queryDetail.input.startAfter`) and run again. Pass: the second page holds up to 5 documents, none of them from the first page, continuing in the same order. A cursor that is no base58 id is refused with "Invalid start_after id" in `queryDetail.errorText`. The page starts after the cursor document's current values on the ordered field, so a document that changed between pages can be skipped or repeated. *Testnet paging: `TestnetQueriesTest`. Not yet run on an emulator.* |
 | ACL-19 | Rules decide the owner's own writes, and the app shows a refusal (PV16, mirrors Swift `ACL-19`) | Platform | Common | ✅ | testnet, permissions, negative | `DOC-02` / `DOC-03` / `DOC-04` screens on the `ACL-18` `noticeboard` contract owned by C, acting as identity A (not C; rehearse on PV16 devnet first). **Steps & pass:** (1) Create `notice` with `status: open`: created. (2) Create `notice` with `status: pinned`: refused, Platform's message (`40156`) shown, nothing created. (3) Replace `text`: accepted. (4) Replace `status` → `pinned`: refused with `40156` shown; after `DOC-01` refresh document is unchanged. (5) Create `sealed` document: refused (`40156`). (6) Delete own `notice`: deleted. No crash, no stuck spinner, no retry loop. |
-| SW-13 | Kotlin/Android TransitionPair broadcast, receipt verification, and witness-disabled batch retry (#7214) | Platform | Common | ✅ | devnet, segwit, proof, restart | `TransitionNative` / `BatchNative` (`#7214`, mirrors Swift `SW-12`). **Prerequisites:** Booted Android Emulator (`KotlinExampleApp` / `kotlin-sdk` integration test) against PV15→PV16 or PV16 DevNet. **Steps & pass:** Verify `TransitionPair` split broadcast, receipt verification (with witness, omitted witness, tampered rejection), and `-32008` batch retry classification recovering via legacy form without duplicate spend. (Also run existing `SYS-10..13` against a PV16 split-tx block.) |
+| SW-13 | Kotlin/Android TransitionPair broadcast, receipt verification, and witness-disabled batch retry (#7214) | Platform | Common | ⚠️ | devnet, segwit, proof, restart | `TransitionNative` / `BatchNative` (`#7214`, mirrors Swift `SW-12`). **Prerequisites:** Booted Android Emulator (`KotlinExampleApp` / `kotlin-sdk` integration test) against PV15→PV16 or PV16 DevNet. **Steps & pass:** Verify `TransitionPair` split broadcast, receipt verification (with witness, omitted witness, tampered rejection), and `-32008` batch retry classification recovering via legacy form without duplicate spend. (Also run existing `SYS-10..13` against a PV16 split-tx block.) |
 
 ### 4.8 Tokens — `Domain=Token`
 
@@ -414,7 +417,7 @@ Counts are of rows reachable in the app (Status `✅`/`🧪`/`⚠️`); `🔌`/`
 |---|---|---|
 | Essential | 23 | yes |
 | Common | 55 | yes |
-| Thorough | 76 | yes |
+| Thorough | 77 | yes |
 | Uncommon | 72 | yes |
 | Manual | 3 (`CORE-08`, `ID-17`, `DP-10`) | no — physical device |
 
@@ -423,7 +426,7 @@ Counts are of rows reachable in the app (Status `✅`/`🧪`/`⚠️`); `🔌`/`
 | Layer | Count (approx.) |
 |---|---|
 | Core | 19 |
-| Platform | 150 |
+| Platform | 151 |
 | Cross | 18 |
 | Shielded | 38 |
 
@@ -438,7 +441,7 @@ Membership of each feature category across **all** sections (primary section mem
 - **Address** (DIP-17 platform addresses) — `ADDR-01..04`, `ADDR-06..12`, `ADDR-14`, `ADDR-15`, `ID-06`, `ID-08`, `ID-11`
 - **DPNS** — `DPNS-01..13`, `DPNS-15`
 - **Voting** — `VOTE-01..20`, `DPNS-05`, `DPNS-08`
-- **Contract** — `DC-01..10`, `DC-13`, `DC-14`, `ACL-18`, `ACL-20`
+- **Contract** — `DC-01..10`, `DC-13`, `DC-14`, `ACL-18`, `ACL-20`, `ACL-26`
 - **Document** — `DOC-01..17`, `DOC-19..24`, `DOC-26..27`, `ACL-19`, `SW-13`
 - **Token** — `TOK-01..20`, `TOK-29`, `TOK-30`
 - **Shielded** — `SH-01..28`, `SH-35`, `DOC-19`

@@ -205,7 +205,7 @@ Every row needs an open manager and a loaded wallet in the session bar; a row th
 | RNID-07 | **Top up another identity from Platform addresses** | Cross | Uncommon | ✅ | ✅ |  | Top up identity (`identity-top-up`; from Identity's `identity-detail-open-top-up`, or `identity-transitions-open-top-up` on Settings > State transitions > Identity transitions). Type an identity this wallet does not hold into `identity-top-up-identityId-input` (a second wallet's identity, as in `ID-14`, or any registered identity's hex id), then `topUpIdentityFromAddresses` with `topUpIdentityFromAddresses-inputs-input` filled as in `ID-06`. Rust fetches the identity from Platform and never adds it to the wallet. Fixture: Platform addresses holding credits (`ADDR-09`, then `ADDR-07`). Pass: the output is that identity's new balance; `fetchIdentity` of it on Load identity (`identity-load`) shows the same balance; this wallet's `storedIdentities` still does not list it; after a Platform address sync `platformAddressBalances` shows the inputs lower. A random 32-byte id that no identity has is refused before anything is signed, and no balance changes. Then `topUpIdentityFromCore` with the same foreign id and an amount at or above the minimum `ID-05` gives: it rejects before any asset lock is built, as Rust looks the identity up in the wallet first; `trackedAssetLocks` (`identities`) lists no new lock and `walletBalance` is unchanged. The package has no call for the native SDKs' top-up of another identity from Core (Swift `topUpExternalIdentityWithFunding`, Kotlin `topUpExternalIdentityFromCore`). |
 | RNID-08 | **Add a temporary classical key with a budget and an expiry (protocol version 16)** | Platform | Thorough | ✅ | ✅ | negative | Add or disable keys (`identity-update`), from Identity keys (`identity-keys`) > `identity-keys-open-update` after `storedIdentityKeys`. Needs protocol version 16, so a local network or devnet at 16 until testnet activates it. From 16 an `ECDSA_SECP256K1` key is added only as a temporary key: an AUTHENTICATION key below MASTER that carries an expiry and a budget (book `data-model/key-limits.md`). `identity-update-open-derive` opens Derive a key (`identity-key-derive`) filled with key type 0, purpose 0 and security level 2: `deriveAndStoreIdentityKey`, back, `identity-update-add-staged-button`. In `updateIdentity-addPublicKeys-input` set the staged key's `totalBudget` to a decimal string of at most 1000000000000 credits (10 Dash), for example `"100000000000"`, and its `expiresAt` to a block time in milliseconds about 7 days ahead, also a decimal string; press `updateIdentity`. Fixture: an identity registered at 16 (`ID-01`). Pass: `refreshIdentity` then `storedIdentityKeys` lists the key with that `totalBudget` and `expiresAt`, and `fetchKeysRemainingBudgets` gives its remaining budget. This key is the fixture `ID-21` asks for. Refused, with the key not added (edit the same JSON and press again): `totalBudget` `null` with an expiry (consensus code 10542, `TemporaryIdentityPublicKeyBudgetError`); a budget of `"1000000000001"` (10542); an expiry more than 14 days after the block (40223, `TemporaryIdentityPublicKeyLimitExceededError`; the network judges by block time, so ask a little less than 14 days for the passing case); no expiry at all (10541, as in `ID-07`). |
 | MNP2SH-11 | **Wallet owner-withdrawal destination guard (#7257/#7258): blocks PV15 loss, permits PV16 P2SH** | Cross | Essential | ✅ | ✅ | testnet, masternode, withdrawal, p2sh, regression | Masternode (`masternodeDetail`, `RNID-04`/`RNID-06` fixture with wallet holding owner key for a P2SH-payout masternode; run pre-activation on PV15 and post-activation on PV16). (1) On PV15 (guard `#7257` merged on `v5.2-dev`, where Drive still holds `ECDSA_HASH160` over the script hash): `masternodeWithdrawalKeys` shows P2SH payout, `preferredSigningKey=owner`; attempt `masternodeWithdraw` with `signingKey=owner`. Pass: **refused locally before broadcast** with destination-mismatch error; zero credits spent, no withdrawal queued. (2) On PV16 (once `mn-p2sh-payouts` stack `#7266` merges and activation backfill swaps key to `BIP13_SCRIPT_HASH`): repeat `masternodeWithdraw` with `signingKey=owner`. Pass: guard verifies proved Drive destination equals registered P2SH script, signs with `OWNER` key, broadcasts, and withdrawal settles to the P2SH address on Core. |
-| MNP2SH-14 | **Client mirror fail-closed behavior during PV15→PV16 epoch transition (spec §14)** | Platform | Thorough | ⚠️ | ⚠️ | testnet, masternode, withdrawal, upgrade, regression | Masternode (`masternodeDetail` / `masternodeWithdraw`; gated on PR 0 follow-up `#7258` / stack `#7266`) during PV15 lock-in epoch (`current=15, next=16`) or against a node with unknown version; test identity exercising §14.4 boundary vectors (V1–V9: >6-key window V2, 255→256 V3/V4, >256 cap V7). Pass: mirror proceeds when legacy and PV16 rules yield the identical script matching Core registration (V1/V5/V6/V8), and **fails closed locally** (zero broadcast, zero fee loss) whenever the two rules disagree or either refuses (V2/V3/V4/V7), advising retry after activation. |
+| MNP2SH-14 | **Client mirror fail-closed behavior during PV15→PV16 epoch transition (spec §14)** | Platform | Thorough | ✅ | ✅ | testnet, masternode, withdrawal, upgrade, regression | Masternode (`masternodeDetail` / `masternodeWithdraw`) during PV15 lock-in epoch (`current=15, next=16`) or against a node with unknown version; test identity exercising §14.4 boundary vectors (V1–V9: >6-key window V2, 255→256 V3/V4, >256 cap V7). Pass: mirror proceeds when legacy and PV16 rules yield the identical script matching Core registration (V1/V5/V6/V8), and **fails closed locally** (zero broadcast, zero fee loss) whenever the two rules disagree or either refuses (V2/V3/V4/V7), advising retry after activation. |
 
 ### 4.3 Platform Addresses (DIP-17 credit addresses) (`Domain=Address`)
 
@@ -319,6 +319,7 @@ Neither SDK stores a fetched contract: My contracts and the contract, document t
 | RNDC-08 | **Claim a contract fee pot (owner or moderators)** | Platform | Uncommon | ✅ | ✅ |  | Swift plan `DC-12`. On `contracts-moderation-actions`: press `contractFeeClaimEligibility` (which identities may claim each pot), put a listed claimant in `contracts-moderation-actions-moderator-input`, pick a `claimContractFees-pot-<option>` button (`owner`, `moderators`), press `claimContractFees`. Transition type 25, protocol version 14; needs a contract whose types charge `actionFees`, with a non-empty pot. Pass: the result shows the pot after the claim and the claimants' balances, and `contractFeePots` (`DC-05`) shows the pot reduced with its last claim set. A second claim of the pot in the same epoch is refused with `consensusCode` 41111, an empty pot with `ContractFeesNothingToClaimError`; both are a pass. |
 | ACL-18 | **Register and view a contract with permissions (PV16)** | Platform | Common | ✅ | ✅ | testnet, permissions | `contracts-register` (`DC-03`) with `createDataContract-documents-input` = the shared `noticeboard` documents JSON fixture in [`qa-contract/plans/PLATFORM_PROTOCOL_TEST_PLAN.md`](../../../qa-contract/plans/PLATFORM_PROTOCOL_TEST_PLAN.md#shared-noticeboard-acl-fixture-json-for-acl-01-acl-03-acl-07-acl-08-and-mobile-acl-18acl-20) (`notice` with `anyonePosts`, `authorEdits`, `contractOwnerPins`, `authorDeletes`; `sealed` with `permissions: {}`; rehearse on PV16 devnet first), then `DC-01`/`DC-02` (`contract-detail-types`). Pass: registered cleanly, `notice` and `sealed` listed, no crash on `permissions`. Swift/Kotlin plan `ACL-18`. |
 | ACL-20 | **Update refusal for a changed permissions rule shows inline (PV16)** | Platform | Thorough | ✅ | ✅ | testnet, permissions, negative | `contracts-update` (`DC-04`) on the `ACL-18` contract owned by C (rehearse on PV16 devnet first): `splitDataContractUpdateSource`, edit `documents` to change `authorEdits.fields` to `["text","status"]`, preview and update. Pass: refused with `consensusCode` `10246`, stored contract unchanged. Restore the original `authorEdits.fields` (`["text"]`, or omit `notice` from `documents`) so the rejected rule change is not resubmitted, then add a new type `notice2` with its own `permissions`, preview and update -> accepted. Swift/Kotlin plan `ACL-20`. |
+| ACL-26 | A contract config update keeps the registered roles (PV16) | Platform | Thorough | ⚠️ | ⚠️ | testnet, permissions, regression | Contract (`contract-detail`) → `contract-detail-update-button` → Update a data contract (`contracts-update`) → `previewDataContractUpdate`, gated on `#7423`. **Prerequisites:** a protocol version 16 network; a contract with `config.roles` (the forum of `ACL-06`) owned by a local identity. **Steps & pass:** (1) Change a config field the update form offers and leave the roles out: the preview shows the roles unchanged, the update is accepted, and a proved fetch shows `config.roles` as registered; a member can still post. (2) An update whose config changes a role is refused in the preview with the consensus error, before a nonce is read or anything is signed. |
 
 ### 4.7 Documents (`Domain=Document`)
 
@@ -522,13 +523,13 @@ Every row needs an open manager (`openManager`) whose id is in `session-managerI
 
 ## 5. Summary matrix
 
-The catalog has 308 rows. Counts below are of rows a platform can run (status `✅` or `⚠️` there); `🚫` rows are rejection checks and are counted apart. `Tier=Manual` rows are not automatable and are left out of the by-layer counts.
+The catalog has 309 rows. Counts below are of rows a platform can run (status `✅` or `⚠️` there); `🚫` rows are rejection checks and are counted apart. `Tier=Manual` rows are not automatable and are left out of the by-layer counts.
 
 **By platform:**
 
 | Status | iOS | Android |
 |---|---|---|
-| ✅ runs in full | 296 | 301 |
+| ✅ runs in full | 297 | 302 |
 | ⚠️ runs in part | 9 | 5 |
 | 🚫 rejection check only | 3 | 2 |
 
@@ -540,7 +541,7 @@ Rows whose status differs between the platforms (9): `ID-17`, `RNID-03`, `ADDR-0
 |---|---|---|---|
 | Essential | 27 | 27 | yes |
 | Common | 65 | 65 | yes |
-| Thorough | 99 | 98 | yes |
+| Thorough | 100 | 99 | yes |
 | Uncommon | 112 | 114 | yes |
 | Manual | 2 | 2 | no, physical device (`ID-17`, `DP-10`) |
 
@@ -549,7 +550,7 @@ Rows whose status differs between the platforms (9): `ID-17`, `RNID-03`, `ADDR-0
 | Layer | iOS | Android |
 |---|---|---|
 | Core | 31 | 31 |
-| Platform | 198 | 199 |
+| Platform | 199 | 200 |
 | Cross | 28 | 28 |
 | Shielded | 46 | 46 |
 
@@ -564,7 +565,7 @@ The rows of each category, by section.
 - **Address**: `ADDR-01..04`, `ADDR-06..12`, `RNADDR-01..06`
 - **DPNS**: `DPNS-01..13`, `RNDPNS-01..08`
 - **Voting**: `VOTE-01..06`, `VOTE-08..20`, `VOTE-22..23`, `RNVOTE-01..06`
-- **Contract**: `DC-01..10`, `RNDC-01..08`, `ACL-18`, `ACL-20`
+- **Contract**: `DC-01..10`, `RNDC-01..08`, `ACL-18`, `ACL-20`, `ACL-26`
 - **Document**: `DOC-01..07`, `DOC-10..17`, `DOC-19`, `RNDOC-01..06`, `ACL-19`
 - **Token**: `TOK-01..19`, `RNTOK-01..14`
 - **Shielded**: `SH-01..28`, `RNSH-01..11`

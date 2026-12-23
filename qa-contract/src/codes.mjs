@@ -82,6 +82,7 @@ export const TAGS = [
   'docker-image',  // Docker image lock, Core seed, and registry signature verification
   'negative',      // security refusals, tamper/downgrade checks, CheckTx rejections, and malformed inputs
   'streaming',     // live subscriptions: state transition and event streams, address streaming, resume from a height
+  'soak', // multi-hour unattended load, soak and fault-schedule runs
 ];
 
 // v4 -> v5 testId remap. MultiWallet (MW-*) and Group (GRP-*) ids were folded into
