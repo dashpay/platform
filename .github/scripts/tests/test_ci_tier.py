@@ -12,6 +12,7 @@ spec.loader.exec_module(tier)
 WORKFLOW = (ROOT / ".github/workflows/tests.yml").read_text()
 FILTERS = (ROOT / ".github/package-filters/ci-tiers.yml").read_text()
 FILTER_NAMES = set(re.findall(r"^([a-z0-9-]+):$", FILTERS, re.MULTILINE))
+PLANNER = [".github/workflows/tests.yml", ".github/package-filters/ci-tiers.yml", ".github/scripts/ci-tier.py"]
 
 
 def started(outputs):
@@ -98,11 +99,19 @@ class WiringTest(unittest.TestCase):
         """A dependency bump may change nothing else, and must not pass untested."""
         patterns = FILTERS.split("rust-inputs:\n", 1)[1].split("\n\n", 1)[0]
         listed = re.findall(r"^  - (\S+)$", patterns, re.MULTILINE)
+        self.assertIn("*planner", listed)
         for path in ("Cargo.lock", "Cargo.toml", "rust-toolchain.toml", ".cargo/**", ".github/actions/rust/**",
-                     ".github/workflows/tests.yml", ".github/workflows/tests-rs-workspace.yml",
+                     ".github/workflows/tests-rs-workspace.yml",
                      ".github/scripts/rust-test-scope.py", ".github/runner-requirements.json"):
             self.assertIn(path, listed)
         self.assertTrue(tier.plan("pr", "", ["rust-inputs"], [])["rust"])
+
+    def test_should_start_jobs_for_a_change_to_the_planner(self):
+        block = FILTERS.split("planner: &planner\n", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(re.findall(r"- (\S+)", block), PLANNER)
+        starts = {section.split(":", 1)[0].splitlines()[-1] for section in re.split(r"\n\n", FILTERS) if "- *planner" in section}
+        outputs = tier.plan("pr", "", sorted(starts & FILTER_NAMES), [])
+        self.assertLessEqual({"rust", "rust-wasm", "swift-sdk-changed", "test-suites", "dashmate-e2e"}, started(outputs))
 
     def test_should_report_a_nightly_failure_of_any_job(self):
         jobs = re.findall(r"^  ([\w-]+):$", WORKFLOW.split("\njobs:\n", 1)[1], re.MULTILINE)
@@ -115,7 +124,7 @@ class WiringTest(unittest.TestCase):
         self.assertIn("group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}", WORKFLOW)
 
     def test_should_only_filter_paths_that_exist(self):
-        for pattern in re.findall(r"^  - (\S+)$", FILTERS, re.MULTILINE):
+        for pattern in re.findall(r"^  - ([^*\s]\S*)$", FILTERS, re.MULTILINE):
             with self.subTest(pattern=pattern):
                 self.assertTrue(any(ROOT.glob(pattern)), pattern)
 

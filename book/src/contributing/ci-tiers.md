@@ -15,6 +15,7 @@ run tests everything.
 | JS packages | JS packages and the crates published as one | – | all |
 | End-to-end test suite | the legacy JS SDK, the suite, the images and local network | – | all |
 | End-to-end in browsers | the suite itself | – | all |
+| SDK functional tests on a local network | those tests themselves | – | all |
 | Dashmate end-to-end | the images, compose files, templates and default configs | – | all |
 
 A pull request that sets a new platform version runs every end-to-end test.

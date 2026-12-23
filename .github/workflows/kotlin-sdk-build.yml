@@ -193,3 +193,14 @@ jobs:
             packages/kotlin-sdk/sdk/build/reports
             packages/kotlin-sdk/sdk/build/outputs/androidTest-results
             packages/kotlin-sdk/KotlinExampleApp/app/build/reports
+
+  report-nightly-failure:
+    name: Report a failed nightly run
+    needs:
+      - select-runner
+      - kotlin-sdk-build
+    if: ${{ failure() }}
+    secrets: inherit
+    uses: ./.github/workflows/report-nightly-failure.yml
+    with:
+      results: ${{ toJSON(needs) }}

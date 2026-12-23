@@ -8,6 +8,12 @@
 # the Rust job does not. No `!path` patterns here: paths-filter ORs them with the
 # others, so each would match nearly every file.
 
+# What decides which jobs start, so a change to it starts most of them.
+planner: &planner
+  - .github/workflows/tests.yml
+  - .github/package-filters/ci-tiers.yml
+  - .github/scripts/ci-tier.py
+
 # What rust-test-scope.py answers with a full run, and the fixtures of other
 # packages that Rust tests read. The crates themselves are in
 # rs-packages-no-workflows.yml.
@@ -20,7 +26,7 @@ rust-inputs:
   - packages/swift-sdk/SwiftTests/SwiftDashSDKTests/Fixtures/StateTransitions/**
   - .github/workflows/tests-rs-workspace.yml
   - .github/workflows/tests-rs-wallet.yml
-  - .github/workflows/tests.yml
+  - *planner
   - .github/scripts/check-wallet-closure.py
   - .github/scripts/check-crypto-wrappers.py
   - .github/scripts/rust-test-scope.py
@@ -37,7 +43,7 @@ rust-wasm:
   - packages/rs-sdk-trusted-context-provider/**
   - packages/rs-dapi-client/**
   - .github/workflows/tests-rs-wasm.yml
-  - .github/workflows/tests.yml
+  - *planner
   - .github/actions/rust/**
 
 # Other crates with code for wasm32 alone: that it compiles is checked, which
@@ -54,7 +60,7 @@ swift-sdk:
   - packages/rs-platform-wallet-ffi/**
   - packages/rs-unified-sdk-ffi/**
   - .github/workflows/swift-sdk-build.yml
-  - .github/workflows/tests.yml
+  - *planner
 
 # The stored models, their frozen copies and fixtures, and the sources that the
 # scripts' own tests compile.
@@ -69,7 +75,7 @@ swift-schema:
   - packages/swift-sdk/SwiftExampleApp/SwiftExampleApp/Views/TransitionDetailView.swift
   - .github/workflows/swift-sdk-freeze-release.yml
   - .github/workflows/swift-sdk-schema-freeze-guard.yml
-  - .github/workflows/tests.yml
+  - *planner
 
 # JS sources, and the crates and contracts published as JS packages. When one
 # changes, js-packages.py tests every package its own filters select.
@@ -138,9 +144,16 @@ e2e:
   - .github/actions/docker/**
   - .github/actions/ghcr_login/**
   - .github/actions/local-network/**
-  - .github/workflows/tests.yml
+  - *planner
   - .github/workflows/tests-build-image.yml
   - .github/workflows/tests-dashmate.yml
+
+# The functional tests of the SDK packages, against a local network.
+functional:
+  - packages/js-dash-sdk/tests/functional/**
+  - packages/wallet-lib/tests/functional/**
+  - packages/wasm-sdk/tests/functional*
+  - packages/wasm-sdk/tests/functional/**
   - .github/workflows/tests-packges-functional.yml
 
 # What .github/scripts/tests/release covers.
@@ -148,7 +161,7 @@ release-scripts:
   - .github/scripts/tests/release/**
   - .github/workflows/release*.yml
   - .github/workflows/pr.yml
-  - .github/workflows/tests.yml
+  - *planner
   - .github/actions/macos-sign-notarize/**
   - packages/dashmate/deb/**
   - packages/dashmate/scripts/**

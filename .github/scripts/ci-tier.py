@@ -107,7 +107,7 @@ def plan(tier, base, changed, rust_packages):
         "js-dependencies": off_push("js-dependencies"),
         "test-suites": suites,
         "dashmate-e2e": dashmate,
-        "functional": off_push("version"),
+        "functional": off_push("version", "functional"),
         "release-scripts": off_push("release-scripts"),
     }
 

@@ -334,12 +334,12 @@ jobs:
     name: Build JS packages
     needs:
       - changes
-    if: ${{ needs.changes.outputs.js-packages != '[]' || needs.changes.outputs.test-suites != '[]' || needs.changes.outputs.dashmate-e2e != '[]' }}
+    if: ${{ needs.changes.outputs.js-packages != '[]' || needs.changes.outputs.test-suites != '[]' || needs.changes.outputs.dashmate-e2e != '[]' || needs.changes.outputs.functional == 'true' }}
     secrets: inherit
     uses: ./.github/workflows/tests-build-js.yml
     with:
       # The end-to-end suites use most packages, so they need them all built.
-      filter: ${{ needs.changes.outputs.test-suites == '[]' && needs.changes.outputs.js-build-filter || '' }}
+      filter: ${{ needs.changes.outputs.test-suites == '[]' && needs.changes.outputs.functional != 'true' && needs.changes.outputs.js-build-filter || '' }}
 
   build-images:
     name: Build Docker images
@@ -348,7 +348,7 @@ jobs:
       - changes
     if: >-
       needs.check-secrets.outputs.can_build_images == 'true' &&
-      (needs.changes.outputs.test-suites != '[]' || needs.changes.outputs.dashmate-e2e != '[]')
+      (needs.changes.outputs.test-suites != '[]' || needs.changes.outputs.dashmate-e2e != '[]' || needs.changes.outputs.functional == 'true')
     permissions:
       contents: read
       packages: write
@@ -625,18 +625,8 @@ jobs:
       - dashmate-e2e-tests
       - test-suite
       - test-functional
-    # tests-nightly-branches.yml starts the other branches' nightly runs with the
-    # workflow token, so as this bot.
-    if: ${{ failure() && (github.event_name == 'schedule' || github.actor == 'github-actions[bot]') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Post to Slack
-        env:
-          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_CI_WEBHOOK_URL }}
-          RESULTS: ${{ toJSON(needs) }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          failed=$(jq -r 'to_entries | map(select(.value.result == "failure").key) | join(", ")' <<< "$RESULTS")
-          jq -n --arg text "The nightly tests of \`$GITHUB_REF_NAME\` failed: $failed. $RUN_URL" '{text: $text}' \
-            | curl -sf -X POST "$SLACK_WEBHOOK_URL" -H 'Content-Type: application/json' -d @-
+    if: ${{ failure() }}
+    secrets: inherit
+    uses: ./.github/workflows/report-nightly-failure.yml
+    with:
+      results: ${{ toJSON(needs) }}
