@@ -80,6 +80,7 @@ fn asset_lock_outpoint_info(info: StoredAssetLockInfo) -> AssetLockOutpointInfo 
 mod tests {
     use super::*;
     use crate::query::tests::setup_platform;
+    use crate::rpc::core::MockCoreRPCLike;
     use dpp::asset_lock::reduced_asset_lock_value::AssetLockValue;
     use dpp::block::block_info::BlockInfo;
     use dpp::dashcore::Network;
@@ -87,7 +88,7 @@ mod tests {
     use drive::util::batch::drive_op_batch::{DriveOperation, SystemOperationType};
 
     fn store_asset_lock(
-        platform: &Platform<crate::rpc::core::MockCoreRPCLike>,
+        platform: &Platform<MockCoreRPCLike>,
         outpoint: Bytes36,
         remaining: u64,
         platform_version: &PlatformVersion,
@@ -113,7 +114,7 @@ mod tests {
     }
 
     fn unproved_info(
-        platform: &Platform<crate::rpc::core::MockCoreRPCLike>,
+        platform: &Platform<MockCoreRPCLike>,
         state: &PlatformState,
         outpoint: Bytes36,
         platform_version: &PlatformVersion,

@@ -38,6 +38,7 @@ mod tests {
     use crate::util::batch::drive_op_batch::{DriveOperation, SystemOperationType};
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use dpp::asset_lock::reduced_asset_lock_value::{AssetLockValue, AssetLockValueGettersV0};
+    use dpp::asset_lock::StoredAssetLockInfo;
     use dpp::block::block_info::BlockInfo;
     use dpp::platform_value::Bytes36;
     use dpp::version::PlatformVersion;
@@ -105,11 +106,11 @@ mod tests {
                     .expect("verify asset-lock state");
 
             if remaining == 0 {
-                assert_eq!(info, dpp::asset_lock::StoredAssetLockInfo::FullyConsumed);
+                assert_eq!(info, StoredAssetLockInfo::FullyConsumed);
             } else {
                 assert!(matches!(
                     info,
-                    dpp::asset_lock::StoredAssetLockInfo::PartiallyConsumed(value)
+                    StoredAssetLockInfo::PartiallyConsumed(value)
                         if value.remaining_credit_value() == remaining
                 ));
             }
@@ -121,7 +122,7 @@ mod tests {
             .expect("prove absent asset-lock state");
         let (_, info) = Drive::verify_asset_lock_outpoint_info(&proof, &absent, platform_version)
             .expect("verify absent asset-lock state");
-        assert_eq!(info, dpp::asset_lock::StoredAssetLockInfo::NotPresent);
+        assert_eq!(info, StoredAssetLockInfo::NotPresent);
     }
 
     #[test]

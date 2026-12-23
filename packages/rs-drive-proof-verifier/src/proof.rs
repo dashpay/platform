@@ -1,5 +1,7 @@
 /// The public keys platform addresses have stored, or that they have none
 pub mod address_public_keys;
+/// The stored state of one asset lock outpoint
+pub mod asset_lock_outpoint_info;
 /// Blocks and the transactions in them, verified against Tenderdash block proofs
 pub mod blocks;
 /// Verified chained-document (provable semi-join) result: two grovedb
@@ -8309,4 +8311,3 @@ mod tests {
         }
     }
 }
-pub mod asset_lock_outpoint_info;
