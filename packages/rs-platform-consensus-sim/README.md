@@ -36,8 +36,8 @@ application, restart, kill, pause and disconnect nodes, change validators, and s
 
 ## Running it
 
-The oracle is a Go program, because it calls Tenderdash's own packages. Build it in a Tenderdash v3.0.0-dev.1 checkout whose
-BLS library is built (`make build-bls`):
+The oracle is a Go program, because it calls Tenderdash's own packages. Build it in a Tenderdash v3.0.0-dev.1 checkout
+whose BLS library is built (`make build-bls`):
 
 ```bash
 packages/rs-platform-consensus-sim/oracle/build.sh ~/tenderdash /tmp/rce-oracle
@@ -92,3 +92,19 @@ packages/rs-platform-consensus-sim/e2e/run.sh ~/tenderdash dashcore 'validator0[
 cargo run --release -p platform-consensus-sim --bin rpc -- serve /tmp/corpus/testnet --listen 127.0.0.1:24999
 cargo run --release -p platform-consensus-sim --bin rpc -- compare --help
 ```
+
+## Moving to a newer Tenderdash
+
+Tenderdash goes on changing, and these scores say where the engine has to follow:
+
+1. Read the changes since the version named above, `git log --oneline v3.0.0-dev.1..NEW`. What touches `internal/consensus`,
+   `internal/state`, `types`, `internal/blocksync`, `internal/statesync`, `internal/p2p`, `internal/evidence` or
+   `internal/mempool` can matter.
+2. Take the new messages: `packages/rs-platform-consensus/proto/update.py NEW-CHECKOUT`. New fields show up as compile
+   errors, or in `steps` as messages that only one side can read.
+3. Build the oracle in a checkout of the new version. When `step.patch` does not apply, the code it stands in for changed.
+4. Run `steps`, also with `--decode`, over thousands of seeds, and `reject`. Teach the generator in `src/steps` what is
+   new, or the runs never get there. Each difference names its seed and the first input after which the two part.
+5. Run the mixed and the end-to-end networks, which cover what the state machine does not: gossip, sync and recovery.
+6. Record the fixtures of the tests again, as their headers say, and change the version here, in `VERSION` of
+   `platform-consensus-cli` and in `oracle/build.sh`.
