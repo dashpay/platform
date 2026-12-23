@@ -4,16 +4,61 @@ import androidx.room.Dao
 import androidx.room.Delete
 import androidx.room.Query
 import androidx.room.Upsert
+import java.nio.ByteBuffer
 import kotlinx.coroutines.flow.Flow
+import org.dashfoundation.dashsdk.persistence.WalletTransaction
 import org.dashfoundation.dashsdk.persistence.entities.TransactionEntity
 import org.dashfoundation.dashsdk.persistence.entities.TransactionAccountInvolvementEntity
+import org.dashfoundation.dashsdk.persistence.entities.TransactionAccountingEntity
+
+/**
+ * Whether the wallet `:walletId` has a part in a `transactions` row: the rule
+ * of Swift's `walletOwnsTransaction`, and the only place it is written. A
+ * transaction belongs to every wallet with an output, an input, a pending
+ * input or an account involvement in it. Accounting is deliberately not part
+ * of the rule: a missing row must never hide a transaction.
+ *
+ * Correlated, so a lookup by txid reads only that transaction's rows. The
+ * unary `+` keeps SQLite off the `walletId` indexes: through them each
+ * transaction would walk all of the wallet's rows.
+ */
+private const val WALLET_HAS_PART =
+    "(EXISTS (SELECT 1 FROM txos " +
+        "WHERE txos.txid = transactions.txid AND +txos.walletId = :walletId) " +
+        "OR EXISTS (SELECT 1 FROM txos " +
+        "WHERE txos.spendingTxid = transactions.txid AND +txos.walletId = :walletId) " +
+        "OR EXISTS (SELECT 1 FROM pending_inputs pending " +
+        "WHERE pending.spendingTransactionTxid = transactions.txid AND +pending.walletId = :walletId) " +
+        "OR EXISTS (SELECT 1 FROM transaction_account_involvements involvement " +
+        "INNER JOIN accounts ON accounts.id = involvement.accountId " +
+        "WHERE involvement.transactionTxid = transactions.txid AND +accounts.walletId = :walletId))"
+
+/** [WalletTransaction] rows of `:walletId`: each shared row with that wallet's accounting, if any. */
+private const val WALLET_TRANSACTIONS =
+    "SELECT transactions.*, accounting.netAmount AS walletNetAmount, " +
+        "accounting.direction AS walletDirection, accounting.fee AS walletFee " +
+        "FROM transactions LEFT JOIN transaction_accounting accounting " +
+        "ON accounting.txid = transactions.txid AND accounting.walletId = :walletId " +
+        "WHERE " + WALLET_HAS_PART
+
+/** The order of `WalletTransaction.history`: mempool first, then the newest. */
+private const val HISTORY_ORDER = " ORDER BY transactions.context != 0, transactions.firstSeen DESC"
+
+/** [HISTORY_ORDER] across the batches of one list read. */
+private val historyOrder =
+    compareBy<WalletTransaction> { it.record.context != 0 }.thenByDescending { it.record.firstSeen }
+
+/**
+ * Txids one `IN (...)` read binds: API 29's framework SQLite refuses a
+ * statement with more than 999 variables.
+ */
+private const val TXID_BATCH = 500
 
 /**
  * Queries over [TransactionEntity]. Point lookups by txid mirror the
- * persister's `#Predicate { $0.txid == txidData }`; the timeline join
- * (per-wallet TXOs → parent transactions sorted by `firstSeen`, see
- * `TransactionListView.swift`) is served by [observeByTxids] +
- * `TxoDao.observeByWallet`.
+ * persister's `#Predicate { $0.txid == txidData }`. A wallet's timeline
+ * (`TransactionListView.swift`) is [observeWalletTransactions], which also
+ * carries that wallet's own amounts.
  */
 @Dao
 interface TransactionDao {
@@ -59,6 +104,54 @@ interface TransactionDao {
     /** Timeline join helper — parents of a wallet's TXO set. */
     @Query("SELECT * FROM transactions WHERE txid IN (:txids) ORDER BY firstSeen DESC")
     fun observeByTxids(txids: List<ByteArray>): Flow<List<TransactionEntity>>
+
+    /**
+     * The wallet's Core history, each transaction once with this wallet's
+     * own amount, direction and fee: mempool first, then the newest.
+     */
+    @Query(WALLET_TRANSACTIONS + HISTORY_ORDER)
+    fun observeWalletTransactions(walletId: ByteArray): Flow<List<WalletTransaction>>
+
+    /** One transaction as the wallet sees it; null when the wallet has no part in it. */
+    @Query("$WALLET_TRANSACTIONS AND transactions.txid = :txid")
+    fun observeWalletTransaction(walletId: ByteArray, txid: ByteArray): Flow<WalletTransaction?>
+
+    /**
+     * Which of [txids] the wallet has a part in, as [observeWalletTransactions]
+     * gives them and in its order, each once. The list may be of any length
+     * and hold repeats: it is read in batches SQLite can bind.
+     */
+    suspend fun getWalletTransactions(walletId: ByteArray, txids: List<ByteArray>): List<WalletTransaction> =
+        txids.distinctBy { ByteBuffer.wrap(it) }
+            .chunked(TXID_BATCH)
+            .flatMap { getWalletTransactionBatch(walletId, it) }
+            .sortedWith(historyOrder)
+
+    /** One batch of [getWalletTransactions], which callers use instead. */
+    @Query("$WALLET_TRANSACTIONS AND transactions.txid IN (:txids)")
+    suspend fun getWalletTransactionBatch(walletId: ByteArray, txids: List<ByteArray>): List<WalletTransaction>
+
+    /** How many transactions [observeWalletTransactions] lists. */
+    @Query("SELECT COUNT(*) FROM transactions WHERE $WALLET_HAS_PART")
+    fun countWalletTransactions(walletId: ByteArray): Flow<Int>
+
+    /**
+     * The stored bodies of the wallet's transactions without its accounting
+     * row, for Rust's load-time backfill. Empty for a stub row.
+     */
+    @Query(
+        "SELECT transactionData FROM transactions WHERE $WALLET_HAS_PART " +
+            "AND NOT EXISTS (SELECT 1 FROM transaction_accounting accounting " +
+            "WHERE accounting.walletId = :walletId AND accounting.txid = transactions.txid)",
+    )
+    suspend fun getUnaccountedBodies(walletId: ByteArray): List<ByteArray>
+
+    /** Which of [txids] have a row. Chunked by the caller like [getByTxids]. */
+    @Query("SELECT txid FROM transactions WHERE txid IN (:txids)")
+    suspend fun getExistingTxids(txids: List<ByteArray>): List<ByteArray>
+
+    @Upsert
+    suspend fun upsertAccounting(rows: List<TransactionAccountingEntity>)
 
     @Upsert
     suspend fun upsert(transaction: TransactionEntity)
@@ -122,8 +215,9 @@ interface TransactionDao {
     /**
      * Orphan sweep run after a wallet wipe (Swift `deleteWalletData`'s
      * post-delete pass): drop transactions no longer referenced by any
-     * TXO (as creating `txid` or spending `spendingTxid`) or pending
-     * input. Transactions are not wallet-scoped — the same on-chain tx can
+     * TXO (as creating `txid` or spending `spendingTxid`), pending input or
+     * account involvement (the deleted wallet's went with its accounts).
+     * Transactions are not wallet-scoped: the same on-chain tx can
      * land in several wallets — so this deletes only rows nothing points at
      * anymore, never a tx a surviving wallet still references.
      */

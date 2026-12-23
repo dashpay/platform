@@ -7,12 +7,10 @@
  * shows the amount it locked, from the wallet's stored asset locks
  * (`walletAssetLocks`), as both apps show it.
  *
- * On iOS the rows are that wallet's side (a payment to another wallet of the
- * manager is Outgoing here and Incoming there). On Android the direction,
- * amount and fee are those of whichever wallet stored the row last, so the
- * screen says so (https://github.com/dashpay/platform/issues/7352).
- * Changing `walletId` drops the txids, rows and output read for the
- * previous wallet, and a read still running for it is dropped when it ends.
+ * The rows are that wallet's side: a payment to another wallet of the manager
+ * is Outgoing here and Incoming there. Changing `walletId` drops the txids,
+ * rows and output read for the previous wallet, and a read still running for
+ * it is dropped when it ends.
  *
  * testIDs: `walletTransactions-walletId-input`, the flow
  * `walletTransactions-load` (reads the outputs and the asset locks,
@@ -21,7 +19,6 @@
  * `walletTransactions-row-<n>`.
  */
 import React, { useRef, useState } from 'react';
-import { Platform } from 'react-native';
 import {
   storedTransactions,
   walletAssetLocks,
@@ -100,11 +97,7 @@ export function TransactionsScreen({ params }: ScreenProps) {
       </Section>
       <Action
         call="storedTransactions"
-        note={
-          Platform.OS === 'android'
-            ? 'The stored rows of these txids (as explorers show them). On Android the direction, amount and fee are those of the wallet that stored the row last, which can be another wallet of this manager (issue 7352). Tap one to open it.'
-            : 'The stored rows of these txids (as explorers show them), as the wallet above sees them. Tap one to open it.'
-        }
+        note="The stored rows of these txids (as explorers show them), as the wallet above sees them. Tap one to open it."
         clearKey={clears}
         clearEpoch={clearEpoch}
         run={() =>
