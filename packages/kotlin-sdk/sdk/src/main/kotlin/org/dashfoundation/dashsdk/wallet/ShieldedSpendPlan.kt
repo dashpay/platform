@@ -40,8 +40,10 @@ sealed class ShieldedSpendAmount {
 
 /**
  * A shielded spend planned before it is confirmed
- * ([PlatformWalletManager.shieldedPlanSpend]): the notes Rust would select
- * now, by count and digest, and their exact fee. All amounts are credits.
+ * ([PlatformWalletManager.shieldedPlanSpend],
+ * [PlatformWalletManager.shieldedPlanWithdrawal]): the notes Rust would
+ * select now, by count and digest, and their exact fee. All amounts are
+ * credits.
  * Pass it as `plan` to the spend to run exactly this plan; the spend throws
  * [DashSdkError.PlatformWallet.ShieldedPlanChanged] when the notes moved
  * since. Port of Swift's `ShieldedSpendPlan`.
@@ -68,10 +70,11 @@ class ShieldedSpendPlan(
      * [amount] for a transfer; for an unshield and an identity top-up, what
      * is credited after the fee of the block that executes the spend, which
      * is [amount] unless that fee differs from [fee]; for a withdrawal, the
-     * output the protocol pays (from a reserve that moves the same way): [amount] truncated to whole duffs at versions
-     * 12 and 13, minus the Core fee as well from 14. The spend checks
-     * [amount] and [fee], not this: a withdrawal still queued when a later
-     * version pools it is paid at that version.
+     * output the protocol pays (from a reserve that moves the same way):
+     * [amount] truncated to whole duffs at versions 12 and 13, minus the Core
+     * fee as well from 14. The spend checks [amount] and [fee], not this: a
+     * withdrawal still queued when a later version pools it is paid at that
+     * version.
      */
     val recipientAmount: Long,
     /**

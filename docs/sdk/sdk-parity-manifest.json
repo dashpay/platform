@@ -140,6 +140,7 @@
     "platform_wallet_manager_shielded_fund_from_wallet_drain_v2": "packages/rs-platform-wallet-ffi/src/shielded_wallet_drain.rs",
     "platform_wallet_manager_shielded_identity_top_up_from_pool_with_plan": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_plan_spend": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+    "platform_wallet_manager_shielded_plan_withdrawal": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_shield_from_identity_to_recipient": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_transfer_with_plan": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_unshield_with_plan": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
@@ -4250,6 +4251,7 @@
       "area": "correctness",
       "shared_apis": [
         "platform_wallet_manager_shielded_plan_spend",
+        "platform_wallet_manager_shielded_plan_withdrawal",
         "platform_wallet_manager_shielded_transfer_with_plan",
         "platform_wallet_manager_shielded_unshield_with_plan",
         "platform_wallet_manager_shielded_withdraw_with_plan",
@@ -4347,7 +4349,15 @@
           "host": "kotlin",
           "kind": "device",
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/ShieldedSpendPlanBindingTest.kt",
-          "id": "shouldRunAPlanTransferThroughThePlanExport",
+          "id": "shouldRunPlanSpendsThroughThePlanExports",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/ShieldedSpendPlanBindingTest.kt",
+          "id": "shouldSendThePlanDigestOfEveryPublicOverload",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
         },

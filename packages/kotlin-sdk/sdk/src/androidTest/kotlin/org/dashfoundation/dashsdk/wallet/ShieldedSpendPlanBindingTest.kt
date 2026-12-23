@@ -29,11 +29,10 @@ import org.junit.runner.RunWith
 /**
  * Binding-level coverage for the shielded spend plan exports
  * (`shieldedPlanSpend`, `shieldedPlanWithdrawal` and the four `…WithPlan`
- * spends), with the
- * no-wallet discipline of [ShieldFromIdentityToRecipientBindingTest]. A
- * mismatch between a Kotlin `external` declaration and its JNI symbol or
- * descriptor surfaces here as `UnsatisfiedLinkError`. No network, no
- * wallet, no funds.
+ * spends), like [ShieldFromIdentityToRecipientBindingTest]. A mismatch
+ * between a Kotlin `external` declaration and its JNI symbol or descriptor
+ * surfaces here as `UnsatisfiedLinkError`. No network and no funds; only
+ * the tests of a bound wallet create one, which has no notes.
  *
  *  - JNI marshalling checks (sign checks before the unsigned casts, the
  *    32-byte digest) throw [DashSDKException] with RAW code 1 naming the
@@ -47,10 +46,12 @@ import org.junit.runner.RunWith
  *    handle;
  *  - through the public manager on a live, empty manager, the FFI's wallet
  *    lookup names the wallet id it received;
- *  - through the public manager on a bound wallet with no notes, a transfer
- *    with a stale plan is refused as a changed plan, which only the plan
- *    export does (the plain one reports the missing notes), so the overload
- *    is shown to reach the plan export with its digest;
+ *  - through the public manager on a bound wallet with no notes, a
+ *    transfer, an unshield and a withdrawal with a stale plan are refused as
+ *    a changed plan, which only a plan export does, so each overload is
+ *    shown to reach its plan export with its digest;
+ *  - a Core address Rust cannot use is refused by the withdrawal planner as
+ *    a wallet operation error;
  *  - a successful plan's object comes from the production native
  *    construction (its descriptor and field order) through the test-only
  *    [ShieldedPlanTestHook], skipped without the `test-hooks` build.
@@ -75,6 +76,15 @@ class ShieldedSpendPlanBindingTest {
 
         /** A testnet P2PKH address (Base58Check). */
         const val CORE_ADDRESS = "yMqShkrgjTRuReBGFpQr7FozEF1QcNBBYA"
+
+        /** A mainnet P2PKH address (Base58Check). */
+        const val MAINNET_CORE_ADDRESS = "XcCqgonFHumq5uFigy6T5EPdwxX38wbUGo"
+
+        /** A testnet P2PKH Platform address: twenty `0x11` bytes. */
+        const val PLATFORM_ADDRESS = "tdash1kqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zy6dv7vl"
+
+        /** Pinned so the address types a spend may pay do not move with the network. */
+        const val PINNED_PROTOCOL_VERSION = 14
 
         // BIP39 English test vector (all-zero entropy).
         const val TEST_MNEMONIC =
@@ -309,7 +319,7 @@ class ShieldedSpendPlanBindingTest {
         // Every JNI check passes; the FFI's first check after the digest is
         // the resolver pointer, so a null resolver names it. That shows each
         // call links and reaches an export's resolver slot; which export is
-        // shown by shouldRunAPlanTransferThroughThePlanExport.
+        // shown by shouldRunPlanSpendsThroughThePlanExports.
         val calls = listOf<Pair<String, () -> Unit>>(
             "transfer" to {
                 FundingNative.shieldedTransferWithPlan(
@@ -451,19 +461,18 @@ class ShieldedSpendPlanBindingTest {
     }
 
     /**
-     * The resolver checks above show that each plan spend links, not that
-     * it reaches the plan export: both transfer exports meet the same checks
-     * before the plan is used. Here a bound wallet with no notes is asked to
-     * run a stale plan through the public overload. Only the plan export
-     * turns an empty selection into a changed plan; the plain transfer, run
-     * the same way, reports the missing notes instead. Offline: the refusal
-     * comes before anything is built or sent.
+     * Runs [block] with a manager and the id of a wallet bound to its
+     * shielded account 0, which has no notes. The mnemonic stays in memory:
+     * the test leaves none in [WalletStorage].
      */
-    @Test
-    fun shouldRunAPlanTransferThroughThePlanExport(): Unit = runBlocking {
+    private fun withBoundWallet(
+        block: suspend (PlatformWalletManager, ByteArray) -> Unit,
+    ): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = DashDatabase.createInMemory(context)
-        val sdk = Sdk.create(SdkConfig(network = Network.TESTNET))
+        val sdk = Sdk.create(
+            SdkConfig(network = Network.TESTNET, platformVersion = PINNED_PROTOCOL_VERSION),
+        )
         val storeDir = File(context.cacheDir, "plan-dispatch-${System.nanoTime()}")
         assertTrue(storeDir.mkdirs())
         try {
@@ -473,39 +482,10 @@ class ShieldedSpendPlanBindingTest {
                     mnemonic = TEST_MNEMONIC,
                     name = "plan-dispatch",
                     createDefaultAccounts = true,
+                    mnemonicStorage = MnemonicStorage.HOST_HELD,
                 ).walletId
                 manager.bindShielded(walletId, listOf(0))
-                val recipient = requireNotNull(manager.shieldedDefaultAddress(walletId)) {
-                    "a bound wallet has a default shielded address"
-                }
-                val stalePlan = ShieldedSpendPlan(
-                    kind = ShieldedSpendKind.Transfer,
-                    coreFeePerByte = 0,
-                    amount = 1_000L,
-                    recipientAmount = 1_000L,
-                    fee = 1L,
-                    totalInput = 1_001L,
-                    totalDebited = 1_001L,
-                    noteCount = 1,
-                    digest = DIGEST,
-                )
-
-                val planned = runCatching {
-                    manager.shieldedTransfer(walletId, recipient, 1_000L, plan = stalePlan)
-                }.exceptionOrNull()
-                assertTrue(
-                    "a stale plan on an empty wallet is a changed plan, got: $planned",
-                    planned is DashSdkError.PlatformWallet.ShieldedPlanChanged,
-                )
-
-                val plain = runCatching {
-                    manager.shieldedTransfer(walletId, recipient, 1_000L)
-                }.exceptionOrNull()
-                assertTrue("the plain transfer of an empty wallet fails", plain != null)
-                assertFalse(
-                    "the plain transfer must not report a changed plan, got: $plain",
-                    plain is DashSdkError.PlatformWallet.ShieldedPlanChanged,
-                )
+                block(manager, walletId)
             }
         } finally {
             storeDir.deleteRecursively()
@@ -513,6 +493,161 @@ class ShieldedSpendPlanBindingTest {
             runCatching { sdk.close() }
         }
     }
+
+    private fun stalePlan(
+        kind: ShieldedSpendKind,
+        amount: Long,
+        coreFeePerByte: Int = 0,
+        digest: ByteArray = DIGEST,
+    ) = ShieldedSpendPlan(
+        kind = kind,
+        coreFeePerByte = coreFeePerByte,
+        amount = amount,
+        recipientAmount = amount,
+        fee = 1L,
+        totalInput = amount + 1L,
+        totalDebited = amount + 1L,
+        noteCount = 1,
+        digest = digest,
+    )
+
+    /**
+     * The resolver checks above show that each plan spend links, not that
+     * it reaches its plan export: both exports of a spend meet the same
+     * checks before the plan is used. Here a bound wallet with no notes is
+     * asked to run stale plans through the public overloads. Only a plan
+     * export turns an empty selection into a changed plan; the plain
+     * transfer, run the same way, reports the missing notes instead.
+     * Offline: the refusal comes before anything is built or sent.
+     *
+     * The identity top-up is not here: both of its exports ask the network
+     * for its protocol version before they look at the notes. Its overload is
+     * covered by shouldSendThePlanDigestOfEveryPublicOverload.
+     */
+    @Test
+    fun shouldRunPlanSpendsThroughThePlanExports() = withBoundWallet { manager, walletId ->
+        val recipient = requireNotNull(manager.shieldedDefaultAddress(walletId)) {
+            "a bound wallet has a default shielded address"
+        }
+        val amount = 1_000L
+        // Within the protocol's withdrawal bounds, which are checked first.
+        val withdrawal = 10_000_000L
+        val rate = 1
+        val planned = listOf<Pair<String, suspend () -> Unit>>(
+            "transfer" to {
+                manager.shieldedTransfer(
+                    walletId, recipient, amount,
+                    plan = stalePlan(ShieldedSpendKind.Transfer, amount),
+                )
+            },
+            "unshield" to {
+                manager.shieldedUnshield(
+                    walletId, PLATFORM_ADDRESS, amount,
+                    plan = stalePlan(ShieldedSpendKind.Unshield, amount),
+                )
+            },
+            "withdraw" to {
+                manager.shieldedWithdraw(
+                    walletId, CORE_ADDRESS, withdrawal, rate,
+                    plan = stalePlan(ShieldedSpendKind.Withdrawal, withdrawal, rate),
+                )
+            },
+        )
+        for ((name, spend) in planned) {
+            val refused = runCatching { spend() }.exceptionOrNull()
+            assertTrue(
+                "$name: a stale plan on an empty wallet is a changed plan, got: $refused",
+                refused is DashSdkError.PlatformWallet.ShieldedPlanChanged,
+            )
+        }
+
+        val plain = runCatching {
+            manager.shieldedTransfer(walletId, recipient, amount)
+        }.exceptionOrNull()
+        assertTrue("the plain transfer of an empty wallet fails", plain != null)
+        assertFalse(
+            "the plain transfer must not report a changed plan, got: $plain",
+            plain is DashSdkError.PlatformWallet.ShieldedPlanChanged,
+        )
+    }
+
+    /**
+     * Only the `…WithPlan` natives read a digest, and they refuse one that is
+     * not 32 bytes before any FFI call, so that refusal shows each public
+     * overload takes the plan call and hands it the plan's digest.
+     */
+    @Test
+    fun shouldSendThePlanDigestOfEveryPublicOverload(): Unit = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = DashDatabase.createInMemory(context)
+        val sdk = Sdk.create(SdkConfig(network = Network.TESTNET))
+        try {
+            PlatformWalletManager(sdk, Network.TESTNET, db, WalletStorage(context)).use { manager ->
+                val amount = 1_000L
+                fun shortPlan(kind: ShieldedSpendKind, coreFeePerByte: Int = 0) =
+                    stalePlan(kind, amount, coreFeePerByte, digest = ByteArray(31))
+                val spends = listOf<Pair<String, suspend () -> Unit>>(
+                    "transfer" to {
+                        manager.shieldedTransfer(
+                            WALLET, ByteArray(43), amount,
+                            plan = shortPlan(ShieldedSpendKind.Transfer),
+                        )
+                    },
+                    "unshield" to {
+                        manager.shieldedUnshield(
+                            WALLET, PLATFORM_ADDRESS, amount,
+                            plan = shortPlan(ShieldedSpendKind.Unshield),
+                        )
+                    },
+                    "identity top-up" to {
+                        manager.shieldedIdentityTopUpFromPool(
+                            WALLET, ByteArray(32), amount,
+                            plan = shortPlan(ShieldedSpendKind.IdentityTopUp),
+                        )
+                    },
+                    "withdraw" to {
+                        manager.shieldedWithdraw(
+                            WALLET, CORE_ADDRESS, amount, 1,
+                            plan = shortPlan(ShieldedSpendKind.Withdrawal, coreFeePerByte = 1),
+                        )
+                    },
+                )
+                for ((name, spend) in spends) {
+                    val refused = runCatching { spend() }.exceptionOrNull()
+                    assertTrue(
+                        "$name must be refused for its plan digest, got: $refused",
+                        refused is DashSdkError && refused.message.orEmpty().contains("planDigest"),
+                    )
+                }
+            }
+        } finally {
+            runCatching { db.close() }
+            runCatching { sdk.close() }
+        }
+    }
+
+    @Test
+    fun shouldReportAnUnusableCoreAddressAsAWalletOperationError() =
+        withBoundWallet { manager, walletId ->
+            for (address in listOf("not an address", MAINNET_CORE_ADDRESS)) {
+                val refused = runCatching {
+                    manager.shieldedPlanWithdrawal(
+                        walletId = walletId,
+                        toCoreAddress = address,
+                        amount = ShieldedSpendAmount.Exact(10_000_000L),
+                        coreFeePerByte = 1,
+                    )
+                }.exceptionOrNull()
+                assertTrue(
+                    "$address: got $refused",
+                    refused is DashSdkError.PlatformWallet.WalletOperation,
+                )
+                assertTrue(
+                    "$address: the refusal must be about the address, got: ${refused?.message}",
+                    refused?.message.orEmpty().contains("core address"),
+                )
+            }
+        }
 
     @Test
     fun shouldRequireARateForAWithdrawalPlan(): Unit = runBlocking {

@@ -3376,12 +3376,12 @@ class PlatformWalletManager(
      * (zero, or not a Fibonacci number) is refused by that check instead. A
      * withdrawal sweep is capped at the protocol's largest withdrawal.
      *
-     * A withdrawal planned here is priced for a P2PKH Core address. A
-     * destination with another script (P2SH) costs a different fee, so its
-     * plan would be refused with
-     * [DashSdkError.PlatformWallet.ShieldedPlanChanged] every time: plan a
-     * withdrawal with [shieldedPlanWithdrawal], which prices the destination
-     * itself.
+     * A withdrawal planned here is priced for a P2PKH Core address. From
+     * protocol version 16 the fee counts the bytes of the transition, so a
+     * P2SH destination costs a different fee there and its plan is refused
+     * with [DashSdkError.PlatformWallet.ShieldedPlanChanged] every time: plan
+     * a withdrawal with [shieldedPlanWithdrawal], which prices the
+     * destination itself.
      *
      * For an unshield, an identity top-up and a withdrawal the plan's
      * [ShieldedSpendPlan.fee] and [ShieldedSpendPlan.recipientAmount] are
@@ -3456,8 +3456,8 @@ class PlatformWalletManager(
      * checks its network; nothing is reserved or broadcast.
      *
      * Throws as [shieldedPlanSpend] does for a withdrawal, and
-     * [DashSdkError.PlatformWallet.Generic] with native code 2
-     * (`ErrorInvalidParameter`) for an address Rust cannot use.
+     * [DashSdkError.PlatformWallet.WalletOperation] for a malformed Core
+     * address or one of another network.
      *
      * @param walletId the 32-byte wallet id.
      * @param toCoreAddress the L1 recipient as a Base58Check string.
