@@ -55,7 +55,11 @@ data class ShieldedActivityEntity(
     /** Fee in credits, meaningful only when [hasFee]; Swift `UInt64` → [Long]. */
     val fee: Long,
     val hasFee: Boolean,
-    /** Meaningful only when [hasBlockHeight]; Swift `UInt64` → [Long]. */
+    /**
+     * Meaningful only when [hasBlockHeight]; Swift `UInt64` → [Long]. For an entry a later sync
+     * found and dated it is the batch's observed upper bound, not the inclusion height: order
+     * by it, do not display it.
+     */
     val blockHeight: Long,
     val hasBlockHeight: Boolean,
     /**

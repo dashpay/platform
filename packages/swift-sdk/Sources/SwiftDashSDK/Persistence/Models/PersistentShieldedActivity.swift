@@ -77,7 +77,10 @@ public final class PersistentShieldedActivity {
     /// Exact fee in credits when `hasFee == true`; otherwise unknown.
     public var fee: UInt64
     public var hasFee: Bool
-    /// Block height when `hasBlockHeight == true`. Absent while pending
+    /// Block height when `hasBlockHeight == true`. For an entry a later
+    /// sync found and dated, it is the batch's observed upper bound, not
+    /// the inclusion height: use it to order rows, not to display.
+    /// Absent while pending
     /// — and **permanently absent on scan-derived (restored) entries**:
     /// the note-fetch proof carries no per-note inclusion height, so
     /// the SDK models the height as unknown rather than stamping the
