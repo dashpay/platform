@@ -913,7 +913,7 @@ export function loadKnownContracts(managerId: ManagerId, contracts: KnownContrac
  * Saving a contract again brings it up to date and adds no second row. The
  * stored contract keeps its name, and its tokens keep their paused status,
  * balances and history. The contract is also put in the SDK's context, as
- * {@link loadKnownContracts} does. A failure writes nothing.
+ * {@link loadKnownContracts} does. A failure stores nothing.
  *
  * Rejects with the SDK's not-found error for a contract Platform does not
  * hold, and as an invalid parameter for an answer older than

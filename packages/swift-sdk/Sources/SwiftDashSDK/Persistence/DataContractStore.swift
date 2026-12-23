@@ -36,8 +36,10 @@ extension SDK {
     ///
     /// The contract is put in the SDK's context (``loadKnownContracts(_:)``)
     /// before any row is written, and the rows are saved together, so a
-    /// failure of either writes nothing. Nothing pending in `modelContext` is
-    /// saved or discarded, and the saved rows are visible there on return.
+    /// failure of either stores nothing. A failure to store leaves the
+    /// contract in the SDK's context: it is the one Platform proved, stored
+    /// or not. Nothing pending in `modelContext` is saved or discarded, and
+    /// the saved rows are visible there on return.
     ///
     /// - Parameters:
     ///   - name: The name to store a new contract under; `nil` or blank for
@@ -196,7 +198,14 @@ public enum DataContractStore {
             modelContext: context
         )
         row.contractDescription = contractData["description"] as? String
-        row.hasTokens = !((contractData["tokens"] as? [String: Any]) ?? [:]).isEmpty
+        let documents = contractData["documentSchemas"] as? [String: Any]
+            ?? contractData["documents"] as? [String: Any]
+            ?? [:]
+        row.schema = documents
+        row.documentTypesList = documents.keys.sorted()
+        // Sets `hasTokens` too.
+        let tokens = contractData["tokens"] as? [String: Any] ?? [:]
+        row.tokenConfigurations = tokens.isEmpty ? nil : tokens
         writeKeywords(contractData["keywords"] as? [String] ?? [], to: row, in: context)
         ContractIdentityLinker.linkContractToOwner(contract: row, modelContext: context)
     }

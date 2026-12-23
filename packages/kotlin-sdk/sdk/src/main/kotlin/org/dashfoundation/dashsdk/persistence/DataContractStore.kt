@@ -58,7 +58,8 @@ data class SavedDataContract(
  * The contract, its keywords and its token rows are written in one
  * transaction, after the contract is put in the SDK's context
  * ([org.dashfoundation.dashsdk.queries.Contracts.loadKnownContracts]), so a
- * failure of either writes nothing.
+ * failure of either stores nothing. A failure to store leaves the contract in
+ * the SDK's context: it is the one Platform proved, stored or not.
  *
  * @param name the name to store a new contract under; null or blank for one
  *   made from its token, its first document type or its id.

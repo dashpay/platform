@@ -354,6 +354,26 @@ final class DataContractStoreTests: XCTestCase {
         XCTAssertEqual(held.tokens?.count, 1)
     }
 
+    /// The contract row's own copies of its document schemas, type names and
+    /// token configurations follow every save, a section that is gone included.
+    func testShouldKeepTheRowsSchemaTypeNamesAndTokenConfigurationsInStep() throws {
+        let fixture = try makeFixture()
+        defer { withExtendedLifetime(fixture.container) {} }
+        let note = noteType(properties: ["message"], messageMaxLength: 63, index: "byMessage")
+        let row = try save(
+            ["version": 1, "documentSchemas": ["post": note, "note": note], "tokens": ["0": token()]],
+            in: fixture
+        ).contract
+        XCTAssertEqual(Set(row.schema.keys), ["note", "post"])
+        XCTAssertEqual(row.documentTypesList, ["note", "post"])
+        XCTAssertEqual(row.tokenConfigurations?.keys.sorted(), ["0"])
+
+        try save(["version": 2, "documentSchemas": ["note": note]], in: fixture)
+        XCTAssertEqual(row.documentTypesList, ["note"])
+        XCTAssertNil(row.tokenConfigurations)
+        XCTAssertFalse(row.hasTokens)
+    }
+
     /// A `note` type with string `properties` (`message` with `messageMaxLength`)
     /// and one index named `index` on its first property.
     private func noteType(properties: [String], messageMaxLength: Int, index: String) -> [String: Any] {
