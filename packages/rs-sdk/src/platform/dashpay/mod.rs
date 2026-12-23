@@ -23,7 +23,7 @@ pub use contact_request_queries::{ContactRequestDocuments, ResumableContactReque
 pub use invitation::{
     encode_invitation_uri, parse_invitation_uri, voucher_credit_output, voucher_output_index,
     wif_network_matches, InvitationClaimStatus, InvitationError, InviterInfo, ParsedInvitation,
-    MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
+    PreparedInvitationClaim, MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
 };
 pub use private_contact_request::{
     private_contact_request_identities, private_contact_request_outgoing_viewing_key,
