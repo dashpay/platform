@@ -3,6 +3,8 @@
 //! version and are refused at protocol version 15, which admits neither `permissions` nor
 //! `config.roles`.
 
+mod find_by_index;
+
 use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::{
     assert_paid_contract_structure_error, assert_paid_contract_structure_error_in_block,
     assert_refused_unpaid_as_not_active, check_and_process, resign_with_contract, Outcome,

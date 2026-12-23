@@ -334,6 +334,32 @@ impl DocumentReferenceLookup {
             .join(", ")
     }
 
+    /// The additional registration check from protocol version 16, after
+    /// [`Self::resolve_index`] succeeds. An index can repeat a property and
+    /// leave a key out. Another unique index of the same length that covers
+    /// every key still qualifies, regardless of which index resolved first.
+    pub fn index_coverage_error(&self, referenced: DocumentTypeRef) -> Option<String> {
+        let covers_all_keys = referenced.indexes().values().any(|index| {
+            index.unique
+                && index.bucketing().is_none()
+                && index.properties.len() == self.keys.len()
+                && self.keys.keys().all(|key| {
+                    index
+                        .properties
+                        .iter()
+                        .any(|property| property.name == *key)
+                })
+        });
+        (!covers_all_keys).then(|| {
+            format!(
+                "\"{}\" has no unique index over exactly ({}): one of as many \
+                 properties names a property twice and leaves another out",
+                referenced.name(),
+                self.find_by_names()
+            )
+        })
+    }
+
     /// The name of the unique index of `referenced` this lookup finds its
     /// document through: one whose properties are exactly the ones `keys`
     /// fills, in any order, and that does not bucket its first property

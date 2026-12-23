@@ -252,26 +252,8 @@ pub fn role_source_error(leaf: RoleLeaf, source: DocumentTypeRef) -> Option<Stri
     if let Err(reason) = lookup.resolve_index(source) {
         return Some(format!("findBy: {reason}"));
     }
-    // An index may name a property twice, and `resolve_index`, which judges the references of
-    // shipped protocol versions too, then takes one that leaves a key out. As many properties
-    // as keys, each key among them, are exactly the keys
-    let over_every_key = source.indexes().values().any(|index| {
-        index.unique
-            && index.bucketing().is_none()
-            && index.properties.len() == lookup.keys.len()
-            && lookup.keys.keys().all(|key| {
-                index
-                    .properties
-                    .iter()
-                    .any(|property| property.name == *key)
-            })
-    });
-    if !over_every_key {
-        return Some(format!(
-            "findBy: \"{source_name}\" has no unique index over exactly ({}): one of as many \
-             properties names a property twice and leaves another out",
-            lookup.find_by_names()
-        ));
+    if let Some(reason) = lookup.index_coverage_error(source) {
+        return Some(format!("findBy: {reason}"));
     }
     for (key, binding) in &lookup.keys {
         if is_transient(source, key) {
