@@ -261,7 +261,8 @@
     "platform_wallet_manager_pending_operations": "packages/rs-platform-wallet-ffi/src/pending_operations.rs",
     "platform_wallet_manager_abandon_pending_operation": "packages/rs-platform-wallet-ffi/src/pending_operations.rs",
     "platform_wallet_manager_pending_operation_store_status": "packages/rs-platform-wallet-ffi/src/pending_operations.rs",
-    "platform_wallet_pending_operation_store_check": "packages/rs-platform-wallet-ffi/src/pending_operation_store.rs"
+    "platform_wallet_pending_operation_store_check": "packages/rs-platform-wallet-ffi/src/pending_operation_store.rs",
+    "platform_wallet_plan_contract_save": "packages/rs-platform-wallet-ffi/src/data_contract.rs"
   },
   "capabilities": [
     {
@@ -2491,6 +2492,69 @@
           "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/services/transitions/StateTransitionDefinitionsTest.kt",
           "id": "document create routes to its dedicated bridged screen",
           "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "contracts.save_with_tokens",
+      "title": "A fetched data contract is saved on the device with its token rows by one SDK call",
+      "area": "persistence",
+      "shared_apis": [
+        "platform_wallet_plan_contract_save"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "SDK.saveDataContract fetches a contract, asks Rust (plan_contract_save) what the save does to the stored row and writes the contract, its tokens, document types and keywords in one save; DataContractStore.save is the same for a contract the caller holds. The contract search, Load Contract, Update Contract and the token configuration forms use them. Partial until TEST_PLAN DC-01 is run again on a simulator with the SDK call. A save is one local write after a read, so there is nothing to resume."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "Sdk.saveDataContract and DashDatabase.storeDataContract do the same over Room, in one transaction, through ContractSaveNative; Local Data Contracts, Update Contract and Update Max Supply use them. Partial until TEST_PLAN DC-01 is run again on an emulator. Room holds no document type, index or property rows: the Kotlin screens read them from the stored contract JSON."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/DataContractStoreTests.swift",
+          "id": "testShouldKeepWhatTheUserHasWhenAContractIsSavedAgain",
+          "command": "swift test --package-path packages/swift-sdk --filter DataContractStoreTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DC-01",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/DataContractStoreTest.kt",
+          "id": "should_keep_what_the_user_has_when_a_contract_is_saved_again",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*DataContractStoreTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest.kt",
+          "id": "contractSaveSymbolBindsAndPlansASave",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "DC-01",
           "covers_restart": false
         }
       ]
