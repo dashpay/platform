@@ -575,8 +575,9 @@ the charge for the transaction's wire bytes during settlement.
 
 When data is removed from GroveDB (a document is deleted, a key is removed),
 the system calculates a refund of the original storage fee. From protocol version 16
-a storage refund is paid only to a registered identity. Refunds are tracked per
-identity per epoch:
+a storage refund is paid only to a registered identity. Admission reserves one
+balance read per potential refund recipient, and the payer is charged one read
+per distinct refund recipient. Refunds are tracked per identity per epoch:
 
 ```rust
 pub struct FeeRefunds(pub CreditsPerEpochByIdentifier);

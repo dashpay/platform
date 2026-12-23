@@ -378,21 +378,31 @@ async fn should_reserve_the_document_and_index_recipient_reads_in_check_tx() {
     )
     .await;
     let state = upgrade(&setup);
+    let delete = setup
+        .moderate(&setup.moderator, delete_action(POST, id))
+        .await;
+    // One primary entry and at most four elements per indexed property.
+    assert_check_tx_refund_reads(&setup, &state, &delete, 9);
+}
+
+pub(super) fn assert_check_tx_refund_reads(
+    setup: &Setup,
+    state: &PlatformState,
+    transition: &StateTransition,
+    expected_reads: u64,
+) {
     let version = state.current_platform_version().unwrap();
     let platform = &setup.platform;
     let platform_ref = PlatformRef {
         drive: &platform.drive,
-        state: &state,
+        state,
         config: &platform.config,
         core_rpc: &platform.core_rpc,
     };
-    let delete = setup
-        .moderate(&setup.moderator, delete_action(POST, id))
-        .await;
     for level in [FirstTimeCheck, CheckTxLevel::Recheck] {
         let event = state_transition_to_execution_event_for_check_tx(
             &platform_ref,
-            &delete,
+            transition,
             Default::default(),
             level,
             &platform.check_tx_proof_verifier,
@@ -427,10 +437,9 @@ async fn should_reserve_the_document_and_index_recipient_reads_in_check_tx() {
             .fee_version
             .processing
             .fetch_identity_balance_processing_cost;
-        // One primary entry and at most four elements per indexed property.
         assert_eq!(
             estimate.processing_fee - base.processing_fee,
-            9 * cost,
+            expected_reads * cost,
             "{level:?}"
         );
     }

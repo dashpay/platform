@@ -37,6 +37,8 @@ use drive::util::batch::DriveOperation;
 
 #[cfg(test)]
 use crate::execution::platform_events::state_transition_processing::test_fault_injection::inject_metered_overrun;
+#[cfg(test)]
+use crate::execution::platform_events::state_transition_processing::validate_fees_of_event::v2::refund_read_reservation;
 use std::collections::BTreeMap;
 
 impl<C> Platform<C>
@@ -59,6 +61,14 @@ where
         block_credit_mints: &mut Credits,
         platform_version: &PlatformVersion,
     ) -> Result<(FeeResult, Credits), Error> {
+        #[cfg(test)]
+        let reserved = refund_read_reservation(
+            &self.drive,
+            &operations,
+            block_info,
+            Some(transaction),
+            platform_version,
+        )?;
         let credit_mints = DriveOperation::credit_mints(&operations);
         let mut fee = self
             .drive
@@ -71,6 +81,8 @@ where
             )
             .map_err(Error::Drive)?;
 
+        #[cfg(test)]
+        let before_refund_reads = fee.processing_fee;
         filter_storage_refunds(
             &mut fee,
             |id| {
@@ -81,6 +93,15 @@ where
             },
             platform_version,
         )?;
+
+        #[cfg(test)]
+        {
+            let charged = fee.processing_fee - before_refund_reads;
+            assert!(
+                charged <= reserved,
+                "storage refund reads cost {charged} credits but admission reserved {reserved}"
+            );
+        }
 
         *block_credit_mints = block_credit_mints
             .checked_add(credit_mints)

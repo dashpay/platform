@@ -62,7 +62,7 @@ fn consumed_recipients(contract: &DataContract, document_type: DocumentTypeRef) 
 
 /// Check tx and block admission price the same upper bound before the fee increase.
 /// Only execution knows which storage flags actually receive a refund.
-pub(super) fn refund_read_reservation(
+pub(in crate::execution::platform_events::state_transition_processing) fn refund_read_reservation(
     drive: &Drive,
     operations: &[DriveOperation],
     block_info: &BlockInfo,
@@ -83,7 +83,8 @@ pub(super) fn refund_read_reservation(
                         .system_limits
                         .max_document_revisions_erased_per_transition
                         .unwrap_or_default(),
-                ) + 2
+                )
+                .saturating_add(2)
             }
             DriveOperation::DocumentOperation(document) => {
                 let mut bound = 0u64;
@@ -97,9 +98,11 @@ pub(super) fn refund_read_reservation(
                                 DocumentOperationType::AddDocument {
                                     override_document: false,
                                     ..
-                                }
-                                | DocumentOperationType::AddContestedDocument { .. } => {
-                                    consumed_recipients(contract, ty)
+                                } => consumed_recipients(contract, ty),
+                                // Moving the poll end removes the join-window entry and
+                                // may also empty its time tree.
+                                DocumentOperationType::AddContestedDocument { .. } => {
+                                    consumed_recipients(contract, ty).saturating_add(2)
                                 }
                                 // The visitor also counts the actual deletes in a combined write.
                                 DocumentOperationType::AddDocumentAndDeleteConsumed { .. }
@@ -135,7 +138,9 @@ pub(super) fn refund_read_reservation(
                     earlier_signers,
                     dropped_signers,
                     ..
-                } => 1 + earlier_signers.len() as u64 + dropped_signers.len() as u64,
+                } => 1u64
+                    .saturating_add(earlier_signers.len() as u64)
+                    .saturating_add(dropped_signers.len() as u64),
             },
             // Only closing an existing action moves the proposer's record and approvals.
             // Check tx assumes an approval closes the action when it lacks the votes.
@@ -143,7 +148,9 @@ pub(super) fn refund_read_reservation(
                 initialize_with_insert_action_info: None,
                 closes_group_action: true,
                 ..
-            }) => 1 + u64::from(platform_version.system_limits.max_group_member_count),
+            }) => 1u64.saturating_add(u64::from(
+                platform_version.system_limits.max_group_member_count,
+            )),
             DriveOperation::GroveDBOpBatch(batch) => batch.len() as u64,
             // A single record or schedule with one storage holder.
             DriveOperation::DataContractOperation(_)

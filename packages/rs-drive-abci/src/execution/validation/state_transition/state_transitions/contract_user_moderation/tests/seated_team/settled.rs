@@ -4,6 +4,7 @@
 //! together. One member proposes, which is kept under the contract as a team action, the others
 //! approve it by its id, and the approval that meets the rule deletes the document.
 
+use super::super::refund_without_balance::assert_check_tx_refund_reads;
 use super::*;
 use dpp::data_contract::config::moderation::{ContractTeamAction, ContractTeamActionEvent};
 use dpp::group::group_action_status::GroupActionStatus;
@@ -752,6 +753,41 @@ async fn should_refuse_to_restore_a_deletion_the_team_approved() {
         .await;
     assert_success(&setup.process_at(&restore, BLOCK_TIME_MS + 2_000, &transaction));
     assert!(team.is_stored(MEMO, fresh.id(), &transaction));
+}
+
+#[tokio::test]
+async fn should_reserve_refund_reads_for_a_closing_team_action() {
+    let team = Team::new(InterimModerators::ContractOwner).await;
+    let setup = &team.setup;
+    let seated_at = team.seated();
+    let [first, second, _] = &team.joiners;
+    team.add_after(first, seated_at).await;
+    team.add_after(second, seated_at).await;
+    let story = team
+        .written_at(&setup.stranger, STORY, seated_at + WRITTEN_AFTER_THE_SEAT)
+        .await;
+    let proposal = setup
+        .moderate(&team.member, propose(STORY, story.id(), "doxxing"))
+        .await;
+    team.process_and_commit_at(&proposal, SETTLED_AT);
+    let action_id = action_id_of(&proposal);
+    for member in [first, second] {
+        let approval = setup.moderate(member, approve(action_id)).await;
+        team.process_and_commit_at(&approval, SETTLED_AT + 1);
+    }
+    team.process_and_commit_at(&team.removal_of(&team.member).await, SETTLED_AT + 2);
+    let closing = setup.moderate(&team.leader, approve(action_id)).await;
+    let mut state = (**setup.platform.state.load()).clone();
+    state.set_last_committed_block_info(None);
+    state.set_genesis_block_info(Some(BlockInfo {
+        time_ms: SETTLED_AT + 3,
+        ..Default::default()
+    }));
+    // The action record, two earlier approvals and one dropped approval.
+    assert_check_tx_refund_reads(setup, &state, &closing, 4);
+    let transaction = setup.platform.drive.grove.start_transaction();
+    assert_success(&setup.process_at(&closing, SETTLED_AT + 3, &transaction));
+    assert!(!team.is_stored(STORY, story.id(), &transaction));
 }
 
 /// The approval that deletes a document forfeits the refund of whoever paid for the document,

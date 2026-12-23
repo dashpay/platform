@@ -1,6 +1,6 @@
 mod refunds;
 
-use self::refunds::refund_read_reservation;
+pub(in crate::execution::platform_events::state_transition_processing) use self::refunds::refund_read_reservation;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::execution_event::ExecutionEvent;
