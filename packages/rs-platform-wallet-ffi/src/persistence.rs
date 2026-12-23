@@ -2903,10 +2903,11 @@ impl PlatformWalletPersistence for FFIPersister {
 
     // Fan-out coverage note: `pending_contact_crypto_added` /
     // `pending_contact_crypto_cleared` have no vtable slots yet, so the
-    // deferred contact-crypto queue is NOT durable on FFI hosts — the
-    // recurring sweep re-enqueues after a restart (see the field docs on
-    // `PlatformWalletChangeSet`). Wire host callbacks before relying on
-    // restart-immediate drains.
+    // deferred contact-crypto queue is NOT durable on FFI hosts. A load
+    // queues the account builds missing for the restored contacts again
+    // (`DashPayView::queue_missing_contact_accounts`); the recurring sweep
+    // re-enqueues the rest after a restart. Wire host callbacks before
+    // relying on a restart-immediate drain of any other op.
 
     fn persistence_capabilities(&self) -> PersistenceCapabilities {
         self.declared_capabilities
