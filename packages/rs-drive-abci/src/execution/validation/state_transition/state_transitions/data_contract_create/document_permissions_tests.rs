@@ -467,10 +467,10 @@ struct ExampleUpdates {
     extended: &'static str,
     /// The type the next version adds a second one of, under the name `sequel`.
     copied: &'static str,
-    /// The types whose rules name their fields and leave a required property added later
-    /// uncovered.
+    /// Types whose rules leave a new required property uncovered or whose moderators
+    /// change fields and cannot supply it on older documents.
     refusing: &'static [&'static str],
-    /// The types whose rules cover a required property added later.
+    /// Types that can gain a required property.
     covering: &'static [&'static str],
 }
 
@@ -479,8 +479,9 @@ const EXAMPLE_UPDATES: [ExampleUpdates; 8] = [
         example: "forum",
         extended: "posts",
         copied: "posts",
-        refusing: &["members", "posts"],
-        covering: &["report"],
+        // The report's create rule covers every field, but moderators change status and resolution.
+        refusing: &["members", "posts", "report"],
+        covering: &[],
     },
     ExampleUpdates {
         example: "grants",
@@ -585,8 +586,8 @@ fn stored_version_and_types(owner: &Owner, id: Identifier) -> (u32, Vec<String>)
 
 /// Each worked example registers and is then updated as a contract is in use: a type gains an
 /// optional property and a type naming the same roles is added. A required property is refused,
-/// paid, on a type whose rules leave it uncovered, and taken by every other type with
-/// permissions.
+/// paid, on a type whose rules leave it uncovered or whose moderators change fields, and
+/// taken by every other type with permissions.
 #[tokio::test]
 async fn should_update_every_worked_example() {
     for (name, example) in worked_examples() {
@@ -663,6 +664,9 @@ async fn should_update_every_worked_example() {
             "{name}"
         );
 
+        if update.covering.is_empty() {
+            continue;
+        }
         let mut requiring = extended;
         requiring["version"] = json!(3);
         for type_name in update.covering {
