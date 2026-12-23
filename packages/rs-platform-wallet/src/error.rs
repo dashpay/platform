@@ -3493,4 +3493,4 @@ mod unconfirmed_submission_tests {
 }
 
 #[cfg(test)]
-mod payment_delivery_tests;
+pub(crate) mod payment_delivery_tests;
