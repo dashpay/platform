@@ -10,6 +10,9 @@ use crate::{BlockId, ConsensusError, ValidatorSet};
 
 const SIGNATURE_SIZE: usize = 96;
 
+/// A hash and the signature over it.
+type SignedHash<'a> = ([u8; 32], &'a [u8]);
+
 /// The two votes of a round.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum VoteType {
@@ -134,13 +137,12 @@ impl Vote {
         extension_sign_items(chain_id, self.height, self.round, &self.extensions)
     }
 
-    /// The validator's signatures, over the block and then the extensions, each after the hash it
-    /// signs.
+    /// The validator's signatures over the block and then over the extensions.
     pub fn signatures(
         &self,
         chain_id: &str,
         validators: &ValidatorSet,
-    ) -> Result<Vec<([u8; 32], &[u8])>, ConsensusError> {
+    ) -> Result<Vec<SignedHash<'_>>, ConsensusError> {
         let items = self.extension_sign_items(chain_id)?;
         let extensions = items.iter().zip(self.recoverable_extensions());
         let block = (
@@ -171,8 +173,7 @@ impl Vote {
                 "the voter's key is unknown",
             ));
         };
-        let is_good =
-            |(hash, signature): &([u8; 32], &[u8])| bls.verify(public_key, hash, signature);
+        let is_good = |(hash, signature): &SignedHash<'_>| bls.verify(public_key, hash, signature);
         match signatures.iter().position(|signature| !is_good(signature)) {
             None => Ok(()),
             Some(0) => Err(ConsensusError::Signature("vote")),
