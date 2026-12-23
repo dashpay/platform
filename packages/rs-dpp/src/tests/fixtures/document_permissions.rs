@@ -1,7 +1,9 @@
 //! The worked examples of document permissions, as contracts in their JSON form: a forum, public
-//! grants, a collectible marketplace, team tasks, a club, a DPNS-like registry and a forge. Each declares its shared roles in a config
-//! V3, so it registers only where the document permission tables are selected. The contract's id
-//! and owner are placeholders a transition constructor replaces.
+//! grants, a collectible marketplace, team tasks, a wiki, a club, a forge and a DPNS-like
+//! registry ([`worked_examples`]). All but the registry are the contracts of the book's
+//! permissions chapters. Each declares its shared roles in a config V3, so it registers only
+//! where the document permission tables are selected. The contract's id and owner are
+//! placeholders a transition constructor replaces.
 
 use platform_value::string_encoding::Encoding;
 use platform_value::Identifier;
@@ -260,7 +262,7 @@ pub fn marketplace() -> Value {
                 "tradeMode": 1,
                 "properties": {
                     "title": { "type": "string", "maxLength": 120, "position": 0 },
-                    "curation": { "type": "string", "enum": ["unreviewed", "cleared", "rejected"], "position": 1 }
+                    "curation": { "type": "string", "enum": ["unreviewed", "cleared", "rejected"], "maxLength": 10, "position": 1 }
                 },
                 "required": ["title", "curation"],
                 "additionalProperties": false,
@@ -349,6 +351,54 @@ pub fn tasks() -> Value {
                         ] }
                     },
                     "ownerDeletes":   { "roles": "$owner", "actions": ["delete"] }
+                }
+            }
+        }),
+    )
+}
+
+/// The wiki: anyone drafts a page, its author keeps it, and editors appointed by the contract
+/// owner fix the text of published pages; `immutable` conditions freeze a locked page.
+pub fn wiki() -> Value {
+    contract_json(
+        json!({ "editor": versioned_role(find_by_identity("editor")) }),
+        Value::Null,
+        json!({
+            "editor": membership_type(json!({}), json!({
+                "ownerAppoints":  { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] },
+                "ownerDismisses": { "roles": "$contractOwner", "actions": ["delete"] }
+            })),
+            "page": {
+                "type": "object",
+                "documentsMutable": true,
+                "canBeDeleted": true,
+                "properties": {
+                    "title": { "type": "string", "maxLength": 120, "position": 0 },
+                    "text": { "type": "string", "maxLength": 20000, "position": 1 },
+                    "status": { "type": "string", "enum": ["draft", "published", "locked"], "maxLength": 9, "position": 2 }
+                },
+                "required": ["title", "text", "status"],
+                "additionalProperties": false,
+                "immutable": [
+                    { "property": "title",  "when": { "equal": ["$old.status", { "const": "locked" }] } },
+                    { "property": "text",   "when": { "equal": ["$old.status", { "const": "locked" }] } },
+                    { "property": "status", "when": { "equal": ["$old.status", { "const": "locked" }] } }
+                ],
+                "permissions": {
+                    "anyoneDrafts": {
+                        "roles": "$authenticated",
+                        "actions": ["create"],
+                        "fields": ["*"],
+                        "when": { "equal": ["status", { "const": "draft" }] }
+                    },
+                    "authorEdits":   { "roles": "$owner", "actions": ["replace"], "fields": ["*"] },
+                    "authorDeletes": { "roles": "$owner", "actions": ["delete"] },
+                    "editorsFixText": {
+                        "roles": "@editor",
+                        "actions": ["replace"],
+                        "fields": ["text"],
+                        "when": { "equal": ["$old.status", { "const": "published" }] }
+                    }
                 }
             }
         }),
@@ -471,7 +521,7 @@ pub fn forge() -> Value {
                     "title": { "type": "string", "maxLength": 200, "position": 1 },
                     "body":  { "type": "string", "maxLength": 20000, "position": 2 },
                     "labels": { "type": "array", "items": { "type": "string", "maxLength": 32 }, "maxItems": 10, "position": 3 },
-                    "state": { "type": "string", "enum": ["open", "closed"], "position": 4 }
+                    "state": { "type": "string", "enum": ["open", "closed"], "maxLength": 6, "position": 4 }
                 },
                 "required": ["repositoryId", "title", "state"],
                 "additionalProperties": false,
@@ -540,4 +590,18 @@ pub fn dpns_like() -> Value {
         Value::Null,
         documents,
     )
+}
+
+/// Every worked example, by name.
+pub fn worked_examples() -> [(&'static str, Value); 8] {
+    [
+        ("forum", forum()),
+        ("grants", grants()),
+        ("marketplace", marketplace()),
+        ("tasks", tasks()),
+        ("wiki", wiki()),
+        ("club", club()),
+        ("forge", forge()),
+        ("dpns", dpns_like()),
+    ]
 }
