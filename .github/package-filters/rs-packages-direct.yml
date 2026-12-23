@@ -155,6 +155,9 @@ platform-consensus-node:
 platform-consensus-rpc:
   - packages/rs-platform-consensus-rpc/**
 
+platform-consensus-move:
+  - packages/rs-platform-consensus-move/**
+
 platform-consensus-cli:
   - packages/rs-platform-consensus-cli/**
 

@@ -188,9 +188,16 @@ platform-consensus-rpc: &platform_consensus_rpc
   - *platform_consensus_node
   - *platform_consensus_p2p
 
+platform-consensus-move: &platform_consensus_move
+  - packages/rs-platform-consensus-move/**
+  - *platform_consensus
+  - *platform_consensus_node
+  - *platform_consensus_safety
+
 platform-consensus-cli: &platform_consensus_cli
   - packages/rs-platform-consensus-cli/**
   - *platform_consensus
+  - *platform_consensus_move
   - *platform_consensus_node
   - *platform_consensus_p2p
   - *platform_consensus_rpc

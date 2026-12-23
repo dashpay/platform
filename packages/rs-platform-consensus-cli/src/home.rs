@@ -7,6 +7,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use platform_consensus::machine::Config;
+use platform_consensus_move::Places;
 use platform_consensus_node::{MempoolSettings, TrustAnchor};
 use platform_consensus_p2p::{NodeAddress, PeerSettings};
 use platform_consensus_rpc::{EventLogSettings, RpcSettings};
@@ -53,6 +54,8 @@ pub struct Home {
     pub node_key: PathBuf,
     /// The directory for what this engine stores.
     pub data: PathBuf,
+    /// Where Tenderdash and this engine store things.
+    pub places: Places,
     /// Where the application listens.
     pub app: String,
     /// Who signs.
@@ -233,6 +236,25 @@ fn read_signer(keys: &Section<'_>, root: &Path, mode: Mode) -> io::Result<Signer
     })
 }
 
+/// Where Tenderdash keeps what can be moved.
+fn read_places(
+    main: &Section<'_>,
+    keys: &Section<'_>,
+    blocks: &Section<'_>,
+    root: &Path,
+    signer: &SignerSettings,
+) -> io::Result<Places> {
+    let data = root.join(main.text("db-dir", "data")?);
+    let state = keys.text("state-file", "data/priv_validator_state.json")?;
+    Ok(Places {
+        engine: data.join("engine"),
+        data,
+        backend: main.text("db-backend", "goleveldb")?,
+        wal: root.join(blocks.text("wal-file", "data/cs.wal/wal")?),
+        sign_state: matches!(signer, SignerSettings::File(_)).then(|| root.join(state)),
+    })
+}
+
 fn read_peers(p2p: &Section<'_>) -> io::Result<PeerSettings> {
     p2p.refuse("allowlist-only")?;
     let limits = PeerSettings::default();
@@ -328,7 +350,10 @@ impl Home {
             );
         }
 
-        let signer = read_signer(&section("priv-validator"), root, mode)?;
+        let keys = section("priv-validator");
+        let signer = read_signer(&keys, root, mode)?;
+        let blocks = section("consensus");
+        let places = read_places(&main, &keys, &blocks, root, &signer)?;
 
         let p2p = section("p2p");
         let peers = read_peers(&p2p)?;
@@ -347,7 +372,6 @@ impl Home {
 
         let sync = section("statesync");
         let discovery = sync.duration("discovery-time", Duration::from_secs(15))?;
-        let blocks = section("consensus");
         let retention = main.number("sidecar-retention", 0)?;
         if retention < 0 {
             return Err(odd("sidecar-retention is negative"));
@@ -359,7 +383,8 @@ impl Home {
             moniker: main.text("moniker", "engine")?,
             genesis: place("genesis-file", "config/genesis.json")?,
             node_key: place("node-key-file", "config/node_key.json")?,
-            data: place("db-dir", "data")?.join("engine"),
+            data: places.engine.clone(),
+            places,
             app: abci.text("address", "tcp://127.0.0.1:26658")?,
             signer,
             listen: p2p
@@ -455,6 +480,8 @@ mod tests {
         assert_eq!(home.mode, Mode::Validator);
         assert_eq!(home.genesis, Path::new("/node/config/genesis.json"));
         assert_eq!(home.data, Path::new("/node/data/engine"));
+        assert_eq!(home.places.wal, Path::new("/node/data/cs.wal/wal"));
+        assert_eq!(home.places.sign_state, None);
         assert_eq!(home.listen, "0.0.0.0:26656");
         assert_eq!(home.external.as_deref(), Some("192.0.2.1:26656"));
         let (address, limits) = home.rpc.as_ref().expect("it answers calls");

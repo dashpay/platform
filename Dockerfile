@@ -396,6 +396,7 @@ COPY --parents \
     packages/rs-platform-consensus \
     packages/rs-platform-consensus-cli \
     packages/rs-platform-consensus-drive \
+    packages/rs-platform-consensus-move \
     packages/rs-platform-consensus-node \
     packages/rs-platform-consensus-p2p \
     packages/rs-platform-consensus-safety \
@@ -542,6 +543,7 @@ COPY --parents \
     packages/rs-platform-consensus \
     packages/rs-platform-consensus-cli \
     packages/rs-platform-consensus-drive \
+    packages/rs-platform-consensus-move \
     packages/rs-platform-consensus-node \
     packages/rs-platform-consensus-p2p \
     packages/rs-platform-consensus-safety \
@@ -726,6 +728,7 @@ COPY --parents \
     packages/rs-platform-consensus \
     packages/rs-platform-consensus-cli \
     packages/rs-platform-consensus-drive \
+    packages/rs-platform-consensus-move \
     packages/rs-platform-consensus-node \
     packages/rs-platform-consensus-p2p \
     packages/rs-platform-consensus-safety \
@@ -1220,6 +1223,7 @@ COPY --parents \
     packages/rs-platform-consensus \
     packages/rs-platform-consensus-cli \
     packages/rs-platform-consensus-drive \
+    packages/rs-platform-consensus-move \
     packages/rs-platform-consensus-node \
     packages/rs-platform-consensus-p2p \
     packages/rs-platform-consensus-safety \

@@ -11,7 +11,7 @@ use drive_abci::config::PlatformConfig;
 use mimalloc::MiMalloc;
 use platform_consensus::proto::abci::ResponseProcessProposal;
 use platform_consensus::{decode, Bls, Time};
-use platform_consensus_cli::{read_genesis, run, told_to_stop, AppParts, Home};
+use platform_consensus_cli::{read_genesis, run, told_to_stop, AppParts, Home, MoveCommand};
 use platform_consensus_drive::{read_config, rotate_logs, start_logs, stop_on_panic, Drive};
 use platform_consensus_node::{Follower, Genesis, NoSnapshots, RocksDatabase, Store};
 use platform_consensus_sim::corpus;
@@ -42,6 +42,8 @@ enum Command {
     Replay(ReplayArguments),
     /// Runs a node of a network. This is for local devnets: never let it vote on another network.
     Node(NodeArguments),
+    #[command(flatten)]
+    Move(MoveCommand),
 }
 
 #[derive(Args)]
@@ -201,9 +203,10 @@ const STACK_SIZE: usize = 8 << 20;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let arguments = Arguments::parse();
-    let config = read_config(arguments.config.as_deref())?;
+    let read_config = || read_config(arguments.config.as_deref());
     match &arguments.command {
         Command::Replay(replayed) => {
+            let config = read_config()?;
             tracing_subscriber::fmt()
                 .with_env_filter(
                     EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
@@ -224,6 +227,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             .thread_stack_size(STACK_SIZE)
             .enable_all()
             .build()?
-            .block_on(run_node(node, config)),
+            .block_on(run_node(node, read_config()?)),
+        // Drive has no part in it.
+        Command::Move(command) => command.run(),
     }
 }

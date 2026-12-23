@@ -15,6 +15,7 @@ use platform_consensus_rpc::{serve, serve_metrics, AppVersion, Queries, RpcParts
 use platform_consensus_safety::{CoreRpc, CoreSigner, FileRecord, Guard, QuorumSigner};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{signal, SignalKind};
+use tracing::warn;
 
 use crate::home::{Home, Mode, SignerSettings};
 use crate::keys::FileSigner;
@@ -156,6 +157,18 @@ pub async fn run(
         return Ok(());
     }
     let parts = parts.ok_or("this node needs an application")?;
+    let origin = home.places.check()?;
+    if origin.is_waiting {
+        warn!(
+            "there is data of Tenderdash here, and the engine starts without it. To go on from \
+             it, stop this program and run its `import` command with the same `--home`"
+        );
+    }
+    let was_here = origin.is_imported || origin.is_waiting;
+    if is_new && was_here {
+        warn!("this node ran Tenderdash before, so it can have voted on this chain already");
+    }
+    let is_new = is_new && !was_here;
 
     let mut app = parts.app;
     let app_info = app.info()?;

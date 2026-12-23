@@ -1390,6 +1390,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc32c"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f132a176423ee852e8f0a35d43088d1850966b50745be818a88b76f64b1c6cb"
+dependencies = [
+ "rustc_version",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2384,7 +2393,7 @@ dependencies = [
  "icu_properties",
  "icu_properties_data",
  "indexmap 2.14.2",
- "integer-encoding",
+ "integer-encoding 4.1.0",
  "itertools 0.15.0",
  "json-schema-compatibility-validator",
  "jsonschema",
@@ -2467,7 +2476,7 @@ dependencies = [
  "grovedb-version",
  "hex",
  "indexmap 2.14.2",
- "integer-encoding",
+ "integer-encoding 4.1.0",
  "intmap",
  "itertools 0.15.0",
  "moka",
@@ -2519,7 +2528,7 @@ dependencies = [
  "hex",
  "hyper-util",
  "indexmap 2.14.2",
- "integer-encoding",
+ "integer-encoding 4.1.0",
  "itertools 0.15.0",
  "lazy_static",
  "libc",
@@ -3329,7 +3338,7 @@ dependencies = [
  "hex",
  "hex-literal",
  "indexmap 2.14.2",
- "integer-encoding",
+ "integer-encoding 4.1.0",
  "intmap",
  "itertools 0.14.0",
  "reqwest 0.13.5",
@@ -3376,7 +3385,7 @@ dependencies = [
  "grovedb-storage",
  "grovedb-version",
  "hex",
- "integer-encoding",
+ "integer-encoding 4.1.0",
  "thiserror 2.0.21",
 ]
 
@@ -3402,7 +3411,7 @@ name = "grovedb-costs"
 version = "7.0.0"
 source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb#1522d1b40da1f094147b9055d9d3cb2a1cfcbbdb"
 dependencies = [
- "integer-encoding",
+ "integer-encoding 4.1.0",
  "intmap",
  "thiserror 2.0.21",
 ]
@@ -3433,7 +3442,7 @@ dependencies = [
  "grovedb-version",
  "grovedb-visualize",
  "hex",
- "integer-encoding",
+ "integer-encoding 4.1.0",
  "thiserror 2.0.21",
 ]
 
@@ -3444,7 +3453,7 @@ source = "git+https://github.com/dashpay/grovedb?rev=1522d1b40da1f094147b9055d9d
 dependencies = [
  "grovedb-costs",
  "hex",
- "integer-encoding",
+ "integer-encoding 4.1.0",
  "intmap",
  "thiserror 2.0.21",
 ]
@@ -3469,7 +3478,7 @@ dependencies = [
  "grovedb-visualize",
  "hex",
  "indexmap 2.14.2",
- "integer-encoding",
+ "integer-encoding 4.1.0",
  "num_cpus",
  "rand 0.10.4",
  "thiserror 2.0.21",
@@ -3485,7 +3494,7 @@ dependencies = [
  "grovedb-costs",
  "grovedb-storage",
  "grovedb-version",
- "integer-encoding",
+ "integer-encoding 4.1.0",
 ]
 
 [[package]]
@@ -3521,7 +3530,7 @@ dependencies = [
  "grovedb-storage",
  "hex",
  "indexmap 2.14.2",
- "integer-encoding",
+ "integer-encoding 4.1.0",
  "thiserror 2.0.21",
 ]
 
@@ -3536,7 +3545,7 @@ dependencies = [
  "grovedb-visualize",
  "hex",
  "indexmap 2.14.2",
- "integer-encoding",
+ "integer-encoding 4.1.0",
  "lazy_static",
  "num_cpus",
  "rocksdb",
@@ -4218,6 +4227,12 @@ checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
 dependencies = [
  "hybrid-array",
 ]
+
+[[package]]
+name = "integer-encoding"
+version = "3.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bb03732005da905c88227371639bf1ad885cc712789c011c31c5fb3ab3ccf02"
 
 [[package]]
 name = "integer-encoding"
@@ -5678,6 +5693,7 @@ dependencies = [
  "hex",
  "mimalloc",
  "platform-consensus",
+ "platform-consensus-move",
  "platform-consensus-node",
  "platform-consensus-p2p",
  "platform-consensus-rpc",
@@ -5717,6 +5733,27 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+]
+
+[[package]]
+name = "platform-consensus-move"
+version = "5.1.1"
+dependencies = [
+ "crc32c",
+ "flate2",
+ "hex",
+ "platform-consensus",
+ "platform-consensus-node",
+ "platform-consensus-safety",
+ "prost",
+ "prost-types",
+ "rusty-leveldb",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
@@ -5930,7 +5967,7 @@ dependencies = [
  "grovedb-commitment-tree",
  "hex",
  "image",
- "integer-encoding",
+ "integer-encoding 4.1.0",
  "key-wallet",
  "key-wallet-manager",
  "log",
@@ -7417,6 +7454,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty-leveldb"
+version = "4.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e5cedca2c163b3a98ee5bec9025dfaa7d5b64edc1ff0b8f034bf1977fa58f4c9"
+dependencies = [
+ "bytes",
+ "crc32c",
+ "integer-encoding 3.0.4",
+ "rand 0.8.8",
+ "snap",
+]
+
+[[package]]
 name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8023,6 +8073,12 @@ name = "smallvec"
 version = "1.16.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
+
+[[package]]
+name = "snap"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "199905e6153d6405f9728fe44daace35f8f837bbf830bb6e85fbd5828709a886"
 
 [[package]]
 name = "socket2"
