@@ -594,7 +594,7 @@ fn should_refuse_a_budget_above_what_a_temporary_key_may_carry() {
     let result = previewed(&identity(), 4, Some(room + 1), None, proved, &signer);
     assert_matches!(
         &result,
-        Err(PlatformWalletError::InvalidIdentityData(message))
+        Err(PlatformWalletError::IdentityKeysUpdateRefused(message))
             if message.contains("total budget may be at most"));
     let result = to_submit(&identity(), 4, Some(room + 1), None, proved, None, &signer);
     assert!(result.is_err(), "{result:?}");
@@ -618,7 +618,7 @@ fn should_refuse_an_expiry_later_than_a_temporary_key_may_last_from_the_proved_b
     );
     assert_matches!(
         &result,
-        Err(PlatformWalletError::InvalidIdentityData(message))
+        Err(PlatformWalletError::IdentityKeysUpdateRefused(message))
             if message.contains("temporary key") && message.contains("refresh the identity"));
     let result = to_submit(
         &identity(),
@@ -650,14 +650,14 @@ fn should_refuse_to_raise_a_temporary_key_with_no_proved_block_time() {
     let result = previewed(&identity(), 4, None, Some(EXPIRES_AT + 1), None, &signer);
     assert_matches!(
         &result,
-        Err(PlatformWalletError::InvalidIdentityData(message))
+        Err(PlatformWalletError::IdentityKeysUpdateRefused(message))
             if message.contains("proved no block time"));
 
     // A budget alone too: the network holds the stored expiry to the bound as well.
     let result = previewed(&identity(), 4, Some(10), None, None, &signer);
     assert_matches!(
         &result,
-        Err(PlatformWalletError::InvalidIdentityData(message))
+        Err(PlatformWalletError::IdentityKeysUpdateRefused(message))
             if message.contains("proved no block time"));
     // What the key carries is still reported, and a key that is not temporary is raised.
     previewed(&identity(), 4, None, None, None, &signer).unwrap();
@@ -674,7 +674,7 @@ fn should_refuse_to_raise_a_temporary_key_stored_without_a_budget_or_far_from_ex
     let result = previewed(&identity(), 3, None, Some(EXPIRES_AT + 1), proved, &signer);
     assert_matches!(
         &result,
-        Err(PlatformWalletError::InvalidIdentityData(message)) if message.contains("without a budget"));
+        Err(PlatformWalletError::IdentityKeysUpdateRefused(message)) if message.contains("without a budget"));
 
     // A key whose stored expiry is already too far cannot have its budget raised.
     let mut far = identity();

@@ -8,10 +8,13 @@ use dpp::identity::accessors::IdentitySettersV0;
 use dpp::identity::identity_public_key::accessors::v0::{
     IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
 };
+use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::Identity;
-use dpp::identity::{IdentityPublicKey, KeyID, Purpose};
+use dpp::identity::{IdentityPublicKey, KeyID, Purpose, TimestampMillis};
 use dpp::prelude::Identifier;
+use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
+use dpp::version::PlatformVersion;
 use std::future::ready;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -22,6 +25,7 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
 use crate::error::{as_identity_revision_invalid, PlatformWalletError};
 
+use super::key_limits::refuse_outside_temporary_classical_key_bounds;
 use super::key_selection::WALLET_SIGNING_KEY_TYPES;
 use super::signing_key::{
     master_signing_key, reports_key_unavailable, SigningAttempts, MASTER_SIGNING_LEVELS,
@@ -71,6 +75,15 @@ impl IdentityWallet {
         // the identity's keys, so Platform would find it only in a block, in validation or
         // when the write fails, depending on the keys and the protocol version.
         refuse_keys_the_identity_already_holds(&identity, &add_public_keys)?;
+
+        // What Platform's own rules refuse of the added keys is refused here too, before
+        // anything is signed: the network charges for some of those refusals. An update that
+        // adds no key asks the network nothing more.
+        if !add_public_keys.is_empty() {
+            let platform_version = self.network_platform_version_now().await?;
+            let (_, proved_time) = self.held_identity(identity_id).await?;
+            refuse_added_keys_the_network_refuses(&add_public_keys, proved_time, platform_version)?;
+        }
 
         let transition_revision = update_revision(identity_id, identity.revision())?;
         identity.set_revision(transition_revision);
@@ -368,6 +381,64 @@ fn refuse_keys_the_identity_already_holds(
     Err(PlatformWalletError::IdentityUpdateKeysAlreadyHeld {
         identity_id: identity.id(),
         key_ids,
+    })
+}
+
+/// Refuses an update that adds a key Platform's rules for an identity's keys refuse at
+/// `platform_version`, the version the network runs, as
+/// [`PlatformWalletError::IdentityKeysUpdateRefused`], made before anything was signed or sent.
+///
+/// The verdict is Platform's own, not a copy of it:
+/// - dpp's key structure check, the one the network runs on the keys an identity update adds
+///   (`IdentityPublicKeyInCreation::validate_identity_public_keys_structure`): from protocol
+///   version 16 it refuses a key of a classical type that may no longer be added, such as
+///   `ECDSA_HASH160` (consensus error 10541), and a temporary classical key with no total
+///   budget or one above `SystemLimits::max_temporary_classical_key_budget` (10542);
+/// - the bounds a key limits update holds a temporary classical key to
+///   ([`refuse_outside_temporary_classical_key_bounds`]), for the expiry: at most
+///   `SystemLimits::max_temporary_classical_key_lifetime_ms` after `proved_time`, the last
+///   block time the wallet proved for the identity. The network counts from the block that
+///   takes the update and charges for refusing a later expiry (40223). With no proved time
+///   such a key is refused.
+///
+/// Before protocol version 16 no key is a temporary classical key and the structure check is
+/// the earlier one, so nothing more is refused there than the network refuses.
+fn refuse_added_keys_the_network_refuses(
+    add_public_keys: &[IdentityPublicKey],
+    proved_time: Option<TimestampMillis>,
+    platform_version: &PlatformVersion,
+) -> WalletResult<()> {
+    let keys_in_creation: Vec<IdentityPublicKeyInCreation> = add_public_keys
+        .iter()
+        .map(IdentityPublicKeyInCreation::from)
+        .collect();
+    let result = IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
+        &keys_in_creation,
+        false,
+        platform_version,
+    )
+    .map_err(|e| {
+        // The check itself failed: no verdict on the keys, and nothing was sent.
+        PlatformWalletError::InvalidIdentityData(format!(
+            "could not check the keys the identity update adds: {e}"
+        ))
+        .before_dispatch()
+    })?;
+    if let Some(error) = result.errors.first() {
+        return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
+            "Platform at protocol version {} would refuse a key this identity update adds: \
+             {error}",
+            platform_version.protocol_version
+        )));
+    }
+    add_public_keys.iter().try_for_each(|key| {
+        refuse_outside_temporary_classical_key_bounds(
+            key,
+            key.total_budget(),
+            None,
+            proved_time,
+            platform_version,
+        )
     })
 }
 

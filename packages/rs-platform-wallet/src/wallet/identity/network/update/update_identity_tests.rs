@@ -6,6 +6,7 @@ use crate::test_support::RecordingPersister;
 use async_trait::async_trait;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dpp::address_funds::AddressWitness;
+use dpp::fee::Credits;
 use dpp::{
     identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0, ProtocolError,
 };
@@ -755,4 +756,175 @@ async fn should_keep_the_cached_revision_unless_drive_holds_a_lower_one() {
         );
         assert!(store.take().is_empty(), "cached at {cached}: {error:?}");
     }
+}
+
+/// A block time the wallet proved for the identity.
+const PROVED_TIME: TimestampMillis = 1_800_000_000_000;
+
+/// The secp256k1 generator, a public key Platform's key structure check takes.
+fn secp256k1_point() -> Vec<u8> {
+    hex::decode("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798").expect("hex")
+}
+
+/// A HIGH `ECDSA_SECP256K1` authentication key with these limits: with an expiry, a temporary
+/// classical key from protocol version 16.
+fn limited_key(
+    total_budget: Option<Credits>,
+    expires_at: Option<TimestampMillis>,
+) -> IdentityPublicKey {
+    let mut key = key_3();
+    key.set_data(secp256k1_point().into());
+    key.with_limits(total_budget, expires_at)
+}
+
+fn hash160_key() -> IdentityPublicKey {
+    IdentityPublicKeyV0 {
+        id: 3,
+        purpose: Purpose::AUTHENTICATION,
+        security_level: SecurityLevel::HIGH,
+        key_type: KeyType::ECDSA_HASH160,
+        data: vec![7; KeyType::ECDSA_HASH160.default_size()].into(),
+        ..Default::default()
+    }
+    .into()
+}
+
+/// The most a temporary classical key may carry and the longest it may last, from the latest
+/// version's tables.
+fn temporary_key_bounds() -> (Credits, TimestampMillis) {
+    let limits = &PlatformVersion::latest().system_limits;
+    (
+        limits.max_temporary_classical_key_budget.unwrap(),
+        limits.max_temporary_classical_key_lifetime_ms.unwrap(),
+    )
+}
+
+fn refused_added(
+    key: IdentityPublicKey,
+    proved_time: Option<TimestampMillis>,
+    platform_version: &PlatformVersion,
+) -> WalletResult<()> {
+    refuse_added_keys_the_network_refuses(&[key], proved_time, platform_version)
+}
+
+fn assert_keys_update_refused(result: &WalletResult<()>, reason: &str) {
+    let error = result.as_ref().expect_err("the added key is refused");
+    assert_matches!(
+        error,
+        PlatformWalletError::IdentityKeysUpdateRefused(message) if message.contains(reason),
+        "{error:?}"
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(!error.is_retryable());
+}
+
+#[test]
+fn should_let_an_update_add_a_temporary_key_within_its_bounds() {
+    let (most, longest) = temporary_key_bounds();
+    let latest = PlatformVersion::latest();
+
+    refused_added(
+        limited_key(Some(most), Some(PROVED_TIME + longest)),
+        Some(PROVED_TIME),
+        latest,
+    )
+    .unwrap();
+}
+
+#[test]
+fn should_refuse_to_add_a_key_type_the_network_no_longer_takes() {
+    let result = refused_added(hash160_key(), Some(PROVED_TIME), PlatformVersion::latest());
+    assert_keys_update_refused(&result, "protocol version 16");
+
+    // An unlimited secp256k1 authentication key is one too from protocol version 16.
+    let result = refused_added(
+        limited_key(None, None),
+        Some(PROVED_TIME),
+        PlatformVersion::latest(),
+    );
+    assert_keys_update_refused(&result, "protocol version 16");
+}
+
+#[test]
+fn should_refuse_to_add_a_temporary_key_with_a_budget_beyond_its_bound() {
+    let (most, longest) = temporary_key_bounds();
+    let latest = PlatformVersion::latest();
+    let expires_at = Some(PROVED_TIME + longest);
+
+    let above = refused_added(
+        limited_key(Some(most + 1), expires_at),
+        Some(PROVED_TIME),
+        latest,
+    );
+    assert_keys_update_refused(&above, "protocol version 16");
+    let without = refused_added(limited_key(None, expires_at), Some(PROVED_TIME), latest);
+    assert_keys_update_refused(&without, "protocol version 16");
+}
+
+/// The expiry is counted from the last block time the wallet proved, the time source a key
+/// limits update uses, and a key with no such time to count from is refused.
+#[test]
+fn should_refuse_to_add_a_temporary_key_that_expires_later_than_it_may_last() {
+    let (most, longest) = temporary_key_bounds();
+    let latest = PlatformVersion::latest();
+    let too_late = limited_key(Some(most), Some(PROVED_TIME + longest + 1));
+
+    let result = refused_added(too_late.clone(), Some(PROVED_TIME), latest);
+    assert_keys_update_refused(&result, "refresh the identity");
+    // A later proved block moves the bound with it.
+    refused_added(too_late.clone(), Some(PROVED_TIME + 1), latest).unwrap();
+
+    let result = refused_added(too_late, None, latest);
+    assert_keys_update_refused(&result, "proved no block time");
+}
+
+/// Before protocol version 16 the network holds no key to these rules, and neither does the
+/// wallet.
+#[test]
+fn should_refuse_no_added_key_for_these_rules_before_protocol_version_16() {
+    let (most, longest) = temporary_key_bounds();
+    let before = PlatformVersion::get(15).expect("protocol version 15");
+
+    for key in [
+        limited_key(None, None),
+        limited_key(Some(most + 1), Some(PROVED_TIME + 2 * longest)),
+        limited_key(None, Some(PROVED_TIME + 2 * longest)),
+    ] {
+        refused_added(key.clone(), None, before).unwrap_or_else(|e| panic!("{key:?}: {e:?}"));
+    }
+}
+
+/// Through the update itself: a key the network would refuse ends the update before the
+/// signer is asked, and an update that adds no key asks nothing about the network's version.
+#[tokio::test]
+async fn should_refuse_an_update_adding_a_key_the_network_refuses_before_signing() {
+    let identity_id = Identifier::default();
+    let wallet = wallet_at_revision(4).await;
+    let on_the_network = cached_identity(wallet.identity(), &identity_id).await;
+    let mut sdk = dash_sdk::Sdk::clone(&wallet.identity().core.sdk);
+    sdk.mock()
+        .expect_fetch(identity_id, Some(on_the_network))
+        .await
+        .expect("the identity read");
+    sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .unwrap();
+
+    let refused = wallet
+        .identity()
+        .update_identity_with_external_signer(
+            &identity_id,
+            vec![hash160_key()],
+            vec![],
+            &NeverSigns,
+            None,
+        )
+        .await;
+
+    assert_keys_update_refused(&refused, "protocol version 16");
+    assert_eq!(
+        cached_identity(wallet.identity(), &identity_id)
+            .await
+            .revision(),
+        4
+    );
 }

@@ -1327,6 +1327,25 @@ pub enum PlatformWalletFFIResultCode {
     /// stable format. Swift mirror:
     /// `PlatformWalletError.documentTypeClosedToNewDocuments`.
     ErrorDocumentTypeClosedToNewDocuments = 118,
+
+    /// Maps `PlatformWalletError::IdentityKeysUpdateRefused`: Platform's rules
+    /// for an identity's keys, at the protocol version the network runs,
+    /// refuse a key an identity update adds or the limits a key limits update
+    /// would leave a key with: a key type that may no longer be added (an
+    /// `ECDSA_HASH160` key from protocol version 16, consensus error 10541),
+    /// or a temporary classical key with a total budget or an expiry beyond
+    /// what such a key may carry (10542, and 40223, which the network charges
+    /// for). Refused before anything was signed or sent: not sent, nothing
+    /// was charged. Not retryable as it is: the host changes the key or the
+    /// limits; an expiry refused for the age of the last proved block time
+    /// passes once the identity is refreshed. The counterpart of
+    /// `ErrorNewIdentityKeysRefused` (117) for an identity that exists. The
+    /// key limits refusals were `ErrorInvalidIdentityData`, classed
+    /// `MaybeSent`, before.
+    ///
+    /// Message: text naming the key and the reason. It is not a stable
+    /// format. Swift mirror: `PlatformWalletError.identityKeysUpdateRefused`.
+    ErrorIdentityKeysUpdateRefused = 119,
 }
 
 /// Whether a failed payment may have left the wallet, carried on every
@@ -2163,6 +2182,10 @@ impl PlatformWalletFFIResult {
             // Keys Platform's own rules refuse at the network's version.
             PlatformWalletError::NewIdentityKeysRefused(_) => {
                 PlatformWalletFFIResultCode::ErrorNewIdentityKeysRefused
+            }
+            // Added keys, or key limits, Platform's own rules refuse.
+            PlatformWalletError::IdentityKeysUpdateRefused(_) => {
+                PlatformWalletFFIResultCode::ErrorIdentityKeysUpdateRefused
             }
             // A document type its contract closes to new documents.
             PlatformWalletError::DocumentTypeClosedToNewDocuments { .. } => {
@@ -3793,6 +3816,10 @@ mod tests {
                     document_type_name: "contactRequest".into(),
                 },
                 PlatformWalletFFIResultCode::ErrorDocumentTypeClosedToNewDocuments,
+            ),
+            (
+                PlatformWalletError::IdentityKeysUpdateRefused("refused".into()),
+                PlatformWalletFFIResultCode::ErrorIdentityKeysUpdateRefused,
             ),
             (
                 PlatformWalletError::WalletRemovedBeforeKeysStored("w".into()),

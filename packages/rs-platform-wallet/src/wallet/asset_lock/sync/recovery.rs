@@ -205,6 +205,7 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::NewIdentityClassicalDashPayKeys { .. }
             | PlatformWalletError::NewIdentityKeysRefused(_)
             | PlatformWalletError::DocumentTypeClosedToNewDocuments { .. }
+            | PlatformWalletError::IdentityKeysUpdateRefused(_)
             | PlatformWalletError::IdentityFundingBelowMinimum { .. }
             | PlatformWalletError::WalletRemovedBeforeKeysStored(..)
             | PlatformWalletError::P2pqkhAddressStorageUnsupported

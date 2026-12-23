@@ -1179,6 +1179,18 @@ pub enum PlatformWalletError {
         document_type_name: String,
     },
 
+    /// Platform's rules for an identity's keys, at the protocol version the network runs,
+    /// refuse a key an identity update adds, or the limits a key limits update would leave a
+    /// key with: a key type that may no longer be added (an `ECDSA_HASH160` key from protocol
+    /// version 16), or a temporary classical key whose total budget or expiry is beyond what
+    /// such a key may carry. The network charges for refusing an expiry that is too late. The
+    /// wallet asks Platform's own check and reads the bounds from the version's tables, and
+    /// refuses before anything is signed or sent, so nothing was charged. The message names
+    /// the key and the reason. A retry of the same change meets the same refusal; an expiry
+    /// refused for the age of the last proved block time passes once the identity is refreshed.
+    #[error("{0}")]
+    IdentityKeysUpdateRefused(String),
+
     /// The keys of a new identity include the classical DashPay pair (`key_ids`): an
     /// `ECDSA_SECP256K1` ENCRYPTION or DECRYPTION key bound to DashPay's `contactRequest`
     /// documents, which a new identity no longer registers where the network has the key
@@ -2209,6 +2221,7 @@ impl PlatformWalletError {
             | Self::NewIdentityClassicalDashPayKeys { .. }
             | Self::NewIdentityKeysRefused(_)
             | Self::DocumentTypeClosedToNewDocuments { .. }
+            | Self::IdentityKeysUpdateRefused(_)
             | Self::IdentityFundingBelowMinimum { .. }
             | Self::WalletRemovedBeforeKeysStored(_)
             | Self::P2pqkhAddressStorageUnsupported
@@ -2548,6 +2561,8 @@ impl PlatformWalletError {
                 | Self::NewIdentityKeysRefused(_)
                 // The contract closes the type: the same create meets the same refusal.
                 | Self::DocumentTypeClosedToNewDocuments { .. }
+                // The same keys or limits meet the same refusal.
+                | Self::IdentityKeysUpdateRefused(_)
                 | Self::IdentityFundingBelowMinimum { .. }
                 | Self::WalletRemovedBeforeKeysStored(_)
                 // A storage backend to change.

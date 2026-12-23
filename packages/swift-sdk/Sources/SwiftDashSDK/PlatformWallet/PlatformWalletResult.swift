@@ -568,6 +568,12 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// or a version 1 private contact request. Not retryable. The message
     /// names the document type and the contract.
     case errorDocumentTypeClosedToNewDocuments = 118
+    /// Platform's rules for an identity's keys, at the protocol version the
+    /// network runs, refuse a key an identity update adds or the limits a key
+    /// limits update would leave a key with. Refused before anything was
+    /// signed or sent. Not retryable as it is. The message names the key and
+    /// the reason.
+    case errorIdentityKeysUpdateRefused = 119
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -779,6 +785,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorNewIdentityKeysRefused
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_DOCUMENT_TYPE_CLOSED_TO_NEW_DOCUMENTS:
             self = .errorDocumentTypeClosedToNewDocuments
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_KEYS_UPDATE_REFUSED:
+            self = .errorIdentityKeysUpdateRefused
         default:
             self = .errorUnknown
         }
@@ -1230,6 +1238,16 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// version 1 private contact request ends here. The same send meets the
     /// same refusal. The message names the document type and the contract.
     case documentTypeClosedToNewDocuments(String, payment: PlatformPaymentClass? = nil)
+    /// Platform's rules for an identity's keys, at the protocol version the
+    /// network runs, refuse a key an identity update adds or the limits a key
+    /// limits update would leave a key with (code 119): a key type that may
+    /// no longer be added, or a temporary key with a budget or an expiry
+    /// beyond what such a key may carry. Rust refused before anything was
+    /// signed or sent: `payment` is `.notSent` and nothing was charged.
+    /// Change the key or the limits; an expiry refused for the age of the
+    /// last proved block time passes once the identity is refreshed. The
+    /// message names the key and the reason.
+    case identityKeysUpdateRefused(String, payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
@@ -1781,6 +1799,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .addressFeeAboveLimit(_, _, let payment),
              .newIdentityKeysRefused(_, let payment),
              .documentTypeClosedToNewDocuments(_, let payment),
+             .identityKeysUpdateRefused(_, let payment),
              .assetLockRecipientMismatch(_, let payment),
              .assetLockNotChainLocked(_, let payment),
              .invitationKeysAlreadyRegistered(_, _, let payment),
@@ -1918,6 +1937,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .addressFeeAboveLimit: return .errorAddressFeeAboveLimit
         case .newIdentityKeysRefused: return .errorNewIdentityKeysRefused
         case .documentTypeClosedToNewDocuments: return .errorDocumentTypeClosedToNewDocuments
+        case .identityKeysUpdateRefused: return .errorIdentityKeysUpdateRefused
         case .assetLockRecipientMismatch: return .errorAssetLockRecipientMismatch
         case .assetLockRecipientUnknown: return .errorAssetLockRecipientUnknown
         case .assetLockConsumptionUnknown: return .errorAssetLockConsumptionUnknown
@@ -2015,6 +2035,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .privateContactStoreNotRead(let m, _), .sdkPinnedBelowProtocolVersion(let m, _),
              .newIdentityKeysRefused(let m, _),
              .documentTypeClosedToNewDocuments(let m, _),
+             .identityKeysUpdateRefused(let m, _),
              .publicContactRequestUnconfirmed(let m, _), .shieldedPlanChanged(let m, _),
              .shieldedSpendTooManyNotes(let m, _), .shieldedWithdrawalAmountOutOfRange(let m, _),
              .networkProtocolVersionUnsupported(let m, _),
@@ -2311,6 +2332,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             self = .newIdentityKeysRefused(detail, payment: payment)
         case .errorDocumentTypeClosedToNewDocuments:
             self = .documentTypeClosedToNewDocuments(detail, payment: payment)
+        case .errorIdentityKeysUpdateRefused:
+            self = .identityKeysUpdateRefused(detail, payment: payment)
         case .errorAssetLockRecipientMismatch:
             self = .assetLockRecipientMismatch(detail, payment: payment)
         case .errorAssetLockNotChainLocked:
