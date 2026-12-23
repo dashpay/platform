@@ -1,5 +1,5 @@
-use super::super::signing_key::tests::{wallet_with_transfer_keys, MismatchedStoredKeys};
 use crate::error::PlatformWalletError;
+use crate::test_support::signing::{wallet_with_transfer_keys, MismatchedStoredKeys};
 use crate::PaymentDelivery;
 use dpp::address_funds::PlatformAddress;
 use dpp::consensus::basic::BasicError;

@@ -291,6 +291,39 @@ pub(crate) async fn sdk_answering_the_identity_nonce() -> dash_sdk::Sdk {
     sdk
 }
 
+/// A wallet whose identity holds the transfer keys 3 and 4, on a mock SDK whose network runs
+/// `network` (`None`: a network whose version the SDK cannot prove).
+pub(crate) async fn wallet_with_transfer_keys(network: Option<u32>) -> Arc<PlatformWallet> {
+    let sdk = sdk_answering_the_identity_nonce().await;
+    if let Some(network) = network {
+        sdk.mock_verified_protocol_version(network).unwrap();
+    }
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+    {
+        let identity_wallet = wallet.identity();
+        let mut wm = identity_wallet.core.wallet_manager.write().await;
+        let managed = wm
+            .info_mut(&identity_wallet.core.wallet_id)
+            .identity_manager
+            .managed_identity_mut(&Identifier::default())
+            .unwrap();
+        for id in [3, 4] {
+            managed.identity.add_public_key(
+                IdentityPublicKeyV0 {
+                    id,
+                    purpose: Purpose::TRANSFER,
+                    security_level: SecurityLevel::CRITICAL,
+                    key_type: KeyType::ECDSA_SECP256K1,
+                    data: vec![id as u8; KeyType::ECDSA_SECP256K1.default_size()].into(),
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
+    }
+    wallet
+}
+
 pub(crate) async fn sdk_stopping(key_type: KeyType) -> dash_sdk::Sdk {
     use dash_sdk::platform::emergency_switches::{
         EmergencySwitch, EmergencySwitchStatus, EmergencySwitchStatuses,

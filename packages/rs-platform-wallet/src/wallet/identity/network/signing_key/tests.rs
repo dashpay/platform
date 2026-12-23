@@ -5,8 +5,8 @@ use crate::test_support::prelude::*;
 use crate::test_support::signing::{
     assert_no_usable_key, assert_sent_once_with_the_next_key, available, identity,
     lock_checking_signer, sdk_answering_the_identity_nonce, wallet_with_identity,
-    wallet_with_identity_on, wallet_with_signing_keys, wallet_with_signing_keys_on, KeyFilter,
-    MismatchedStoredKeys,
+    wallet_with_identity_on, wallet_with_signing_keys, wallet_with_signing_keys_on,
+    wallet_with_transfer_keys, KeyFilter, MismatchedStoredKeys,
 };
 use dpp::{
     consensus::{
@@ -937,39 +937,6 @@ async fn should_refuse_an_expired_owner_key_for_a_withdrawal_to_an_address_as_dr
         ),
     );
     assert_eq!(error.consensus_error(), Some(&expected));
-}
-
-/// A wallet whose identity holds the transfer keys 3 and 4, on a mock SDK whose network runs
-/// `network` (`None`: a network whose version the SDK cannot prove).
-pub(crate) async fn wallet_with_transfer_keys(network: Option<u32>) -> Arc<PlatformWallet> {
-    let sdk = sdk_answering_the_identity_nonce().await;
-    if let Some(network) = network {
-        sdk.mock_verified_protocol_version(network).unwrap();
-    }
-    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
-    {
-        let identity_wallet = wallet.identity();
-        let mut wm = identity_wallet.core.wallet_manager.write().await;
-        let managed = wm
-            .info_mut(&identity_wallet.core.wallet_id)
-            .identity_manager
-            .managed_identity_mut(&Identifier::default())
-            .unwrap();
-        for id in [3, 4] {
-            managed.identity.add_public_key(
-                IdentityPublicKeyV0 {
-                    id,
-                    purpose: Purpose::TRANSFER,
-                    security_level: SecurityLevel::CRITICAL,
-                    key_type: KeyType::ECDSA_SECP256K1,
-                    data: vec![id as u8; KeyType::ECDSA_SECP256K1.default_size()].into(),
-                    ..Default::default()
-                }
-                .into(),
-            );
-        }
-    }
-    wallet
 }
 
 #[tokio::test]
