@@ -10,6 +10,9 @@ mod proof;
 pub mod types;
 mod verify;
 pub use error::Error;
+/// The path and key Platform stores one asset lock outpoint under, for a client that builds
+/// the request the proof is then verified against.
+pub use proof::asset_lock_outpoint_info::asset_lock_outpoint_keys_in_path;
 pub use proof::chained_document::{
     verify_chained_documents_proof as verify_chained_documents_tenderdash_proof, ChainedDocuments,
 };

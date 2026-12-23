@@ -502,6 +502,16 @@ impl Fetch for dpp::tokens::contract_info::TokenContractInfo {
     type Request = platform_proto::GetTokenContractInfoRequest;
 }
 
+/// The state of one asset lock outpoint, read with `getPathElements`.
+///
+/// ## Supported query types
+///
+/// * [`AssetLockOutpointInfoQuery`](crate::platform::asset_lock_outpoint_info::AssetLockOutpointInfoQuery)
+impl Fetch for dpp::asset_lock::StoredAssetLockInfo {
+    type Query = platform_proto::GetPathElementsRequest;
+    type Request = platform_proto::GetPathElementsRequest;
+}
+
 impl Fetch for drive_proof_verifier::types::RecentAddressBalanceChanges {
     type Query = platform_proto::GetRecentAddressBalanceChangesRequest;
     type Request = platform_proto::GetRecentAddressBalanceChangesRequest;

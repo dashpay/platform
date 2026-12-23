@@ -61,8 +61,189 @@ impl Drive {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drive::RootTree;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
+    use bincode::config::standard;
     use dpp::version::PlatformVersion;
+    use grovedb::operations::proof::GroveDBProof;
+
+    const STORED_LOW: [u8; 36] = [1; 36];
+    const MISSING: [u8; 36] = [2; 36];
+    const STORED_HIGH: [u8; 36] = [3; 36];
+    const MISSING_FAR: [u8; 36] = [9; 36];
+
+    fn spent_asset_locks_path() -> Vec<Vec<u8>> {
+        vec![vec![RootTree::SpentAssetLockTransactions as u8]]
+    }
+
+    /// A drive whose spent asset lock tree holds `STORED_LOW` and `STORED_HIGH`.
+    fn drive_with_two_spent_asset_locks(platform_version: &PlatformVersion) -> Drive {
+        let drive = setup_drive_with_initial_state_structure(None);
+        for (key, value) in [(STORED_LOW, vec![]), (STORED_HIGH, vec![7, 7, 7])] {
+            drive
+                .grove
+                .insert(
+                    &[[RootTree::SpentAssetLockTransactions as u8].as_slice()],
+                    &key,
+                    Element::new_item(value),
+                    None,
+                    None,
+                    &platform_version.drive.grove_version,
+                )
+                .value
+                .expect("should insert a spent asset lock");
+        }
+        drive
+    }
+
+    fn root_hash(drive: &Drive, platform_version: &PlatformVersion) -> RootHash {
+        drive
+            .grove
+            .root_hash(None, &platform_version.drive.grove_version)
+            .value
+            .expect("should read the root hash")
+    }
+
+    fn prove(drive: &Drive, key: [u8; 36], platform_version: &PlatformVersion) -> Vec<u8> {
+        drive
+            .prove_elements(
+                spent_asset_locks_path(),
+                vec![key.to_vec()],
+                None,
+                platform_version,
+            )
+            .expect("should generate proof for elements")
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn verify(
+        proof: &[u8],
+        key: [u8; 36],
+        platform_version: &PlatformVersion,
+    ) -> Result<(RootHash, BTreeMap<Vec<u8>, Option<Element>>), Error> {
+        Drive::verify_elements(
+            proof,
+            spent_asset_locks_path(),
+            vec![key.to_vec()],
+            platform_version,
+        )
+    }
+
+    #[test]
+    fn should_verify_a_missing_key_as_an_empty_result_under_the_state_root() {
+        let platform_version = PlatformVersion::latest();
+        let drive = drive_with_two_spent_asset_locks(platform_version);
+
+        for key in [MISSING, MISSING_FAR] {
+            let proof = prove(&drive, key, platform_version);
+            let (verified_root_hash, elements) =
+                verify(&proof, key, platform_version).expect("should verify the absence proof");
+
+            assert_eq!(verified_root_hash, root_hash(&drive, platform_version));
+            assert!(elements.is_empty());
+        }
+    }
+
+    #[test]
+    fn should_verify_a_missing_key_in_an_empty_tree() {
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(None);
+
+        let proof = prove(&drive, MISSING, platform_version);
+        let (verified_root_hash, elements) =
+            verify(&proof, MISSING, platform_version).expect("should verify the absence proof");
+
+        assert_eq!(verified_root_hash, root_hash(&drive, platform_version));
+        assert!(elements.is_empty());
+    }
+
+    #[test]
+    fn should_never_read_a_stored_key_as_missing_from_a_proof_for_another_key() {
+        let platform_version = PlatformVersion::latest();
+        let drive = drive_with_two_spent_asset_locks(platform_version);
+
+        // Every proof an honest node can produce for a single key of this tree.
+        for proved_key in [STORED_LOW, MISSING, STORED_HIGH, MISSING_FAR] {
+            let proof = prove(&drive, proved_key, platform_version);
+
+            for (stored_key, stored_value) in [(STORED_LOW, vec![]), (STORED_HIGH, vec![7, 7, 7])] {
+                // The proof either does not cover the stored key and is refused, or it does
+                // cover it and then it must show the stored value.
+                if let Ok((_, elements)) = verify(&proof, stored_key, platform_version) {
+                    assert_eq!(
+                        elements.get(stored_key.as_slice()),
+                        Some(&Some(Element::new_item(stored_value))),
+                        "a proof for {proved_key:?} read the stored key {stored_key:?} as missing"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn should_refuse_a_proof_that_does_not_cover_the_requested_key() {
+        let platform_version = PlatformVersion::latest();
+        let drive = drive_with_two_spent_asset_locks(platform_version);
+
+        // The proof for the lowest key hides everything to the right of it behind hashes.
+        let proof = prove(&drive, STORED_LOW, platform_version);
+
+        verify(&proof, STORED_HIGH, platform_version)
+            .expect_err("should refuse a stored key the proof does not cover");
+        verify(&proof, MISSING_FAR, platform_version)
+            .expect_err("should refuse a missing key the proof does not cover");
+    }
+
+    #[test]
+    fn should_refuse_a_proof_without_the_layer_of_the_queried_tree() {
+        let platform_version = PlatformVersion::latest();
+        let drive = drive_with_two_spent_asset_locks(platform_version);
+        let config = standard().with_big_endian().with_no_limit();
+
+        let proof = prove(&drive, STORED_LOW, platform_version);
+        let (mut decoded, _): (GroveDBProof, usize) =
+            bincode::decode_from_slice(&proof, config).expect("should decode the proof");
+        // Keep the root layer, which shows the tree exists, and drop the layer that
+        // shows what is stored in it.
+        match &mut decoded {
+            GroveDBProof::V0(proof) => proof.root_layer.lower_layers.clear(),
+            GroveDBProof::V1(proof) => proof.root_layer.lower_layers.clear(),
+        }
+        let stripped = bincode::encode_to_vec(&decoded, config).expect("should encode the proof");
+        assert_ne!(stripped, proof);
+
+        verify(&stripped, STORED_LOW, platform_version)
+            .expect_err("should refuse a proof that omits the queried tree");
+    }
+
+    #[test]
+    fn should_refuse_a_truncated_or_altered_absence_proof() {
+        let platform_version = PlatformVersion::latest();
+        let drive = drive_with_two_spent_asset_locks(platform_version);
+        let proof = prove(&drive, MISSING, platform_version);
+        let expected_root_hash = root_hash(&drive, platform_version);
+
+        for length in 0..proof.len() {
+            assert!(
+                verify(&proof[..length], MISSING, platform_version).is_err(),
+                "a proof cut to {length} bytes verified"
+            );
+        }
+
+        // Whatever byte changes, the proof is refused, or it no longer leads to the state
+        // root the quorum signed, or it still shows the same empty result.
+        for index in 0..proof.len() {
+            let mut altered = proof.clone();
+            altered[index] ^= 0x01;
+            if let Ok((verified_root_hash, elements)) = verify(&altered, MISSING, platform_version)
+            {
+                assert!(
+                    verified_root_hash != expected_root_hash || elements.is_empty(),
+                    "an altered byte {index} changed the result under the same root"
+                );
+            }
+        }
+    }
 
     #[test]
     fn should_prove_and_verify_elements() {
