@@ -107,8 +107,8 @@ impl AssetLockStatus {
     ///   only a rejected proof height takes a row off its ChainLock proof, and that has its own
     ///   write.
     /// - A [`RecoveredFromChain`](Self::RecoveredFromChain) row keeps its status: a proof says
-    ///   nothing about Platform's use of the lock. A newer ChainLock proof replaces the one it
-    ///   holds.
+    ///   nothing about Platform's use of the lock. A ChainLock proof replaces the one it holds,
+    ///   as on a `ChainLocked` row; heights are not compared.
     /// - A consumed row is never touched.
     pub(crate) fn after_proof(&self, proof: &AssetLockProof) -> Option<Self> {
         let chain = matches!(proof, AssetLockProof::Chain(_));
