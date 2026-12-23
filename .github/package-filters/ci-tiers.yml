@@ -152,8 +152,10 @@ e2e:
 functional:
   - packages/js-dash-sdk/tests/functional/**
   - packages/wallet-lib/tests/functional/**
+  - packages/wasm-sdk/tests/bootstrap.cjs
   - packages/wasm-sdk/tests/functional*
   - packages/wasm-sdk/tests/functional/**
+  - packages/wasm-sdk/tests/karma/**
   - .github/workflows/tests-packges-functional.yml
 
 # What .github/scripts/tests/release covers.
