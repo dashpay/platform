@@ -4,7 +4,9 @@ use crate::wallet::core::WalletGeneration;
 use crate::{test_support::prelude::*, WalletResult};
 use dashcore::ephemerealdata::instant_lock::InstantLock;
 use dpp::{
-    identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof,
+    identity::state_transition::asset_lock_proof::{
+        chain::ChainAssetLockProof, InstantAssetLockProof,
+    },
     prelude::AssetLockProof,
 };
 use key_wallet::bip32::DerivationPath;
@@ -1735,9 +1737,45 @@ struct TrackedLockFixture {
     wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: WalletId,
     out_point: OutPoint,
+    persister: Arc<RecordingPersister>,
 }
 
 impl TrackedLockFixture {
+    fn chain_proof(&self, height: u32) -> AssetLockProof {
+        AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: height,
+            out_point: self.out_point,
+        })
+    }
+
+    async fn instant_proof(&self) -> AssetLockProof {
+        let transaction = self
+            .wallet_manager
+            .read()
+            .await
+            .info(&self.wallet_id)
+            .tracked_asset_locks[&self.out_point]
+            .transaction
+            .clone();
+        AssetLockProof::Instant(InstantAssetLockProof::new(
+            InstantLock::default(),
+            transaction,
+            0,
+        ))
+    }
+
+    /// Put the row at `status` holding `proof`, as an earlier write left it.
+    async fn set(&self, status: AssetLockStatus, proof: AssetLockProof) {
+        self.manager
+            .advance_asset_lock_status(&self.out_point, status, Some(proof))
+            .await
+            .unwrap();
+    }
+
+    fn stored(&self) -> usize {
+        self.persister.stored_changesets().len()
+    }
+
     async fn status(&self) -> Option<AssetLockStatus> {
         self.wallet_manager
             .read()
@@ -1804,13 +1842,17 @@ async fn tracked_lock_with(
     status: AssetLockStatus,
 ) -> TrackedLockFixture {
     let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
+    let persister = Arc::new(RecordingPersister::default());
     let manager = AssetLockManager::new(
         Arc::new(sdk),
         Arc::clone(&wallet_manager),
         wallet_id,
         Arc::new(Notify::new()),
         broadcaster,
-        WalletPersister::new(wallet_id, Arc::new(RecordingPersister::default())),
+        WalletPersister::new(
+            wallet_id,
+            Arc::clone(&persister) as Arc<dyn PlatformWalletPersistence>,
+        ),
         Arc::clone(&generation),
     );
     let (transaction, _path) = manager
@@ -1843,6 +1885,7 @@ async fn tracked_lock_with(
         wallet_manager,
         wallet_id,
         out_point,
+        persister,
     }
 }
 
@@ -2373,6 +2416,149 @@ async fn a_conditional_advance_leaves_a_row_that_moved_on_alone() {
         .await
         .unwrap();
     assert!(advanced.is_some());
+}
+
+/// A resume that read the row as recovered from the chain finds a live flow's `ChainLocked` at
+/// its final write: the row stays `ChainLocked` instead of going back to recovered.
+#[tokio::test]
+async fn should_leave_the_status_where_it_is_when_the_row_moved_on_during_the_final_advance() {
+    let fixture = tracked_lock_at(
+        Arc::new(RecordingBroadcaster::default()),
+        AssetLockStatus::Broadcast,
+    )
+    .await;
+    fixture
+        .set(AssetLockStatus::ChainLocked, fixture.chain_proof(78))
+        .await;
+
+    fixture
+        .manager
+        .record_flow_proof(
+            &fixture.out_point,
+            &AssetLockStatus::RecoveredFromChain,
+            &fixture.chain_proof(78),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(fixture.status().await, Some(AssetLockStatus::ChainLocked));
+}
+
+/// A resume that read a row already holding a proof finds a consumption-unknown mark at its final
+/// write. The chain adapter never touches a row with a proof, so the mark is another flow's and
+/// stays, whichever proof this resume brings.
+#[tokio::test]
+async fn should_not_overwrite_a_recovered_from_chain_mark_with_an_earlier_status() {
+    for seen in [
+        AssetLockStatus::InstantSendLocked,
+        AssetLockStatus::ChainLocked,
+    ] {
+        let fixture = tracked_lock_at(
+            Arc::new(RecordingBroadcaster::default()),
+            AssetLockStatus::Broadcast,
+        )
+        .await;
+        let mark = fixture.chain_proof(78);
+        fixture
+            .set(AssetLockStatus::RecoveredFromChain, mark.clone())
+            .await;
+
+        let instant = fixture.instant_proof().await;
+        fixture
+            .manager
+            .record_flow_proof(&fixture.out_point, &seen, &instant)
+            .await
+            .unwrap();
+        assert_eq!(
+            fixture.status().await,
+            Some(AssetLockStatus::RecoveredFromChain),
+            "{seen:?}"
+        );
+        assert_eq!(fixture.proof().await, Some(mark), "{seen:?}");
+        assert_eq!(fixture.stored(), 0, "{seen:?}: nothing to persist");
+
+        let newer = fixture.chain_proof(90);
+        fixture
+            .manager
+            .record_flow_proof(&fixture.out_point, &seen, &newer)
+            .await
+            .unwrap();
+        assert_eq!(
+            fixture.status().await,
+            Some(AssetLockStatus::RecoveredFromChain),
+            "{seen:?}"
+        );
+        assert_eq!(fixture.proof().await, Some(newer), "{seen:?}");
+        assert_eq!(
+            fixture.stored(),
+            1,
+            "{seen:?}: the newer proof is persisted"
+        );
+    }
+}
+
+/// The build's final write (it left the row at `Broadcast`) arrives with an InstantSend proof
+/// after another flow attached a ChainLock proof: the row keeps the ChainLock proof.
+#[tokio::test]
+async fn should_keep_the_chain_proof_when_a_final_advance_brings_a_late_instant_proof() {
+    let fixture = tracked_lock_at(
+        Arc::new(RecordingBroadcaster::default()),
+        AssetLockStatus::Broadcast,
+    )
+    .await;
+    let chain = fixture.chain_proof(78);
+    fixture
+        .set(AssetLockStatus::ChainLocked, chain.clone())
+        .await;
+
+    let instant = fixture.instant_proof().await;
+    fixture
+        .manager
+        .record_flow_proof(&fixture.out_point, &AssetLockStatus::Broadcast, &instant)
+        .await
+        .unwrap();
+
+    assert_eq!(fixture.status().await, Some(AssetLockStatus::ChainLocked));
+    assert_eq!(fixture.proof().await, Some(chain));
+    assert_eq!(fixture.stored(), 0);
+}
+
+/// A resume of a `Built` row keeps its cleanup exclusion past its own drop, for the write that
+/// takes the row off `Built` to release. When that write finds the row already past `Built` and
+/// leaves it alone, the exclusion is released all the same.
+#[tokio::test]
+async fn should_release_a_built_resumes_claim_when_the_final_advance_leaves_the_row_alone() {
+    let fixture = tracked_lock_at(
+        Arc::new(RecordingBroadcaster::default()),
+        AssetLockStatus::Built,
+    )
+    .await;
+    let mut claim = fixture.manager.claim_resume_dispatch(fixture.out_point);
+    claim.preserve_on_drop();
+    drop(claim);
+    assert!(fixture.manager.resume_cleanup_excluded(&fixture.out_point));
+    {
+        // The row leaves `Built` by a write that does not release the claim, as a restored
+        // changeset or the chain adapter makes it.
+        let mut wm = fixture.wallet_manager.write().await;
+        let row = wm
+            .info_mut(&fixture.wallet_id)
+            .tracked_asset_locks
+            .get_mut(&fixture.out_point)
+            .unwrap();
+        row.status = AssetLockStatus::ChainLocked;
+        row.proof = Some(fixture.chain_proof(78));
+    }
+
+    let instant = fixture.instant_proof().await;
+    fixture
+        .manager
+        .record_flow_proof(&fixture.out_point, &AssetLockStatus::Built, &instant)
+        .await
+        .unwrap();
+
+    assert_eq!(fixture.status().await, Some(AssetLockStatus::ChainLocked));
+    assert!(!fixture.manager.resume_cleanup_excluded(&fixture.out_point));
 }
 
 #[tokio::test(start_paused = true)]

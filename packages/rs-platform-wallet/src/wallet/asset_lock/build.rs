@@ -2177,16 +2177,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .validate_or_upgrade_proof(proof, account_index, out_point)
             .await?;
 
-        // 6. Attach proof — status matches the proof type received —
-        //    and queue the final changeset.
-        let status = match &proof {
-            dpp::prelude::AssetLockProof::Instant(_) => AssetLockStatus::InstantSendLocked,
-            dpp::prelude::AssetLockProof::Chain(_) => AssetLockStatus::ChainLocked,
-        };
-        let cs_final = self
-            .advance_asset_lock_status(out_point, status, Some(proof.clone()))
+        // 6. Attach the proof and queue the row. The build left the row at
+        //    `Broadcast`; a row that moved on meanwhile keeps what it holds.
+        self.record_flow_proof(out_point, &AssetLockStatus::Broadcast, &proof)
             .await?;
-        self.queue_asset_lock_changeset(cs_final);
 
         Ok(proof)
     }

@@ -13,7 +13,7 @@ use crate::changeset::PersistenceCapabilities;
 use crate::error::PlatformWalletError;
 use crate::wallet::core::WalletGeneration;
 use crate::wallet::persister::NotDurable;
-use dpp::prelude::Identifier;
+use dpp::prelude::{AssetLockProof, Identifier};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
 use super::super::manager::AssetLockManager;
@@ -415,13 +415,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok(cs)
     }
 
+    /// Overwrite the status whatever the row holds. Tests use it to put a row in a state; no flow
+    /// may, since a flow's write has to yield to what happened to the row meanwhile
+    /// ([`AssetLockStatus::after_proof`]).
+    #[cfg(test)]
     pub(crate) async fn advance_asset_lock_status(
         &self,
         out_point: &OutPoint,
         new_status: AssetLockStatus,
-        proof: Option<dpp::prelude::AssetLockProof>,
+        proof: Option<AssetLockProof>,
     ) -> WalletResult<AssetLockChangeSet> {
-        self.advance_asset_lock_status_if(out_point, |_| true, new_status, proof)
+        self.advance_asset_lock_status_with(out_point, |_| Some(new_status), proof)
             .await
             .map(|advanced| advanced.expect("an unconditional advance always applies"))
     }
@@ -431,7 +435,47 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         expected: impl FnOnce(&AssetLockStatus) -> bool,
         new_status: AssetLockStatus,
-        proof: Option<dpp::prelude::AssetLockProof>,
+        proof: Option<AssetLockProof>,
+    ) -> WalletResult<Option<AssetLockChangeSet>> {
+        self.advance_asset_lock_status_with(
+            out_point,
+            |current| expected(current).then_some(new_status),
+            proof,
+        )
+        .await
+    }
+
+    /// Record the proof a flow obtained for the lock it has driven since it read the row at
+    /// `seen`, and queue the row for persistence. The row's status follows
+    /// [`AssetLockStatus::after_proof_in_flow`]; a row that moved on meanwhile is left as it is
+    /// and nothing is queued. A consumed row is the error it always was.
+    pub(crate) async fn record_flow_proof(
+        &self,
+        out_point: &OutPoint,
+        seen: &AssetLockStatus,
+        proof: &AssetLockProof,
+    ) -> WalletResult<()> {
+        let advanced = self
+            .advance_asset_lock_status_with(
+                out_point,
+                |current| current.after_proof_in_flow(seen, proof),
+                Some(proof.clone()),
+            )
+            .await?;
+        if let Some(changes) = advanced {
+            self.queue_asset_lock_changeset(changes);
+        }
+        Ok(())
+    }
+
+    /// Move the row to the status `decide` derives from its current one, attaching `proof` when
+    /// there is one. `decide` runs under the write that applies its answer, so the status it reads
+    /// cannot change before the write. `None` leaves the row as it is and returns `Ok(None)`.
+    pub(crate) async fn advance_asset_lock_status_with(
+        &self,
+        out_point: &OutPoint,
+        decide: impl FnOnce(&AssetLockStatus) -> Option<AssetLockStatus>,
+        proof: Option<AssetLockProof>,
     ) -> WalletResult<Option<AssetLockChangeSet>> {
         let mut info = self.core.write_info().await?;
         let entry = info.tracked_asset_locks.get_mut(out_point).ok_or_else(|| {
@@ -443,12 +487,25 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         if entry.status.is_consumed() {
             tracing::warn!(
                 outpoint = %out_point,
-                attempted = ?new_status,
                 "advance_asset_lock_status: the lock was consumed while this \
                  transition was in flight; keeping the tombstone"
             );
             return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
         }
+        // A resume's cleanup exclusion protects a `Built` row only. A row past `Built` drops it
+        // here whether or not this write changes the row.
+        if entry.status != AssetLockStatus::Built {
+            self.release_resume_dispatch_claims(out_point);
+        }
+        let Some(new_status) = decide(&entry.status) else {
+            tracing::info!(
+                outpoint = %out_point,
+                current = ?entry.status,
+                "advance_asset_lock_status: the row moved on while this \
+                 transition was in flight; leaving it where it is"
+            );
+            return Ok(None);
+        };
         if new_status == AssetLockStatus::DrainCompleted
             || (entry.operation_id.is_some() && new_status == AssetLockStatus::Consumed)
         {
@@ -456,16 +513,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 "wallet drains require authenticated completion through drain reconciliation"
                     .into(),
             ));
-        }
-        if !expected(&entry.status) {
-            tracing::info!(
-                outpoint = %out_point,
-                current = ?entry.status,
-                attempted = ?new_status,
-                "advance_asset_lock_status: the row moved on while this \
-                 transition was in flight; leaving it where it is"
-            );
-            return Ok(None);
         }
         entry.status = new_status;
         if proof.is_some() {
@@ -475,13 +522,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let mut cs = AssetLockChangeSet::default();
         cs.asset_locks.insert(*out_point, (&*entry).into());
         if entry.status != AssetLockStatus::Built {
-            self.operations
-                .resume_dispatch_claims
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(out_point);
+            self.release_resume_dispatch_claims(out_point);
         }
         Ok(Some(cs))
+    }
+
+    fn release_resume_dispatch_claims(&self, out_point: &OutPoint) {
+        self.operations
+            .resume_dispatch_claims
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(out_point);
     }
 
     pub(crate) async fn advance_asset_lock_status_clearing_proof_if(

@@ -926,18 +926,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .validate_or_upgrade_proof(proof, account_index, out_point)
             .await?;
 
-        let new_status = if status == AssetLockStatus::RecoveredFromChain {
-            AssetLockStatus::RecoveredFromChain
-        } else {
-            match &proof {
-                AssetLockProof::Instant(_) => AssetLockStatus::InstantSendLocked,
-                AssetLockProof::Chain(_) => AssetLockStatus::ChainLocked,
-            }
-        };
-        let cs = self
-            .advance_asset_lock_status(out_point, new_status, Some(proof.clone()))
-            .await?;
-        self.queue_asset_lock_changeset(cs);
+        self.record_flow_proof(out_point, &status, &proof).await?;
         drop(local_claim);
 
         // 4. Re-derive the one-time credit-output derivation path. One read

@@ -520,7 +520,7 @@ async fn live_flow_advance_overwrites_chain_lock_recovery_classification() {
     );
     let live_proof = dpp::prelude::AssetLockProof::Chain(chain_proof(78, out_point));
     manager
-        .advance_asset_lock_status(&out_point, AssetLockStatus::ChainLocked, Some(live_proof))
+        .record_flow_proof(&out_point, &AssetLockStatus::Broadcast, &live_proof)
         .await
         .unwrap();
     {
