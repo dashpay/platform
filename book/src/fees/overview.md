@@ -351,11 +351,12 @@ only its signer can pay for is never validated for free.
 For a signer over the fee minimum, check tx decides once the fee of a sponsored
 batch is estimated. It leaves the state to the block only when the signer's
 balance covers that estimate, which is what an unsponsored signer has to hold,
-plus an allowance for the reads no reservation covers:
-`lookup_query_credits_reserved` for the action and for each reference
+plus a conservative allowance for state reads. It uses
+`lookup_query_credits_reserved` for the action and again for each reference
 (`refersTo`) the document type lets a created or replaced document carry,
-raised by the signer's fee increase. Otherwise it validates the batch against
-the state, on the first check and on every recheck. This only decides how much
+raised by the signer's fee increase. The type-based allowance can include reads
+the fee estimate already reserves. When the signer holds less than that combined
+amount, check tx validates the batch against state on both checks. This only decides how much
 check tx validates: a valid batch is admitted whatever its signer holds.
 
 ### Optional token costs
@@ -697,9 +698,11 @@ reserves on top of a reveal's estimated fee, the processing fee of a
 [`where` entry comparing typed arrays](../contract-keywords/refers-to.md#typed-arrays)
 (`where_list_credits_per_element`, 100 credits for each list element it reads,
 billed before it compares them, and from protocol version 16 also for each
-element of the list an `inList` reference or role leaf collects), and what check tx reserves for each `refersTo`
-lookup query a create's references may make (`lookup_query_credits_reserved`,
-12,000,000 credits; a block bills the query at what it reads). Check tx holds a
+element of the list an `inList` reference or role leaf collects), and the allowance
+check tx reserves for `refersTo` document reads by ID or by lookup on creates
+and for reads a replace rechecks (`lookup_query_credits_reserved`, 12,000,000
+credits per read). This allowance also covers foreign contract fetches and
+potential removal record reads. A block bills its actual reads. Check tx holds a
 signer to its reservations, and leaves out of the gas it reports a transition
 as wanting those that only bound what a block may bill: the query allowance, the
 competitor scan's budget and its competitors' hashes. Platform states store only

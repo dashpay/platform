@@ -511,31 +511,31 @@ mod commit_reveal_lookup_tests {
             change: impl FnOnce(&mut Document),
         ) -> StateTransition {
             let platform_version = self.platform_version;
-                let mut replacement = document.clone();
-                replacement
-                    .increment_revision()
-                    .expect("the revision increments");
-                change(&mut replacement);
-                let contract = self.contract.clone();
-                let document_type = contract
-                    .document_type_for_name(type_name)
-                    .expect("expected the document type");
-                let writer = self.writer(who);
-                let nonce = writer.next_nonce;
-                writer.next_nonce += 1;
-                BatchTransition::new_document_replacement_transition_from_document(
-                    replacement,
-                    document_type,
-                    &writer.key,
-                    nonce,
-                    0,
-                    None,
-                    &writer.signer,
-                    platform_version,
-                    None,
-                )
-                .await
-                .expect("expected the replace transition")
+            let mut replacement = document.clone();
+            replacement
+                .increment_revision()
+                .expect("the revision increments");
+            change(&mut replacement);
+            let contract = self.contract.clone();
+            let document_type = contract
+                .document_type_for_name(type_name)
+                .expect("expected the document type");
+            let writer = self.writer(who);
+            let nonce = writer.next_nonce;
+            writer.next_nonce += 1;
+            BatchTransition::new_document_replacement_transition_from_document(
+                replacement,
+                document_type,
+                &writer.key,
+                nonce,
+                0,
+                None,
+                &writer.signer,
+                platform_version,
+                None,
+            )
+            .await
+            .expect("expected the replace transition")
         }
 
         /// Deletes `document`, a `type_name` document, as `who`, its owner, in block
@@ -4991,6 +4991,381 @@ mod commit_reveal_lookup_tests {
         }
     }
 
+    fn identifier_schema(position: u32) -> serde_json::Value {
+        serde_json::json!({
+            "type": "array",
+            "byteArray": true,
+            "minItems": 32,
+            "maxItems": 32,
+            "contentMediaType": "application/x.dash.dpp.identifier",
+            "position": position
+        })
+    }
+
+    fn handle_id_schema(kind: &str, position: u32) -> serde_json::Value {
+        let mut schema = identifier_schema(position);
+        schema["refersTo"] = serde_json::json!({ "type": kind, "documentType": "handle" });
+        schema
+    }
+
+    #[tokio::test]
+    async fn should_reserve_document_reference_reads_that_a_replace_rechecks() {
+        for platform_version in [
+            PlatformVersion::get(15).expect("expected protocol version 15"),
+            PlatformVersion::latest(),
+        ] {
+            for (kind, unchanged_reads) in [("permanentDocument", 0), ("deletableDocument", 1)] {
+                let mut fixture = handle_fixture_at(kind, platform_version, |_, post| {
+                    post["properties"]["authorHandle"] = handle_id_schema(kind, 0);
+                });
+                let alice = make_handle(&mut fixture, Who::Alice, "alice", COMMIT_HEIGHT).await;
+                let carol = make_handle(&mut fixture, Who::Carol, "carol", COMMIT_HEIGHT).await;
+                let (document, result) = fixture
+                    .create(
+                        Who::Mallory,
+                        "post",
+                        &[
+                            ("authorHandle", Value::Identifier(alice.id().to_buffer())),
+                            ("body", text("first")),
+                        ],
+                        &[],
+                        REVEAL_HEIGHT,
+                    )
+                    .await;
+                assert_matches!(
+                    result,
+                    StateTransitionExecutionResult::SuccessfulExecution { .. }
+                );
+
+                let mut revised = document.clone();
+                revised.set("body", text("revised"));
+                let unchanged = fixture
+                    .replacement_transition(Who::Mallory, "post", &revised, |_| {})
+                    .await;
+                assert_reserved_reads(&fixture, &unchanged, unchanged_reads);
+                assert_matches!(
+                    fixture.process(&unchanged, REVEAL_HEIGHT + 1),
+                    StateTransitionExecutionResult::SuccessfulExecution { .. }
+                );
+
+                revised
+                    .increment_revision()
+                    .expect("the revision increments");
+                revised.set("authorHandle", Value::Identifier(carol.id().to_buffer()));
+                let changed = fixture
+                    .replacement_transition(Who::Mallory, "post", &revised, |_| {})
+                    .await;
+                assert_reserves_document_read(&fixture, &revised, &changed);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn should_reserve_document_reference_reads_only_for_new_list_elements() {
+        let mut fixture = handle_fixture_with("permanentDocument", |_, post| {
+            let mut items = handle_id_schema("permanentDocument", 0);
+            items
+                .as_object_mut()
+                .expect("expected an item schema")
+                .remove("position");
+            post["properties"]["authorHandle"] = serde_json::json!({
+                "type": "array",
+                "items": items,
+                "uniqueItems": true,
+                "maxItems": 4,
+                "position": 0
+            });
+        });
+        let alice = make_handle(&mut fixture, Who::Alice, "alice", COMMIT_HEIGHT).await;
+        let carol = make_handle(&mut fixture, Who::Carol, "carol", COMMIT_HEIGHT).await;
+        let first = Value::Identifier(alice.id().to_buffer());
+        let second = Value::Identifier(carol.id().to_buffer());
+        let (document, result) = fixture
+            .create(
+                Who::Mallory,
+                "post",
+                &[
+                    ("authorHandle", Value::Array(vec![first.clone()])),
+                    ("body", text("post")),
+                ],
+                &[],
+                REVEAL_HEIGHT,
+            )
+            .await;
+        assert_matches!(
+            result,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        let replace = fixture
+            .replacement_transition(Who::Mallory, "post", &document, |post| {
+                post.set("authorHandle", Value::Array(vec![first, second]));
+            })
+            .await;
+        assert_reserved_reads(&fixture, &replace, 1);
+    }
+
+    #[tokio::test]
+    async fn should_reserve_document_reference_contract_and_lookup_on_create() {
+        let mut fixture = handle_fixture_with("permanentDocument", |handle, _| {
+            let mut items = identifier_schema(0);
+            items
+                .as_object_mut()
+                .expect("expected an item schema")
+                .remove("position");
+            handle["properties"]["members"] = serde_json::json!({
+                "type": "array",
+                "items": items,
+                "uniqueItems": true,
+                "maxItems": 4,
+                "position": 1
+            });
+        });
+        let handle = make_handle(&mut fixture, Who::Alice, "alice", COMMIT_HEIGHT).await;
+        let foreign_id = fixture.contract.id();
+        let mut dynamic_id = identifier_schema(0);
+        dynamic_id["refersTo"] = serde_json::json!({
+            "type": "permanentDocument",
+            "contractId": "$self.targetContract",
+            "documentType": "$self.targetType"
+        });
+        let mut member_id = identifier_schema(0);
+        member_id["refersTo"] = serde_json::json!({
+            "type": "permanentDocument",
+            "contractId": foreign_id.to_string(Encoding::Base58),
+            "documentType": "handle",
+            "findBy": { "$id": "handleId" },
+            "inList": "members"
+        });
+        let contract = DataContract::from_json(
+            serde_json::json!({
+                "$formatVersion": "1",
+                "id": Identifier::from([0x51; 32]).to_string(Encoding::Base58),
+                "ownerId": fixture.id(Who::Alice).to_string(Encoding::Base58),
+                "version": 1,
+                "documentSchemas": {
+                    "dynamicPost": {
+                        "type": "object",
+                        "properties": {
+                            "targetId": dynamic_id,
+                            "targetContract": identifier_schema(1),
+                            "targetType": { "type": "string", "maxLength": 63, "position": 2 }
+                        },
+                        "required": ["targetId", "targetContract", "targetType"],
+                        "additionalProperties": false
+                    },
+                    "membersPost": {
+                        "type": "object",
+                        "properties": {
+                            "memberId": member_id,
+                            "handleId": identifier_schema(1)
+                        },
+                        "required": ["memberId"],
+                        "additionalProperties": false
+                    },
+                    "post": {
+                        "type": "object",
+                        "properties": {
+                            "authorHandle": {
+                                "type": "string",
+                                "maxLength": 63,
+                                "position": 0,
+                                "refersTo": {
+                                    "type": "permanentDocument",
+                                    "contractId": fixture.contract.id().to_string(Encoding::Base58),
+                                    "documentType": "handle",
+                                    "findBy": { "name": "." }
+                                }
+                            }
+                        },
+                        "required": ["authorHandle"],
+                        "additionalProperties": false
+                    }
+                }
+            }),
+            true,
+            fixture.platform_version,
+        )
+        .expect("expected to parse the posts contract");
+        fixture
+            .platform
+            .drive
+            .apply_contract(
+                &contract,
+                BlockInfo::default(),
+                true,
+                StorageFlags::optional_default_as_cow(),
+                None,
+                fixture.platform_version,
+            )
+            .expect("expected to apply the posts contract");
+        let (_, transition) = fixture
+            .creation_transition(
+                &contract,
+                Who::Mallory,
+                "post",
+                &[("authorHandle", text("alice"))],
+                &[],
+                None,
+            )
+            .await;
+        assert_reserved_reads(&fixture, &transition, 2);
+
+        let (_, dynamic) = fixture
+            .creation_transition(
+                &contract,
+                Who::Carol,
+                "dynamicPost",
+                &[
+                    ("targetId", Value::Identifier(handle.id().to_buffer())),
+                    ("targetContract", Value::Identifier(foreign_id.to_buffer())),
+                    ("targetType", text("handle")),
+                ],
+                &[],
+                None,
+            )
+            .await;
+        assert_reserved_reads(&fixture, &dynamic, 2);
+
+        let (_, missing_id) = fixture
+            .creation_transition(
+                &contract,
+                Who::Alice,
+                "membersPost",
+                &[("memberId", Value::Identifier(handle.id().to_buffer()))],
+                &["handleId"],
+                None,
+            )
+            .await;
+        assert_reserved_reads(&fixture, &missing_id, 1);
+    }
+
+    #[tokio::test]
+    async fn should_reserve_document_reference_removal_only_for_a_kept_value() {
+        let mut fixture = CommitRevealFixture::new_with(|contract| {
+            contract["config"] = serde_json::json!({
+                "$formatVersion": "2",
+                "moderation": { "moderators": { "$type": "contractOwner" } }
+            });
+            let schemas = &mut contract["documentSchemas"];
+            schemas["handle"] = serde_json::json!({
+                "type": "object",
+                "documentsMutable": false,
+                "canBeDeleted": false,
+                "moderatorAbilities": { "delete": true, "deleteKeepsFields": ["name"] },
+                "properties": { "name": { "type": "string", "maxLength": 63, "position": 0 } },
+                "required": ["name"],
+                "additionalProperties": false
+            });
+            schemas["post"] = serde_json::json!({
+                "type": "object",
+                "documentsMutable": true,
+                "properties": {
+                    "authorHandle": handle_id_schema("moderatedDocument", 0),
+                    "body": { "type": "string", "maxLength": 63, "position": 1 },
+                    "annotation": { "type": "string", "maxLength": 100, "position": 2 }
+                },
+                "required": ["authorHandle", "body"],
+                "propertyConstraints": {
+                    "namesTheAuthor": { "equal": ["body", { "referenced": ["authorHandle", "name"] }] }
+                },
+                "additionalProperties": false
+            });
+        });
+        let alice = make_handle(&mut fixture, Who::Alice, "alice", COMMIT_HEIGHT).await;
+        let carol = make_handle(&mut fixture, Who::Carol, "carol", COMMIT_HEIGHT).await;
+        let (mut document, result) = fixture
+            .create(
+                Who::Mallory,
+                "post",
+                &[
+                    ("authorHandle", Value::Identifier(alice.id().to_buffer())),
+                    ("body", text("alice")),
+                ],
+                &[],
+                REVEAL_HEIGHT,
+            )
+            .await;
+        assert_matches!(
+            result,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+
+        document.set("annotation", text("edited"));
+        let kept = fixture
+            .replacement_transition(Who::Mallory, "post", &document, |_| {})
+            .await;
+        assert_reserved_reads(&fixture, &kept, 2);
+        assert_matches!(
+            fixture.process(&kept, REVEAL_HEIGHT + 1),
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+
+        document
+            .increment_revision()
+            .expect("the revision increments");
+        let changed = fixture
+            .replacement_transition(Who::Mallory, "post", &document, |post| {
+                post.set("authorHandle", Value::Identifier(carol.id().to_buffer()));
+                post.set("body", text("carol"));
+            })
+            .await;
+        assert_reserved_reads(&fixture, &changed, 1);
+    }
+
+    #[tokio::test]
+    async fn should_reserve_document_reference_read_when_clearing_an_immutable_field() {
+        let mut fixture = handle_fixture_with("deletableDocument", |_, post| {
+            post["properties"]["authorHandle"] = handle_id_schema("deletableDocument", 0);
+            post["required"] = serde_json::json!(["body"]);
+            post["immutable"] = serde_json::json!(["authorHandle"]);
+        });
+        let alice = make_handle(&mut fixture, Who::Alice, "alice", COMMIT_HEIGHT).await;
+        let (document, result) = fixture
+            .create(
+                Who::Mallory,
+                "post",
+                &[
+                    ("authorHandle", Value::Identifier(alice.id().to_buffer())),
+                    ("body", text("post")),
+                ],
+                &[],
+                REVEAL_HEIGHT,
+            )
+            .await;
+        assert_matches!(
+            result,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        let replace = fixture
+            .replacement_transition(Who::Mallory, "post", &document, |post| {
+                post.remove("authorHandle");
+            })
+            .await;
+        assert_reserved_reads(&fixture, &replace, 1);
+    }
+
+    fn assert_reserved_reads(
+        fixture: &CommitRevealFixture,
+        transition: &StateTransition,
+        count: u64,
+    ) {
+        let version = fixture.platform_version;
+        let without_allowance = with_tight_lookup_allowance(version, 0);
+        let expected = count
+            * version
+                .fee_version
+                .document_reference
+                .lookup_query_credits_reserved;
+        for level in [FirstTimeCheck, Recheck] {
+            assert_eq!(
+                required_check_tx_fee(fixture, transition, level, version),
+                required_check_tx_fee(fixture, transition, level, &without_allowance) + expected,
+                "protocol version {}, {level:?}",
+                version.protocol_version
+            );
+        }
+    }
+
     #[tokio::test]
     async fn should_reserve_document_reference_by_id_on_create() {
         for platform_version in [
@@ -4999,15 +5374,8 @@ mod commit_reveal_lookup_tests {
         ] {
             let mut fixture =
                 handle_fixture_at("permanentDocument", platform_version, |_, post| {
-                    post["properties"]["authorHandle"] = serde_json::json!({
-                        "type": "array",
-                        "byteArray": true,
-                        "minItems": 32,
-                        "maxItems": 32,
-                        "contentMediaType": "application/x.dash.dpp.identifier",
-                        "position": 0,
-                        "refersTo": { "type": "permanentDocument", "documentType": "handle" }
-                    });
+                    post["properties"]["authorHandle"] = handle_id_schema("permanentDocument", 0);
+                    post["properties"]["editorHandle"] = handle_id_schema("permanentDocument", 2);
                     post["required"] = serde_json::json!(["body"]);
                 });
             let handle = make_handle(&mut fixture, Who::Alice, "alice", COMMIT_HEIGHT).await;
@@ -5018,7 +5386,7 @@ mod commit_reveal_lookup_tests {
                     Who::Carol,
                     "post",
                     &[("body", text("no author"))],
-                    &["authorHandle"],
+                    &["authorHandle", "editorHandle"],
                     None,
                 )
                 .await;
@@ -5037,6 +5405,7 @@ mod commit_reveal_lookup_tests {
                     "post",
                     &[
                         ("authorHandle", Value::Identifier(handle.id().to_buffer())),
+                        ("editorHandle", Value::Identifier(handle.id().to_buffer())),
                         ("body", text("gm")),
                     ],
                     &[],

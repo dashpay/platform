@@ -35,10 +35,11 @@ use crate::version::fee::document_reference::FeeDocumentReferenceVersion;
 /// These are examples, not bounds: a transition's size caps the bytes it carries, and a stored
 /// document can take more than its transition did (a typed array stores every element at its
 /// full width). Check tx reserves 12,000,000 credits (0.00012 DASH), well above either, for
-/// each lookup query a create's references may make. It
-/// bounds the balance a signer is held to, not the gas the transition is counted as wanting,
-/// which check tx reports without it. The field is added in place: only check tx reads it, and
-/// no lookup parses before protocol version 14.
+/// each document read a reference can make by ID or by lookup on a create, or can repeat on a
+/// replace. The same allowance covers foreign contract fetches and potential removal record
+/// reads. Check tx includes these allowances in the balance a signer must hold and excludes
+/// them from reported gas. The field is added in place: only check tx reads it, and no
+/// document reference parses before protocol version 14.
 pub const FEE_DOCUMENT_REFERENCE_VERSION1: FeeDocumentReferenceVersion =
     FeeDocumentReferenceVersion {
         choose_first_credits_per_candidate: 100_000,

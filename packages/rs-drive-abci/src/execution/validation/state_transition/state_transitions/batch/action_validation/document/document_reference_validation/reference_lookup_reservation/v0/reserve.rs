@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
+use dpp::data_contract::document_type::property_constraints::referenced_fields;
+use dpp::data_contract::document_type::reference_lookup::owner_can_change;
 use dpp::data_contract::document_type::{
     DocumentPropertyReferenceTarget, DocumentReferenceKind, PropertyReference, ReferenceCombinator,
     ReferenceHolder,
@@ -20,6 +22,9 @@ use drive::state_transition_action::batch::batched_transition::document_transiti
 use drive::state_transition_action::batch::batched_transition::BatchedTransitionAction;
 use drive::state_transition_action::StateTransitionAction;
 
+use super::super::super::v2::{
+    binds_a_changed_property, is_changed_field, kept_value_changed_fields,
+};
 use crate::error::Error;
 use crate::execution::types::check_tx_reservation::CheckTxReservation;
 use crate::execution::types::execution_operation::ValidationOperation;
@@ -45,19 +50,24 @@ pub(in super::super) fn reference_lookup_reservation_v0(
     );
     let mut reservation = CheckTxReservation::default();
     for transition in batch.transitions() {
-        let (base, data, is_create) = match transition {
+        let (base, data, replace) = match transition {
             BatchedTransitionAction::DocumentAction(DocumentTransitionAction::CreateAction(
                 create,
-            )) => (create.base(), create.data(), true),
+            )) => (create.base(), create.data(), None),
             BatchedTransitionAction::DocumentAction(DocumentTransitionAction::ReplaceAction(
                 replace,
-            )) => (replace.base(), replace.data(), false),
+            )) => (replace.base(), replace.data(), Some(replace)),
             _ => continue,
         };
         let contract = &base.data_contract_fetch_info_ref().contract;
         let Ok(document_type) = contract.document_type_for_name(base.document_type_name()) else {
             continue;
         };
+        let is_create = replace.is_none();
+        let changed_fields = replace.map(|replace| replace.changed_data_fields());
+        let stored_values = replace.map(|replace| replace.stored_changed_values());
+        let rules_read = replace.map(|_| referenced_fields(document_type.property_constraints()));
+        let writer_can_change = owner_can_change(document_type);
         // Block validation reuses by-id reads and foreign contracts within each write.
         let mut documents_by_id = BTreeSet::new();
         let mut foreign_contracts = BTreeSet::new();
@@ -70,7 +80,68 @@ pub(in super::super) fn reference_lookup_reservation_v0(
                 PropertyReference::Elements { target, .. } => (target, true, true),
                 PropertyReference::Revealed(target) => (target, false, false),
             };
-            let values = checked_values(&holder, data, on_elements);
+            let path = holder.path();
+            // The immutable-field check reads the removed target before ordinary reference
+            // validation, using a separate document and contract fetch.
+            if let (
+                Some(replace),
+                ReferenceHolder::Property(path),
+                DocumentPropertyReferenceTarget::DeletableDocument { contract_id, .. },
+            ) = (replace, holder, target)
+            {
+                if !on_elements
+                    && replace.removed_identifier_fields().contains_key(path)
+                    && document_type.immutable_fields().contains(path)
+                    && !document_type
+                        .immutable_field_conditions()
+                        .contains_key(path)
+                {
+                    reservation.bounds.push(query_bound.clone());
+                    if contract_id.is_some_and(|id| id != contract.id()) {
+                        reservation.bounds.push(query_bound.clone());
+                    }
+                }
+            }
+
+            let bound_property_changed = changed_fields.is_some_and(|changed| {
+                binds_a_changed_property(target, changed, writer_can_change)
+            });
+            if changed_fields.is_some_and(|changed| {
+                !bound_property_changed
+                    && !is_changed_field(changed, path)
+                    && !rules_read
+                        .as_ref()
+                        .is_some_and(|fields| fields.contains_key(path))
+            }) {
+                continue;
+            }
+
+            let element_ids = on_elements.then(|| {
+                let Ok(Some(Value::Array(elements))) = data.get_optional_at_path(path) else {
+                    return BTreeSet::new();
+                };
+                let mut ids: BTreeSet<_> = elements
+                    .iter()
+                    .filter_map(|element| element.to_hash256().ok())
+                    .collect();
+                if !bound_property_changed {
+                    if let Some(Ok(Some(Value::Array(stored_elements)))) =
+                        stored_values.map(|stored| stored.get_optional_at_path(path))
+                    {
+                        for id in stored_elements
+                            .iter()
+                            .filter_map(|element| element.to_hash256().ok())
+                        {
+                            ids.remove(&id);
+                        }
+                    }
+                }
+                ids
+            });
+            let values = element_ids.as_ref().map_or_else(
+                || usize::from(reference_value_is_set(holder, data)),
+                BTreeSet::len,
+            );
             if values == 0 {
                 continue;
             }
@@ -84,36 +155,43 @@ pub(in super::super) fn reference_lookup_reservation_v0(
                     else {
                         continue;
                     };
+                    // The block resolves the foreign contract before reading a list
+                    // reference's document ID, even if that ID is absent.
+                    foreign_contracts.insert(target_contract);
                     let ids = referenced_document_ids(
                         holder,
                         data,
-                        on_elements,
+                        element_ids.as_ref(),
                         list_id_path,
                         is_create.then_some(writer_id),
                     );
-                    if ids.is_empty() {
-                        continue;
-                    }
-                    foreign_contracts.insert(target_contract);
                     for id in ids {
                         if documents_by_id.insert((target_contract, target_type, id)) {
                             reservation.bounds.push(query_bound.clone());
                         }
                         // A replace that retained a moderated reference may fall back to the
                         // removal record after the read of the live document.
-                        if !is_create && may_read_removal {
+                        if may_read_removal
+                            && kept_value_changed_fields(
+                                changed_fields,
+                                stored_values,
+                                path,
+                                &id.unwrap_or_default(),
+                            )
+                            .is_some()
+                        {
                             reservation.bounds.push(query_bound.clone());
                         }
                     }
                     continue;
                 };
-                // Check tx does not compare the replacement to the stored document. Every
-                // submitted value can need rechecking, except lookups only checked on create.
+                // A replace can recheck ordinary lookups. A computed commitment key is
+                // checked only on create.
                 if !is_create && lookup.is_checked_on_create_only(document_type.documents_mutable())
                 {
                     continue;
                 }
-                if let (false, Some(foreign_contract)) = (is_create, declaration.contract_id) {
+                if let Some(foreign_contract) = declaration.contract_id {
                     foreign_contracts.insert(foreign_contract);
                 }
                 let mut operations = CheckTxReservation::default();
@@ -226,10 +304,10 @@ fn resolve_by_id_target<'a>(
 fn referenced_document_ids(
     holder: ReferenceHolder<'_>,
     data: &BTreeMap<String, Value>,
-    on_elements: bool,
+    element_ids: Option<&BTreeSet<[u8; 32]>>,
     list_id_path: Option<&str>,
     creator_and_owner_on_create: Option<Identifier>,
-) -> BTreeSet<Option<[u8; 32]>> {
+) -> Vec<Option<[u8; 32]>> {
     if let Some(path) = list_id_path {
         return data
             .get_optional_identifier_at_path(path)
@@ -240,14 +318,11 @@ fn referenced_document_ids(
             .collect();
     }
 
+    if let Some(element_ids) = element_ids {
+        return element_ids.iter().copied().map(Some).collect();
+    }
+
     match holder {
-        ReferenceHolder::Property(path) if on_elements => match data.get_optional_at_path(path) {
-            Ok(Some(Value::Array(elements))) => elements
-                .iter()
-                .filter_map(|element| element.to_hash256().ok().map(Some))
-                .collect(),
-            _ => BTreeSet::new(),
-        },
         ReferenceHolder::Property(path) => data
             .get_optional_identifier_at_path(path)
             .ok()
@@ -256,33 +331,16 @@ fn referenced_document_ids(
             .into_iter()
             .collect(),
         ReferenceHolder::Owner | ReferenceHolder::Creator => {
-            BTreeSet::from([creator_and_owner_on_create.map(|id| id.to_buffer())])
+            vec![creator_and_owner_on_create.map(|id| id.to_buffer())]
         }
     }
 }
 
-/// How many values a create's reference held by `holder` is checked for: one for the writer
-/// (`ownerRefersTo`, `creatorRefersTo`), one for a set property, each distinct identifier of a
-/// set typed array when the reference is on its `items` (a block reads each element as a
-/// 32-byte identifier and skips one an earlier element repeats), and none for an unset
-/// property.
-fn checked_values(
-    holder: &ReferenceHolder,
-    data: &BTreeMap<String, Value>,
-    on_elements: bool,
-) -> usize {
+fn reference_value_is_set(holder: ReferenceHolder<'_>, data: &BTreeMap<String, Value>) -> bool {
     let ReferenceHolder::Property(path) = holder else {
-        return 1;
+        return true;
     };
-    match data.get_optional_at_path(path) {
-        Ok(None) | Ok(Some(Value::Null)) | Err(_) => 0,
-        Ok(Some(Value::Array(elements))) if on_elements => elements
-            .iter()
-            .filter_map(|element| element.to_hash256().ok())
-            .collect::<BTreeSet<[u8; 32]>>()
-            .len(),
-        Ok(Some(_)) => usize::from(!on_elements),
-    }
+    matches!(data.get_optional_at_path(path), Ok(Some(value)) if !matches!(value, Value::Null))
 }
 
 /// What a block is sure of about a single target of a reference expression whenever it accepts
