@@ -30,9 +30,7 @@
 //! The `when` of a rule is one `propertyConstraints` condition that may also compare
 //! `$actorId` ([`ACTOR_ID`]), the identity that signs the transition.
 
-use crate::data_contract::document_type::property_constraints::{
-    ConstraintComparison, PropertyConstraint,
-};
+use crate::data_contract::document_type::property_constraints::PropertyConstraint;
 use crate::data_contract::document_type::v0::DocumentTypeV0;
 use crate::data_contract::document_type::v1::DocumentTypeV1;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
@@ -285,26 +283,6 @@ impl DocumentPermissions {
         self.rules
             .iter()
             .filter(move |(_, rule)| rule.grants(action))
-    }
-}
-
-/// Whether `condition` is the equality of `$actorId` and `owner` (`$old.$ownerId` or
-/// `$ownerId`), either way round: the owner check, which says who acts and nothing of the
-/// document.
-pub(in crate::data_contract) fn is_owner_check(
-    condition: &PropertyConstraint,
-    owner: &str,
-) -> bool {
-    match condition {
-        PropertyConstraint::IdentifierCompareProperties {
-            comparison,
-            left,
-            right,
-        } => {
-            *comparison == ConstraintComparison::Equal
-                && ((left == ACTOR_ID && right == owner) || (left == owner && right == ACTOR_ID))
-        }
-        _ => false,
     }
 }
 

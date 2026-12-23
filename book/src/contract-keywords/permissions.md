@@ -156,9 +156,14 @@ What a required addition needs, for each of the two actions:
   - That is each top-level property the update adds as required, and each object that gains a required member. A required [`transient`](transient.md) property, which every replace sends, counts too.
   - Rules never combine, so one rule has to cover all of it together. What earlier updates added to other objects counts as well, since a document may be older than all of them.
   - Once the rule's holder has set the property on a stored document, the other rules work on that document again. Until then a grantee whose rule names other fields cannot replace it.
-  - A rule with a `when` does not do, since the condition may never hold for some of the stored documents. The owner check `{ "equal": ["$actorId", "$old.$ownerId"] }`, as the whole `when`, is no obstacle: it says who acts, not on what.
+  - A rule with a `when` does not do, since the condition may never hold for some of the stored documents. The owner check is such a condition too: write `$owner` as the subject instead.
   - Without such a rule the update is still accepted if every replace rule covers all of it, conditions or not: each then still permits what it did.
 - **`create`**: every rule that grants it, since each create has to set a required top-level property. A create rule that does not cover it would never permit a create again, so the update is refused even where another create rule has `["*"]`. A member added inside an object asks nothing more of a create.
+
+An addition can also turn the `when` of a covering rule false for good, so a rule does not count, for a create or a replace, when its `when` reads in the written document what the addition moves:
+
+- for a required member, whether its object, or anything in it, is `present` or `absent`, or counted by `countPresent`. Reading the value of another member is fine;
+- for a required [`generatedFrom`](generated-from.md) property or member whose param is a new member of an object the type has, anything in that top-level object, since a write may then have to set what it could leave out.
 
 An action no rule grants is not judged, since the update takes nothing away: a locked type (`{}`) gains any property, and a type no rule replaces needs only its create rules to cover it. Nor is a create rule that already leaves out a required property. Documents stored before stay valid without the new one.
 

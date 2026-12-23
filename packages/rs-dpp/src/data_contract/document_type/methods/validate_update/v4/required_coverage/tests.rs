@@ -202,8 +202,8 @@ fn should_need_all_fields_rules_to_add_a_required_property() {
 
 /// A `when` may never hold for some of the stored documents, so a rule with one does not vouch for
 /// them: a document it leaves out, which another rule could replace, could never be replaced
-/// again. The owner check says who acts and not on what, and where every rule covers the property
-/// each still permits what it did.
+/// again. The owner check leaves some out too, for the contract owner every document of another.
+/// Where every rule covers the property, each still permits what it did.
 #[test]
 fn should_not_take_a_conditional_replace_rule_for_every_stored_document() {
     let when = |mut rule: Value, when: Value| {
@@ -213,8 +213,8 @@ fn should_not_take_a_conditional_replace_rule_for_every_stored_document() {
     let any = || rule("$owner", "replace", &["*"]);
     let named = || rule("$contractOwner", "replace", &["title"]);
     let titled = json!({ "equal": ["$old.title", { "const": "draft" }] });
-    let owner_check = json!({ "equal": ["$actorId", "$old.$ownerId"] });
-    let owner_check_reversed = json!({ "equal": ["$old.$ownerId", "$actorId"] });
+    let own = json!({ "equal": ["$actorId", "$old.$ownerId"] });
+    let any_of_contract_owner = || rule("$contractOwner", "replace", &["*"]);
     for (permissions, refused) in [
         (
             json!({ "edit": when(any(), titled.clone()), "title": named() }),
@@ -226,17 +226,13 @@ fn should_not_take_a_conditional_replace_rule_for_every_stored_document() {
             true,
         ),
         (
-            json!({ "edit": when(any(), json!({ "allOf": [owner_check, titled] })), "title": named() }),
+            json!({
+                "edit": when(any_of_contract_owner(), own.clone()),
+                "title": rule("$owner", "replace", &["title"])
+            }),
             true,
         ),
-        (
-            json!({ "edit": when(any(), owner_check.clone()), "title": named() }),
-            false,
-        ),
-        (
-            json!({ "edit": when(any(), owner_check_reversed), "title": named() }),
-            false,
-        ),
+        (json!({ "edit": when(any(), own) }), false),
         (
             json!({ "edit": when(any(), titled.clone()), "keep": any(), "title": named() }),
             false,
@@ -510,6 +506,113 @@ fn should_judge_a_generated_property_by_the_params_it_is_generated_from() {
         "other.y",
         "replace",
         "a document older than both updates has to set both objects",
+    );
+}
+
+/// A property generated from a member the update adds to an object has every write set the object,
+/// so a rule whose `when` needs the object absent could permit nothing any more, a replace or a
+/// create alike. A `when` reading something else, or the stored version, still holds as it did. A
+/// required member moves only whether its object is present, which `{}` is not: a `when` testing
+/// that is not counted either, while one reading another member is.
+#[test]
+fn should_not_take_a_rule_whose_condition_reads_what_the_addition_moves() {
+    let optional_label = json!({
+        "type": "object",
+        "position": 1,
+        "properties": { "x": text(0), "label": text(1) },
+        "required": ["x"],
+        "additionalProperties": false,
+    });
+    let mut generated = text_since(2, 2);
+    generated["generatedFrom"] =
+        json!({ "function": "sys.stringTransformations.lowercase", "params": ["meta.label"] });
+    let absent = json!({ "absent": "meta" });
+    let reads_a_member = json!({ "equal": [{ "ifAbsent": ["meta.x", "a"] }, { "const": "a" }] });
+    let reads_the_title = json!({ "equal": ["title", { "const": "a" }] });
+    for (action, condition, refuses_generated, refuses_member) in [
+        ("replace", absent.clone(), true, true),
+        ("replace", reads_a_member.clone(), true, false),
+        ("replace", json!({ "absent": "$old.meta" }), false, false),
+        ("replace", reads_the_title.clone(), false, false),
+        ("create", absent, true, true),
+        ("create", reads_a_member, true, false),
+        ("create", reads_the_title, false, false),
+    ] {
+        let uncovered = if action == "create" { "only" } else { action };
+        let mut only = rule("$authenticated", action, &["*"]);
+        only["when"] = condition;
+        let permissions = json!({ "only": only });
+        let because = permissions.to_string();
+        let old = item(
+            1,
+            json!({ "title": text(0), "meta": object(1, "x", &[]) }),
+            &["title"],
+            &permissions,
+        );
+        let with_generated = item(
+            2,
+            json!({ "title": text(0), "meta": optional_label, "normalized": generated }),
+            &["title", "normalized"],
+            &permissions,
+        );
+        let with_member = item(
+            2,
+            json!({ "title": text(0), "meta": object(1, "x", &[("y", 2)]) }),
+            &["title"],
+            &permissions,
+        );
+        for (new, path, refused) in [
+            (with_generated, "normalized", refuses_generated),
+            (with_member, "meta.y", refuses_member),
+        ] {
+            if refused {
+                assert_refused(&old, &new, path, uncovered, &because);
+            } else {
+                assert_accepted(&old, &new, &because);
+            }
+        }
+    }
+}
+
+/// A required generated member may take its param from an object inside its own that a write could
+/// leave out, so a `when` reading a value there is not counted, as it is beside a plain member.
+#[test]
+fn should_not_take_a_rule_whose_condition_reads_the_params_of_a_generated_member() {
+    let permissions = json!({ "only": {
+        "roles": "$owner",
+        "actions": ["replace"],
+        "fields": ["*"],
+        "when": { "equal": [{ "ifAbsent": ["meta.inner.x", "a"] }, { "const": "a" }] }
+    } });
+    let version = |version, inner: Value, added: Option<Value>| {
+        let mut meta = object(0, "a", &[]);
+        meta["properties"]["inner"] = inner;
+        if let Some(added) = added {
+            meta["properties"]["added"] = added;
+            meta["required"] = json!(["a", "added"]);
+        }
+        item(version, json!({ "meta": meta }), &["meta"], &permissions)
+    };
+    let inner = object(1, "x", &[]);
+    let mut with_label = inner.clone();
+    with_label["properties"]["label"] = text(1);
+    let mut generated = text_since(2, 2);
+    generated["generatedFrom"] = json!({
+        "function": "sys.stringTransformations.lowercase",
+        "params": ["meta.inner.label"]
+    });
+    let old = version(1, inner.clone(), None);
+    assert_refused(
+        &old,
+        &version(2, with_label, Some(generated)),
+        "meta.added",
+        "replace",
+        "a generated member",
+    );
+    assert_accepted(
+        &old,
+        &version(2, inner, Some(text_since(2, 2))),
+        "a plain member",
     );
 }
 
