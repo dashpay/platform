@@ -186,6 +186,8 @@ impl PlatformWalletError {
             | Self::NetworkProtocolVersionUnsupported { .. }
             | Self::IdentityKeysNeedNewerSdkVersion { .. }
             | Self::NewIdentityKeysRefused(_)
+            // The contract closes the type: the same create meets the same refusal.
+            | Self::DocumentTypeClosedToNewDocuments { .. }
             | Self::NewIdentityClassicalDashPayKeys { .. }
             | Self::IdentityFundingBelowMinimum { .. }
             // The same keys meet the same refusal.

@@ -1126,6 +1126,10 @@ fn spend_result_code(
         | Err(e @ PlatformWalletError::PrivateContactPaymentsNotRestored)
         | Err(e @ PlatformWalletError::PrivateContactRecoveryUnsupported)
         | Err(e @ PlatformWalletError::WalletRemovedBeforeSend(..))
+        // A private contact request whose document type the network's
+        // DashPay closes to new entries: refused before anything was
+        // signed, sealed or paid, with the code a public request gets.
+        | Err(e @ PlatformWalletError::DocumentTypeClosedToNewDocuments { .. })
         // A shielded tip refused before anything was selected, built or
         // sent, while another tip is being sent or an earlier payment to the
         // recipient may still execute: its own code, never the unconfirmed
@@ -6891,6 +6895,28 @@ mod tests {
             message_of(&refused),
             r#"{"keyIds":[4,5],"networkVersion":16}"#
         );
+    }
+
+    /// A private contact request to a document type its contract closes keeps its own code on
+    /// the spend path, as a public one does, and says nothing was sent.
+    #[test]
+    fn should_keep_the_closed_document_type_result_on_a_private_contact_request() {
+        let refused = map_spend_result(
+            Err(PlatformWalletError::DocumentTypeClosedToNewDocuments {
+                contract_id: Identifier::from([7; 32]),
+                document_type_name: "privateContactRequest".to_string(),
+            }),
+            "private contact request",
+        );
+        assert_eq!(
+            refused.code,
+            PlatformWalletFFIResultCode::ErrorDocumentTypeClosedToNewDocuments
+        );
+        assert_eq!(
+            refused.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!refused.retryable);
     }
 
     /// A set of keys the network would refuse keeps its own code and message on an identity

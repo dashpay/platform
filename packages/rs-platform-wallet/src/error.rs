@@ -1166,6 +1166,21 @@ pub enum PlatformWalletError {
     #[error("{0}")]
     NewIdentityKeysRefused(String),
 
+    /// The data contract the network holds closes this document type to new documents (its
+    /// `creationRestrictionMode` is "no creation allowed"), so the network would refuse the
+    /// create: DashPay's `contactRequest` and `privateContactRequest` from protocol version
+    /// 16, where a `contactRequest` create is a refusal the network charges for. The wallet
+    /// reads the rule from the contract and refuses before anything is signed, paid or sent.
+    /// A retry meets the same refusal for as long as the contract closes the type.
+    #[error(
+        "document type {document_type_name} of data contract {contract_id} takes no new \
+         documents; nothing was signed or sent"
+    )]
+    DocumentTypeClosedToNewDocuments {
+        contract_id: Identifier,
+        document_type_name: String,
+    },
+
     /// The keys of a new identity include the classical DashPay pair (`key_ids`): an
     /// `ECDSA_SECP256K1` ENCRYPTION or DECRYPTION key bound to DashPay's `contactRequest`
     /// documents, which a new identity no longer registers where the network has the key
