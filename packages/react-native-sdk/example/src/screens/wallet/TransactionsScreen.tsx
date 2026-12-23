@@ -3,7 +3,9 @@
  * stored transactions that created or spent the wallet's outputs, mempool
  * first, then the newest first. Finding the txids from the outputs is app
  * logic (`walletTxids`), as in both apps; `storedTransactions` reads them
- * for the same `walletId`. Tapping a row opens its detail.
+ * for the same `walletId`. Tapping a row opens its detail. An asset lock
+ * shows the amount it locked, from the wallet's stored asset locks
+ * (`walletAssetLocks`), as both apps show it.
  *
  * The rows are that wallet's side: a payment to another wallet of the manager
  * is Outgoing here and Incoming there. Changing `walletId` drops the txids,
@@ -11,13 +13,21 @@
  * it is dropped when it ends.
  *
  * testIDs: `walletTransactions-walletId-input`, the flow
- * `walletTransactions-load` (reads the outputs and fills the txids),
+ * `walletTransactions-load` (reads the outputs and the asset locks,
+ * and fills the txids),
  * `storedTransactions-txids-input` (comma separated), the rows
  * `walletTransactions-row-<n>`.
  */
 import React, { useRef, useState } from 'react';
-import { storedTransactions, walletTxos } from '@dashevo/react-native-sdk';
-import type { StoredTransaction } from '@dashevo/react-native-sdk';
+import {
+  storedTransactions,
+  walletAssetLocks,
+  walletTxos,
+} from '@dashevo/react-native-sdk';
+import type {
+  AssetLockRow,
+  StoredTransaction,
+} from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Section, TextField } from '../../components/fields';
 import { useNavigation } from '../../navigation/Navigator';
@@ -26,9 +36,9 @@ import { useSession } from '../../session';
 import { Flow, Row, rowsOf, short } from './parts';
 import {
   contextName,
-  directionName,
-  netAmountText,
+  lockedDuffsByTxid,
   sortTransactions,
+  transactionTitle,
   walletTxids,
 } from './walletLogic';
 
@@ -39,6 +49,7 @@ export function TransactionsScreen({ params }: ScreenProps) {
   const [walletId, setWalletId] = useState(params.walletId ?? session.walletId);
   const [txids, setTxids] = useState('');
   const [rows, setRows] = useState<StoredTransaction[]>([]);
+  const [locked, setLocked] = useState<Record<string, string>>({});
   // Bumped when walletId changes: the txids and rows read for the old
   // wallet are not this wallet's, and a read still running for it must not
   // refill them.
@@ -49,6 +60,7 @@ export function TransactionsScreen({ params }: ScreenProps) {
     setClears(count => count + 1);
     setTxids('');
     setRows([]);
+    setLocked({});
     setWalletId(text);
   };
 
@@ -67,13 +79,18 @@ export function TransactionsScreen({ params }: ScreenProps) {
           clearKey={clears}
           run={async () => {
             const epoch = clearEpoch.current;
-            const ids = walletTxids(await walletTxos(managerId, walletId));
+            const [txos, locks] = await Promise.all([
+              walletTxos(managerId, walletId),
+              walletAssetLocks(managerId, walletId),
+            ]);
+            const ids = walletTxids(txos);
             if (clearEpoch.current !== epoch) {
               throw new Error(
                 'walletId changed while its outputs were read: read again',
               );
             }
             setTxids(ids.join(','));
+            setLocked(lockedDuffsByTxid(rowsOf<AssetLockRow>(locks)));
             return ids.length;
           }}
         />
@@ -104,12 +121,13 @@ export function TransactionsScreen({ params }: ScreenProps) {
           <Row
             key={row.txid}
             testID={`walletTransactions-row-${index}`}
-            title={`${directionName(row.direction)} ${netAmountText(
-              row.netAmount,
-            )}`}
+            title={transactionTitle(row, locked[row.txid.toLowerCase()])}
             detail={`${contextName(row.context)}, ${short(row.txid)}`}
             onPress={() =>
-              push('walletTransactionDetail', { row: JSON.stringify(row) })
+              push('walletTransactionDetail', {
+                row: JSON.stringify(row),
+                lockedDuffs: locked[row.txid.toLowerCase()],
+              })
             }
           />
         ))}
