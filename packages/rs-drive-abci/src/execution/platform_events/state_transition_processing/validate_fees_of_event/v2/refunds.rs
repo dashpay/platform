@@ -4,6 +4,7 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::{
     DocumentPropertyReferenceTarget, DocumentTypeRef, PropertyReference,
 };
+use dpp::data_contract::errors::DataContractError;
 use dpp::data_contract::DataContract;
 use dpp::fee::Credits;
 use dpp::version::PlatformVersion;
@@ -29,7 +30,10 @@ fn document_recipients(document_type: DocumentTypeRef) -> u64 {
 
 /// Check tx can see a create before its lookups have supplied the documents to delete.
 /// Reserve each possible consume, including every element of a reference array.
-fn consumed_recipients(contract: &DataContract, document_type: DocumentTypeRef) -> u64 {
+fn consumed_recipients(
+    contract: &DataContract,
+    document_type: DocumentTypeRef,
+) -> Result<u64, DataContractError> {
     let mut recipients = 0u64;
     for (_, reference) in document_type.reference_declarations() {
         let Some(target) = reference.target() else {
@@ -51,13 +55,12 @@ fn consumed_recipients(contract: &DataContract, document_type: DocumentTypeRef) 
             if !lookup.consume {
                 continue;
             }
-            if let Ok(consumed) = contract.document_type_for_name(document_type_name) {
-                recipients =
-                    recipients.saturating_add(values.saturating_mul(document_recipients(consumed)));
-            }
+            let consumed = contract.document_type_for_name(document_type_name)?;
+            recipients =
+                recipients.saturating_add(values.saturating_mul(document_recipients(consumed)));
         }
     }
-    recipients
+    Ok(recipients)
 }
 
 /// Check tx and block admission price the same upper bound before the fee increase.
@@ -98,11 +101,11 @@ pub(in crate::execution::platform_events::state_transition_processing) fn refund
                                 DocumentOperationType::AddDocument {
                                     override_document: false,
                                     ..
-                                } => consumed_recipients(contract, ty),
+                                } => consumed_recipients(contract, ty)?,
                                 // Moving the poll end removes the join-window entry and
                                 // may also empty its time tree.
                                 DocumentOperationType::AddContestedDocument { .. } => {
-                                    consumed_recipients(contract, ty).saturating_add(2)
+                                    consumed_recipients(contract, ty)?.saturating_add(2)
                                 }
                                 // The visitor also counts the actual deletes in a combined write.
                                 DocumentOperationType::AddDocumentAndDeleteConsumed { .. }
@@ -185,4 +188,24 @@ pub(in crate::execution::platform_events::state_transition_processing) fn refund
                 .fetch_identity_balance_processing_cost,
         )
         .ok_or_else(|| ProtocolError::Overflow("storage refund read reservation").into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dpp::tests::json_document::json_document_to_contract;
+
+    #[test]
+    fn should_require_the_consumed_document_type_for_the_refund_reservation() {
+        let mut contract = json_document_to_contract(
+            "tests/supporting_files/contract/reference-validation/reference-validation-contract-commit-reveal.json",
+            false,
+            PlatformVersion::latest(),
+        ).unwrap();
+        let domain = contract.document_type_for_name("domain").unwrap();
+        assert!(consumed_recipients(&contract, domain).unwrap() > 0);
+        contract.document_types_mut().remove("preorder").unwrap();
+        let domain = contract.document_type_for_name("domain").unwrap();
+        assert!(consumed_recipients(&contract, domain).is_err());
+    }
 }
