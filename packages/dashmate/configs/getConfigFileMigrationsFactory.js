@@ -2086,6 +2086,19 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
 
         return configFile;
       },
+      // Drive requires ABCI 2.0, so a pinned Tenderdash 2 image cannot start with it.
+      '5.2.0-dev.6': (configFile) => {
+        Object.entries(configFile.configs)
+          .forEach(([, options]) => {
+            const tenderdash = options.platform?.drive?.tenderdash;
+
+            if (tenderdash?.docker) {
+              tenderdash.docker.image = 'dashpay/tenderdash:3.0.0-dev.1';
+            }
+          });
+
+        return configFile;
+      },
     };
   }
 

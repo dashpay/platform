@@ -53,6 +53,10 @@ describe('migrateConfigFileFactory', () => {
         whitelist.splice(whitelist.indexOf(method), 1);
       };
 
+      if (semver.lt(release, '5.2.0-dev.6')) {
+        options.platform.drive.tenderdash.docker.image = 'dashpay/tenderdash:2.0';
+      }
+
       if (semver.lt(release, '5.2.0-dev.5')) {
         const { tenderdash } = options.platform.drive;
         delete tenderdash.storage;
@@ -368,7 +372,8 @@ describe('migrateConfigFileFactory', () => {
 
     const migrated = migrateConfigFile(configFileData, release, '5.2.0-dev.5');
 
-    expect(migrated.configFormatVersion).to.equal('5.2.0-dev.5');
+    expect(migrated.configFormatVersion)
+      .to.equal(getConfigFormatVersion(container.resolve('getConfigFileMigrations')(), '5.2.0-dev.5'));
     const { tenderdash: migratedTestnet } = migrated.configs.testnet.platform.drive;
     expect(migratedTestnet.storage).to.deep.equal({ sidecarPruning: false, sidecarRetention: 0 });
     expect(migratedTestnet.witnessTrustAnchor).to.equal(null);

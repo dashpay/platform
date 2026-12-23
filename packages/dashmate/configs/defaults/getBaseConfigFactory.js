@@ -379,7 +379,7 @@ export default function getBaseConfigFactory() {
           tenderdash: {
             mode: 'full',
             docker: {
-              image: 'dashpay/tenderdash:2.0',
+              image: 'dashpay/tenderdash:3.0.0-dev.1',
             },
             storage: {
               sidecarPruning: false,

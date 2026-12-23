@@ -21,8 +21,8 @@ describe('Tenderdash image migration', () => {
   const getMigrations = getConfigFileMigrationsFactory(null, defaults);
   const migrateConfigFile = migrateConfigFileFactory(getMigrations);
 
-  it('should use the Tenderdash 2.0 image for new configurations', () => {
-    expect(base.get('platform.drive.tenderdash.docker.image')).to.equal('dashpay/tenderdash:2.0');
+  it('should use the Tenderdash 3.0.0-dev.1 image for new configurations', () => {
+    expect(base.get('platform.drive.tenderdash.docker.image')).to.equal('dashpay/tenderdash:3.0.0-dev.1');
   });
 
   it('should produce a config format past the Tenderdash migration while the package is at dev.1', () => {
@@ -45,7 +45,7 @@ describe('Tenderdash image migration', () => {
 
       for (const name of ['mainnet', 'testnet']) {
         expect(migrated.configs[name].platform.drive.tenderdash.docker.image)
-          .to.equal('dashpay/tenderdash:2.0');
+          .to.equal('dashpay/tenderdash:3.0.0-dev.1');
       }
       expect(migrated.configs.withoutPlatform).to.deep.equal({});
       expect(migrated.configs.withoutDocker).to.deep.equal({
@@ -58,6 +58,22 @@ describe('Tenderdash image migration', () => {
       expect(migrateConfigFile(migrated, migrated.configFormatVersion, version)).to.equal(migrated);
     });
   }
+
+  it('should replace stock and custom images when upgrading from 5.2.0-dev.5', () => {
+    const configFile = {
+      configFormatVersion: '5.2.0-dev.5',
+      configs: {
+        stock: { platform: { drive: { tenderdash: { docker: { image: 'dashpay/tenderdash:2.0' } } } } },
+        custom: { platform: { drive: { tenderdash: { docker: { image: 'operator/tenderdash:custom' } } } } },
+      },
+    };
+
+    const migrated = migrateConfigFile(configFile, configFile.configFormatVersion, version);
+    for (const options of Object.values(migrated.configs)) {
+      expect(options.platform.drive.tenderdash.docker.image).to.equal('dashpay/tenderdash:3.0.0-dev.1');
+    }
+    expect(migrated.configFormatVersion).to.equal(getConfigFormatVersion(getMigrations(), version));
+  });
 
   describe('P2P settings Tenderdash 2.0 refuses to start with', () => {
     function migrateP2p(configs) {

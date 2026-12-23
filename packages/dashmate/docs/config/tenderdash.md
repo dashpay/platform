@@ -18,7 +18,11 @@ Tenderdash can operate in different modes depending on the node's role in the ne
 
 | Option | Description | Default | Example |
 |--------|-------------|---------|---------|
-| `platform.drive.tenderdash.docker.image` | Docker image for Tenderdash | `dashpay/tenderdash:2.0` | `dashpay/tenderdash:latest` |
+| `platform.drive.tenderdash.docker.image` | Docker image for Tenderdash | `dashpay/tenderdash:3.0.0-dev.1` | `dashpay/tenderdash:latest` |
+
+Upgrade Drive and Tenderdash together. Drive uses ABCI 2.0.0 and rejects Tenderdash 2.x.
+The migration to config format `5.2.0-dev.6` replaces configured Tenderdash images,
+including custom ones. Reapply a compatible custom image after migration if needed.
 
 ## Witness storage
 

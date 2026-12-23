@@ -27,9 +27,9 @@ describe('Tenderdash config template', () => {
     stateId: 'ef'.repeat(32),
   };
 
-  it('should keep the Tenderdash 2.0 image and retain all witnesses by default', () => {
+  it('should use the Tenderdash 3.0.0-dev.1 image and retain all witnesses by default', () => {
     const config = getBaseConfig();
-    expect(config.get(`${tenderdashPath}.docker.image`)).to.equal('dashpay/tenderdash:2.0');
+    expect(config.get(`${tenderdashPath}.docker.image`)).to.equal('dashpay/tenderdash:3.0.0-dev.1');
     expect(config.get(`${tenderdashPath}.storage`)).to.deep.equal({
       sidecarPruning: false,
       sidecarRetention: 0,
@@ -38,8 +38,7 @@ describe('Tenderdash config template', () => {
     expect(config.get(`${tenderdashPath}.witnessTrustAnchor`)).to.equal(null);
 
     const toml = render(config)[configPath];
-    // Tenderdash 2.0 ignores unknown TOML keys. Tenderdash 3 reads these
-    // storage options from the root table and the archive list from [p2p].
+    // Tenderdash 3 reads these storage options from the root table and the archive list from [p2p].
     const root = toml.split('\n[abci]')[0];
     const p2p = toml.split('\n[p2p]')[1].split('\n[mempool]')[0];
     expect(root.split('\n')).to.include.members(['sidecar-pruning = false', 'sidecar-retention = 0']);
