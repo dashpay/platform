@@ -9,8 +9,7 @@ name: React Native example smoke
 
 'on':
   schedule:
-    # 04:45 UTC daily: off-peak, after the Kotlin SDK nightly (03:15), whose
-    # Cargo cache the Android job restores.
+    # 04:45 UTC daily: off-peak, after the Kotlin SDK nightly (03:15).
     - cron: '45 4 * * *'
   workflow_dispatch:
     inputs:
@@ -52,15 +51,13 @@ jobs:
     name: Android smoke (API 35 emulator, testnet)
     if: github.event_name == 'schedule' || inputs.platform == 'all' || inputs.platform == 'android'
     runs-on: ubuntu-latest
-    # The dev build restores the Kotlin SDK nightly's Cargo cache and takes
-    # about ten minutes; a release build starts cold.
+    # The dev build takes about ten minutes; a release build much longer.
     timeout-minutes: ${{ inputs.android-rust-profile == 'release' && 180 || 120 }}
     env:
-      # dev by default, as kotlin-sdk-nightly.yml builds: its warm Cargo cache
-      # is reused read-only, and the repository's Actions cache is full, so a
-      # cache of release objects would evict others. The Android profiles keep
-      # panic = unwind (Cargo.toml), so a debug assertion that fires is a Java
-      # exception and a call that fails, not an aborted app.
+      # dev by default, as kotlin-sdk-nightly.yml builds. No Cargo cache: the
+      # repository's Actions cache is full, so it would evict others. The
+      # Android profiles keep panic = unwind (Cargo.toml), so a debug assertion
+      # that fires is a Java exception and a call that fails, not an aborted app.
       RUST_PROFILE: ${{ inputs.android-rust-profile || 'dev' }}
 
     steps:
@@ -127,19 +124,6 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: x86_64-linux-android
-
-      # Read-only: the same key and paths as kotlin-sdk-nightly.yml, which
-      # builds the same library in the dev profile and saves the cache.
-      - name: Restore the Kotlin SDK nightly's cargo cache
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: kotlin-sdk-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            kotlin-sdk-cargo-
 
       - name: Install pinned cargo-ndk v4.1.2
         run: cargo install cargo-ndk --version 4.1.2 --locked

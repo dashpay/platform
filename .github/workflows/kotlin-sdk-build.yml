@@ -102,8 +102,10 @@ jobs:
       options: --init --cap-drop ALL --security-opt no-new-privileges --device /dev/kvm --group-add 993
       volumes:
         # The image has no zstd, and without it actions/cache misses every
-        # cache that another job saved.
+        # cache that another job saved. tar calls it by the other two names.
         - /usr/bin/zstd:/usr/local/bin/zstd:ro
+        - /usr/bin/zstd:/usr/local/bin/unzstd:ro
+        - /usr/bin/zstd:/usr/local/bin/zstdmt:ro
     # The VM is destroyed after 90 minutes.
     timeout-minutes: 85
 

@@ -51,8 +51,10 @@ job, with this image as the job container. [runner-image.json](runner-image.json
 names the image's digest and the fingerprint of the requirements it was built from.
 
 A PR that changes `runner-requirements.json` runs its Kotlin job on its own
-candidate runner instead. Before it merges, record its candidate digest and the new
-fingerprint in `runner-image.json`; the script tests fail until it matches.
+candidate runner instead. Before it merges, record the digest of a candidate it has
+already published, and the new fingerprint, in `runner-image.json`. The script tests
+fail until the fingerprint matches. Recording it publishes another candidate, so the
+promoted digest differs, with the same contents.
 
 `kotlin-ci` runners now serve only older development branches.
 

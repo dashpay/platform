@@ -8,6 +8,8 @@ and PRs that do not change that manifest require Linux/X64 plus:
 `platform-image-manifest-<canonical-full-manifest-sha256>-<rust|kotlin|npm>`
 
 This is an ordinary pool label, not a candidate label or an admission token.
+The Kotlin SDK jobs no longer use it: they run the image named in
+[runner-image.json](runner-image.json) on `dash-x64-build`.
 Runtime `ci-image-contract verify` remains mandatory. PRs changing AMD64
 requirements still need the exact current-head published candidate and its
 unchanged trust gates. Explicit ARM64 validation and its provisioning contract
