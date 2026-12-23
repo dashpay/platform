@@ -12760,14 +12760,27 @@ mod tests {
         use super::*;
         use dpp::prelude::UserFeeIncrease;
 
-        /// The fee an identity create registering `roles` takes from its single input, at the
-        /// latest protocol version, with an output to a new address when `with_output`,
+        /// The fee an identity create registering `roles` takes from its single P2PKH input, at
+        /// the latest protocol version, with an output to a new address when `with_output`,
         /// submitted with `user_fee_increase`, and the keys it registered.
         async fn fee_taken_from_the_input(
             roles: &[(Purpose, SecurityLevel, KeyType)],
             with_output: bool,
             user_fee_increase: UserFeeIncrease,
         ) -> (Credits, Vec<IdentityPublicKey>) {
+            fee_taken_from_an_input(roles, with_output, user_fee_increase, false)
+                .await
+                .0
+        }
+
+        /// [`fee_taken_from_the_input`], from a `P2pqkh` input of an `ML_DSA_65` key when
+        /// `p2pqkh_input`, with the length of the transaction submitted.
+        async fn fee_taken_from_an_input(
+            roles: &[(Purpose, SecurityLevel, KeyType)],
+            with_output: bool,
+            user_fee_increase: UserFeeIncrease,
+            p2pqkh_input: bool,
+        ) -> ((Credits, Vec<IdentityPublicKey>), usize) {
             let platform_version = PlatformVersion::latest();
             let mut platform = TestPlatformBuilder::new()
                 .with_config(PlatformConfig {
@@ -12784,7 +12797,11 @@ mod tests {
             let mut address_signer = TestAddressSigner::new();
             let mut seed = [0u8; 32];
             seed[0] = 21;
-            let address = address_signer.add_p2pkh(seed);
+            let address = if p2pqkh_input {
+                address_signer.add_p2pqkh(seed)
+            } else {
+                address_signer.add_p2pkh(seed)
+            };
             let input_amount = dash_to_credits!(1.0);
             let initial_balance = input_amount + dash_to_credits!(0.1);
             setup_address_with_balance(&mut platform, address, 0, initial_balance);
@@ -12832,12 +12849,14 @@ mod tests {
             .await
             .expect("should create transition");
 
+            let serialized = transition.serialize_to_bytes().expect("should serialize");
+            let serialized_len = serialized.len();
             let platform_state = platform.state.load();
             let transaction = platform.drive.grove.start_transaction();
             let processing_result = platform
                 .platform
                 .process_raw_state_transitions(
-                    &[transition.serialize_to_bytes().expect("should serialize")],
+                    &[serialized],
                     &platform_state,
                     &BlockInfo::default(),
                     &transaction,
@@ -12864,9 +12883,75 @@ mod tests {
                 .expect("should fetch")
                 .expect("the input keeps its remaining balance");
             (
-                initial_balance - input_amount - remaining,
-                identity.public_keys().values().cloned().collect(),
+                (
+                    initial_balance - input_amount - remaining,
+                    identity.public_keys().values().cloned().collect(),
+                ),
+                serialized_len,
             )
+        }
+
+        /// The estimate takes each input as a P2PKH one with its witness. For one `ML_DSA_65` key
+        /// and for the four of a new identity, with and without an output, paid from a `P2pqkh`
+        /// input, whose witness is several KB larger, the estimate falls short of the fee Drive
+        /// takes by up to some 20 million credits; with the archive fee of the transaction bytes
+        /// it does not count added (`estimated_transaction_bytes_for_keys`), it is never below
+        /// that fee, and at most a quarter above it.
+        #[tokio::test]
+        async fn should_cover_the_fee_taken_from_a_p2pqkh_input_with_the_archive_fee_of_its_uncounted_bytes(
+        ) {
+            use KeyType::ML_DSA_65;
+            use Purpose::{AUTHENTICATION, TRANSFER};
+            use SecurityLevel::{CRITICAL, HIGH, MASTER};
+            let four = [
+                (AUTHENTICATION, MASTER, ML_DSA_65),
+                (AUTHENTICATION, HIGH, ML_DSA_65),
+                (AUTHENTICATION, CRITICAL, ML_DSA_65),
+                (TRANSFER, CRITICAL, ML_DSA_65),
+            ];
+            let platform_version = PlatformVersion::latest();
+            let credit_per_byte = platform_version
+                .fee_version
+                .archive
+                .transaction_credit_per_byte;
+            for (roles, with_output) in [
+                (&four[..1], false),
+                (&four[..1], true),
+                (&four[..], false),
+                (&four[..], true),
+            ] {
+                let ((taken, keys), transaction_bytes) =
+                    fee_taken_from_an_input(roles, with_output, 0, true).await;
+                let estimate = IdentityCreateFromAddressesTransition::estimated_fee_for_keys(
+                    &keys,
+                    1,
+                    with_output,
+                    0,
+                    platform_version,
+                )
+                .expect("an estimate");
+                let counted =
+                    IdentityCreateFromAddressesTransition::estimated_transaction_bytes_for_keys(
+                        &keys, 1,
+                    )
+                    .expect("the counted bytes");
+                let uncounted =
+                    (transaction_bytes as Credits).saturating_sub(counted) * credit_per_byte;
+                let reserved = estimate + uncounted;
+                assert!(
+                    reserved >= taken,
+                    "{} keys, output {with_output}: the estimate {estimate} and the archive fee \
+                     {uncounted} of the uncounted bytes are below the {taken} credits taken",
+                    roles.len()
+                );
+                assert!(
+                    reserved <= taken + taken / 4,
+                    "{} keys, output {with_output}: the estimate {estimate} and the archive fee \
+                     {uncounted} of the uncounted bytes are more than a quarter above the \
+                     {taken} credits taken",
+                    roles.len()
+                );
+            }
         }
 
         /// For one `ML_DSA_65` key and for the four of a new identity, with and without an
