@@ -108,7 +108,7 @@ impl PartSetHeader {
     }
 
     /// Reads a header without checking it.
-    pub(crate) fn from_proto(header: &pb::PartSetHeader) -> Self {
+    pub fn from_proto(header: &pb::PartSetHeader) -> Self {
         Self {
             total: header.total,
             hash: header.hash.clone(),

@@ -271,7 +271,7 @@ impl Store {
         let mut batch = vec![
             Write::Put(key(META, height), meta.encode_to_vec()),
             Write::Put(hash_key(&light.id.hash), key(META, height)),
-            Write::Put(key(COMMIT, height), light.commit.to_proto().encode_to_vec()),
+            commit_entry(COMMIT, height, &light.commit),
         ];
         let digest = self.share(&light.validators.to_proto(), &mut batch)?;
         // The newest header comes first.
@@ -332,10 +332,7 @@ impl Store {
             self.delete_metas(&metas, from, to)?;
         }
         let mut batch = self.state_batch(state)?;
-        batch.push(Write::Put(
-            key(SEEN_COMMIT, commit.height),
-            commit.to_proto().encode_to_vec(),
-        ));
+        batch.push(commit_entry(SEEN_COMMIT, commit.height, commit));
         batch.push(Write::Put(FIRST.to_vec(), key(META, next)));
         batch.push(Write::Put(
             MISSING_HEADERS.to_vec(),
@@ -419,10 +416,7 @@ impl Store {
         let Some(header) = header else {
             return Ok(None);
         };
-        let mut parts = PartSet::from_header(PartSetHeader {
-            total: header.total,
-            hash: header.hash,
-        });
+        let mut parts = PartSet::from_header(PartSetHeader::from_proto(&header));
         for index in 0..parts.header().total {
             let Some(part) = self.witness_part(height, index)? else {
                 return Ok(None);
@@ -483,10 +477,7 @@ impl Store {
 
     /// Stores the commit of a height whose block this node does not have.
     pub fn save_seen_commit(&self, commit: &Commit) -> io::Result<()> {
-        let entry = Write::Put(
-            key(SEEN_COMMIT, commit.height),
-            commit.to_proto().encode_to_vec(),
-        );
+        let entry = commit_entry(SEEN_COMMIT, commit.height, commit);
         self.database.write(vec![entry], true)
     }
 
@@ -785,11 +776,8 @@ fn block_batch(
     };
     let mut batch: Batch = vec![
         Write::Put(key(META, height), meta.encode_to_vec()),
-        Write::Put(key(SEEN_COMMIT, height), commit.to_proto().encode_to_vec()),
-        Write::Put(
-            key(COMMIT, height - 1),
-            block.last_commit.to_proto().encode_to_vec(),
-        ),
+        commit_entry(SEEN_COMMIT, height, commit),
+        commit_entry(COMMIT, height - 1, &block.last_commit),
         Write::Put(hash_key(&block.id.hash), key(META, height)),
         Write::Put(LAST.to_vec(), key(META, height)),
     ];
@@ -811,6 +799,10 @@ fn block_batch(
         }
     }
     Ok(batch)
+}
+
+fn commit_entry(kind: u8, height: i64, commit: &Commit) -> Write {
+    Write::Put(key(kind, height), commit.to_proto().encode_to_vec())
 }
 
 fn response_entry(height: i64, response: &ResponseProcessProposal) -> Write {

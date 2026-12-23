@@ -350,13 +350,9 @@ impl Machine {
         let commit_size = last_commit.to_proto().encoded_len() as i64;
         let local_last_commit = last_commit_info(chain.initial_height, height, &last_commit);
         let misbehavior = abci_misbehavior(&evidence);
-        let max_witness_bytes = match chain.params.allows_witnesses() {
-            true => chain.params.max_witness_bytes,
-            false => 0,
-        };
-        let commitment_size = match max_witness_bytes > 0 {
-            true => MAX_COMMITMENT_SIZE,
-            false => 0,
+        let (max_witness_bytes, commitment_size) = match chain.params.allows_witnesses() {
+            true => (chain.params.max_witness_bytes, MAX_COMMITMENT_SIZE),
+            false => (0, 0),
         };
         let max_bytes = chain.params.block_max_bytes
             - BLOCK_OVERHEAD

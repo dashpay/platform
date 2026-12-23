@@ -140,6 +140,11 @@ impl Held {
     fn lacks_witnesses(&self) -> bool {
         self.claims_witnesses && self.block.witnesses.is_none()
     }
+
+    /// Whether only its witnesses keep it from being applied.
+    fn needs_witnesses(&self) -> bool {
+        self.is_checked && self.lacks_witnesses()
+    }
 }
 
 /// How far a node got.
@@ -153,6 +158,12 @@ pub enum SyncState {
     AtTip,
     /// Nobody gives the next block.
     Stalled,
+}
+
+/// The ID of the next request, after `count` of them.
+fn next_id(count: &mut u64) -> String {
+    *count += 1;
+    format!("{count:016x}")
 }
 
 /// Fetches and serves blocks.
@@ -212,13 +223,8 @@ impl BlockSync {
     fn status(&self) -> io::Result<Sum> {
         let (base, height) = self.store.range()?.unwrap_or((0, 0));
         // Older versions do not know the field.
-        let has_witnesses = match height {
-            0 => false,
-            _ => {
-                let params = self.store.params(height)?;
-                params.is_some_and(|params| params.commits_to_all())
-            }
-        };
+        let params = self.store.params(height)?;
+        let has_witnesses = params.is_some_and(|params| params.commits_to_all());
         let witness_base = match has_witnesses {
             true => self.store.witness_bases()?.map_or(0, |bases| bases.held),
             false => 0,
@@ -241,8 +247,7 @@ impl BlockSync {
         // Tenderdash sends its status without being asked, too.
         wire.answer(peer, "", self.status()?);
         if self.next.is_some() {
-            self.count += 1;
-            let id = format!("{:016x}", self.count);
+            let id = next_id(&mut self.count);
             wire.ask(peer, &id, Sum::StatusRequest(StatusRequest {}));
         }
         Ok(())
@@ -480,8 +485,7 @@ impl BlockSync {
         if now >= self.next_status {
             self.next_status = now + STATUS_INTERVAL;
             for peer in self.peers.keys() {
-                self.count += 1;
-                let id = format!("{:016x}", self.count);
+                let id = next_id(&mut self.count);
                 wire.ask(*peer, &id, Sum::StatusRequest(StatusRequest {}));
             }
         }
@@ -571,8 +575,7 @@ impl BlockSync {
         let next = self.next?;
         let held = self.fetched.get(&next)?;
         let wanted = Wanted::Witnesses(next);
-        let is_stuck = held.is_checked
-            && held.lacks_witnesses()
+        let is_stuck = held.needs_witnesses()
             && !self.is_requested(wanted)
             && !self.peers.values().any(|peer| peer.has(wanted));
         is_stuck.then_some(next)
@@ -587,8 +590,7 @@ impl BlockSync {
             .min_by_key(|(_, state)| (state.failures, state.requests))
             .map(|(peer, _)| *peer);
         let Some(peer) = peer else { return false };
-        self.count += 1;
-        let id = format!("{:016x}", self.count);
+        let id = next_id(&mut self.count);
         let message = match wanted {
             Wanted::Block(height) => Sum::BlockRequest(BlockRequest { height }),
             Wanted::Witnesses(height) => Sum::WitnessRequest(WitnessRequest { height }),
@@ -618,8 +620,9 @@ impl BlockSync {
         if self.applying.is_some() {
             return None;
         }
-        let is_ready = |held: &Held| !(held.is_checked && held.lacks_witnesses());
-        self.fetched.get(&next).filter(|held| is_ready(held))?;
+        self.fetched
+            .get(&next)
+            .filter(|held| !held.needs_witnesses())?;
         let held = self.fetched.remove(&next)?;
         let block = held.block.clone();
         self.applying = Some(held);
@@ -699,10 +702,7 @@ impl BlockSync {
         let Some(next) = self.next else {
             return SyncState::CaughtUp;
         };
-        let is_waiting = self
-            .fetched
-            .get(&next)
-            .is_some_and(|held| held.is_checked && held.lacks_witnesses());
+        let is_waiting = self.fetched.get(&next).is_some_and(Held::needs_witnesses);
         let (last_time, precision) = self.last_block;
         let age = time.0 - last_time.0;
         let is_younger =

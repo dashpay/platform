@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BinaryHeap};
 use std::sync::{Arc, Mutex};
 
 use platform_consensus::machine::{
-    Announcement, Config, Input, Output, Peer, Silence, SkipSignature, Timeout, Witnessed,
+    Announcement, Config, Input, Output, Peer, Silence, SkipSignature, Timeout,
 };
 use platform_consensus::proto::consensus::message::Sum;
 use platform_consensus::{
@@ -29,7 +29,7 @@ use platform_consensus_safety::Guard;
 use crate::mutate::Random;
 use crate::steps::render_state;
 use crate::world::{
-    genesis_params, with_witness, witness_of, witness_parts, App, Pretend, Quorum, World,
+    genesis_params, offered, with_witness, witness_parts, App, Pretend, Quorum, World,
 };
 use parts::{
     check_signatures, lock, Committed, Death, Disk, Disks, Fate, SharedPool, Signed, Signer,
@@ -803,10 +803,7 @@ impl Cluster {
             1..=4 => with_witness(format!("small {number}").as_bytes()),
             _ => transaction.into_bytes(),
         };
-        let offered = Witnessed {
-            witness: witness_of(&transaction),
-            transaction,
-        };
+        let offered = offered(transaction);
         for index in 0..self.members.len() {
             lock(&self.members[index].pool.0).add(offered.clone());
             self.notify(index)?;

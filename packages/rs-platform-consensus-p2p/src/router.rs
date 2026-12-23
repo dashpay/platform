@@ -651,13 +651,10 @@ async fn talk(router: Arc<Shared>, greeted: Greeted, address: Option<&NodeAddres
     let receive = async {
         loop {
             let error = match inbox.next().await {
-                Ok((channel, bytes, loan)) => {
-                    let arrived = (channel, bytes, loan);
-                    match route(&router, &peer, &budget, arrived).await {
-                        Ok(()) => continue,
-                        Err(error) => error,
-                    }
-                }
+                Ok(arrived) => match route(&router, &peer, &budget, arrived).await {
+                    Ok(()) => continue,
+                    Err(error) => error,
+                },
                 Err(error) => error,
             };
             break error;

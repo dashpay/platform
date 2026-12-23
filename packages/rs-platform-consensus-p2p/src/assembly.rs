@@ -62,6 +62,36 @@ struct Incomplete {
     is_dropped: bool,
 }
 
+impl Incomplete {
+    /// Makes room for the bytes so far, in the connection's own memory if there is some left.
+    /// Gives `false` when there is no memory.
+    fn make_room(
+        &mut self,
+        limit: usize,
+        own_left: &mut usize,
+        memory: &SharedMemory,
+        deadline: Instant,
+    ) -> bool {
+        let capacity = self.bytes.capacity();
+        let missing = self.size.saturating_sub(capacity);
+        if missing == 0 {
+            return true;
+        }
+        // It grows as a vector does, but what it grows by is asked for first.
+        let more = missing.max(capacity).min(limit);
+        if limit <= SMALL_MESSAGE && more <= *own_left {
+            *own_left -= more;
+            self.own += more;
+        } else if memory.lend(more, &mut self.loan) {
+            self.deadline.get_or_insert(deadline);
+        } else {
+            return false;
+        }
+        self.bytes.reserve_exact(capacity + more - self.bytes.len());
+        true
+    }
+}
+
 /// The messages that a peer is sending, at most one a channel.
 pub(crate) struct Assembly {
     /// The channels this node speaks on, with their largest messages.
@@ -112,30 +142,14 @@ impl Assembly {
         if message.size > *limit {
             return Err(broken("a message is longer than its channel allows"));
         }
-        if !message.is_dropped {
-            let missing = message.size.saturating_sub(message.bytes.capacity());
-            if missing > 0 {
-                // It grows as a vector does, but what it grows by is asked for first.
-                let more = missing.max(message.bytes.capacity()).min(*limit);
-                let is_own = *limit <= SMALL_MESSAGE && more <= self.own_left;
-                if is_own {
-                    self.own_left -= more;
-                    message.own += more;
-                } else if self.memory.lend(more, &mut message.loan) {
-                    let time = Duration::from_secs(*limit as u64 / self.receive_rate + 1);
-                    let deadline = message.deadline;
-                    message.deadline = deadline.or(Some(now + self.silence + time));
-                } else {
-                    message.is_dropped = true;
-                    message.bytes = Vec::new();
-                    message.loan = Loan::default();
-                }
-                if !message.is_dropped {
-                    let length = message.bytes.len();
-                    let capacity = message.bytes.capacity() + more;
-                    message.bytes.reserve_exact(capacity - length);
-                }
-            }
+        let time = Duration::from_secs(*limit as u64 / self.receive_rate + 1);
+        let deadline = now + self.silence + time;
+        if !message.is_dropped
+            && !message.make_room(*limit, &mut self.own_left, &self.memory, deadline)
+        {
+            message.is_dropped = true;
+            message.bytes = Vec::new();
+            message.loan = Loan::default();
         }
         if !message.is_dropped {
             message.bytes.extend_from_slice(&packet.data);

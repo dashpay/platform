@@ -9,7 +9,6 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use platform_consensus::machine::Halt;
 use platform_consensus::proto::abci::{
     response_apply_snapshot_chunk::Result as ChunkResult,
     response_offer_snapshot::Result as OfferResult, RequestApplySnapshotChunk,
@@ -33,7 +32,7 @@ use tracing::{info, warn};
 
 use crate::app::{Application, Genesis};
 use crate::archive::{CHUNK_CHANNEL, LIGHT_BLOCK_CHANNEL, PARAMS_CHANNEL, SNAPSHOT_CHANNEL};
-use crate::node::NodeError;
+use crate::node::{halt, NodeError};
 use crate::store::{MissingHeaders, Store};
 
 /// What this node's own Dash Core knows of quorums.
@@ -137,10 +136,6 @@ enum Doubt {
     /// Dash Core cannot tell yet, which is not the peer's fault.
     Unknown(String),
     Bad(String),
-}
-
-fn halt(reason: impl ToString) -> NodeError {
-    NodeError(Halt(reason.to_string()))
 }
 
 fn app_failed(error: String) -> NodeError {

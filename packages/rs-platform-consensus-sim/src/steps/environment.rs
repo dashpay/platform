@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use super::driver::Answer;
 use super::render::render_chain;
 use super::Scenario;
-use crate::world::witness_of;
+use crate::world::offered;
 
 /// Answers the requests of one step from a scenario.
 pub struct Environment<'a> {
@@ -179,16 +179,10 @@ impl Env for Environment<'_> {
         let limits = format!("{max_bytes} {max_gas} {max_witness_bytes}");
         self.request("transactions", limits.as_bytes());
         let transactions = self.scenario.transactions(true, max_witness_bytes > 0);
-        let transactions: Vec<_> = transactions
-            .into_iter()
-            .map(|transaction| Witnessed {
-                witness: witness_of(&transaction),
-                transaction,
-            })
-            .collect();
+        let transactions: Vec<_> = transactions.into_iter().map(offered).collect();
         let each = transactions
             .iter()
-            .flat_map(|offered| [offered.transaction.clone(), offered.witness.clone()]);
+            .flat_map(|one| [one.transaction.clone(), one.witness.clone()]);
         self.answer("transactions", &each.collect::<Vec<_>>());
         Ok(transactions)
     }

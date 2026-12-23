@@ -252,6 +252,46 @@ impl State {
         Some(waiting)
     }
 
+    /// Drops a transaction that may come again.
+    fn remove_and_forget(&mut self, number: u64) {
+        if let Some(waiting) = self.remove(number) {
+            self.forget(&hash(&waiting.offered.transaction));
+        }
+    }
+
+    /// Drops the transactions of which something is true. They may come again.
+    fn remove_and_forget_if(&mut self, is_over: impl Fn(&Waiting) -> bool) {
+        let over: Vec<u64> = self
+            .waiting
+            .iter()
+            .filter(|(_, waiting)| is_over(waiting))
+            .map(|(number, _)| *number)
+            .collect();
+        for number in over {
+            self.remove_and_forget(number);
+        }
+    }
+
+    /// Whether a transaction waits. If so, the peer that sent it is known to have it.
+    fn is_waiting(&mut self, hash: &Hash, peer: Option<u64>) -> bool {
+        let Some(number) = self.by_hash.get(hash) else {
+            return false;
+        };
+        if let Some(waiting) = self.waiting.get_mut(number) {
+            waiting.peers.extend(peer);
+        }
+        true
+    }
+
+    /// Takes in that the application refused a transaction.
+    fn refuse(&mut self, hash: &Hash, answer: ResponseCheckTx, is_remembered: bool) {
+        if !is_remembered {
+            self.forget(hash);
+        } else if let Some(known) = self.known.get_mut(hash) {
+            *known = Some(Box::new(answer));
+        }
+    }
+
     fn has_room(&self, size: usize, settings: &MempoolSettings) -> bool {
         self.waiting.len() < settings.max_transactions && self.bytes + size <= settings.max_bytes
     }
@@ -281,9 +321,7 @@ impl State {
             if self.has_room(size, settings) {
                 break;
             }
-            if let Some(waiting) = self.remove(number) {
-                self.forget(&hash(&waiting.offered.transaction));
-            }
+            self.remove_and_forget(number);
         }
         self.has_room(size, settings)
     }
@@ -331,10 +369,7 @@ impl Mempool {
             }
             (Ok(()), None) => {}
         }
-        if let Some(number) = state.by_hash.get(&hash).copied() {
-            if let Some(waiting) = state.waiting.get_mut(&number) {
-                waiting.peers.extend(peer);
-            }
+        if state.is_waiting(&hash, peer) {
             return Admission::Known;
         }
         if state.remember(hash, self.settings.remembered) {
@@ -359,23 +394,18 @@ impl Mempool {
         let mut state = self.state();
         let answer = match answer {
             Ok(answer) if answer.code == 0 => answer,
-            Ok(answer) if self.settings.remembers_refused => {
-                if let Some(known) = state.known.get_mut(&hash) {
-                    *known = Some(Box::new(answer));
-                }
+            Ok(answer) => {
+                state.refuse(&hash, answer, self.settings.remembers_refused);
                 return Ok(false);
             }
-            _ => {
+            Err(_) => {
                 state.forget(&hash);
                 return Ok(false);
             }
         };
         // A block can have taken it, or the rules can have changed, while the application looked
         // at it.
-        if let Some(waiting) = state.by_hash.get(&hash).copied() {
-            if let Some(waiting) = state.waiting.get_mut(&waiting) {
-                waiting.peers.extend(peer);
-            }
+        if state.is_waiting(&hash, peer) {
             return Err(Dropped::Known);
         }
         if let Some(height) = state.committed.get(&hash) {
@@ -458,13 +488,7 @@ impl Mempool {
             return;
         }
         state.remove(number);
-        if self.settings.remembers_refused {
-            if let Some(known) = state.known.get_mut(&hash) {
-                *known = Some(Box::new(answer));
-            }
-        } else {
-            state.forget(&hash);
-        }
+        state.refuse(&hash, answer, self.settings.remembers_refused);
     }
 
     /// A transaction that waits, by its hash.
@@ -540,17 +564,7 @@ impl Mempool {
             state.known.clear();
             state.known_order.clear();
         }
-        let refused: Vec<u64> = state
-            .waiting
-            .iter()
-            .filter(|(_, waiting)| new.check(&waiting.offered).is_err())
-            .map(|(number, _)| *number)
-            .collect();
-        for number in refused {
-            if let Some(waiting) = state.remove(number) {
-                state.forget(&hash(&waiting.offered.transaction));
-            }
-        }
+        state.remove_and_forget_if(|waiting| new.check(&waiting.offered).is_err());
     }
 
     /// Drops the transactions that wait too long.
@@ -562,20 +576,10 @@ impl Mempool {
         } = self.settings;
         let mut state = self.state();
         let height = state.height;
-        let expired: Vec<u64> = state
-            .waiting
-            .iter()
-            .filter(|(_, waiting)| {
-                (max_blocks > 0 && height - waiting.height > max_blocks)
-                    || (max_age > 0 && now - waiting.since > max_age)
-            })
-            .map(|(number, _)| *number)
-            .collect();
-        for number in expired {
-            if let Some(waiting) = state.remove(number) {
-                state.forget(&hash(&waiting.offered.transaction));
-            }
-        }
+        state.remove_and_forget_if(|waiting| {
+            (max_blocks > 0 && height - waiting.height > max_blocks)
+                || (max_age > 0 && now - waiting.since > max_age)
+        });
     }
 }
 

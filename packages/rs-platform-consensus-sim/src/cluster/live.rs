@@ -28,7 +28,7 @@ use super::parts::{
 use super::snapshots::{Quorums, Snapshots};
 use super::socket::serve;
 use super::tenderdash::{run, Setup, Tenderdash};
-use crate::world::{genesis_params, witness_of, App, World};
+use crate::world::{genesis_params, offered, App, World};
 
 /// What a live network is like.
 #[derive(Debug, Clone)]
@@ -396,11 +396,7 @@ impl LiveNetwork {
     pub async fn submit(&self, index: usize, transaction: &[u8]) -> Result<(), String> {
         let node = self.node(index).ok_or("the node does not run")?;
         let gate = node.transactions().clone();
-        let offered = Witnessed {
-            transaction: transaction.to_vec(),
-            witness: witness_of(transaction),
-        };
-        let answer = gate.submit(offered).await;
+        let answer = gate.submit(offered(transaction.to_vec())).await;
         let answer = answer.map_err(|error| error.to_string())?;
         if answer.code == 0 {
             Ok(())

@@ -94,16 +94,10 @@ impl ConsensusParams {
         }
         let mut next = self.clone();
         next.apply(update)?;
-        if next.commits_to_all() {
-            let names_threshold = update
-                .validator
-                .as_ref()
-                .is_some_and(|validator| validator.voting_power_threshold.is_some());
-            if !names_threshold {
-                next.voting_power_threshold = self
-                    .voting_power_threshold
-                    .filter(|_| self.commits_to_all());
-            }
+        if next.commits_to_all() && !names_threshold(update) {
+            next.voting_power_threshold = self
+                .voting_power_threshold
+                .filter(|_| self.commits_to_all());
         }
         let timeout = update.timeout.unwrap_or_default();
         let (heartbeat, silence) = (timeout.proposer_heartbeat, timeout.proposer_silence);
@@ -138,11 +132,7 @@ impl ConsensusParams {
         if !begun.commits_to_all() {
             return Ok(begun);
         }
-        let names_threshold = update.is_none_or(|update| {
-            let validator = update.validator.as_ref();
-            validator.is_some_and(|validator| validator.voting_power_threshold.is_some())
-        });
-        if !names_threshold || begun.voting_power_threshold.is_none() {
+        if !update.is_none_or(names_threshold) || begun.voting_power_threshold.is_none() {
             return Err(invalid("validator.voting_power_threshold"));
         }
         begun.check_witness_limits()?;
@@ -454,6 +444,11 @@ fn invalid(name: &str) -> ConsensusError {
     ConsensusError::Application(format!("invalid consensus parameter {name}"))
 }
 
+fn names_threshold(update: &pb::ConsensusParams) -> bool {
+    let validator = update.validator.as_ref();
+    validator.is_some_and(|validator| validator.voting_power_threshold.is_some())
+}
+
 /// Checks that the update which makes headers commit to every parameter names each of them: what
 /// older headers did not commit to must not come from a node's own memory.
 fn check_activation(update: &pb::ConsensusParams) -> Result<(), ConsensusError> {
@@ -469,10 +464,7 @@ fn check_activation(update: &pb::ConsensusParams) -> Result<(), ConsensusError> 
             .evidence
             .as_ref()
             .is_some_and(|evidence| is_positive(evidence.max_age_duration)),
-        update
-            .validator
-            .as_ref()
-            .is_some_and(|validator| validator.voting_power_threshold.is_some()),
+        names_threshold(update),
         update.synchrony.as_ref().is_some_and(|synchrony| {
             synchrony.message_delay.is_some() && synchrony.precision.is_some()
         }),

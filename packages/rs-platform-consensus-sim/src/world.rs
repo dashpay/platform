@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use platform_consensus::machine::Witnessed;
 use platform_consensus::proto::abci::response_process_proposal::ProposalStatus;
 use platform_consensus::proto::abci::response_verify_vote_extension::VerifyStatus;
 use platform_consensus::proto::abci::tx_record::TxAction;
@@ -341,6 +342,14 @@ pub fn witness_of(transaction: &[u8]) -> Vec<u8> {
     match is_envelope(transaction) {
         true => made_up_witness(transaction.get(34..).unwrap_or_default()),
         false => Vec::new(),
+    }
+}
+
+/// A transaction with the witness that belongs to it.
+pub fn offered(transaction: Vec<u8>) -> Witnessed {
+    Witnessed {
+        witness: witness_of(&transaction),
+        transaction,
     }
 }
 

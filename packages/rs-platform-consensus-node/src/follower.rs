@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use platform_consensus::machine::Halt;
 use platform_consensus::proto::types::DuplicateVoteEvidence;
 use platform_consensus::{
     ChainState, ConsensusError, PartSet, SignatureScheme, VerifiedBlock, Witnesses,
@@ -8,7 +7,7 @@ use platform_consensus::{
 
 use crate::app::{Application, Genesis};
 use crate::evidence::{height_of, EvidencePool};
-use crate::node::NodeError;
+use crate::node::{halt, NodeError};
 use crate::recovery::{run, synchronize, Stored};
 use crate::store::Store;
 
@@ -42,11 +41,11 @@ pub struct TrustAnchor {
 }
 
 fn untrusted(anchor: &TrustAnchor) -> NodeError {
-    NodeError(Halt(format!(
+    halt(format!(
         "the chain has another block at height {} than the one this node is told to trust. Check \
          that one, and start over without any data if it is right",
         anchor.height
-    )))
+    ))
 }
 
 /// Follows a chain by its decided blocks, without a say in it. This is how a node catches up
@@ -81,11 +80,10 @@ impl Follower {
 
     /// Runs the blocks up to a trusted one without their witnesses.
     pub fn trusting(mut self, anchor: TrustAnchor) -> Result<Self, NodeError> {
-        let halt = |error: std::io::Error| NodeError(Halt(error.to_string()));
         if anchor.height < self.chain.initial_height {
-            return Err(NodeError(Halt(
-                "the block to trust is before the first one of the chain".to_string(),
-            )));
+            return Err(halt(
+                "the block to trust is before the first one of the chain",
+            ));
         }
         if anchor.height <= self.chain.last_height {
             let meta = self.store.meta(anchor.height).map_err(halt)?;
@@ -131,7 +129,6 @@ impl Follower {
         let parts = PartSet::from_bytes(block);
         let VerifiedBlock { block, commit } =
             self.chain.verify(self.bls.as_ref(), block, commit)?;
-        let halt = |error: std::io::Error| NodeError(Halt(error.to_string()));
         if !self.evidence.check(&block.evidence).map_err(halt)? {
             let missing = self.store.missing_headers().map_err(halt)?;
             let is_missing = |evidence| {
@@ -162,9 +159,7 @@ impl Follower {
                 let read = block.read_witnesses(&parts, &self.chain.params);
                 witness_parts = Some(parts);
                 Witnesses::Held(read.map_err(|error| {
-                    NodeError(Halt(format!(
-                        "the validators decided on a bad block: {error}"
-                    )))
+                    halt(format!("the validators decided on a bad block: {error}"))
                 })?)
             }
         };
@@ -179,7 +174,8 @@ impl Follower {
             self.bls.as_ref(),
             &self.chain,
             &stored,
-            (&parts, witness_parts.as_ref()),
+            &parts,
+            witness_parts.as_ref(),
         )
         .map_err(NodeError)?;
         self.chain = Arc::new(next);

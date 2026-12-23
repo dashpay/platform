@@ -19,6 +19,10 @@ use crate::store::Store;
 #[error(transparent)]
 pub struct NodeError(#[from] pub Halt);
 
+pub(crate) fn halt(reason: impl ToString) -> NodeError {
+    NodeError(Halt(reason.to_string()))
+}
+
 /// What a node is made of.
 pub struct Parts {
     /// The settings of the state machine.

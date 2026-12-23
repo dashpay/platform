@@ -24,7 +24,7 @@ pub(crate) use self::peer::Budget;
 pub use self::peer::PeerRound;
 
 use self::peer::PeerState;
-use crate::store::Store;
+use crate::store::{BlockMeta, Store};
 
 /// The channel of the peers' states, and of the messages about silent proposers.
 pub const STATE_CHANNEL: u8 = 0x20;
@@ -154,13 +154,6 @@ fn valid_block(state: &RoundState) -> Option<Sum> {
         witness_part_set_header: witnesses.map(|parts| parts.header().to_proto()),
         witness_parts: witnesses.map(|parts| parts.present().to_proto()),
     }))
-}
-
-fn part_set_header(header: &platform_consensus::proto::types::PartSetHeader) -> PartSetHeader {
-    PartSetHeader {
-        total: header.total,
-        hash: header.hash.clone(),
-    }
 }
 
 fn sum_of(message: &Message) -> Option<Sum> {
@@ -403,13 +396,13 @@ impl Gossip {
                 if !is_fit {
                     return Err(Fault::Invalid("the parts of no witnesses".to_string()));
                 }
-                Some((part_set_header(header), parts))
+                Some((PartSetHeader::from_proto(header), parts))
             }
         };
         if let Some(peer) = self.peers.get_mut(&from.id) {
             let is_same_round = message.is_commit || peer.at.round == message.round;
             if peer.at.height == message.height && is_same_round {
-                peer.collects(part_set_header(&header), parts);
+                peer.collects(PartSetHeader::from_proto(&header), parts);
                 peer.at.witnesses = witnesses;
             }
         }
@@ -661,6 +654,11 @@ impl Turn<'_> {
 
     fn send_message(&mut self, channel: u8, message: &Message) -> bool {
         self.send(channel, sum_of(message))
+    }
+
+    /// Sends a part, unless the peer gets no more for now.
+    fn send_part(&mut self, message: &Message) -> bool {
+        self.peer.sent_data.spend(1.0, self.now) && self.send_message(DATA_CHANNEL, message)
     }
 
     /// Whether this node can send the blocks from the peer's height on.
@@ -952,9 +950,7 @@ impl Turn<'_> {
                 round: state.round,
                 part: part.clone(),
             };
-            if !self.peer.sent_data.spend(1.0, self.now)
-                || !self.send_message(DATA_CHANNEL, &message)
-            {
+            if !self.send_part(&message) {
                 return;
             }
             // The peer may be in an earlier round and count the part all the same.
@@ -999,9 +995,7 @@ impl Turn<'_> {
                 round: state.round,
                 part: part.clone(),
             };
-            if !self.peer.sent_data.spend(1.0, self.now)
-                || !self.send_message(DATA_CHANNEL, &message)
-            {
+            if !self.send_part(&message) {
                 return;
             }
             if let Some((_, had)) = &mut self.peer.at.witnesses {
@@ -1011,28 +1005,23 @@ impl Turn<'_> {
     }
 
     /// Sends parts of the witnesses of an old block, once the peer says that it collects them.
-    fn send_old_witness_parts(&mut self, height: i64, round: i32) -> io::Result<()> {
+    fn send_old_witness_parts(&mut self, height: i64, meta: &BlockMeta) -> io::Result<()> {
         let Some((header, had)) = self.peer.at.witnesses.clone() else {
             return Ok(());
         };
+        let ours = meta.witnesses.as_ref().map(PartSetHeader::from_proto);
+        let is_theirs = ours == Some(header);
         while let Some(index) = self.peer.witness_catch_up.next(height, &had, self.now) {
             let part = self.store.witness_part(height, index as u32)?;
-            let is_theirs = self
-                .store
-                .meta(height)?
-                .and_then(|meta| meta.witnesses)
-                .is_some_and(|ours| part_set_header(&ours) == header);
             let Some(part) = part.filter(|_| is_theirs) else {
                 break;
             };
             let message = Message::WitnessPart {
                 height,
-                round,
+                round: meta.round,
                 part,
             };
-            if !self.peer.sent_data.spend(1.0, self.now)
-                || !self.send_message(DATA_CHANNEL, &message)
-            {
+            if !self.send_part(&message) {
                 break;
             }
             self.peer.witness_catch_up.sent(index);
@@ -1061,14 +1050,12 @@ impl Turn<'_> {
                     round: meta.round,
                     part,
                 };
-                if !self.peer.sent_data.spend(1.0, self.now)
-                    || !self.send_message(DATA_CHANNEL, &message)
-                {
+                if !self.send_part(&message) {
                     break;
                 }
                 self.peer.catch_up.sent(index);
             }
-            self.send_old_witness_parts(height, meta.round)?;
+            self.send_old_witness_parts(height, &meta)?;
         }
         self.send_commit()
     }

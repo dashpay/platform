@@ -29,7 +29,7 @@ use platform_consensus::{
     VoteType, MILLISECOND, SECOND,
 };
 use platform_consensus_sim::world::{
-    genesis_params, hash, with_witness, witness_of, witness_parts, App, Pretend, Quorum, World,
+    genesis_params, hash, offered, with_witness, witness_parts, App, Pretend, Quorum, World,
 };
 use prost::Message as _;
 
@@ -155,13 +155,7 @@ impl Env for Outside {
     }
 
     fn transactions(&mut self, _: i64, _: i64, _: i64) -> Result<Vec<Witnessed>, Halt> {
-        let transactions = self.transactions.iter().cloned();
-        Ok(transactions
-            .map(|transaction| Witnessed {
-                witness: witness_of(&transaction),
-                transaction,
-            })
-            .collect())
+        Ok(self.transactions.iter().cloned().map(offered).collect())
     }
 
     fn remove_transaction(&mut self, _: &[u8]) -> Result<(), Halt> {

@@ -243,7 +243,8 @@ pub(crate) fn run(
     bls: &dyn SignatureScheme,
     state: &ChainState,
     stored: &Stored,
-    (parts, witness_parts): (&PartSet, Option<&PartSet>),
+    parts: &PartSet,
+    witness_parts: Option<&PartSet>,
 ) -> Result<ChainState, Halt> {
     let response = process(app, stored, state.initial_height, &state.validators)?;
     let outcome = check_outcome(bls, state, stored, &response)?;
