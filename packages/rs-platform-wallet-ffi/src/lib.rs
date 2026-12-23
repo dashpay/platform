@@ -59,6 +59,7 @@ pub mod identity_registration_funded_with_signer;
 pub mod identity_registration_with_signer;
 pub mod identity_removal;
 pub mod identity_sync;
+pub mod identity_temporary_key_bounds;
 pub mod identity_top_up;
 pub mod identity_transfer;
 pub mod identity_update;

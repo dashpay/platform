@@ -396,7 +396,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
         var known: Set<Int> = [29, 31, 83, 89, 90, 91, 92, 93, 94, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107]
-        known.formUnion(109...116)
+        known.formUnion(109...119)
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
@@ -1056,6 +1056,59 @@ final class ErrorHandlingTests: XCTestCase {
             return XCTFail("lost typed pinned-SDK error")
         }
         XCTAssertEqual(message, detail)
+    }
+
+    /// A new identity's keys that Platform's rules refuse have their own code
+    /// and typed case, apart from the catch-all (99) they came under before.
+    func testShouldReportRefusedNewIdentityKeysByTheirOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_NEW_IDENTITY_KEYS_REFUSED
+        )
+        XCTAssertEqual(code, .errorNewIdentityKeysRefused)
+        XCTAssertEqual(code.rawValue, 117)
+        let detail = "Platform at protocol version 16 would refuse these identity keys"
+        let error = PlatformWalletError(code: code, message: detail)
+        guard case .newIdentityKeysRefused(let message, _) = error else {
+            return XCTFail("lost typed refused-keys error")
+        }
+        XCTAssertEqual(message, detail)
+        XCTAssertEqual(error.resultCode, .errorNewIdentityKeysRefused)
+    }
+
+    /// A create of a document type its contract closes to new documents has
+    /// its own code and typed case, so a host can tell "contact requests of
+    /// this kind are closed on this network" from any other failed send.
+    func testShouldReportADocumentTypeClosedToNewDocumentsByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_DOCUMENT_TYPE_CLOSED_TO_NEW_DOCUMENTS
+        )
+        XCTAssertEqual(code, .errorDocumentTypeClosedToNewDocuments)
+        XCTAssertEqual(code.rawValue, 118)
+        let detail = "document type contactRequest takes no new documents"
+        let error = PlatformWalletError(code: code, message: detail)
+        guard case .documentTypeClosedToNewDocuments(let message, _) = error else {
+            return XCTFail("lost typed closed-document-type error")
+        }
+        XCTAssertEqual(message, detail)
+        XCTAssertEqual(error.resultCode, .errorDocumentTypeClosedToNewDocuments)
+    }
+
+    /// Added keys or key limits that Platform's rules refuse have their own
+    /// code and typed case, apart from the general identity-data error they
+    /// came under before.
+    func testShouldReportARefusedIdentityKeysUpdateByItsOwnCode() {
+        let code = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_KEYS_UPDATE_REFUSED
+        )
+        XCTAssertEqual(code, .errorIdentityKeysUpdateRefused)
+        XCTAssertEqual(code.rawValue, 119)
+        let detail = "key 4 is a temporary key, whose total budget may be at most 1000000000000 credits"
+        let error = PlatformWalletError(code: code, message: detail)
+        guard case .identityKeysUpdateRefused(let message, _) = error else {
+            return XCTFail("lost typed refused-keys-update error")
+        }
+        XCTAssertEqual(message, detail)
+        XCTAssertEqual(error.resultCode, .errorIdentityKeysUpdateRefused)
     }
 
     /// A public contact request whose outcome is unconfirmed holds the pair by

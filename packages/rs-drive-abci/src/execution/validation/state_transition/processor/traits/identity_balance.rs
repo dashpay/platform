@@ -30,6 +30,10 @@ pub(crate) trait StateTransitionIdentityBalanceValidationV0 {
     /// batch against the state in full, like a masternode vote, on the first check and on every
     /// recheck, so that a transition nobody can be charged for is kept out of the mempool rather
     /// than executed for free by a proposer.
+    ///
+    /// This is what can be asked before the contracts are loaded. A signer over the minimum is
+    /// judged once the batch is built and its fee estimated, see
+    /// `validate_state_unless_signer_covers_a_refusal`.
     fn relies_on_gas_sponsor_to_pay(
         &self,
         identity: &PartialIdentity,

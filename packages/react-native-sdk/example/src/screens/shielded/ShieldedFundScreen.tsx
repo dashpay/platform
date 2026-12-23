@@ -37,6 +37,7 @@ import { Button, ChoiceField, Section, TextField } from '../../components/fields
 import { optionalText, requiredNumberArg, withoutOmitted } from '../../inputs';
 import { useSession } from '../../session';
 import { usePalette } from '../../theme';
+import { StartSpv } from '../sync/StartSpv';
 import { drainStore, newOperationId } from './shieldedLogic';
 import { IdText } from '../../components/identified';
 
@@ -154,6 +155,8 @@ export function ShieldedFundScreen() {
 
   return (
     <>
+      <StartSpv name="shieldedFund" managerId={managerId} />
+
       <Section
         title="From an asset lock"
         note="The lock pays the recipient its value less the pool fee: the wallet's own address, or anyone's shielded address. Reads the stored mnemonic. The ChainLock wait has no deadline."

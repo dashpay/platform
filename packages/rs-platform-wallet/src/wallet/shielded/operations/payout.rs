@@ -1,4 +1,7 @@
 use super::*;
+use crate::wallet::asset_lock::orchestration::{
+    refuse_deprecated_addresses, verified_network_version,
+};
 
 pub(super) enum Payout<'a> {
     IdentityTopUp(Identifier),
@@ -158,6 +161,50 @@ impl Payout<'_> {
     }
 }
 
+fn check_unshield_destination(
+    address: &PlatformAddress,
+    platform_version: &PlatformVersion,
+) -> WalletResult<()> {
+    // Unshield can be active even when the recipient's address type is not.
+    check_unshield_output_address(address, platform_version)
+        .map_err(PlatformWalletError::shielded_build)?;
+    refuse_deprecated_addresses(&[address], platform_version)
+}
+
+/// A proof may raise an unpinned SDK's version. Capture the version used for
+/// selection, fees and proving only after checking the destination. A saved
+/// plan keeps its original version checks at reservation and anchor retrieval.
+pub(super) async fn unshield_version<Fut>(
+    sdk: &dash_sdk::Sdk,
+    address: &PlatformAddress,
+    expected_plan: Option<&[u8; 32]>,
+    network_version_now: impl FnOnce() -> Fut,
+) -> WalletResult<&'static PlatformVersion>
+where
+    Fut: Future<Output = Result<u32, dash_sdk::Error>>,
+{
+    let checked_network = if expected_plan.is_none() {
+        // A deprecated output already fails locally. For every other output
+        // get a fresh proof, even when an anchor can be reused.
+        refuse_deprecated_addresses(&[address], sdk.version())
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let network = verified_network_version(network_version_now)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        check_unshield_destination(address, network)
+            .map_err(PlatformWalletError::before_dispatch)?;
+        Some(network.protocol_version)
+    } else {
+        None
+    };
+    let version = sdk.version();
+    if checked_network != Some(version.protocol_version) {
+        check_unshield_destination(address, version)
+            .map_err(PlatformWalletError::before_dispatch)?;
+    }
+    Ok(version)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn execute_payout<S: ShieldedStore, P: OrchardProver, Fut>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -179,23 +226,20 @@ where
     let account = id.account_index;
     let views = keys.viewing_keys();
     let (operation, spend_kind, kind) = payout.terms();
-    let platform_version = sdk.version();
+    let platform_version = match &payout {
+        Payout::Unshield(address) => {
+            // Reject an empty payment before asking the network about its destination.
+            ensure_positive_amount(amount).map_err(PlatformWalletError::before_dispatch)?;
+            unshield_version(sdk, address, expected_plan, || {
+                sdk.network_protocol_version_now()
+            })
+            .await?
+        }
+        _ => sdk.version(),
+    };
     let script = payout.script();
     let (change, notes, total_input, exact_fee, mut reservation) = async {
         let change = default_orchard_address(&views)?;
-        if let Payout::Unshield(address) = &payout {
-            check_unshield_output_address(address, platform_version)
-                .map_err(PlatformWalletError::shielded_build)?;
-            // If the anchor fetch reveals a different network version, ensure_version_unchanged
-            // rejects the spend before proving it, so this check needs no extra query.
-            refuse_uncreditable_address(
-                address,
-                StateTransitionType::Unshield,
-                platform_version,
-                platform_version.protocol_version,
-            )
-            .await?;
-        }
         let (notes, total_input, exact_fee, reservation) = reserve_priced_spend(
             sdk,
             store,
@@ -214,10 +258,8 @@ where
         Ok((change, notes, total_input, exact_fee, reservation))
     }
     .await
-    .map_err(|error| match payout {
-        Payout::Transfer { .. } => error.before_dispatch(),
-        _ => error,
-    })?;
+    // Nothing is proved, signed or saved before this point, whatever the payout.
+    .map_err(PlatformWalletError::before_dispatch)?;
     info!(
         operation,
         account,
@@ -232,7 +274,8 @@ where
         let (spends, anchor, height) =
             extract_spends_and_cached_anchor(sdk, store, anchor_cache, &notes, expected_plan)
                 .await?;
-        ensure_version_unchanged(sdk, platform_version, expected_plan)?;
+        ensure_version_unchanged(sdk, platform_version, expected_plan)
+            .map_err(PlatformWalletError::before_dispatch)?;
         let root = anchor.to_bytes();
         let (transition, fee) = payout.build(
             spends,

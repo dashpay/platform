@@ -34,6 +34,8 @@ mod contract_fee_claim;
 pub use contract_fee_claim::{
     contract_fee_claim_eligibility, ContractFeeClaimEligibility, ModeratorsPotTeam,
 };
+mod contract_save;
+pub use contract_save::{plan_contract_save, ContractSaveChange, ContractSavePlan, StoredContract};
 mod contract_update_source;
 mod contract_user_moderation;
 pub use contract_update_source::{split_contract_update_source, ContractUpdateSource};
@@ -80,6 +82,7 @@ pub(crate) use register_from_addresses::{
 mod registration;
 pub use crate::wallet::asset_lock::min_top_up_duffs;
 mod state_transition_summary;
+mod temporary_key_bounds;
 mod top_up;
 mod top_up_from_addresses;
 pub(crate) use top_up_from_addresses::{
@@ -213,6 +216,7 @@ pub use state_transition_summary::{
     BatchedTransitionSummary, BatchedTransitionTarget, DataContractSummary, StateTransitionSummary,
     StateTransitionSummaryKind,
 };
+pub use temporary_key_bounds::TemporaryClassicalKeyBounds;
 
 pub(crate) fn dashpay_contract(
 ) -> Result<std::sync::Arc<dpp::prelude::DataContract>, crate::error::PlatformWalletError> {

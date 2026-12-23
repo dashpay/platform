@@ -273,11 +273,13 @@ pub struct SystemLimits {
     pub max_role_delegation_depth: u16,
     /// The most steps the contract-wide checks of a contract's roles may take: one per leaf of
     /// a role on every pass over it (reading it, checking it against its source, judging it
-    /// with each type naming it, collecting its scope keys, reading its scope-owner form), and
-    /// one per role and scope key classified (open, closed, or closed relative to a scope) and
-    /// per leaf and subject judged, a remembered answer included. A contract over it is
-    /// refused. The classifier memoises every answer, so no contract the other limits admit
-    /// comes near it; it bounds the work of every validator against a check that would not.
+    /// with each type naming it, classifying it), and, classifying it open, closed, or closed
+    /// relative to a scope, one per role and subject judged, a remembered answer included, one
+    /// per property a leaf reads of its source and per generated property looked at to find
+    /// them, and one per rule of the source each time its rules are read. A contract over it is
+    /// refused. The classifier judges a leaf once, and once more for each scope key every leaf
+    /// open globally reads, so a contract takes a small multiple of its leaves; this bounds the
+    /// work of every validator for one whose leaves, rules and subjects multiply.
     /// Read by `validate_permissions` 0 (protocol version 16); no earlier version reads it.
     pub max_role_classification_steps: u32,
     /// General wire limit in bytes, checked before decoding. Every transition is held to

@@ -1,7 +1,8 @@
 /**
  * An identity's DPNS names, as the "DPNS Names" section of the reference
  * apps' identity detail shows them: the names the SDK stored for it (a tap
- * opens the name, to give it up), the contests it is in, its main name and
+ * opens the name, to give it up), the contests it is in (a tap opens the
+ * voting area's contest screen), its main name and
  * the way to pick it, and the links to register a name and to the
  * marketplace.
  *
@@ -97,14 +98,18 @@ export function IdentityNamesScreen({ params }: ScreenProps) {
 
       <Action
         call="contestedDpnsNames"
-        note="Uses managerId and walletId. Syncs the identity's open contests, then lists them. Contest details and votes are on the voting screens."
+        note="Uses managerId and walletId. Syncs the identity's open contests, then lists them; tap one for its contest and votes."
         run={() => contestedDpnsNames(managerId, walletId, identityId)}
         onSuccess={result => setContested(Array.isArray(result?.labels) ? result.labels : undefined)}
       >
         <Rows
           testID="contestedDpnsNames"
           empty="No open contests."
-          rows={contested?.map(label => ({ title: `${label}.dash`, detail: 'contested' }))}
+          rows={contested?.map(label => ({
+            title: `${label}.dash`,
+            detail: 'contested',
+            onPress: () => push('contestDetail', { label }),
+          }))}
         />
       </Action>
     </>
