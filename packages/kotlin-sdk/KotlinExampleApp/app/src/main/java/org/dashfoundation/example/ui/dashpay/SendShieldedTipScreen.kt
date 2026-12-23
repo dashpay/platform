@@ -185,16 +185,17 @@ fun SendShieldedTipScreen(
         val m = manager ?: return
         val wid = walletId ?: return
         if (reviewing) return
-        val draft = ShieldedTipDraft(username, amountText)
+        val draft = ShieldedTipDraft(username, amountText, sourceChoice)
         reviewing = true
         formError = null
         if (!recheck) holdEnded = false
         scope.launch {
             try {
                 val credits = m.parseShieldedTipAmount(draft.amountText)
-                val review = m.reviewShieldedTip(wid, sourceChoice.source(idBytes), draft.username, contactIdentityId)
-                val tip = ReviewedShieldedTip(draft.username, credits, review)
-                when (val step = shieldedTipReviewStep(draft, ShieldedTipDraft(username, amountText), recheck, tip)) {
+                val review = m.reviewShieldedTip(wid, draft.source.source(idBytes), draft.username, contactIdentityId)
+                val tip = ReviewedShieldedTip(draft.username, credits, draft.source, review)
+                val now = ShieldedTipDraft(username, amountText, sourceChoice)
+                when (val step = shieldedTipReviewStep(draft, now, recheck, tip)) {
                     ShieldedTipReviewStep.Discard -> Unit
                     ShieldedTipReviewStep.HoldEnded -> {
                         reviewed = null
@@ -209,7 +210,7 @@ fun SendShieldedTipScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (draft == ShieldedTipDraft(username, amountText)) {
+                if (draft == ShieldedTipDraft(username, amountText, sourceChoice)) {
                     reviewed = null
                     formError = ShieldedTipMessages.reviewError(e)
                 }
@@ -268,7 +269,8 @@ fun SendShieldedTipScreen(
         val wid = walletId ?: return
         val key = paymentKey ?: return
         val tip = reviewed ?: return
-        val source = sourceChoice.source(idBytes)
+        // From the payer the review was made for, never the one picked now.
+        val source = tip.source.source(idBytes)
         val memoText = memo.ifEmpty { null }
         // Whatever the outcome, the next tip is reviewed again.
         reviewed = null
@@ -389,7 +391,11 @@ fun SendShieldedTipScreen(
                             selected = sourceChoice == choice,
                             // A review is read for its payer: another payer is reviewed again.
                             onClick = {
-                                if (choice != sourceChoice) reviewed = null
+                                if (choice != sourceChoice) {
+                                    reviewed = null
+                                    changedReview = null
+                                    holdEnded = false
+                                }
                                 sourceChoice = choice
                             },
                             enabled = !sending,

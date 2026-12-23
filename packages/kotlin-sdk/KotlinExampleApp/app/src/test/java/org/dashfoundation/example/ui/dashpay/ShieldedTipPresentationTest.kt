@@ -177,12 +177,19 @@ class ShieldedTipPresentationTest {
     }
 
     private fun reviewed(unresolved: Boolean, change: ShieldedTipRecipientChange = ShieldedTipRecipientChange.Unchanged) =
-        ReviewedShieldedTip("alice", 5, ShieldedTipReview(recipient, change, unresolved))
+        ReviewedShieldedTip("alice", 5, ShieldedTipSourceChoice.IDENTITY, ShieldedTipReview(recipient, change, unresolved))
 
     @Test
     fun `should drop a review whose draft was edited while the wallet looked it up`() {
-        val started = ShieldedTipDraft("alice", "1")
-        for (now in listOf(ShieldedTipDraft("alicia", "1"), ShieldedTipDraft("alice", "2"))) {
+        val identity = ShieldedTipSourceChoice.IDENTITY
+        val started = ShieldedTipDraft("alice", "1", identity)
+        val edits = listOf(
+            ShieldedTipDraft("alicia", "1", identity),
+            ShieldedTipDraft("alice", "2", identity),
+            // Another payer: the review was read for the payer it started with.
+            ShieldedTipDraft("alice", "1", ShieldedTipSourceChoice.MAIN_ACCOUNT),
+        )
+        for (now in edits) {
             for (recheck in listOf(false, true)) {
                 assertEquals(ShieldedTipReviewStep.Discard, shieldedTipReviewStep(started, now, recheck, reviewed(false)))
                 assertEquals(
@@ -195,7 +202,7 @@ class ShieldedTipPresentationTest {
 
     @Test
     fun `should not turn a cleared hold into an enabled send`() {
-        val draft = ShieldedTipDraft("alice", "1")
+        val draft = ShieldedTipDraft("alice", "1", ShieldedTipSourceChoice.IDENTITY)
         assertEquals(ShieldedTipReviewStep.HoldEnded, shieldedTipReviewStep(draft, draft, true, reviewed(false)))
         val stillHeld = reviewed(true)
         assertEquals(ShieldedTipReviewStep.Show(stillHeld), shieldedTipReviewStep(draft, draft, true, stillHeld))
@@ -207,7 +214,7 @@ class ShieldedTipPresentationTest {
 
     @Test
     fun `should show a first review, asking first when the recipient changed`() {
-        val draft = ShieldedTipDraft("alice", "1")
+        val draft = ShieldedTipDraft("alice", "1", ShieldedTipSourceChoice.IDENTITY)
         val plain = reviewed(false)
         assertEquals(ShieldedTipReviewStep.Show(plain), shieldedTipReviewStep(draft, draft, false, plain))
         val changed = reviewed(false, ShieldedTipRecipientChange.Changed(recipient))
