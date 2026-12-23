@@ -74,8 +74,9 @@ are data encrypted under Keystore-wrapped AES keys).
 - Gradle does not notice a rebuilt `.so`. After `build_android.sh`, run
   `./gradlew :app:mergeDebugNativeLibs :app:assembleDebug`.
 - On macOS, a checkout on a non-APFS volume needs its build directories on an
-  APFS one. `build_android.sh` arranges that for Cargo; set
-  `DASH_GRADLE_BUILD_ROOT` for Gradle.
+  APFS one. `build_android.sh` arranges that for its own Cargo run. Export
+  `CARGO_TARGET_DIR` for manual `cargo` commands and `DASH_GRADLE_BUILD_ROOT`
+  for Gradle.
 
 ## Testing
 

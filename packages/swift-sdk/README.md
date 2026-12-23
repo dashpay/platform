@@ -13,6 +13,7 @@ with `SDK` for Platform queries, `PlatformWalletManager` for wallets and
 Requires macOS with Xcode and Rust.
 
 ```bash
+rustup target add aarch64-apple-ios-sim     # once
 ./build_ios.sh --target sim                 # DashSDKFFI.xcframework for the simulator
 ./build_ios.sh --target sim --profile dev   # faster; local use only, debug assertions abort the app
 ./build_ios.sh --help                       # every target
@@ -33,6 +34,10 @@ xcodebuild -project SwiftExampleApp/SwiftExampleApp.xcodeproj \
 ./run_tests.sh               # package tests and the example app's unit tests
 ./run_integration_tests.sh   # against a local dashmate network
 ```
+
+The integration tests need a local network created once with
+`yarn dashmate setup local`. They replace the framework with a macOS-only one,
+so build the simulator framework again before building the app.
 
 [SwiftExampleApp/TEST_PLAN.md](SwiftExampleApp/TEST_PLAN.md) lists the manual
 app tests.

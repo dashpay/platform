@@ -5,8 +5,9 @@ C ABI over [platform-wallet](../rs-platform-wallet). iOS links it through
 [rs-unified-sdk-jni](../rs-unified-sdk-jni).
 
 A build writes the header to
-`target/<profile>/include/platform-wallet-ffi/platform-wallet-ffi.h`. The
-comments on each export are its reference.
+`target/<profile>/include/platform-wallet-ffi/platform-wallet-ffi.h`, or under
+`target/<target>/<profile>/` when built with `--target`. The comments on each
+export are its reference.
 
 - **Marshal, never decide.** An export resolves a handle, makes one library
   call and converts the result. If it needs to combine calls, add the

@@ -19,9 +19,10 @@ let persister: Arc<dyn PlatformWalletPersistence> =
 
 ## What a caller must handle
 
-- **Failed writes.** After a transient failure the changeset is still buffered:
-  retry the flush, do not store it again. After any other failed
-  commit the buffer was dropped. See `WalletStorageError::is_transient`.
+- **Failed writes.** After `FlushRetryable` the changeset is still buffered:
+  retry the flush, do not store it again. A changeset refused before it was
+  buffered (`StoreAndCommitError::NotStaged`) must be stored again. After any
+  other failed commit the buffer was dropped.
 - **`FlushMode::Manual`** does not flush on drop. Call `commit_writes` first.
 - **A poisoned connection lock is permanent.** Drop the `SqlitePersister` and
   open a new one.
