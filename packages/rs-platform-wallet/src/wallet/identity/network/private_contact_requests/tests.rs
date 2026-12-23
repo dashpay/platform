@@ -10859,3 +10859,41 @@ async fn should_refuse_to_accept_with_a_public_reply_where_dashpay_closes_the_ty
         .await
         .unwrap());
 }
+
+/// A context provider that keeps the DashPay it was first given goes on serving the one from
+/// before a protocol upgrade, which leaves both types open. The wallet asks the network, not
+/// the provider: with the provider still on protocol version 15's DashPay and the network on
+/// the latest, both sends are refused before signing.
+#[tokio::test]
+async fn should_read_the_closed_type_from_the_network_and_not_from_a_provider_left_behind() {
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let (signer, signed) = counting_signer(ALICE_PHRASE, &alice);
+    let (_manager, alice_wallet) =
+        alice_on_dashpay_of(&alice, &bob, PlatformVersion::latest()).await;
+    let left_behind = dpp::system_data_contracts::load_system_data_contract(
+        dpp::data_contracts::SystemDataContract::Dashpay,
+        classical(),
+    )
+    .unwrap();
+    alice_wallet
+        .identity()
+        .core
+        .sdk
+        .set_context_provider(DashpayContractProvider(Arc::new(left_behind)))
+        .unwrap();
+
+    let public = alice_wallet
+        .test_dashpay()
+        .send_public(&alice, &bob, &signer, &alice_crypto)
+        .await;
+    assert_closed_to_new_documents(&public, "contactRequest");
+    let private = alice_wallet
+        .test_dashpay()
+        .send_private(&alice, &bob, &signer, &alice_crypto, |_entry, _started| {
+            std::future::ready(Ok(ResponseMetadata::default()))
+        })
+        .await;
+    assert_closed_to_new_documents(&private, PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME);
+    assert_eq!(signed.load(Ordering::SeqCst), 0);
+}

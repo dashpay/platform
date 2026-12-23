@@ -26,7 +26,6 @@ use dpp::dashcore::key::rand::rngs::StdRng;
 use dpp::dashcore::key::rand::{RngCore, SeedableRng};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::decode_private_document_payload;
-use dpp::data_contracts::SystemDataContract;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::Purpose;
@@ -43,8 +42,7 @@ use zeroize::Zeroizing;
 use super::contact_claim::ContactClaim;
 use super::contact_requests::{
     ingest_received_requests, ingest_sent_requests, newest_received_per_sender,
-    newest_sent_per_recipient, predates, records_or_supersedes,
-    refuse_document_type_closed_to_new_documents, tear_down_stale_external_accounts,
+    newest_sent_per_recipient, predates, records_or_supersedes, tear_down_stale_external_accounts,
     AutoAcceptProofSource, ContactCryptoProvider, PreparedContactRequest, ReplyOutcome,
 };
 use super::loading::FoldStoreFailure;
@@ -1122,29 +1120,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Ok(f(managed))
     }
 
-    /// Refuses a private contact request where the DashPay contract the network holds closes
-    /// `privateContactRequest` to new entries (from protocol version 16), before the provider
-    /// is asked for a key and before anything is signed, sealed or paid: the network would
-    /// refuse the append. The entry is built against the DashPay this build bundles, so the
-    /// rule is read from the network's own contract, which the SDK fetches and proves unless
-    /// its context provider holds it. A contract that cannot be read refuses the send; one
-    /// without the type says nothing about it, and the send goes on as before.
-    async fn refuse_private_contact_requests_closed_to_new_ones(&self) -> WalletResult<()> {
-        let contract = self
-            .core
-            .sdk
-            .fetch_system_data_contract(SystemDataContract::Dashpay.id())
-            .await
-            .map_err(|error| PlatformWalletError::Sdk(error).before_dispatch())?;
-        let Some(contract) = contract else {
-            return Ok(());
-        };
-        match contract.document_type_for_name(PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME) {
-            Ok(document_type) => refuse_document_type_closed_to_new_documents(document_type),
-            Err(_) => Ok(()),
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     async fn send_reserved_private_contact_request<S, C, F, Fut>(
         &self,
@@ -1163,8 +1138,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         F: FnOnce(BinaryData, PaymentStarted) -> Fut + Send,
         Fut: Future<Output = WalletResult<ResponseMetadata>> + Send,
     {
-        self.refuse_private_contact_requests_closed_to_new_ones()
-            .await?;
+        // Before the provider is asked for a key and before anything is signed, sealed or
+        // paid. The entry is built against the DashPay this build bundles, which says nothing
+        // of what the network takes.
+        self.refuse_dashpay_type_closed_to_new_documents(
+            PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+        )
+        .await?;
         let PreparedContactRequest {
             sender_identity,
             sender_key_index,
