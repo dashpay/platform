@@ -711,6 +711,7 @@ impl NetworkShieldedCoordinator {
                     );
                 }
             }
+            self.forget_undelivered_failed_rows(|id| purged.contains(id));
             self.store_epoch.bump_purged(&mut store, purged);
             self.store_epoch.bump_wallet(&mut store, wallet_id);
         }
@@ -816,6 +817,7 @@ impl NetworkShieldedCoordinator {
         let mut store = self.store.write().await;
         self.store_epoch.bump_wallet(&mut store, wallet_id);
         self.store_epoch.bump_purged(&mut store, removed);
+        self.forget_undelivered_failed_rows(|id| id.wallet_id == wallet_id);
         if let Err(e) = store.purge_wallet(wallet_id) {
             tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
@@ -2568,6 +2570,16 @@ impl NetworkShieldedCoordinator {
                     .insert((id, row.id));
             }
         }
+    }
+
+    /// Drop the redelivery of every failed row of a purged or re-keyed account: what the store
+    /// keeps of it is the old key's, and the replacement persister must not receive it. Runs
+    /// under `fan_out`, with the purge.
+    fn forget_undelivered_failed_rows(&self, purged: impl Fn(&SubwalletId) -> bool) {
+        self.undelivered_failed_rows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(id, _)| !purged(id));
     }
 
     /// Send again each failed row whose Failed status the host refused, while the store still

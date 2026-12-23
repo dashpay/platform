@@ -4213,6 +4213,29 @@ async fn should_not_fail_a_pending_spend_of_an_account_purged_since_the_pass_beg
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An unregister drops the queued redelivery of a refused Failed row with the account's state,
+/// so no later pass hands the old row to a persister registered under the same id.
+#[tokio::test]
+async fn should_forget_a_refused_failed_row_when_its_wallet_is_unregistered() {
+    let dir = temp_dir("unregistered_failed_row");
+    let (coordinator, _host, id, _keys, row) =
+        coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::ShieldedSpend).await;
+    coordinator
+        .undelivered_failed_rows
+        .lock()
+        .unwrap()
+        .insert((id, row.id));
+
+    coordinator.unregister_wallet(id.wallet_id).await;
+
+    assert!(coordinator
+        .undelivered_failed_rows
+        .lock()
+        .unwrap()
+        .is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Why a left Pending spend must not be failed.
 #[derive(Debug, Clone, Copy)]
 enum HeldSpend {
