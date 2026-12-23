@@ -508,7 +508,13 @@ impl PendingOperation {
     pub fn record_attempt(&mut self, attempt: Attempt) -> Result<(), NotAllowed> {
         let further_allowed = self.kind.allows_further_attempts();
         let further = match self.state {
-            OperationState::Recorded => false,
+            OperationState::Recorded if self.attempts.is_empty() => false,
+            // Its first send claims the dispatch of the latest attempt and
+            // sends the bytes it stored: a second attempt would be claimed
+            // in their place.
+            OperationState::Recorded => {
+                return Err(self.refuse("recording a second attempt before the first dispatch"))
+            }
             OperationState::Dispatched if further_allowed => true,
             OperationState::Dispatched
             | OperationState::Landed { .. }

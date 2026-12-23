@@ -1084,8 +1084,8 @@ async fn should_resume_an_operation_with_two_attempts_after_a_restart_and_close_
         .expect("the outpoint is free");
 }
 
-/// A lookup that gave no answer may be of the attempt that executed, so a
-/// paid failure of another attempt does not close the operation on it.
+/// A paid failure closes the operation even when the lookup of another
+/// attempt gave no answer: left open, that attempt would be sent again.
 #[tokio::test]
 async fn should_close_as_failed_and_paid_though_the_lookup_of_another_attempt_gave_no_answer() {
     let fixture = Fixture::new().await;

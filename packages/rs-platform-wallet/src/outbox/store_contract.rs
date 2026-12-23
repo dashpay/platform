@@ -382,6 +382,13 @@ pub fn should_refuse_an_attempt_whose_hash_is_not_the_hash_of_its_bytes(store: &
     // Nothing of it was kept, and the right pair is still accepted.
     assert!(stored(store, id).attempts.is_empty());
     store.record_attempt(id, attempt()).expect("attempt");
+
+    // Before its first dispatch it holds one attempt: the send that stored
+    // it claims the dispatch of the latest one.
+    assert!(not_allowed(
+        store.record_attempt(id, asset_lock_attempt(1, 0))
+    ));
+    assert_eq!(stored(store, id).attempts, [attempt()]);
 }
 
 pub fn should_refuse_an_attempt_that_is_already_dispatched(store: &dyn OutboxStore) {
