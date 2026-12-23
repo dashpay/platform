@@ -931,7 +931,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     - The rules and the roles are frozen once registered: document type `validate_update` 4
 ///       and `validate_config_update` 3 (`DPP_VALIDATION_VERSIONS_V7`), and
 ///       `validate_schema_compatibility` 3. An update never sends a config of a lower version
-///       than the stored one.
+///       than the stored one. An update adds a required property, or a required member of an
+///       object, to a type with permissions only where its rules cover it (`validate_update` 4).
 ///     - A document type stored compiled, in a contract stored as JSON schemas (format version
 ///       2), is stored in form 1 (`contract_storage_document_type_version` 1), which holds its
 ///       parsed permissions.

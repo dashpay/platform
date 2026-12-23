@@ -88,6 +88,8 @@ mod document_permissions_tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
+    mod contract_update;
+
     /// The seed of the stranger's identity, which a contract may name before the platform
     /// holds it.
     const STRANGER_SEED: u64 = 9604;
