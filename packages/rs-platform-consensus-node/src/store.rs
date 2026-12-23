@@ -56,6 +56,17 @@ pub struct WitnessBases {
     pub validated: i64,
 }
 
+/// The transactions of a block that is gone, and what they did. Tenderdash's index keeps them too.
+#[derive(Clone, PartialEq, Message)]
+pub struct KeptTransactions {
+    /// The transactions.
+    #[prost(bytes = "vec", repeated, tag = "1")]
+    pub transactions: Vec<Vec<u8>>,
+    /// What the application answered to the block.
+    #[prost(message, optional, tag = "2")]
+    pub response: Option<ResponseProcessProposal>,
+}
+
 /// The headers from before a node's start that it still has to fetch, for evidence that refers to
 /// them.
 #[derive(Clone, PartialEq, Message)]
@@ -173,6 +184,7 @@ const WITNESS_PART: u8 = b'w';
 pub(crate) const WITNESSES_HELD: &[u8] = b"H";
 const WITNESSES_VALIDATED: &[u8] = b"V";
 pub(crate) const RESPONSE: u8 = b'r';
+const KEPT: u8 = b't';
 const HASH: u8 = b'h';
 /// How many heights are deleted at a time.
 const PRUNE_BATCH: usize = 500;
@@ -693,8 +705,36 @@ impl Store {
             let Some((last, _)) = metas.last() else {
                 return Ok(());
             };
+            for (_, meta) in &metas {
+                self.keep_transactions(&decode_meta(meta)?)?;
+            }
             self.delete_metas(&metas, &key(META, 0), last)?;
         }
+    }
+
+    /// Notes the transactions of a block that is about to go.
+    fn keep_transactions(&self, meta: &BlockMeta) -> io::Result<()> {
+        if meta.is_header || meta.transactions == 0 {
+            return Ok(());
+        }
+        let height = meta.header.as_ref().map_or(0, |header| header.height);
+        let Some((block, _)) = self.block(height)? else {
+            return Ok(());
+        };
+        let kept = KeptTransactions {
+            transactions: block.transactions.clone(),
+            response: self.response(height)?,
+        };
+        let entry = Write::Put(key(KEPT, height), kept.encode_to_vec());
+        self.database.write(vec![entry], false)
+    }
+
+    /// The transactions of a block that is gone, if it had some.
+    pub fn kept_transactions(&self, height: i64) -> io::Result<Option<KeptTransactions>> {
+        let kept = self.database.get(&key(KEPT, height))?;
+        kept.map(|bytes| KeptTransactions::decode(bytes.as_slice()))
+            .transpose()
+            .map_err(|error| damaged("transactions", error))
     }
 
     /// Deletes the validator sets that no height after these ones needs.
@@ -729,9 +769,10 @@ impl Store {
     fn delete_metas(&self, metas: &[(Vec<u8>, Vec<u8>)], from: &[u8], to: &[u8]) -> io::Result<()> {
         let mut batch: Batch = Vec::new();
         for (_, meta) in metas {
-            let meta =
-                BlockMeta::decode(meta.as_slice()).map_err(|error| damaged("block meta", error))?;
-            let hash = meta.block_id.map(|id| id.hash).unwrap_or_default();
+            let hash = decode_meta(meta)?
+                .block_id
+                .map(|id| id.hash)
+                .unwrap_or_default();
             batch.push(Write::Delete(hash_key(&hash)));
         }
         self.forget_validators(from, to, &mut batch)?;
@@ -757,6 +798,10 @@ impl Store {
         }
         self.database.write(batch, false)
     }
+}
+
+fn decode_meta(bytes: &[u8]) -> io::Result<BlockMeta> {
+    BlockMeta::decode(bytes).map_err(|error| damaged("block meta", error))
 }
 
 /// What to write for a block. `omits` says that this node ran it without witnesses, if it has some.

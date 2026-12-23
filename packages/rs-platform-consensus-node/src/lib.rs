@@ -62,5 +62,5 @@ pub use services::{
     SubmitError, TransactionGate, ADDRESS_CHANNEL, EVIDENCE_CHANNEL, TRANSACTION_CHANNEL,
 };
 pub use statesync::{QuorumSource, StateSyncSettings};
-pub use store::{BlockMeta, Store, WitnessBases};
+pub use store::{BlockMeta, KeptTransactions, Store, WitnessBases};
 pub use sync::{BlockSync, FetchedBlock, SyncState, SyncWire, BLOCK_CHANNEL};

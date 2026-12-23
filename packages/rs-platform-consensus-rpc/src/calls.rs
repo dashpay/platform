@@ -192,7 +192,10 @@ impl Recent {
         let Some(decided) = Decided::read(store, height)? else {
             return Ok(None);
         };
-        let witnesses = store.witnesses(&decided.block)?;
+        let witnesses = match &decided.block {
+            Some(block) => store.witnesses(block)?,
+            None => Witnesses::Omitted,
+        };
         let read = Arc::new((decided, witnesses));
         let mut blocks = blocks();
         blocks.push_front((height, read.clone()));
@@ -991,31 +994,57 @@ impl Calls {
     }
 }
 
-/// A block with what its transactions did.
+/// The transactions of a block with what they did.
 pub(crate) struct Decided {
-    pub(crate) block: Arc<Block>,
+    height: i64,
+    /// The block, unless it is gone.
+    pub(crate) block: Option<Arc<Block>>,
+    /// Its transactions, when it is gone.
+    kept: Vec<Vec<u8>>,
     pub(crate) response: ResponseProcessProposal,
 }
 
 type Proofs = ([u8; 32], Vec<Proof>);
 
 impl Decided {
-    /// The block at a height, unless it is gone.
+    /// What the block at a height did. When that is gone and had no transactions, there is nothing.
     pub(crate) fn read(store: &Store, height: i64) -> io::Result<Option<Self>> {
         let block = store.block(height)?.map(|(block, _)| block);
-        let decided = block.zip(store.response(height)?);
-        Ok(decided.map(|(block, response)| Self { block, response }))
+        if let Some((block, response)) = block.zip(store.response(height)?) {
+            return Ok(Some(Self {
+                height,
+                block: Some(block),
+                kept: Vec::new(),
+                response,
+            }));
+        }
+        let kept = store.kept_transactions(height)?;
+        Ok(kept.and_then(|kept| {
+            Some(Self {
+                height,
+                block: None,
+                kept: kept.transactions,
+                response: kept.response?,
+            })
+        }))
+    }
+
+    pub(crate) fn transactions(&self) -> &[Vec<u8>] {
+        match &self.block {
+            Some(block) => &block.transactions,
+            None => &self.kept,
+        }
     }
 
     /// About how many bytes it takes.
     fn size(&self) -> usize {
-        let transactions = self.block.transactions.iter().map(Vec::len);
+        let transactions = self.transactions().iter().map(Vec::len);
         transactions.sum::<usize>() + self.response.encoded_len()
     }
 
     fn proofs(&self, is_proven: bool) -> Option<Proofs> {
         is_proven.then(|| {
-            let hashes: Vec<_> = self.block.transactions.iter().map(Sha256::digest).collect();
+            let hashes: Vec<_> = self.transactions().iter().map(Sha256::digest).collect();
             proofs(&hashes)
         })
     }
@@ -1023,7 +1052,7 @@ impl Decided {
     /// A transaction with what it did, and the proof that it is in the block.
     fn answer(&self, index: u32, proofs: Option<&Proofs>, witnesses: &Witnesses) -> Option<Value> {
         let at = index as usize;
-        let transaction = self.block.transactions.get(at)?;
+        let transaction = self.transactions().get(at)?;
         let result = self.response.tx_results.get(at)?;
         let mut proof = json!({
             "root_hash": "",
@@ -1045,7 +1074,7 @@ impl Decided {
         }
         let mut answer = json!({
             "hash": json::hex(&Sha256::digest(transaction)),
-            "height": self.block.height().to_string(),
+            "height": self.height.to_string(),
             "index": index,
             "tx_result": json::result(result),
             "tx": json::base64(transaction),

@@ -51,6 +51,16 @@ async fn should_decide_blocks_and_let_a_late_node_catch_up() {
     network.reach(height, PATIENCE).await.expect("blocks");
     network.check().expect("one chain");
     assert_eq!(network.transactions(5), [b"transaction 1"]);
+    let again = network.submit(5, b"transaction 1").await;
+    assert!(again.is_err_and(|error| error.contains("already committed")));
+
+    // What it did stays known when the block goes.
+    let store = network.node(5).expect("it runs").store().clone();
+    let (_, last) = store.range().expect("no damage").expect("some blocks");
+    store.prune(last).expect("it prunes");
+    let kept = (1..last).filter_map(|height| store.kept_transactions(height).expect("no damage"));
+    let kept: Vec<_> = kept.flat_map(|kept| kept.transactions).collect();
+    assert!(kept.contains(&b"transaction 1".to_vec()));
 
     // The late node joins the quorum, and the first one leaves it.
     network.submit(5, b"quorum1").await.expect("it is good");

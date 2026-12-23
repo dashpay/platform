@@ -285,17 +285,20 @@ async fn rest(height: &mut watch::Receiver<i64>) -> bool {
 
 impl Announcer {
     fn announce(&self, height: i64) -> io::Result<()> {
-        let Some(Decided { block, response }) = Decided::read(&self.store, height)? else {
+        let Some(decided) = Decided::read(&self.store, height)? else {
             return Ok(());
         };
         self.index
-            .add_next(height, &block.transactions, &response)?;
-        if height <= self.start || !self.listeners.are_there() {
+            .add_next(height, decided.transactions(), &decided.response)?;
+        let Some(block) = decided
+            .block
+            .filter(|_| height > self.start && self.listeners.are_there())
+        else {
             return Ok(());
-        }
+        };
         let validators = self.store.validators(self.bls.as_ref(), height + 1)?;
         let validators = validators.as_ref().map(json::validator_update);
-        for notice in notices(&block, &response, validators.as_ref())? {
+        for notice in notices(&block, &decided.response, validators.as_ref())? {
             self.listeners.tell(notice);
         }
         Ok(())
@@ -343,9 +346,9 @@ impl Announcer {
             return Ok(false);
         };
         match Decided::read(&self.store, height)? {
-            Some(Decided { block, response }) => {
+            Some(decided) => {
                 self.index
-                    .add_older(height, last, &block.transactions, &response)?;
+                    .add_older(height, last, decided.transactions(), &decided.response)?;
             }
             None => self.index.skip_older(height, last)?,
         }
