@@ -84,6 +84,8 @@ struct Known {
     is_persistent: bool,
     /// Whether the peer is one of the validators this node has to reach.
     is_protected: bool,
+    /// Whether this node needs the peer for now.
+    is_on_demand: bool,
     /// Whether the peer turned out to be of no use. It can still call.
     is_unfit: bool,
     pro_tx_hash: Vec<u8>,
@@ -95,7 +97,7 @@ struct Known {
 
 impl Known {
     fn is_reserved(&self) -> bool {
-        self.is_persistent || self.is_protected
+        self.is_persistent || self.is_protected || self.is_on_demand
     }
 
     fn rank(&self) -> i64 {
@@ -218,6 +220,29 @@ impl Peers {
                 known.rests_until = 0;
             }
         }
+    }
+
+    /// Keeps a place for one more peer for now. Gives the one that has no place any more, when
+    /// this node called it for nothing else.
+    pub(crate) fn call_on_demand(&mut self, address: Option<&NodeAddress>) -> Option<NodeId> {
+        let id = address.map(|address| address.id);
+        let mut left = None;
+        for (known_id, known) in &mut self.known {
+            if known.is_on_demand && Some(*known_id) != id {
+                known.is_on_demand = false;
+                let is_ours = self.connected.get(known_id) == Some(&Direction::Outgoing);
+                left = left.or((is_ours && !known.is_reserved()).then_some(*known_id));
+            }
+        }
+        if let Some(address) = address {
+            self.add(address.clone());
+            if let Some(known) = self.known.get_mut(&address.id) {
+                known.is_on_demand = true;
+                known.brief = 0;
+                known.rests_until = 0;
+            }
+        }
+        left
     }
 
     fn outgoing(&self) -> usize {

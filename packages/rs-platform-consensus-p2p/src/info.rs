@@ -4,8 +4,8 @@ use crate::address::split_host;
 use crate::identity::NodeId;
 use crate::secret::ConnectionError;
 
-/// The version of the peer-to-peer protocol, as Tenderdash v2.0.0 counts.
-pub const P2P_VERSION: u64 = 11;
+/// The version of the peer-to-peer protocol, as Tenderdash v3.0.0 counts.
+pub const P2P_VERSION: u64 = 12;
 
 const MAX_CHANNELS: usize = 16;
 

@@ -5,6 +5,7 @@
 //! and whoever opened a channel gets what comes on it.
 
 mod address;
+mod assembly;
 mod connection;
 mod identity;
 mod info;

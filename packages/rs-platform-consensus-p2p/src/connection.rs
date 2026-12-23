@@ -9,8 +9,9 @@ use platform_consensus::proto::p2p::{packet, Packet, PacketMsg, PacketPing, Pack
 use prost::Message;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Notify;
-use tokio::time::{interval_at, sleep, Instant, MissedTickBehavior};
+use tokio::time::{interval_at, sleep, timeout, Instant, MissedTickBehavior};
 
+use crate::assembly::{Assembly, Loan, SharedMemory};
 use crate::secret::{broken, ConnectionError, SecretReader, SecretWriter};
 
 /// A kind of message, with the limits both ends keep to.
@@ -362,7 +363,11 @@ pub(crate) async fn send_all<W: AsyncWrite + Unpin>(
             }
             pacer.spend(batch.len()).await;
             let written = match writer.seal(&batch) {
-                Ok(()) => writer.flush().await,
+                // A peer that takes nothing in must not hold the connection for ever.
+                Ok(()) => match timeout(settings.silence, writer.flush()).await {
+                    Ok(flushed) => flushed,
+                    Err(_) => Err(ConnectionError::Silent),
+                },
                 Err(error) => Err(error),
             };
             if let Err(error) = written {
@@ -375,8 +380,7 @@ pub(crate) async fn send_all<W: AsyncWrite + Unpin>(
 /// Puts packets together to messages.
 pub(crate) struct Inbox<R> {
     reader: SecretReader<R>,
-    /// The channels this node speaks on, with their largest messages and what came so far.
-    channels: BTreeMap<u8, (usize, Vec<u8>)>,
+    assembly: Assembly,
     outbox: Arc<Outbox>,
     pulse: Pulse,
     pacer: Pacer,
@@ -390,12 +394,11 @@ impl<R: AsyncRead + Unpin> Inbox<R> {
         outbox: Arc<Outbox>,
         settings: &ConnectionSettings,
         pulse: Pulse,
+        memory: SharedMemory,
     ) -> Self {
         Self {
             reader,
-            channels: channels
-                .map(|channel| (channel.id, (channel.max_message, Vec::new())))
-                .collect(),
+            assembly: Assembly::new(channels, memory, settings),
             outbox,
             pulse,
             pacer: Pacer::new(settings.receive_rate),
@@ -404,7 +407,7 @@ impl<R: AsyncRead + Unpin> Inbox<R> {
     }
 
     /// The next message and its channel.
-    pub(crate) async fn next(&mut self) -> Result<(u8, Vec<u8>), ConnectionError> {
+    pub(crate) async fn next(&mut self) -> Result<(u8, Vec<u8>, Loan), ConnectionError> {
         loop {
             let packet: Packet = self.reader.read_message(self.packet_limit).await?;
             self.pulse.beat();
@@ -418,18 +421,8 @@ impl<R: AsyncRead + Unpin> Inbox<R> {
                 Some(packet::Sum::PacketPong(_)) => continue,
                 None => return Err(broken("an unknown packet")),
             };
-            let channel = u8::try_from(part.channel_id)
-                .ok()
-                .and_then(|id| Some((id, self.channels.get_mut(&id)?)));
-            let Some((id, (limit, received))) = channel else {
-                return Err(broken(format!("an unknown channel, {}", part.channel_id)));
-            };
-            if received.len() + part.data.len() > *limit {
-                return Err(broken("a message is longer than its channel allows"));
-            }
-            received.extend_from_slice(&part.data);
-            if part.eof {
-                return Ok((id, std::mem::take(received)));
+            if let Some(message) = self.assembly.add(part)? {
+                return Ok(message);
             }
         }
     }

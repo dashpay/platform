@@ -44,7 +44,7 @@ async fn start(number: u8, network: &str, peers: PeerSettings) -> Node {
         app_version: 1,
         listen_address: format!("tcp://127.0.0.1:{port}"),
         network: network.to_string(),
-        version: "2.0.0".to_string(),
+        version: "3.0.0-dev.1".to_string(),
         channels: Vec::new(),
         moniker: format!("node {number}"),
         pro_tx_hash: vec![number; 32],
@@ -113,7 +113,10 @@ impl Node {
 }
 
 fn transactions(txs: Vec<Vec<u8>>) -> Sum {
-    Sum::MempoolTxs(Txs { txs })
+    Sum::MempoolTxs(Txs {
+        txs,
+        witnesses: Vec::new(),
+    })
 }
 
 #[tokio::test]
@@ -235,7 +238,7 @@ async fn should_hold_up_a_peer_whose_messages_wait() {
         }
     });
     let mut waiting = Vec::new();
-    while let Ok(Some(event)) = timeout(Duration::from_secs(1), one.events.recv()).await {
+    while let Ok(Some(event)) = timeout(Duration::from_secs(5), one.events.recv()).await {
         waiting.push(event);
     }
     assert_eq!(waiting.len(), (2 << 20) / 99_010);

@@ -17,6 +17,7 @@ use tokio::time::{sleep, timeout, Instant};
 use tracing::{debug, info, warn};
 
 use crate::address::NodeAddress;
+use crate::assembly::{Loan, SharedMemory};
 use crate::connection::{send_all, Channel, ConnectionSettings, Inbox, Outbox, Pulse, Sent};
 use crate::identity::{NodeId, NodeKey};
 use crate::info::NodeInfo;
@@ -36,12 +37,25 @@ const PEER_BUDGET: u32 = 2 << 20;
 const MIN_WEIGHT: u32 = 1 << 10;
 
 /// How a node connects.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouterSettings {
     /// Which peers it wants.
     pub peers: PeerSettings,
     /// How a connection behaves.
     pub connection: ConnectionSettings,
+    /// The bytes that the large messages of all peers can take while they arrive and until they
+    /// are dealt with, or 0 for no limit.
+    pub receive_memory: usize,
+}
+
+impl Default for RouterSettings {
+    fn default() -> Self {
+        Self {
+            peers: PeerSettings::default(),
+            connection: ConnectionSettings::default(),
+            receive_memory: 512 << 20,
+        }
+    }
 }
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -215,6 +229,7 @@ impl Letter {
 #[derive(Debug)]
 pub struct Place {
     _permit: OwnedSemaphorePermit,
+    _loan: Loan,
 }
 
 /// What happens to the peers. For each peer, [`Event::Up`] comes first and [`Event::Down`] last.
@@ -241,6 +256,7 @@ struct Shared {
     key: NodeKey,
     info: Mutex<NodeInfo>,
     settings: RouterSettings,
+    memory: SharedMemory,
     channels: Vec<Channel>,
     /// Who gets the messages of each channel.
     routes: BTreeMap<u8, usize>,
@@ -329,6 +345,7 @@ impl RouterBuilder {
         Router(Arc::new(Shared {
             key: self.key,
             info: Mutex::new(info),
+            memory: SharedMemory::new(self.settings.receive_memory),
             settings: self.settings,
             channels: self.channels,
             routes: self.routes,
@@ -401,6 +418,16 @@ impl Router {
     /// Keeps a place for these peers, and for no others but the persistent ones.
     pub fn protect(&self, addresses: &[NodeAddress]) {
         self.0.peers().protect(addresses);
+        self.0.dialer.notify_one();
+    }
+
+    /// Keeps a place for one more peer, until another one or none is asked for.
+    pub fn call_on_demand(&self, address: Option<&NodeAddress>) {
+        let left = self.0.peers().call_on_demand(address);
+        let left = left.and_then(|id| lock(&self.0.connections).get(&id).cloned());
+        if let Some(peer) = left {
+            peer.part();
+        }
         self.0.dialer.notify_one();
     }
 
@@ -596,6 +623,7 @@ async fn talk(router: Arc<Shared>, greeted: Greeted, address: Option<&NodeAddres
         outbox.clone(),
         settings,
         pulse.clone(),
+        router.memory.clone(),
     );
     let peer = Peer {
         number: router.next_number.fetch_add(1, Ordering::Relaxed),
@@ -617,11 +645,13 @@ async fn talk(router: Arc<Shared>, greeted: Greeted, address: Option<&NodeAddres
     let receive = async {
         loop {
             let error = match inbox.next().await {
-                Ok((channel, bytes)) => match route(&router, &peer, &budget, channel, &bytes).await
-                {
-                    Ok(()) => continue,
-                    Err(error) => error,
-                },
+                Ok((channel, bytes, loan)) => {
+                    let arrived = (channel, bytes, loan);
+                    match route(&router, &peer, &budget, arrived).await {
+                        Ok(()) => continue,
+                        Err(error) => error,
+                    }
+                }
                 Err(error) => error,
             };
             break error;
@@ -646,8 +676,7 @@ async fn route(
     router: &Shared,
     from: &Peer,
     budget: &Arc<Semaphore>,
-    channel: u8,
-    bytes: &[u8],
+    (channel, bytes, loan): (u8, Vec<u8>, Loan),
 ) -> Result<(), ConnectionError> {
     let weight = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
     let permit = budget
@@ -655,7 +684,8 @@ async fn route(
         .acquire_many_owned(weight.clamp(MIN_WEIGHT, PEER_BUDGET))
         .await
         .map_err(broken)?;
-    let mut envelope: Envelope = decode(bytes).map_err(broken)?;
+    let mut envelope: Envelope = decode(&bytes).map_err(broken)?;
+    drop(bytes);
     let attributes = &envelope.attributes;
     let size: usize = attributes
         .iter()
@@ -684,7 +714,10 @@ async fn route(
                     request_id,
                     response_id,
                 }),
-                place: Place { _permit: permit },
+                place: Place {
+                    _permit: permit,
+                    _loan: loan,
+                },
             })
             .await;
     }
