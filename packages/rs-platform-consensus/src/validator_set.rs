@@ -206,7 +206,10 @@ impl ValidatorSet {
         if let Some(threshold) = params.voting_power_threshold {
             next.voting_power_threshold = threshold;
         }
-        next.validate(bls)?;
+        // Few blocks change it, and to check all keys takes long.
+        if next != *self {
+            next.validate(bls)?;
+        }
         Ok(next)
     }
 
