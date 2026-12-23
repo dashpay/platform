@@ -43,7 +43,7 @@ fn should_report_the_end_of_the_held_notes_the_way_the_note_list_does() {
             .get_all_notes(id)
             .unwrap()
             .iter()
-            .map(|note| note.position + 1)
+            .map(|note| note.position.saturating_add(1))
             .max()
             .unwrap_or(0)
     };
