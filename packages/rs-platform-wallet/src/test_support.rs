@@ -4,7 +4,13 @@
 #[cfg(test)]
 pub(crate) mod fixtures;
 #[cfg(test)]
+pub(crate) mod outbox;
+#[cfg(test)]
 pub(crate) mod prelude;
+#[cfg(test)]
+pub(crate) mod scenario;
+#[cfg(test)]
+pub(crate) mod signing;
 
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -931,6 +937,8 @@ where
     target
 }
 
+#[cfg(test)]
+mod outbox_doubles_guard;
 pub mod persistence_conformance;
 #[cfg(test)]
 mod persister_doubles_guard;

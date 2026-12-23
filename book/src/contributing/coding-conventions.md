@@ -567,7 +567,9 @@ A wildcard is correct only over enums from other repositories that are
   there when one is missing. A hand-written copy has to follow every change
   to the trait and picks its own durability and capabilities, so a guard test
   (`test_support/persister_doubles_guard.rs`) fails on a new one unless its
-  file is on the allowlist with a reason.
+  file is on the allowlist with a reason. The same holds for the proved reads
+  of a pending operation: a test scripts them with `ScriptedReads`, and
+  `test_support/outbox_doubles_guard.rs` fails on a new `OutcomeSource`.
 - **Struct-literal churn is caught by `--all-targets`.** A new required field
   compiles clean under a lib-only `cargo check` and then fails in a test module
   in CI. After adding a field or changing a signature, run

@@ -4191,8 +4191,8 @@ mod pending_enqueue_tests {
 #[cfg(test)]
 mod contact_request_key_tests {
     use super::super::key_selection::tests::{bound_key, identity, key};
-    use super::super::signing_key::tests::KeyFilter;
     use super::*;
+    use crate::test_support::signing::KeyFilter;
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contracts::SystemDataContract;
     use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
