@@ -1,0 +1,13 @@
+syntax = "proto3";
+package tendermint.version;
+
+
+
+// Consensus captures the consensus rules for processing a block in the
+// blockchain, including all blockchain data structures and the rules of the
+// application's state transition machine.
+message Consensus {
+
+  uint64 block = 1;
+  uint64 app   = 2;
+}

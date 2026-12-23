@@ -10,7 +10,7 @@
 # - deps - all deps, including wasm-bindgen-cli; built on top of either deps-base or deps-sccache
 # - build-planner - image used to prepare build plan for rs-drive-abci
 # - build-* - actual build process of given image
-# - drive-abci, dashmate-helper, test-suite, rs-dapi - final images
+# - drive-abci, dashmate-helper, test-suite, rs-dapi, platform-consensus-drive (exploratory) - final images
 #
 # The following build arguments can be provided using --build-arg:
 # - CARGO_BUILD_PROFILE - set to `release` to build final binary, without debugging information
@@ -393,6 +393,15 @@ COPY --parents \
     packages/rs-platform-version \
     packages/rs-platform-versioning \
     packages/rs-platform-value-convertible \
+    packages/rs-platform-consensus \
+    packages/rs-platform-consensus-cli \
+    packages/rs-platform-consensus-drive \
+    packages/rs-platform-consensus-move \
+    packages/rs-platform-consensus-node \
+    packages/rs-platform-consensus-p2p \
+    packages/rs-platform-consensus-safety \
+    packages/rs-platform-consensus-rpc \
+    packages/rs-platform-consensus-sim \
     packages/rs-platform-wallet-ffi \
     packages/rs-drive-abci \
     packages/rs-dapi \
@@ -527,6 +536,15 @@ COPY --parents \
     packages/rs-platform-version \
     packages/rs-platform-versioning \
     packages/rs-platform-value-convertible \
+    packages/rs-platform-consensus \
+    packages/rs-platform-consensus-cli \
+    packages/rs-platform-consensus-drive \
+    packages/rs-platform-consensus-move \
+    packages/rs-platform-consensus-node \
+    packages/rs-platform-consensus-p2p \
+    packages/rs-platform-consensus-safety \
+    packages/rs-platform-consensus-rpc \
+    packages/rs-platform-consensus-sim \
     packages/rs-platform-wallet-ffi \
     packages/rs-drive-abci \
     packages/dashpay-contract \
@@ -699,6 +717,15 @@ COPY --parents \
     packages/rs-platform-version \
     packages/rs-platform-versioning \
     packages/rs-platform-value-convertible \
+    packages/rs-platform-consensus \
+    packages/rs-platform-consensus-cli \
+    packages/rs-platform-consensus-drive \
+    packages/rs-platform-consensus-move \
+    packages/rs-platform-consensus-node \
+    packages/rs-platform-consensus-p2p \
+    packages/rs-platform-consensus-safety \
+    packages/rs-platform-consensus-rpc \
+    packages/rs-platform-consensus-sim \
     packages/rs-platform-wallet-ffi \
     packages/rs-unified-sdk-ffi \
     packages/rs-unified-sdk-jni \
@@ -921,6 +948,216 @@ EXPOSE 2500 2501 2510
 USER node
 
 #
+# STAGE: BUILD PLATFORM-CONSENSUS-DRIVE (EXPLORATORY)
+#
+FROM deps AS build-platform-consensus-drive
+
+ARG SDK_TEST_DATA
+ARG SHIELDED_TEST_DATA
+ARG ADDITIONAL_FEATURES=""
+
+SHELL ["/bin/bash", "-o", "pipefail", "-e", "-c"]
+
+WORKDIR /platform
+
+COPY --from=build-planner --parents /platform/recipe.json /platform/.cargo /
+
+# Build dependencies - this is the caching Docker layer!
+RUN --mount=type=cache,sharing=shared,id=cargo_registry_index,target=${CARGO_HOME}/registry/index \
+    --mount=type=cache,sharing=shared,id=cargo_registry_cache,target=${CARGO_HOME}/registry/cache \
+    --mount=type=cache,sharing=locked,id=cargo_git,target=${CARGO_HOME}/git/db \
+    --mount=type=secret,id=AWS \
+    --mount=type=secret,id=GITHUB_TOKEN \
+    trap 'rm -f "${HOME}/.gitconfig"' EXIT; \
+    if [ -s /run/secrets/GITHUB_TOKEN ]; then \
+    git config --global url."https://x-access-token:$(cat /run/secrets/GITHUB_TOKEN)@github.com/".insteadOf "https://github.com/"; \
+    fi && \
+    source /root/env && \
+    export FEATURES_FLAG=""; \
+    ADDITIONAL_FEATURES_TRIMMED="$(echo "${ADDITIONAL_FEATURES}" | tr -d '[:space:]')"; \
+    if  [[ "${CARGO_BUILD_PROFILE}" == "release" ]] ; then \
+    mv .cargo/config-release.toml .cargo/config.toml; \
+    fi && \
+    FEATURES_LIST=""; \
+    if [[ -n "${ADDITIONAL_FEATURES_TRIMMED}" ]]; then \
+    FEATURES_LIST="${ADDITIONAL_FEATURES_TRIMMED}"; \
+    fi && \
+    if [ "${SHIELDED_TEST_DATA}" == "true" ] || [ "${SDK_TEST_DATA}" == "true" ]; then \
+    mv .cargo/config-test-sdk-data.toml .cargo/config.toml; \
+    fi && \
+    if [[ -n "${FEATURES_LIST}" ]]; then \
+    export FEATURES_FLAG="--features=${FEATURES_LIST}"; \
+    fi && \
+    cargo chef cook \
+    --recipe-path recipe.json \
+    --profile "$CARGO_BUILD_PROFILE" \
+    --package platform-consensus-drive \
+    ${FEATURES_FLAG} \
+    --locked && \
+    if [[ -x /usr/bin/sccache ]]; then sccache --show-stats; fi
+
+COPY --parents \
+    Cargo.lock \
+    Cargo.toml \
+    rust-toolchain.toml \
+    .cargo \
+    packages/dapi-grpc \
+    packages/rs-dash-platform-macros \
+    packages/rs-dapi \
+    packages/rs-dash-async \
+    packages/rs-dash-event-bus \
+    packages/rs-dpp \
+    packages/rs-dpp-json-convertible-derive \
+    packages/rs-drive \
+    packages/rs-platform-value \
+    packages/rs-platform-encryption \
+    packages/rs-platform-serialization \
+    packages/rs-platform-serialization-derive \
+    packages/rs-platform-version \
+    packages/rs-platform-versioning \
+    packages/rs-platform-value-convertible \
+    packages/rs-platform-consensus \
+    packages/rs-platform-consensus-cli \
+    packages/rs-platform-consensus-drive \
+    packages/rs-platform-consensus-move \
+    packages/rs-platform-consensus-node \
+    packages/rs-platform-consensus-p2p \
+    packages/rs-platform-consensus-safety \
+    packages/rs-platform-consensus-rpc \
+    packages/rs-platform-consensus-sim \
+    packages/rs-platform-wallet-ffi \
+    packages/rs-drive-abci \
+    packages/dashpay-contract \
+    packages/wallet-utils-contract \
+    packages/token-history-contract \
+    packages/document-history-contract \
+    packages/keyword-search-contract \
+    packages/app-connect-contract \
+    packages/moderation-charters-contract \
+    packages/decision-proposals-contract \
+    packages/token-market-contract \
+    packages/withdrawals-contract \
+    packages/masternode-reward-shares-contract \
+    packages/dpns-contract \
+    packages/data-contracts \
+    packages/strategy-tests \
+    packages/simple-signer \
+    packages/rs-json-schema-compatibility-validator \
+    packages/rs-drive-proof-verifier \
+    packages/rs-context-provider \
+    packages/rs-core-proof \
+    packages/rs-sdk-trusted-context-provider \
+    packages/rs-platform-wallet \
+    packages/rs-platform-wallet-storage \
+    packages/wasm-dpp \
+    packages/wasm-dpp2 \
+    packages/wasm-drive-verify \
+    packages/rs-dapi-client \
+    packages/dash-platform-queries \
+    packages/rs-sdk \
+    packages/rs-sdk-ffi \
+    packages/rs-sdk-cxx \
+    packages/rs-unified-sdk-ffi \
+    packages/rs-unified-sdk-jni \
+    packages/check-features \
+    packages/dash-platform-balance-checker \
+    packages/wasm-sdk \
+    packages/rs-scripts \
+    /platform/
+
+RUN mkdir /artifacts
+
+# Build platform-consensus-drive
+RUN --mount=type=cache,sharing=shared,id=cargo_registry_index,target=${CARGO_HOME}/registry/index \
+    --mount=type=cache,sharing=shared,id=cargo_registry_cache,target=${CARGO_HOME}/registry/cache \
+    --mount=type=cache,sharing=locked,id=cargo_git,target=${CARGO_HOME}/git/db \
+    --mount=type=secret,id=AWS \
+    set -ex; \
+    source /root/env && \
+    export FEATURES_FLAG=""; \
+    ADDITIONAL_FEATURES_TRIMMED="$(echo "${ADDITIONAL_FEATURES}" | tr -d '[:space:]')"; \
+    if  [[ "${CARGO_BUILD_PROFILE}" == "release" ]] ; then \
+    mv .cargo/config-release.toml .cargo/config.toml; \
+    export OUT_DIRECTORY=release; \
+    else \
+    export OUT_DIRECTORY=debug; \
+    fi && \
+    FEATURES_LIST=""; \
+    if [[ -n "${ADDITIONAL_FEATURES_TRIMMED}" ]]; then \
+    FEATURES_LIST="${ADDITIONAL_FEATURES_TRIMMED}"; \
+    fi && \
+    if [ "${SHIELDED_TEST_DATA}" == "true" ] || [ "${SDK_TEST_DATA}" == "true" ]; then \
+    mv .cargo/config-test-sdk-data.toml .cargo/config.toml; \
+    fi && \
+    if [[ -n "${FEATURES_LIST}" ]]; then \
+    export FEATURES_FLAG="--features=${FEATURES_LIST}"; \
+    fi && \
+    # Workaround: as we cache dapi-grpc, its build.rs is not rerun, so we need to touch it
+    echo "// $(date) " >> /platform/packages/dapi-grpc/build.rs && \
+    cargo build \
+    --profile "${CARGO_BUILD_PROFILE}" \
+    --package platform-consensus-drive \
+    ${FEATURES_FLAG} \
+    --locked && \
+    cp target/${OUT_DIRECTORY}/platform-consensus-drive /artifacts/ && \
+    if [[ "${CARGO_BUILD_PROFILE}" == "release" ]]; then \
+    strip --strip-debug /artifacts/platform-consensus-drive; \
+    fi && \
+    if [[ -x /usr/bin/sccache ]]; then sccache --show-stats; fi && \
+    rm -rf /platform
+
+#
+# STAGE: FINAL PLATFORM-CONSENSUS-DRIVE IMAGE (EXPLORATORY)
+#
+FROM alpine:${ALPINE_VERSION} AS platform-consensus-drive
+
+LABEL maintainer="Dash Developers <dev@dash.org>"
+LABEL description="Drive with exploratory embedded Rust consensus engine"
+
+RUN apk add --no-cache libgcc libstdc++
+
+ENV DB_PATH=/var/lib/dash/rs-drive-abci/db
+ENV REJECTIONS_PATH=/var/log/dash/rejected
+
+RUN mkdir -p /var/log/dash \
+    /var/lib/dash/rs-drive-abci/db \
+    ${REJECTIONS_PATH} \
+    /tenderdash/data
+
+COPY --from=build-platform-consensus-drive /artifacts/platform-consensus-drive /usr/bin/platform-consensus-drive
+COPY packages/rs-drive-abci/.env.mainnet /var/lib/dash/rs-drive-abci/.env
+
+VOLUME /var/lib/dash/rs-drive-abci/db
+VOLUME /var/log/dash
+VOLUME /tenderdash
+
+# Double-check that we don't have missing deps
+RUN ldd /usr/bin/platform-consensus-drive
+
+ARG USERNAME=dash
+ARG USER_UID=1000
+ARG USER_GID=$USER_UID
+RUN addgroup -g $USER_GID $USERNAME && \
+    adduser -D -u $USER_UID -G $USERNAME -h /var/lib/dash/rs-drive-abci $USERNAME && \
+    chown -R $USER_UID:$USER_GID /var/lib/dash/rs-drive-abci /var/log/dash /tenderdash && \
+    chmod 0775 /tenderdash /tenderdash/data
+
+USER $USERNAME
+
+ENV RUST_BACKTRACE=1
+WORKDIR /var/lib/dash/rs-drive-abci
+ENTRYPOINT ["/usr/bin/platform-consensus-drive"]
+CMD ["node", "--home", "/tenderdash"]
+
+# Consensus P2P, RPC/WebSocket, Prometheus
+EXPOSE 26656
+EXPOSE 26657
+EXPOSE 26660
+# Drive gRPC and Prometheus
+EXPOSE 26670
+EXPOSE 29090
+
+#
 # STAGE: BUILD RS-DAPI
 #
 FROM deps AS build-rs-dapi
@@ -969,6 +1206,15 @@ COPY --parents \
     packages/rs-platform-version \
     packages/rs-platform-versioning \
     packages/rs-platform-value-convertible \
+    packages/rs-platform-consensus \
+    packages/rs-platform-consensus-cli \
+    packages/rs-platform-consensus-drive \
+    packages/rs-platform-consensus-move \
+    packages/rs-platform-consensus-node \
+    packages/rs-platform-consensus-p2p \
+    packages/rs-platform-consensus-safety \
+    packages/rs-platform-consensus-rpc \
+    packages/rs-platform-consensus-sim \
     packages/rs-platform-wallet-ffi \
     packages/rs-drive-abci \
     packages/rs-dapi \

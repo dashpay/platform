@@ -1,0 +1,30 @@
+[package]
+name = "platform-consensus-cli"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+license = "MIT"
+description = "Runs an exploratory consensus engine from Tenderdash's files, with an application of its own"
+publish = false
+
+[[bin]]
+name = "platform-consensus"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22.1"
+clap = { version = "4.4.10", features = ["derive"] }
+hex = "0.4"
+mimalloc = { version = "0.1.48", default-features = false }
+platform-consensus = { path = "../rs-platform-consensus" }
+platform-consensus-move = { path = "../rs-platform-consensus-move" }
+platform-consensus-node = { path = "../rs-platform-consensus-node", features = ["rocksdb"] }
+platform-consensus-p2p = { path = "../rs-platform-consensus-p2p" }
+platform-consensus-rpc = { path = "../rs-platform-consensus-rpc" }
+platform-consensus-safety = { path = "../rs-platform-consensus-safety" }
+prost = { version = "0.14", default-features = false, features = ["std"] }
+serde_json = "1.0"
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal"] }
+toml = "0.8"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }

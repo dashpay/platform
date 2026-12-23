@@ -6,7 +6,8 @@ pub use dpp::core_types::validator_set::*;
 /// v0
 pub mod v0;
 
-pub(crate) trait ValidatorSetExt {
+#[allow(missing_docs)]
+pub trait ValidatorSetExt {
     fn to_update(&self) -> ValidatorSetUpdate;
     #[allow(unused)]
     fn to_update_owned(self) -> ValidatorSetUpdate;

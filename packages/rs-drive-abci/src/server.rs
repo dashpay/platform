@@ -8,16 +8,14 @@ use crate::platform_types::platform::Platform;
 use crate::query::QueryService;
 use crate::rpc::core::DefaultCoreRPC;
 use std::sync::Arc;
-use tokio::runtime::Runtime;
+use tokio::runtime::{Handle, Runtime};
 use tokio_util::sync::CancellationToken;
 
-/// Starts gRPC and ABCI servers to serve Query, CheckTx and Consensus applications
-///
-/// Should only return when server is stopped
-pub fn start(
-    runtime: &Runtime,
+/// Starts the gRPC server for Query and CheckTx on the runtime. It ends when `cancel` is cancelled.
+pub fn start_grpc(
+    runtime: &Handle,
     platform: Arc<Platform<DefaultCoreRPC>>,
-    config: PlatformConfig,
+    config: &PlatformConfig,
     cancel: CancellationToken,
 ) {
     let query_service = Arc::new(QueryService::new(Arc::clone(&platform)));
@@ -26,8 +24,8 @@ pub fn start(
 
     let check_tx_core_rpc = DefaultCoreRPC::open(
         &config.core.check_tx_rpc.url(),
-        config.core.check_tx_rpc.username,
-        config.core.check_tx_rpc.password,
+        config.core.check_tx_rpc.username.clone(),
+        config.core.check_tx_rpc.password.clone(),
     )
     .expect("failed to open check tx core rpc");
 
@@ -49,24 +47,35 @@ pub fn start(
             ),
         );
 
-    let grpc_server_cancel = cancel.clone();
+    let grpc_bind_address = config.grpc_bind_address.clone();
 
     runtime.spawn(async move {
-        tracing::info!("gRPC server is listening on {}", &config.grpc_bind_address);
+        tracing::info!("gRPC server is listening on {}", &grpc_bind_address);
 
         grpc_server
             .serve_with_shutdown(
-                config
-                    .grpc_bind_address
+                grpc_bind_address
                     .parse()
                     .expect("invalid grpc address"),
-                grpc_server_cancel.cancelled(),
+                cancel.cancelled(),
             )
             .await
             .expect("gRPC server failed");
 
         tracing::info!("gRPC server is stopped");
     });
+}
+
+/// Starts gRPC and ABCI servers to serve Query, CheckTx and Consensus applications
+///
+/// Should only return when server is stopped
+pub fn start(
+    runtime: &Runtime,
+    platform: Arc<Platform<DefaultCoreRPC>>,
+    config: PlatformConfig,
+    cancel: CancellationToken,
+) {
+    start_grpc(runtime.handle(), Arc::clone(&platform), &config, cancel.clone());
 
     // Start blocking ABCI socket-server that process consensus requests sequentially
 

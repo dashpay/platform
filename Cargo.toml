@@ -13,6 +13,15 @@ members = [
     "packages/rs-platform-version",
     "packages/rs-platform-versioning",
     "packages/rs-platform-value-convertible",
+    "packages/rs-platform-consensus",
+    "packages/rs-platform-consensus-cli",
+    "packages/rs-platform-consensus-drive",
+    "packages/rs-platform-consensus-move",
+    "packages/rs-platform-consensus-node",
+    "packages/rs-platform-consensus-p2p",
+    "packages/rs-platform-consensus-safety",
+    "packages/rs-platform-consensus-rpc",
+    "packages/rs-platform-consensus-sim",
     "packages/rs-dpp-json-convertible-derive",
     "packages/rs-drive-abci",
     "packages/dashpay-contract",
@@ -79,6 +88,7 @@ dash-network = { git = "https://github.com/dashpay/rust-dashcore", tag = "v0.46.
 dashcore-rpc = { git = "https://github.com/dashpay/rust-dashcore", tag = "v0.46.1" }
 dashcore-crypto = { git = "https://github.com/dashpay/rust-dashcore", tag = "v0.46.1" }
 tokio-metrics = "0.5"
+tokio = { version = "1.52", default-features = false }
 
 # Size-tuned profile for the iOS `rs-unified-sdk-ffi` staticlib, which
 # otherwise ships huge. Inherits `release` and is ONLY used by the iOS

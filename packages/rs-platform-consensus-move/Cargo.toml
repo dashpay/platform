@@ -1,0 +1,27 @@
+[package]
+name = "platform-consensus-move"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+license = "MIT"
+description = "Moves a node's data between Tenderdash and an exploratory consensus engine"
+publish = false
+
+[dependencies]
+crc32c = "0.6.8"
+hex = "0.4"
+platform-consensus = { path = "../rs-platform-consensus" }
+platform-consensus-node = { path = "../rs-platform-consensus-node", features = ["rocksdb"] }
+platform-consensus-safety = { path = "../rs-platform-consensus-safety" }
+prost = { version = "0.14", default-features = false, features = ["std"] }
+prost-types = { version = "0.14", default-features = false, features = ["std"] }
+rusty-leveldb = { version = "4.0.2", default-features = false }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+thiserror = "2.0"
+tracing = "0.1.44"
+
+[dev-dependencies]
+flate2 = "1.1"
+tempfile = "3"
