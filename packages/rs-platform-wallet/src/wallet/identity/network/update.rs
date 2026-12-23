@@ -8,10 +8,14 @@ use dpp::identity::accessors::IdentitySettersV0;
 use dpp::identity::identity_public_key::accessors::v0::{
     IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
 };
+use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
+use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::Identity;
-use dpp::identity::{IdentityPublicKey, Purpose};
+use dpp::identity::{IdentityPublicKey, KeyID, Purpose, TimestampMillis};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
+use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
+use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use std::future::ready;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -514,6 +518,85 @@ impl IdentityWallet {
             .await?;
 
         Ok(result)
+    }
+}
+
+/// Refuses an update that adds a key `identity` cannot take: a key id it already holds, or a
+/// key it already holds under another id: the same type and data, or the same hash in another
+/// representation (Drive indexes an identity's keys by that hash, so an `ECDSA_HASH160` key
+/// carrying the hash of a held `ECDSA_SECP256K1` key is the same key).
+pub(super) fn refuse_keys_the_identity_already_holds(
+    identity: &Identity,
+    add_public_keys: &[IdentityPublicKey],
+) -> Result<(), PlatformWalletError> {
+    let held = identity.public_keys();
+    let held_hashes: Vec<[u8; 20]> = held
+        .values()
+        .filter_map(|key| key.public_key_hash().ok())
+        .collect();
+    let key_ids: Vec<KeyID> = add_public_keys
+        .iter()
+        .filter(|added| {
+            held.contains_key(&added.id())
+                || held
+                    .values()
+                    .any(|key| key.key_type() == added.key_type() && key.data() == added.data())
+                || added
+                    .public_key_hash()
+                    .is_ok_and(|hash| held_hashes.contains(&hash))
+        })
+        .map(|added| added.id())
+        .collect();
+    if key_ids.is_empty() {
+        return Ok(());
+    }
+    Err(PlatformWalletError::InvalidIdentityData(format!(
+        "identity {} already holds the keys the update adds: {key_ids:?}",
+        identity.id()
+    )))
+}
+
+/// Refuses an update that adds a key the network refuses at `platform_version`, the version it
+/// runs: one that fails dpp's key structure check, which the network runs too, or one already
+/// expired at `proved_time`, the block time the identity was read at (the block that takes the
+/// update is no earlier).
+pub(super) fn refuse_added_keys_the_network_refuses(
+    add_public_keys: &[IdentityPublicKey],
+    proved_time: TimestampMillis,
+    platform_version: &PlatformVersion,
+) -> Result<(), PlatformWalletError> {
+    let keys_in_creation: Vec<IdentityPublicKeyInCreation> = add_public_keys
+        .iter()
+        .map(IdentityPublicKeyInCreation::from)
+        .collect();
+    let result = IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
+        &keys_in_creation,
+        false,
+        platform_version,
+    )
+    .map_err(|e| {
+        PlatformWalletError::InvalidIdentityData(format!(
+            "could not check the keys the identity update adds: {e}"
+        ))
+    })?;
+    if let Some(error) = result.errors.first() {
+        return Err(PlatformWalletError::InvalidIdentityData(format!(
+            "Platform at protocol version {} would refuse a key this identity update adds: \
+             {error}",
+            platform_version.protocol_version
+        )));
+    }
+    match add_public_keys
+        .iter()
+        .find(|key| key.is_expired_at(proved_time))
+    {
+        Some(key) => Err(PlatformWalletError::InvalidIdentityData(format!(
+            "key {} expires at {:?}, which is not later than the block time {proved_time} the \
+             wallet already proved: the network refuses to add a key that has already expired",
+            key.id(),
+            key.expires_at()
+        ))),
+        None => Ok(()),
     }
 }
 

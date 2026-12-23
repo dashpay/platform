@@ -88,20 +88,7 @@ where
     // refused by Platform (40219) and charged for. Asked with no change, the key is still
     // answered, so an expired key can be revived by a late enough extension.
     if add_budget.is_some() || expires_at.is_some() {
-        if let Some(proved_time) = proved_time {
-            // A limit the change leaves alone (`None`) keeps its current value.
-            let resulting = key.clone().with_limits(
-                new_total_budget.or(key.total_budget()),
-                new_expires_at.or(key.expires_at()),
-            );
-            if resulting.is_expired_at(proved_time) {
-                return Err(PlatformWalletError::InvalidIdentityData(format!(
-                    "key {key_id} would still be expired after this update: its expiry is not \
-                     later than the block time {proved_time} the wallet already proved; \
-                     extend it past that"
-                )));
-            }
-        }
+        refuse_limits_the_network_refuses(key, new_total_budget, new_expires_at, proved_time)?;
     }
     let signing_key_id = signing_key_for_key_limits_update(identity, signer)
         .map_err(|e| PlatformWalletError::InvalidIdentityData(e.to_string()))?;
@@ -115,6 +102,30 @@ where
         new_total_budget,
         new_expires_at,
     })
+}
+
+/// Refuses a key limits update that would leave `key` expired at `proved_time`, the last block
+/// time the wallet proved. `new_total_budget` and `new_expires_at` are the limits the update
+/// sets, `None` for one it leaves as it is.
+pub(super) fn refuse_limits_the_network_refuses(
+    key: &IdentityPublicKey,
+    new_total_budget: Option<Credits>,
+    new_expires_at: Option<TimestampMillis>,
+    proved_time: Option<TimestampMillis>,
+) -> Result<(), PlatformWalletError> {
+    let resulting = key.clone().with_limits(
+        new_total_budget.or(key.total_budget()),
+        new_expires_at.or(key.expires_at()),
+    );
+    match proved_time.filter(|proved_time| resulting.is_expired_at(*proved_time)) {
+        Some(proved_time) => Err(PlatformWalletError::InvalidIdentityData(format!(
+            "key {} would still be expired after this update: its expiry is not \
+             later than the block time {proved_time} the wallet already proved; \
+             extend it past that",
+            key.id()
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// The preview an update of the key `key_id` of `identity` signs. Unlike the preview a form

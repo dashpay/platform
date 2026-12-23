@@ -6,14 +6,19 @@ use crate::wallet::identity::network::StateTransitionSummaryKind;
 use dash_sdk::dapi_grpc::tonic::Status;
 use dash_sdk::error::{ContextProviderError, StateTransitionBroadcastError};
 use dpp::address_funds::AddressWitness;
+use dpp::consensus::basic::document::NonceOutOfBoundsError;
 use dpp::consensus::fee::balance_is_not_enough_error::BalanceIsNotEnoughError;
 use dpp::consensus::state::identity::invalid_identity_contract_nonce_error::InvalidIdentityNonceError;
 use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIdentityRevisionError;
 use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
 use dpp::data_contract::TokenConfiguration;
 use dpp::data_contracts::SystemDataContract;
+use dpp::fee::Credits;
 use dpp::identity::contract_bounds::ContractBounds;
+use dpp::identity::core_script::CoreScript;
 use dpp::identity::identity_nonce::MergeIdentityNonceResult;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::v0::IdentityV0;
 use dpp::platform_value::BinaryData;
@@ -27,6 +32,9 @@ use dpp::state_transition::batch_transition::{
     BatchTransition, BatchTransitionV1, DocumentCreateTransition, TokenTransferTransition,
 };
 use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
+use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
+use dpp::state_transition::identity_key_limits_update_transition::v0::IdentityKeyLimitsUpdateTransitionV0;
+use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
 use dpp::system_data_contracts::load_system_data_contract;
 use simple_signer::signer::SimpleSigner;
 use std::assert_matches;
@@ -143,6 +151,17 @@ fn credit_transfer() -> StateTransition {
         identity_id: identifier(1),
         recipient_id: identifier(2),
         amount: 1_000,
+        nonce: 1,
+        ..Default::default()
+    }
+    .into()
+}
+
+fn withdrawal(output_script: Option<CoreScript>) -> StateTransition {
+    IdentityCreditWithdrawalTransitionV1 {
+        identity_id: identifier(1),
+        amount: 1_000_000,
+        output_script,
         nonce: 1,
         ..Default::default()
     }
@@ -415,6 +434,173 @@ async fn should_refuse_bytes_other_than_the_reviewed_ones_before_reading_or_sign
     }
 }
 
+/// The time of the block the identity is read from.
+const BLOCK_TIME: TimestampMillis = 1_800_000_000_000;
+
+/// The protocol version testnet and mainnet run.
+const NETWORK_VERSION: u32 = 15;
+
+fn new_key(expires_at: Option<TimestampMillis>) -> IdentityPublicKey {
+    let mut key = auth(4, SecurityLevel::HIGH);
+    key.set_data(hex::decode(MASTER_PUBLIC_KEY).unwrap().into());
+    key.with_limits(expires_at.map(|_| 1_000), expires_at)
+}
+
+fn hash160_key() -> IdentityPublicKey {
+    let mut key = auth(4, SecurityLevel::HIGH);
+    key.set_key_type(KeyType::ECDSA_HASH160);
+    key.set_data(vec![7; 20].into());
+    key
+}
+
+/// The hash of [`new_key`]'s data, as a key.
+fn hash_of_new_key(id: KeyID) -> IdentityPublicKey {
+    let mut key = hash160_key();
+    key.set_id(id);
+    key.set_data(new_key(None).public_key_hash().unwrap().to_vec().into());
+    key
+}
+
+/// The keys the wallet's identity holds, and `another`: key 3 carries a budget of 1,000 and has
+/// expired at [`BLOCK_TIME`], and key 5 has no limits and is disabled.
+fn held_keys(another: Option<IdentityPublicKey>) -> impl Iterator<Item = IdentityPublicKey> {
+    [
+        auth(0, SecurityLevel::MASTER),
+        key(1, Purpose::TRANSFER, SecurityLevel::CRITICAL),
+        auth(3, SecurityLevel::HIGH).with_limits(Some(1_000), Some(BLOCK_TIME - 1)),
+        disabled(auth(5, SecurityLevel::HIGH)),
+    ]
+    .into_iter()
+    .chain(another)
+}
+
+fn adds(key: IdentityPublicKey) -> StateTransition {
+    IdentityUpdateTransitionV0 {
+        identity_id: identifier(1),
+        revision: 1,
+        nonce: 1,
+        add_public_keys: vec![key.into()],
+        ..Default::default()
+    }
+    .into()
+}
+
+fn raises(
+    key_id: KeyID,
+    total_budget: Option<Credits>,
+    expires_at: Option<TimestampMillis>,
+) -> StateTransition {
+    IdentityKeyLimitsUpdateTransitionV0 {
+        identity_id: identifier(1),
+        nonce: 1,
+        key_id,
+        total_budget,
+        expires_at,
+        ..Default::default()
+    }
+    .into()
+}
+
+/// Reviews, then signs, `transition` for `owner`, read from a block at [`BLOCK_TIME`] of a
+/// network at `network_version`.
+async fn reviewed_and_signed<S>(
+    transition: &StateTransition,
+    owner: Identity,
+    network_version: u32,
+    signer: &S,
+) -> [Result<(), AppTransitionError>; 2]
+where
+    S: Signer<IdentityPublicKey> + Send + Sync,
+{
+    let mut sdk = latest_sdk();
+    sdk.mock_verified_protocol_version(network_version).unwrap();
+    sdk.mock()
+        .set_response_time_ms(BLOCK_TIME)
+        .expect_fetch(owner.id(), Some(owner.clone()))
+        .await
+        .unwrap();
+    let wallet = wallet_with_identity_on(sdk, owner).await;
+    let bytes = transition.serialize_to_bytes().unwrap();
+    let wallet = wallet.identity();
+    [
+        wallet
+            .review_app_transition(&bytes, signer)
+            .await
+            .map(|_| ()),
+        wallet
+            .sign_app_transition(&bytes, 0, &hash_single(&bytes), signer)
+            .await
+            .map(|_| ()),
+    ]
+}
+
+#[tokio::test]
+async fn should_refuse_what_the_network_refuses_before_choosing_a_key() {
+    let later = BLOCK_TIME + 1;
+    let mut held_id = new_key(None);
+    held_id.set_id(3);
+    let mut held_data = new_key(None);
+    held_data.set_data(auth(3, SecurityLevel::HIGH).data().clone());
+    let mut disabled_data = new_key(None);
+    disabled_data.set_data(auth(5, SecurityLevel::HIGH).data().clone());
+    let no_budget = new_key(None).with_limits(Some(0), Some(later));
+    let mut held_point = new_key(None);
+    held_point.set_id(6);
+
+    for (transition, another, reason) in [
+        (adds(held_id), None, "already holds"),
+        (adds(held_data), None, "already holds"),
+        (adds(disabled_data), None, "already holds"),
+        (
+            adds(new_key(None)),
+            Some(hash_of_new_key(6)),
+            "already holds",
+        ),
+        (adds(hash_of_new_key(4)), Some(held_point), "already holds"),
+        (adds(no_budget), None, "would refuse a key"),
+        (adds(new_key(Some(BLOCK_TIME))), None, "already expired"),
+        (raises(9, Some(2_000), None), None, "no key 9"),
+        (raises(5, Some(2_000), None), None, "is disabled"),
+        (raises(0, Some(2_000), None), None, "no budget"),
+        (raises(0, None, Some(later)), None, "no expiry"),
+        (raises(3, Some(1_000), Some(later)), None, "not raising it"),
+        (raises(3, Some(500), Some(later)), None, "not raising it"),
+        (
+            raises(3, None, Some(BLOCK_TIME - 1)),
+            None,
+            "does not move the expiry",
+        ),
+        (raises(3, None, Some(BLOCK_TIME)), None, "still be expired"),
+        (raises(3, Some(2_000), None), None, "still be expired"),
+    ] {
+        let owner = identity(identifier(1), held_keys(another));
+        for refused in reviewed_and_signed(&transition, owner, NETWORK_VERSION, &NeverAsked).await {
+            assert_matches!(
+                &refused,
+                Err(AppTransitionError::Invalid(message)) if message.contains(reason),
+                "{reason}: {refused:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn should_review_what_the_network_takes_at_the_version_it_runs() {
+    let later = BLOCK_TIME + 1;
+    for transition in [
+        adds(new_key(None)),
+        adds(new_key(Some(later))),
+        adds(hash160_key()),
+        raises(3, Some(2_000), Some(later)),
+        raises(3, None, Some(later)),
+    ] {
+        let owner = identity(identifier(1), held_keys(None));
+        let signer = HoldsAllBut::default();
+        let [reviewed, _] = reviewed_and_signed(&transition, owner, NETWORK_VERSION, &signer).await;
+        assert_eq!(reviewed, Ok(()), "{transition:?}");
+    }
+}
+
 #[tokio::test]
 async fn should_name_an_identity_the_wallet_does_not_hold_and_report_an_unread_network() {
     let unsigned = vector();
@@ -496,6 +682,22 @@ fn should_choose_the_least_privileged_key_platform_accepts_then_the_lowest_id() 
     );
 }
 
+/// Platform refuses an OWNER key's withdrawal to an address the app chose: a masternode's owner
+/// can only withdraw to its payout address.
+#[test]
+fn should_choose_an_owner_key_only_for_a_withdrawal_to_the_payout_address() {
+    let owner = || key(1, Purpose::OWNER, SecurityLevel::CRITICAL);
+    let transfer = || key(3, Purpose::TRANSFER, SecurityLevel::CRITICAL);
+    let to_an_address = withdrawal(Some(CoreScript::new_p2pkh([7; 20])));
+
+    assert_eq!(chosen(&to_an_address, [owner(), transfer()]), Ok(3));
+    assert_eq!(
+        chosen(&to_an_address, [owner()]),
+        Err(AppTransitionError::NoEligibleKey)
+    );
+    assert_eq!(chosen(&withdrawal(None), [owner()]), Ok(1));
+}
+
 #[test]
 fn should_never_choose_a_bound_limited_disabled_or_unheld_key() {
     use SecurityLevel::{CRITICAL, HIGH};
@@ -552,6 +754,10 @@ fn used_nonce() -> ConsensusError {
         MergeIdentityNonceResult::NonceAlreadyPresentAtTip,
     )
     .into()
+}
+
+fn nonce_out_of_bounds() -> ConsensusError {
+    NonceOutOfBoundsError::new(u64::MAX).into()
 }
 
 fn no_credits() -> ConsensusError {
@@ -677,26 +883,27 @@ async fn should_settle_a_first_refusal_without_a_lookup() {
 async fn should_look_up_a_refusal_when_a_copy_may_have_been_sent() {
     use AppTransitionOutcome::{Confirmed, Pending};
 
-    for refusal in [used_nonce, old_revision, no_credits, other_refusal] {
+    for broadcast in [
+        || refused_by_a_node(used_nonce()),
+        || refused_by_a_node(old_revision()),
+        || refused_by_a_node(no_credits()),
+        || refused_by_a_node(other_refusal()),
+        || grpc(Code::ResourceExhausted),
+        || dash_sdk::Error::DapiClientError(DapiClientError::NoAvailableAddresses),
+    ] {
         for (result, proved_code, settled_as) in [
             (Ok(true), None, (Confirmed, 1)),
             (Err(no_answer()), Some(0), (Confirmed, 2)),
             (Err(no_answer()), None, (Pending, 2)),
         ] {
-            let broadcast = Err(refused_by_a_node(refusal()));
             assert_eq!(
-                settled(broadcast, true, result, proved_code).await,
+                settled(Err(broadcast()), true, result, proved_code).await,
                 settled_as,
                 "{}",
-                refusal()
+                broadcast()
             );
         }
     }
-    let unreachable = dash_sdk::Error::DapiClientError(DapiClientError::NoAvailableAddresses);
-    assert_eq!(
-        settled(Err(unreachable), true, Ok(true), Some(0)).await,
-        (Pending, 0)
-    );
 }
 
 #[tokio::test]
@@ -762,8 +969,10 @@ async fn should_read_a_reported_refusal_only_as_the_name_of_a_proved_code() {
             },
         ),
         (used_nonce(), Pending),
+        (nonce_out_of_bounds(), Pending),
     ] {
         let code = refusal.code();
+        let another_code = 40100;
         let reported = || Err(refused_in_its_block(Some(refusal.clone())));
         for may_have_been_sent in [false, true] {
             assert_eq!(
@@ -782,8 +991,8 @@ async fn should_read_a_reported_refusal_only_as_the_name_of_a_proved_code() {
                 "{refusal}"
             );
             assert_matches!(
-                settled(Ok(()), may_have_been_sent, reported(), Some(code + 1)).await,
-                (Rejected { message }, 2) if message.contains(&(code + 1).to_string()),
+                settled(Ok(()), may_have_been_sent, reported(), Some(another_code)).await,
+                (Rejected { message }, 2) if message.contains(&another_code.to_string()),
                 "{refusal}"
             );
         }
@@ -798,6 +1007,34 @@ async fn should_read_a_reported_refusal_only_as_the_name_of_a_proved_code() {
             (Rejected { message }, 2) if message.contains("error code")
         );
     }
+    for nonce_refusal in [used_nonce(), nonce_out_of_bounds()] {
+        for unnamed in [Ok(false), Err(refused_in_its_block(None)), Err(no_answer())] {
+            assert_eq!(
+                settled(Ok(()), false, unnamed, Some(nonce_refusal.code())).await,
+                (Pending, 2),
+                "{nonce_refusal}"
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_count_reading_contracts_as_part_of_the_result_wait() {
+    let left_after = |reading: Duration| {
+        within_result_wait(
+            tokio::time::sleep(reading),
+            |time_left| async move { time_left },
+        )
+    };
+    let started = tokio::time::Instant::now();
+
+    assert_eq!(left_after(Duration::ZERO).await, RESULT_WAIT);
+    assert_eq!(
+        left_after(Duration::from_secs(15)).await,
+        RESULT_WAIT - Duration::from_secs(15)
+    );
+    assert_eq!(left_after(Duration::MAX).await, Duration::ZERO);
+    assert_eq!(started.elapsed(), Duration::from_secs(15) + RESULT_WAIT);
 }
 
 #[tokio::test(start_paused = true)]

@@ -61,7 +61,10 @@ public enum AppTransitionOutcome: Sendable, Equatable {
     /// Proved to have executed on Platform.
     case confirmed
     /// A copy may have reached a node and its result is not known. Submit the
-    /// same bytes again, with `mayHaveBeenSent: true`, to find out.
+    /// same bytes again, with `mayHaveBeenSent: true`, to find out. One that a
+    /// node accepted and no block took leaves no proof. If it can no longer
+    /// execute, it stays `pending` however often it is submitted: the app
+    /// decides when to stop.
     case pending
     /// No node took it and no earlier copy was sent. Submitting the same
     /// bytes is safe.
@@ -93,7 +96,8 @@ public enum AppTransitionError: LocalizedError, Sendable, Equatable {
     /// A type or version this SDK does not know, one no identity key signs,
     /// or one not active on the network. The wallet may need an update.
     case unsupported(message: String)
-    /// Malformed, already signed, or not in its one canonical encoding.
+    /// Malformed, already signed, not in its one canonical encoding, or asking
+    /// for a key or key limits that Platform refuses.
     case invalid(message: String)
     /// `ownerId` has to sign, and this wallet does not hold it.
     case notHeld(ownerId: Identifier)

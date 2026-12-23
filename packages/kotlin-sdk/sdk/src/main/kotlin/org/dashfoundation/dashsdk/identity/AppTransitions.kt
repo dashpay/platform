@@ -63,7 +63,9 @@ sealed class AppTransitionOutcome {
 
     /**
      * A copy may have reached a node and its result is not known. Submit the same bytes again,
-     * with `mayHaveBeenSent = true`, to find out.
+     * with `mayHaveBeenSent = true`, to find out. One that a node accepted and no block took
+     * leaves no proof. If it can no longer execute, it stays [Pending] however often it is
+     * submitted: the app decides when to stop.
      */
     data object Pending : AppTransitionOutcome()
 
@@ -77,7 +79,7 @@ sealed class AppTransitionOutcome {
     data object InsufficientCredits : AppTransitionOutcome()
 
     /** Platform refused it. */
-    data class Rejected(val reason: String) : AppTransitionOutcome()
+    data class Rejected(val message: String) : AppTransitionOutcome()
 }
 
 /** Why an app's transition was not reviewed or signed. Nothing was sent. */
@@ -88,7 +90,10 @@ sealed class AppTransitionException(message: String) : Exception(message) {
      */
     class Unsupported(message: String) : AppTransitionException(message)
 
-    /** Malformed, already signed, or not in its one canonical encoding. */
+    /**
+     * Malformed, already signed, not in its one canonical encoding, or asking for a key or key
+     * limits that Platform refuses.
+     */
     class Invalid(message: String) : AppTransitionException(message)
 
     /** [ownerId] (32 bytes) has to sign, and this wallet does not hold it. */

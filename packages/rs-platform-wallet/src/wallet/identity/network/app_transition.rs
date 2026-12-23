@@ -15,8 +15,8 @@ use dash_sdk::platform::blocks::BlocksQuery;
 use dash_sdk::platform::transition::broadcast::{BroadcastStateTransition, WaitForOutcome};
 use dash_sdk::platform::transition::node_status::NodeTransitionStatus;
 use dash_sdk::platform::transition::put_settings::PutSettings;
+use dash_sdk::platform::transition::update_identity_key_limits::raised_key_limits;
 use dash_sdk::platform::{ContextProvider, Fetch};
-use dpp::consensus::basic::BasicError;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::fee::fee_error::FeeError;
 use dpp::consensus::state::state_error::StateError;
@@ -28,7 +28,9 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
+use dpp::identity::{
+    Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel, TimestampMillis,
+};
 use dpp::platform_value::with_value_decode_depth_limit;
 use dpp::prelude::Identifier;
 use dpp::serialization::{PlatformDeserializableUntrusted, PlatformSerializable};
@@ -39,6 +41,10 @@ use dpp::state_transition::batch_transition::batched_transition::BatchedTransiti
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::contract_fee_claim_transition::accessors::ContractFeeClaimTransitionAccessorsV0;
 use dpp::state_transition::contract_user_moderation_transition::accessors::ContractUserModerationTransitionAccessorsV0;
+use dpp::state_transition::identity_credit_withdrawal_transition::accessors::IdentityCreditWithdrawalTransitionAccessorsV0;
+use dpp::state_transition::identity_credit_withdrawal_transition::methods::validate_withdrawal_output_script;
+use dpp::state_transition::identity_key_limits_update_transition::accessors::IdentityKeyLimitsUpdateTransitionAccessorsV0;
+use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
 use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_single;
@@ -48,8 +54,12 @@ use dpp::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
 use dpp::voting::votes::Vote;
 use dpp::ProtocolError;
 
+use super::key_limits::refuse_limits_the_network_refuses;
 use super::key_selection::PLATFORM_SIGNING_KEY_TYPES;
 use super::state_transition_summary::{summarize, StateTransitionSummary};
+use super::update::{
+    refuse_added_keys_the_network_refuses, refuse_keys_the_identity_already_holds,
+};
 use super::IdentityWallet;
 use crate::error::PlatformWalletError;
 
@@ -84,6 +94,9 @@ const RECEIPT_RETRY_DELAYS: [Duration; 4] = [
     Duration::from_secs(3),
     Duration::from_secs(4),
 ];
+
+/// The codes of `NonceOutOfBoundsError` and `InvalidIdentityNonceError`.
+const NONCE_REFUSAL_CODES: [u32; 2] = [10414, 40204];
 
 /// The identity key that signs an app's transition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,7 +145,8 @@ pub enum AppTransitionError {
     /// network does not accept at its current protocol version.
     #[error("the transition is not supported: {0}")]
     Unsupported(String),
-    /// Malformed, already signed, or not in its one canonical encoding.
+    /// Malformed, already signed, not in its one canonical encoding, or asking for a key or key
+    /// limits that Platform refuses.
     #[error("the transition is invalid: {0}")]
     Invalid(String),
     #[error("identity {owner_id} is not held by this wallet")]
@@ -154,8 +168,8 @@ pub enum AppTransitionError {
 
 /// How one submission of a signed app transition ended.
 ///
-/// Once a copy may have reached a node, every outcome but `Pending` rests on a proof: that these
-/// exact bytes executed, or that a block holds them with an error. `Stale`,
+/// Once a copy may have reached a node, every outcome but `Pending` rests on a proof: that the
+/// transition executed, or that a block holds these exact bytes with an error. `Stale`,
 /// `InsufficientCredits` and `Rejected` are also reported when every node the first submission
 /// reached refused it outright.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,6 +177,8 @@ pub enum AppTransitionOutcome {
     /// Proved to have executed.
     Confirmed,
     /// A copy may have reached a node and its result is not known. Submit the same bytes again.
+    /// One that a node accepted and no block took leaves no proof. If it can no longer execute,
+    /// it stays `Pending` however often it is submitted: the host decides when to stop.
     Pending,
     /// No node took it and no earlier copy was sent. Submitting the same bytes again is safe.
     NotSent,
@@ -186,9 +202,9 @@ impl IdentityWallet {
     /// it for approval, signing and sending nothing.
     ///
     /// The checks run in this order: known type and version, exact decode, no signature of its
-    /// own, canonical encoding, active on the network now, its identity held by this wallet, a
-    /// key that may sign it. The identity, and the contracts of a document batch, are read from
-    /// Platform.
+    /// own, canonical encoding, active on the network now, its identity held by this wallet, no
+    /// key or key limits that Platform refuses, a key that may sign it. The identity, and the
+    /// contracts of a document batch, are read from Platform.
     pub async fn review_app_transition<S>(
         &self,
         transition_bytes: &[u8],
@@ -303,12 +319,17 @@ impl IdentityWallet {
             .await
             .map_err(read_failed)?;
         check_active(&transition, network_version)?;
+        let platform_version = PlatformVersion::get(network_version)
+            .map_err(|error| AppTransitionError::Unsupported(error.to_string()))?;
 
         let held = self.identity_held_for_app(&owner_id).await?;
-        let identity = Identity::fetch(sdk, owner_id)
+        let (identity, metadata) = Identity::fetch_with_metadata(sdk, owner_id, None)
             .await
-            .map_err(read_failed)?
-            .ok_or_else(|| read_failed(format!("identity {owner_id} was not found")))?;
+            .map_err(read_failed)?;
+        let identity =
+            identity.ok_or_else(|| read_failed(format!("identity {owner_id} was not found")))?;
+        refuse_what_the_network_refuses(&transition, &identity, metadata.time_ms, platform_version)
+            .map_err(|error| AppTransitionError::Invalid(error.to_string()))?;
         let mut contracts = BTreeMap::new();
         for id in level_contract_ids(&transition) {
             contracts.insert(id, fetch_contract(sdk, id).await?);
@@ -420,6 +441,49 @@ fn check_active(
         "{} is not active at the network's protocol version {network_version}",
         transition.name()
     )))
+}
+
+/// Refuses an identity update that adds a key `identity` already holds, one that fails dpp's
+/// structure check or one that has expired, and a key limits update that raises nothing or
+/// leaves its key expired. Platform charges for some of these. `block_time` is that of the
+/// block `identity` was read from.
+fn refuse_what_the_network_refuses(
+    transition: &StateTransition,
+    identity: &Identity,
+    block_time: TimestampMillis,
+    platform_version: &PlatformVersion,
+) -> Result<(), PlatformWalletError> {
+    match transition {
+        StateTransition::IdentityUpdate(update) => {
+            let added: Vec<IdentityPublicKey> = update
+                .public_keys_to_add()
+                .iter()
+                .map(IdentityPublicKey::from)
+                .collect();
+            refuse_keys_the_identity_already_holds(identity, &added)?;
+            refuse_added_keys_the_network_refuses(&added, block_time, platform_version)
+        }
+        StateTransition::IdentityKeyLimitsUpdate(update) => {
+            let (key_id, expires_at) = (update.key_id(), update.expires_at());
+            let key = identity.public_keys().get(&key_id);
+            let current_budget = key.and_then(|key| key.total_budget()).unwrap_or_default();
+            // A total that is not above the current one adds nothing, which is refused.
+            let add_budget = update
+                .total_budget()
+                .map(|total_budget| total_budget.saturating_sub(current_budget));
+            raised_key_limits(identity, key_id, add_budget, expires_at)
+                .map_err(|error| PlatformWalletError::InvalidIdentityData(error.to_string()))?;
+            key.map_or(Ok(()), |key| {
+                refuse_limits_the_network_refuses(
+                    key,
+                    update.total_budget(),
+                    expires_at,
+                    Some(block_time),
+                )
+            })
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The contracts whose document types set the level a batch needs. A batch with a token
@@ -540,6 +604,10 @@ where
                 .as_ref()
                 .is_none_or(|levels| levels.contains(&level))
     };
+    let withdrawal_script = match transition {
+        StateTransition::IdentityCreditWithdrawal(withdrawal) => withdrawal.output_script(),
+        _ => None,
+    };
     let purposes = transition.purpose_requirement().unwrap_or_default();
     let disabled_here = |id: KeyID| {
         held.public_keys()
@@ -557,6 +625,7 @@ where
                 && PLATFORM_SIGNING_KEY_TYPES.contains(&key.key_type())
                 && purposes.contains(&key.purpose())
                 && level_allowed(key)
+                && validate_withdrawal_output_script(key, withdrawal_script.as_ref()).is_ok()
                 && signer.can_sign_with(key)
         })
         .min_by_key(|key| (Reverse(key.security_level() as u8), key.id()))
@@ -606,15 +675,29 @@ async fn wait_for_execution(
     sdk: &dash_sdk::Sdk,
     transition: &StateTransition,
 ) -> Result<bool, dash_sdk::Error> {
-    register_proof_contracts(sdk, transition).await;
-    let settings = PutSettings {
-        wait_timeout: Some(RESULT_WAIT),
-        ..Default::default()
-    };
-    transition
-        .wait_for_outcome_with_metadata(sdk, Some(settings))
-        .await
-        .map(|(outcome, _)| outcome.is_execution_proved())
+    within_result_wait(register_proof_contracts(sdk, transition), |time_left| {
+        let settings = PutSettings {
+            wait_timeout: Some(time_left),
+            ..Default::default()
+        };
+        transition.wait_for_outcome_with_metadata(sdk, Some(settings))
+    })
+    .await
+    .map(|(outcome, _)| outcome.is_execution_proved())
+}
+
+/// Run `prepare`, then `wait` with what is left of [`RESULT_WAIT`]. A `prepare` that takes all
+/// of it is dropped.
+async fn within_result_wait<W, Fut>(prepare: impl Future<Output = ()>, wait: W) -> Fut::Output
+where
+    W: FnOnce(Duration) -> Fut,
+    Fut: Future,
+{
+    let started = tokio::time::Instant::now();
+    if tokio::time::timeout(RESULT_WAIT, prepare).await.is_err() {
+        tracing::warn!("app transition: its contracts were not read in time");
+    }
+    wait(RESULT_WAIT.saturating_sub(started.elapsed())).await
 }
 
 /// The result code of exactly `signed_bytes` in the proved block that holds them, `None` when
@@ -697,14 +780,8 @@ where
 {
     if let Err(error) = broadcast {
         tracing::info!(%error, may_have_been_sent, "app transition: broadcast not acknowledged");
-        if !may_have_been_accepted(&error) {
-            let refusal = refusal_outcome(&error);
-            match (refusal, may_have_been_sent) {
-                (refusal, false) => return refusal.unwrap_or(AppTransitionOutcome::NotSent),
-                // Nothing reached a node now, so a lookup would not either.
-                (None, true) => return AppTransitionOutcome::Pending,
-                (Some(_), true) => {}
-            }
+        if !may_have_been_sent && !may_have_been_accepted(&error) {
+            return refusal_outcome(&error).unwrap_or(AppTransitionOutcome::NotSent);
         }
     }
     let reported = match wait().await {
@@ -718,6 +795,8 @@ where
     let code = match proved_code().await {
         None => return AppTransitionOutcome::Pending,
         Some(0) => return AppTransitionOutcome::Confirmed,
+        // The nonce can be used by a copy of this transition that landed.
+        Some(code) if NONCE_REFUSAL_CODES.contains(&code) => return AppTransitionOutcome::Pending,
         Some(code) => code,
     };
     match reported
@@ -725,8 +804,6 @@ where
         .and_then(result_refusal)
         .filter(|refusal| refusal.code() == code)
     {
-        // The nonce can be used by a copy of this transition that landed.
-        Some(refusal) if is_nonce_refusal(refusal) => AppTransitionOutcome::Pending,
         Some(refusal) => consensus_outcome(refusal),
         None => AppTransitionOutcome::Rejected {
             message: format!("Platform refused the transition with error code {code}"),
@@ -776,16 +853,8 @@ fn result_refusal(error: &dash_sdk::Error) -> Option<&ConsensusError> {
     }
 }
 
-fn is_nonce_refusal(error: &ConsensusError) -> bool {
-    matches!(
-        error,
-        ConsensusError::StateError(StateError::InvalidIdentityNonceError(_))
-            | ConsensusError::BasicError(BasicError::NonceOutOfBoundsError(_))
-    )
-}
-
 fn consensus_outcome(error: &ConsensusError) -> AppTransitionOutcome {
-    if is_nonce_refusal(error) {
+    if NONCE_REFUSAL_CODES.contains(&error.code()) {
         return AppTransitionOutcome::Stale;
     }
     match error {
