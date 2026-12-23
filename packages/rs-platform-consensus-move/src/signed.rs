@@ -61,7 +61,7 @@ fn step_of(vote_type: VoteType) -> RecordStep {
 }
 
 /// The height an input is about, and its round.
-fn place_of(input: &Input) -> Option<(i64, i32)> {
+pub(crate) fn place_of(input: &Input) -> Option<(i64, i32)> {
     Some(match input {
         Input::Timeout(timeout) => (timeout.height, timeout.round),
         Input::Message { message, .. } => match message {

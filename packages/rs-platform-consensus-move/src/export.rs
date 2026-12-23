@@ -408,7 +408,7 @@ impl Log {
     fn write(&self, wal: &Wal, has_new_blocks: bool) -> Result<(), MoveError> {
         let since = SystemTime::now().duration_since(UNIX_EPOCH);
         let now = Time(since.map_or(0, |since| since.as_nanos() as i128)).canonical();
-        if has_new_blocks || wal.since(self.last)?.is_err() {
+        if has_new_blocks || !wal.has_end(self.last)? {
             let entries = [&self.handed_over[..], &self.entries[..]].concat();
             wal.begin(self.last, &entries, now)?;
         } else if self.has_begun {

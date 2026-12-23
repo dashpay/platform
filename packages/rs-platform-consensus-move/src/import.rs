@@ -355,7 +355,7 @@ fn take_signatures(
     };
     let entries = match last < engine {
         true => Ok(Vec::new()),
-        false => since_last_block(node, state, last)?,
+        false => Wal::new(&node.places.wal).since(last)?,
     };
     let handover = places.handover(next);
     if let Some(directory) = handover.parent() {
@@ -385,9 +385,12 @@ fn take_signatures(
             entries.and_then(|entries| signed::record(state, me, &entries))
         }
         // Tenderdash does nothing at a height before it stored the state.
-        (false, _) => entries.and_then(|entries| match entries.is_empty() {
-            true => Ok(signed::nothing_signed(node.chain_id, me, next)),
-            false => Err("Tenderdash's log is ahead of its state".to_string()),
+        (false, _) => entries.and_then(|entries| {
+            let is_ahead = |entry: &Entry| entry.own_height().is_some_and(|at| at >= next);
+            match entries.iter().any(is_ahead) {
+                false => Ok(signed::nothing_signed(node.chain_id, me, next)),
+                true => Err("Tenderdash's log is ahead of its state".to_string()),
+            }
         }),
     });
     let found = found.and_then(|mut record| {
@@ -413,29 +416,6 @@ fn take_signatures(
             Ok(Signing::Unknown(reason))
         }
     }
-}
-
-/// What Tenderdash logged since its last block.
-fn since_last_block(
-    node: &Node<'_>,
-    state: Option<&ChainState>,
-    last: i64,
-) -> Result<Result<Vec<Entry>, String>, MoveError> {
-    let wal = Wal::new(&node.places.wal);
-    let entries = wal.since(last)?;
-    let decided = state.map_or(0, |state| state.last_height);
-    if entries.is_ok() || decided == last {
-        return Ok(entries);
-    }
-    // Tenderdash stores a block, logs the end of its height and goes on after that. Without that
-    // end it did not go on.
-    let earlier = wal.since(decided)?;
-    Ok(match earlier {
-        Ok(earlier) if !earlier.iter().any(|entry| matches!(entry, Entry::End(_))) => {
-            Ok(Vec::new())
-        }
-        _ => entries,
-    })
 }
 
 /// The record that says more. The engine's own can be ahead of what reached Tenderdash's log.

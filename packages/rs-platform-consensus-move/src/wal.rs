@@ -17,6 +17,7 @@ use platform_consensus::{Message as ConsensusMessage, Time, SECOND};
 use prost::Message;
 
 use crate::level::read_file;
+use crate::signed::place_of;
 
 /// The longest message that Tenderdash writes.
 const MAX_MESSAGE: usize = (1 << 20) + 24;
@@ -37,6 +38,17 @@ pub(crate) enum Entry {
     },
     /// A height is decided.
     End(i64),
+}
+
+impl Entry {
+    /// The height that Tenderdash was at, when the entry tells it.
+    pub(crate) fn own_height(&self) -> Option<i64> {
+        match self {
+            Self::Step { height, .. } => Some(*height),
+            Self::Input(Input::Message { from: Some(_), .. }) | Self::End(_) => None,
+            Self::Input(input) => place_of(input).map(|(height, _)| height),
+        }
+    }
 }
 
 /// Where the log is, by its newest file.
@@ -280,7 +292,10 @@ impl Wal {
         Ok(is_lost && (read.entries.is_empty() || read.entries.iter().any(is_later)))
     }
 
-    /// What was logged since the end of a height, or why nobody can tell.
+    /// What was logged after a height, or why nobody can tell. Tenderdash syncs its log before it
+    /// asks for a signature, so a log without gaps that reaches back to that height or an earlier
+    /// one has everything that was signed since. When Tenderdash fetched the blocks before the
+    /// current height it did not log their ends.
     pub(crate) fn since(&self, height: i64) -> io::Result<Result<Vec<Entry>, String>> {
         let Some(newest) = self.newest()? else {
             return Ok(Err("Tenderdash's log is missing".to_string()));
@@ -294,6 +309,7 @@ impl Wal {
         let mut later: Vec<Entry> = Vec::new();
         let mut bytes = newest;
         let mut is_newest = true;
+        let mut last_number = None;
         loop {
             let read = read(&bytes);
             if let Some(Problem::Damaged(reason)) = &read.problem {
@@ -311,18 +327,51 @@ impl Wal {
                 entries.append(&mut later);
                 return Ok(Ok(entries));
             }
-            let is_before = |entry: &Entry| matches!(entry, Entry::End(end) if *end < height);
-            let is_over = read.entries.iter().any(is_before);
-            let (Some(number), false) = (numbers.pop(), is_over) else {
+            // The end of height 0 starts every log, also one that takes the place of a lost one,
+            // and peers may tell of old heights at any time.
+            let reaches_back = |entry: &Entry| match entry {
+                Entry::End(end) => (1..height).contains(end),
+                entry => entry.own_height().is_some_and(|at| at <= height),
+            };
+            let goes_back = read.entries.iter().any(reaches_back);
+            let mut entries = read.entries;
+            entries.append(&mut later);
+            if goes_back {
+                return Ok(Ok(entries));
+            }
+            let Some(number) = numbers.pop() else {
                 let reason = format!("Tenderdash's log does not lead up to height {height}");
                 return Ok(Err(reason));
             };
-            let mut entries = read.entries;
-            entries.append(&mut later);
+            if last_number.is_some_and(|last| last != number + 1) {
+                return Ok(Err("a file of Tenderdash's log is missing".to_string()));
+            }
+            last_number = Some(number);
             later = entries;
             bytes = read_file(&self.numbered(number))?;
             is_newest = false;
         }
+    }
+
+    /// Whether the log has the end of a height, from which Tenderdash would go on.
+    pub(crate) fn has_end(&self, height: i64) -> io::Result<bool> {
+        let mut bytes = self.newest()?.unwrap_or_default();
+        for number in self.numbers()?.into_iter().rev() {
+            let mut ends = read(&bytes)
+                .entries
+                .into_iter()
+                .filter_map(|entry| match entry {
+                    Entry::End(end) => Some(end),
+                    _ => None,
+                });
+            if let Some(end) = ends.find(|end| *end > 0) {
+                if end <= height {
+                    break;
+                }
+            }
+            bytes = read_file(&self.numbered(number))?;
+        }
+        Ok(read(&bytes).entries.contains(&Entry::End(height)))
     }
 
     /// Goes on with the log at the height after `height`, which this log does not lead up to.

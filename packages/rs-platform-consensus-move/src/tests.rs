@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use flate2::read::GzDecoder;
-use platform_consensus::machine::{Input, Peer};
+use platform_consensus::machine::{Input, Peer, Step};
 use platform_consensus::proto::abci::ResponseProcessProposal;
 use platform_consensus::proto::types as pb;
 use platform_consensus::{Bls, ChainState, Message, PreviousBlock, Time, Vote, VoteType};
@@ -478,7 +478,7 @@ fn should_not_believe_votes_that_nobody_signed() {
 #[test]
 fn should_stay_silent_when_the_log_does_not_tell() {
     type Damage = (&'static str, fn(&Home));
-    let damage: [Damage; 5] = [
+    let damage: [Damage; 6] = [
         ("missing", |home| {
             fs::remove_file(&home.places.wal).expect("it goes");
         }),
@@ -489,9 +489,33 @@ fn should_stay_silent_when_the_log_does_not_tell() {
             fs::write(&home.places.wal, log).expect("it writes");
         }),
         ("does not lead up", |home| {
-            let wal = Wal::new(&home.places.wal);
+            // A new log, in which a peer tells of an old height.
+            let entries = Wal::new(&home.places.wal).since(3).expect("it reads");
+            let old = entries
+                .expect("it is whole")
+                .into_iter()
+                .find(|entry| matches!(entry, Entry::Input(Input::Message { from: Some(_), .. })));
             fs::remove_file(&home.places.wal).expect("it goes");
-            wal.begin(3, &[], Time(0)).expect("it writes");
+            let next = home.last() + 1;
+            let step = Entry::Step {
+                height: next,
+                round: 0,
+                step: Step::Prevote.name().to_string(),
+            };
+            let entries = [old.expect("a peer's message"), step];
+            let wal = Wal::new(&home.places.wal);
+            wal.begin(0, &entries, Time(0)).expect("it writes");
+        }),
+        ("a file of Tenderdash's log is missing", |home| {
+            let newest = &home.places.wal;
+            fs::copy(newest, newest.with_file_name("wal.001")).expect("it is copied");
+            fs::rename(newest, newest.with_file_name("wal.003")).expect("it moves");
+            let step = Entry::End(0);
+            let wal = Wal::new(newest);
+            fs::write(newest, []).expect("it writes");
+            wal.append(&[step], Time(0)).expect("it writes");
+            let empty = newest.with_file_name("wal.003");
+            fs::copy(newest, empty).expect("it is copied");
         }),
         ("dropped damaged parts", |home| {
             let mut log = fs::read(&home.places.wal).expect("it reads");
@@ -665,6 +689,48 @@ fn should_leave_the_data_to_one_program_at_a_time() {
     assert!(refusal(home.places.check()).contains("went back"));
     home.import().expect("it is imported again");
     assert_eq!(home.record(), Some(record));
+}
+
+/// Tenderdash fetches blocks without a word in its log, and then takes part.
+#[test]
+fn should_know_what_was_signed_after_blocks_were_fetched() {
+    let whole = Home::new(TWO);
+    let last = whole.last();
+    let entries = Wal::new(&whole.places.wal).since(2).expect("it reads");
+    let entries = entries.expect("it is whole");
+    let known = signing(whole.import().expect("it is imported"));
+    assert!(matches!(known, Signing::Known(_)), "{known:?}");
+
+    let home = Home::new(TWO);
+    fs::remove_file(&home.places.wal).expect("it goes");
+    let end = |height| {
+        let end = entries
+            .iter()
+            .position(|entry| *entry == Entry::End(height));
+        end.expect("the height has an end")
+    };
+    let logged = [&entries[..=end(4)], &entries[end(last) + 1..]].concat();
+    let wal = Wal::new(&home.places.wal);
+    wal.begin(2, &logged, Time(0)).expect("it writes");
+    assert!(!wal.has_end(last).expect("it reads"));
+    assert_eq!(signing(home.import().expect("it is imported")), known);
+    assert_eq!(home.record(), whole.record());
+
+    // Tenderdash goes on from the end of the last height only.
+    home.export().expect("it is exported");
+    assert!(wal.has_end(last).expect("it reads"));
+    home.import().expect("it is imported again");
+    assert_eq!(home.record(), whole.record());
+
+    // It stopped while it fetched them.
+    let home = Home::new(TWO);
+    fs::remove_file(&home.places.wal).expect("it goes");
+    let wal = Wal::new(&home.places.wal);
+    wal.begin(2, &entries[..=end(4)], Time(0))
+        .expect("it writes");
+    home.import().expect("it is imported");
+    let nothing = signed::nothing_signed("moves", home.me, last + 1);
+    assert_eq!(home.record(), Some(nothing));
 }
 
 #[test]
