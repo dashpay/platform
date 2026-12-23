@@ -119,6 +119,7 @@ impl BatchTransition {
         .into();
         batch.verify_token_payment_signing_key(
             identity_public_key,
+            |_, _| None,
             StateTransitionSigningOptions::default(),
             platform_version,
         )?;

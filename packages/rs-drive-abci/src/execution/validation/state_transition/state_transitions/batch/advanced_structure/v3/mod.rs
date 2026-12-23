@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::signature::{
     ContractBoundedKeyOutOfBoundsError, InvalidSignaturePublicKeySecurityLevelError, SignatureError,
@@ -9,7 +7,6 @@ use dpp::dashcore::Network;
 use dpp::identity::contract_bounds::BatchedTransitionBoundsCheck;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{PartialIdentity, Purpose, SecurityLevel};
-use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
@@ -23,6 +20,7 @@ use dpp::version::PlatformVersion;
 use drive::state_transition_action::batch::BatchTransitionAction;
 use drive::state_transition_action::system::bump_identity_data_contract_nonce_action::BumpIdentityDataContractNonceAction;
 use drive::state_transition_action::StateTransitionAction;
+use itertools::Itertools;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -73,11 +71,8 @@ impl DocumentsBatchStateTransitionStructureValidationV3 for BatchTransition {
         // too, each with its fee. The reads are done, so they are billed before any check can
         // refuse the batch. v1 bills those of the contracts the members act on, as it judges
         // each member. For any other key nothing was read.
-        let issuers: BTreeSet<Identifier> = payments
-            .iter()
-            .map(|(contract_id, _)| *contract_id)
-            .collect();
-        for issuer in issuers {
+        // The payments are ordered by contract, so an issuer's are next to each other.
+        for issuer in payments.iter().map(|(issuer, _)| *issuer).dedup() {
             let Some(resolved) = action.contract_group_memberships(&issuer) else {
                 continue;
             };

@@ -12,6 +12,7 @@ use dpp::consensus::fee::balance_is_not_enough_error::BalanceIsNotEnoughError;
 use dpp::consensus::state::identity::invalid_identity_contract_nonce_error::InvalidIdentityNonceError;
 use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIdentityRevisionError;
 use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
+use dpp::data_contract::document_type::accessors::DocumentTypeV1Setters;
 use dpp::data_contract::TokenConfiguration;
 use dpp::data_contracts::SystemDataContract;
 use dpp::fee::Credits;
@@ -35,6 +36,7 @@ use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCr
 use dpp::state_transition::identity_key_limits_update_transition::v0::IdentityKeyLimitsUpdateTransitionV0;
 use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
 use dpp::system_data_contracts::load_system_data_contract;
+use dpp::tokens::token_amount_on_contract_token::DocumentActionTokenCost;
 use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use simple_signer::signer::SimpleSigner;
 use std::cell::Cell;
@@ -771,13 +773,30 @@ fn should_choose_a_critical_key_for_a_cost_in_another_contracts_token_from_proto
         ],
     );
     let only_high = identity(identifier(1), [auth(1, SecurityLevel::HIGH)]);
-    let contracts = [(SystemDataContract::DPNS.id(), Arc::new(dpns_contract()))].into();
-    let chosen = |transition: &StateTransition, identity: &Identity, protocol_version| {
+    let costing = |cost: Option<DocumentActionTokenCost>| {
+        let mut contract = dpns_contract();
+        contract
+            .document_types_mut()
+            .get_mut("preorder")
+            .unwrap()
+            .set_document_creation_token_cost(cost);
+        BTreeMap::from([(SystemDataContract::DPNS.id(), Arc::new(contract))])
+    };
+    let free = costing(None);
+    let charged = costing(Some(DocumentActionTokenCost {
+        contract_id: Some(identifier(4)),
+        ..Default::default()
+    }));
+    let own_token = costing(Some(DocumentActionTokenCost::default()));
+    let chosen = |transition: &StateTransition,
+                  contracts: &BTreeMap<Identifier, Arc<DataContract>>,
+                  identity: &Identity,
+                  protocol_version| {
         choose_key(
             transition,
             identity,
             identity,
-            &contracts,
+            contracts,
             &StoppedKeyTypes::none(),
             &HoldsAllBut::default(),
             PlatformVersion::get(protocol_version).unwrap(),
@@ -786,14 +805,17 @@ fn should_choose_a_critical_key_for_a_cost_in_another_contracts_token_from_proto
     };
 
     let external = paying_in(Some(identifier(4)));
-    assert_eq!(chosen(&external, &owner, 15), Ok(1));
-    assert_eq!(chosen(&external, &owner, 16), Ok(2));
+    assert_eq!(chosen(&external, &charged, &owner, 15), Ok(1));
+    assert_eq!(chosen(&external, &charged, &owner, 16), Ok(2));
     assert_eq!(
-        chosen(&external, &only_high, 16),
+        chosen(&external, &charged, &only_high, 16),
         Err(AppTransitionError::NoEligibleKey)
     );
+    // Platform charges nothing for an action its type declares no cost for, whatever the
+    // payment info says.
+    assert_eq!(chosen(&external, &free, &owner, 16), Ok(1));
     // A cost in a token of the document's own contract asks nothing more than the document.
-    assert_eq!(chosen(&paying_in(None), &owner, 16), Ok(1));
+    assert_eq!(chosen(&paying_in(None), &own_token, &owner, 16), Ok(1));
 }
 
 #[test]

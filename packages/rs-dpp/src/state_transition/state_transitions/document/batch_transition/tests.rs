@@ -28,6 +28,10 @@ mod batch_transition_tests {
     use crate::state_transition::batch_transition::batched_transition::document_delete_transition::DocumentDeleteTransition;
     use crate::state_transition::batch_transition::batched_transition::document_purchase_transition::v0::DocumentPurchaseTransitionV0;
     use crate::state_transition::batch_transition::batched_transition::document_purchase_transition::DocumentPurchaseTransition;
+    use crate::state_transition::batch_transition::batched_transition::document_erase_transition::v0::DocumentEraseTransitionV0;
+    use crate::state_transition::batch_transition::batched_transition::document_replace_transition::v0::DocumentReplaceTransitionV0;
+    use crate::state_transition::batch_transition::batched_transition::document_transfer_transition::v0::DocumentTransferTransitionV0;
+    use crate::state_transition::batch_transition::batched_transition::document_update_price_transition::v0::DocumentUpdatePriceTransitionV0;
     use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
     use crate::state_transition::batch_transition::batched_transition::document_transition_action_type::{
         DocumentTransitionActionType, DocumentTransitionActionTypeGetter,
@@ -67,6 +71,10 @@ mod batch_transition_tests {
     use async_trait::async_trait;
     use platform_value::{BinaryData, Identifier};
     use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::document_type::accessors::DocumentTypeV1Setters;
+    use crate::data_contract::document_type::DocumentType;
+    use crate::tokens::token_amount_on_contract_token::DocumentActionTokenCost;
+    use crate::state_transition::StateTransitionSigningOptions;
     use crate::document::Document;
     use crate::tests::fixtures::get_dashpay_contract_fixture;
     use platform_version::version::PlatformVersion;
@@ -1882,6 +1890,147 @@ mod batch_transition_tests {
     }
 
     /// Every way to build a signed document action asks the payment about the key.
+    #[test]
+    fn should_hold_a_key_only_to_payments_of_actions_their_type_charges_for() {
+        let version = PlatformVersion::latest();
+        let high = high_authentication_key(version);
+        let contract =
+            get_dashpay_contract_fixture(None, 0, version.protocol_version).data_contract_owned();
+        let free = contract
+            .document_type_for_name("profile")
+            .expect("profile")
+            .to_owned_document_type();
+        let base = DocumentBaseTransition::V1(DocumentBaseTransitionV1 {
+            id: Identifier::new([1; 32]),
+            identity_contract_nonce: 1,
+            document_type_name: "profile".to_string(),
+            data_contract_id: contract.id(),
+            token_payment_info: Some(
+                TokenPaymentInfoV0 {
+                    payment_token_contract_id: Some(Identifier::new([9; 32])),
+                    ..Default::default()
+                }
+                .into(),
+            ),
+        });
+        let base = || base.clone();
+        let (revision, price, data) = (2, 1, BTreeMap::new());
+        type SetCost = fn(&mut DocumentType, Option<DocumentActionTokenCost>);
+        let deletion: SetCost = DocumentTypeV1Setters::set_document_deletion_token_cost;
+        // Each action, and the cost of its type that charges it
+        let actions: [(DocumentTransition, Option<SetCost>); 8] = [
+            (
+                DocumentTransition::Create(
+                    DocumentCreateTransitionV0 {
+                        base: base(),
+                        entropy: [0; 32],
+                        data: data.clone(),
+                        prefunded_voting_balance: None,
+                    }
+                    .into(),
+                ),
+                Some(DocumentTypeV1Setters::set_document_creation_token_cost),
+            ),
+            (
+                DocumentTransition::Replace(
+                    DocumentReplaceTransitionV0 {
+                        base: base(),
+                        revision,
+                        data: data.clone(),
+                    }
+                    .into(),
+                ),
+                Some(DocumentTypeV1Setters::set_document_replacement_token_cost),
+            ),
+            (
+                DocumentTransition::Delete(DocumentDeleteTransitionV0 { base: base() }.into()),
+                Some(deletion),
+            ),
+            (
+                DocumentTransition::IndexOnlyDelete(
+                    DocumentIndexOnlyDeleteTransitionV0 { base: base(), data }.into(),
+                ),
+                Some(deletion),
+            ),
+            (
+                DocumentTransition::Transfer(
+                    DocumentTransferTransitionV0 {
+                        base: base(),
+                        revision,
+                        recipient_owner_id: Identifier::new([8; 32]),
+                    }
+                    .into(),
+                ),
+                Some(DocumentTypeV1Setters::set_document_transfer_token_cost),
+            ),
+            (
+                DocumentTransition::UpdatePrice(
+                    DocumentUpdatePriceTransitionV0 {
+                        base: base(),
+                        revision,
+                        price,
+                    }
+                    .into(),
+                ),
+                Some(DocumentTypeV1Setters::set_document_price_update_token_cost),
+            ),
+            (
+                DocumentTransition::Purchase(
+                    DocumentPurchaseTransitionV0 {
+                        base: base(),
+                        revision,
+                        price,
+                    }
+                    .into(),
+                ),
+                Some(DocumentTypeV1Setters::set_document_purchase_token_cost),
+            ),
+            (
+                DocumentTransition::Erase(DocumentEraseTransitionV0 { base: base() }.into()),
+                None,
+            ),
+        ];
+        let all_costs: [SetCost; 6] = [
+            DocumentTypeV1Setters::set_document_creation_token_cost,
+            DocumentTypeV1Setters::set_document_replacement_token_cost,
+            deletion,
+            DocumentTypeV1Setters::set_document_transfer_token_cost,
+            DocumentTypeV1Setters::set_document_price_update_token_cost,
+            DocumentTypeV1Setters::set_document_purchase_token_cost,
+        ];
+        for (action, own_cost) in actions {
+            let case = action.to_string();
+            let batch: BatchTransition = make_batch_v1(vec![action.into()]).into();
+            let admits = |document_type: Option<&DocumentType>| {
+                batch
+                    .verify_token_payment_signing_key(
+                        &high,
+                        |contract_id, name| {
+                            assert_eq!((contract_id, name), (contract.id(), "profile"));
+                            document_type.map(DocumentType::as_ref)
+                        },
+                        StateTransitionSigningOptions::default(),
+                        version,
+                    )
+                    .is_ok()
+            };
+            assert!(admits(Some(&free)), "{case}: free");
+            assert!(!admits(None), "{case}: type not known");
+            // Charged for its own action, then for every other
+            let mut own = free.clone();
+            let mut others = free.clone();
+            for set_cost in all_costs {
+                set_cost(&mut others, Some(DocumentActionTokenCost::default()));
+            }
+            if let Some(set_cost) = own_cost {
+                set_cost(&mut own, Some(DocumentActionTokenCost::default()));
+                set_cost(&mut others, None);
+            }
+            assert_eq!(admits(Some(&own)), own_cost.is_none(), "{case}: charged");
+            assert!(admits(Some(&others)), "{case}: other actions charged");
+        }
+    }
+
     #[tokio::test]
     async fn should_not_build_a_payment_in_another_contracts_token_signed_below_critical() {
         let version = PlatformVersion::latest();

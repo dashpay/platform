@@ -625,6 +625,12 @@ where
         StateTransition::Batch(batch) => batch
             .verify_token_payment_signing_key(
                 key,
+                |contract_id, name| {
+                    contracts
+                        .get(&contract_id)?
+                        .document_type_for_name(name)
+                        .ok()
+                },
                 StateTransitionSigningOptions::default(),
                 platform_version,
             )
