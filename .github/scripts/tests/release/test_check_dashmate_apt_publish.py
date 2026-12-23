@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 SCRIPT = ROOT / 'scripts/release/check_dashmate_apt_publish.sh'
 TAG = 'v5.1.0-rc.2'
 # The bytes of the two debs the run verified, and their sha256s.

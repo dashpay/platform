@@ -1,5 +1,10 @@
 on:
   workflow_call:
+    inputs:
+      check-only:
+        description: Only check that the wasm-sdk library compiles, without running or building anything else
+        type: boolean
+        default: false
 
 # The browser SDK's quorum-key code paths only compile for wasm32: the `fetch`
 # proof transport, the browser timers, and `WasmVerifiedContext` going through
@@ -41,6 +46,7 @@ jobs:
 
       # Must match the `wasm-bindgen` version the crates pin.
       - name: Install wasm-bindgen-cli
+        if: ${{ !inputs.check-only }}
         run: cargo binstall wasm-bindgen-cli@0.2.108
 
       # `--lib --test '*'`: the library and integration tests only. The
@@ -48,9 +54,15 @@ jobs:
       # `refresh_checkpoints`, whose tests run with the crate's. `--nocapture`
       # keeps the logged proof-verification times in the job output.
       - name: Test rs-sdk-trusted-context-provider on wasm32
+        if: ${{ !inputs.check-only }}
         run: >-
           cargo test --locked -p rs-sdk-trusted-context-provider
           --target wasm32-unknown-unknown --lib --test '*' -- --nocapture
 
+      - name: Check the wasm-sdk library on wasm32
+        if: ${{ inputs.check-only }}
+        run: cargo check --locked -p wasm-sdk --target wasm32-unknown-unknown --lib
+
       - name: Test wasm-sdk on wasm32
+        if: ${{ !inputs.check-only }}
         run: cargo test --locked -p wasm-sdk --target wasm32-unknown-unknown --lib
