@@ -3696,7 +3696,7 @@ async fn should_hand_a_private_payment_s_pending_row_to_the_host_only_once_its_r
             refuse_record_saves(&path);
         }
         let transition = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
-            identifier(0x44),
+            SystemDataContract::Dashpay.id(),
             "privateContactRequest".to_string(),
             vec![BinaryData::new(vec![9; 589])],
             vec![action.clone(), action.clone()],
