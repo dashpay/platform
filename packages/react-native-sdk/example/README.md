@@ -527,4 +527,6 @@ dispatch can ask for the release profile. The Android profiles keep
 `panic = unwind`, so a debug assertion that fires fails its call instead of
 ending the app. The iOS job runs on the self-hosted macOS runner and builds
 the xcframework in the release profile: `dev-ios` aborts the app on a debug
-assertion.
+assertion. On a runner without CocoaPods it installs the versions pinned in
+`e2e/cocoapods/` with `e2e/install-cocoapods.sh`, which needs neither
+Homebrew nor administrator rights.
