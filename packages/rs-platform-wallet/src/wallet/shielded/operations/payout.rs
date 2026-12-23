@@ -258,10 +258,8 @@ where
         Ok((change, notes, total_input, exact_fee, reservation))
     }
     .await
-    .map_err(|error| match payout {
-        Payout::Transfer { .. } => error.before_dispatch(),
-        _ => error,
-    })?;
+    // Nothing is proved, signed or saved before this point, whatever the payout.
+    .map_err(PlatformWalletError::before_dispatch)?;
     info!(
         operation,
         account,
@@ -276,7 +274,8 @@ where
         let (spends, anchor, height) =
             extract_spends_and_cached_anchor(sdk, store, anchor_cache, &notes, expected_plan)
                 .await?;
-        ensure_version_unchanged(sdk, platform_version, expected_plan)?;
+        ensure_version_unchanged(sdk, platform_version, expected_plan)
+            .map_err(PlatformWalletError::before_dispatch)?;
         let root = anchor.to_bytes();
         let (transition, fee) = payout.build(
             spends,
