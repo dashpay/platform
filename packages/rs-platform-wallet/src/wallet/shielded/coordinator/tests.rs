@@ -2910,6 +2910,12 @@ async fn rekeyed_account_state_is_purged_on_reregister() {
             .unwrap();
         store.set_last_synced_note_index(id, 42).unwrap();
     }
+    // A Failed row the old persister refused is not sent to the replacement one.
+    coordinator
+        .undelivered_failed_rows
+        .lock()
+        .unwrap()
+        .insert((id, [0xC1; 32]));
 
     let rekeyed = fixtures::orchard_keys(&[0x99u8; 64], 0).viewing_keys();
     let mut views = BTreeMap::new();
@@ -2923,6 +2929,11 @@ async fn rekeyed_account_state_is_purged_on_reregister() {
     let store = coordinator.store().read().await;
     assert!(store.get_all_notes(id).unwrap().is_empty());
     assert_eq!(store.last_synced_note_index(id).unwrap(), 0);
+    assert!(coordinator
+        .undelivered_failed_rows
+        .lock()
+        .unwrap()
+        .is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -3295,9 +3306,10 @@ async fn release_stranded_spends_releases_pruned_and_retains_recorded() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A stranded reservation of an account purged or re-keyed since the pass took its epoch watch
-/// is neither released nor failed by that pass: what the store keeps of it may be the old
-/// key's, and its row must not reach the replacement persister.
+/// A stranded reservation of an account purged or re-keyed since the snapshot's watch was taken
+/// is not released by that pass: what the store keeps of it may be the old key's. (Its row is
+/// failed and delivered only after the release, through the same `pass_delivery` guard that
+/// `should_not_fail_a_pending_spend_of_an_account_purged_since_the_pass_began` covers.)
 #[tokio::test]
 async fn should_not_release_a_stranded_spend_of_an_account_purged_since_the_pass_began() {
     let dir = temp_dir("release_purged");

@@ -2621,6 +2621,9 @@ impl NetworkShieldedCoordinator {
     /// Send again each failed row whose Failed status the host refused, while the store still
     /// holds it Failed.
     async fn redeliver_failed_rows(&self, delivery: &PassDelivery<'_, '_>) {
+        // The store is read before the queue is taken, so no await sits between taking the
+        // queue and putting back what is not sent: a dropped pass loses none of it.
+        let store = self.store.read().await;
         let undelivered = std::mem::take(
             &mut *self
                 .undelivered_failed_rows
@@ -2630,7 +2633,6 @@ impl NetworkShieldedCoordinator {
         if undelivered.is_empty() {
             return;
         }
-        let store = self.store.read().await;
         for (id, entry_id) in undelivered {
             // A rewound scan (a purge drops the entry) is not this pass's to deliver: kept for
             // the next pass's watch.
