@@ -139,15 +139,19 @@ const MAX_SET_TIMEOUT_MS: u128 = i32::MAX as u128;
 
 /// Sleep for the given duration, wrapped to be Send-compatible.
 ///
-/// This uses [into_send] to convert the non-Send gloo_timers future into a Send future.
+/// This uses [into_send_cancel_on_drop] to convert the non-Send gloo_timers future into a Send
+/// future that stops when the caller stops waiting for it.
 ///
 /// The duration is capped at [MAX_SET_TIMEOUT_MS]. Durations come from callers as a count of
 /// milliseconds that a JavaScript caller chooses, so one past what `setTimeout` takes is reachable
 /// from the SDK's public API: `waitTimeoutMs: Number.MAX_SAFE_INTEGER` for "wait indefinitely" is
 /// the obvious way to arrive at one. Uncapped, such a duration panics inside the wasm module
-/// instead of sleeping, and a panic there leaves the whole module unusable, not just this call.
-/// Capping turns the longest sleeps into about 24.8 days, which no caller can tell from the
-/// unbounded wait they asked for, and never fires early.
+/// instead of sleeping, and that panic also leaves the client it was called on unusable.
+///
+/// A duration past the cap therefore elapses after about 24.8 days rather than when it asked to,
+/// and the timeout error built from it still names the duration the caller gave. Every caller that reaches a duration this long is asking for a wait with no real
+/// limit, so the difference is not one it can observe; a caller that needs a longer exact limit
+/// needs successive bounded timers instead.
 pub fn into_send_sleep(dur: Duration) -> BoxFuture<'static, ()> {
     let dur = if dur.as_millis() > MAX_SET_TIMEOUT_MS {
         Duration::from_millis(MAX_SET_TIMEOUT_MS as u64)
