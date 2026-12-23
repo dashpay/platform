@@ -76,7 +76,7 @@ use dpp::ProtocolError;
 use drive::util::test_helpers::setup_contract;
 use grovedb_commitment_tree::{Anchor, Builder, BundleType, DashMemo, Flags, NoteValue};
 use platform_version::version::mocks::{v7_test::TEST_PLATFORM_V7, v8_test::TEST_PLATFORM_V8};
-use platform_version::version::v16::PLATFORM_V16;
+use platform_version::version::v15::PLATFORM_V15;
 use simple_signer::signer::SimpleSigner;
 
 type Platform = TempPlatform<MockCoreRPCLike>;
@@ -105,7 +105,7 @@ fn commit_checked(
             .serialize_to_bytes()
             .unwrap()
     );
-    for version in [&PLATFORM_V16, &TEST_PLATFORM_V7] {
+    for version in [&PLATFORM_V15, &TEST_PLATFORM_V7] {
         assert!(ExecutionInput::from_split_form(&full, version).is_err());
         assert!(ExecutionInput::from_split_form(&pruned, version).is_err());
     }

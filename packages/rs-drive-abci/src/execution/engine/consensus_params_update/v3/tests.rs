@@ -70,13 +70,13 @@ fn should_build_valid_activation_params_for_every_network() {
         Network::Devnet,
         Network::Regtest,
     ] {
-        let params = activation_consensus_params(network, &TEST_PLATFORM_V8).unwrap();
-        validate_activation_params(&params, &TEST_PLATFORM_V8).unwrap();
+        let params = activation_consensus_params(network, PlatformVersion::latest()).unwrap();
+        validate_activation_params(&params, PlatformVersion::latest()).unwrap();
         let block = params.block.unwrap();
         let evidence = params.evidence.unwrap();
         assert_eq!(evidence.max_bytes, 0);
         assert!(evidence.max_bytes <= block.max_bytes);
-        assert!(block.max_witness_bytes > 0);
+        assert!(block.max_witness_bytes >= 112_004);
         assert!(block.witness_retention > 0);
         let validator = params.validator.as_ref().unwrap();
         assert!(!validator.pub_key_types.is_empty());
@@ -88,28 +88,105 @@ fn should_build_valid_activation_params_for_every_network() {
         if matches!(network, Network::Devnet | Network::Regtest) {
             assert_eq!(
                 params,
-                activation_consensus_params(Network::Mainnet, &TEST_PLATFORM_V8).unwrap()
+                activation_consensus_params(Network::Mainnet, PlatformVersion::latest()).unwrap()
             );
         }
     }
 }
 
 #[test]
-fn should_match_the_network_activation_hashes() {
-    for (network, expected) in [
+fn should_install_the_full_network_snapshot_on_upgrade_from_protocol_15_to_16() {
+    let v15 = PlatformVersion::get(15).unwrap();
+    let v16 = PlatformVersion::get(16).unwrap();
+    let seconds = |seconds| Some(Duration { seconds, nanos: 0 });
+    let half_second = Some(Duration {
+        seconds: 0,
+        nanos: 500_000_000,
+    });
+    // Dashmate base and testnet defaults, with Tenderdash heartbeat and silence.
+    for (network, precision, delay, propose, propose_delta, vote, vote_delta, hash) in [
         (
             Network::Mainnet,
-            "7f884de73fba10d1a2eaefe82a3ef08b5ae6989650e947d86da7fc66b35dfe07",
+            seconds(1),
+            70,
+            50,
+            5,
+            10,
+            seconds(1),
+            "b70bc006b06c08313954c2d19cc8e748b86d6e70cdae419ccdbec2f9cfd29e37",
         ),
         (
             Network::Testnet,
-            "376a1e92a7d42354a6cee843e6642caf66178549bc81fe675f7f42c2dbcb8217",
+            half_second,
+            32,
+            30,
+            1,
+            2,
+            half_second,
+            "5ed2b564420605f0159f08f75679e210366a13c2767048881de78bc58bf17930",
         ),
     ] {
-        let params = activation_consensus_params(network, &TEST_PLATFORM_V8).unwrap();
+        let platform = TestPlatformBuilder::new()
+            .with_config(PlatformConfig::default_for_network(network))
+            .build_with_mock_rpc();
+        let tx = platform.drive.grove.start_transaction();
+        let mut context = block_execution_context(platform.state.load().as_ref().clone());
+        let params = platform
+            .consensus_params_update(v15, &mut context, &tx, v16)
+            .unwrap()
+            .unwrap();
+        let expected = ConsensusParams {
+            block: Some(BlockParams {
+                max_bytes: 1_048_576,
+                max_gas: 57_631_392_000,
+                max_witness_bytes: 1_048_576,
+                witness_retention: 100_000,
+            }),
+            evidence: Some(EvidenceParams {
+                max_age_num_blocks: 100_000,
+                max_age_duration: seconds(172_800),
+                max_bytes: 0,
+            }),
+            validator: Some(ValidatorParams {
+                pub_key_types: vec!["bls12381".to_owned()],
+                voting_power_threshold: Some(0),
+            }),
+            version: Some(VersionParams {
+                consensus_version: 3,
+            }),
+            synchrony: Some(SynchronyParams {
+                precision,
+                message_delay: seconds(delay),
+            }),
+            timeout: Some(TimeoutParams {
+                propose: seconds(propose),
+                propose_delta: seconds(propose_delta),
+                vote: seconds(vote),
+                vote_delta,
+                proposer_heartbeat: seconds(1),
+                proposer_silence: seconds(5),
+            }),
+            abci: Some(AbciParams { recheck_tx: true }),
+        };
+        assert_eq!(params, expected, "{network:?}");
+        assert_eq!(context.consensus_params_record(), Some(&expected));
+        // Skipping the version that first installed zero evidence bytes must
+        // still install exactly the same complete snapshot.
+        for original in PLATFORM_VERSIONS.iter().filter(|v| v.protocol_version < 15) {
+            let mut skipped = block_execution_context(platform.state.load().as_ref().clone());
+            let update = platform
+                .consensus_params_update(original, &mut skipped, &tx, v16)
+                .unwrap();
+            assert_eq!(update.as_ref(), Some(&expected));
+            assert_eq!(skipped.consensus_params_record(), Some(&expected));
+        }
+        assert_eq!(
+            activation_consensus_params(network, &TEST_PLATFORM_V8).unwrap(),
+            expected
+        );
         assert_eq!(
             hex::encode(hashed_params_v2_hash(&params).unwrap()),
-            expected,
+            hash,
             "{network:?}"
         );
     }
@@ -147,7 +224,7 @@ fn should_return_the_network_consensus_params_at_activation_and_on_a_skipped_upg
     for next in [&TEST_PLATFORM_V8, &later] {
         let mut context = block_execution_context(platform.state.load().as_ref().clone());
         let update = platform
-            .consensus_params_update(PlatformVersion::latest(), &mut context, &tx, next)
+            .consensus_params_update(PlatformVersion::get(15).unwrap(), &mut context, &tx, next)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -183,6 +260,7 @@ fn should_keep_pre_activation_updates_legacy() {
     inactive.drive_abci.methods.engine.consensus_params_update = 3;
     for next in PLATFORM_VERSIONS
         .iter()
+        .filter(|version| version.protocol_version <= 15)
         .chain([&TEST_PLATFORM_V7, &inactive])
     {
         let update = platform
@@ -373,10 +451,10 @@ fn should_report_the_invalid_witness_limit_before_staging_activation() {
     let platform = platform();
     let tx = platform.drive.grove.start_transaction();
     let mut context = block_execution_context(platform.state.load().as_ref().clone());
-    let mut next = TEST_PLATFORM_V8;
+    let mut next = PlatformVersion::latest().clone();
     next.consensus.max_witness_bytes = 112_003;
     let error = platform
-        .consensus_params_update(PlatformVersion::latest(), &mut context, &tx, &next)
+        .consensus_params_update(PlatformVersion::get(15).unwrap(), &mut context, &tx, &next)
         .unwrap_err()
         .to_string();
     assert!(

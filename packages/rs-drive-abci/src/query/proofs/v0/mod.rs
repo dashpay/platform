@@ -105,7 +105,7 @@ mod tests {
                 )
                 .unwrap()
         };
-        for version in [PlatformVersion::latest(), &TEST_PLATFORM_V7] {
+        for version in [PlatformVersion::get(15).unwrap(), &TEST_PLATFORM_V7] {
             assert!(!query(&split.transaction, version).is_valid());
             assert!(query(&legacy, version).is_valid());
         }

@@ -1,5 +1,6 @@
 use super::{inactive_batch_error, CheckTxInput, CheckTxLevel, CheckTxResult};
 use crate::error::{execution::ExecutionError, Error};
+use crate::execution::platform_events::state_transition_processing::pair_decode_error::pair_decode_error;
 use crate::execution::platform_events::state_transition_processing::process_batch::{
     eligible, enabled,
 };
@@ -114,8 +115,7 @@ impl<C: CoreRPCLike> Platform<C> {
             }
             Err(ProtocolError::ConsensusError(error)) => return refuse(*error),
             Err(error) => {
-                let error: ConsensusError =
-                    SerializedObjectParsingError::new(error.to_string()).into();
+                let error = pair_decode_error(error);
                 if cache_failures && committed() {
                     verifier.reject_split(id, platform_version.protocol_version, error.clone());
                 }

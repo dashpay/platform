@@ -1996,7 +1996,7 @@ async fn should_resend_the_stored_split_pair_after_restart_without_a_signer() {
     let intent_id = saved.intent_id;
     let raw = saved.attempts[0].raw();
     let mut sdk = SdkBuilder::new_mock()
-        .with_initial_version(PlatformVersion::latest())
+        .with_initial_version(PlatformVersion::get(15).unwrap())
         .build()
         .unwrap();
     let network_at = batch_version().protocol_version;

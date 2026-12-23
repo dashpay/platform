@@ -414,7 +414,6 @@ mod tests {
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
     use dpp::block::block_info::BlockInfo;
-    use dpp::version::mocks::v8_test::TEST_PLATFORM_V8;
     use dpp::version::PlatformVersion;
     use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchStatus};
     use drive::error::{drive::DriveError, Error as StorageError};
@@ -682,7 +681,7 @@ mod tests {
         config.testing_configs.block_commit_signature_verification = false;
         let platform = TestPlatformBuilder::new()
             .with_config(config)
-            .with_latest_protocol_version()
+            .with_initial_protocol_version(15)
             .build_with_mock_rpc()
             .set_genesis_state();
         let app = FullAbciApplication::new(&platform.platform);
@@ -698,7 +697,7 @@ mod tests {
             .unwrap()
             .replace(proposal);
         let votes = &platform.drive.cache.protocol_versions_counter;
-        let next_version = TEST_PLATFORM_V8.protocol_version;
+        let next_version = PlatformVersion::latest().protocol_version;
         votes.write().set_block_cache_version_count(next_version, 1);
 
         let request =
@@ -714,12 +713,12 @@ mod tests {
 
     #[test]
     fn should_persist_only_the_finalized_consensus_params_record_across_restart() {
-        let version = &TEST_PLATFORM_V8;
+        let version = PlatformVersion::latest();
         let mut config = PlatformConfig::default_testnet();
         config.testing_configs.block_commit_signature_verification = false;
         let platform = TestPlatformBuilder::new()
             .with_config(config.clone())
-            .with_latest_protocol_version()
+            .with_initial_protocol_version(15)
             .build_with_mock_rpc()
             .set_genesis_state();
         let params = activation_consensus_params(config.network, version).unwrap();

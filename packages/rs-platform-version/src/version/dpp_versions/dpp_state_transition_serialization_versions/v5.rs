@@ -14,6 +14,11 @@ use versioned_feature_core::FeatureVersionBounds;
 
 pub const STATE_TRANSITION_SERIALIZATION_VERSIONS_V5: DPPStateTransitionSerializationVersions =
     DPPStateTransitionSerializationVersions {
+        split_form: Some(FeatureVersionBounds {
+            min_version: 0,
+            max_version: 0,
+            default_current_version: 0,
+        }),
         token_claim_to_pool_state_transition: FeatureVersionBounds {
             min_version: 0,
             max_version: 1,

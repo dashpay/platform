@@ -50,12 +50,11 @@ impl Drive {
 mod tests {
     use super::*;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
-    use dpp::version::mocks::v8_test::TEST_PLATFORM_V8;
     use dpp::version::PLATFORM_VERSIONS;
 
     #[test]
     fn should_only_persist_consensus_params_with_the_committed_transaction() {
-        let version = &TEST_PLATFORM_V8;
+        let version = PlatformVersion::latest();
         let drive = setup_drive_with_initial_state_structure(Some(version));
         let committed = || drive.fetch_consensus_params_bytes(None, version).unwrap();
         let root = || {
@@ -67,7 +66,10 @@ mod tests {
         };
         let before = root();
         let tx = drive.grove.start_transaction();
-        for legacy in PLATFORM_VERSIONS {
+        for legacy in PLATFORM_VERSIONS
+            .iter()
+            .filter(|v| v.protocol_version <= 15)
+        {
             assert!(matches!(
                 drive.store_consensus_params_bytes(b"legacy", &tx, legacy),
                 Err(Error::Drive(DriveError::VersionNotActive { .. }))

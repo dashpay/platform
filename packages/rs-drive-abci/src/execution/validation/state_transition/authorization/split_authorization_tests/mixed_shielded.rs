@@ -58,6 +58,7 @@ use dpp::ProtocolError;
 use dpp::version::DefaultForPlatformVersion;
 use drive::state_transition_action::StateTransitionAction;
 use grovedb_commitment_tree::{Anchor, Builder, BundleType, DashMemo, Flags, NoteValue};
+use platform_version::version::mocks::v9_test::TEST_PLATFORM_V9;
 use platform_version::version::{mocks::v7_test::TEST_PLATFORM_V7, v16::PLATFORM_V16};
 use rand::RngCore;
 use std::collections::BTreeMap;
@@ -93,7 +94,7 @@ fn mixed_pair(mut raw: RawStateTransition) -> (SplitStateTransitionV0, SplitStat
     assert_eq!(full.split_transaction_len().unwrap(), raw.transaction.len());
     let structure = full.state_transition().validate_structure(&PLATFORM_V16);
     assert!(structure.is_valid(), "{:?}", structure.errors);
-    for version in [&PLATFORM_V16, &TEST_PLATFORM_V7] {
+    for version in [PlatformVersion::get(15).unwrap(), &TEST_PLATFORM_V7] {
         for split in [&complete, &pruned] {
             assert_matches!(
                 ExecutionInput::from_split_form(split, version),
@@ -1047,7 +1048,7 @@ async fn should_only_meter_reads_on_legacy_shield_from_identity_nullifier_refusa
     };
     let ShieldFromIdentityTransition::V0(st) = transition;
     insert_nullifier_into_state(&mut p, &st.actions[0].nullifier);
-    for version in [&PLATFORM_V16, &TEST_PLATFORM_V7] {
+    for version in [&TEST_PLATFORM_V9, &TEST_PLATFORM_V7] {
         let state = state_at(&p, version.protocol_version);
         let platform_ref = PlatformRef {
             drive: &p.drive,

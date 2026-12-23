@@ -159,13 +159,8 @@ fn pair(contract_id: Identifier) -> IdentityContractPair {
 fn version() -> PlatformVersion {
     let mut version = PlatformVersion::latest().clone();
     version.system_limits.max_transitions_in_documents_batch = 6;
-    version
-        .dpp
-        .state_transition_serialization_versions
-        .split_form = TEST_PLATFORM_V8
-        .dpp
-        .state_transition_serialization_versions
-        .split_form;
+    // Keep both codecs available with the pre-activation policy for fallback and receipt tests.
+    version.consensus = PlatformVersion::get(15).unwrap().consensus.clone();
     version
 }
 
@@ -1427,6 +1422,7 @@ async fn should_return_a_single_item_outcome_from_the_latest_attempt() {
     let (key, signer) = signer();
     let mut intent = BatchBuilder::new(OWNER, u64::MAX)
         .with_item(mint(0, Some(OWNER)))
+        .with_verified_max_witness_bytes(0) // expect_batch_wait uses the legacy transaction ID
         .build(&sdk, &key, &signer, None)
         .await
         .unwrap();
@@ -1957,7 +1953,7 @@ async fn should_send_split_by_default_only_after_activation_and_keep_the_pair() 
     let sdk = sdk(0).await;
     let (key, signer) = signer();
     let mut version = version();
-    version.consensus = TEST_PLATFORM_V8.consensus.clone();
+    version.consensus = PlatformVersion::latest().consensus.clone();
     let mut intent = two(u64::MAX)
         .build_at(&sdk, &key, &signer, None, &version)
         .await
@@ -2013,7 +2009,7 @@ async fn should_sign_a_transfer_for_the_selected_form_and_bind_wait_to_transacti
         .unwrap();
     assert_eq!(legacy.form(), StateTransitionForm::Legacy);
     assert!(legacy.witness.is_none());
-    version.consensus = TEST_PLATFORM_V8.consensus.clone();
+    version.consensus = PlatformVersion::latest().consensus.clone();
     let split = sign_identity_transition(unsigned.clone(), &key, &signer, None, &version)
         .await
         .unwrap();
@@ -2140,7 +2136,7 @@ fn should_require_a_definite_matching_witness_refusal() {
 
 #[tokio::test]
 async fn should_broadcast_the_signed_transfer_and_wait_for_its_exact_id() {
-    for version in [PlatformVersion::latest(), &TEST_PLATFORM_V8] {
+    for version in [PlatformVersion::get(15).unwrap(), PlatformVersion::latest()] {
         let mut sdk = SdkBuilder::new_mock()
             .with_version(version)
             .build()
@@ -2566,14 +2562,16 @@ async fn should_check_single_signature_size_before_prompting_the_signer() {
 
 #[tokio::test]
 async fn should_discover_the_codec_before_replaying_a_retained_split_pair() {
+    let legacy = PlatformVersion::get(15).unwrap();
+    let active = PlatformVersion::latest();
     let (mut key, signer) = signer();
     key.set_purpose(Purpose::TRANSFER);
-    let raw = sign_identity_transition(unsigned_transfer(), &key, &signer, None, &TEST_PLATFORM_V8)
+    let raw = sign_identity_transition(unsigned_transfer(), &key, &signer, None, active)
         .await
         .unwrap();
     let request = raw.broadcast_request_for_state_transition().unwrap();
     // The replay waits at the version it discovers
-    let wait = default_wait_request(raw.id(), &TEST_PLATFORM_V8);
+    let wait = default_wait_request(raw.id(), active);
     enum Replay {
         Broadcast,
         Wait,
@@ -2581,12 +2579,12 @@ async fn should_discover_the_codec_before_replaying_a_retained_split_pair() {
     }
     for mode in [Replay::Broadcast, Replay::Wait, Replay::BroadcastAndWait] {
         let mut sdk = SdkBuilder::new_mock()
-            .with_initial_version(PlatformVersion::latest())
+            .with_initial_version(legacy)
             .build()
             .unwrap();
         expect_epoch_refresh(&mut sdk).await;
         sdk.mock()
-            .set_response_protocol_version(TEST_PLATFORM_V8.protocol_version);
+            .set_response_protocol_version(active.protocol_version);
         {
             let mut dapi = sdk.mock_dapi().lock().await;
             dapi.expect(&request, &Ok(response(BroadcastStateTransitionResponse {})))
@@ -2609,10 +2607,7 @@ async fn should_discover_the_codec_before_replaying_a_retained_split_pair() {
                     .unwrap_err();
             }
         }
-        assert_eq!(
-            sdk.protocol_version_number(),
-            TEST_PLATFORM_V8.protocol_version
-        );
+        assert_eq!(sdk.protocol_version_number(), active.protocol_version);
         let dapi = sdk.mock_dapi().lock().await;
         assert_eq!(
             dapi.request_count(&request),
@@ -2623,19 +2618,13 @@ async fn should_discover_the_codec_before_replaying_a_retained_split_pair() {
             usize::from(!matches!(mode, Replay::Broadcast))
         );
     }
-    let mut pinned = SdkBuilder::new_mock()
-        .with_version(PlatformVersion::latest())
-        .build()
-        .unwrap();
+    let mut pinned = SdkBuilder::new_mock().with_version(legacy).build().unwrap();
     expect_epoch_refresh(&mut pinned).await;
     pinned
         .mock()
-        .set_response_protocol_version(TEST_PLATFORM_V8.protocol_version);
+        .set_response_protocol_version(active.protocol_version);
     raw.broadcast(&pinned, None).await.unwrap_err();
-    assert_eq!(
-        pinned.protocol_version_number(),
-        PlatformVersion::latest().protocol_version
-    );
+    assert_eq!(pinned.protocol_version_number(), legacy.protocol_version);
     assert_eq!(pinned.mock_dapi().lock().await.request_count(&request), 0);
 }
 
@@ -2951,19 +2940,21 @@ async fn should_preserve_unconfirmed_indexed_batch_refusals() {
 
 #[tokio::test]
 async fn should_replay_after_a_proved_epoch_probe_even_when_confirmation_fails() {
+    let legacy = PlatformVersion::get(15).unwrap();
+    let active = PlatformVersion::latest();
     let mut sdk = SdkBuilder::new_mock()
-        .with_initial_version(PlatformVersion::latest())
+        .with_initial_version(legacy)
         .build()
         .unwrap();
     let (mut key, signer) = signer();
     key.set_purpose(Purpose::TRANSFER);
-    let raw = sign_identity_transition(unsigned_transfer(), &key, &signer, None, &TEST_PLATFORM_V8)
+    let raw = sign_identity_transition(unsigned_transfer(), &key, &signer, None, active)
         .await
         .unwrap();
 
     // Only the genesis probe has an answer. Its proved metadata suffices to
     // select the codec even though the current epoch cannot be confirmed.
-    let protocol_version = TEST_PLATFORM_V8.protocol_version;
+    let protocol_version = active.protocol_version;
     sdk.mock().set_response_protocol_version(protocol_version);
     sdk.mock()
         .expect_fetch(

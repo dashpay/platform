@@ -1065,7 +1065,7 @@ fn refusals_before_proving(version: &PlatformVersion) -> Vec<(&'static str, Prot
 
 #[test]
 fn should_refuse_a_protocol_version_without_the_split_form_before_proving() {
-    let errors = refusals_before_proving(PlatformVersion::latest());
+    let errors = refusals_before_proving(PlatformVersion::get(15).unwrap());
     assert_eq!(errors.len(), 4);
     for (label, error) in errors {
         assert!(

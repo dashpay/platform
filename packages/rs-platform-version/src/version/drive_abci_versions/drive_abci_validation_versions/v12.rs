@@ -11,6 +11,9 @@ use super::{
 ///
 /// - Identity credit withdrawal `transform_into_action` 2 charges for resolving the
 ///   destination, including on refusal. Only a valid withdrawal pays for signing.
+/// - The processor and CheckTx event builder separate authorization from execution.
+///   The identity, asset lock, address, added key and shielded bundle checks therefore
+///   consume authorization from the same source for legacy and split transactions.
 /// - `validate_emergency_switches`, `Some(0)` rather than `None`: a state transition that a
 ///   paused or switched-off emergency switch gates is refused without a fee, in check tx and
 ///   in a block.
@@ -29,7 +32,7 @@ use super::{
 ///   the identity already holds under another key id is refused with a fee
 ///   (`DuplicatedIdentityPublicKeyStateError`, 40206). Drive lists an identity once under such
 ///   a key's hash and cannot write it twice.
-/// - `validate_address_witnesses`, 1 rather than 0: a witness of a `P2pqkh` address that leaves
+/// - `validate_address_witnesses`, 2 rather than 0: a witness of a `P2pqkh` address that leaves
 ///   the public key out is verified with the key stored for the address, which is read before
 ///   the witnesses are verified. One for an address with no stored key, or naming another key
 ///   type than the stored key's, is refused without a fee, as a witness that does not verify
@@ -117,6 +120,9 @@ use super::{
 ///   DashPay v4 closes `privateContactRequest` this way.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
+        process_state_transition: 1,
+        state_transition_to_execution_event_for_check_tx: 1,
+        validate_shielded_proof: 3,
         validate_minimum_shielded_fee: 1,
         state_transitions: DriveAbciStateTransitionValidationVersions {
             identity_credit_withdrawal_state_transition:
@@ -126,6 +132,38 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                         .state_transitions
                         .identity_credit_withdrawal_state_transition
                 },
+            identity_create_state_transition: DriveAbciStateTransitionValidationVersion {
+                advanced_structure: Some(3),
+                transform_into_action: 1,
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .identity_create_state_transition
+            },
+            identity_top_up_state_transition: DriveAbciStateTransitionValidationVersion {
+                transform_into_action: 1,
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .identity_top_up_state_transition
+            },
+            address_funds_from_asset_lock: DriveAbciStateTransitionValidationVersion {
+                transform_into_action: 1,
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .address_funds_from_asset_lock
+            },
+            identity_create_from_addresses_state_transition:
+                DriveAbciStateTransitionValidationVersion {
+                    advanced_structure: Some(2),
+                    ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                        .state_transitions
+                        .identity_create_from_addresses_state_transition
+                },
+            shield_from_identity_state_transition: DriveAbciStateTransitionValidationVersion {
+                transform_into_action: 1,
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .shield_from_identity_state_transition
+            },
             unshield_state_transition: DriveAbciStateTransitionValidationVersion {
                 transform_into_action: 1,
                 ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
@@ -173,6 +211,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                     .common_validation_methods
             },
             identity_update_state_transition: DriveAbciStateTransitionValidationVersion {
+                advanced_structure: Some(2),
                 state: 2,
                 ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
                     .state_transitions
@@ -193,6 +232,15 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                     .masternode_vote_state_transition
             },
             batch_state_transition: DriveAbciDocumentsStateTransitionValidationVersions {
+                basic_structure: 1,
+                state: 1,
+                token_shield_transition_state_validation: 1,
+                token_unshield_transition_state_validation: 1,
+                token_shielded_transfer_transition_state_validation: 1,
+                token_mint_to_pool_transition_state_validation: 1,
+                token_burn_from_pool_transition_state_validation: 1,
+                token_claim_to_pool_transition_state_validation: 1,
+                token_direct_purchase_to_pool_transition_state_validation: 1,
                 identity_minimum_balance_pre_check: 2, // multi-item refusals are funded by the signer
                 revision: 1, // check the count before reading contract nonces
                 token_claim_to_pool_transition_structure_validation: 1, // bounds the signed amount of a version 1 claim
@@ -218,7 +266,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
         },
         validate_emergency_switches: Some(0),
         validate_large_withdrawal_total_credits: Some(0),
-        validate_address_witnesses: 1,
+        validate_address_witnesses: 2,
         event_constants: DriveAbciValidationConstants {
             shielded_unshield_address_storage_bytes: 246,
             ..DRIVE_ABCI_VALIDATION_VERSIONS_V11.event_constants

@@ -24,7 +24,6 @@ mod tests {
     use drive_abci::rpc::core::MockCoreRPCLike;
     use drive_abci::test::helpers::setup::TestPlatformBuilder;
     use drive_abci::test::helpers::withdrawals::untied_withdrawal_transaction_bytes;
-    use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
     use platform_version::version::PlatformVersion;
     use std::sync::Arc;
     use tenderdash_abci::proto::abci::response_process_proposal::ProposalStatus;
@@ -620,6 +619,7 @@ mod tests {
         let mut config = config();
         config.execution.epoch_time_length_s = 9;
         let mut platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(15)
             .with_config(config.clone())
             .build_with_mock_rpc();
         let outcome = run_chain_for_strategy(
@@ -633,7 +633,7 @@ mod tests {
         )
         .await;
         let app = &outcome.abci_app;
-        let version = &TEST_PLATFORM_V8;
+        let version = PlatformVersion::latest();
         let mut state = app.platform.state.load().as_ref().clone();
         let core_height = state.last_committed_core_height();
         state.set_next_epoch_protocol_version(version.protocol_version);
@@ -680,7 +680,8 @@ mod tests {
         let accepted = app.process_proposal(round_0.clone()).unwrap();
         assert_eq!(accepted.status, ProposalStatus::Accept as i32);
         assert_eq!(accepted.consensus_param_updates.as_ref(), Some(&expected));
-        let refused = proposal(&outcome, 1, core_height, ROUND_1_BLOCK);
+        let mut refused = proposal(&outcome, 1, core_height, ROUND_1_BLOCK);
+        refused.version.as_mut().unwrap().app = 15;
         reject(&outcome, &refused);
         assert_eq!(block_execution_context_round(&outcome), None);
         assert!(app

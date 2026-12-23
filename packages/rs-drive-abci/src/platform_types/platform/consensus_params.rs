@@ -2,6 +2,9 @@ use dpp::version::PlatformVersion;
 use tenderdash_abci::consensus_params::hashed_params_v2_hash;
 use tenderdash_abci::proto::types::ConsensusParams;
 
+/// Tenderdash consensus v3 reserves 1 MiB of the 100 MiB ABCI message for framing.
+const MAX_COMBINED_BLOCK_AND_WITNESS_BYTES: i64 = 99 * 1024 * 1024;
+
 /// Allow one maximum-size transition plus the witness entry tag and length prefix.
 fn min_max_witness_bytes(platform_version: &PlatformVersion) -> Result<i64, String> {
     let limits = &platform_version.system_limits;
@@ -32,6 +35,7 @@ pub(crate) fn validate_activation_params(
     }
     let block = params.block.ok_or("block must be stated")?;
     for (name, value) in [
+        ("max_bytes", block.max_bytes),
         ("max_witness_bytes", block.max_witness_bytes),
         ("witness_retention", block.witness_retention),
     ] {
@@ -44,6 +48,11 @@ pub(crate) fn validate_activation_params(
         return Err(format!(
             "block.max_witness_bytes must be at least {minimum} (got {})",
             block.max_witness_bytes
+        ));
+    }
+    if block.max_bytes > MAX_COMBINED_BLOCK_AND_WITNESS_BYTES - block.max_witness_bytes {
+        return Err(format!(
+            "block.max_bytes and block.max_witness_bytes together exceed {MAX_COMBINED_BLOCK_AND_WITNESS_BYTES} bytes"
         ));
     }
     validate_consensus_params_record(params)
@@ -136,6 +145,24 @@ mod tests {
         params.validator.as_mut().unwrap().voting_power_threshold = None;
         assert_eq!(hashed_params_v2_hash(&params).unwrap(), hash);
         assert_invalid(&params);
+    }
+
+    #[test]
+    fn should_bound_the_combined_block_and_witness_size_at_activation() {
+        let mut params = complete_consensus_params(0);
+        params.block.as_mut().unwrap().max_witness_bytes = 1_048_576;
+        for (size, valid) in [
+            (0, false),
+            (98 * 1_048_576, true),
+            (98 * 1_048_576 + 1, false),
+            (i64::MAX, false),
+        ] {
+            params.block.as_mut().unwrap().max_bytes = size;
+            assert_eq!(
+                validate_activation_params(&params, PlatformVersion::latest()).is_ok(),
+                valid
+            );
+        }
     }
 
     #[test]

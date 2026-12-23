@@ -44,7 +44,7 @@ use dpp::tests::utils::{high_s_twin, uncompressed_header_twin};
 use dpp::version::DefaultForPlatformVersion;
 use dpp::withdrawal::Pooling;
 use dpp::ProtocolError;
-use platform_version::version::{mocks::v7_test::TEST_PLATFORM_V7, v16::PLATFORM_V16};
+use platform_version::version::{mocks::v7_test::TEST_PLATFORM_V7, v15::PLATFORM_V15};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn decoded_pair(mut raw: RawStateTransition) -> (SplitStateTransitionV0, SplitStateTransitionV0) {
@@ -578,7 +578,7 @@ async fn should_bind_the_split_address_message_and_declarations_and_keep_legacy_
     let mut other = transition.clone();
     other.set_user_fee_increase(1);
     assert!(!authorize(&complete, &other, declarations, len));
-    for version in [&PLATFORM_V16, &TEST_PLATFORM_V7] {
+    for version in [&PLATFORM_V15, &TEST_PLATFORM_V7] {
         assert!(ExecutionInput::from_split_form(&complete, version).is_err());
         assert!(ExecutionInput::from_split_form(&pruned, version).is_err());
         assert!(raw.decode(None, version).is_err());

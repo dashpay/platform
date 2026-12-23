@@ -318,7 +318,7 @@ async fn should_leave_both_identity_fields_unchanged_on_error() {
             &sk,
             None::<GetDataContractSecurityLevelRequirementFn>,
             Default::default(),
-            PlatformVersion::latest()
+            PlatformVersion::get(15).unwrap()
         )
         .is_err());
     assert_eq!(st, original);

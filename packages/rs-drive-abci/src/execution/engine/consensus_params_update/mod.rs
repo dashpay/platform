@@ -133,7 +133,6 @@ mod tests {
             (1, 1, 3, "220408011001"),
             (3, 4, 5, "220408041001"),
             (14, 15, 5, "120a08a08d0612040880c60a2204080f1002"),
-            (15, 16, 5, "220408101002"),
         ] {
             let expected =
                 ConsensusParams::decode(hex::decode(legacy).unwrap().as_slice()).unwrap();
@@ -669,59 +668,36 @@ mod evidence_policy_tests {
         })
     }
 
-    /// Protocol version 15 installs the zero evidence byte budget: an upgrade into it, or one
-    /// that skips from below it to any later version, carries the full policy.
+    /// Protocol version 15 installs the zero evidence byte budget, including
+    /// when upgrading from a version earlier than 14.
     #[test]
     fn should_install_zero_evidence_bytes_on_activation_and_skipped_upgrades() {
-        let latest = PlatformVersion::latest();
-        for target in [PlatformVersion::get(15).unwrap(), latest] {
-            for original in 1..15 {
-                for network in [
-                    Network::Mainnet,
-                    Network::Testnet,
-                    Network::Regtest,
-                    Network::Devnet,
-                ] {
-                    let response = consensus_params_update(
-                        network,
-                        PlatformVersion::get(original).unwrap(),
-                        target,
-                        &epoch_info(true, 20),
-                    )
-                    .unwrap()
-                    .expect("activation update");
-                    let evidence = response
-                        .evidence
-                        .expect("explicit evidence policy on activation");
-                    assert_eq!(evidence.max_bytes, 0);
-                    assert_eq!(evidence.max_age_num_blocks, 100_000);
-                    let duration = evidence.max_age_duration.expect("positive evidence age");
-                    assert_eq!((duration.seconds, duration.nanos), (172_800, 0));
-                    let version = response.version.unwrap();
-                    assert_eq!(version.consensus_version, 2);
-                }
-            }
-        }
-    }
-
-    /// Protocol version 16 keeps protocol version 15's evidence policy and Tenderdash
-    /// consensus version. The version group is still emitted on the upgrade.
-    #[test]
-    fn should_preserve_the_version_group_on_upgrade_from_protocol_version_15_to_16() {
-        let v15 = PlatformVersion::get(15).unwrap();
-        let v16 = PlatformVersion::get(16).unwrap();
-        for network in [
-            Network::Mainnet,
-            Network::Testnet,
-            Network::Regtest,
-            Network::Devnet,
-        ] {
-            let response = consensus_params_update(network, v15, v16, &epoch_info(true, 20))
+        let target = PlatformVersion::get(15).unwrap();
+        for original in 1..15 {
+            for network in [
+                Network::Mainnet,
+                Network::Testnet,
+                Network::Regtest,
+                Network::Devnet,
+            ] {
+                let response = consensus_params_update(
+                    network,
+                    PlatformVersion::get(original).unwrap(),
+                    target,
+                    &epoch_info(true, 20),
+                )
                 .unwrap()
-                .expect("upgrade update");
-            assert!(response.evidence.is_none(), "{network:?}: {response:?}");
-            let version = response.version.expect("version update");
-            assert_eq!(version.consensus_version, 2);
+                .expect("activation update");
+                let evidence = response
+                    .evidence
+                    .expect("explicit evidence policy on activation");
+                assert_eq!(evidence.max_bytes, 0);
+                assert_eq!(evidence.max_age_num_blocks, 100_000);
+                let duration = evidence.max_age_duration.expect("positive evidence age");
+                assert_eq!((duration.seconds, duration.nanos), (172_800, 0));
+                let version = response.version.unwrap();
+                assert_eq!(version.consensus_version, 2);
+            }
         }
     }
 
@@ -819,12 +795,12 @@ mod evidence_policy_tests {
 
     #[test]
     fn should_not_repeat_evidence_update_after_activation() {
-        let latest = PlatformVersion::latest();
+        let v15 = PlatformVersion::get(15).unwrap();
         for is_epoch_change in [false, true] {
             assert!(consensus_params_update(
                 Network::Regtest,
-                latest,
-                latest,
+                v15,
+                v15,
                 &epoch_info(is_epoch_change, 20)
             )
             .unwrap()
@@ -837,7 +813,7 @@ mod evidence_policy_tests {
         let response = consensus_params_update(
             Network::Regtest,
             PlatformVersion::get(14).unwrap(),
-            PlatformVersion::latest(),
+            PlatformVersion::get(15).unwrap(),
             &epoch_info(true, 20),
         )
         .unwrap()
@@ -859,7 +835,7 @@ mod evidence_policy_tests {
             let params = consensus_params_update(
                 network,
                 PlatformVersion::get(14).unwrap(),
-                PlatformVersion::latest(),
+                PlatformVersion::get(15).unwrap(),
                 &epoch_info(true, epoch),
             )
             .unwrap()
@@ -878,8 +854,8 @@ mod evidence_policy_tests {
             );
             let params = consensus_params_update(
                 network,
-                PlatformVersion::latest(),
-                PlatformVersion::latest(),
+                PlatformVersion::get(15).unwrap(),
+                PlatformVersion::get(15).unwrap(),
                 &epoch_info(true, epoch),
             )
             .unwrap()
@@ -891,8 +867,8 @@ mod evidence_policy_tests {
 
     #[test]
     fn should_compare_the_complete_evidence_policy_without_repeating_unchanged_policy() {
-        let latest = PlatformVersion::latest();
-        let mut original = latest.clone();
+        let v15 = PlatformVersion::get(15).unwrap();
+        let mut original = v15.clone();
         original
             .consensus
             .evidence
@@ -900,15 +876,15 @@ mod evidence_policy_tests {
             .unwrap()
             .max_age_num_blocks += 1;
         let params =
-            consensus_params_update(Network::Regtest, &original, latest, &epoch_info(false, 20))
+            consensus_params_update(Network::Regtest, &original, v15, &epoch_info(false, 20))
                 .unwrap()
                 .expect("age policy change needs update");
         assert_eq!(params.evidence.unwrap().max_age_num_blocks, 100_000);
 
-        original = latest.clone();
+        original = v15.clone();
         original.protocol_version -= 1;
         let params =
-            consensus_params_update(Network::Regtest, &original, latest, &epoch_info(true, 20))
+            consensus_params_update(Network::Regtest, &original, v15, &epoch_info(true, 20))
                 .unwrap()
                 .expect("version change needs update");
         assert!(

@@ -15,11 +15,13 @@ use crate::version::drive_versions::drive_state_transition_method_versions::{
 /// replace when that is not the document's owner.
 /// `private_document_create_from_shielded_pool_transition` 1 appends to every store a private
 /// document create of version 1 names, in its order, where generation 0 appends to the one
-/// store a transition of version 0 names. Every other selector matches v5.
+/// store a transition of version 0 names. Pool mints and burns use the signed actions digest.
 pub const DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6: DriveStateTransitionMethodVersions =
     DriveStateTransitionMethodVersions {
         convert_to_high_level_operations:
             DriveStateTransitionActionConvertToHighLevelOperationsMethodVersions {
+                token_mint_to_pool_transition: 1,
+                token_burn_from_pool_transition: 1,
                 document_replace_transition: 1, // changed: written in the stored owner's name
                 document_update_price_transition: 2, // changed: written in the owner's name
                 private_document_create_from_shielded_pool_transition: 1, // changed: appends to every store a transition of version 1 names
