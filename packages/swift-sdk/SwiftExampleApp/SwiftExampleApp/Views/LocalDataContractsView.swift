@@ -186,8 +186,6 @@ struct LoadDataContractView: View {
     @Environment(\.modelContext) private var modelContext
     @Binding var isLoading: Bool
 
-    @Query private var existingContracts: [PersistentDataContract]
-
     @State private var loadMode: LoadMode = .contractId
     /// Free-form input; semantics depend on `loadMode`. Either a
     /// base58 contract id (contractId mode) or a base58 token id
@@ -476,12 +474,11 @@ struct LoadDataContractView: View {
     /// flips it back to false on every exit path; downstream logic
     /// is identical regardless of how we obtained `contractIdString`.
     ///
-    /// The actual fetch / parse / persist work lives in
-    /// `ContractDownloader.downloadAndPersistContract` so the
-    /// search-bar tap-to-add path in `ContractsTabView` can reuse the
-    /// exact same pipeline. This wrapper is the modal-sheet-specific
-    /// glue: input validation, `isLoading` + `errorMessage` UI state,
-    /// the "already saved" toast, and `fetchedContract` preview.
+    /// The fetch and the save are `SDK.saveDataContract`, as for the
+    /// search bar in `ContractsTabView`. This wrapper is the
+    /// modal-sheet-specific glue: input validation, `isLoading` +
+    /// `errorMessage` UI state, the "already saved" toast, and
+    /// `fetchedContract` preview.
     private func loadContract(contractIdString: String) async {
         guard let sdk = platformState.sdk else {
             // Match the empty-input branch below: bounce the error
@@ -509,14 +506,7 @@ struct LoadDataContractView: View {
         print("🔵 Attempting to load contract with ID: \(trimmedId)")
 
         do {
-            let result = try await ContractDownloader.downloadAndPersistContract(
-                contractId: trimmedId,
-                suggestedName: contractName,
-                sdk: sdk,
-                modelContext: modelContext,
-                network: platformState.currentNetwork,
-                existingContracts: existingContracts
-            )
+            let saved = try await sdk.saveDataContract(id: trimmedId, name: contractName, in: modelContext)
 
             // Best-effort preview of the parsed contract for the
             // sheet's "Fetched Contract" section. The persistent row
@@ -524,34 +514,27 @@ struct LoadDataContractView: View {
             // the raw JSON dictionary.
             await MainActor.run {
                 fetchedContract = (try? JSONSerialization.jsonObject(
-                    with: result.contract.serializedContract
+                    with: saved.contract.serializedContract
                 )) as? [String: Any]
             }
 
-            if result.alreadyExisted {
+            switch saved.change {
+            case .added, .updated:
+                print("✅ Contract fetched and persisted successfully")
+                await MainActor.run {
+                    isLoading = false
+                    dismiss()
+                }
+            case .unchanged, .keptNewer:
                 await MainActor.run {
                     errorMessage = "This contract is already saved locally"
                     showError = true
                     isLoading = false
                 }
-                return
             }
-
-            print("✅ Contract fetched and persisted successfully")
+        } catch SDKError.notFound {
             await MainActor.run {
-                isLoading = false
-                dismiss()
-            }
-        } catch let downloadError as ContractDownloadError {
-            await MainActor.run {
-                switch downloadError {
-                case .notFound:
-                    errorMessage = "Contract not found on \(platformState.currentNetwork.displayName). This contract may exist on a different network or the ID may be incorrect."
-                case .invalidContractId:
-                    errorMessage = "Please enter a valid contract ID"
-                case .fetchFailed(let msg):
-                    errorMessage = "Failed to load contract: \(msg)"
-                }
+                errorMessage = "Contract not found on \(platformState.currentNetwork.displayName). This contract may exist on a different network or the ID may be incorrect."
                 showError = true
                 isLoading = false
             }

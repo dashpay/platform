@@ -1751,11 +1751,12 @@ class PlatformWalletManager(
             // verify the Keystore-resolved seed binds to this wallet and
             // drain any deferred contact-crypto. Best-effort, per wallet —
             // this call is LOAD-BEARING for DashPay recovery: the deferred
-            // contact-crypto queue is in-memory only (rebuilt by the sweep,
-            // cleared by the drain), so recovery is self-healing ONLY when
-            // every launch runs load → unlock → sweep. A banner-triggered
-            // unlock alone would leave contacts half-established after each
-            // process restart. Mirrors Swift `loadFromPersistor`.
+            // contact-crypto queue is in-memory only. The load just queued
+            // the accounts missing for the restored contacts, and this drain
+            // builds them, so the Core sync watches what those contacts pay
+            // to. A contact the sweep finds later is queued then, and waits
+            // for the next unlock or signer-present DashPay action. Mirrors
+            // Swift `loadFromPersistor`.
             try {
                 unlockWalletFromKeystore(managed)
             } catch (_: Exception) {
@@ -1806,6 +1807,40 @@ class PlatformWalletManager(
             ?: throw DashSdkError.NotFound("wallet ${walletId.toHex()} is not loaded")
         val blob = mapNativeErrors {
             AddressPrivateKeyNative.revealCoreAddressPrivateKey(
+                wallet.handle,
+                mnemonicResolverHandle,
+                address,
+            )
+        }
+        CoreAddressPrivateKey.decodeAndWipe(blob)
+    }
+
+    /**
+     * Reveal the private key of [address] at the path
+     * [ManagedPlatformWallet.findBip44AddressPath] finds in the wallet
+     * [walletId], as hex and WIF. Port of Swift's
+     * `ManagedPlatformWallet.bip44AddressPrivateKey(address:storage:)`
+     * (`SwiftDashSDK/PlatformWallet/ManagedPlatformWallet.swift`), bridging `platform_wallet_bip44_address_private_key`.
+     *
+     * Unlike [coreAddressPrivateKey], the address need not be one the wallet
+     * tracks: Rust scans BIP-44 account 0 for it. The key source, the resolver
+     * borrow, the teardown gate, device authentication and clearing the result
+     * are as for [coreAddressPrivateKey].
+     *
+     * @throws org.dashfoundation.dashsdk.errors.DashSdkError.NotFound when no
+     *   wallet with [walletId] is loaded in this manager; the
+     *   [org.dashfoundation.dashsdk.errors.DashSdkError] Rust reports when the
+     *   scan does not reach [address], the wallet has no BIP-44 account 0, or
+     *   the derive fails.
+     */
+    suspend fun bip44AddressPrivateKey(
+        walletId: ByteArray,
+        address: String,
+    ): CoreAddressPrivateKey = teardownGate.opWithCleanupOnCancellation(cleanup = { it.clear() }) {
+        val wallet = wallet(forWalletId = walletId)
+            ?: throw DashSdkError.NotFound("wallet ${walletId.toHex()} is not loaded")
+        val blob = mapNativeErrors {
+            AddressPrivateKeyNative.revealBip44AddressPrivateKey(
                 wallet.handle,
                 mnemonicResolverHandle,
                 address,
