@@ -21,6 +21,7 @@ import type { DpnsUsername } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Section, TextField } from '../../components/fields';
 import { numberArg, optionalText, requiredNumberArg } from '../../inputs';
+import { useNavigation } from '../../navigation/Navigator';
 import { useSession } from '../../session';
 import { Rows, shortId } from './Rows';
 
@@ -33,6 +34,7 @@ function usernameRows(rows: DpnsUsername[] | undefined) {
 
 export function DpnsQueriesScreen() {
   const { managerId } = useSession();
+  const { push } = useNavigation();
 
   const [usernamesIdentityId, setUsernamesIdentityId] = useState('');
   const [usernamesLimit, setUsernamesLimit] = useState('');
@@ -121,7 +123,7 @@ export function DpnsQueriesScreen() {
 
       <Action
         call="dpnsGetAllContestedUsernames"
-        note="Uses managerId."
+        note="Uses managerId. Tap a label for its contest and votes."
         run={() =>
           dpnsGetAllContestedUsernames(managerId, requiredNumberArg(contestedLimit), optionalText(contestedStartAfter))
         }
@@ -142,7 +144,10 @@ export function DpnsQueriesScreen() {
         <Rows
           testID="dpnsGetAllContestedUsernames"
           empty="No contested names."
-          rows={contestedLabels?.map(label => ({ title: label }))}
+          rows={contestedLabels?.map(label => ({
+            title: label,
+            onPress: () => push('contestDetail', { label }),
+          }))}
         />
       </Action>
 

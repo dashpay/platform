@@ -1033,6 +1033,22 @@ impl MemoryRows {
         row.body = record.encode();
     }
 
+    /// Make every gate of the stored row `id` one of a kind no build knows,
+    /// in its body and in its gate keys: as a later build would have
+    /// written a row that holds a resource this build has no name for.
+    pub(crate) fn set_unknown_gate_kind(&self, id: [u8; 16]) {
+        let mut rows = self.rows();
+        let row = rows
+            .iter_mut()
+            .find(|row| row.id == id)
+            .expect("the row is stored");
+        let mut record = RawRecord::decode(&row.body).expect("a body");
+        for (kind, _) in &mut record.gates {
+            *kind = 200;
+        }
+        *row = record.row();
+    }
+
     /// Change a byte of the first attempt's bytes in the stored row `id`,
     /// leaving the hash stored with them: as a damaged row reads.
     pub(crate) fn damage_attempt(&self, id: [u8; 16]) {

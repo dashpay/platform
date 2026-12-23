@@ -10,6 +10,7 @@
 #![allow(clippy::large_enum_variant)]
 
 pub mod address_private_key;
+pub mod app_transition;
 pub mod asset_lock;
 pub mod asset_lock_persistence;
 pub mod batch;
@@ -58,6 +59,7 @@ pub mod identity_registration_funded_with_signer;
 pub mod identity_registration_with_signer;
 pub mod identity_removal;
 pub mod identity_sync;
+pub mod identity_temporary_key_bounds;
 pub mod identity_top_up;
 pub mod identity_transfer;
 pub mod identity_update;

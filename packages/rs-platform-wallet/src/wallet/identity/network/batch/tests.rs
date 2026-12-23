@@ -1,5 +1,5 @@
 use super::super::test_versions::batch_version;
-use super::super::signing_key::tests::wallet_with_identity_on;
+use crate::test_support::signing::wallet_with_identity_on;
 use super::submit::BatchKeyRequirement;
 use super::*;
 use crate::error::{PaymentDelivery, PlatformWalletError};

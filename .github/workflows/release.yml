@@ -427,7 +427,7 @@ jobs:
   # leg, could start only after the slowest Linux build. The one-entry matrix
   # gives the jobs the leg names that the checksums job and
   # scripts/release/sign_dashmate_checksums.sh look for, and keeps the steps
-  # identical; .github/scripts/tests/test_dashmate_release_checksums.py checks
+  # identical; .github/scripts/tests/release/test_dashmate_release_checksums.py checks
   # that the copies stay the same.
   build-dashmate-macos:
     name: Build Dashmate packages

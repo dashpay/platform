@@ -22,23 +22,21 @@ use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::{StateTransition, StateTransitionEstimatedFeeValidation};
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::{Mnemonic, Network};
 
 use super::{
     top_up_fee_for_inputs, top_up_fee_for_selection, top_up_intent_key, top_up_size_for_inputs,
 };
 use crate::error::PlatformWalletError;
-use crate::events::{EventHandler, PlatformEventHandler};
 use crate::outbox::kind::{AddressTopUp, OperationKind};
 use crate::outbox::record::Gate;
+use crate::test_support::scenario::WalletScenario;
 use crate::test_support::P2pqkhStoringTestPersister;
-use crate::wallet::persister::NoPlatformPersistence;
 use crate::wallet::platform_addresses::version_charging_archive_fee;
 use crate::wallet::platform_addresses::{
     P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhSeedSigner, DEFAULT_P2PQKH_KEY_TYPE,
 };
-use crate::{PaymentDelivery, PlatformWallet, PlatformWalletManager};
+use crate::{PaymentDelivery, PlatformWallet};
 
 const AMOUNT: Credits = 100_000_000;
 const TARGET: [u8; 32] = [9; 32];
@@ -334,10 +332,6 @@ impl Signer<PlatformAddress> for SignsP2pkh {
     }
 }
 
-struct NoopEvents;
-impl EventHandler for NoopEvents {}
-impl PlatformEventHandler for NoopEvents {}
-
 /// A wallet with the default accounts on a mock SDK that knows the identity [`TARGET`] and
 /// holds `balance` on the first platform address of account 0, nothing on the others; and
 /// that address. The SDK answers no broadcast.
@@ -351,20 +345,7 @@ async fn wallet_with(balance: Credits) -> (Arc<PlatformWallet>, PlatformAddress,
         })
         .build()
         .unwrap();
-    let manager = Arc::new(PlatformWalletManager::new(
-        Arc::new(sdk.clone()),
-        Arc::new(NoPlatformPersistence),
-        Arc::new(NoopEvents),
-    ));
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &[42; 64],
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let (_manager, wallet) = WalletScenario::on(sdk.clone()).seed([42; 64]).build().await;
     let candidates = wallet.platform().candidate_address_set(0).await.unwrap();
     let funded = *candidates.first().expect("the account has addresses");
     let info = |address: PlatformAddress| {
@@ -554,20 +535,11 @@ async fn should_sign_a_top_up_from_a_p2pqkh_address_the_signer_can_sign_for() {
     let seed = Mnemonic::from_phrase(MNEMONIC)
         .expect("valid mnemonic")
         .to_seed("");
-    let manager = Arc::new(PlatformWalletManager::new(
-        Arc::new(sdk.clone()),
-        Arc::new(P2pqkhStoringTestPersister),
-        Arc::new(NoopEvents),
-    ));
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let (_manager, wallet) = WalletScenario::on(sdk.clone())
+        .persisting_to(Arc::new(P2pqkhStoringTestPersister))
+        .seed(*seed)
+        .build()
+        .await;
     let mut post_quantum: BTreeSet<PlatformAddress> = wallet
         .platform()
         .p2pqkh_addresses()
@@ -640,23 +612,10 @@ async fn should_refuse_an_automatic_top_up_with_no_fee_reserve_named() {
         .with_version(PlatformVersion::latest())
         .build()
         .unwrap();
-    let manager = Arc::new(PlatformWalletManager::new(
-        Arc::new(sdk),
-        Arc::new(NoPlatformPersistence),
-        Arc::new(NoopEvents),
-    ));
     let seed = Mnemonic::from_phrase(MNEMONIC)
         .expect("valid mnemonic")
         .to_seed("");
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let (_manager, wallet) = WalletScenario::on(sdk).seed(*seed).build().await;
     let signer = SignsP2pkh::default();
 
     let error = wallet

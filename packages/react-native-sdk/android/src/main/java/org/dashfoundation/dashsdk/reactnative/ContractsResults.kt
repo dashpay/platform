@@ -25,6 +25,7 @@ import org.dashfoundation.dashsdk.moderation.ContractTeamActionSignature
 import org.dashfoundation.dashsdk.moderation.ContractTeamActionsPage
 import org.dashfoundation.dashsdk.moderation.ContractWarning
 import org.dashfoundation.dashsdk.moderation.ModeratedContractUser
+import org.dashfoundation.dashsdk.persistence.SavedDataContract
 import org.dashfoundation.dashsdk.queries.ContractWithSerialization
 import org.dashfoundation.dashsdk.queries.DocumentLifecycle
 import org.dashfoundation.dashsdk.queries.DocumentLifecycleState
@@ -50,6 +51,14 @@ internal object ContractsResults {
     fun withSerialization(contract: ContractWithSerialization): Map<String, Any?> = mapOf(
         "json" to contract.json,
         "serialization" to contract.binarySerialization?.let(Marshal::hex),
+    )
+
+    /** `SavedDataContract`, read from the stored row. */
+    fun saved(saved: SavedDataContract): Map<String, Any?> = mapOf(
+        "contractId" to Marshal.hex(saved.contract.id),
+        "name" to saved.contract.name,
+        "version" to saved.contract.version,
+        "change" to saved.change.wireName,
     )
 
     /** A JSON array of strings, as the Kotlin SDK's `pathJson` and `keysJson` take it. */

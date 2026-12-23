@@ -55,7 +55,8 @@ use super::{
 ///   transaction of one in the split form. A refusal of the check stays without a fee.
 /// - `data_contract_reference_validation`, 1 rather than 0: contract create and update also
 ///   check the leaves of the contract's shared roles (`config.roles`) against state, as they
-///   check the `refersTo` declarations of its document types.
+///   check the `refersTo` declarations of its document types. For local and foreign
+///   references the unique index must cover every `findBy` key, each a stored value.
 /// - the batch `revision`, 1 rather than 0: check the item cap before reading any nonces
 ///   and validate each contract nonce against the window accepted by the Drive merge.
 /// - the batch `document_reference_validation`, 2 rather than 1: a document write is checked
@@ -261,7 +262,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                     .state_transitions
                     .batch_state_transition
             },
-            data_contract_reference_validation: 1, // also checks the leaves of shared roles
+            data_contract_reference_validation: 1, // shared role leaves and findBy index coverage
             ..DRIVE_ABCI_VALIDATION_VERSIONS_V11.state_transitions
         },
         validate_emergency_switches: Some(0),

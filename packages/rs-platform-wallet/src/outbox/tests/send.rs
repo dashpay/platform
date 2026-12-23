@@ -5,12 +5,21 @@ use std::sync::Arc;
 
 use dpp::serialization::PlatformSerializable;
 
-use super::{attempt, gate, probe, stored, transition, ScriptedStore, OTHER_WALLET, WALLET};
+use super::{
+    asset_lock_attempt, asset_lock_transition, attempt, dispatched_on_asset_lock, further_probe,
+    gate, inserted, operation, out_point_gate, probe, stored, transition, ScriptedStore,
+    OTHER_WALLET, WALLET,
+};
 use crate::broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses};
 use crate::outbox::kind::Attribution;
-use crate::outbox::record::{DispatchState, IntentKey, OperationState};
-use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
-use crate::outbox::{decodes_back, Outbox, Reservation, ReserveError, SendError, SentDelivery};
+use crate::outbox::record::{
+    Attempt, DispatchState, IntentKey, LandedBy, NewOperation, OperationId, OperationState,
+};
+use crate::outbox::store::{InMemoryOutboxStore, OutboxStore, OutboxStoreError};
+use crate::outbox::{
+    decodes_back, FurtherAttemptError, Outbox, Reservation, ReserveError, SendError, Sent,
+    SentDelivery,
+};
 use crate::test_support::persisters::RecordingPersister;
 use crate::test_support::test_platform_wallet_manager_with;
 use crate::wallet::platform_wallet::WalletId;
@@ -483,4 +492,295 @@ fn should_withdraw_a_reservation_the_store_failed_to_withdraw_before_the_next_on
 
     assert_ne!(next.id(), left);
     assert_eq!(store.get(left).expect("get"), None);
+}
+
+/// A dispatched operation of the wallet that holds the asset lock outpoint
+/// numbered 1 and takes further attempts, as its first send left it.
+fn dispatched_asset_lock_operation(store: &ScriptedStore, wallet_id: WalletId) -> OperationId {
+    dispatched_on_asset_lock(store, wallet_id, further_probe(Attribution::Unknown), 1)
+}
+
+/// Sign again over the outpoint numbered `n` and send it as a further
+/// attempt of the operation.
+async fn send_further(
+    outbox: &Outbox,
+    sdk: &dash_sdk::Sdk,
+    wallet: &PlatformWallet,
+    id: OperationId,
+    n: u8,
+) -> Result<Sent, FurtherAttemptError> {
+    outbox
+        .send_further_attempt(
+            sdk,
+            wallet,
+            id,
+            &asset_lock_transition(n, 1),
+            None,
+            sdk.version(),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn should_store_a_further_attempt_before_it_is_sent_and_keep_the_earlier_one() {
+    let (outbox, store) = engine();
+    let Registered {
+        manager: _manager,
+        wallet,
+    } = registered().await;
+    let wallet_id = wallet.wallet_id();
+    let (sdk, _port) = sdk_refusing_connections();
+    let id = dispatched_asset_lock_operation(&store, wallet_id);
+    let before = store.calls().len();
+
+    let sent = send_further(&outbox, &sdk, &wallet, id, 1)
+        .await
+        .expect("sent");
+
+    assert!(matches!(sent.delivery, SentDelivery::MaybeDelivered(_)));
+    assert_eq!((sent.id, sent.hash), (id, asset_lock_attempt(1, 1).hash));
+    // The bytes are kept, and marked as possibly sent, before the dispatch,
+    // and nothing claims or withdraws the record a second time.
+    assert_eq!(store.calls()[before..], ["record_attempt", "note_delivery"]);
+    let record = stored(&*store, id);
+    assert_eq!(record.state, OperationState::Dispatched);
+    assert_eq!(
+        record.attempts,
+        vec![
+            Attempt {
+                dispatch: DispatchState::MaybeSent,
+                ..asset_lock_attempt(1, 0)
+            },
+            Attempt {
+                dispatch: DispatchState::MaybeSent,
+                protocol_version: sdk.version().protocol_version,
+                ..asset_lock_attempt(1, 1)
+            },
+        ]
+    );
+    // Byte for byte what was broadcast.
+    assert_eq!(
+        record.attempts[1].bytes,
+        asset_lock_transition(1, 1)
+            .serialize_to_bytes()
+            .expect("serialize")
+    );
+    assert_eq!(
+        store
+            .gate_holder(wallet_id, &[out_point_gate(1)])
+            .expect("holder"),
+        Some((out_point_gate(1), id))
+    );
+}
+
+#[tokio::test]
+async fn should_keep_the_record_dispatched_when_a_further_attempt_was_never_delivered() {
+    let (outbox, store) = engine();
+    let Registered {
+        manager: _manager,
+        wallet,
+    } = registered().await;
+    let wallet_id = wallet.wallet_id();
+    let sdk = sdk_without_addresses();
+    let id = dispatched_asset_lock_operation(&store, wallet_id);
+
+    let sent = send_further(&outbox, &sdk, &wallet, id, 1).await;
+
+    assert!(
+        matches!(sent, Err(FurtherAttemptError::NeverDelivered(_))),
+        "{sent:?}"
+    );
+    // The earlier attempt may have reached a node, so nothing is withdrawn:
+    // the operation still holds its outpoint, and the attempt stays its
+    // latest one, for the resume loop to send.
+    assert!(!store.calls().contains(&"withdraw"));
+    let record = stored(&*store, id);
+    assert_eq!(record.state, OperationState::Dispatched);
+    assert_eq!(record.attempts.len(), 2);
+    assert_eq!(record.attempts[1].hash, asset_lock_attempt(1, 1).hash);
+    assert!(matches!(
+        outbox.ensure_gates_free(wallet_id, &[out_point_gate(1)]),
+        Err(ReserveError::GateHeld { by, .. }) if by == id
+    ));
+}
+
+#[tokio::test]
+async fn should_send_nothing_of_a_further_attempt_the_record_refuses() {
+    let (outbox, store) = engine();
+    let Registered {
+        manager: _manager,
+        wallet,
+    } = registered().await;
+    let wallet_id = wallet.wallet_id();
+    let (sdk, _port) = sdk_refusing_connections();
+    let refused = |sent: Result<Sent, FurtherAttemptError>| {
+        matches!(
+            sent,
+            Err(FurtherAttemptError::Store(
+                OutboxStoreError::NotAllowed { .. }
+            ))
+        )
+    };
+
+    // It spends another outpoint than the operation holds: it could execute
+    // beside the earlier attempt.
+    let id = dispatched_asset_lock_operation(&store, wallet_id);
+    assert!(refused(send_further(&outbox, &sdk, &wallet, id, 2).await));
+    // The operation is closed: its outcome is known.
+    store
+        .set_outcome(
+            id,
+            OperationState::Landed {
+                height: 7,
+                by: LandedBy::Hash,
+            },
+        )
+        .expect("outcome");
+    assert!(refused(send_further(&outbox, &sdk, &wallet, id, 1).await));
+    store.mark_applied(id, 9).expect("closed");
+    assert!(refused(send_further(&outbox, &sdk, &wallet, id, 1).await));
+    assert_eq!(stored(&*store, id).attempts.len(), 1);
+
+    // Its kind takes no further attempt.
+    let id = dispatched_on_asset_lock(&*store, wallet_id, probe(Attribution::Unknown), 1);
+    assert!(refused(send_further(&outbox, &sdk, &wallet, id, 1).await));
+    assert_eq!(stored(&*store, id).attempts.len(), 1);
+
+    // It is still a reservation: its first send claims the dispatch.
+    let id = inserted(
+        &*store,
+        NewOperation {
+            kind: further_probe(Attribution::Unknown),
+            ..operation(wallet_id, "reserved", &[out_point_gate(3)])
+        },
+    );
+    assert!(refused(send_further(&outbox, &sdk, &wallet, id, 3).await));
+    assert!(stored(&*store, id).attempts.is_empty());
+
+    // Refused before the claim, so before any dispatch.
+    assert!(!store.calls().contains(&"note_delivery"));
+}
+
+#[tokio::test]
+async fn should_send_nothing_of_a_further_attempt_the_store_could_not_keep_or_claim() {
+    let (outbox, store) = engine();
+    let Registered {
+        manager: _manager,
+        wallet,
+    } = registered().await;
+    let wallet_id = wallet.wallet_id();
+    let (sdk, _port) = sdk_refusing_connections();
+    let id = dispatched_asset_lock_operation(&store, wallet_id);
+
+    store.fail("record_attempt");
+    let sent = send_further(&outbox, &sdk, &wallet, id, 1).await;
+    assert!(
+        matches!(
+            sent,
+            Err(FurtherAttemptError::Store(OutboxStoreError::Storage(_)))
+        ),
+        "{sent:?}"
+    );
+    assert_eq!(stored(&*store, id).attempts.len(), 1);
+
+    // The bytes are kept and the claim is not: nothing was sent, and they
+    // are the latest attempt.
+    store.fail("note_delivery");
+    let sent = send_further(&outbox, &sdk, &wallet, id, 1).await;
+    assert!(
+        matches!(
+            sent,
+            Err(FurtherAttemptError::Store(OutboxStoreError::Storage(_)))
+        ),
+        "{sent:?}"
+    );
+    store.heal();
+    let record = stored(&*store, id);
+    assert_eq!(record.attempts.len(), 2);
+    assert_eq!(record.attempts[1], asset_lock_attempt_at(&sdk));
+
+    // Which the resume loop's send then hands to the network.
+    outbox
+        .rebroadcast_once(&sdk, &wallet, id)
+        .await
+        .expect("rebroadcast");
+    let record = stored(&*store, id);
+    assert_eq!(record.attempts[1].dispatch, DispatchState::MaybeSent);
+    assert_eq!(record.rebroadcasts, 1);
+}
+
+/// The further attempt [`send_further`] records over the outpoint numbered
+/// 1, before any dispatch.
+fn asset_lock_attempt_at(sdk: &dash_sdk::Sdk) -> Attempt {
+    Attempt {
+        protocol_version: sdk.version().protocol_version,
+        ..asset_lock_attempt(1, 1)
+    }
+}
+
+#[tokio::test]
+async fn should_send_no_further_attempt_for_another_wallet_or_a_removed_one() {
+    let (outbox, store) = engine();
+    let Registered { manager, wallet } = registered().await;
+    let wallet_id = wallet.wallet_id();
+    let (sdk, _port) = sdk_refusing_connections();
+
+    let others = dispatched_asset_lock_operation(&store, OTHER_WALLET);
+    let sent = send_further(&outbox, &sdk, &wallet, others, 1).await;
+    assert!(
+        matches!(sent, Err(FurtherAttemptError::OtherWallet)),
+        "{sent:?}"
+    );
+
+    let unknown = OperationId([9; 16]);
+    let sent = send_further(&outbox, &sdk, &wallet, unknown, 1).await;
+    assert!(
+        matches!(
+            sent,
+            Err(FurtherAttemptError::Store(OutboxStoreError::NotFound(id))) if id == unknown
+        ),
+        "{sent:?}"
+    );
+
+    let id = dispatched_asset_lock_operation(&store, wallet_id);
+    let before = store.calls().len();
+    manager.remove_wallet(&wallet_id).await.expect("remove");
+    // Through the handle taken before the removal.
+    let sent = send_further(&outbox, &sdk, &wallet, id, 1).await;
+    assert!(
+        matches!(sent, Err(FurtherAttemptError::WalletRemoved)),
+        "{sent:?}"
+    );
+
+    assert!(store.calls()[before..].is_empty());
+    assert_eq!(stored(&*store, id).attempts.len(), 1);
+    assert_eq!(stored(&*store, others).attempts.len(), 1);
+}
+
+/// The first send may still be waiting for its node when the operation is
+/// signed again. Its admission is then noted on the latest attempt, which
+/// is the further one, and the further attempt is sent all the same.
+#[tokio::test]
+async fn should_send_a_further_attempt_an_earlier_sends_admission_was_noted_on() {
+    let (outbox, store) = engine();
+    let Registered {
+        manager: _manager,
+        wallet,
+    } = registered().await;
+    let (sdk, _port) = sdk_refusing_connections();
+    let id = dispatched_asset_lock_operation(&store, wallet.wallet_id());
+    store.after_record_attempt(move |store| {
+        store
+            .note_delivery(id, DispatchState::Admitted)
+            .expect("the first send's admission");
+    });
+
+    let sent = send_further(&outbox, &sdk, &wallet, id, 1)
+        .await
+        .expect("sent");
+
+    assert!(matches!(sent.delivery, SentDelivery::MaybeDelivered(_)));
+    let record = stored(&*store, id);
+    assert_eq!(record.attempts.len(), 2);
+    assert_eq!(record.attempts[1].dispatch, DispatchState::Admitted);
 }
