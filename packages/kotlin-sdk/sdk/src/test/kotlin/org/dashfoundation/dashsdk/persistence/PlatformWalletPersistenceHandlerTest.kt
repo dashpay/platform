@@ -625,8 +625,10 @@ class PlatformWalletPersistenceHandlerTest {
             blockHeight = 600, blockPosition = 0, accountTypeTag = 0,
         )
 
+        // The Standard account's own part in it is recorded; the provider
+        // account's restore set does not pick it up.
         val txid = ByteArray(32) { 7 }
-        assertEquals(0, db.transactionDao().countInvolvements(txid))
+        assertEquals(1, db.transactionDao().countInvolvements(txid))
         assertTrue(handler.onLoadWalletList().single().providerSpecialTxs.isEmpty())
     }
 
