@@ -13,6 +13,7 @@ use refinery_core::error::WrapMigrationError;
 mod legacy_v008;
 mod v022;
 mod v024;
+mod v032;
 
 #[cfg(any(test, feature = "__test-helpers"))]
 pub use v024::encode_legacy_contact_request;
@@ -58,6 +59,7 @@ fn run_with_runner(
         pool_sql: hook_sql(11),
         accounting_sql: hook_sql(22),
         contact_requests_sql: hook_sql(24),
+        instant_locks_sql: hook_sql(32),
         policy,
     };
     // Grouped reports never claim that rolled-back migrations were applied.
@@ -75,6 +77,7 @@ struct MigrationTransaction<'conn> {
     pool_sql: String,
     accounting_sql: String,
     contact_requests_sql: String,
+    instant_locks_sql: String,
     policy: LoadPolicy,
 }
 
@@ -96,6 +99,8 @@ impl refinery_core::traits::sync::Transaction for MigrationTransaction<'_> {
                 v022::backfill_accounting(&self.tx, self.policy)?;
             } else if query == self.contact_requests_sql {
                 v024::convert_requests(&self.tx, self.policy)?;
+            } else if query == self.instant_locks_sql {
+                v032::reopen_instant_send_records(&self.tx, self.policy)?;
             }
             count += 1;
         }
