@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 SCRIPT = ROOT / 'scripts/release/sign_dashmate_checksums.sh'
 TAG = 'v5.1.0'
 # Generated in the fixture using two independent OpenPGP primaries.

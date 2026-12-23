@@ -1,0 +1,28 @@
+# Posts a failed nightly run to the CI channel in Slack. The caller runs it when a
+# job failed; runs that are not nightly ones post nothing.
+on:
+  workflow_call:
+    inputs:
+      results:
+        description: The caller's `needs` context as JSON
+        type: string
+        required: true
+
+jobs:
+  post:
+    name: Post to Slack
+    # tests-nightly-branches.yml starts the other branches' nightly runs with the
+    # workflow token, so as this bot.
+    if: ${{ github.event_name == 'schedule' || github.actor == 'github-actions[bot]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Post to Slack
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_CI_WEBHOOK_URL }}
+          RESULTS: ${{ inputs.results }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          failed=$(jq -r 'to_entries | map(select(.value.result == "failure").key) | join(", ")' <<< "$RESULTS")
+          jq -n --arg text "The nightly run of \"$GITHUB_WORKFLOW\" on \`$GITHUB_REF_NAME\` failed: $failed. $RUN_URL" '{text: $text}' \
+            | curl -sf -X POST "$SLACK_WEBHOOK_URL" -H 'Content-Type: application/json' -d @-

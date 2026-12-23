@@ -22,7 +22,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 SPEC = importlib.util.spec_from_file_location('piv_sign', ROOT / 'scripts/release/piv_sign.py')
 piv_sign = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(piv_sign)

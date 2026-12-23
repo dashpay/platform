@@ -8,7 +8,7 @@ import tarfile
 import tempfile
 import unittest
 
-SCRIPTS = Path(__file__).resolve().parents[3] / 'scripts/release'
+SCRIPTS = Path(__file__).resolve().parents[4] / 'scripts/release'
 core = runpy.run_path(str(SCRIPTS / 'check_core_image.py'))
 
 

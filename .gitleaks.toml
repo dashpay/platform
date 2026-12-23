@@ -35,7 +35,7 @@ regexes = ['''^_descriptor\._internal_create_key,\r?\n[ \t]+(?:[bB])?'?[A-Za-z0-
 description = "Test signing fingerprints"
 condition = "AND"
 regexTarget = "match"
-paths = ['''^\.github/scripts/tests/test_(?:dashmate_deb_versions|sign_dashmate_checksums)\.py$''']
+paths = ['''^\.github/scripts/tests/(?:release/)?test_(?:dashmate_deb_versions|sign_dashmate_checksums)\.py$''']
 regexes = ['''^(?:REPOSITORY_KEY_FINGERPRINT|KEY|QUANTUM_EXPLORER_KEY|SUBKEY)[ \t]*=[ \t]*["'][A-F0-9]{40}["']$''']
 
 [[rules.allowlists]]

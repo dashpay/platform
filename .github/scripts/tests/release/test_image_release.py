@@ -10,7 +10,7 @@ import unittest
 import runpy
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 
 
 class ReleaseImages(unittest.TestCase):

@@ -1,72 +1,21 @@
 name: Validate NPM runner image
+# A full release build, about 23 minutes, so it runs for changes to the build and
+# its runner only. The DAPI clients have test-client-codegen.yml, and the
+# scripts' own tests run in tests.yml.
 on:
   pull_request:
     paths:
       - '.github/runner-requirements.json'
       - '.github/scripts/runner-image.py'
-      - '.github/scripts/tests/**'
-      - 'scripts/release/**'
-      - 'scripts/pack_dashmate.sh'
-      - 'packages/dashmate/deb/**'
-      - 'packages/dashmate/src/update/release/**'
-      - 'packages/dashmate/src/update/installVerifiedPackage.js'
-      - 'packages/dashmate/release-keys/**'
-      - 'packages/dashmate/src/update/images/**'
-      - 'packages/dashmate/image-lock.json'
-      - 'packages/dashmate/image-keys/**'
-      - '.github/workflows/release-finalize.yml'
-      - '.github/workflows/release-docker-image.yml'
-      - 'packages/dashmate/scripts/deb-version.mjs'
       - '.github/actions/npm-release-build/**'
       - '.github/actions/rust/**'
       - '.github/actions/nodejs/**'
       - '.github/workflows/npm-runner-validation.yml'
-      - '.github/workflows/release.yml'
       - '.github/workflows/release-npm-build.yml'
-      - '.github/workflows/release-kotlin-sdk.yml'
-      - 'packages/dapi-grpc/**'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  runner-contract-tests:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Set up Node for release signature tests
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '24.14.1'
-
-      - name: Validate release keyring layout before signer enrollment
-        run: node scripts/release/lint_release_keys.mjs --allow-unpopulated-signers
-        if: github.event_name == 'pull_request'
-
-      - name: Test runner selection and release caller restrictions
-        run: python3 -m unittest discover -s .github/scripts/tests -v
-  dashmate-debian-installer:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        distro: ['ubuntu:22.04', 'ubuntu:24.04', 'debian:12', 'debian:13']
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '24.14.1'
-      - name: Exercise gpgv and install the verified archive alongside a signed repository
-        env:
-          DISTRO: ${{ matrix.distro }}
-        run: |
-          docker run --rm -v "$PWD:/source:ro" -v "$(command -v node):/usr/local/bin/node:ro" \
-            "$DISTRO" bash /source/scripts/release/test_dashmate_deb.sh
   select-runner:
     if: >-
       github.event_name != 'pull_request'

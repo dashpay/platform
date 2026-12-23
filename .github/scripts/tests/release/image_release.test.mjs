@@ -6,11 +6,11 @@ import test from 'node:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { generateKeyPairSync, sign, verify } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { compareVersion, checkEntries, payloadFor, predecessor, resolveReleaseSeed, seedTrack, selectSeed, verifyPredecessorSeed } from '../../../scripts/release/image_lock.mjs';
+import { compareVersion, checkEntries, payloadFor, predecessor, resolveReleaseSeed, seedTrack, selectSeed, verifyPredecessorSeed } from '../../../../scripts/release/image_lock.mjs';
 import {
   checkApproval, cosignVerifyArgs, images, reconcile, signWithDiskKey, signWithPiv,
-} from '../../../scripts/release/image_approvals.mjs';
-import { firstParty } from '../../../packages/dashmate/src/update/images/lock.js';
+} from '../../../../scripts/release/image_approvals.mjs';
+import { firstParty } from '../../../../packages/dashmate/src/update/images/lock.js';
 
 const repository = 'dashpay/drive';
 const digest = `sha256:${'1'.repeat(64)}`;
@@ -75,7 +75,7 @@ test('finalizer refuses a valid payload for a different digest than the package 
 });
 
 test('two finalizer runs in the workflow concurrency group retain each approved pair', async () => {
-  const workflow = fs.readFileSync(new URL('../../workflows/release-finalize.yml', import.meta.url), 'utf8');
+  const workflow = fs.readFileSync(new URL('../../../workflows/release-finalize.yml', import.meta.url), 'utf8');
   const attachJob = workflow.split('\n  attach:\n')[1].split('\n  finalize:\n')[0];
   assert.match(attachJob, /concurrency:\n +group: dashmate-cosign-\$\{\{ matrix\.repository \}\}-\$\{\{ matrix\.digest \}\}\n +cancel-in-progress: false/);
   const third = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
@@ -331,7 +331,7 @@ test('the token signer never inherits the stdin that holds the SLH-DSA passphras
     const child = path.join(bin, 'child.mjs');
     fs.writeFileSync(child, `import fs from 'node:fs';
 import { createPublicKey } from 'node:crypto';
-import { signWithPiv } from ${JSON.stringify(new URL('../../../scripts/release/image_approvals.mjs', import.meta.url).href)};
+import { signWithPiv } from ${JSON.stringify(new URL('../../../../scripts/release/image_approvals.mjs', import.meta.url).href)};
 const { pending, pem, python } = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const trusted = [{ id: 'first', key: createPublicKey(pem) }];
 const scopes = new Map(pending.map(({ repository: repo }) => [repo, { threshold: 2, trusted }]));
@@ -394,7 +394,7 @@ test('an approval with a trailing newline is never attached to the registry', as
   }
 });
 
-const approvalsScript = fileURLToPath(new URL('../../../scripts/release/image_approvals.mjs', import.meta.url));
+const approvalsScript = fileURLToPath(new URL('../../../../scripts/release/image_approvals.mjs', import.meta.url));
 const cli = (...args) => spawnSync(process.execPath, [approvalsScript, ...args], {
   encoding: 'utf8', input: '', timeout: 30000,
 });
@@ -432,7 +432,7 @@ test('the command line dispatches each mode and refuses arguments it does not kn
 // Docker Hub's stored credentials are gone: every job that pushes or attaches signs
 // in with the OIDC connection, which issues a token only to the release environment.
 test('the release workflows sign in to Docker Hub with OIDC and pass no stored Docker credential', () => {
-  const workflow = (name) => fs.readFileSync(new URL(`../../workflows/${name}`, import.meta.url), 'utf8');
+  const workflow = (name) => fs.readFileSync(new URL(`../../../workflows/${name}`, import.meta.url), 'utf8');
   const finalize = workflow('release-finalize.yml');
   const attachJob = finalize.split('\n  attach:\n')[1].split('\n  finalize:\n')[0];
   assert.match(attachJob, /\n {4}environment: release\n/);

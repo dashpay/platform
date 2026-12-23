@@ -1,0 +1,169 @@
+"""Keep the pull request tier from skipping a Rust test the change can affect."""
+import contextlib
+import importlib.util
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[3]
+spec = importlib.util.spec_from_file_location("rust_test_scope", ROOT / ".github/scripts/rust-test-scope.py")
+scope = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(scope)
+
+SOURCES = {
+    "packages/base/src/lib.rs": "",
+    "packages/middle/src/lib.rs": 'include_str!("../../text/words.txt");',
+    "packages/top/src/lib.rs": "",
+    "packages/checker/src/lib.rs": "",
+    "packages/reader/tests/it.rs": 'dir.join("../base/tests/vectors/one");',
+    "packages/text/words.txt": "",
+    "packages/js-tool/index.js": "",
+}
+# top -> middle -> base; checker -> (dev) base; after -> checker
+DEPENDENCIES = {
+    "base": [],
+    "middle": [("base", None)],
+    "top": [("middle", None)],
+    "checker": [("base", "dev")],
+    "after": [("checker", None)],
+    "reader": [],
+}
+
+
+def workspace(root, dependencies):
+    """Return a workspace of {crate: [(dependency, kind)]}."""
+    return scope.Workspace({
+        "workspace_root": str(root),
+        "packages": [
+            {
+                "name": name,
+                "manifest_path": f"{root}/packages/{name}/Cargo.toml",
+                "dependencies": [{"name": other, "kind": kind, "path": "x"} for other, kind in needed],
+            }
+            for name, needed in dependencies.items()
+        ],
+    })
+
+
+class RustTestScopeTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        for path, text in SOURCES.items():
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_text(text)
+        self.workspace = workspace(self.root, DEPENDENCIES)
+
+    def affected(self, *changed):
+        return scope.scope(self.workspace, list(changed))
+
+    def test_should_test_a_crate_and_every_crate_built_on_it(self):
+        self.assertEqual(self.affected("packages/middle/src/lib.rs"), ({"middle", "top"}, None))
+
+    def test_should_stop_at_a_crate_that_only_tests_with_the_change(self):
+        # `after` builds on `checker`, not on what checker's tests build on.
+        self.assertEqual(self.affected("packages/base/src/lib.rs"), ({"base", "middle", "top", "checker"}, None))
+
+    def test_should_test_a_crate_whose_source_names_the_changed_file(self):
+        # Compiled into `middle`, so what is built on `middle` changes too.
+        self.assertEqual(self.affected("packages/text/words.txt"), ({"middle", "top"}, None))
+        # A fixture is read by the reader's own tests.
+        crates, _ = self.affected("packages/base/tests/vectors/one/a.bin")
+        self.assertIn("reader", crates)
+        self.assertNotIn("reader", self.affected("packages/base/src/lib.rs")[0])
+
+    def test_should_test_nothing_for_files_no_rust_test_reads(self):
+        self.assertEqual(self.affected("packages/js-tool/index.js", "book/src/a.md", "README.md"), (set(), None))
+
+    def test_should_test_everything_for_a_file_it_cannot_place(self):
+        for path in ("Cargo.lock", "Cargo.toml", "packages/base/Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml",
+                     ".github/workflows/tests-rs-workspace.yml", "packages/unknown/a.json", "new/a"):
+            with self.subTest(path=path):
+                self.assertEqual(self.affected("packages/top/src/lib.rs", path), (None, path))
+        self.assertEqual(self.affected()[0], None)
+
+    def test_should_write_a_filterset_and_a_searchable_list(self):
+        self.assertEqual(scope.outputs({"b", "a"}),
+                         {"full": "false", "crates": "|a|b|", "filter": "package(=a) + package(=b)"})
+        self.assertEqual(scope.outputs(set())["filter"], "none()")
+        self.assertEqual(scope.outputs(None), {"full": "true", "crates": "", "filter": "all()"})
+
+
+class ShieldedTest(unittest.TestCase):
+    """drive tests with checker; the wallet is built on drive."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.git("init", "-q")
+        for name in ("drive", "checker", "wallet"):
+            self.write(f"packages/{name}/src/lib.rs", "fn plain() {}\n")
+        self.commit()
+        self.workspace = workspace(self.root, {"drive": [("checker", "dev")], "checker": [], "wallet": [("drive", None)]})
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
+                       cwd=self.root, check=True, capture_output=True)
+
+    def write(self, path, text):
+        (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / path).write_text(text)
+
+    def commit(self):
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "x")
+
+    def mentioned(self, path, text):
+        self.write(path, text)
+        self.commit()
+        with contextlib.chdir(self.root):
+            return scope.mentions_shielded(self.workspace, "HEAD~1", [path])
+
+    def test_should_run_the_phase_for_shielded_code_it_builds(self):
+        self.assertTrue(self.mentioned("packages/drive/src/lib.rs", "fn shield_note() {}\n"))
+        self.assertTrue(self.mentioned("packages/drive/src/shielded/a.rs", "fn a() {}\n"))
+        self.assertTrue(self.mentioned("packages/checker/src/lib.rs", "use orchard;\n"))
+
+    def test_should_skip_the_phase_for_other_code(self):
+        self.assertFalse(self.mentioned("packages/drive/src/lib.rs", "fn other() {}\n"))
+        # The wallet's shielded code is not built by the phase.
+        self.assertFalse(self.mentioned("packages/wallet/src/shielded.rs", "fn shield_note() {}\n"))
+
+
+class WorkflowScopeTest(unittest.TestCase):
+    """The workflow names crates by hand; a renamed one would never be tested."""
+
+    def setUp(self):
+        self.workflow = (ROOT / ".github/workflows/tests-rs-workspace.yml").read_text()
+        self.crates = {
+            match.group(1)
+            for manifest in ROOT.glob("packages/*/Cargo.toml")
+            if (match := re.search(r'^name = "([^"]+)"', manifest.read_text(), re.MULTILINE))
+        }
+
+    def test_should_only_name_crates_of_the_workspace(self):
+        named = re.findall(r"contains\(steps\.scope\.outputs\.crates, '\|([^|']+)\|'\)", self.workflow)
+        self.assertTrue(named)
+        self.assertLessEqual(set(named), self.crates)
+
+    def test_should_run_everything_when_the_scope_is_full(self):
+        """Each condition on the scope lets a full run through."""
+        conditions = re.findall(r"^        if: (?:>-\n((?:          .*\n)+)|(.*)\n)", self.workflow, re.MULTILINE)
+        scoped = [folded or inline for folded, inline in conditions if "steps.scope.outputs" in (folded or inline)]
+        self.assertTrue(scoped)
+        for condition in scoped:
+            with self.subTest(condition=" ".join(condition.split())):
+                self.assertRegex(condition, r"steps\.scope\.outputs\.(full|shielded) == 'true'|steps\.scope\.outputs\.crates != '\|\|'")
+
+    def test_should_never_scope_the_nightly_run(self):
+        step = self.workflow.split("        id: scope\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertRegex(step, r"\n +else\n +python3 \.github/scripts/rust-test-scope\.py\n +fi")
+
+
+if __name__ == "__main__":
+    unittest.main()
