@@ -59,7 +59,8 @@ data class SavedDataContract(
  * transaction, after the contract is put in the SDK's context
  * ([org.dashfoundation.dashsdk.queries.Contracts.loadKnownContracts]), so a
  * failure of either stores nothing. A failure to store leaves the contract in
- * the SDK's context: it is the one Platform proved, stored or not.
+ * the SDK's context: it is the one Platform proved, stored or not. When the
+ * stored version is kept, that one is put in the context.
  *
  * @param name the name to store a new contract under; null or blank for one
  *   made from its token, its first document type or its id.
@@ -158,8 +159,8 @@ private fun planContractSave(
 
 /**
  * The transaction of a save: read the stored row, ask [plan] what to do, put
- * the serialization in the SDK's context with [register], write. A throw from
- * either leaves the store as it was.
+ * the serialization of the contract the store ends up with in the SDK's context
+ * with [register], write. A throw from either leaves the store as it was.
  */
 internal suspend fun DashDatabase.storeDataContract(
     contractId: ByteArray,
@@ -173,8 +174,13 @@ internal suspend fun DashDatabase.storeDataContract(
     val stored = contracts.getById(contractId)
     val (change, defaultName) = plan(stored)
     if (stored != null && change == DataContractSaveChange.KEPT_NEWER) {
+        // The SDK's context gets the version this device goes on using, not
+        // the older one the node answered with. Its token rows are written
+        // again, which repairs a row an older build stored without them.
+        stored.binarySerialization?.let { register(it) }
         val touched = stored.copy(lastAccessedAt = Date())
         contracts.upsert(touched)
+        TokenMaterializer.materialize(touched, this)
         return@withTransaction SavedDataContract(touched, change)
     }
 

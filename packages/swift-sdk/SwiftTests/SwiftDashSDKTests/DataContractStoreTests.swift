@@ -255,17 +255,24 @@ final class DataContractStoreTests: XCTestCase {
         let first = try save(["version": 3, "description": "New"], in: fixture).contract
         let accessedAt = first.lastAccessedAt
         let updatedAt = first.lastUpdated
+        let older = DataContractWithSerialization(
+            json: try fetched(["version": 2, "description": "Older"]).json,
+            binarySerialization: Data([0x09])
+        )
 
+        var registered: [Data] = []
         let saved = try DataContractStore.save(
-            try fetched(["version": 2, "description": "Older"]),
+            older,
             contractId: contractId,
             network: .testnet,
             name: nil,
             minimumVersion: 0,
             in: fixture.main
-        ) { _ in XCTFail("an older contract must not reach the SDK's context") }
+        ) { registered.append($0) }
 
         XCTAssertEqual(saved.change, .keptNewer)
+        // The kept version reaches the SDK's context, the older one does not.
+        XCTAssertEqual(registered, [Data([0x01, 0x02])])
         XCTAssertEqual(saved.contract.version, 3)
         XCTAssertEqual(saved.contract.contractDescription, "New")
         XCTAssertEqual(saved.contract.lastUpdated, updatedAt)

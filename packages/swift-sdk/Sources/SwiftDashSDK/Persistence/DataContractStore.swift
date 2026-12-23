@@ -38,8 +38,13 @@ extension SDK {
     /// before any row is written, and the rows are saved together, so a
     /// failure of either stores nothing. A failure to store leaves the
     /// contract in the SDK's context: it is the one Platform proved, stored
-    /// or not. Nothing pending in `modelContext` is saved or discarded, and
+    /// or not. When the stored version is kept, that one is put in the
+    /// context. Nothing pending in `modelContext` is saved or discarded, and
     /// the saved rows are visible there on return.
+    ///
+    /// One failure comes after the save: the rows are stored but could not be
+    /// read again in `modelContext` (`SDKError.internalError`, whose message
+    /// says so). Saving again reads them.
     ///
     /// - Parameters:
     ///   - name: The name to store a new contract under; `nil` or blank for
@@ -105,9 +110,10 @@ public enum DataContractStore {
         ) { _ in }
     }
 
-    /// The save behind both public calls. `register` gets the serialization
-    /// once Rust accepts the contract and before any row is written; a throw
-    /// from it leaves the store as it was.
+    /// The save behind both public calls. `register` gets the serialization of
+    /// the contract the store ends up with, once Rust accepts the fetched one
+    /// and before any row is written; a throw from it leaves the store as it
+    /// was.
     ///
     /// The rows are written in a context of their own on
     /// `modelContext.container`, saved once at the end. A failure drops that
@@ -138,6 +144,11 @@ public enum DataContractStore {
         )
 
         if let stored, plan.change == .keptNewer {
+            // The SDK's context gets the version this device goes on using,
+            // not the older one the node answered with.
+            if let serialization = stored.binarySerialization {
+                try register(serialization)
+            }
             stored.updateLastAccessed()
         } else {
             let json = Data(fetched.json.utf8)

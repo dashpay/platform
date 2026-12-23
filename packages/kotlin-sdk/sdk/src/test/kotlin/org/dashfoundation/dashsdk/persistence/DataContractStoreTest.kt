@@ -157,12 +157,15 @@ class DataContractStoreTest {
     fun should_keep_a_stored_version_newer_than_the_fetched_one() = runTest {
         save(DataContractSaveChange.ADDED, contract(3, maxSupply = "7"))
         registered.clear()
+        // As an older build left it: the contract without its token rows.
+        db.tokenDao().deleteAllTokens()
 
         val saved = save(DataContractSaveChange.KEPT_NEWER, contract(2))
 
         assertEquals(3, saved.contract.version)
         assertEquals("7", tokens().single().maxSupply)
-        assertEquals(0, registered.size)
+        // The kept version reaches the SDK's context, the older one does not.
+        assertArrayEquals(byteArrayOf(3), registered.single())
     }
 
     @Test
