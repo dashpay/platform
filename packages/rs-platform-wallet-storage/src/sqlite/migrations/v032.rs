@@ -1,4 +1,4 @@
-//! Return unmined InstantSend records to the mempool once V031 has dropped
+//! Return unmined InstantSend records to the mempool once V032 has dropped
 //! the locks they rest on.
 
 use key_wallet::transaction_checking::TransactionContext;
@@ -35,7 +35,7 @@ pub(super) fn reopen_instant_send_records(
             Ok(_) => {}
             Err(error) if policy == LoadPolicy::Strict => return Err(error),
             Err(error) => {
-                tracing::warn!(rowid, %error, "V031 skipped an unreadable transaction record");
+                tracing::warn!(rowid, %error, "V032 skipped an unreadable transaction record");
             }
         }
     }
@@ -61,10 +61,10 @@ mod tests {
 
     const WALLET: [u8; 32] = [0x31; 32];
 
-    fn at_v030() -> Connection {
+    fn at_v031() -> Connection {
         let mut conn = Connection::open_in_memory().unwrap();
         migrations::runner()
-            .set_target(refinery::Target::Version(30))
+            .set_target(refinery::Target::Version(31))
             .run(&mut conn)
             .unwrap();
         insert_test_wallet(&conn, &WALLET, 0);
@@ -127,7 +127,7 @@ mod tests {
 
     #[test]
     fn should_drop_stored_locks_and_reopen_only_the_records_resting_on_them() {
-        let mut conn = at_v030();
+        let mut conn = at_v031();
         let (mut locked, _) = store_locked(&conn, 1, TransactionContext::InstantSend);
         let (mempool, mempool_bytes) = store_locked(&conn, 2, |_| TransactionContext::Mempool);
         let (mined, mined_bytes) = store_locked(&conn, 3, |_| {
@@ -145,7 +145,7 @@ mod tests {
 
     #[test]
     fn should_keep_locks_and_records_stored_after_the_upgrade() {
-        let mut conn = at_v030();
+        let mut conn = at_v031();
         migrations::run(&mut conn).unwrap();
         let (locked, bytes) = store_locked(&conn, 1, TransactionContext::InstantSend);
 
@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn should_skip_an_unreadable_record_only_in_recovery() {
-        let mut conn = at_v030();
+        let mut conn = at_v031();
         let (mut locked, _) = store_locked(&conn, 1, TransactionContext::InstantSend);
         let (broken, _) = store_locked(&conn, 2, TransactionContext::InstantSend);
         conn.execute(

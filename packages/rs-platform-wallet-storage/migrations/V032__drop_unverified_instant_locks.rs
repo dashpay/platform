@@ -2,7 +2,7 @@
 //! stored locks their SPV client had not verified, and nothing tells those
 //! apart from verified ones. Later builds are handed verified locks only.
 //!
-//! `migrations::v031` then returns the records that carry such a lock to the
+//! `migrations::v032` then returns the records that carry such a lock to the
 //! mempool. They are final again once their lock arrives or they are mined.
 
 pub fn migration() -> String {
