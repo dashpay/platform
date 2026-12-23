@@ -491,6 +491,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn should_return_committed_transaction_without_duplicate_lookup_and_refund_budget() {
+        let stub = StubTenderdash::start(vec![json!({
+            "jsonrpc": "2.0",
+            "error": {"code": -32006, "message": "Tx already committed", "data": "12345"}
+        })])
+        .await;
+        let service = PlatformServiceImpl::with_test_tenderdash(&stub.url);
+        let status = service
+            .broadcast_state_transition(broadcast_request_from_source(
+                action_bearing_shield_from_identity_bytes(),
+                "203.0.113.10",
+            ))
+            .await
+            .expect_err("committed duplicate returns a status");
+
+        assert_eq!(stub.methods_seen(), vec!["broadcast_tx_sync"]);
+        let source = SourceKey::V4(Ipv4Addr::new(203, 0, 113, 10));
+        assert_eq!(
+            service.shielded_proof_failure_budget.source_debt(source),
+            Duration::ZERO
+        );
+        assert_eq!(status.code(), tonic::Code::AlreadyExists);
+        assert_eq!(status.metadata().get("code").unwrap(), "-32006");
+        assert_eq!(
+            status.metadata().get("dash-committed-height").unwrap(),
+            "12345"
+        );
+    }
+
+    #[tokio::test]
     async fn should_refund_the_proof_failure_budget_for_admission_refusals() {
         let replies = vec![
             json!({
