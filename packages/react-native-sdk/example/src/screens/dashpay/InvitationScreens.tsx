@@ -5,7 +5,7 @@
  * invitation sheets do.
  *
  * The link `createInvitation` returns holds the voucher's private key: it is
- * masked until revealed. The reference apps mark their stored invitation
+ * masked until revealed, and its QR code is drawn only when asked for. The reference apps mark their stored invitation
  * "reclaim in flight" and then "reclaimed"; the SDK's row stays "created",
  * so this app keeps those marks itself (`reclaims.ts`) and shows them on the
  * list. The claim and the reclaim as a new identity register the keys the
@@ -39,13 +39,16 @@ import { Button, Section, TextField } from '../../components/fields';
 import { numberArg, optionalText, requiredNumberArg, withoutOmitted } from '../../inputs';
 import { useNavigation } from '../../navigation/Navigator';
 import type { ScreenProps } from '../../navigation/types';
+import { useScoped } from '../../scoped';
 import { useSession } from '../../session';
+import { QrCode } from '../wallet/QrCode';
 import { keyTypeName, purposeName, securityLevelName } from '../identities/format';
-import { useIdentitiesState } from '../identities/state';
 import {
+  PREPARE_NOTE,
   holdingSlot,
   prepareIdentityKeys,
   preparedUnder,
+  useRegisteringSlots,
 } from './claimKeys';
 import type { PreparedIdentityKeys } from './claimKeys';
 import {
@@ -67,6 +70,8 @@ export function CreateInvitationScreen() {
   const [inviterIdentityId, setInviterIdentityId] = useState('');
   const [inviterUsername, setInviterUsername] = useState('');
   const [nowUnix, setNowUnix] = useState(nowUnixSeconds);
+  const [link, setLink] = useScoped<string>(`${managerId}\n${walletId}`);
+  const [qrShown, setQrShown] = useState(false);
 
   return (
     <>
@@ -106,6 +111,10 @@ export function CreateInvitationScreen() {
             }),
           )
         }
+        onSuccess={value => {
+          setQrShown(false);
+          setLink(typeof value === 'string' ? value : null);
+        }}
       >
         <TextField
           testID="createInvitation-amountDuffs-input"
@@ -138,6 +147,22 @@ export function CreateInvitationScreen() {
           onChangeText={setNowUnix}
         />
       </Action>
+
+      {link === null ? null : (
+        <Section
+          title="Invitation QR code"
+          note="It holds the voucher's private key, as the link does: show it to the invitee only."
+        >
+          <Button
+            testID="createInvitation-qr-button"
+            title={qrShown ? 'Hide the QR code' : 'Show the QR code'}
+            onPress={() => setQrShown(shown => !shown)}
+          />
+          {qrShown ? (
+            <QrCode testID="createInvitation-qr" text={link} size={300} label="QR code of the invitation link" />
+          ) : null}
+        </Section>
+      )}
     </>
   );
 }
@@ -371,27 +396,6 @@ export function ClaimInvitationScreen() {
 }
 
 type IdentityKeys = PreparedIdentityKeys['keys'];
-
-/** What the prepare steps do, the part both share. */
-const PREPARE_NOTE =
-  "This app's step, not a package call: it takes the typed slot or the wallet's next unused one, past its stored identities (storedIdentities) and its unconsumed registration locks (trackedAssetLocks), then the identity's own keys as Rust decides them, each private key stored by the SDK (prepareNewIdentityKeys). No private key reaches JavaScript.";
-
-/**
- * The slots registrations started on the Identities screens still hold for
- * the wallet: a registration's identity is stored only once Platform
- * accepts it.
- */
-function useRegisteringSlots(managerId: string, walletId: string): number[] {
-  const { registrations } = useIdentitiesState();
-  return registrations
-    .filter(
-      entry =>
-        entry.phase === 'registering' &&
-        entry.managerId === managerId &&
-        entry.walletId === walletId,
-    )
-    .map(entry => entry.identityIndex);
-}
 
 /**
  * Runs a claim or reclaim with the prepared keys: holding their slot while it

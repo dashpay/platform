@@ -37,6 +37,7 @@ import { useSession } from '../../session';
 import { Rows } from './Rows';
 import { base58FromHex, dateText, DPNS_POLL } from './support';
 import { EMPTY_VOTER, VoterFields, voterArg } from './voters';
+import { WalletMasternodePicker } from './WalletMasternodePicker';
 
 const CHOICES = ['towardsIdentity', 'abstain', 'lock'] as const;
 
@@ -210,6 +211,7 @@ export function ContestDetailScreen({ params }: ScreenProps) {
           )
         }
       >
+        <WalletMasternodePicker onPick={setWalletProTxHash} />
         <TextField
           testID="castMasternodeContestedResourceVote-proTxHash-input"
           label="proTxHash of the wallet's masternode (hex, wire order)"

@@ -2,7 +2,7 @@
  * One stored transaction (the reference apps' transaction detail), from the
  * row the list pushes as its `row` param (JSON), as the list's wallet sees
  * it on iOS; on Android the note says whose values they are. No call: the
- * list read it.
+ * list read it, and for an asset lock what it locked (`lockedDuffs`).
  *
  * testIDs: `walletTransactionDetail-<field>` for each shown field.
  */
@@ -16,6 +16,7 @@ import {
   contextName,
   directionName,
   duffsToDash,
+  isAssetLock,
 } from './walletLogic';
 
 function rowOf(text: string | undefined): StoredTransaction | null {
@@ -47,6 +48,17 @@ export function TransactionDetailScreen({ params }: ScreenProps) {
       'net amount (DASH)',
       row.netAmount === null ? 'unavailable' : duffsToDash(row.netAmount),
     ],
+    ...(isAssetLock(row)
+      ? ([
+          [
+            'locked',
+            'locked for credits (DASH)',
+            params.lockedDuffs === undefined
+              ? 'unavailable'
+              : duffsToDash(params.lockedDuffs),
+          ],
+        ] as [string, string, string][])
+      : []),
     ['fee', 'fee (DASH)', row.fee === null ? 'unknown' : duffsToDash(row.fee)],
     ['status', 'status', contextName(row.context)],
     ['block', 'block height', String(row.blockHeight)],
