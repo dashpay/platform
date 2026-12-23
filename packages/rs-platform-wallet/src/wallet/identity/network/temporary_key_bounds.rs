@@ -9,9 +9,9 @@ use crate::wallet::asset_lock::orchestration::verified_network_version;
 use crate::WalletResult;
 
 /// The bounds a temporary classical key is held to at one protocol version, read from that
-/// version's `SystemLimits`. A temporary classical key is an ECDSA_SECP256K1 or ECDSA_P384 key
-/// that carries an expiry; which keys those are is dpp's decision
-/// (`IdentityPublicKeyInCreation::is_temporary_classical_key`), not repeated here.
+/// version's `SystemLimits`. Which keys are temporary classical keys is dpp's decision
+/// (`IdentityPublicKeyInCreation::is_temporary_classical_key`: a key with an expiry, of a
+/// classical type that could not be added without one), not repeated here.
 ///
 /// Each bound is `None` where the version has none (before protocol version 16): the network
 /// then holds such a key to no bound of that kind.

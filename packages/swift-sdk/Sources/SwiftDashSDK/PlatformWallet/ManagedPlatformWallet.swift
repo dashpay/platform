@@ -5238,11 +5238,12 @@ extension ManagedPlatformWallet {
     }
 
     /// The bounds the network holds a temporary classical key to, as
-    /// `temporaryClassicalKeyBounds()` reports them: an ECDSA key that
-    /// carries an expiry, such as a login key shared with another device.
-    /// Both values come from Rust, which reads them from the tables of the
-    /// protocol version the network runs; `nil` means the network holds such
-    /// a key to no bound of that kind (before protocol version 16).
+    /// `temporaryClassicalKeyBounds()` reports them (a temporary classical
+    /// key as dpp defines one, such as a login key shared with another
+    /// device). Both values come from Rust, which reads them from the
+    /// tables of the protocol version the network runs; `nil` means the
+    /// network holds such a key to no bound of that kind (before protocol
+    /// version 16).
     public struct TemporaryClassicalKeyBounds: Equatable, Sendable {
         /// Longest the key may last, in milliseconds, counted from the time
         /// of the block that adds the key or moves its expiry.
@@ -5275,7 +5276,8 @@ extension ManagedPlatformWallet {
     /// caller's actor.
     ///
     /// - Throws: `PlatformWalletError`: `.notFound` for a wallet handle Rust
-    ///   does not know, `.networkProtocolVersionUnsupported` (81), or the
+    ///   does not know, `.walletOperation` when called inside the Rust
+    ///   runtime, `.networkProtocolVersionUnsupported` (81), or the
     ///   SDK's error when the network's version could not be proved. The
     ///   bounds are then not known.
     public func temporaryClassicalKeyBounds() async throws -> TemporaryClassicalKeyBounds {

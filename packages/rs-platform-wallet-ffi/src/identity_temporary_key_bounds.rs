@@ -13,7 +13,7 @@ use platform_wallet::TemporaryClassicalKeyBounds;
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
-use crate::runtime::block_on_worker;
+use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 
 /// The bounds of a temporary classical key, as
@@ -50,9 +50,11 @@ impl From<TemporaryClassicalKeyBounds> for TemporaryClassicalKeyBoundsFFI {
 /// call: those of the protocol version the network runs now (one proved
 /// query). Nothing is signed or sent.
 ///
-/// An error result when the wallet handle is unknown, or when the
-/// network's protocol version cannot be proved or is one this build has no
-/// tables for: the bounds are then not known.
+/// An error result when the wallet handle is unknown (`NotFound`), when
+/// called inside a Tokio runtime, where it cannot block
+/// (`ErrorWalletOperation`), or when the network's protocol version cannot
+/// be proved or is one this build has no tables for: the bounds are then
+/// not known.
 ///
 /// On success `*out_bounds` is written; it holds no heap memory.
 ///
@@ -66,6 +68,9 @@ pub unsafe extern "C" fn platform_wallet_temporary_classical_key_bounds(
     out_bounds: *mut TemporaryClassicalKeyBoundsFFI,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_bounds);
+    if let Err(result) = ensure_not_on_runtime("temporary classical key bounds") {
+        return result;
+    }
 
     let option =
         PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| wallet.identity().clone());
@@ -92,8 +97,24 @@ mod tests {
     fn should_report_an_unknown_wallet_handle() {
         let mut out = TemporaryClassicalKeyBoundsFFI::default();
         let result = unsafe { platform_wallet_temporary_classical_key_bounds(u64::MAX, &mut out) };
-        assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
+        assert_eq!(result.code, PlatformWalletFFIResultCode::NotFound);
         assert_eq!(out, TemporaryClassicalKeyBoundsFFI::default());
+    }
+
+    #[test]
+    fn should_refuse_a_call_from_inside_a_tokio_runtime_instead_of_blocking() {
+        let code = crate::runtime::runtime().block_on(async {
+            tokio::task::spawn_blocking(|| {
+                let mut out = TemporaryClassicalKeyBoundsFFI::default();
+                let result =
+                    unsafe { platform_wallet_temporary_classical_key_bounds(u64::MAX, &mut out) };
+                assert_eq!(out, TemporaryClassicalKeyBoundsFFI::default());
+                result.code
+            })
+            .await
+            .expect("blocking task")
+        });
+        assert_eq!(code, PlatformWalletFFIResultCode::ErrorWalletOperation);
     }
 
     #[test]
