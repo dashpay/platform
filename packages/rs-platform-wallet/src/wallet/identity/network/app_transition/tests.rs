@@ -7,6 +7,7 @@ use crate::wallet::identity::network::StateTransitionSummaryKind;
 use dash_sdk::dapi_grpc::tonic::Status;
 use dash_sdk::error::{ContextProviderError, StateTransitionBroadcastError};
 use dpp::address_funds::AddressWitness;
+use dpp::consensus::basic::document::NonceOutOfBoundsError;
 use dpp::consensus::fee::balance_is_not_enough_error::BalanceIsNotEnoughError;
 use dpp::consensus::state::identity::invalid_identity_contract_nonce_error::InvalidIdentityNonceError;
 use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIdentityRevisionError;
@@ -14,6 +15,7 @@ use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
 use dpp::data_contract::TokenConfiguration;
 use dpp::data_contracts::SystemDataContract;
 use dpp::identity::contract_bounds::ContractBounds;
+use dpp::identity::core_script::CoreScript;
 use dpp::identity::identity_nonce::MergeIdentityNonceResult;
 use dpp::prelude::CoreBlockHeight;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
@@ -25,6 +27,7 @@ use dpp::state_transition::batch_transition::{
     BatchTransition, BatchTransitionV1, DocumentCreateTransition, TokenTransferTransition,
 };
 use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
+use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
 use dpp::system_data_contracts::load_system_data_contract;
 use simple_signer::signer::SimpleSigner;
 use std::cell::Cell;
@@ -129,6 +132,17 @@ fn credit_transfer() -> StateTransition {
         identity_id: identifier(1),
         recipient_id: identifier(2),
         amount: 1_000,
+        nonce: 1,
+        ..Default::default()
+    }
+    .into()
+}
+
+fn withdrawal(output_script: Option<CoreScript>) -> StateTransition {
+    IdentityCreditWithdrawalTransitionV1 {
+        identity_id: identifier(1),
+        amount: 1_000_000,
+        output_script,
         nonce: 1,
         ..Default::default()
     }
@@ -486,6 +500,22 @@ fn should_choose_the_least_privileged_key_platform_accepts_then_the_lowest_id() 
     );
 }
 
+/// Platform refuses an OWNER key's withdrawal to an address the app chose: a masternode's owner
+/// can only withdraw to its payout address.
+#[test]
+fn should_choose_an_owner_key_only_for_a_withdrawal_to_the_payout_address() {
+    let owner = || key(1, Purpose::OWNER, SecurityLevel::CRITICAL);
+    let transfer = || key(3, Purpose::TRANSFER, SecurityLevel::CRITICAL);
+    let to_an_address = withdrawal(Some(CoreScript::new_p2pkh([7; 20])));
+
+    assert_eq!(chosen(&to_an_address, [owner(), transfer()]), Ok(3));
+    assert_eq!(
+        chosen(&to_an_address, [owner()]),
+        Err(AppTransitionError::NoEligibleKey)
+    );
+    assert_eq!(chosen(&withdrawal(None), [owner()]), Ok(1));
+}
+
 #[test]
 fn should_never_choose_a_bound_limited_disabled_or_unheld_key() {
     use SecurityLevel::{CRITICAL, HIGH};
@@ -566,6 +596,10 @@ fn used_nonce() -> ConsensusError {
         MergeIdentityNonceResult::NonceAlreadyPresentAtTip,
     )
     .into()
+}
+
+fn nonce_out_of_bounds() -> ConsensusError {
+    NonceOutOfBoundsError::new(u64::MAX).into()
 }
 
 fn no_credits() -> ConsensusError {
@@ -777,8 +811,10 @@ async fn should_read_a_reported_refusal_only_as_the_name_of_a_proved_code() {
             },
         ),
         (used_nonce(), Pending),
+        (nonce_out_of_bounds(), Pending),
     ] {
         let code = refusal.code();
+        let another_code = 40100;
         let reported = || Err(refused_in_its_block(Some(refusal.clone())));
         for may_have_been_sent in [false, true] {
             assert_eq!(
@@ -797,8 +833,8 @@ async fn should_read_a_reported_refusal_only_as_the_name_of_a_proved_code() {
                 "{refusal}"
             );
             assert_matches!(
-                settled(Ok(()), may_have_been_sent, reported(), Some(code + 1)).await,
-                (Rejected { message }, 2) if message.contains(&(code + 1).to_string()),
+                settled(Ok(()), may_have_been_sent, reported(), Some(another_code)).await,
+                (Rejected { message }, 2) if message.contains(&another_code.to_string()),
                 "{refusal}"
             );
         }
@@ -812,6 +848,15 @@ async fn should_read_a_reported_refusal_only_as_the_name_of_a_proved_code() {
             settled(Ok(()), false, Err(unnamed), Some(other_refusal().code())).await,
             (Rejected { message }, 2) if message.contains("error code")
         );
+    }
+    for nonce_refusal in [used_nonce(), nonce_out_of_bounds()] {
+        for unnamed in [Ok(false), Err(refused_in_its_block(None)), Err(no_answer())] {
+            assert_eq!(
+                settled(Ok(()), false, unnamed, Some(nonce_refusal.code())).await,
+                (Pending, 2),
+                "{nonce_refusal}"
+            );
+        }
     }
 }
 

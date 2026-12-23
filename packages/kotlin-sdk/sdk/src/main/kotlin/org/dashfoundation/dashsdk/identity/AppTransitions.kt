@@ -63,7 +63,9 @@ sealed class AppTransitionOutcome {
 
     /**
      * A copy may have reached a node and its result is not known. Submit the same bytes again,
-     * with `mayHaveBeenSent = true`, to find out.
+     * with `mayHaveBeenSent = true`, to find out. One that a node accepted and no block took
+     * leaves no proof. If it can no longer execute, it stays [Pending] however often it is
+     * submitted: the app decides when to stop.
      */
     data object Pending : AppTransitionOutcome()
 

@@ -15,7 +15,6 @@ use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::{ContextProvider, Fetch};
-use dpp::consensus::basic::BasicError;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::fee::fee_error::FeeError;
 use dpp::consensus::state::state_error::StateError;
@@ -38,6 +37,8 @@ use dpp::state_transition::batch_transition::batched_transition::BatchedTransiti
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::contract_fee_claim_transition::accessors::ContractFeeClaimTransitionAccessorsV0;
 use dpp::state_transition::contract_user_moderation_transition::accessors::ContractUserModerationTransitionAccessorsV0;
+use dpp::state_transition::identity_credit_withdrawal_transition::accessors::IdentityCreditWithdrawalTransitionAccessorsV0;
+use dpp::state_transition::identity_credit_withdrawal_transition::methods::validate_withdrawal_output_script;
 use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::split_form::RawStateTransition;
@@ -85,6 +86,9 @@ const RECEIPT_RETRY_DELAYS: [Duration; 4] = [
     Duration::from_secs(3),
     Duration::from_secs(4),
 ];
+
+/// The codes of `NonceOutOfBoundsError` and `InvalidIdentityNonceError`.
+const NONCE_REFUSAL_CODES: [u32; 2] = [10414, 40204];
 
 /// The identity key that signs an app's transition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +168,8 @@ pub enum AppTransitionOutcome {
     /// Proved to have executed.
     Confirmed,
     /// A copy may have reached a node and its result is not known. Submit the same bytes again.
+    /// One that a node accepted and no block took leaves no proof. If it can no longer execute,
+    /// it stays `Pending` however often it is submitted: the host decides when to stop.
     Pending,
     /// No node took it and no earlier copy was sent. Submitting the same bytes again is safe.
     NotSent,
@@ -538,6 +544,10 @@ where
                 .as_ref()
                 .is_none_or(|levels| levels.contains(&level))
     };
+    let withdrawal_script = match transition {
+        StateTransition::IdentityCreditWithdrawal(withdrawal) => withdrawal.output_script(),
+        _ => None,
+    };
     let purposes = transition.purpose_requirement().unwrap_or_default();
     let disabled_here = |id: KeyID| {
         held.public_keys()
@@ -555,6 +565,7 @@ where
                 && PLATFORM_SIGNING_KEY_TYPES.contains(&key.key_type())
                 && purposes.contains(&key.purpose())
                 && level_allowed(key)
+                && validate_withdrawal_output_script(key, withdrawal_script.as_ref()).is_ok()
                 && signer.can_sign_with(key)
         })
         .min_by_key(|key| {
@@ -719,6 +730,8 @@ where
     let code = match proved_code().await {
         None => return AppTransitionOutcome::Pending,
         Some(0) => return AppTransitionOutcome::Confirmed,
+        // The nonce can be used by a copy of this transition that landed.
+        Some(code) if NONCE_REFUSAL_CODES.contains(&code) => return AppTransitionOutcome::Pending,
         Some(code) => code,
     };
     match reported
@@ -726,8 +739,6 @@ where
         .and_then(result_refusal)
         .filter(|refusal| refusal.code() == code)
     {
-        // The nonce can be used by a copy of this transition that landed.
-        Some(refusal) if is_nonce_refusal(refusal) => AppTransitionOutcome::Pending,
         Some(refusal) => consensus_outcome(refusal),
         None => AppTransitionOutcome::Rejected {
             message: format!("Platform refused the transition with error code {code}"),
@@ -777,16 +788,8 @@ fn result_refusal(error: &dash_sdk::Error) -> Option<&ConsensusError> {
     }
 }
 
-fn is_nonce_refusal(error: &ConsensusError) -> bool {
-    matches!(
-        error,
-        ConsensusError::StateError(StateError::InvalidIdentityNonceError(_))
-            | ConsensusError::BasicError(BasicError::NonceOutOfBoundsError(_))
-    )
-}
-
 fn consensus_outcome(error: &ConsensusError) -> AppTransitionOutcome {
-    if is_nonce_refusal(error) {
+    if NONCE_REFUSAL_CODES.contains(&error.code()) {
         return AppTransitionOutcome::Stale;
     }
     match error {
