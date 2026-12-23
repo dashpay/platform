@@ -6,9 +6,12 @@ use super::*;
 use crate::test_support::prelude::*;
 use crate::PaymentDelivery;
 use dash_sdk::query_types::IdentityNonceFetcher;
+use dpp::block::block_info::BlockInfo;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::data_contract::config::v1::DataContractConfigGettersV1;
 use dpp::data_contract::config::v3::DataContractConfigGettersV3;
+use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use dpp::data_contract::validate_update::DataContractUpdateValidationMethodsV0;
 use dpp::{data_contract::factory::DataContractFactory, platform_value::platform_value};
 use serde_json::json;
 
@@ -397,6 +400,66 @@ async fn should_keep_shared_roles_when_an_update_config_omits_them() {
 
     assert_eq!(draft.updated.config().roles(), contract.config().roles());
     assert!(draft.updated.config().sized_integer_types());
+}
+
+#[tokio::test]
+async fn should_build_a_schema_update_with_an_inherited_permission_role() {
+    let platform_version = PlatformVersion::latest();
+    let config = build_config_object(Some(CONFIG_DECLARING_ROLES), platform_version).unwrap();
+    let contract = contract_with_config(config, platform_version).unwrap();
+    let mut stored = contract_format_json(&contract, "existing", platform_version).unwrap();
+    let mut note = json!({
+        "type": "object",
+        "documentsMutable": false,
+        "canBeDeleted": true,
+        "properties": { "text": { "type": "string", "position": 0, "maxLength": 63 } },
+        "required": ["text"],
+        "additionalProperties": false,
+        "permissions": {
+            "membersCreate": { "roles": "@member", "actions": ["create"], "fields": ["*"] }
+        }
+    });
+    stored["documentSchemas"]["note"] = note.clone();
+    let stored = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+        &build_contract(stored),
+        platform_version,
+    )
+    .unwrap();
+    let contract =
+        DataContract::try_from_platform_versioned(stored, true, &mut vec![], platform_version)
+            .unwrap();
+
+    note["properties"]["title"] = json!({ "type": "string", "position": 1, "maxLength": 63 });
+    let documents = json!({ "note": note }).to_string();
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+    let draft = wallet
+        .identity()
+        .draft_data_contract_update(
+            &contract.owner_id(),
+            &contract.id(),
+            &documents,
+            None,
+            None,
+            None,
+            None,
+            Some("{}"),
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(draft.updated.config().roles(), contract.config().roles());
+    assert!(draft
+        .updated
+        .document_type_for_name("note")
+        .unwrap()
+        .properties()
+        .contains_key("title"));
+    let result = draft
+        .existing
+        .validate_update(&draft.updated, &BlockInfo::default(), platform_version)
+        .unwrap();
+    assert!(result.is_valid(), "{:?}", result.errors);
 }
 
 #[tokio::test]
