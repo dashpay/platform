@@ -341,7 +341,7 @@ pub struct DriveAbciDocumentsStateTransitionValidationVersions {
     /// and replaces in a batch whose state it skips (`reference_lookup_reservation`).
     ///
     /// - `0` (every protocol version) reserves allowances for document queries by id and
-    ///   by `findBy`, and for foreign contract fetches needed by the reserved reads.
+    ///   by `findBy` and estimates the corresponding foreign contract fetches.
     ///   For creates it also reserves computed keys' hashes (except those covered by
     ///   `choose_first_reservation`) and the estimated deletes of consumed documents.
     ///

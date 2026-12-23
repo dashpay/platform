@@ -701,8 +701,9 @@ billed before it compares them, and from protocol version 16 also for each
 element of the list an `inList` reference or role leaf collects), and the allowance
 check tx reserves for `refersTo` document reads by ID or by lookup on creates
 and for reads a replace rechecks (`lookup_query_credits_reserved`, 12,000,000
-credits per read). This allowance also covers foreign contract fetches and
-potential removal record reads. A block bills its actual reads. Check tx holds a
+credits per read). This allowance also covers potential removal record reads.
+Check tx estimates foreign contract fetches separately using the maximum
+stored contract size. A block bills its actual reads. Check tx holds a
 signer to its reservations, and leaves out of the gas it reports a transition
 as wanting those that only bound what a block may bill: the query allowance, the
 competitor scan's budget and its competitors' hashes. Platform states store only

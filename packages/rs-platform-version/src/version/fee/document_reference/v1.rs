@@ -36,8 +36,9 @@ use crate::version::fee::document_reference::FeeDocumentReferenceVersion;
 /// document can take more than its transition did (a typed array stores every element at its
 /// full width). Check tx reserves 12,000,000 credits (0.00012 DASH), well above either, for
 /// each document read a reference can make by ID or by lookup on a create, or can repeat on a
-/// replace. The same allowance covers foreign contract fetches and potential removal record
-/// reads. Check tx includes these allowances in the balance a signer must hold and excludes
+/// replace. The same allowance covers potential removal record reads. Check tx estimates
+/// foreign contract fetches separately using the maximum stored contract size. Check tx includes
+/// these bounds in the balance a signer must hold and excludes
 /// them from reported gas. The field is added in place: only check tx reads it, and no
 /// document reference parses before protocol version 14.
 pub const FEE_DOCUMENT_REFERENCE_VERSION1: FeeDocumentReferenceVersion =

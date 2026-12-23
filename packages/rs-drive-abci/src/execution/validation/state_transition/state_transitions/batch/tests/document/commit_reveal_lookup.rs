@@ -5106,7 +5106,30 @@ mod commit_reveal_lookup_tests {
 
     #[tokio::test]
     async fn should_reserve_document_reference_contract_and_lookup_on_create() {
-        let mut fixture = handle_fixture_with("permanentDocument", |handle, _| {
+        for platform_version in [
+            PlatformVersion::get(15).expect("expected protocol version 15"),
+            PlatformVersion::latest(),
+        ] {
+            check_foreign_reference_reservations(platform_version).await;
+        }
+    }
+
+    async fn check_foreign_reference_reservations(platform_version: &'static PlatformVersion) {
+        let mut fixture = handle_fixture_at("permanentDocument", platform_version, |handle, _| {
+            // Keep the referenced document small while making the stored contract large.
+            let padding = "x".repeat(145);
+            for position in 2..10 {
+                let choices = (0..32)
+                    .map(|value| format!("{position}-{value}-{padding}"))
+                    .collect::<Vec<_>>();
+                handle["properties"][format!("detail{position:02}")] = serde_json::json!({
+                    "type": "string",
+                    "maxLength": 153,
+                    "position": position,
+                    "enum": choices
+                });
+            }
+
             let mut items = identifier_schema(0);
             items
                 .as_object_mut()
@@ -5122,6 +5145,69 @@ mod commit_reveal_lookup_tests {
         });
         let handle = make_handle(&mut fixture, Who::Alice, "alice", COMMIT_HEIGHT).await;
         let foreign_id = fixture.contract.id();
+        let epoch = fixture.platform.state.load().last_block_info().epoch;
+        let (actual_fee, _) = fixture
+            .platform
+            .drive
+            .get_contract_with_fetch_info_and_fee(
+                foreign_id.to_buffer(),
+                Some(&epoch),
+                false,
+                None,
+                platform_version,
+            )
+            .expect("expected the block's contract read");
+        let query_allowance = platform_version
+            .fee_version
+            .document_reference
+            .lookup_query_credits_reserved;
+        let actual_fee = actual_fee
+            .expect("expected the contract fetch fee")
+            .processing_fee;
+        assert!(
+            actual_fee > 500_000,
+            "protocol version {}, large contract fetch {actual_fee}",
+            platform_version.protocol_version
+        );
+
+        // Check the same cost model with the chain's size limits and fee schedule. Only
+        // the dispatch slot differs on PV15.
+        let mut estimator_version = platform_version.clone();
+        estimator_version
+            .drive
+            .methods
+            .contract
+            .costs
+            .estimated_contract_fetch_cost = Some(0);
+        let contract_allowance = fixture
+            .platform
+            .drive
+            .estimated_contract_fetch_cost(&epoch, &estimator_version)
+            .expect("expected the contract allowance")
+            .processing_fee;
+        assert!(contract_allowance >= actual_fee);
+
+        let assert_bounds =
+            |fixture: &CommitRevealFixture, transition: &StateTransition, document_reads: usize| {
+                let mut expected = vec![
+                    ValidationOperation::PrecalculatedOperation(
+                        FeeResult::new_from_processing_fee(query_allowance)
+                    );
+                    document_reads
+                ];
+                expected.push(ValidationOperation::PrecalculatedOperation(
+                    FeeResult::new_from_processing_fee(contract_allowance),
+                ));
+                for level in [FirstTimeCheck, Recheck] {
+                    assert_eq!(
+                        reserved_gas(fixture, transition, level, 0, platform_version).bounds,
+                        expected,
+                        "protocol version {}, {level:?}",
+                        platform_version.protocol_version
+                    );
+                }
+            };
+
         let mut dynamic_id = identifier_schema(0);
         dynamic_id["refersTo"] = serde_json::json!({
             "type": "permanentDocument",
@@ -5208,7 +5294,7 @@ mod commit_reveal_lookup_tests {
                 None,
             )
             .await;
-        assert_reserved_reads(&fixture, &transition, 2);
+        assert_bounds(&fixture, &transition, 1);
 
         let (_, dynamic) = fixture
             .creation_transition(
@@ -5224,7 +5310,7 @@ mod commit_reveal_lookup_tests {
                 None,
             )
             .await;
-        assert_reserved_reads(&fixture, &dynamic, 2);
+        assert_bounds(&fixture, &dynamic, 1);
 
         let (_, missing_id) = fixture
             .creation_transition(
@@ -5236,7 +5322,7 @@ mod commit_reveal_lookup_tests {
                 None,
             )
             .await;
-        assert_reserved_reads(&fixture, &missing_id, 1);
+        assert_bounds(&fixture, &missing_id, 0);
     }
 
     #[tokio::test]

@@ -46,6 +46,28 @@ impl Drive {
             })),
         }
     }
+
+    /// Estimates the contract read check tx must reserve. Before the versioned estimator
+    /// was enabled for permission roles, reference reservations can still use the same
+    /// read-cost model with the active epoch, storage limits, and fee schedule.
+    pub fn estimated_contract_fetch_cost_for_check_tx(
+        &self,
+        epoch: &Epoch,
+        platform_version: &PlatformVersion,
+    ) -> Result<FeeResult, Error> {
+        if platform_version
+            .drive
+            .methods
+            .contract
+            .costs
+            .estimated_contract_fetch_cost
+            .is_none()
+        {
+            self.estimated_contract_fetch_cost_v0(epoch, platform_version)
+        } else {
+            self.estimated_contract_fetch_cost(epoch, platform_version)
+        }
+    }
 }
 
 #[cfg(test)]

@@ -49,6 +49,7 @@ pub(in super::super) fn reference_lookup_reservation_v0(
         FeeResult::new_from_processing_fee(query_allowance),
     );
     let mut reservation = CheckTxReservation::default();
+    let mut foreign_contract_fee = None;
     for transition in batch.transitions() {
         let (base, data, replace) = match transition {
             BatchedTransitionAction::DocumentAction(DocumentTransitionAction::CreateAction(
@@ -64,6 +65,13 @@ pub(in super::super) fn reference_lookup_reservation_v0(
             continue;
         };
         let is_create = replace.is_none();
+        let owner_id = replace
+            .and_then(|replace| replace.stored_owner_id())
+            .unwrap_or(writer_id);
+        let creator_id = match replace {
+            Some(replace) => replace.creator_id(),
+            None => Some(writer_id),
+        };
         let changed_fields = replace.map(|replace| replace.changed_data_fields());
         let stored_values = replace.map(|replace| replace.stored_changed_values());
         let rules_read = replace.map(|_| referenced_fields(document_type.property_constraints()));
@@ -71,6 +79,7 @@ pub(in super::super) fn reference_lookup_reservation_v0(
         // Block validation reuses by-id reads and foreign contracts within each write.
         let mut documents_by_id = BTreeSet::new();
         let mut foreign_contracts = BTreeSet::new();
+        let mut immutable_clear_contract_reads = 0;
         // The delete of a document this create consumes is priced once per consumed type.
         let mut consumed_delete_fees: BTreeMap<&str, Credits> = BTreeMap::new();
         for (holder, reference) in document_type.reference_declarations() {
@@ -97,9 +106,8 @@ pub(in super::super) fn reference_lookup_reservation_v0(
                         .contains_key(path)
                 {
                     reservation.bounds.push(query_bound.clone());
-                    if contract_id.is_some_and(|id| id != contract.id()) {
-                        reservation.bounds.push(query_bound.clone());
-                    }
+                    immutable_clear_contract_reads +=
+                        usize::from(contract_id.is_some_and(|id| id != contract.id()));
                 }
             }
 
@@ -163,7 +171,8 @@ pub(in super::super) fn reference_lookup_reservation_v0(
                         data,
                         element_ids.as_ref(),
                         list_id_path,
-                        is_create.then_some(writer_id),
+                        owner_id,
+                        creator_id,
                     );
                     for id in ids {
                         if documents_by_id.insert((target_contract, target_type, id)) {
@@ -172,13 +181,8 @@ pub(in super::super) fn reference_lookup_reservation_v0(
                         // A replace that retained a moderated reference may fall back to the
                         // removal record after the read of the live document.
                         if may_read_removal
-                            && kept_value_changed_fields(
-                                changed_fields,
-                                stored_values,
-                                path,
-                                &id.unwrap_or_default(),
-                            )
-                            .is_some()
+                            && kept_value_changed_fields(changed_fields, stored_values, path, &id)
+                                .is_some()
                         {
                             reservation.bounds.push(query_bound.clone());
                         }
@@ -259,13 +263,33 @@ pub(in super::super) fn reference_lookup_reservation_v0(
                     }
                 }
                 for _ in 0..values {
-                    reservation.extend(operations.clone());
+                    reservation.billed.extend_from_slice(&operations.billed);
+                    reservation.bounds.extend_from_slice(&operations.bounds);
                 }
             }
         }
         foreign_contracts.remove(&contract.id());
-        for _ in foreign_contracts {
-            reservation.bounds.push(query_bound.clone());
+        let contract_reads = foreign_contracts.len() + immutable_clear_contract_reads;
+        if contract_reads > 0 {
+            let fee = match foreign_contract_fee {
+                Some(fee) => fee,
+                None => {
+                    let fee = drive
+                        .estimated_contract_fetch_cost_for_check_tx(
+                            &block_info.epoch,
+                            platform_version,
+                        )?
+                        .processing_fee;
+                    foreign_contract_fee = Some(fee);
+                    fee
+                }
+            };
+            let bound = ValidationOperation::PrecalculatedOperation(
+                FeeResult::new_from_processing_fee(fee),
+            );
+            reservation
+                .bounds
+                .extend((0..contract_reads).map(|_| bound.clone()));
         }
     }
     Ok(reservation)
@@ -299,27 +323,27 @@ fn resolve_by_id_target<'a>(
 }
 
 /// The primary keys a leaf can read. A list membership reference reads the document named
-/// by its agreement's `$id` property. For owner and creator references on a replace, that
-/// identity comes from the stored document, so reserve one read without assuming its key.
+/// by its agreement's `$id` property. For a replace, the owner and creator are the identities
+/// established by the transformer from the stored document.
 fn referenced_document_ids(
     holder: ReferenceHolder<'_>,
     data: &BTreeMap<String, Value>,
     element_ids: Option<&BTreeSet<[u8; 32]>>,
     list_id_path: Option<&str>,
-    creator_and_owner_on_create: Option<Identifier>,
-) -> Vec<Option<[u8; 32]>> {
+    owner_id: Identifier,
+    creator_id: Option<Identifier>,
+) -> Vec<[u8; 32]> {
     if let Some(path) = list_id_path {
         return data
             .get_optional_identifier_at_path(path)
             .ok()
             .flatten()
-            .map(Some)
             .into_iter()
             .collect();
     }
 
     if let Some(element_ids) = element_ids {
-        return element_ids.iter().copied().map(Some).collect();
+        return element_ids.iter().copied().collect();
     }
 
     match holder {
@@ -327,12 +351,10 @@ fn referenced_document_ids(
             .get_optional_identifier_at_path(path)
             .ok()
             .flatten()
-            .map(Some)
             .into_iter()
             .collect(),
-        ReferenceHolder::Owner | ReferenceHolder::Creator => {
-            vec![creator_and_owner_on_create.map(|id| id.to_buffer())]
-        }
+        ReferenceHolder::Owner => vec![owner_id.to_buffer()],
+        ReferenceHolder::Creator => creator_id.into_iter().map(|id| id.to_buffer()).collect(),
     }
 }
 
@@ -396,4 +418,44 @@ fn leaves_as_the_write_holds(
         &mut leaves,
     );
     leaves
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_keep_distinct_owner_and_creator_keys_for_document_reads() {
+        let data = BTreeMap::new();
+        let owner = Identifier::from([1; 32]);
+        let creator = Identifier::from([2; 32]);
+        let owner_keys = referenced_document_ids(
+            ReferenceHolder::Owner,
+            &data,
+            None,
+            None,
+            owner,
+            Some(creator),
+        );
+        let creator_keys = referenced_document_ids(
+            ReferenceHolder::Creator,
+            &data,
+            None,
+            None,
+            owner,
+            Some(creator),
+        );
+        assert_eq!(owner_keys, [owner.to_buffer()]);
+        assert_eq!(creator_keys, [creator.to_buffer()]);
+
+        let shared_keys = referenced_document_ids(
+            ReferenceHolder::Creator,
+            &data,
+            None,
+            None,
+            owner,
+            Some(owner),
+        );
+        assert_eq!(owner_keys, shared_keys);
+    }
 }
