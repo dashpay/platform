@@ -140,6 +140,7 @@
     "platform_wallet_manager_shielded_fund_from_wallet_drain_v2": "packages/rs-platform-wallet-ffi/src/shielded_wallet_drain.rs",
     "platform_wallet_manager_shielded_identity_top_up_from_pool_with_plan": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_plan_spend": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+    "platform_wallet_manager_shielded_plan_withdrawal": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_shield_from_identity_to_recipient": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_transfer_with_plan": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_unshield_with_plan": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
@@ -269,7 +270,20 @@
     "platform_wallet_plan_contract_save": "packages/rs-platform-wallet-ffi/src/data_contract.rs",
     "on_persist_transaction_accounting_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
     "on_load_core_history_for_accounting_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
-    "on_persist_core_history_accounted_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs"
+    "on_persist_core_history_accounted_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
+    "platform_wallet_mnemonic_validate": "packages/rs-platform-wallet-ffi/src/mnemonic_words.rs",
+    "platform_wallet_mnemonic_word_list": "packages/rs-platform-wallet-ffi/src/mnemonic_words.rs",
+    "platform_wallet_mnemonic_normalize_phrase": "packages/rs-platform-wallet-ffi/src/mnemonic_words.rs",
+    "platform_wallet_mnemonic_cleanup_phrase": "packages/rs-platform-wallet-ffi/src/mnemonic_words.rs",
+    "platform_wallet_wallet_id_from_mnemonic": "packages/rs-platform-wallet-ffi/src/derivation.rs",
+    "platform_wallet_wallet_id_from_mnemonic_with_passphrase": "packages/rs-platform-wallet-ffi/src/derivation.rs",
+    "platform_wallet_first_receive_address_from_mnemonic": "packages/rs-platform-wallet-ffi/src/derivation.rs",
+    "platform_wallet_address_validate": "packages/rs-platform-wallet-ffi/src/utils.rs",
+    "platform_wallet_identity_authentication_path": "packages/rs-platform-wallet-ffi/src/derivation.rs",
+    "platform_wallet_identity_key_derivation_path": "packages/rs-platform-wallet-ffi/src/derivation.rs",
+    "platform_wallet_bip44_address_private_key": "packages/rs-platform-wallet-ffi/src/address_private_key.rs",
+    "platform_wallet_find_bip44_address_path": "packages/rs-platform-wallet-ffi/src/address_private_key.rs",
+    "platform_wallet_bip44_account_xpub": "packages/rs-platform-wallet-ffi/src/address_private_key.rs"
   },
   "capabilities": [
     {
@@ -4253,6 +4267,7 @@
       "area": "correctness",
       "shared_apis": [
         "platform_wallet_manager_shielded_plan_spend",
+        "platform_wallet_manager_shielded_plan_withdrawal",
         "platform_wallet_manager_shielded_transfer_with_plan",
         "platform_wallet_manager_shielded_unshield_with_plan",
         "platform_wallet_manager_shielded_withdraw_with_plan",
@@ -4267,10 +4282,10 @@
           "reason": "PlatformWalletManager.shieldedPlanSpend returns a ShieldedSpendPlan (kind, amount, exact fee, total input and debited, note count, digest) for an exact amount or a sweep, and shieldedTransfer, shieldedUnshield, shieldedWithdraw and shieldedIdentityTopUpFromPool each have an overload taking an explicit plan, whose digest goes to the _with_plan export, beside their unchanged original signatures; code 77 is typed as PlatformWalletError.shieldedPlanChanged and code 78 (a spend of more notes than one transition spends) as PlatformWalletError.shieldedSpendTooManyNotes, and code 79 (a withdrawal amount outside the protocol bounds) as PlatformWalletError.shieldedWithdrawalAmountOutOfRange (ErrorHandlingTests pins). A plan is read-only, so there is nothing to resume after a restart. SwiftExampleApp does not plan its shielded spends."
         },
         "kotlin": {
-          "sdk": "unsupported",
+          "sdk": "supported",
           "example_app": "unsupported",
           "restart": "not_applicable",
-          "reason": "Code 77 maps to DashSdkError.PlatformWallet.ShieldedPlanChanged, code 78 to DashSdkError.PlatformWallet.ShieldedSpendTooManyNotes, code 79 to DashSdkError.PlatformWallet.ShieldedWithdrawalAmountOutOfRange and code 81 to DashSdkError.PlatformWallet.NetworkProtocolVersionUnsupported (DashSdkErrorTest pins), but no JNI wrapper plans a shielded spend or spends against a plan."
+          "reason": "PlatformWalletManager.shieldedPlanSpend returns a ShieldedSpendPlan (kind, Core fee rate, amount, recipient amount, exact fee, total input and debited, note count, digest copied in and out) for ShieldedSpendAmount.Exact or SweepAll, shieldedPlanWithdrawal plans a withdrawal priced for its Core address's script (the generic planner assumes P2PKH) through the plan_withdrawal export as Swift's does, and shieldedTransfer, shieldedUnshield, shieldedWithdraw and shieldedIdentityTopUpFromPool each have an overload taking an explicit plan, as Swift's do, whose digest goes through FundingNative to the _with_plan export, beside their unchanged original signatures; a zero amount or withdrawal rate on a plan spend is left to Rust. Code 77 maps to DashSdkError.PlatformWallet.ShieldedPlanChanged, code 78 to ShieldedSpendTooManyNotes, code 79 to ShieldedWithdrawalAmountOutOfRange and code 81 to NetworkProtocolVersionUnsupported (DashSdkErrorTest pins). A plan is read-only, so there is nothing to resume after a restart. KotlinExampleApp does not plan its shielded spends, like SwiftExampleApp."
         }
       },
       "verification": [
@@ -4312,6 +4327,70 @@
           "file": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
           "id": "should_reject_a_spend_plan_with_null_pointers_or_an_unknown_kind",
           "command": "cargo test -p platform-wallet-ffi --features platform-wallet-ffi/shielded --lib should_reject_a_spend_plan_with_null_pointers_or_an_unknown_kind",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/ShieldedSpendPlanTest.kt",
+          "id": "should map every field of the native plan",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/ShieldedSpendPlanTest.kt",
+          "id": "should copy the digest in and out",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/ShieldedSpendPlanBindingTest.kt",
+          "id": "shouldReachTheFfiForWellFormedPlanSpends",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/ShieldedSpendPlanBindingTest.kt",
+          "id": "shouldForwardTheWalletIdToThePlanWalletSlot",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/ShieldedSpendPlanBindingTest.kt",
+          "id": "shouldRunPlanSpendsThroughThePlanExports",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/ShieldedSpendPlanBindingTest.kt",
+          "id": "shouldSendThePlanDigestOfEveryPublicOverload",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/ShieldedSpendPlanBindingTest.kt",
+          "id": "shouldBridgeTheDestinationAwareWithdrawalPlan",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/ShieldedSpendPlanBindingTest.kt",
+          "id": "shouldForwardTheWalletIdToTheWithdrawalPlanWalletSlot",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
         }
       ]
@@ -10004,6 +10083,283 @@
           "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/state/AppStateStreamPlatformAddressesTest.kt",
           "id": "shouldStartWithStreamingOff",
           "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*AppStateStreamPlatformAddressesTest'",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "keywallet.mnemonic_helpers",
+      "title": "Check a recovery phrase, give its wallet id and first receive address, list word lists and clean up a typed phrase",
+      "area": "correctness",
+      "shared_apis": [
+        "platform_wallet_mnemonic_validate",
+        "platform_wallet_wallet_id_from_mnemonic",
+        "platform_wallet_wallet_id_from_mnemonic_with_passphrase",
+        "platform_wallet_first_receive_address_from_mnemonic",
+        "platform_wallet_mnemonic_word_list",
+        "platform_wallet_mnemonic_normalize_phrase",
+        "platform_wallet_mnemonic_cleanup_phrase"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": "Mnemonic.swift (KeyWallet) wraps all seven. NonEnglishMnemonicTests pins validate, the wallet ids and the first receive addresses, and MnemonicPassphraseTests the wallet id with a passphrase; no Swift test calls wordList, normalizePhrase or cleanupPhrase. The example app calls none of them. Nothing is stored, so there is nothing to resume after a restart."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": null
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/derivation.rs",
+          "id": "should_give_the_wallet_id_of_the_mnemonic_and_its_passphrase",
+          "command": "cargo test -p platform-wallet-ffi --lib derivation",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/mnemonic_words.rs",
+          "id": "ffi_roundtrip",
+          "command": "cargo test -p platform-wallet-ffi --lib mnemonic_words",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/NonEnglishMnemonicTests.swift",
+          "id": "testWalletIdMatchesPinnedVectors",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/NonEnglishMnemonicTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/MnemonicPassphraseTests.swift",
+          "id": "testWalletIdWithAPassphraseIsAnotherWalletsId",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/MnemonicPassphraseTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/keywallet/KeyWalletHelpersTest.kt",
+          "id": "shouldGiveThePinnedWalletIds",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.keywallet.KeyWalletHelpersTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/keywallet/KeyWalletHelpersTest.kt",
+          "id": "shouldGiveEveryWordListAndCleanUpPhrases",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.keywallet.KeyWalletHelpersTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/keywallet.rs",
+          "id": "should_give_the_pinned_wallet_ids_with_and_without_an_empty_passphrase",
+          "command": "cargo test -p rs-unified-sdk-jni --lib keywallet",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "keywallet.address_validate",
+      "title": "Check a Core address and its network in Rust before sending to it",
+      "area": "correctness",
+      "shared_apis": [
+        "platform_wallet_address_validate"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "supported",
+          "restart": "not_applicable",
+          "reason": null
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "supported",
+          "restart": "not_applicable",
+          "reason": null
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/utils.rs",
+          "id": "should_validate_addresses",
+          "command": "cargo test -p platform-wallet-ffi --lib utils",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/NonEnglishMnemonicTests.swift",
+          "id": "testValidateRefusesGibberish",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/NonEnglishMnemonicTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/QRPayloadParserTests.swift",
+          "id": "test_bareCoreAddress_isAccepted",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/QRPayloadParserTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/keywallet/KeyWalletHelpersTest.kt",
+          "id": "shouldValidateAddressesForTheirNetworkOnly",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.keywallet.KeyWalletHelpersTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/androidTest/java/org/dashfoundation/example/DashAddressDeviceTest.kt",
+          "id": "shouldAcceptACoreAddressOnItsOwnNetworkOnly",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.example.DashAddressDeviceTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/util/DashAddressTest.kt",
+          "id": "coreAddressRustRefusesIsUnknown",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*DashAddressTest'",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "keywallet.identity_key_paths",
+      "title": "Give the derivation path of an identity's authentication key, or of a key of a given type",
+      "area": "correctness",
+      "shared_apis": [
+        "platform_wallet_identity_authentication_path",
+        "platform_wallet_identity_key_derivation_path"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": null
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": null
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/derivation.rs",
+          "id": "should_build_identity_authentication_paths",
+          "command": "cargo test -p platform-wallet-ffi --lib derivation",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/derivation.rs",
+          "id": "should_format_each_derived_key_types_path",
+          "command": "cargo test -p platform-wallet-ffi --lib derivation",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/IdentityKeyBreadcrumbTests.swift",
+          "id": "testBackfillWritesBreadcrumbWhenPathIsCanonical",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/IdentityKeyBreadcrumbTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/IdentityKeyBreadcrumbTests.swift",
+          "id": "testBackfillChecksAPostQuantumRowAgainstItsKeyTypesPath",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/IdentityKeyBreadcrumbTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/keywallet/KeyWalletHelpersTest.kt",
+          "id": "shouldGiveIdentityPathsAndRefuseAnIndexOfTwoToThe31",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.keywallet.KeyWalletHelpersTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/keywallet.rs",
+          "id": "should_give_identity_paths_and_refuse_a_negative_int_index",
+          "command": "cargo test -p rs-unified-sdk-jni --lib keywallet",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "wallet.bip44_address_key_reveal",
+      "title": "Find a BIP-44 receive or change address's path, give the account xpub, and reveal the address's private key",
+      "area": "correctness",
+      "shared_apis": [
+        "platform_wallet_bip44_address_private_key",
+        "platform_wallet_find_bip44_address_path",
+        "platform_wallet_bip44_account_xpub"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "unsupported",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": "ManagedPlatformWallet.swift wraps all three (bip44AddressPrivateKey, findBIP44AddressPath, bip44AccountXpub), but no Swift test or TEST_PLAN row calls them, so they count as unverified here; the example app calls none of them (its key reveal, CORE-24, uses platform_wallet_address_private_key). Nothing is stored, so there is nothing to resume after a restart."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": null
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/address_private_key.rs",
+          "id": "should_report_bip44_scan_paths_and_refuse_without_a_key_source",
+          "command": "cargo test -p platform-wallet-ffi --lib address_private_key",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/CoreAddressPrivateKeyRevealTest.kt",
+          "id": "shouldFindTheBip44PathOfTheFirstReceiveAddressAndRevealItsKey",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.wallet.CoreAddressPrivateKeyRevealTest",
           "covers_restart": false
         }
       ]
