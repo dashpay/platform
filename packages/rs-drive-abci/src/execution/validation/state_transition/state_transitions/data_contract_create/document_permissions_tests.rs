@@ -3,6 +3,8 @@
 //! version and are refused at protocol version 15, which admits neither `permissions` nor
 //! `config.roles`.
 
+mod find_by_index;
+
 use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::{
     assert_paid_contract_structure_error, assert_paid_contract_structure_error_in_block,
     assert_refused_unpaid_as_not_active, check_and_process, resign_with_contract, Outcome,
@@ -69,6 +71,7 @@ fn owner_at(protocol_version: u32) -> Owner {
     let mut platform = TestPlatformBuilder::new()
         .with_initial_protocol_version(protocol_version)
         .build_with_mock_rpc()
+        .with_no_core_masternodes()
         .set_genesis_state();
     let (identity, signer, key) = setup_identity(&mut platform, 6431, dash_to_credits!(10.0));
     Owner {
@@ -94,9 +97,18 @@ async fn create_transition(
     contract: DataContract,
     built_at: &PlatformVersion,
 ) -> (StateTransition, Identifier) {
+    create_at_nonce(owner, contract, 1, built_at).await
+}
+
+async fn create_at_nonce(
+    owner: &Owner,
+    contract: DataContract,
+    nonce: u64,
+    built_at: &PlatformVersion,
+) -> (StateTransition, Identifier) {
     let state_transition = DataContractCreateTransition::new_from_data_contract(
         contract,
-        1,
+        nonce,
         &owner.identity.clone().into_partial_identity_info(),
         owner.key.id(),
         &owner.signer,
@@ -744,22 +756,7 @@ async fn create_transition_with_nonce(
     contract: DataContract,
     nonce: u64,
 ) -> (StateTransition, Identifier) {
-    let state_transition = DataContractCreateTransition::new_from_data_contract(
-        contract,
-        nonce,
-        &owner.identity.clone().into_partial_identity_info(),
-        owner.key.id(),
-        &owner.signer,
-        PlatformVersion::latest(),
-        None,
-    )
-    .await
-    .expect("the create transition is built");
-    let StateTransition::DataContractCreate(create) = &state_transition else {
-        panic!("expected a contract create transition");
-    };
-    let id = create.data_contract().id();
-    (state_transition, id)
+    create_at_nonce(owner, contract, nonce, PlatformVersion::latest()).await
 }
 
 /// Another contract the club's roles may name: profiles one per owner, badges whose holder may
