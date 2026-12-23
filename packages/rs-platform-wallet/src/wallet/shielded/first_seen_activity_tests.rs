@@ -111,6 +111,45 @@ async fn should_date_each_payment_received_after_the_first_scan_by_when_it_was_s
 }
 
 #[tokio::test]
+async fn should_not_date_notes_a_restart_scan_reads_again_as_new() {
+    let keys = viewing_keys();
+    let restored = owned_note(&keys, RESTORED_VALUE);
+    let seen = owned_note(&keys, FIRST_NEW_VALUE);
+    let path = tree_path();
+    let host = Arc::new(RecordingPersistence::default());
+
+    {
+        let (sdk, _) = chunked_pool_at(&[vec![restored.clone()]], 100).await;
+        let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
+        coordinator.sync(true, &CancellationToken::new()).await;
+    }
+    let (sdk, _) = chunked_pool_at(&[vec![restored, seen]], 110).await;
+    let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
+    coordinator
+        .restore_for_wallet(WALLET, &host.start_state())
+        .await
+        .expect("restore");
+    coordinator.sync(true, &CancellationToken::new()).await;
+    let before = activity(&coordinator).await;
+    assert_eq!(before.len(), 2, "{before:?}");
+
+    // The restart rewinds the watermark to the first note: the pass reads both notes
+    // again, and neither is new, so no row changes its date and none is added.
+    coordinator.restart_scan().await.expect("restart");
+    let summary = coordinator.sync(true, &CancellationToken::new()).await;
+    assert_eq!(summary.success_count(), 1);
+    let after = activity(&coordinator).await;
+    assert_eq!(after.len(), 2, "{after:?}");
+    for value in [RESTORED_VALUE, FIRST_NEW_VALUE] {
+        assert_eq!(
+            row_of(&after, value).created_at_ms,
+            row_of(&before, value).created_at_ms
+        );
+    }
+    assert_eq!(row_of(&after, RESTORED_VALUE).created_at_ms, 0);
+}
+
+#[tokio::test]
 async fn should_keep_a_pass_sighting_until_its_notes_get_rows() {
     let keys = viewing_keys();
     let (sdk, _) = chunked_pool_at(&[vec![]], 100).await;

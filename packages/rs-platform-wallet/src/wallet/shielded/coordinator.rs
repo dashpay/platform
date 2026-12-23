@@ -99,7 +99,9 @@ pub struct NetworkShieldedCoordinator {
     /// entry; a pass that ends before derivation or whose derivation leaves
     /// an entry unsaved keeps them, so a later pass in this process still
     /// dates the notes by when a sync first saw them. A first scan (no
-    /// scan evidence, e.g. after a Clear) drops the entry. In memory only,
+    /// scan evidence) drops the entry. A restart of the scan keeps them: the
+    /// notes it reads again are held already, and a pass starts its
+    /// sighting past the last note the store holds. In memory only,
     /// which is enough because the pass that sights a receipt saves its
     /// dated row with its watermark: derivation retries a raced write,
     /// skips only an entry whose redrive it cannot retire (the one durable
@@ -2260,9 +2262,6 @@ impl NetworkShieldedCoordinator {
     ///   purge keeps both the state and its sightings;
     /// - a re-keyed account, even when its purge failed: what is left belongs
     ///   to keys no longer registered (same bump, same guard);
-    /// - a Clear that removed every subwallet's state: no removed-bump and no
-    ///   store guard, since Clear holds `sync_pass` and no pass can record
-    ///   sightings across it. A failed Clear returns before this and keeps them;
     /// - a derivation that saved every row of the subwallets it names.
     pub(super) fn forget_sightings(&self, purged: impl Fn(&SubwalletId) -> bool) {
         self.undated_sightings
@@ -2584,10 +2583,8 @@ impl NetworkShieldedCoordinator {
             }
             let Some(stored) = stored else { continue };
             // Chain evidence can upgrade a failed live row and supply its missing height.
-            // A scan-derived row a pass dated by its sighting
-            // (`FirstSeen`) takes the height of that sighting here, as
-            // a live row does: its date is the sighting too, and the
-            // height keeps it in order among confirmed rows.
+            // A scan-derived row a pass dated by its sighting (`FirstSeen`) already took its
+            // batch's height when it was created, so it is not upgraded here.
             // Never stamp an undated scan-derived row (`created_at_ms == 0`) with the scan tip: its
             // actual inclusion height is unknown.
             let is_scan_derived = stored.created_at_ms == 0;

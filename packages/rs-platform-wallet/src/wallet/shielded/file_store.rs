@@ -455,9 +455,9 @@ impl FileBackedShieldedStore {
     }
 
     /// Whether the subwallet has completed a scan: a completed pass or a
-    /// restored sync state left scan coverage. A failed Clear forgets the
-    /// coverage but keeps this evidence, even for a scan of an empty pool
-    /// that left the watermark at 0.
+    /// restored sync state left scan coverage. A restart of the scan keeps
+    /// this evidence, even for a scan of an empty pool that left the
+    /// watermark at 0.
     pub(super) fn has_completed_a_scan(&self, id: SubwalletId) -> bool {
         self.subwallets
             .get(&id)

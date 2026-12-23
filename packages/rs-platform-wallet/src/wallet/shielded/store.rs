@@ -42,8 +42,9 @@ pub struct ShieldedNote {
     ///
     /// This is an *observed at-or-before* bound (the tip the fetch was proven at), NOT the note's
     /// inclusion height, which the proof doesn't carry. It is a grouping key only — never surface
-    /// it as when the note was mined (scan-derived activity entries carry `block_height: None` for
-    /// exactly this reason).
+    /// it as when the note was mined. Scan-derived activity entries carry `block_height: None`
+    /// for exactly this reason, except a row dated by a sync's sighting: it takes this bound, as
+    /// a live row's confirmation does.
     pub block_height: u64,
     /// Whether the nullifier was seen on-chain (spent).
     pub is_spent: bool,
@@ -849,8 +850,7 @@ pub(super) struct SubwalletState {
     /// Session-only provenance; durable watermarks are still ordinary u64 rows.
     pub last_scanned_index: Option<u64>,
     /// Whether a completed scan or a restored sync state set
-    /// `last_scanned_index`. Unlike it, a failed Clear keeps this: only a
-    /// purge of the state removes it.
+    /// `last_scanned_index`. Only a purge of the state removes it.
     pub completed_a_scan: bool,
     pub balance_source: ShieldedBalanceSource,
     /// Nullifiers of notes currently being spent in an in-flight transition, mapped to the

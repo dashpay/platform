@@ -198,7 +198,9 @@ pub struct ShieldedActivityEntry {
     pub counterparty: Option<Vec<u8>>,
     /// 36-byte `DashMemo` when present and non-zero; `None` otherwise.
     pub memo: Option<Vec<u8>>,
-    /// Block height the operation confirmed at.
+    /// Block height the operation confirmed at. For a scan-derived row dated by a sync's sighting
+    /// it is the batch's observed at-or-before bound, the same value the confirmation path stores
+    /// for a live row, not the inclusion height. Undated scan history stays `None`.
     pub block_height: Option<u64>,
     /// Confirmation status.
     pub status: ShieldedActivityStatus,

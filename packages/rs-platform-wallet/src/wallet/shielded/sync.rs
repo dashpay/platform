@@ -123,9 +123,9 @@ pub struct MultiSyncNotesResult {
     /// so every nullifier spent there, was scanned, by this pass or an earlier one, and replayed
     /// against the notes.
     pub covered_height: Option<u64>,
-    /// Each subwallet's watermark when this pass started: the notes it
-    /// found at or past that position are new since the last completed
-    /// pass.
+    /// Each subwallet's watermark when this pass started, or the position after the last note
+    /// the store held then if that is greater (a restart rewinds the watermark, not the notes):
+    /// the notes it found at or past that position are new since the last completed pass.
     pub(crate) start_watermarks: BTreeMap<SubwalletId, u64>,
     /// When the pass committed the notes it found (ms since the Unix
     /// epoch): the moment a sync saw them.
@@ -423,24 +423,36 @@ where
         return Ok(NoteSyncOutcome::Cancelled);
     }
 
-    let (watermarks, already_have, tree_size) = {
+    let (watermarks, sighting_starts, already_have, tree_size) = {
         let Some(store) = cancel.run_until_cancelled(store.read()).await else {
             debug!("Shielded note sync cancelled while waiting for the store lock");
             return Ok(NoteSyncOutcome::Cancelled);
         };
         let mut watermarks: BTreeMap<SubwalletId, u64> = BTreeMap::new();
+        let mut sighting_starts: BTreeMap<SubwalletId, u64> = BTreeMap::new();
         let mut min_idx: Option<u64> = None;
         for (id, _) in subwallets {
             let idx = store
                 .last_synced_note_index(*id)
                 .map_err(PlatformWalletError::shielded_store)?;
             watermarks.insert(*id, idx);
+            // The notes this pass finds that the store does not hold lie past every note it
+            // holds. A restart rewinds the watermark to 0 and the pass reads the held notes
+            // again, so the watermark alone would call them new.
+            let held_end = store
+                .get_all_notes(*id)
+                .map_err(PlatformWalletError::shielded_store)?
+                .iter()
+                .map(|note| note.position.saturating_add(1))
+                .max()
+                .unwrap_or(0);
+            sighting_starts.insert(*id, idx.max(held_end));
             min_idx = Some(min_idx.map_or(idx, |m| m.min(idx)));
         }
         let tree_size = store
             .tree_size()
             .map_err(PlatformWalletError::shielded_store)?;
-        (watermarks, min_idx.unwrap_or(0), tree_size)
+        (watermarks, sighting_starts, min_idx.unwrap_or(0), tree_size)
     };
     // A commitment is appended as the tree's next leaf, so the scan must reach the tree's end
     // before it reads anything new: it never starts past `tree_size`. A restored
@@ -793,7 +805,7 @@ where
         total_scanned: scanned_volume,
         changeset,
         covered_height,
-        start_watermarks: watermarks,
+        start_watermarks: sighting_starts,
         committed_at_ms,
         received_memos,
     }))
