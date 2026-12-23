@@ -43,3 +43,13 @@ jobs:
             done
           done
           exit "$failed"
+
+  # A run that did not start cannot report itself.
+  report-nightly-failure:
+    name: Report runs that did not start
+    needs: start
+    if: ${{ failure() }}
+    secrets: inherit
+    uses: ./.github/workflows/report-nightly-failure.yml
+    with:
+      results: ${{ toJSON(needs) }}

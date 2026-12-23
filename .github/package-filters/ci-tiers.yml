@@ -167,6 +167,7 @@ release-scripts:
   - .github/actions/macos-sign-notarize/**
   - packages/dashmate/deb/**
   - packages/dashmate/scripts/**
+  - package.json
   - packages/dashmate/package.json
   - scripts/pack_dashmate.sh
   - scripts/release/**

@@ -21,8 +21,9 @@ run tests everything.
 A pull request that sets a new platform version runs every end-to-end test.
 The wallet's Orchard proving tests (`wallet::shielded::`) run in no tier; run
 them locally when you change that module. Drafts run nothing until they are
-marked ready. To run everything on a branch,
-start the **Tests** workflow by hand from the Actions tab.
+marked ready, and neither does a pull request into a feature branch. To run
+everything on a branch, start the **Tests** and **Build and test Kotlin SDK**
+workflows by hand from the Actions tab.
 
 ## Where it is defined
 
