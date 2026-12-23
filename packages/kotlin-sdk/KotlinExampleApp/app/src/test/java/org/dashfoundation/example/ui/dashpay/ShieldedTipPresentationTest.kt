@@ -163,7 +163,9 @@ class ShieldedTipPresentationTest {
             assertFalse(text, text.contains("last tip"))
         }
         assertTrue(texts[2].contains("Previously"))
-        assertTrue(ShieldedTipMessages.RECIPIENT_CHANGED.contains("last confirmed"))
+        // The previous recipient can be one an earlier tip only may have paid.
+        assertTrue(texts[2].contains("possibly paid"))
+        assertTrue(ShieldedTipMessages.RECIPIENT_CHANGED.contains("last confirmed, or may have paid"))
     }
 
     @Test

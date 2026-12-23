@@ -336,7 +336,8 @@ final class ShieldedTipFlowTests: XCTestCase {
         XCTAssertEqual(
             ShieldedTipPresentation.changeText(change),
             "This name now pays a different identity or shielded address than the one last "
-                + "confirmed for it from this wallet. Check with the recipient before sending.")
+                + "confirmed, or possibly paid, for it from this wallet. Check with the recipient "
+                + "before sending.")
 
         // A changed recipient is a warning, not a refusal: the wallet sends
         // to the recipient the user reviewed.

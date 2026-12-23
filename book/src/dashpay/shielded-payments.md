@@ -53,7 +53,8 @@ the user, so a wallet built on them shows what they return and decides nothing i
    - `recipient`: the identity id and the 43-byte address;
    - `change`, against the recipient this payer last confirmed for this name: `new` when
      there is none, `unchanged`, `changed(previous)` when the name now points at another
-     identity or publishes another address, or `maybePaid(recipient)` when an earlier tip
+     identity or publishes another address (`previous` can also be one an earlier tip may
+     have paid, which does not prove it was), or `maybePaid(recipient)` when an earlier tip
      to the name may have been paid and the wallet can no longer tell whether it was (its
      saved transfer is gone without its outcome being known). The SDK confirms a recipient once
      the tip to it executed, whether the send saw it or a later shielded sync did, also

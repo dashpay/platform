@@ -128,7 +128,8 @@ enum ShieldedTipPresentation {
             return "Same recipient as the one last confirmed for this name from this wallet."
         case .changed:
             return "This name now pays a different identity or shielded address than the one "
-                + "last confirmed for it from this wallet. Check with the recipient before sending."
+                + "last confirmed, or possibly paid, for it from this wallet. Check with the "
+                + "recipient before sending."
         case .maybePaid:
             return "An earlier tip to this name from this identity may already have been paid, "
                 + "and the wallet can no longer tell whether it was. Check shielded activity "
