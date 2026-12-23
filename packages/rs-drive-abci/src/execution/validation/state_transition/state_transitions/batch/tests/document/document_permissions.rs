@@ -82,6 +82,8 @@ mod document_permissions_tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
+    mod contract_update;
+
     /// One identity, its key and signer, and the identity contract nonce it last used.
     struct Member {
         id: Identifier,

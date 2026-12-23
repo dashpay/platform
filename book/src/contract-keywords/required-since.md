@@ -37,6 +37,7 @@ From protocol version 14, every create and replace stamps the document with the 
 - **Older documents are left alone.** A document stamped below the property's `requiredSince` may lack it. It can still be read, transferred, sold and deleted. A document last written before protocol version 14 has no stamp, and counts as older than every annotation.
 - **Storage follows the stamp.** A required property is stored without the presence byte an optional one carries. A property with `requiredSince` is stored as required in documents stamped at or above its version, and as optional in older ones. The latest contract alone therefore tells how to read every stored document.
 - **Readers must expect gaps.** An app that reads the type should handle documents without the property: every document stamped below the annotation may lack it.
+- **On a type with `permissions`, a rule must cover it.** From protocol version 16 an update adding a required property, or a required member of an object, to a type with [`permissions`](permissions.md) is refused (10276) unless the type's rules, which are fixed, can cover it. A new top-level property needs a replace rule, and every create rule, to have `fields: ["*"]`; a new member needs a replace rule naming its object, or `["*"]`. See [Updating a type with permissions](permissions.md#updating-a-type-with-permissions).
 - **No index on it.** A contract update cannot add an index to an existing document type (see [Indexes](indexes.md)), so a property added this way cannot be indexed on that type.
 
 ## Members of an object
@@ -93,3 +94,4 @@ A document type that the update adds has no older documents. Every `requiredSinc
 - [Evolving a Contract: Adding Required Fields](../data-model/data-contracts.md#evolving-a-contract-adding-required-fields)
 - [The contract version stamp](../serialization/document-serialization.md#the-contract-version-stamp-v3), for how the stamp decides each property's layout
 - [Document Shape](document-shape.md#required), for the other rules of `required`
+- [Updating a type with permissions](permissions.md#updating-a-type-with-permissions), for what the rules of a type must cover

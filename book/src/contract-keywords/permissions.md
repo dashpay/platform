@@ -12,8 +12,8 @@ Rules name subjects. Besides the contract owner, the document's owner and creato
 | **Value** | An object of rules. Each key is the rule's name (1 to 64 letters, digits or underscores); each value holds `roles`, `actions`, and where needed `fields` and `when` (below). `{}` declares no rule. |
 | **Default** | Absent: the shortcut keywords and the owner's implicit rights decide ([below](#shortcuts-as-rules)) |
 | **Since** | protocol version 16 |
-| **On update** | Fixed: adding, removing or changing a rule is refused (`IncompatibleDocumentTypeSchemaError`, 10246). A document type an update adds may declare it. |
-| **Errors** | `DocumentActionNotPermittedError` (40156) for an action the rules do not grant; at registration `InvalidContractStructure` (10231) |
+| **On update** | Fixed: adding, removing or changing a rule is refused (`IncompatibleDocumentTypeSchemaError`, 10246). A document type an update adds may declare it. What an update may add as required depends on the rules ([below](#updating-a-type-with-permissions)). |
+| **Errors** | `DocumentActionNotPermittedError` (40156) for an action the rules do not grant; at registration `InvalidContractStructure` (10231); on an update requiring what no rule covers `DataContractInvalidRequiredFieldsUpdateError` (10276) |
 
 | Key of a rule | Takes | Meaning |
 |---|---|---|
@@ -131,6 +131,53 @@ All refusals are `InvalidContractStructure` (10231).
 - Not with `canBeDeleted: "onlyWhenConsumed"`. A `refersTo` with `consume` may target a type with permissions only when that type has a rule naming `$owner` that grants `delete` with no `when`: a consume deletes as the owner would, without a delete transition to judge.
 - On a type with permissions `$ownerId` always means the document's owner, never the writer. A reference that reads the writer through `"$ownerId"` (a `findBy` source, a `where` value, a function param) is refused; write `"$actorId"`.
 - A type whose moderators delete (`moderatorAbilities.delete`) needs a create rule naming someone besides `$contractOwner`, as a shortcut type needs a `creationRestrictionMode` of `0`.
+
+### Updating a type with permissions
+
+The rules are fixed when the type is created, but its properties are not: an update may still add some. So decide at creation which rules cover what comes later.
+
+**Which rules cover an addition.** Only the `fields` of a rule count:
+
+| The update adds | Covered by |
+|---|---|
+| a top-level property | a rule with `["*"]`. A rule naming its fields never covers it: the property did not exist when the rule was written. |
+| a member inside an object the type has | a rule naming the object, or one with `["*"]` |
+| a top-level [`generatedFrom`](generated-from.md) property | whatever covers its params, since the writer does not choose its value |
+
+- **A `["*"]` rule widens by itself.** It covers every top-level property added later, so whoever holds it may write the new property though no rule changed. Give `["*"]` only to subjects you would trust with properties you have not thought of yet.
+- **An optional property may always be added**, but one no rule covers can never be written: a create or a replace setting it is refused (`DocumentActionNotPermittedError`, 40156). To be of use it needs a create or a replace rule that covers it.
+- **A required property needs rules that cover it**, or the update is refused (`DataContractInvalidRequiredFieldsUpdateError`, 10276). A document stored before has to gain the property on its next replace ([requiredSince](required-since.md)): without this check a replace leaving the property out would break the schema, one setting it would be refused by the rules, and no later update could repair either.
+
+What a required addition needs, for each of the two actions:
+
+- **`replace`**: one rule that covers everything the next replace of a stored document has to set. That is each top-level property the update adds as required, and each object that gains a required member. Rules never combine, so what the update adds needs one rule together, and so does what earlier updates added to other objects, since a document may be older than all of them. A required [`transient`](transient.md) property, which every replace sends, counts too. One such rule is enough: once its holder has set the property on a stored document, the other rules work on that document again. Until then a grantee whose rule names other fields cannot replace it.
+- **`create`**: every rule that grants it, since each create has to set a required top-level property. A create rule that does not cover it would never permit a create again, so the update is refused even where another create rule has `["*"]`. A member added inside an object asks nothing more of a create.
+
+An action no rule grants is not judged, since the update takes nothing away: a locked type (`{}`) gains any property, and a type no rule replaces needs only its create rules to cover it. Nor is a create rule that already leaves out a required property. Documents stored before stay valid without the new one.
+
+Who holds the covering rule, and its `when`, are not judged, so give the `["*"]` replace rule to someone who will act.
+
+The fields the type's moderators change (`moderatorAbilities.changeFields`) are covered by no rule, and none of them can become required: the list is fixed, it names only optional properties, and in a type declaring one an object gains members only as optional.
+
+For example, an `item` type with these rules:
+
+```json
+"permissions": {
+  "anyoneLists": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+  "ownerEditsTitle": { "roles": "$owner", "actions": ["replace"], "fields": ["title"] },
+  "editorsReview": { "roles": "@editor", "actions": ["replace"], "fields": ["curation"] }
+}
+```
+
+can never gain a required `category`: no replace rule covers it, so the update is refused. Had the type been created with a third replace rule,
+
+```json
+"contractOwnerMaintains": { "roles": "$contractOwner", "actions": ["replace"], "fields": ["*"] }
+```
+
+the update would be accepted. The contract owner sets `category` on each item stored before, and from then on the owner and the editors edit that item as they did. A `when` can keep such a rule off fields it should leave alone: with `"when": { "equal": ["title", "$old.title"] }` it changes anything but the title.
+
+**If a type may ever need a new required property**, create it with a `["*"]` replace rule for a subject you trust, and with `["*"]` in every create rule, using a `when` to hold what a creator may set. Otherwise add the property as optional where a rule covers it, or add a new document type.
 
 ## `config.roles`
 
@@ -405,6 +452,7 @@ Anyone lists an item, curators the contract owner appoints review it, and an ite
 - `curatorsReview` lets curators set `curation` on items they do not own. Owning an item alone does not permit changing its `curation`: no owner rule covers it. A curator who sets it on someone else's item leaves the item with its owner and is recorded as its `$editorId`.
 - `ownerReprices` conditions the repricing itself: only the owner reprices, and only a cleared item.
 - "Changes hands only when cleared" binds everyone, the owner who transfers and the buyer who purchases alike, so it is a `propertyConstraints` rule on the change of owner, not a `when`. The `$old.$revision` guard keeps it off creates. A create has no stored version: `$old.$ownerId` equals no identifier, so the `notEqual` holds on every create, while `$old.$revision` reads 0. Without the guard every create would need `curation` to be `cleared`, which `anyoneLists` refuses, and no item could ever be listed.
+- Both replace rules name their fields, so no update can ever add a required property to `item`, and an optional one can be set only when an item is listed. A marketplace that expects to need more adds a `["*"]` replace rule for someone it trusts when it creates the type ([Updating a type with permissions](#updating-a-type-with-permissions)). The same holds for the club's `member` and the forge's `issue` below.
 
 ### A club: admins enrol members
 
@@ -575,6 +623,7 @@ Both roles are [closed relative to `repositoryId`](#roles-closed-within-a-scope)
 
 ## See also
 
+- [requiredSince](required-since.md), for adding a required property in an update
 - [System Properties](system-properties.md#editorid), for `$editorId`
 - [Contract-Level Keys and config](contract-config.md#config), for config version 3
 - [Writer and Creator References](owner-refers-to.md), the shortcuts for "only members write"

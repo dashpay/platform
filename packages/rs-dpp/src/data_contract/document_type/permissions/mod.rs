@@ -235,6 +235,22 @@ impl PermissionRule {
         self.actions.contains(&action)
     }
 
+    /// Whether the rule covers every one of the top-level properties `fields`, on a type whose
+    /// moderators change `moderator_fields`: what a create it grants sets, or a replace changes.
+    /// Rules never combine, so a write needs one rule covering all of them. Never for a rule
+    /// granting neither action.
+    pub fn covers<'a>(
+        &self,
+        fields: impl IntoIterator<Item = &'a str>,
+        moderator_fields: &BTreeSet<String>,
+    ) -> bool {
+        self.fields.as_ref().is_some_and(|covered| {
+            fields
+                .into_iter()
+                .all(|field| covered.covers(field, moderator_fields))
+        })
+    }
+
     /// Whether `subject` is one of the rule's subjects.
     pub fn names(&self, subject: &PermissionSubject) -> bool {
         self.subjects.contains(subject)
