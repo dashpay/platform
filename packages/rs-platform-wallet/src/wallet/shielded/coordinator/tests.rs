@@ -4089,6 +4089,7 @@ async fn end_pass_covering(
 ) {
     coordinator
         .settle_activity(
+            &coordinator.epoch_watch(),
             subwallets,
             &BTreeMap::new(),
             &mut ShieldedChangeSet::default(),
@@ -4177,6 +4178,39 @@ async fn should_fail_a_pending_spend_nothing_resolves_and_tell_the_host_without_
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// A purge or re-key that lands after a pass took its epoch watch and before its sweep keeps
+/// the account out of that sweep: none of the old account's rows is failed or handed to the
+/// (replacement) persister. A watch taken after the purge fails the row as usual.
+#[tokio::test]
+async fn should_not_fail_a_pending_spend_of_an_account_purged_since_the_pass_began() {
+    let dir = temp_dir("purged_pending_spend");
+    let (coordinator, host, id, keys, row) =
+        coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::ShieldedSpend).await;
+
+    let epoch = coordinator.epoch_watch();
+    {
+        let mut store = coordinator.store().write().await;
+        coordinator.store_epoch.bump_purged(&mut store, [id]);
+    }
+    coordinator
+        .fail_unresolvable_pending_spends(&epoch, &[(id, keys.clone())], Some(u64::MAX))
+        .await;
+    assert_eq!(
+        row_status(&coordinator, id, &row.id).await,
+        ShieldedActivityStatus::Pending
+    );
+    assert!(host_statuses(&host, id, &row.id).is_empty());
+
+    coordinator
+        .fail_unresolvable_pending_spends(&coordinator.epoch_watch(), &[(id, keys)], Some(u64::MAX))
+        .await;
+    assert_eq!(
+        host_statuses(&host, id, &row.id),
+        vec![ShieldedActivityStatus::Failed]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Why a left Pending spend must not be failed.
@@ -4460,7 +4494,7 @@ async fn should_never_fail_a_change_less_send_whose_sent_output_was_recovered() 
         .unwrap();
     // The sweep alone, without the deriver that would confirm the row first.
     coordinator
-        .fail_unresolvable_pending_spends(&[(id, keys)], Some(u64::MAX))
+        .fail_unresolvable_pending_spends(&coordinator.epoch_watch(), &[(id, keys)], Some(u64::MAX))
         .await;
     assert_eq!(
         row_status(&coordinator, id, &row.id).await,

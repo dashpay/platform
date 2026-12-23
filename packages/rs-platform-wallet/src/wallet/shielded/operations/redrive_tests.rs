@@ -3880,6 +3880,7 @@ async fn should_leave_no_pending_row_after_a_restart_from_a_spend_stopped_before
         .unwrap();
     coordinator
         .settle_activity(
+            &coordinator.epoch_watch(),
             &[(id, views.clone())],
             &BTreeMap::new(),
             &mut ShieldedChangeSet::default(),

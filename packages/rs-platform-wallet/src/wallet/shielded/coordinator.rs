@@ -401,6 +401,12 @@ impl NetworkShieldedCoordinator {
         })
     }
 
+    /// A watch of the store's purge and rewind generations, as a sync pass takes one.
+    #[cfg(test)]
+    pub(in crate::wallet::shielded) fn epoch_watch(&self) -> EpochWatch<'_> {
+        self.store_epoch.watch()
+    }
+
     /// Reference to the shared store.
     pub fn store(&self) -> &Arc<RwLock<FileBackedShieldedStore>> {
         &self.store
@@ -1528,6 +1534,7 @@ impl NetworkShieldedCoordinator {
         // confirm, never extend.
         let mut notes = notes;
         self.settle_activity(
+            &epoch,
             &subwallets,
             &notes.received_memos,
             &mut notes.changeset,
@@ -2350,9 +2357,11 @@ impl NetworkShieldedCoordinator {
     /// The end of a completed scan: derive each account's activity from it, then fail the
     /// pending note spends nothing resolves, in every account whose derivation ran
     /// ([`Self::fail_unresolvable_pending_spends`]). One account's failed derivation skips only
-    /// that account.
+    /// that account. `epoch` is the pass's watch: an account purged or re-keyed since gets no
+    /// Failed row from it.
     pub(in crate::wallet::shielded) async fn settle_activity(
         &self,
+        epoch: &EpochWatch<'_>,
         subwallets: &[(SubwalletId, AccountViewingKeys)],
         received_memos: &BTreeMap<SubwalletId, BTreeMap<[u8; 32], Vec<u8>>>,
         changeset: &mut ShieldedChangeSet,
@@ -2398,7 +2407,7 @@ impl NetworkShieldedCoordinator {
             }
         }
         if !cancel.is_cancelled() {
-            self.fail_unresolvable_pending_spends(&derived, covered_height)
+            self.fail_unresolvable_pending_spends(epoch, &derived, covered_height)
                 .await;
         }
     }
@@ -2419,19 +2428,28 @@ impl NetworkShieldedCoordinator {
     /// at once, not with the pass's changeset, which a superseded pass drops. It is handed to the host
     /// while the store's write guard is still held: a live status write saves under that guard and
     /// queues to the host after it, so the host takes a later status of the row after the Failed one,
-    /// as the store does.
+    /// as the store does. The sweep holds `fan_out` across its deliveries, as the pass's own
+    /// changeset does, and fails rows only of accounts whose state `epoch` still holds: a purge
+    /// or re-key, which installs the replacement persister and drops the old account's state
+    /// under `fan_out`, lands either before the sweep reads (the account is skipped) or after its
+    /// last delivery (the old account's row reaches the old persister).
     ///
     /// Skipped: a wallet with a damaged record not loaded (it may be that row's), a token pool
     /// spend (its token note sweep settles it), a row with no spent note (a shield or
     /// ShieldFromIdentity, never a note spend), and a scan-derived row (never Pending).
     async fn fail_unresolvable_pending_spends(
         &self,
+        epoch: &EpochWatch<'_>,
         subwallets: &[(SubwalletId, AccountViewingKeys)],
         covered_height: Option<u64>,
     ) {
+        let _fan_out = self.fan_out.lock().await;
         let persisters = self.persisters.read().await;
         self.redeliver_failed_rows(&persisters).await;
         for (id, _) in subwallets {
+            if !epoch.state_kept(id) {
+                continue;
+            }
             self.fail_unresolvable_rows(&persisters, *id, covered_height)
                 .await;
         }
