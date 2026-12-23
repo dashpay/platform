@@ -887,9 +887,15 @@ impl Outbox {
             NotSubmittable::Refused(error) => FurtherAttemptError::Refused(error),
             NotSubmittable::NotReplayable => FurtherAttemptError::NotReplayable,
         })?;
-        self.store
-            .record_attempt(id, submission.attempt(version))
-            .map_err(FurtherAttemptError::Store)?;
+        {
+            // A rebroadcast reads the latest attempt and counts its send as
+            // one step under this lock; the attempt list must not grow in
+            // between, or the send of one attempt is counted on another.
+            let _changing = self.changing();
+            self.store
+                .record_attempt(id, submission.attempt(version))
+                .map_err(FurtherAttemptError::Store)?;
+        }
         self.reached(Stage::BytesStored);
         // From here the bytes may be on the network. The record is already
         // dispatched, which is what a restart needs; this says the same of

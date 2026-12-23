@@ -952,7 +952,7 @@ async fn should_close_as_unattributed_after_the_window_when_the_handler_reports_
 
     // While the window lasts a later read may still show by what.
     let fixture = Fixture::new().await;
-    let id = fixture.dispatched(probe(consumed_input));
+    let id = fixture.dispatched_ago(probe(consumed_input), 0);
     let resolution = fixture
         .resolve(&ScriptedSource::inputs(refused), id)
         .await

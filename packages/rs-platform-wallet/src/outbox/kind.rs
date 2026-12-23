@@ -336,7 +336,10 @@ impl OperationKind {
     /// ([`PendingOperation::record_attempt`] has the rule). Only a kind
     /// whose transitions all spend one asset lock outpoint may: Platform
     /// consumes the outpoint for one of them, so the attempts exclude each
-    /// other. No kind does yet.
+    /// other. A proved paid failure of one attempt closes the operation
+    /// without waiting for the others, so such a kind must also sign every
+    /// attempt so that what fails one fails them all (the same keys, for an
+    /// identity registration). No kind does yet.
     pub fn allows_further_attempts(&self) -> bool {
         match self {
             OperationKind::IdentityTopUpFromAddresses(_)
