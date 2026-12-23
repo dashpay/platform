@@ -1146,7 +1146,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     covering every `findBy` key and no others. No key may be transient. A local
 ///     mismatch gives `InvalidContractStructure` (10231), a foreign one
 ///     `ReferencedDocumentLookupInvalidError` (40137). A contract registered
-///     earlier with such a reference keeps working. Its indexes and references
+///     earlier with such a reference keeps it. Its indexes and references
 ///     are fixed, so an update of it is refused like a registration.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
