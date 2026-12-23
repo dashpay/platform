@@ -305,6 +305,30 @@ describe('Verified state transition waits', () => {
     }, undefined, undefined, 1);
   });
 
+  // The timer underneath a wait is `setTimeout`, whose delay the HTML standard keeps in a signed
+  // 32-bit integer. A caller reaching for a very large `waitTimeoutMs` means "wait indefinitely",
+  // so neither value may fire early, and neither may panic the module.
+  for (const waitTimeoutMs of [2 ** 31, Number.MAX_SAFE_INTEGER]) {
+    it(`should wait for the answer with waitTimeoutMs ${waitTimeoutMs}`, async () => {
+      await withFixture(async (client, transition) => {
+        const answer = globalThis.fetch;
+        // Hold the answer back, so a timer that fires early beats it to the wait.
+        globalThis.fetch = async (...args: Parameters<typeof fetch>) => {
+          const response = await answer(...args);
+          await new Promise((resolve) => { setTimeout(resolve, 200); });
+          return response;
+        };
+        try {
+          const wait = await client.waitForAffectedState(transition, { waitTimeoutMs });
+          expect(wait.guarantee).to.equal('AffectedState');
+          wait.free();
+        } finally {
+          globalThis.fetch = answer;
+        }
+      });
+    });
+  }
+
   it('should authenticate and return an affected-state result through the public JS API', async () => {
     await withFixture(async (client, transition, counts) => {
       const wait = await client.broadcastAndWaitForAffectedState(transition);
