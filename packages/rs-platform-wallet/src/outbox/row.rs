@@ -702,11 +702,9 @@ impl HostOutboxStore {
                 if open.as_ref().is_some_and(|open| !open.contains(body)) {
                     continue;
                 }
-                match BodyHeader::of(body) {
-                    Some(header) if header.wallet_id == wallet_id => {
-                        listing.undecoded_open.push(header.id)
-                    }
-                    _ => listing.unnamed_open = true,
+                match self.named(wallet_id, body)? {
+                    Some(id) => listing.undecoded_open.push(id),
+                    None => listing.unnamed_open = true,
                 }
             }
         }
@@ -715,6 +713,25 @@ impl HostOutboxStore {
             .sort_by_key(|record| (record.created_at, record.id));
         listing.undecoded_open.sort_unstable();
         Ok(listing)
+    }
+
+    /// The id of the wallet's row that holds `body`, which does not decode,
+    /// or `None` when the body does not say it truthfully. The id in a
+    /// body's header is taken only when the header names this wallet and
+    /// the host's row under that id holds this same body: in a damaged body
+    /// the header may name another row, which must not be listed or
+    /// abandoned in its place.
+    fn named(
+        &self,
+        wallet_id: WalletId,
+        body: &[u8],
+    ) -> Result<Option<OperationId>, OutboxStoreError> {
+        let Some(header) = BodyHeader::of(body).filter(|header| header.wallet_id == wallet_id)
+        else {
+            return Ok(None);
+        };
+        let held = self.rows.get(header.id.0).map_err(host)?;
+        Ok((held.as_deref() == Some(body)).then_some(header.id))
     }
 
     /// Remove the open row `id` of the wallet, whose `body` this build
@@ -1027,6 +1044,17 @@ impl MemoryRows {
         let mut record = RawRecord::decode(&row.body).expect("a body");
         record.attempts[0].bytes[0] ^= 1;
         row.body = record.encode();
+    }
+
+    /// Change the stored body of the row `id` as damage would, leaving the
+    /// row's plain fields as they are.
+    pub(crate) fn damage_body(&self, id: [u8; 16], damage: impl FnOnce(&mut Vec<u8>)) {
+        let mut rows = self.rows();
+        let row = rows
+            .iter_mut()
+            .find(|row| row.id == id)
+            .expect("the row is stored");
+        damage(&mut row.body);
     }
 
     /// Make the body of the stored row `id` one of a version no build

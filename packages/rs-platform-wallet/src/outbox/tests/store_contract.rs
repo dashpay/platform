@@ -269,6 +269,48 @@ fn should_remove_an_open_row_it_cannot_decode_when_it_is_abandoned() {
     ));
 }
 
+/// A damaged body can name another row, or another wallet, in its header.
+/// The header is believed only when the host's row under that id holds the
+/// same body, so the row it names is never listed or abandoned in its
+/// place: the damaged row is one that cannot be named.
+#[test]
+fn should_not_name_a_row_by_a_header_that_names_another_row_or_wallet() {
+    for names_another_wallet in [false, true] {
+        let rows = Arc::new(MemoryRows::default());
+        let store = HostOutboxStore::new(Arc::clone(&rows) as Arc<dyn OperationRowStore>);
+        let damaged = dispatched(&store, WALLET, probe(Attribution::Unknown));
+        let InsertOutcome::Inserted(other) = store
+            .insert(operation(WALLET, "other", &[gate(5)]))
+            .expect("insert")
+        else {
+            panic!("an operation that collides with nothing was refused");
+        };
+
+        rows.damage_body(damaged.0, |body| {
+            body[0] = 200;
+            if names_another_wallet {
+                body[17..49].copy_from_slice(&OTHER_WALLET);
+            } else {
+                body[1..17].copy_from_slice(&other.0);
+            }
+        });
+
+        assert!(matches!(
+            store.summaries(WALLET),
+            Err(OutboxStoreError::Storage(_))
+        ));
+        assert!(matches!(
+            store.gate_holder(WALLET, &[gate(9)]),
+            Err(OutboxStoreError::Storage(_))
+        ));
+        // Neither the damaged row nor the one its header names is taken.
+        assert!(store.abandon(WALLET, damaged, now()).is_err());
+        assert!(store.abandon(OTHER_WALLET, damaged, now()).is_err());
+        assert_eq!(rows.snapshot_rows().len(), 2);
+        assert_eq!(stored(&store, other).state, OperationState::Recorded);
+    }
+}
+
 /// An open row whose body is too short to say which row it is cannot be
 /// listed or given up on. It still holds only its own intent key and gates
 /// for an insert; the list and a question about a gate fail instead of
