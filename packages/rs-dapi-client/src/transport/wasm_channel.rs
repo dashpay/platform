@@ -126,14 +126,35 @@ pub struct WasmBackonSleeper {}
 impl backon::Sleeper for WasmBackonSleeper {
     type Sleep = BoxFuture<'static, ()>;
     fn sleep(&self, dur: Duration) -> Self::Sleep {
-        into_send(gloo_timers::future::sleep(dur)).boxed()
+        into_send_sleep(dur)
     }
 }
+
+/// The longest delay `setTimeout` accepts, in milliseconds.
+///
+/// The HTML standard keeps a timeout's delay in a signed 32-bit integer, so a browser fires a
+/// longer one immediately rather than late. [gloo_timers] casts to that type without checking,
+/// and its [sleep](gloo_timers::future::sleep) first panics when the duration exceeds a `u32`.
+const MAX_SET_TIMEOUT_MS: u128 = i32::MAX as u128;
 
 /// Sleep for the given duration, wrapped to be Send-compatible.
 ///
 /// This uses [into_send] to convert the non-Send gloo_timers future into a Send future.
+///
+/// The duration is capped at [MAX_SET_TIMEOUT_MS]. Durations come from callers as a count of
+/// milliseconds that a JavaScript caller chooses, so one past what `setTimeout` takes is reachable
+/// from the SDK's public API: `waitTimeoutMs: Number.MAX_SAFE_INTEGER` for "wait indefinitely" is
+/// the obvious way to arrive at one. Uncapped, such a duration panics inside the wasm module
+/// instead of sleeping, and a panic there leaves the whole module unusable, not just this call.
+/// Capping turns the longest sleeps into about 24.8 days, which no caller can tell from the
+/// unbounded wait they asked for, and never fires early.
 pub fn into_send_sleep(dur: Duration) -> BoxFuture<'static, ()> {
+    let dur = if dur.as_millis() > MAX_SET_TIMEOUT_MS {
+        Duration::from_millis(MAX_SET_TIMEOUT_MS as u64)
+    } else {
+        dur
+    };
+
     into_send(gloo_timers::future::sleep(dur)).boxed()
 }
 
