@@ -26,6 +26,30 @@
 //! The host may read the plain fields of [`OperationRow`] (to list rows, to
 //! delete a wallet's rows). [`OperationRow::body`] is the whole record in
 //! this crate's encoding; a host stores it and returns it untouched.
+//!
+//! # A body this build cannot decode
+//!
+//! A body starts with the version of its layout, and a build keeps a
+//! decoder for every version a build before it stored, so a row an earlier
+//! build wrote reads as before.
+//! A row a later build wrote in a layout this build has no decoder for (the
+//! app was downgraded, or two builds share the storage), or one whose body
+//! is damaged, does not decode. Such a row does not stop the wallet's other
+//! operations:
+//!
+//! - It is not read, sent again or resolved by this build.
+//! - While it is open, the host still refuses an insert with its intent key
+//!   or one of its gate keys, by the row's plain fields, and names it.
+//! - Its gates are in those plain fields only, so a question about a gate
+//!   ([`OutboxStore::gate_holder`]) is answered as held by that row, whatever
+//!   the gate: a spend that asks first is refused until the row is gone.
+//! - It is listed as open and unreadable, with no kind and no times, and
+//!   abandoning it removes the row: there is no layout to write it back
+//!   closed in. Its bytes may be on the network, as with any abandoned
+//!   operation.
+//! - A body too short to say which row it is cannot be listed or abandoned;
+//!   removing the wallet removes it. A closed row whose body does not decode
+//!   holds nothing and is left out.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -112,9 +136,60 @@ pub trait OperationRowStore: Send + Sync + 'static {
     fn purge_wallet(&self, wallet_id: WalletId) -> Result<usize, String>;
 }
 
-/// The version byte every body starts with. A later build adds kinds and
-/// states under new tags; the layout around them does not change.
+/// The version of the layout [`RawRecord::encode`] writes: the newest one.
+///
+/// Every body starts with its [`BodyHeader`], whose first byte is the
+/// version of the layout that follows. [`body_decoder`] has one decoder for
+/// each version a build reads, so a body an earlier build wrote still reads
+/// after the layout changes, and is written back in the newest one by the
+/// next change to its record. A change of the layout is a new version here,
+/// the encoder rewritten for it, and one more decoder; the decoders of the
+/// earlier versions stay as they are. A new kind or state needs no new
+/// version: it is a new tag in the same layout.
+///
+/// Versions 1 and 2 were layouts of this code before it was first merged.
+/// No merged build stored them, so nothing reads them.
 const BODY_VERSION: u8 = 3;
+
+/// What every body starts with, in every version: the version byte, the
+/// operation's id and its wallet's id. This much never changes, so a body
+/// this build has no decoder for (a later build wrote it) still says which
+/// row it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BodyHeader {
+    version: u8,
+    id: OperationId,
+    wallet_id: WalletId,
+}
+
+impl BodyHeader {
+    fn read(reader: &mut Reader<'_>) -> Option<Self> {
+        Some(Self {
+            version: reader.u8()?,
+            id: OperationId(reader.array()?),
+            wallet_id: reader.array()?,
+        })
+    }
+
+    /// The header of a body, or `None` for bytes too short to hold one.
+    fn of(body: &[u8]) -> Option<Self> {
+        Self::read(&mut Reader(body))
+    }
+}
+
+/// Reads what follows the header of a body of one version.
+type BodyDecoder = fn(BodyHeader, Reader<'_>) -> Option<RawRecord>;
+
+/// The decoder of the bodies of `version`, or `None` for a version this
+/// build does not read.
+fn body_decoder(version: u8) -> Option<BodyDecoder> {
+    match version {
+        3 => Some(RawRecord::decode_v3),
+        #[cfg(test)]
+        later_layout::VERSION => Some(later_layout::decode),
+        _ => None,
+    }
+}
 
 /// A record as its body holds it: every field in its stored form, so a
 /// record whose kind or state this build does not know still reads.
@@ -262,6 +337,7 @@ impl RawRecord {
         }
     }
 
+    /// The record as a body of the newest version, [`BODY_VERSION`].
     fn encode(&self) -> Vec<u8> {
         let mut out = vec![BODY_VERSION];
         out.extend_from_slice(&self.id.0);
@@ -293,14 +369,19 @@ impl RawRecord {
         out
     }
 
-    /// The record a body holds, or `None` for bytes that are not a body.
+    /// The record a body holds, read by the decoder of the body's own
+    /// version, or `None` for a body of a version this build does not read
+    /// and for bytes that are not a body.
     fn decode(body: &[u8]) -> Option<Self> {
         let mut reader = Reader(body);
-        if reader.u8()? != BODY_VERSION {
-            return None;
-        }
-        let id = OperationId(reader.array()?);
-        let wallet_id = reader.array()?;
+        let header = BodyHeader::read(&mut reader)?;
+        body_decoder(header.version)?(header, reader)
+    }
+
+    /// What follows the header in a body of version 3. Frozen: a change of
+    /// the layout is a new version with a decoder of its own.
+    fn decode_v3(header: BodyHeader, mut reader: Reader<'_>) -> Option<Self> {
+        let BodyHeader { id, wallet_id, .. } = header;
         let intent_key = String::from_utf8(reader.bytes()?).ok()?;
         let kind_tag = reader.u16()?;
         let kind_payload = reader.bytes()?;
@@ -442,6 +523,38 @@ fn host(error: String) -> OutboxStoreError {
     OutboxStoreError::Storage(error)
 }
 
+/// The rows of a wallet, as far as this build reads them.
+#[derive(Default)]
+struct Listing {
+    /// The rows whose body decodes, oldest first.
+    records: Vec<RawRecord>,
+    /// The ids of the open rows whose body does not decode but still says
+    /// which row it is ([`BodyHeader`]), in order.
+    undecoded_open: Vec<OperationId>,
+    /// Whether an open row's body does not even say which row it is.
+    unnamed_open: bool,
+}
+
+/// How a row whose body this build cannot decode is listed: open, not
+/// readable, and nothing else known of it. Its kind tag and its times are
+/// zero because the body that holds them does not decode.
+fn undecoded_summary(wallet_id: WalletId, id: OperationId) -> OperationSummary {
+    OperationSummary {
+        id,
+        wallet_id,
+        kind_tag: 0,
+        kind: None,
+        state: None,
+        readable: false,
+        applied: false,
+        open: true,
+        created_at: 0,
+        last_attempt_at: None,
+        rebroadcasts: 0,
+        closed_at: None,
+    }
+}
+
 struct Adapter {
     /// Whether the rows an earlier process recorded and never dispatched
     /// were dropped.
@@ -490,11 +603,11 @@ impl HostOutboxStore {
     /// left the wallet, and nothing of this process is recorded before its
     /// first call here. So are the closed rows older than
     /// [`CLOSED_RETENTION`]. Both go by a row's plain values, so a row this
-    /// build cannot read is taken too, as long as its body can be framed:
-    /// the host lists bodies alone, so a row whose body cannot be framed
-    /// tells the adapter neither its id nor when it closed, and stays until
-    /// its wallet is removed. A sweep the host fails is tried again by the
-    /// next call.
+    /// build cannot read is taken too, as long as its body decodes: the
+    /// host lists bodies alone, so a row whose body does not decode tells
+    /// the adapter neither its state nor when it closed, and stays until it
+    /// is abandoned or its wallet is removed. A sweep the host fails is
+    /// tried again by the next call.
     fn lock(&self) -> Result<MutexGuard<'_, Adapter>, OutboxStoreError> {
         let mut adapter = self.adapter.lock().unwrap_or_else(PoisonError::into_inner);
         if !adapter.swept {
@@ -549,39 +662,74 @@ impl HostOutboxStore {
         self.put(&RawRecord::of(&operation))
     }
 
-    /// The wallet's rows, oldest first.
+    /// The wallet's rows.
     ///
-    /// A closed row whose body this build cannot frame is left out: it holds
-    /// nothing. An open one is in the way and cannot be told from its body,
-    /// neither its id nor what it holds, so the listing fails instead of
-    /// showing the wallet's resources as free
-    /// ([`OutboxStore`]: a record this build cannot read stays in the way).
-    /// Removing the wallet removes the row.
-    fn records(
-        &self,
-        wallet_id: WalletId,
-        open_only: bool,
-    ) -> Result<Vec<RawRecord>, OutboxStoreError> {
+    /// A row whose body this build cannot decode (a later build wrote it in
+    /// a layout this one has no decoder for, or it is damaged) is not among
+    /// the records. While it is open the host still refuses an insert that
+    /// would take its intent key or one of its gates, by the row's plain
+    /// fields; a closed one holds nothing and is left out.
+    fn records(&self, wallet_id: WalletId, open_only: bool) -> Result<Listing, OutboxStoreError> {
         let bodies = self.rows.list(Some(wallet_id), open_only).map_err(host)?;
-        let mut records: Vec<RawRecord> = bodies
-            .iter()
-            .filter_map(|body| RawRecord::decode(body))
-            .collect();
-        if records.len() != bodies.len() {
-            let open = if open_only {
-                bodies
-            } else {
-                self.rows.list(Some(wallet_id), true).map_err(host)?
-            };
-            if open.iter().any(|body| RawRecord::decode(body).is_none()) {
-                return Err(OutboxStoreError::Storage(
-                    "an open pending operation is stored in a form this build cannot read"
-                        .to_string(),
-                ));
+        let mut listing = Listing::default();
+        let mut undecoded = Vec::new();
+        for body in &bodies {
+            match RawRecord::decode(body) {
+                Some(record) => listing.records.push(record),
+                None => undecoded.push(body),
             }
         }
-        records.sort_by_key(|record| (record.created_at, record.id));
-        Ok(records)
+        if !undecoded.is_empty() {
+            // The body is all the host hands back, so whether such a row is
+            // open is told by finding its body among the open ones.
+            let open = if open_only {
+                None
+            } else {
+                Some(self.rows.list(Some(wallet_id), true).map_err(host)?)
+            };
+            for body in undecoded {
+                if open.as_ref().is_some_and(|open| !open.contains(body)) {
+                    continue;
+                }
+                match BodyHeader::of(body) {
+                    Some(header) if header.wallet_id == wallet_id => {
+                        listing.undecoded_open.push(header.id)
+                    }
+                    _ => listing.unnamed_open = true,
+                }
+            }
+        }
+        listing
+            .records
+            .sort_by_key(|record| (record.created_at, record.id));
+        listing.undecoded_open.sort_unstable();
+        Ok(listing)
+    }
+
+    /// Remove the open row `id` of the wallet, whose `body` this build
+    /// cannot decode: what [`OutboxStore::abandon`] does to it. There is no
+    /// layout to write it back closed in, so the row goes. Its bytes may be
+    /// on the network, as those of any abandoned operation; another build
+    /// wrote it, so no send of this process holds it.
+    fn remove_undecoded(
+        &self,
+        wallet_id: WalletId,
+        id: OperationId,
+        body: &[u8],
+    ) -> Result<(), OutboxStoreError> {
+        let header = BodyHeader::of(body).ok_or(OutboxStoreError::Unreadable(id))?;
+        if header.id != id || header.wallet_id != wallet_id {
+            return Err(OutboxStoreError::NotFound(id));
+        }
+        let open = self.rows.list(Some(wallet_id), true).map_err(host)?;
+        if !open.iter().any(|held| held == body) {
+            return Err(OutboxStoreError::Unreadable(id));
+        }
+        if self.rows.delete(id.0).map_err(host)? {
+            Ok(())
+        } else {
+            Err(OutboxStoreError::NotFound(id))
+        }
     }
 
     fn mint(adapter: &mut Adapter, new: &NewOperation) -> OperationId {
@@ -612,7 +760,7 @@ impl OutboxStore for HostOutboxStore {
         new.gates.dedup();
         let mut adapter = self.lock()?;
         let horizon = new.created_at.saturating_sub(CLOSED_RETENTION.as_secs());
-        for record in self.records(new.wallet_id, false)? {
+        for record in self.records(new.wallet_id, false)?.records {
             if record.closed_at.is_some_and(|at| at < horizon) {
                 self.rows.delete(record.id.0).map_err(host)?;
             }
@@ -688,10 +836,17 @@ impl OutboxStore for HostOutboxStore {
         at: u64,
     ) -> Result<(), OutboxStoreError> {
         let _adapter = self.lock()?;
-        let mut record = self
-            .raw(id)?
-            .filter(|record| record.wallet_id == wallet_id)
+        let body = self
+            .rows
+            .get(id.0)
+            .map_err(host)?
             .ok_or(OutboxStoreError::NotFound(id))?;
+        let Some(mut record) = RawRecord::decode(&body) else {
+            return self.remove_undecoded(wallet_id, id, &body);
+        };
+        if record.wallet_id != wallet_id {
+            return Err(OutboxStoreError::NotFound(id));
+        }
         match record.read() {
             Some(mut operation) => {
                 operation
@@ -716,10 +871,13 @@ impl OutboxStore for HostOutboxStore {
 
     fn summaries(&self, wallet_id: WalletId) -> Result<Vec<OperationSummary>, OutboxStoreError> {
         let _adapter = self.lock()?;
-        Ok(self
-            .records(wallet_id, false)?
+        let listing = self.records(wallet_id, false)?;
+        // Their times are not known, so they are listed first, by id.
+        Ok(listing
+            .undecoded_open
             .iter()
-            .map(RawRecord::summary)
+            .map(|id| undecoded_summary(wallet_id, *id))
+            .chain(listing.records.iter().map(RawRecord::summary))
             .collect())
     }
 
@@ -743,6 +901,7 @@ impl OutboxStore for HostOutboxStore {
         // build that reads it resolves it.
         Ok(self
             .records(wallet_id, true)?
+            .records
             .iter()
             .filter_map(RawRecord::read)
             .collect())
@@ -755,12 +914,27 @@ impl OutboxStore for HostOutboxStore {
     ) -> Result<Option<(Gate, OperationId)>, OutboxStoreError> {
         let _adapter = self.lock()?;
         let open = self.records(wallet_id, true)?;
-        Ok(gates.iter().find_map(|gate| {
+        let holder = gates.iter().find_map(|gate| {
             let held = (gate.kind_tag(), gate.resource());
-            open.iter()
+            open.records
+                .iter()
                 .find(|record| record.gates.contains(&held))
                 .map(|holder| (*gate, holder.id))
-        }))
+        });
+        if holder.is_some() {
+            return Ok(holder);
+        }
+        // The gates of an open row whose body does not decode are in the
+        // host's plain fields, which it compares on an insert and does not
+        // hand back. So such a row is answered as holding whatever is asked
+        // about: a gate shown free here could be one it holds.
+        match (gates.first(), open.undecoded_open.first()) {
+            (Some(gate), Some(by)) => Ok(Some((*gate, *by))),
+            (Some(_), None) if open.unnamed_open => Err(OutboxStoreError::Storage(
+                "an open pending operation is stored in a form this build cannot read".to_string(),
+            )),
+            _ => Ok(None),
+        }
     }
 
     fn purge_wallet(&self, wallet_id: WalletId) -> Result<usize, OutboxStoreError> {
@@ -837,7 +1011,19 @@ impl MemoryRows {
         row.body = record.encode();
     }
 
-    /// Cut the body of the stored row `id` short, so it cannot be framed.
+    /// Make the body of the stored row `id` one of a version no build
+    /// reads, as a row a later build wrote reads to this one.
+    pub(crate) fn set_unknown_version(&self, id: [u8; 16]) {
+        let mut rows = self.rows();
+        let row = rows
+            .iter_mut()
+            .find(|row| row.id == id)
+            .expect("the row is stored");
+        row.body[0] = 200;
+    }
+
+    /// Cut the body of the stored row `id` short, so that it does not even
+    /// say which row it is.
     pub(crate) fn truncate_body(&self, id: [u8; 16]) {
         let mut rows = self.rows();
         let row = rows
@@ -921,5 +1107,198 @@ impl OperationRowStore for MemoryRows {
         let before = rows.len();
         rows.retain(|held| held.wallet_id != wallet_id);
         Ok(before - rows.len())
+    }
+}
+
+/// A layout of a build after this one, for the tests of reading a body by
+/// its version: version 3's, with one more byte after the header.
+#[cfg(test)]
+mod later_layout {
+    use super::{BodyHeader, RawRecord, Reader};
+
+    pub(super) const VERSION: u8 = 250;
+    const ADDED: u8 = 0xA5;
+    /// The length of a [`BodyHeader`]: the version, the id, the wallet id.
+    const HEADER: usize = 1 + 16 + 32;
+
+    pub(super) fn decode(header: BodyHeader, mut reader: Reader<'_>) -> Option<RawRecord> {
+        if reader.u8()? != ADDED {
+            return None;
+        }
+        RawRecord::decode_v3(header, reader)
+    }
+
+    /// `record` as a build that writes this layout would store it.
+    pub(super) fn encode(record: &RawRecord) -> Vec<u8> {
+        let newest = record.encode();
+        let mut out = vec![VERSION];
+        out.extend_from_slice(&newest[1..HEADER]);
+        out.push(ADDED);
+        out.extend_from_slice(&newest[HEADER..]);
+        out
+    }
+}
+
+#[cfg(test)]
+mod body_tests {
+    use super::*;
+
+    /// A version 3 body, byte for byte as a build with `BODY_VERSION` 3
+    /// stored it. Fixed here and never produced by the encoder: a decoder
+    /// of version 3 that stops reading these bytes fails the tests below.
+    fn version_3_body() -> Vec<u8> {
+        [
+            &[3][..],                                 // version
+            &[0x11; 16],                              // id
+            &[0x22; 32],                              // wallet id
+            &[6, 0, 0, 0],                            // intent key: length,
+            b"top-up",                                // and text
+            &[0, 0],                                  // kind tag
+            &[11, 0, 0, 0],                           // kind payload: length,
+            &[1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0],       // and bytes
+            &[1],                                     // state tag: dispatched
+            &[0],                                     // no state height
+            &[0],                                     // no state detail
+            &[0],                                     // not applied
+            &[0x00, 0xD2, 0x49, 0x6B, 0, 0, 0, 0],    // created at 1 800 000 000
+            &[1, 0x3C, 0xD2, 0x49, 0x6B, 0, 0, 0, 0], // last attempt at, 60 s later
+            &[2, 0, 0, 0],                            // rebroadcasts
+            &[0],                                     // not closed
+            &[1, 0, 0, 0],                            // one gate:
+            &[1],                                     // its kind,
+            &[21, 0, 0, 0],                           // its resource: length,
+            &[0],                                     // a P2PKH Platform address,
+            &[7; 20],                                 // its hash
+            &[1, 0, 0, 0],                            // one attempt:
+            &[3, 0, 0, 0],                            // its bytes: length,
+            &[0xAA, 0xBB, 0xCC],                      // and bytes
+            &[1, 1, 0, 0, 0, 9],                      // a witness of one byte
+            &VERSION_3_ATTEMPT_HASH,                  // the hash of its bytes
+            &[12, 0, 0, 0],                           // protocol version
+            &[1],                                     // delivery: maybe sent
+        ]
+        .concat()
+    }
+
+    const VERSION_3_ATTEMPT_HASH: [u8; 32] = [
+        0xFA, 0x22, 0xDF, 0xE1, 0xDA, 0x90, 0x13, 0xB3, 0xC1, 0x14, 0x50, 0x40, 0xAC, 0xAE, 0x90,
+        0x89, 0xE0, 0xC0, 0x8B, 0xC1, 0xC1, 0xA0, 0x71, 0x96, 0x14, 0xF4, 0xB7, 0x3A, 0xDD, 0x6F,
+        0x6E, 0xF5,
+    ];
+
+    /// What [`version_3_body`] holds.
+    fn version_3_record() -> RawRecord {
+        RawRecord {
+            id: OperationId([0x11; 16]),
+            wallet_id: [0x22; 32],
+            intent_key: "top-up".to_string(),
+            kind_tag: 0,
+            kind_payload: vec![1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            state: StoredState {
+                tag: 1,
+                height: None,
+                detail: None,
+            },
+            applied: false,
+            created_at: 1_800_000_000,
+            last_attempt_at: Some(1_800_000_060),
+            rebroadcasts: 2,
+            closed_at: None,
+            gates: vec![(1, [&[0][..], &[7; 20]].concat())],
+            attempts: vec![RawAttempt {
+                bytes: vec![0xAA, 0xBB, 0xCC],
+                witness: Some(vec![9]),
+                hash: VERSION_3_ATTEMPT_HASH,
+                protocol_version: 12,
+                dispatch: 1,
+            }],
+        }
+    }
+
+    #[test]
+    fn should_read_a_version_3_body_as_it_was_stored() {
+        let record = RawRecord::decode(&version_3_body()).expect("a version 3 body");
+
+        assert_eq!(record, version_3_record());
+        let operation = record.read().expect("a record this build reads");
+        assert_eq!(operation.state, OperationState::Dispatched);
+        assert_eq!(operation.intent_key, IntentKey::new("top-up"));
+        assert_eq!(operation.attempts[0].dispatch, DispatchState::MaybeSent);
+    }
+
+    /// The body's own version picks its decoder, not the version this build
+    /// writes: with a decoder of another layout beside it, a version 3 body
+    /// reads as before, and so does a body of that layout.
+    #[test]
+    fn should_read_each_body_with_the_decoder_of_its_own_version() {
+        let later = later_layout::encode(&version_3_record());
+
+        assert_eq!(later[0], later_layout::VERSION);
+        assert_ne!(later[1..], version_3_body()[1..]);
+        assert_eq!(RawRecord::decode(&later), Some(version_3_record()));
+        assert_eq!(
+            RawRecord::decode(&version_3_body()),
+            Some(version_3_record())
+        );
+        // The same bytes under the other version's byte are not a body.
+        let mut mislabelled = version_3_body();
+        mislabelled[0] = later_layout::VERSION;
+        assert_eq!(RawRecord::decode(&mislabelled), None);
+    }
+
+    /// A record read from a body of another version is written back in the
+    /// version this build writes.
+    #[test]
+    fn should_write_the_newest_version_whatever_version_was_read() {
+        let later = later_layout::encode(&version_3_record());
+        let read = RawRecord::decode(&later).expect("a body of the later layout");
+
+        let written = read.encode();
+
+        assert_eq!(written[0], BODY_VERSION);
+        assert_eq!(written, read.row().body);
+        assert_eq!(RawRecord::decode(&written), Some(read));
+        // Version 3 is the newest today, so this is also the frozen body.
+        assert_eq!(written, version_3_body());
+    }
+
+    /// The store writes a row back in the newest version when it changes a
+    /// record it read from a body of another version.
+    #[test]
+    fn should_store_a_changed_row_in_the_newest_version() {
+        let rows = Arc::new(MemoryRows::default());
+        let stored = version_3_record();
+        rows.rows().push(OperationRow {
+            body: later_layout::encode(&stored),
+            ..stored.row()
+        });
+        let store = HostOutboxStore::new(Arc::clone(&rows) as Arc<dyn OperationRowStore>);
+
+        store
+            .note_rebroadcast(stored.id, 1_800_000_120)
+            .expect("counted");
+
+        let body = rows.snapshot_rows().remove(0).body;
+        assert_eq!(body[0], BODY_VERSION);
+        let record = RawRecord::decode(&body).expect("a body");
+        assert_eq!(record.rebroadcasts, stored.rebroadcasts + 1);
+        assert_eq!(record.attempts, stored.attempts);
+    }
+
+    #[test]
+    fn should_not_decode_a_body_of_a_version_it_has_no_decoder_for() {
+        let mut body = version_3_body();
+        body[0] = BODY_VERSION + 1;
+
+        assert_eq!(RawRecord::decode(&body), None);
+        assert_eq!(
+            BodyHeader::of(&body),
+            Some(BodyHeader {
+                version: BODY_VERSION + 1,
+                id: OperationId([0x11; 16]),
+                wallet_id: [0x22; 32],
+            })
+        );
+        assert_eq!(BodyHeader::of(&body[..48]), None);
     }
 }
