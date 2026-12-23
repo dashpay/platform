@@ -8,7 +8,7 @@ use tonic::{Code, metadata::MetadataValue};
 
 use crate::DapiError;
 
-const TX_ALREADY_COMMITTED: i64 = -32006;
+pub(super) const TX_ALREADY_COMMITTED: i64 = -32006;
 const TX_ALREADY_COMMITTED_MESSAGE: &str = "Tx already committed";
 const COMMITTED_HEIGHT_HEADER: &str = "dash-committed-height";
 
@@ -22,7 +22,7 @@ pub struct TenderdashStatus {
     pub consensus_error: Option<Vec<u8>>,
     /// Original JSON-RPC data for a committed duplicate.
     #[serde(skip_serializing_if = "Option::is_none")]
-    data: Option<Box<serde_json::Value>>,
+    pub(super) data: Option<Box<serde_json::Value>>,
     /// Unverified commit height reported by Tenderdash.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub committed_height: Option<u64>,
