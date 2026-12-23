@@ -387,7 +387,7 @@ describe('ConfigFileJsonRepository', () => {
       });
 
       const migrated = configFile.getConfig('node1');
-      expect(migrated.get('platform.drive.tenderdash.docker.image')).to.equal('dashpay/tenderdash:2.0');
+      expect(migrated.get('platform.drive.tenderdash.docker.image')).to.equal('dashpay/tenderdash:2.1');
       expect(migrated.getStored('platform.drive.tenderdash.p2p')).not.to.have.property('seeds');
     });
 
