@@ -1553,6 +1553,9 @@ sealed class DashSdkError(
          * applied to the dedicated retry-semantics types, so those are
          * never overridden; mixed old-native/new-Kotlin artifacts are
          * unsupported — see [PlatformWallet.SigningKeyUnavailable.MESSAGE_MARKER]).
+         *
+         * The enum's doc comment in `packages/rs-platform-wallet-ffi/src/error.rs`
+         * has the rules for adding a code.
          */
         private fun fromPlatformWalletNative(
             code: Int,
@@ -1655,12 +1658,6 @@ sealed class DashSdkError(
             } ?: PlatformWallet.Generic(code, message, cause)
             65 -> PlatformWallet.InvitationNotReady(message, cause) // ErrorInvitationNotReady
             66 -> PlatformWallet.AssetLockNotChainLocked(message, cause) // ErrorAssetLockNotChainLocked
-            // The deferred-token trio sits at the contiguous block 34-36 because
-            // 27-33 are claimed elsewhere: 27 ErrorShutdownIncomplete
-            // (dashpay/platform#4268, merged), 29 ErrorAssetLockInsufficientFunds
-            // (mapped above), 31 ErrorSigningKeyUnavailable (#4183/#4259), 32
-            // ErrorTransactionBuild (#4247/#4256), 33 ErrorTransactionSigning
-            // (#4256). See packages/rs-platform-wallet-ffi/ERROR_CODE_REGISTRY.md.
             34 -> PlatformWallet.StaleReservationToken(message, cause) // ErrorStaleReservationToken
             35 -> PlatformWallet.ReservationTokenConsumed(message, cause) // ErrorReservationTokenConsumed
             36 -> PlatformWallet.ReservationWalletMismatch(message, cause) // ErrorReservationWalletMismatch
@@ -1705,11 +1702,7 @@ sealed class DashSdkError(
             // ErrorSigningKeyUnavailable — the STRUCTURED signer
             // discriminator (dashpay/platform#4060 finding 7): the typed
             // completion code rides the whole Rust round-trip, no message
-            // sniffing involved. (Codes 26-33 are claimed by merged/sibling
-            // PRs — 26 broadcast-rejected, 27 shutdown-incomplete, 29
-            // asset-lock insufficient funds, 32/33 transaction build/signing;
-            // the deferred-token trio sits at 34-36 above. See
-            // PlatformWalletFFIResultCode for the authoritative map.)
+            // sniffing involved.
             31 -> PlatformWallet.SigningKeyUnavailable(message, cause)
             // Persister failures, operation x retry classification. These are
             // exactly the "retry-semantics-bearing" codes this mapping exists
@@ -1748,8 +1741,7 @@ sealed class DashSdkError(
             86 -> PlatformWallet.ShieldedTipRecipientMismatch(message, cause) // ErrorShieldedTipRecipientMismatch
             87 -> PlatformWallet.ShieldedBalanceBusy(message, cause) // ErrorShieldedBalanceBusy
             91 -> PlatformWallet.ShieldedIdentityCreateInputsConsumed(message, cause) // ErrorShieldedIdentityCreateInputsConsumed
-            // ErrorIdentityFundingBelowMinimum: numbered after the 98/99
-            // sentinels (ERROR_CODE_REGISTRY.md).
+            // ErrorIdentityFundingBelowMinimum.
             100 -> parseErrorDetail(message)?.let { detail ->
                 runCatching {
                     PlatformWallet.IdentityFundingBelowMinimum(
@@ -1759,8 +1751,7 @@ sealed class DashSdkError(
                     )
                 }.getOrNull()
             } ?: PlatformWallet.Generic(code, message, cause)
-            // ErrorNewIdentityClassicalDashPayKeys: 101 to 104 are held by
-            // open branches (ERROR_CODE_REGISTRY.md).
+            // ErrorNewIdentityClassicalDashPayKeys.
             105 -> parseErrorDetail(message)?.let { detail ->
                 runCatching {
                     PlatformWallet.NewIdentityClassicalDashPayKeys(
@@ -1780,8 +1771,7 @@ sealed class DashSdkError(
                     )
                 }.getOrNull()
             } ?: PlatformWallet.Generic(code, message, cause)
-            // ErrorInvitationVoucherTooSmall: 108 is held by an open branch
-            // (ERROR_CODE_REGISTRY.md).
+            // ErrorInvitationVoucherTooSmall.
             109 -> parseErrorDetail(message)?.let { detail ->
                 runCatching {
                     PlatformWallet.InvitationVoucherTooSmall(
