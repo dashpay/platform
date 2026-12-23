@@ -135,6 +135,8 @@ pub(super) struct BatchKeyRequirement<'d> {
 impl<'d> BatchKeyRequirement<'d> {
     /// The highest level any item demands, and `CRITICAL` as soon as one item is a token
     /// action or pays in another contract's token: the levels left are those every item admits.
+    /// The payment rule starts at protocol version 16, and no earlier version admits a batch of
+    /// several items, the only kind signed here, so it holds whatever the network runs.
     pub(super) fn of(items: &'d [BatchItem<'_>]) -> Self {
         let mut levels = vec![
             SecurityLevel::CRITICAL,

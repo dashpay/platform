@@ -104,31 +104,13 @@ impl DocumentsBatchStateTransitionStateValidationV2 for BatchTransition {
             .filter(|_| bounds_will_be_checked)
         {
             let platform_version = platform.state.current_platform_version()?;
-            let mut contract_ids: BTreeSet<Identifier> = self
+            let contract_ids: BTreeSet<Identifier> = self
                 .transitions_iter()
                 .map(|member| match member {
                     BatchedTransitionRef::Document(document) => document.data_contract_id(),
                     BatchedTransitionRef::Token(token) => token.data_contract_id(),
                 })
                 .collect();
-            // Protocol version 16 also holds the key's bounds to another contract's token a
-            // document action's cost is paid in (`advanced_structure` 3). Generation 2 never
-            // reads the memberships of that token's contract.
-            if platform_version
-                .drive_abci
-                .validation_and_processing
-                .state_transitions
-                .batch_state_transition
-                .transform_into_action
-                == 3
-            {
-                contract_ids.extend(
-                    action
-                        .external_token_payments()
-                        .into_iter()
-                        .map(|(contract_id, _)| contract_id),
-                );
-            }
             for contract_id in contract_ids {
                 let (fee, memberships) = platform
                     .drive

@@ -68,6 +68,30 @@ impl DocumentsBatchStateTransitionStructureValidationV3 for BatchTransition {
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
+        let payments = action.external_token_payments();
+        // For a group-bound key the transformer read the memberships of each token's contract
+        // too, each with its fee. The reads are done, so they are billed before any check can
+        // refuse the batch. v1 bills those of the contracts the members act on, as it judges
+        // each member. For any other key nothing was read.
+        let issuers: BTreeSet<Identifier> = payments
+            .iter()
+            .map(|(contract_id, _)| *contract_id)
+            .collect();
+        for issuer in issuers {
+            let Some(resolved) = action.contract_group_memberships(&issuer) else {
+                continue;
+            };
+            let billed_by_v1 = self.transitions_iter().any(|member| match member {
+                BatchedTransitionRef::Document(document) => document.data_contract_id() == issuer,
+                BatchedTransitionRef::Token(token) => token.data_contract_id() == issuer,
+            });
+            if !billed_by_v1 {
+                execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
+                    resolved.fee.clone(),
+                ));
+            }
+        }
+
         let result = self.validate_advanced_structure_from_state_v2(
             block_info,
             network,
@@ -76,32 +100,8 @@ impl DocumentsBatchStateTransitionStructureValidationV3 for BatchTransition {
             execution_context,
             platform_version,
         )?;
-        if !result.is_valid() {
+        if !result.is_valid() || payments.is_empty() {
             return Ok(result);
-        }
-
-        let payments = action.external_token_payments();
-        if payments.is_empty() {
-            return Ok(result);
-        }
-
-        // For a group-bound key the transformer read the memberships of each token's contract
-        // too, each with its fee. v1 billed those of the contracts the members act on.
-        let mut billed_contracts: BTreeSet<Identifier> = self
-            .transitions_iter()
-            .map(|member| match member {
-                BatchedTransitionRef::Document(document) => document.data_contract_id(),
-                BatchedTransitionRef::Token(token) => token.data_contract_id(),
-            })
-            .collect();
-        for (contract_id, _) in &payments {
-            if let Some(resolved) = action.contract_group_memberships(contract_id) {
-                if billed_contracts.insert(*contract_id) {
-                    execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
-                        resolved.fee.clone(),
-                    ));
-                }
-            }
         }
 
         let signing_key = identity

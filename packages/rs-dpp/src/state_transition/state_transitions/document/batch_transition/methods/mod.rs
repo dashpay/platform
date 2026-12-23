@@ -55,6 +55,8 @@ use platform_version::version::PlatformVersion;
 
 #[cfg(feature = "state-transition-signing")]
 mod from_transitions;
+#[cfg(feature = "state-transition-signing")]
+mod token_payment_signing_key;
 pub mod v0;
 pub mod v1;
 

@@ -2,9 +2,7 @@ use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGetter
 use crate::identity::signer::Signer;
 use crate::identity::{IdentityPublicKey, SecurityLevel};
 use crate::prelude::{Identifier, UserFeeIncrease};
-use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
 use crate::state_transition::batch_transition::batched_transition::BatchedTransition;
-use crate::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
 use crate::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
 use crate::state_transition::split_form::RawStateTransition;
 use crate::state_transition::{StateTransition, StateTransitionSigningOptions};
@@ -15,9 +13,9 @@ impl BatchTransition {
     /// Sign one or more transitions in wire order as a legacy V1 batch.
     /// For documents alone, resolve the required security level from the contracts.
     /// A batch containing tokens requires a critical authentication key, except that
-    /// a lone transfer or claim also accepts a critical transfer key. So does, from protocol
-    /// version 16, one containing a document that pays its token cost in another contract's
-    /// token (`TokenPaymentInfo::verify_signing_key`).
+    /// a lone transfer or claim also accepts a critical transfer key.
+    /// From protocol version 16, a document paying its token cost in another contract's token
+    /// requires a critical authentication key (`Self::verify_token_payment_signing_key`).
     /// Supply completed legacy bundles. Signing does not imply admission under the network cap.
     pub async fn new_from_transitions<S: Signer<IdentityPublicKey>>(
         transitions: Vec<BatchedTransition>,
@@ -111,20 +109,7 @@ impl BatchTransition {
             )
             .into());
         }
-        for transition in &transitions {
-            let BatchedTransition::Document(document) = transition else {
-                continue;
-            };
-            if let Some(payment) = document.base().token_payment_info_ref() {
-                payment.verify_signing_key(
-                    document.data_contract_id(),
-                    identity_public_key,
-                    StateTransitionSigningOptions::default(),
-                    platform_version,
-                )?;
-            }
-        }
-        let transition: StateTransition = BatchTransitionV1 {
+        let batch: BatchTransition = BatchTransitionV1 {
             transitions,
             owner_id,
             user_fee_increase,
@@ -132,6 +117,12 @@ impl BatchTransition {
             signature: Default::default(),
         }
         .into();
+        batch.verify_token_payment_signing_key(
+            identity_public_key,
+            StateTransitionSigningOptions::default(),
+            platform_version,
+        )?;
+        let transition: StateTransition = batch.into();
         transition.check_active_version(platform_version)?;
         Ok(transition)
     }

@@ -34,6 +34,7 @@ const CARDS_ONLY: [u8; 32] = [0x71; 32];
 const CARDS_AND_THE_TOKEN: [u8; 32] = [0x72; 32];
 const CARDS_AND_THE_ISSUER: [u8; 32] = [0x73; 32];
 const CARDS_AND_ANOTHER_TOKEN: [u8; 32] = [0x74; 32];
+const THE_TOKEN_ONLY: [u8; 32] = [0x75; 32];
 
 fn external_setup(platform_version: &'static PlatformVersion, optional: bool) -> Sponsorship {
     policy_setup(
@@ -64,6 +65,7 @@ fn register_groups(setup: &Sponsorship) {
         CARDS_AND_THE_TOKEN,
         CARDS_AND_THE_ISSUER,
         CARDS_AND_ANOTHER_TOKEN,
+        THE_TOKEN_ONLY,
     ] {
         register_group(
             &setup.platform,
@@ -94,6 +96,7 @@ fn register_groups(setup: &Sponsorship) {
                 CARDS_AND_ANOTHER_TOKEN.into(),
                 ContractGroupMember::Token(1),
             ),
+            (THE_TOKEN_ONLY.into(), ContractGroupMember::Token(0)),
         ],
         version,
     );
@@ -544,10 +547,14 @@ fn transformed(
 
 #[tokio::test]
 async fn should_read_and_bill_the_memberships_of_the_tokens_contract_once_for_a_group_bound_key() {
-    for (protocol_version, group_bound, read) in
-        [(15, true, false), (16, true, true), (16, false, false)]
-    {
-        let case = format!("protocol version {protocol_version}, group bound {group_bound}");
+    for (protocol_version, group, read, refusal) in [
+        (15, Some(CARDS_AND_THE_TOKEN), false, None),
+        (16, Some(CARDS_AND_THE_TOKEN), true, None),
+        // The card itself is refused, before the payment is judged
+        (16, Some(THE_TOKEN_ONLY), true, Some(OUT_OF_BOUNDS)),
+        (16, None, false, None),
+    ] {
+        let case = format!("protocol version {protocol_version}, group {group:?}");
         let version = PlatformVersion::get(protocol_version).expect("version");
         let setup = external_setup(version, false);
         register_groups(&setup);
@@ -555,9 +562,7 @@ async fn should_read_and_bill_the_memberships_of_the_tokens_contract_once_for_a_
             &setup,
             2,
             SecurityLevel::CRITICAL,
-            group_bound
-                .then(|| bound_to_group(CARDS_AND_THE_TOKEN))
-                .flatten(),
+            group.and_then(bound_to_group),
         );
         let card = signed_with_key(creation(&setup, true).await, &key).await;
         let StateTransition::Batch(batch) = &card else {
@@ -579,7 +584,8 @@ async fn should_read_and_bill_the_memberships_of_the_tokens_contract_once_for_a_
                 version,
             )
             .expect("validate");
-        assert!(result.is_valid(), "{case}: {:?}", result.errors);
+        let codes: Vec<u32> = result.errors.iter().map(|error| error.code()).collect();
+        assert_eq!(codes, Vec::from_iter(refusal), "{case}");
         let billed: Vec<_> = context
             .operations_slice()
             .iter()
@@ -588,14 +594,15 @@ async fn should_read_and_bill_the_memberships_of_the_tokens_contract_once_for_a_
                 _ => None,
             })
             .collect();
-        let expected: Vec<_> = [setup.contract.id(), issuer_id(&setup)]
+        // The issuer's first: nothing can refuse the batch before it is billed.
+        let expected: Vec<_> = [issuer_id(&setup), setup.contract.id()]
             .iter()
             .filter_map(|contract_id| action.contract_group_memberships(contract_id))
             .map(|resolved| resolved.fee.clone())
             .collect();
         assert_eq!(
             expected.len(),
-            group_bound as usize + read as usize,
+            group.is_some() as usize + read as usize,
             "{case}"
         );
         assert_eq!(billed, expected, "{case}");

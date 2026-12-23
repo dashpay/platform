@@ -22,6 +22,7 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV
 use dpp::prelude::CoreBlockHeight;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
 use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
+use dpp::state_transition::batch_transition::document_base_transition::v1::DocumentBaseTransitionV1;
 use dpp::state_transition::batch_transition::document_create_transition::v0::DocumentCreateTransitionV0;
 use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
 use dpp::state_transition::batch_transition::token_transfer_transition::v0::TokenTransferTransitionV0;
@@ -34,6 +35,7 @@ use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCr
 use dpp::state_transition::identity_key_limits_update_transition::v0::IdentityKeyLimitsUpdateTransitionV0;
 use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
 use dpp::system_data_contracts::load_system_data_contract;
+use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use simple_signer::signer::SimpleSigner;
 use std::cell::Cell;
 use std::sync::Mutex;
@@ -217,7 +219,13 @@ fn chosen_by(
     let contracts = [(SystemDataContract::DPNS.id(), Arc::new(dpns_contract()))].into();
     let stopped = StoppedKeyTypes::none();
     choose_key(
-        transition, &identity, &identity, &contracts, &stopped, signer,
+        transition,
+        &identity,
+        &identity,
+        &contracts,
+        &stopped,
+        signer,
+        PlatformVersion::latest(),
     )
     .map(|key| key.id())
 }
@@ -730,6 +738,65 @@ fn should_never_choose_a_bound_limited_disabled_or_unheld_key() {
 }
 
 #[test]
+fn should_choose_a_critical_key_for_a_cost_in_another_contracts_token_from_protocol_version_16() {
+    let paying_in = |contract_id: Option<Identifier>| {
+        let create = DocumentCreateTransitionV0 {
+            base: DocumentBaseTransitionV1 {
+                id: identifier(3),
+                identity_contract_nonce: 1,
+                document_type_name: "preorder".to_string(),
+                data_contract_id: SystemDataContract::DPNS.id(),
+                token_payment_info: Some(
+                    TokenPaymentInfoV0 {
+                        payment_token_contract_id: contract_id,
+                        ..Default::default()
+                    }
+                    .into(),
+                ),
+            }
+            .into(),
+            entropy: [7; 32],
+            data: BTreeMap::new(),
+            prefunded_voting_balance: None,
+        };
+        batch(vec![BatchedTransition::Document(
+            DocumentCreateTransition::V0(create).into(),
+        )])
+    };
+    let owner = identity(
+        identifier(1),
+        [
+            auth(1, SecurityLevel::HIGH),
+            auth(2, SecurityLevel::CRITICAL),
+        ],
+    );
+    let only_high = identity(identifier(1), [auth(1, SecurityLevel::HIGH)]);
+    let contracts = [(SystemDataContract::DPNS.id(), Arc::new(dpns_contract()))].into();
+    let chosen = |transition: &StateTransition, identity: &Identity, protocol_version| {
+        choose_key(
+            transition,
+            identity,
+            identity,
+            &contracts,
+            &StoppedKeyTypes::none(),
+            &HoldsAllBut::default(),
+            PlatformVersion::get(protocol_version).unwrap(),
+        )
+        .map(|key| key.id())
+    };
+
+    let external = paying_in(Some(identifier(4)));
+    assert_eq!(chosen(&external, &owner, 15), Ok(1));
+    assert_eq!(chosen(&external, &owner, 16), Ok(2));
+    assert_eq!(
+        chosen(&external, &only_high, 16),
+        Err(AppTransitionError::NoEligibleKey)
+    );
+    // A cost in a token of the document's own contract asks nothing more than the document.
+    assert_eq!(chosen(&paying_in(None), &owner, 16), Ok(1));
+}
+
+#[test]
 fn should_skip_a_key_the_wallet_already_knows_is_disabled() {
     let update = decode_unsigned(&vector()).unwrap();
     let master = auth(0, SecurityLevel::MASTER);
@@ -743,7 +810,8 @@ fn should_skip_a_key_the_wallet_already_knows_is_disabled() {
             &held,
             &contracts,
             &StoppedKeyTypes::none(),
-            &HoldsAllBut::default()
+            &HoldsAllBut::default(),
+            PlatformVersion::latest(),
         ),
         Err(AppTransitionError::NoEligibleKey)
     );
@@ -763,7 +831,13 @@ fn should_choose_a_key_of_a_stopped_type_only_when_no_other_key_can_sign() {
         let identity = identity(identifier(1), keys);
         let signer = HoldsAllBut::default();
         choose_key(
-            &documents, &identity, &identity, &contracts, &stopped, &signer,
+            &documents,
+            &identity,
+            &identity,
+            &contracts,
+            &stopped,
+            &signer,
+            PlatformVersion::latest(),
         )
         .map(|key| key.id())
     };
