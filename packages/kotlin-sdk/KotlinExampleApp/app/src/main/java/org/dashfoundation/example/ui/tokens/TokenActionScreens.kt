@@ -53,8 +53,8 @@ import org.dashfoundation.example.services.tokens.TokenActionKind
 import org.dashfoundation.example.services.tokens.TokenActionResolver
 import org.dashfoundation.example.services.tokens.TokenAmounts
 import org.dashfoundation.example.services.tokens.TokenDirectPurchasePricing
+import org.dashfoundation.dashsdk.persistence.storeDataContract
 import org.dashfoundation.dashsdk.persistence.tokens.TokenDistributionChangeRules
-import org.dashfoundation.example.ui.contracts.ContractDownloader
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.RecipientPicker
@@ -1171,8 +1171,8 @@ private fun UpdateMaxSupplyForm(
                 val notice = when (outcome) {
                     TokenConfigUpdateOutcome.Pending -> null
                     is TokenConfigUpdateOutcome.Applied -> try {
-                        ContractDownloader.storeFetchedContract(
-                            outcome.contract, token.contractId, container.database,
+                        container.database.storeDataContract(
+                            token.contractId, outcome.contract,
                             Network.fromFfiValue(context.identity.networkRaw),
                         )
                         null
