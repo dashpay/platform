@@ -738,8 +738,10 @@ fn has_unresolved_identity_shield<S: ShieldedStore>(
 }
 
 /// Save ShieldFromIdentity's retry guard durably, then hand its Pending row to the host
-/// ([`queue_pending_row`]), with no await after the save: a stop before the save leaves no
-/// Pending row on the host. A guard that is not saved fails the row: nothing was sent.
+/// ([`queue_pending_row`]) under the store write guard the retry guard was saved under: a stop
+/// before the save leaves no Pending row on the host, and a pass that settles the retry guard
+/// takes the store guard after the Pending row reached the host, so the host takes the rows in
+/// the store's order. A guard that is not saved fails the row: nothing was sent.
 async fn arm_identity_shield_redrive<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -748,8 +750,9 @@ async fn arm_identity_shield_redrive<S: ShieldedStore>(
     state_transition: &StateTransition,
 ) -> WalletResult<[u8; 32]> {
     match save_identity_shield_guard(store, id, pending_entry, state_transition).await {
-        Ok(activity_id) => {
+        Ok((activity_id, saved)) => {
             queue_pending_row(persister, id, pending_entry);
+            drop(saved);
             Ok(activity_id)
         }
         Err(e) => {
@@ -768,12 +771,13 @@ async fn arm_identity_shield_redrive<S: ShieldedStore>(
     }
 }
 
-async fn save_identity_shield_guard<S: ShieldedStore>(
-    store: &Arc<RwLock<S>>,
+/// Returns the guard's activity id and the store write guard it was saved under.
+async fn save_identity_shield_guard<'a, S: ShieldedStore>(
+    store: &'a Arc<RwLock<S>>,
     id: SubwalletId,
     pending_entry: &Option<ShieldedActivityEntry>,
     state_transition: &StateTransition,
-) -> WalletResult<[u8; 32]> {
+) -> WalletResult<([u8; 32], tokio::sync::RwLockWriteGuard<'a, S>)> {
     use dpp::serialization::PlatformSerializable;
     use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
 
@@ -792,9 +796,8 @@ async fn save_identity_shield_guard<S: ShieldedStore>(
             "serialize ShieldFromIdentity retry guard: {e}"
         ))
     })?;
-    store
-        .write()
-        .await
+    let mut saved = store.write().await;
+    saved
         .arm_redrive(
             id,
             PendingRedrive {
@@ -810,7 +813,7 @@ async fn save_identity_shield_guard<S: ShieldedStore>(
             },
         )
         .map_err(PlatformWalletError::shielded_store)?;
-    Ok(entry.id)
+    Ok((entry.id, saved))
 }
 
 #[allow(clippy::too_many_arguments)]
