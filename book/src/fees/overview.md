@@ -325,6 +325,12 @@ involved:
   bytes and moves them to the new owner, the references of the indexes it
   leaves unchanged included. Nobody is refunded for them, and the new owner is
   the one refunded when they are freed later.
+- A moderator's field change, and from protocol version 16 a replace or a price
+  update signed by an identity other than the document's owner, which
+  [permissions](../contract-keywords/permissions.md) may grant, name whoever
+  holds the storage already, so nothing is handed over unless a sponsor pays for
+  the write. The owner's own replace or price update names the owner, with and
+  without permissions.
 
 The signer's minimum balance pre-check runs before the contracts are loaded;
 its v1 asks a batch that requests sponsorship for its principal only
