@@ -12,7 +12,7 @@ use dpp::state_transition::StateTransitionStructureValidation;
 use dpp::version::{PlatformVersion, ProtocolVersion};
 
 use super::{
-    each_input_set_by_witness_kind, names_a_p2pqkh_address, select_auto_inputs_within_limits,
+    each_input_set_by_witness_kind, names_a_post_quantum_address, select_auto_inputs_within_limits,
     selected_transfer_size, transfer_size_with_full_witnesses, AutoSelectCandidates,
     InputSelection,
 };
@@ -81,9 +81,11 @@ impl PlatformAddressWallet {
                 AUTO_FEE_STRATEGIES.to_string(),
             ));
         }
-        if names_a_p2pqkh_address(&InputSelection::Auto, outputs) {
+        if names_a_post_quantum_address(&InputSelection::Auto, outputs) {
             self.require_p2pqkh_addresses_active(
-                "the transfer names a P2PQKH address and was not planned",
+                "the transfer names a post-quantum address and was not planned",
+                "broadcast_state_transition",
+                "a transfer that names a post-quantum Platform address",
             )
             .await?;
         }

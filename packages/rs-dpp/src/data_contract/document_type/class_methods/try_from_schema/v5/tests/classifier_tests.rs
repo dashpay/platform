@@ -3,6 +3,8 @@
 
 use super::*;
 use crate::consensus::codes::ErrorWithCode;
+use crate::tests::fixtures::document_permissions::role_classification_at_step_bound;
+use std::time::{Duration, Instant};
 
 /// The layered contract within the transition size cap: a root role of 64 leaves whose source
 /// five roles of 13 leaves create, each of those created by five more, down to roles only the
@@ -360,4 +362,67 @@ fn should_classify_a_large_role_expression_within_a_fixed_step_count() {
     let contract = forge_with_a_large_staff_role();
     accepted(&contract);
     takes_steps(&contract, 2774);
+}
+
+/// The steps [`role_classification_at_step_bound`] takes.
+const STEP_BOUND: u32 = 2_000_000;
+
+#[test]
+fn should_classify_a_contract_taking_every_step_the_bound_allows() {
+    let contract = role_classification_at_step_bound();
+    accepted(&contract);
+    takes_steps(&contract, STEP_BOUND);
+}
+
+/// Prints how long [`role_classification_at_step_bound`] takes to build from the definitions a
+/// transition carries, as a node registers it, and how long the same contract takes when no rule
+/// names its large roles: those are then read and checked against their source all the same, but
+/// never classified, so the difference is the classification. Run it alone, in release mode:
+///
+/// `cargo test --release -p dpp --lib --features fixtures-and-mocks
+/// should_time_the_classification -- --ignored --nocapture`
+#[test]
+#[ignore = "measures wall-clock time, run by hand in release mode"]
+fn should_time_the_classification_at_the_step_bound() {
+    const RUNS: usize = 41;
+    let contract = role_classification_at_step_bound();
+    takes_steps(&contract, STEP_BOUND);
+
+    let mut unnamed = contract.clone();
+    let removed = unnamed["documentSchemas"]
+        .as_object_mut()
+        .expect("the document schemas")
+        .values_mut()
+        .filter_map(|schema| {
+            schema["permissions"]
+                .as_object_mut()?
+                .remove("holdersRemove")
+        })
+        .count();
+    assert_eq!(removed, 5, "one rule names each of the five large roles");
+
+    let median_build = |contract: &Value| {
+        let registered = accepted(contract);
+        let mut times: Vec<Duration> = (0..RUNS)
+            .map(|_| {
+                let started = Instant::now();
+                built_from_definitions(&registered, true).expect("the contract builds");
+                started.elapsed()
+            })
+            .collect();
+        times.sort();
+        println!("  min {:?}, max {:?}", times[0], times[RUNS - 1]);
+        times[RUNS / 2]
+    };
+
+    println!("steps: {STEP_BOUND}, runs: {RUNS}");
+    let classified = median_build(&contract);
+    println!("registration: median {classified:?}");
+    let unclassified = median_build(&unnamed);
+    println!("registration without classifying the large roles: median {unclassified:?}");
+    // Signed, so a baseline no faster than the contract shows as such
+    println!(
+        "classification: {:+.3} ms",
+        (classified.as_secs_f64() - unclassified.as_secs_f64()) * 1e3
+    );
 }
