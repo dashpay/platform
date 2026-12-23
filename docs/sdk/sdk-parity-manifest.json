@@ -261,7 +261,10 @@
     "platform_wallet_manager_pending_operations": "packages/rs-platform-wallet-ffi/src/pending_operations.rs",
     "platform_wallet_manager_abandon_pending_operation": "packages/rs-platform-wallet-ffi/src/pending_operations.rs",
     "platform_wallet_manager_pending_operation_store_status": "packages/rs-platform-wallet-ffi/src/pending_operations.rs",
-    "platform_wallet_pending_operation_store_check": "packages/rs-platform-wallet-ffi/src/pending_operation_store.rs"
+    "platform_wallet_pending_operation_store_check": "packages/rs-platform-wallet-ffi/src/pending_operation_store.rs",
+    "on_persist_transaction_accounting_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
+    "on_load_core_history_for_accounting_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
+    "on_persist_core_history_accounted_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs"
   },
   "capabilities": [
     {
@@ -2147,6 +2150,115 @@
           "id": "record_dashpay_payment_emits_single_row_overlay",
           "command": "cargo test -p platform-wallet record_dashpay_payment_emits_single_row_overlay",
           "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "persistence.transaction_accounting",
+      "title": "Each wallet stores and shows its own amount, direction and fee of a shared Core transaction",
+      "area": "persistence",
+      "shared_apis": [
+        "on_persist_transaction_accounting_fn",
+        "on_load_core_history_for_accounting_fn",
+        "on_persist_core_history_accounted_fn"
+      ],
+      "required_persistence_capabilities": [
+        "atomic_changesets"
+      ],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "supported",
+          "restart": "tested",
+          "reason": null
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "supported",
+          "restart": "tested",
+          "reason": null
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/persistence.rs",
+          "id": "should_backfill_accounting_through_the_extension_in_one_round",
+          "command": "cargo test -p platform-wallet-ffi --lib should_backfill_accounting_through_the_extension_in_one_round",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/TransactionAccountingTests.swift",
+          "id": "testShouldKeepBothPerspectivesAcrossReopenInEitherWriteOrder",
+          "command": "swift test --package-path packages/swift-sdk --filter TransactionAccountingTests",
+          "covers_restart": true
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/TransactionAccountingTests.swift",
+          "id": "testShouldDropTheBackfillsRowsAndMarkerWhenItsRoundFails",
+          "command": "swift test --package-path packages/swift-sdk --filter TransactionAccountingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/TransactionAccountingPersistenceTest.kt",
+          "id": "shouldKeepBothSidesOfAPaymentAcrossAReopenInEitherWriteOrder",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/TransactionAccountingPersistenceTest.kt",
+          "id": "shouldOfferAnUpgradedStoresHistoryInsteadOfCopyingTheSharedValues",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/TransactionAccountingPersistenceTest.kt",
+          "id": "shouldOfferTheHistoryAgainWhenTheBackfillsRoundIsRolledBack",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/wallet/WalletTransactionTextTest.kt",
+          "id": "should say a side Rust has not worked out is unavailable",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/persistence.rs",
+          "id": "should_pack_accounting_rows_into_parallel_columns",
+          "command": "cargo test -p rs-unified-sdk-jni --lib should_pack_accounting_rows_into_parallel_columns",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/persistence/DashDatabaseMigrationTest.kt",
+          "id": "shouldAddPerWalletAccountingMigrating24To25",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/WalletManagerRoundTripTest.kt",
+          "id": "theLoadBackfillGivesEachWalletItsOwnSideOfAPayment",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": true
         }
       ]
     },

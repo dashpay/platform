@@ -651,6 +651,41 @@ abstract class NativePersistenceBridge {
         locked: Long,
     ): Int = 0
 
+    /**
+     * `on_persist_transaction_accounting_fn`: [walletId]'s own accounting of
+     * [count] transactions, one stored row per (wallet, txid), replaced by a
+     * later one. [txids] is 32-byte wire-order ids back to back; the other
+     * arrays hold one element per txid: [netAmounts] the wallet's signed net
+     * change in duffs, [directions] 0 incoming, 1 outgoing, 2 internal or 3
+     * CoinJoin, and [fees] the fee in duffs (unsigned), known only where
+     * [hasFees]. Fired inside a round after its changeset callback, so the
+     * transaction rows exist, and inside the load-time backfill's own round.
+     * Rust computed every value: store them as given. Descriptor
+     * `([B[B[J[I[J[ZI)I`.
+     *
+     * Purely additive: an implementation that ignores it has no wallet's own
+     * side of a transaction to show. One that stores the rows also overrides
+     * [onLoadCoreHistoryForAccounting] and [onPersistCoreHistoryAccounted].
+     */
+    @Suppress("LongParameterList")
+    open fun onPersistTransactionAccounting(
+        walletId: ByteArray,
+        txids: ByteArray,
+        netAmounts: LongArray,
+        directions: IntArray,
+        fees: LongArray,
+        hasFees: BooleanArray,
+        count: Int,
+    ): Int = 0
+
+    /**
+     * `on_persist_core_history_accounted_fn`: every stored transaction of
+     * [walletId] now has its accounting. Fired in the backfill's round after
+     * its rows, so both commit or neither does; from then on
+     * [onLoadCoreHistoryForAccounting] answers null. Descriptor `([B)I`.
+     */
+    open fun onPersistCoreHistoryAccounted(walletId: ByteArray): Int = 0
+
     // ── Identities ────────────────────────────────────────────────────
 
     /**
@@ -1253,9 +1288,24 @@ abstract class NativePersistenceBridge {
     open fun onLoadWalletP2pqkhAddresses(walletId: ByteArray): ByteArray = ByteArray(0)
 
     /**
+     * `on_load_core_history_for_accounting_fn`: the consensus bytes of every
+     * stored transaction of [walletId] that has no accounting row for it, or
+     * `null` once [onPersistCoreHistoryAccounted] was stored for the wallet
+     * (and when this store keeps no accounting). Rust reads it at each wallet
+     * load, computes the missing rows and writes them back through
+     * [onPersistTransactionAccounting]. A transaction whose body is not
+     * stored yet rides as an empty element, so the next load retries it.
+     * Descriptor `([B)[[B`. Throw on a store that cannot be read: the
+     * backfill then runs again at the next load.
+     */
+    open fun onLoadCoreHistoryForAccounting(walletId: ByteArray): Array<ByteArray>? = null
+
+    /**
      * `on_get_core_tx_record_fn`. Returns the record for `txid` or `null`
-     * if no row exists. Descriptor
-     * `([B[B)Lorg/dashfoundation/dashsdk/ffi/CoreTxRecordData;`.
+     * if no row exists. Throw on a store that cannot be read: the accounting
+     * backfill must not take a failed read for a missing transaction, and
+     * the asset-lock proof flow reads the failure as a miss anyway.
+     * Descriptor `([B[B)Lorg/dashfoundation/dashsdk/ffi/CoreTxRecordData;`.
      */
     open fun onGetCoreTxRecord(walletId: ByteArray, txid: ByteArray): CoreTxRecordData? = null
 }

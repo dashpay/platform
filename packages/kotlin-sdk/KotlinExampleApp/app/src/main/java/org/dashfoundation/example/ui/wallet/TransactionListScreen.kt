@@ -15,11 +15,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -36,33 +39,31 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import org.dashfoundation.dashsdk.persistence.WalletTransaction
 import org.dashfoundation.dashsdk.persistence.entities.TransactionEntity
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.navigation.WalletTransactionDetail
-import org.dashfoundation.example.ui.components.EmissionKey
-import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.theme.appStatusColors
 import org.dashfoundation.example.util.formatRelative
 import java.util.Date
+import kotlin.math.absoluteValue
 
 /**
  * Per-wallet transaction timeline — port of `TransactionListView.swift`:
- * the wallet's TXO set (denormalized `walletId` scan) resolved to the
- * distinct creating-or-spending transactions, mempool rows first then
- * `firstSeen` descending. Asset-lock rows swap in the linked
- * `asset_locks.amountDuffs` (the L1 burn) for the ~0 `netAmount` — the
- * credit output is structurally self-owned, so the wallet's net diff
- * reads as a broken zero-value send without the override.
+ * the wallet's [WalletTransaction] history, mempool rows first then the
+ * newest, each with this wallet's own amount and direction. One Rust has not
+ * accounted for yet stays listed as "unavailable", never with another
+ * wallet's values. Asset-lock rows show the linked `asset_locks.amountDuffs`
+ * (the amount turned into Platform credits) instead of the wallet's Core
+ * debit, which is only the fee.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalCoroutinesApi::class, ExperimentalStdlibApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalStdlibApi::class)
 @Composable
 fun TransactionListScreen(
     walletIdHex: String,
@@ -72,21 +73,8 @@ fun TransactionListScreen(
     val walletId = remember(walletIdHex) { walletIdHex.hexToByteArray() }
 
     val transactions by remember(walletIdHex) {
-        container.database.txoDao().observeByWallet(walletId)
-            .flatMapLatest { txos ->
-                val txids = LinkedHashSet<List<Byte>>()
-                txos.forEach { txo ->
-                    txo.txid?.let { txids.add(it.toList()) }
-                    txo.spendingTxid?.let { txids.add(it.toList()) }
-                }
-                if (txids.isEmpty()) {
-                    flowOf(emptyList())
-                } else {
-                    container.database.transactionDao()
-                        .observeByTxids(txids.map { it.toByteArray() })
-                }
-            }
-    }.collectEachAsStateWithLifecycle(initialValue = emptyList())
+        container.database.transactionDao().observeWalletTransactions(walletId)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
 
     // Display-order txid hex → total locked duffs, from this wallet's
     // asset-lock rows (← TransactionListView.assetLockAmountByTxid).
@@ -100,13 +88,6 @@ fun TransactionListScreen(
         }
     }.collectAsStateWithLifecycle(initialValue = emptyMap())
 
-    // Mempool (context == 0) first, then newest first (← the iOS sort).
-    val sorted = remember(EmissionKey(transactions)) {
-        transactions.sortedWith(
-            compareBy<TransactionEntity> { it.context != 0 }.thenByDescending { it.firstSeen },
-        )
-    }
-
     Scaffold(
         topBar = {
             TopAppBar(
@@ -119,7 +100,7 @@ fun TransactionListScreen(
             )
         },
     ) { padding ->
-        if (sorted.isEmpty()) {
+        if (transactions.isEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -157,16 +138,17 @@ fun TransactionListScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(sorted, key = { it.txid.toHexString() }) { tx ->
-                    val txidHex = tx.txid.toHexString()
+                items(transactions, key = { it.record.txid.toHexString() }) { tx ->
+                    val txidHex = tx.record.txid.toHexString()
                     // asset_locks keys by *display-order* txid; the entity
                     // stores wire order, so flip before the lookup.
-                    val lockedDuffs = assetLockAmounts[tx.txid.reversedArray().toHexString()]
+                    val lockedDuffs = assetLockAmounts[tx.record.txid.reversedArray().toHexString()]
                     Card(
                         onClick = {
                             navController.navigate(
                                 WalletTransactionDetail(
-                                    txidHex,
+                                    walletIdHex = walletIdHex,
+                                    txidHex = txidHex,
                                     assetLockAmountDuffs = lockedDuffs
                                         ?: WalletTransactionDetail.AMOUNT_ABSENT,
                                 ),
@@ -189,19 +171,17 @@ fun TransactionListScreen(
 
 @OptIn(ExperimentalStdlibApi::class)
 @Composable
-private fun TransactionRow(tx: TransactionEntity, assetLockAmountDuffs: Long? = null) {
-    val confirmed = tx.context >= 2
-    val incoming = tx.direction == 0
+private fun TransactionRow(tx: WalletTransaction, assetLockAmountDuffs: Long? = null) {
+    val confirmed = tx.record.context >= 2
     val amountColor = transactionColor(tx)
     val statusColor = if (confirmed) appStatusColors.success else appStatusColors.warning
     // Asset-lock / asset-unlock override the direction arrows (← typeIcon):
     // the `direction` classifier sees the credit output as self-owned, but
     // the intent is L1↔L2 credit conversion, not a send to myself.
     val icon = when {
-        tx.isAssetLock -> Icons.Filled.Lock
-        tx.isAssetUnlock -> Icons.Filled.LockOpen
-        incoming -> Icons.Filled.ArrowDownward
-        else -> Icons.Filled.ArrowUpward
+        tx.record.isAssetLock -> Icons.Filled.Lock
+        tx.record.isAssetUnlock -> Icons.Filled.LockOpen
+        else -> directionIcon(tx.direction)
     }
 
     Row(
@@ -220,7 +200,7 @@ private fun TransactionRow(tx: TransactionEntity, assetLockAmountDuffs: Long? = 
         ) {
             Icon(
                 icon,
-                contentDescription = null,
+                contentDescription = directionName(tx.direction),
                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.size(20.dp),
             )
@@ -238,7 +218,7 @@ private fun TransactionRow(tx: TransactionEntity, assetLockAmountDuffs: Long? = 
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                transactionTypeLabel(tx)?.let { label ->
+                transactionTypeLabel(tx.record)?.let { label ->
                     Text(
                         label,
                         style = MaterialTheme.typography.labelSmall,
@@ -254,14 +234,14 @@ private fun TransactionRow(tx: TransactionEntity, assetLockAmountDuffs: Long? = 
                     style = MaterialTheme.typography.labelMedium,
                     color = statusColor,
                 )
-                if (tx.firstSeen > 0) {
+                if (tx.record.firstSeen > 0) {
                     Text(
                         "·",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        formatRelative(Date(tx.firstSeen * 1000)),
+                        formatRelative(Date(tx.record.firstSeen * 1000)),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -271,17 +251,43 @@ private fun TransactionRow(tx: TransactionEntity, assetLockAmountDuffs: Long? = 
     }
 }
 
-/** Signed net amount — counterpart of `PersistentTransaction.formattedAmount`. */
-internal fun formattedNetAmount(tx: TransactionEntity): String {
-    val dash = tx.netAmount.toDouble() / 100_000_000.0
-    val sign = if (tx.netAmount > 0) "+" else ""
-    return "$sign%.8f DASH".format(dash)
+/**
+ * This wallet's signed net amount, or that it is not known yet: never a zero
+ * in its place (← `WalletTransaction.formattedAmount`).
+ */
+internal fun formattedNetAmount(tx: WalletTransaction): String {
+    val duffs = tx.netAmount ?: return "Amount unavailable"
+    // Unsigned magnitude, so Long.MIN_VALUE needs no special case.
+    val magnitude = duffs.absoluteValue.toULong()
+    val fraction = (magnitude % DUFFS_PER_DASH).toString().padStart(8, '0')
+    return "${if (duffs >= 0) "+" else "-"}${magnitude / DUFFS_PER_DASH}.$fraction DASH"
+}
+
+private const val DUFFS_PER_DASH = 100_000_000uL
+
+/** This wallet's side of a transaction (← `WalletTransaction.directionName`). */
+internal fun directionName(direction: Int?): String = when (direction) {
+    null -> "Direction unavailable"
+    WalletTransaction.DIRECTION_INCOMING -> "Incoming"
+    WalletTransaction.DIRECTION_OUTGOING -> "Outgoing"
+    WalletTransaction.DIRECTION_INTERNAL -> "Internal"
+    WalletTransaction.DIRECTION_COIN_JOIN -> "CoinJoin"
+    else -> "Unknown"
+}
+
+/** ← `TransactionDirectionStyle.icon`; null reads as unknown. */
+private fun directionIcon(direction: Int?): ImageVector = when (direction) {
+    WalletTransaction.DIRECTION_INCOMING -> Icons.Filled.ArrowDownward
+    WalletTransaction.DIRECTION_OUTGOING -> Icons.Filled.ArrowUpward
+    WalletTransaction.DIRECTION_INTERNAL -> Icons.Filled.SwapHoriz
+    WalletTransaction.DIRECTION_COIN_JOIN -> Icons.Filled.Shuffle
+    else -> Icons.AutoMirrored.Filled.HelpOutline
 }
 
 // `TransactionTypeKind` discriminants (mirror of the Swift enum pinned to
-// `transaction_type_to_u8` in rs-platform-wallet-ffi). Only the two kinds
-// the UI branches on; 0xFF is the "not yet populated" sentinel and matches
-// neither, so no branch fires falsely on pre-feature rows.
+// `transaction_type_to_u8` in rs-platform-wallet-ffi). Only the kinds the UI
+// branches on; 0xFF is the "not yet populated" sentinel and matches none of
+// them, so no branch fires falsely on pre-feature rows.
 private const val KIND_ASSET_LOCK = 6
 private const val KIND_ASSET_UNLOCK = 7
 
@@ -292,6 +298,20 @@ internal val TransactionEntity.isAssetLock: Boolean
 /** Withdrawal back to L1 (← `PersistentTransaction.isAssetUnlock`). */
 internal val TransactionEntity.isAssetUnlock: Boolean
     get() = transactionTypeKind == KIND_ASSET_UNLOCK
+
+/**
+ * Masternode special transactions, null for every other kind
+ * (← `PersistentTransaction.providerSpecialName`). One can match a wallet
+ * only through a key in its payload and move none of its coins.
+ */
+internal val TransactionEntity.providerSpecialName: String?
+    get() = when (transactionTypeKind) {
+        2 -> "Provider Registration"
+        3 -> "Provider Update Registrar"
+        4 -> "Provider Update Service"
+        5 -> "Provider Update Revocation"
+        else -> null
+    }
 
 /**
  * Chip label for special tx types, `null` for plain sends/receives. The
@@ -307,26 +327,42 @@ internal fun transactionTypeLabel(tx: TransactionEntity): String? = when {
 
 /**
  * Amount label (← `TransactionRowView.displayAmount`): asset locks show
- * the linked `asset_locks.amountDuffs` — the L1 DASH actually burned to
- * mint platform credits — because `netAmount` is ~0 for them (the credit
- * output is a self-owned address). When the row is a known asset lock but
- * its tracking row is gone (e.g. consumed by identity registration before
- * retention shipped), say so instead of the misleading `+0.00000000 DASH`.
+ * the linked `asset_locks.amountDuffs`, the DASH turned into Platform
+ * credits, because the wallet's own net amount for one is only its Core
+ * debit. When the row is a known asset lock but its tracking row is gone
+ * (e.g. consumed by identity registration before retention shipped), say so
+ * instead of showing the debit as the amount. A masternode transaction that
+ * moved none of the wallet's coins shows its name, not a zero.
  */
-internal fun displayAmount(tx: TransactionEntity, assetLockAmountDuffs: Long?): String = when {
-    tx.isAssetLock && assetLockAmountDuffs != null ->
+internal fun displayAmount(tx: WalletTransaction, assetLockAmountDuffs: Long?): String = when {
+    tx.record.isAssetLock && assetLockAmountDuffs != null ->
         "-%.8f DASH".format(assetLockAmountDuffs.toDouble() / 100_000_000.0)
-    tx.isAssetLock -> "Asset Lock (amount unknown)"
+    tx.record.isAssetLock -> "Asset Lock (amount unavailable)"
+    tx.netAmount == 0L -> tx.record.providerSpecialName ?: formattedNetAmount(tx)
     else -> formattedNetAmount(tx)
 }
 
-/** direction: 0=incoming, 1=outgoing, 2=internal, 3=coinJoin (← typeColor). */
-internal fun transactionColor(tx: TransactionEntity): Color = when {
+/** ← `typeColor`; a side Rust has not worked out yet is grey. */
+internal fun transactionColor(tx: WalletTransaction): Color = when {
     // Purple = credit conversion, a third axis off the send/receive
     // red/green so funding rows stand out while scanning (← iOS .purple).
-    tx.isAssetLock || tx.isAssetUnlock -> Color(0xFF6A1B9A)
-    tx.direction == 0 -> Color(0xFF2E7D32)
-    tx.direction == 1 || tx.direction == 2 -> Color(0xFFC62828)
-    tx.direction == 3 -> Color(0xFF1565C0)
+    tx.record.isAssetLock || tx.record.isAssetUnlock -> Color(0xFF6A1B9A)
+    tx.direction == WalletTransaction.DIRECTION_INCOMING -> Color(0xFF2E7D32)
+    tx.direction == WalletTransaction.DIRECTION_OUTGOING ||
+        tx.direction == WalletTransaction.DIRECTION_INTERNAL -> Color(0xFFC62828)
+    tx.direction == WalletTransaction.DIRECTION_COIN_JOIN -> Color(0xFF1565C0)
     else -> Color.Gray
+}
+
+/** The detail header (← `TransactionDetailView.typeDescription`). */
+internal fun typeDescription(tx: WalletTransaction): String = when {
+    tx.record.isAssetLock -> "Asset Lock"
+    tx.record.isAssetUnlock -> "Asset Unlock"
+    else -> tx.record.providerSpecialName ?: when (tx.direction) {
+        null -> directionName(null)
+        WalletTransaction.DIRECTION_INCOMING -> "Received"
+        WalletTransaction.DIRECTION_OUTGOING -> "Sent"
+        WalletTransaction.DIRECTION_COIN_JOIN -> "CoinJoin"
+        else -> "Self-Transfer"
+    }
 }

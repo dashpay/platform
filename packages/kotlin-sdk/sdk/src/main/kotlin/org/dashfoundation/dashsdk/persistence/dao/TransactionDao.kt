@@ -5,15 +5,46 @@ import androidx.room.Delete
 import androidx.room.Query
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
+import org.dashfoundation.dashsdk.persistence.WalletTransaction
 import org.dashfoundation.dashsdk.persistence.entities.TransactionEntity
 import org.dashfoundation.dashsdk.persistence.entities.TransactionAccountInvolvementEntity
+import org.dashfoundation.dashsdk.persistence.entities.TransactionAccountingEntity
+
+/**
+ * The txids the wallet `:walletId` has a part in: the rule of Swift's
+ * `walletOwnsTransaction`, and the only place it is written. A transaction
+ * belongs to every wallet with an output, an input, a pending input or an
+ * account involvement in it. This store records an involvement only for
+ * provider accounts, where Swift records one for every record, so a wallet's
+ * accounting row counts as one: Rust writes it only for a transaction that
+ * moved that wallet's coins. A missing accounting row never hides a
+ * transaction.
+ */
+private const val WALLET_TXIDS =
+    "SELECT txid FROM txos WHERE walletId = :walletId " +
+        "UNION SELECT spendingTxid FROM txos WHERE walletId = :walletId " +
+        "UNION SELECT spendingTransactionTxid FROM pending_inputs WHERE walletId = :walletId " +
+        "UNION SELECT involvement.transactionTxid FROM transaction_account_involvements involvement " +
+        "INNER JOIN accounts ON accounts.id = involvement.accountId " +
+        "WHERE accounts.walletId = :walletId " +
+        "UNION SELECT txid FROM transaction_accounting WHERE walletId = :walletId"
+
+/** [WalletTransaction] rows of `:walletId`: each shared row with that wallet's accounting, if any. */
+private const val WALLET_TRANSACTIONS =
+    "SELECT transactions.*, accounting.netAmount AS walletNetAmount, " +
+        "accounting.direction AS walletDirection, accounting.fee AS walletFee " +
+        "FROM transactions LEFT JOIN transaction_accounting accounting " +
+        "ON accounting.txid = transactions.txid AND accounting.walletId = :walletId " +
+        "WHERE transactions.txid IN (" + WALLET_TXIDS + ")"
+
+/** The order of `WalletTransaction.history`: mempool first, then the newest. */
+private const val HISTORY_ORDER = " ORDER BY transactions.context != 0, transactions.firstSeen DESC"
 
 /**
  * Queries over [TransactionEntity]. Point lookups by txid mirror the
- * persister's `#Predicate { $0.txid == txidData }`; the timeline join
- * (per-wallet TXOs → parent transactions sorted by `firstSeen`, see
- * `TransactionListView.swift`) is served by [observeByTxids] +
- * `TxoDao.observeByWallet`.
+ * persister's `#Predicate { $0.txid == txidData }`. A wallet's timeline
+ * (`TransactionListView.swift`) is [observeWalletTransactions], which also
+ * carries that wallet's own amounts.
  */
 @Dao
 interface TransactionDao {
@@ -59,6 +90,47 @@ interface TransactionDao {
     /** Timeline join helper — parents of a wallet's TXO set. */
     @Query("SELECT * FROM transactions WHERE txid IN (:txids) ORDER BY firstSeen DESC")
     fun observeByTxids(txids: List<ByteArray>): Flow<List<TransactionEntity>>
+
+    /**
+     * The wallet's Core history, each transaction once with this wallet's
+     * own amount, direction and fee: mempool first, then the newest.
+     */
+    @Query(WALLET_TRANSACTIONS + HISTORY_ORDER)
+    fun observeWalletTransactions(walletId: ByteArray): Flow<List<WalletTransaction>>
+
+    /** One transaction as the wallet sees it; null when the wallet has no part in it. */
+    @Query("$WALLET_TRANSACTIONS AND transactions.txid = :txid")
+    fun observeWalletTransaction(walletId: ByteArray, txid: ByteArray): Flow<WalletTransaction?>
+
+    /**
+     * Which of [txids] the wallet has a part in, as [observeWalletTransactions]
+     * gives them. Callers chunk the list: API 29's framework SQLite binds at
+     * most 999 variables, and this statement binds the wallet id beside them.
+     */
+    @Query("$WALLET_TRANSACTIONS AND transactions.txid IN (:txids)$HISTORY_ORDER")
+    suspend fun getWalletTransactions(walletId: ByteArray, txids: List<ByteArray>): List<WalletTransaction>
+
+    /** How many transactions [observeWalletTransactions] lists. */
+    @Query("SELECT COUNT(*) FROM transactions WHERE txid IN ($WALLET_TXIDS)")
+    fun countWalletTransactions(walletId: ByteArray): Flow<Int>
+
+    /**
+     * The stored bodies of the wallet's transactions without its accounting
+     * row, for Rust's load-time backfill. Empty for a stub row.
+     */
+    @Query(
+        "SELECT transactionData FROM transactions WHERE txid IN ($WALLET_TXIDS) " +
+            "AND NOT EXISTS (SELECT 1 FROM transaction_accounting accounting " +
+            "WHERE accounting.walletId = :walletId AND accounting.txid = transactions.txid)",
+    )
+    suspend fun getUnaccountedBodies(walletId: ByteArray): List<ByteArray>
+
+    /** Which of [txids] have a row. Chunked by the caller like [getByTxids]. */
+    @Query("SELECT txid FROM transactions WHERE txid IN (:txids)")
+    suspend fun getExistingTxids(txids: List<ByteArray>): List<ByteArray>
+
+    @Upsert
+    suspend fun upsertAccounting(rows: List<TransactionAccountingEntity>)
 
     @Upsert
     suspend fun upsert(transaction: TransactionEntity)
@@ -122,8 +194,9 @@ interface TransactionDao {
     /**
      * Orphan sweep run after a wallet wipe (Swift `deleteWalletData`'s
      * post-delete pass): drop transactions no longer referenced by any
-     * TXO (as creating `txid` or spending `spendingTxid`) or pending
-     * input. Transactions are not wallet-scoped — the same on-chain tx can
+     * TXO (as creating `txid` or spending `spendingTxid`), pending input,
+     * account involvement or wallet's accounting row (the deleted wallet's
+     * went with it). Transactions are not wallet-scoped: the same on-chain tx can
      * land in several wallets — so this deletes only rows nothing points at
      * anymore, never a tx a surviving wallet still references.
      */
@@ -134,7 +207,8 @@ interface TransactionDao {
             "AND txid NOT IN " +
             "(SELECT spendingTransactionTxid FROM pending_inputs " +
             "WHERE spendingTransactionTxid IS NOT NULL) " +
-            "AND txid NOT IN (SELECT transactionTxid FROM transaction_account_involvements)"
+            "AND txid NOT IN (SELECT transactionTxid FROM transaction_account_involvements) " +
+            "AND txid NOT IN (SELECT txid FROM transaction_accounting)"
     )
     suspend fun deleteOrphanTransactions()
 
