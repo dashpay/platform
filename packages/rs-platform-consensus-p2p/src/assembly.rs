@@ -190,6 +190,19 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn should_not_hold_up_small_messages_for_a_large_one() {
+        let mut assembly = assembly(&SharedMemory::new(100 << 20));
+        let add = |assembly: &mut Assembly, packet| assembly.add(packet).expect("no damage");
+        assert!(add(&mut assembly, packet(LARGE, 1000, false)).is_none());
+        let (channel, message, _) =
+            add(&mut assembly, packet(SMALL, 10, true)).expect("it is whole");
+        assert_eq!((channel, message.len()), (SMALL, 10));
+        let (channel, message, _) =
+            add(&mut assembly, packet(LARGE, 1000, true)).expect("it is whole");
+        assert_eq!((channel, message.len()), (LARGE, 2000));
+    }
+
     /// Sends a message in packets of 64 KiB. Gives whether it came through.
     fn send(assembly: &mut Assembly, channel: u8, size: usize) -> Option<Loan> {
         let mut left = size;

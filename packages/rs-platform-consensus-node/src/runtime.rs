@@ -728,7 +728,17 @@ impl Engine {
                 Err(ApplyError::NeedsWitnesses) => lock(blocks).needs_witnesses(false),
                 Err(ApplyError::WrongWitnesses) => lock(blocks).needs_witnesses(true),
                 Err(ApplyError::NeedsHeaders) if older.are_missing() => {
-                    lock(blocks).postpone();
+                    let state = {
+                        let mut blocks = lock(blocks);
+                        blocks.postpone();
+                        blocks.state(stopwatch.now(), clock())
+                    };
+                    let is_over = matches!(state, SyncState::AtTip | SyncState::Stalled);
+                    if is_over && !older.are_awaited() {
+                        warn!(height, "cannot judge the evidence in the next block");
+                        lock(blocks).stop();
+                        return Ok(Some(follower.into_app()));
+                    }
                     thread::sleep(Duration::from_millis(100));
                 }
                 Err(error @ ApplyError::NeedsHeaders) => {

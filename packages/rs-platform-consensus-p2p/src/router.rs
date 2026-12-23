@@ -31,6 +31,8 @@ const MAX_ATTRIBUTES: usize = 8;
 const MAX_ATTRIBUTE_BYTES: usize = 512;
 /// The connections from one address, and the time between two of them.
 const MAX_FROM_ADDRESS: usize = 100;
+/// The callers that can be in the handshake at a time, from everywhere.
+const MAX_GREETINGS: usize = 256;
 const BETWEEN_CALLS: Duration = Duration::from_millis(10);
 
 /// The bytes of a peer's messages to hold until they are dealt with, and what each counts for at
@@ -271,6 +273,7 @@ struct Shared {
     connections: Mutex<BTreeMap<NodeId, Peer>>,
     /// The connections that others made, by address.
     callers: Mutex<HashMap<IpAddr, (usize, Instant)>>,
+    greetings: Arc<Semaphore>,
     next_number: AtomicU64,
     /// There may be another peer to call.
     dialer: Notify,
@@ -358,6 +361,7 @@ impl RouterBuilder {
             peers: Mutex::new(peers),
             connections: Mutex::new(BTreeMap::new()),
             callers: Mutex::new(HashMap::new()),
+            greetings: Arc::new(Semaphore::new(MAX_GREETINGS)),
             next_number: AtomicU64::new(1),
             dialer: Notify::new(),
         }))
@@ -387,8 +391,13 @@ impl Router {
                 () = sleep(wait) => {}
                 accepted = accept(listener.as_ref()) => match accepted {
                     Ok((stream, address)) => {
+                        let place = self.0.greetings.clone().try_acquire_owned();
+                        let Ok(place) = place else {
+                            debug!(%address, "too many callers at a time");
+                            continue;
+                        };
                         if let Some(caller) = Caller::admit(&self.0, address) {
-                            tasks.spawn(answer(self.0.clone(), stream, caller));
+                            tasks.spawn(answer(self.0.clone(), stream, caller, place));
                         }
                     }
                     Err(error) => {
@@ -524,8 +533,15 @@ impl Drop for Caller {
     }
 }
 
-async fn answer(router: Arc<Shared>, stream: TcpStream, _caller: Caller) {
-    match timeout(HANDSHAKE_TIMEOUT, greet(&router, stream, None)).await {
+async fn answer(
+    router: Arc<Shared>,
+    stream: TcpStream,
+    _caller: Caller,
+    place: OwnedSemaphorePermit,
+) {
+    let greeted = timeout(HANDSHAKE_TIMEOUT, greet(&router, stream, None)).await;
+    drop(place);
+    match greeted {
         Ok(Ok(greeted)) => talk(router, greeted, None).await,
         Ok(Err(error)) => debug!(%error, "a caller failed the handshake"),
         Err(_) => debug!("a caller took too long for the handshake"),

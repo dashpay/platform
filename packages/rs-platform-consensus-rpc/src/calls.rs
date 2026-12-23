@@ -179,7 +179,7 @@ pub(crate) struct Recent(Mutex<VecDeque<(i64, RecentBlock)>>);
 
 type RecentBlock = Arc<(Decided, Witnesses)>;
 
-/// The blocks to keep, and the bytes of their transactions once there is more than one.
+/// The blocks to keep, and the bytes they can take once there is more than one.
 const MAX_RECENT: usize = 4;
 const MAX_RECENT_BYTES: usize = 48 << 20;
 
@@ -199,8 +199,11 @@ impl Recent {
         let mut bytes = 0;
         let mut count = 0;
         blocks.retain(|(_, recent)| {
-            let transactions = recent.0.block.transactions.iter();
-            bytes += transactions.map(Vec::len).sum::<usize>();
+            let (decided, witnesses) = recent.as_ref();
+            bytes += decided.size();
+            if let Witnesses::Held(witnesses) = witnesses {
+                bytes += witnesses.iter().map(Vec::len).sum::<usize>();
+            }
             count += 1;
             count == 1 || (count <= MAX_RECENT && bytes <= MAX_RECENT_BYTES)
         });
@@ -1002,6 +1005,12 @@ impl Decided {
         let block = store.block(height)?.map(|(block, _)| block);
         let decided = block.zip(store.response(height)?);
         Ok(decided.map(|(block, response)| Self { block, response }))
+    }
+
+    /// About how many bytes it takes.
+    fn size(&self) -> usize {
+        let transactions = self.block.transactions.iter().map(Vec::len);
+        transactions.sum::<usize>() + self.response.encoded_len()
     }
 
     fn proofs(&self, is_proven: bool) -> Option<Proofs> {
