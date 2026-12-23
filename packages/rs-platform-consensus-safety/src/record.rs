@@ -71,6 +71,17 @@ impl Lock {
     }
 }
 
+impl Position {
+    /// Before everything that is signed at a height.
+    pub fn start_of(height: i64) -> Self {
+        Self {
+            height,
+            round: 0,
+            step: RecordStep::Start,
+        }
+    }
+}
+
 /// The last thing a validator signed on a chain, or was about to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
@@ -88,6 +99,20 @@ pub struct Record {
     pub lock: Option<Lock>,
     /// Why it signs nothing any more: another process signs for the same validator.
     pub stopped: Option<String>,
+}
+
+impl Record {
+    /// The record of a validator that may sign from a height on.
+    pub fn beginning(chain_id: &str, pro_tx_hash: [u8; 32], height: i64) -> Self {
+        Self {
+            chain_id: chain_id.to_string(),
+            pro_tx_hash,
+            position: Position::start_of(height),
+            digest: [0; 32],
+            lock: None,
+            stopped: None,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -109,6 +134,9 @@ pub trait RecordStore {
 
     /// Replaces the record. It must be on disk when this returns.
     fn save(&mut self, record: &Record) -> io::Result<()>;
+
+    /// Forgets the record. It must be gone from the disk when this returns.
+    fn clear(&mut self) -> io::Result<()>;
 }
 
 impl<T: RecordStore + ?Sized> RecordStore for Box<T> {
@@ -118,6 +146,10 @@ impl<T: RecordStore + ?Sized> RecordStore for Box<T> {
 
     fn save(&mut self, record: &Record) -> io::Result<()> {
         (**self).save(record)
+    }
+
+    fn clear(&mut self) -> io::Result<()> {
+        (**self).clear()
     }
 }
 
@@ -187,5 +219,12 @@ impl RecordStore for FileRecord {
         file.sync_all()?;
         fs::rename(&next, &self.path)?;
         File::open(self.directory())?.sync_all()
+    }
+
+    fn clear(&mut self) -> io::Result<()> {
+        match fs::remove_file(&self.path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => File::open(self.directory())?.sync_all(),
+        }
     }
 }

@@ -1,6 +1,6 @@
+use std::cmp::Ordering;
 use std::fmt::{self, Display};
 use std::fs;
-use std::io;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -61,6 +61,8 @@ pub enum Signing {
     Known(String),
     /// Nobody can tell, so it signs nothing until it saw two blocks from after its start.
     Unknown(String),
+    /// Another process was seen to sign for it, so it signs nothing until somebody runs `resume`.
+    Stopped(String),
 }
 
 impl Display for Signing {
@@ -72,6 +74,10 @@ impl Display for Signing {
                 formatter,
                 "No signing record is written, so the validator stays silent until it saw two \
                  new blocks: {reason}."
+            ),
+            Self::Stopped(reason) => write!(
+                formatter,
+                "The validator stays silent until somebody runs `resume`: {reason}."
             ),
         }
     }
@@ -127,7 +133,7 @@ fn check_commits(chain_id: &str, blocks: &[Kept]) -> Result<(), MoveError> {
     })
 }
 
-fn open_store(directory: &std::path::Path) -> Result<Store, MoveError> {
+pub(crate) fn open_store(directory: &std::path::Path) -> Result<Store, MoveError> {
     Ok(Store::new(Arc::new(RocksDatabase::open(directory)?)))
 }
 
@@ -169,7 +175,14 @@ pub fn import(node: &Node<'_>, verify_commits: bool) -> Result<Imported, MoveErr
     if blocks.exists() {
         let store = open_store(&blocks)?;
         let engine = store.range()?.map_or(0, |(_, last)| last);
-        if !is_stale && last <= engine {
+        let is_taken = match last.cmp(&engine) {
+            Ordering::Less => true,
+            Ordering::Equal => !places.has_foreign_log()?,
+            Ordering::Greater => false,
+        };
+        if !is_stale && is_taken {
+            // Tenderdash can have signed again only for heights that the engine has.
+            places.set_owner(Owner::Engine)?;
             return Ok(Imported::Nothing(format!(
                 "the engine has a store of its own already, up to height {engine}"
             )));
@@ -382,6 +395,10 @@ fn take_signatures(
             .clone()
             .ok_or_else(|| "the engine had none either".to_string()),
         (false, Some(state)) if state.next_height() == next => {
+            if state.validators.index_of(&me).is_none() {
+                // Tenderdash signs only for its own quorum.
+                return Ok(signed::nothing_signed(node.chain_id, me, next));
+            }
             entries.and_then(|entries| signed::record(state, me, &entries))
         }
         // Tenderdash does nothing at a height before it stored the state.
@@ -408,14 +425,20 @@ fn take_signatures(
             store.save(&record)?;
             Ok(Signing::Known(words))
         }
-        Err(reason) => {
-            match fs::remove_file(places.record()) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-                _ => {}
+        Err(reason) => match old.as_ref().and_then(foreign) {
+            Some(stopped) => Ok(Signing::Stopped(stopped)),
+            None => {
+                store.clear()?;
+                Ok(Signing::Unknown(reason))
             }
-            Ok(Signing::Unknown(reason))
-        }
+        },
     }
+}
+
+/// Why the engine stopped signing, when that is because another process votes with this key. It
+/// may still do so.
+fn foreign(record: &Record) -> Option<String> {
+    record.stopped.clone().filter(|reason| reason != MOVED)
 }
 
 /// The record that says more. The engine's own can be ahead of what reached Tenderdash's log.
@@ -424,8 +447,7 @@ fn newest(found: Record, old: Option<Record>) -> Record {
         return found;
     };
     let is_same_height = old.position.height == found.position.height;
-    // Another process that votes with this key may still do so.
-    let stopped = old.stopped.clone().filter(|reason| reason != MOVED);
+    let stopped = foreign(&old);
     let locks = [found.lock.clone(), old.lock.clone()];
     let mut newest = match old.position > found.position {
         true => old,

@@ -3,7 +3,7 @@ use std::fs;
 use std::future::{pending, Future};
 use std::io;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use platform_consensus::{Bls, SignatureScheme, Time};
 use platform_consensus_node::{
@@ -12,9 +12,11 @@ use platform_consensus_node::{
 };
 use platform_consensus_p2p::{NodeAddress, NodeInfo, NodeKey, RouterSettings, P2P_VERSION};
 use platform_consensus_rpc::{serve, serve_metrics, AppVersion, Queries, RpcParts};
-use platform_consensus_safety::{CoreRpc, CoreSigner, FileRecord, Guard, QuorumSigner};
+use platform_consensus_safety::{CoreRpc, CoreSigner, FileRecord, Guard, Position, QuorumSigner};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{signal, SignalKind};
+use tokio::task::spawn_blocking;
+use tokio::time::sleep;
 use tracing::warn;
 
 use crate::home::{Home, Mode, SignerSettings};
@@ -39,10 +41,13 @@ pub struct AppParts {
     pub version: String,
 }
 
-fn now() -> Result<Time, Box<dyn Error>> {
+pub(crate) fn now() -> Result<Time, Box<dyn Error>> {
     let since = SystemTime::now().duration_since(UNIX_EPOCH)?;
     Ok(Time(since.as_nanos().try_into()?).canonical())
 }
+
+/// How often to ask whether a masternode is back in service.
+const OUTAGE_CHECKS: Duration = Duration::from_secs(30);
 
 type Signer = Box<dyn QuorumSigner + Send>;
 
@@ -55,9 +60,9 @@ impl SignerSettings {
                 user,
                 password,
             } => (
-                CoreRpc::new(host, user, password)?.masternode()?,
-                Box::new(CoreSigner::new(host, user, password)?),
-                Box::new(CoreSigner::new(host, user, password)?),
+                CoreRpc::new(host, user, password).masternode()?,
+                Box::new(CoreSigner::new(host, user, password)),
+                Box::new(CoreSigner::new(host, user, password)),
             ),
             Self::File(path) => {
                 let signer = FileSigner::read(path)?;
@@ -73,7 +78,7 @@ impl SignerSettings {
                 host,
                 user,
                 password,
-            } => Ok(Arc::new(CoreRpc::new(host, user, password)?)),
+            } => Ok(Arc::new(CoreRpc::new(host, user, password))),
             Self::File(_) => Err("starting from a snapshot takes a Dash Core".into()),
         }
     }
@@ -99,7 +104,13 @@ fn open_validator(
         pro_tx_hash,
         now()?,
     )?;
-    if is_new && guard.record().is_none() {
+    let initial = Position::start_of(genesis.chain.initial_height);
+    let has_signed = guard
+        .record()
+        .is_some_and(|record| record.position != initial);
+    if is_new && last_height > 0 && guard.record().is_none() {
+        warn!("this chain has blocks already, so this validator may have voted on it");
+    } else if is_new && last_height == 0 && !has_signed {
         guard.start_new_chain(genesis.chain.initial_height, last_height)?;
     }
     Ok((Validator { pro_tx_hash, guard }, second))
@@ -158,6 +169,7 @@ pub async fn run(
     }
     let parts = parts.ok_or("this node needs an application")?;
     let origin = home.places.check()?;
+    let _held = home.places.hold()?;
     if origin.is_waiting {
         warn!(
             "there is data of Tenderdash here, and the engine starts without it. To go on from \
@@ -245,6 +257,9 @@ pub async fn run(
     };
     tokio::pin!(running);
     let ended = tokio::select! {
+        () = back_in_service(home.outage.is_some(), &home.signer) => {
+            Err(io::Error::other("the masternode is in service again. Start this program again"))
+        }
         result = &mut running => return Ok(result?),
         result = until_it_ends(server) => result,
         result = until_it_ends(metrics) => result,
@@ -253,6 +268,59 @@ pub async fn run(
     handle.stop();
     running.await?;
     Ok(ended?)
+}
+
+impl Home {
+    /// The same node, but without a vote while Dash Core says that its masternode is out of
+    /// service. The chain goes on without it, and clients still get their answers.
+    pub fn out_of_service(self) -> Result<Self, String> {
+        let SignerSettings::Core {
+            host,
+            user,
+            password,
+        } = &self.signer
+        else {
+            return Ok(self);
+        };
+        if self.mode != Mode::Validator {
+            return Ok(self);
+        }
+        let outage = CoreRpc::new(host, user, password).outage()?;
+        let Some(state) = &outage else {
+            return Ok(self);
+        };
+        warn!(
+            state,
+            "the masternode is out of service, so this node only follows the chain"
+        );
+        Ok(Self {
+            mode: Mode::Full,
+            outage,
+            ..self
+        })
+    }
+}
+
+/// Waits until a masternode that was out of service is back, or for ever.
+async fn back_in_service(was_out: bool, signer: &SignerSettings) {
+    let SignerSettings::Core {
+        host,
+        user,
+        password,
+    } = signer
+    else {
+        return pending().await;
+    };
+    if !was_out {
+        return pending().await;
+    }
+    loop {
+        sleep(OUTAGE_CHECKS).await;
+        let core = CoreRpc::new(host, user, password);
+        if let Ok(Ok(None)) = spawn_blocking(move || core.outage()).await {
+            return;
+        }
+    }
 }
 
 /// Waits for a server, or for ever when there is none.

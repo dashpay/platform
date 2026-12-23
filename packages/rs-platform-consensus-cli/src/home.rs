@@ -46,6 +46,8 @@ pub enum SignerSettings {
 pub struct Home {
     /// What it is for.
     pub mode: Mode,
+    /// Why its masternode is out of service, when it is.
+    pub outage: Option<String>,
     /// Its name for people to read.
     pub moniker: String,
     /// The genesis file.
@@ -380,6 +382,7 @@ impl Home {
             |name: &str, default: &str| Ok::<_, io::Error>(root.join(main.text(name, default)?));
         Ok(Self {
             mode,
+            outage: None,
             moniker: main.text("moniker", "engine")?,
             genesis: place("genesis-file", "config/genesis.json")?,
             node_key: place("node-key-file", "config/node_key.json")?,

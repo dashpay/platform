@@ -93,6 +93,7 @@ impl Node {
             parts.clock,
             chain.clone(),
         );
+        host.tell_guard()?;
         // A crash after the last decision can have lost what became of its evidence.
         let last_block = host
             .store
@@ -314,10 +315,18 @@ impl Node {
         if vote.pro_tx_hash != validator.pro_tx_hash || vote.height != height {
             return Ok(());
         }
+        let now = (self.host.clock)();
         validator
             .guard
-            .follow_own_vote(self.host.bls.as_ref(), &quorum, vote)
+            .follow_own_vote(self.host.bls.as_ref(), &quorum, vote, now)
             .map_err(|error| Halt(error.to_string()))
+    }
+
+    /// This validator's share in the quorum of the current height, when it signs for it.
+    pub(crate) fn signing_quorum(&self) -> Option<Quorum> {
+        let guard = &self.host.validator.as_ref()?.guard;
+        let height = self.host.chain.next_height();
+        self.host.quorum().filter(|_| guard.may_sign_for(height))
     }
 
     /// This validator's share in the quorum of the current height, when it is a member.

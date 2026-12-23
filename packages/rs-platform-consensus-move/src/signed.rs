@@ -337,18 +337,7 @@ impl<'a> Height<'a> {
 
 /// The record of a validator that signed nothing at a height.
 pub(crate) fn nothing_signed(chain_id: &str, me: [u8; 32], height: i64) -> Record {
-    Record {
-        chain_id: chain_id.to_string(),
-        pro_tx_hash: me,
-        position: Position {
-            height,
-            round: 0,
-            step: RecordStep::Start,
-        },
-        digest: [0; 32],
-        lock: None,
-        stopped: None,
-    }
+    Record::beginning(chain_id, me, height)
 }
 
 /// The record that keeps the engine from contradicting what Tenderdash signed at the next height,

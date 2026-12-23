@@ -22,11 +22,13 @@ const PAUSE: Duration = Duration::from_millis(500);
 /// How long to wait for what Dash Core knows without work.
 const LOOK_UP_TIME: Duration = Duration::from_secs(10);
 
+const READY: &str = "READY";
+const WAITING_FOR_PROTX: &str = "WAITING_FOR_PROTX";
+
 /// Calls Dash Core. The password crosses the connection as it is, so Dash Core belongs on the same
 /// machine or a private network.
 pub struct CoreRpc {
     host: String,
-    addresses: Vec<SocketAddr>,
     authorization: String,
 }
 
@@ -115,12 +117,18 @@ fn hash(text: &str) -> Result<[u8; 32], String> {
 
 impl CoreRpc {
     /// A client that calls Dash Core's RPC at `host:port`.
-    pub fn new(host: &str, user: &str, password: &str) -> io::Result<Self> {
-        Ok(Self {
+    pub fn new(host: &str, user: &str, password: &str) -> Self {
+        Self {
             host: host.to_string(),
-            addresses: host.to_socket_addrs()?.collect(),
             authorization: BASE64_STANDARD.encode(format!("{user}:{password}")),
-        })
+        }
+    }
+
+    /// Where Dash Core is now. In a container its address can change while this program runs.
+    fn address(&self) -> io::Result<SocketAddr> {
+        let mut addresses = self.host.to_socket_addrs()?;
+        let address = addresses.next();
+        address.ok_or_else(|| io::Error::other("Dash Core has no address"))
     }
 
     /// A quorum, as `quorum info` tells.
@@ -158,12 +166,23 @@ impl CoreRpc {
     /// The proTxHash of the masternode that Dash Core runs, or nothing when it is not registered
     /// yet.
     pub fn registered_masternode(&self) -> Result<Option<[u8; 32]>, String> {
-        let status: MasternodeStatus = self.call("masternode", &json!(["status"]), LOOK_UP_TIME)?;
+        let status = self.masternode_status()?;
         match status.state.as_str() {
-            "READY" => hash(&status.pro_tx_hash).map(Some),
-            "WAITING_FOR_PROTX" => Ok(None),
+            READY => hash(&status.pro_tx_hash).map(Some),
+            WAITING_FOR_PROTX => Ok(None),
             state => Err(format!("the masternode's state is {state}")),
         }
+    }
+
+    /// Why the masternode that Dash Core runs is out of service, as when it is banned. Nobody can
+    /// sign for it then, or tell which one it is.
+    pub fn outage(&self) -> Result<Option<String>, String> {
+        let state = self.masternode_status()?.state;
+        Ok(Some(state).filter(|state| ![READY, WAITING_FOR_PROTX].contains(&state.as_str())))
+    }
+
+    fn masternode_status(&self) -> Result<MasternodeStatus, String> {
+        self.call("masternode", &json!(["status"]), LOOK_UP_TIME)
     }
 
     fn call<T: DeserializeOwned>(
@@ -214,11 +233,7 @@ impl CoreRpc {
     }
 
     fn post(&self, body: &str, deadline: Instant) -> io::Result<Vec<u8>> {
-        let address = self
-            .addresses
-            .first()
-            .ok_or_else(|| io::Error::other("Dash Core has no address"))?;
-        let mut stream = TcpStream::connect_timeout(address, time_left(deadline)?)?;
+        let mut stream = TcpStream::connect_timeout(&self.address()?, time_left(deadline)?)?;
         stream.set_nodelay(true)?;
         stream.set_write_timeout(Some(time_left(deadline)?))?;
         let request = format!(
@@ -243,8 +258,8 @@ impl CoreRpc {
 
 impl CoreSigner {
     /// A signer that calls Dash Core's RPC at `host:port`.
-    pub fn new(host: &str, user: &str, password: &str) -> io::Result<Self> {
-        CoreRpc::new(host, user, password).map(Self)
+    pub fn new(host: &str, user: &str, password: &str) -> Self {
+        Self(CoreRpc::new(host, user, password))
     }
 }
 

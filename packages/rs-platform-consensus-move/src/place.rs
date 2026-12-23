@@ -7,7 +7,8 @@ use platform_consensus_safety::FileRecord;
 use serde::{Deserialize, Serialize};
 
 use crate::error::MoveError;
-use crate::source;
+use crate::source::{self, Locks};
+use crate::wal::Wal;
 
 /// Where a node keeps its data.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +50,13 @@ pub struct Origin {
 #[derive(Serialize, Deserialize)]
 struct Note {
     owner: Owner,
+    /// What Tenderdash's log looked like when the engine took it over.
+    #[serde(default)]
+    log: Option<String>,
 }
+
+/// Keeps Tenderdash from its data for as long as the value lives.
+pub struct Held(#[allow(dead_code)] Locks);
 
 impl Places {
     /// The engine's blocks and state.
@@ -85,19 +92,37 @@ impl Places {
         FileLogs::handover_path(&self.log(), height)
     }
 
+    /// Keeps Tenderdash from its data while the engine runs, so that the two never sign at once.
+    pub fn hold(&self) -> Result<Held, MoveError> {
+        Locks::take(&self.data).map(Held)
+    }
+
     pub(crate) fn owner(&self) -> Result<Option<Owner>, MoveError> {
+        Ok(self.read_note()?.map(|note| note.owner))
+    }
+
+    /// Whether Tenderdash ran since the engine took over from it, and so may have signed.
+    pub(crate) fn has_foreign_log(&self) -> Result<bool, MoveError> {
+        let Some(note) = self.read_note()? else {
+            return Ok(false);
+        };
+        let log = note.log.filter(|_| note.owner == Owner::Engine);
+        Ok(log.is_some_and(|log| Wal::new(&self.wal).looks().is_ok_and(|looks| looks != log)))
+    }
+
+    fn read_note(&self) -> Result<Option<Note>, MoveError> {
         match fs::read(self.note()) {
-            Ok(bytes) => {
-                let note: Note = serde_json::from_slice(&bytes).map_err(io::Error::from)?;
-                Ok(Some(note.owner))
-            }
+            Ok(bytes) => Ok(Some(
+                serde_json::from_slice(&bytes).map_err(io::Error::from)?,
+            )),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.into()),
         }
     }
 
     pub(crate) fn set_owner(&self, owner: Owner) -> Result<(), MoveError> {
-        let bytes = serde_json::to_vec(&Note { owner }).map_err(io::Error::from)?;
+        let log = Some(Wal::new(&self.wal).looks()?);
+        let bytes = serde_json::to_vec(&Note { owner, log }).map_err(io::Error::from)?;
         Ok(replace(&self.note(), &bytes)?)
     }
 
@@ -141,6 +166,12 @@ impl Places {
         if matches!(owner, Some(Owner::Tenderdash | Owner::Nobody)) {
             return Err(MoveError::refused(
                 "this node went back to Tenderdash. Run `import` to take over what it did since",
+            ));
+        }
+        if self.has_foreign_log()? {
+            return Err(MoveError::refused(
+                "Tenderdash ran from this data since the engine took it over. Run `import` to \
+                 take over what it signed",
             ));
         }
         Ok(Origin {

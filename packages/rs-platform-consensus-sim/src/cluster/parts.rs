@@ -178,6 +178,13 @@ impl RecordStore for Disks {
             Ok(())
         })
     }
+
+    fn clear(&mut self) -> io::Result<()> {
+        self.fate.run_io(|| {
+            *lock(&self.disk.record) = None;
+            Ok(())
+        })
+    }
 }
 
 /// Transactions that the network adds to from outside.

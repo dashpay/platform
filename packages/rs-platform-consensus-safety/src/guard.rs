@@ -7,7 +7,7 @@ use platform_consensus::{
     Time, Vote, VoteType, SECOND,
 };
 use sha2::{Digest, Sha256};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::record::{Lock, Position, Record, RecordStep, RecordStore};
 
@@ -145,8 +145,6 @@ enum Permission {
         since: Time,
         /// The last committed height that was seen, and how many blocks up to it are later.
         seen: Option<(i64, u8)>,
-        /// The first height it may sign for.
-        from: Option<i64>,
     },
 }
 
@@ -157,6 +155,9 @@ pub struct Guard<R, S> {
     chain_id: String,
     pro_tx_hash: [u8; 32],
     permission: Permission,
+    opened: Time,
+    /// Whether the record only stands on the word of an operator that the chain is new.
+    is_new_chain: bool,
 }
 
 impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
@@ -178,10 +179,11 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
             None => Permission::Waiting {
                 since: now,
                 seen: None,
-                from: None,
             },
         };
         Ok(Self {
+            opened: now,
+            is_new_chain: false,
             store,
             signer,
             chain_id: chain_id.to_string(),
@@ -191,28 +193,20 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
     }
 
     /// Makes the record of a validator that signs for a new chain from its first height. An
-    /// operator has to ask for this: on a chain that is not new it lets a validator sign twice.
+    /// operator has to ask for this. When blocks from before the start of this program show that
+    /// the chain is not new after all, the record goes, and the guard waits as without one.
     pub fn start_new_chain(
         &mut self,
         initial_height: i64,
         last_height: i64,
     ) -> Result<(), GuardError> {
-        if last_height != 0 || matches!(self.permission, Permission::Recorded(_)) {
+        let record = Record::beginning(&self.chain_id, self.pro_tx_hash, initial_height);
+        if last_height != 0 || self.record().is_some_and(|held| *held != record) {
             return Err(GuardError::NotNew);
         }
-        let record = Record {
-            chain_id: self.chain_id.clone(),
-            pro_tx_hash: self.pro_tx_hash,
-            position: Position {
-                height: initial_height,
-                round: 0,
-                step: RecordStep::Start,
-            },
-            digest: [0; 32],
-            lock: None,
-            stopped: None,
-        };
-        self.keep(record)
+        self.keep(record)?;
+        self.is_new_chain = true;
+        Ok(())
     }
 
     /// The record, once there is one.
@@ -235,19 +229,26 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
     /// A block's time is taken from its proposer's clock, which others check. Two blocks in a row
     /// with times clearly after `since` show that the heights after them began when no other
     /// signer ran.
-    pub fn follow_commit(&mut self, height: i64, time: Time, precision: i64, now: Time) {
-        let Permission::Waiting { since, seen, from } = &mut self.permission else {
-            return;
-        };
-        if from.is_some() || seen.is_some_and(|(last, _)| height <= last) {
-            return;
-        }
+    pub fn follow_commit(
+        &mut self,
+        height: i64,
+        time: Time,
+        precision: i64,
+        now: Time,
+    ) -> Result<(), GuardError> {
         let precision = precision.max(MIN_PRECISION);
+        self.doubt_new_chain(height, time.plus(precision).plus(precision))?;
+        let Permission::Waiting { since, seen } = &mut self.permission else {
+            return Ok(());
+        };
+        if seen.is_some_and(|(last, _)| height <= last) {
+            return Ok(());
+        }
         if time > now.plus(precision) {
             // This node's clock is behind, and so may `since` be.
             *since = (*since).max(time);
             *seen = Some((height, 0));
-            return;
+            return Ok(());
         }
         let margin = precision;
         let is_later = time > since.plus(precision).plus(margin);
@@ -257,19 +258,55 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
         };
         let count = if is_later { in_row + 1 } else { 0 };
         *seen = Some((height, count));
-        if count >= LATER_BLOCKS {
-            *from = height.checked_add(1);
+        // The record outlives a restart, so that a network whose nodes all stop at once goes on.
+        match height.checked_add(1).filter(|_| count >= LATER_BLOCKS) {
+            Some(next) => self.keep(Record::beginning(&self.chain_id, self.pro_tx_hash, next)),
+            None => Ok(()),
+        }
+    }
+
+    /// Drops the record of a new chain when a block other than the first, whose time is that of
+    /// the genesis, is from before `latest` and that is before the start.
+    fn doubt_new_chain(&mut self, height: i64, latest: Time) -> Result<(), GuardError> {
+        let Some(record) = self.record().filter(|_| self.is_new_chain) else {
+            return Ok(());
+        };
+        let has_signed = record.position.step != RecordStep::Start;
+        if has_signed || height <= record.position.height || latest >= self.opened {
+            return Ok(());
+        }
+        warn!(
+            height,
+            "this chain is not new, and this validator may have voted on it"
+        );
+        self.is_new_chain = false;
+        self.store.clear()?;
+        self.permission = Permission::Waiting {
+            since: self.opened,
+            seen: None,
+        };
+        Ok(())
+    }
+
+    /// Whether the guard signs for a height at all. What needs no record of its own asks this.
+    pub fn may_sign_for(&self, height: i64) -> bool {
+        match &self.permission {
+            Permission::Recorded(record) => {
+                record.stopped.is_none() && height >= record.position.height
+            }
+            Permission::Waiting { .. } => false,
         }
     }
 
     /// Tells the guard of a vote of this validator that came from the network. One the
-    /// guard did not ask for shows that another process signs for the validator, and the guard
-    /// signs nothing after that.
+    /// guard did not ask for shows that another process signs for the validator. The guard
+    /// signs nothing after that, or without a record waits all over again.
     pub fn follow_own_vote(
         &mut self,
         bls: &dyn SignatureScheme,
         quorum: &Quorum,
         vote: &Vote,
+        now: Time,
     ) -> Result<(), GuardError> {
         if vote.pro_tx_hash != self.pro_tx_hash || quorum.chain_id != self.chain_id {
             return Ok(());
@@ -278,34 +315,33 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
         let foreign = match &self.permission {
             Permission::Recorded(record) => {
                 position > record.position
-                    || (position == record.position
-                        && quorum
-                            .vote_digest(vote)
-                            .is_ok_and(|digest| digest != record.digest))
+                    || (position == record.position && !is_recorded(record, quorum, vote))
             }
-            Permission::Waiting { from, .. } => from.is_some_and(|from| vote.height >= from),
+            // The heights after the first later block began when no other signer was to run.
+            Permission::Waiting { seen, .. } => {
+                seen.is_some_and(|(last, later)| later > 0 && vote.height > last)
+            }
         };
         let sign_hash = quorum.request(vote.sign_item(&quorum.chain_id)).sign_hash();
         // Anybody can make up a vote, but not its signature.
         if !foreign || !bls.verify(&quorum.public_key, &sign_hash, &vote.signature) {
             return Ok(());
         }
-        let reason = format!("a vote at {position:?} is not from here");
-        let record = match &self.permission {
-            Permission::Recorded(record) => Record {
-                stopped: Some(record.stopped.clone().unwrap_or(reason)),
-                ..Record::clone(record)
-            },
-            Permission::Waiting { .. } => Record {
-                chain_id: self.chain_id.clone(),
-                pro_tx_hash: self.pro_tx_hash,
-                position,
-                digest: [0; 32],
-                lock: None,
-                stopped: Some(reason),
-            },
-        };
-        self.keep(record)
+        match &mut self.permission {
+            Permission::Recorded(record) => {
+                let reason = format!("a vote at {position:?} is not from here");
+                let record = Record {
+                    stopped: Some(record.stopped.clone().unwrap_or(reason)),
+                    ..Record::clone(record)
+                };
+                self.keep(record)
+            }
+            Permission::Waiting { since, seen } => {
+                warn!(?position, "another process signs for this validator");
+                (*since, *seen) = ((*since).max(now), None);
+                Ok(())
+            }
+        }
     }
 
     /// Signs what the state machine asks for, or says why not.
@@ -437,12 +473,7 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
             return Err(Refusal::Invalid("no such height or round".to_string()));
         }
         let lock = match &self.permission {
-            Permission::Waiting { from, .. } => {
-                if from.is_none_or(|from| height < from) {
-                    return Err(Refusal::NotYet { height });
-                }
-                None
-            }
+            Permission::Waiting { .. } => return Err(Refusal::NotYet { height }),
             Permission::Recorded(record) => {
                 if let Some(reason) = &record.stopped {
                     return Err(Refusal::Stopped(reason.clone()));
@@ -544,6 +575,20 @@ fn position_of(vote: &Vote) -> Position {
             VoteType::Prevote => RecordStep::Prevote,
             VoteType::Precommit => RecordStep::Precommit,
         },
+    }
+}
+
+/// Whether a vote at the place of a record is for what was signed there. Its signature covers the
+/// block and not the extensions, which anybody can change.
+fn is_recorded(record: &Record, quorum: &Quorum, vote: &Vote) -> bool {
+    match &record.lock {
+        Some(lock) if vote.vote_type == VoteType::Precommit && lock.round == vote.round => {
+            lock.block_id() == vote.block_id
+        }
+        _ => {
+            let request = quorum.request(vote.sign_item(&quorum.chain_id));
+            digest(&[request]) == record.digest
+        }
     }
 }
 

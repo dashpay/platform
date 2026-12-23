@@ -111,8 +111,12 @@ fn read(bytes: &[u8]) -> Read {
                 false => Problem::CutShort,
             });
         };
-        if crc32c::crc32c(message) != checksum {
-            break Some(Problem::Damaged("a checksum is wrong".to_string()));
+        if message.is_empty() || crc32c::crc32c(message) != checksum {
+            // After a power failure the last message can be there with other content.
+            break Some(match has_message(&rest[1..]) {
+                true => Problem::Damaged("a checksum is wrong".to_string()),
+                false => Problem::CutShort,
+            });
         }
         match decode(message) {
             Ok(entry) => entries.extend(entry),
@@ -263,6 +267,22 @@ impl Wal {
         }
         numbers.sort_unstable();
         Ok(numbers)
+    }
+
+    /// The files with their sizes, which change whenever Tenderdash runs.
+    pub(crate) fn looks(&self) -> io::Result<String> {
+        let numbered = self
+            .numbers()?
+            .into_iter()
+            .map(|number| self.numbered(number));
+        let sizes = numbered
+            .chain([self.0.clone()])
+            .map(|path| match fs::metadata(path) {
+                Ok(file) => Ok(file.len().to_string()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok("none".to_string()),
+                Err(error) => Err(error),
+            });
+        Ok(sizes.collect::<io::Result<Vec<_>>>()?.join(" "))
     }
 
     fn newest(&self) -> io::Result<Option<Vec<u8>>> {

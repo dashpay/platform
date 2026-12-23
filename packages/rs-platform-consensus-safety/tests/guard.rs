@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use platform_consensus::machine::SignRequest;
+use platform_consensus::proto::types::{VoteExtension, VoteExtensionType};
 use platform_consensus::{
     BlockId, Bls, PartSetHeader, Proposal, QuorumKey, RoundSkipVote, Time, Vote, VoteType, SECOND,
 };
@@ -43,6 +44,11 @@ impl RecordStore for Memory {
 
     fn save(&mut self, record: &Record) -> io::Result<()> {
         *self.0.borrow_mut() = Some(record.clone());
+        Ok(())
+    }
+
+    fn clear(&mut self) -> io::Result<()> {
+        *self.0.borrow_mut() = None;
         Ok(())
     }
 }
@@ -235,7 +241,7 @@ fn should_treat_other_extensions_as_another_vote() {
             .sign(&Bls, &bench.quorum, request, SECOND)
             .unwrap()
     };
-    vote.extensions = vec![platform_consensus::proto::types::VoteExtension {
+    vote.extensions = vec![VoteExtension {
         r#type: 1,
         extension: vec![1],
         ..Default::default()
@@ -279,7 +285,10 @@ fn should_wait_for_two_later_blocks_without_a_record() {
     ));
     let mut follow = |height, seconds: i64| {
         let time = Time(0).plus(seconds * SECOND);
-        bench.guard.follow_commit(height, time, PRECISION, time);
+        bench
+            .guard
+            .follow_commit(height, time, PRECISION, time)
+            .unwrap();
     };
     follow(7, 1);
     follow(8, 2);
@@ -288,23 +297,54 @@ fn should_wait_for_two_later_blocks_without_a_record() {
     follow(11, 1);
     follow(12, 4);
     follow(13, 5);
+    bench.restart();
     assert!(matches!(
         bench.prevote((13, 0), block(1)),
-        Err(Refusal::NotYet { .. })
+        Err(Refusal::Past { .. })
     ));
     bench.prevote((14, 0), block(1)).unwrap();
+}
+
+#[test]
+fn should_wait_when_a_chain_is_not_new_after_all() {
+    let mut bench = Bench::new();
+    let old = Time(0).plus(-10 * SECOND);
+    let follow = |bench: &mut Bench, height| {
+        let guard = &mut bench.guard;
+        guard
+            .follow_commit(height, old, PRECISION, Time(0))
+            .unwrap();
+    };
+    // The time of the first block is that of the genesis.
+    follow(&mut bench, 1);
+    assert!(bench.guard.may_sign_for(2));
+    follow(&mut bench, 2);
+    assert!(!bench.guard.may_sign_for(3));
+    bench.restart();
+    assert!(bench.guard.record().is_none());
+
+    // One that was there from the start stays.
+    let mut bench = Bench::new();
+    bench.follow(1, 1);
+    bench.follow(2, 2);
+    bench.restart();
+    follow(&mut bench, 3);
+    assert!(bench.guard.may_sign_for(4));
 }
 
 #[test]
 fn should_not_trust_a_clock_that_is_behind_the_chain() {
     let mut bench = Bench::without_record();
     let mut follow = |height, seconds: i64, clock: i64| {
-        bench.guard.follow_commit(
-            height,
-            Time(0).plus(seconds * SECOND),
-            PRECISION,
-            Time(0).plus(clock * SECOND),
-        );
+        bench
+            .guard
+            .follow_commit(
+                height,
+                Time(0).plus(seconds * SECOND),
+                PRECISION,
+                Time(0).plus(clock * SECOND),
+            )
+            .unwrap();
     };
     follow(1, 100, 1);
     follow(2, 101, 2);
@@ -316,31 +356,97 @@ fn should_not_trust_a_clock_that_is_behind_the_chain() {
     ));
 }
 
+impl Bench {
+    /// Lets the guard hear a vote of its validator at some second.
+    fn hear(&mut self, mut vote: Vote, is_signed: bool, second: i64) {
+        let hash = vote
+            .sign_item("chain")
+            .hash(self.quorum.quorum_type, &self.quorum.quorum_hash);
+        vote.signature = vec![0; 96];
+        if is_signed {
+            vote.signature = self.signer.key.sign(&hash).to_vec();
+        }
+        let now = Time(0).plus(second * SECOND);
+        self.guard
+            .follow_own_vote(&Bls, &self.quorum, &vote, now)
+            .unwrap();
+    }
+
+    fn follow(&mut self, height: i64, second: i64) {
+        let time = Time(0).plus(second * SECOND);
+        self.guard
+            .follow_commit(height, time, PRECISION, time)
+            .unwrap();
+    }
+}
+
 #[test]
 fn should_stop_for_good_when_another_process_votes() {
     let mut bench = Bench::new();
     bench.prevote((1, 0), block(1)).unwrap();
-    let quorum = bench.quorum.clone();
-    let key = bench.signer.key.clone();
-    let hear = |bench: &mut Bench, mut vote: Vote, is_signed: bool| {
-        let item = vote.sign_item("chain");
-        let sign_hash = item.hash(quorum.quorum_type, &quorum.quorum_hash);
-        vote.signature = if is_signed {
-            key.sign(&sign_hash).to_vec()
-        } else {
-            vec![0; 96]
-        };
-        bench.guard.follow_own_vote(&Bls, &quorum, &vote).unwrap();
-    };
-    let own = vote(VoteType::Prevote, (1, 0), block(1));
-    hear(&mut bench, own, true);
+    bench.hear(vote(VoteType::Prevote, (1, 0), block(1)), true, 0);
     let foreign = vote(VoteType::Prevote, (1, 1), block(1));
-    hear(&mut bench, foreign.clone(), false);
+    bench.hear(foreign.clone(), false, 0);
     bench.precommit((1, 0), block(1)).unwrap();
-    hear(&mut bench, foreign, true);
+    assert!(bench.guard.may_sign_for(1));
+    bench.hear(foreign, true, 0);
+    assert!(!bench.guard.may_sign_for(2));
     bench.restart();
+    assert!(!bench.guard.may_sign_for(2));
     assert!(matches!(
         bench.prevote((2, 0), block(1)),
+        Err(Refusal::Stopped(_))
+    ));
+}
+
+#[test]
+fn should_not_take_its_own_precommit_with_other_extensions_for_a_foreign_one() {
+    let mut bench = Bench::new();
+    let extension = VoteExtension {
+        r#type: VoteExtensionType::ThresholdRecoverRaw.into(),
+        extension: vec![5; 32],
+        signature: vec![1],
+        ..Default::default()
+    };
+    let mut own = vote(VoteType::Precommit, (1, 0), block(1));
+    own.extensions = vec![extension.clone()];
+    let request = SignRequest::Vote {
+        vote: &own,
+        lock: Some((0, &block(1))),
+        pol_round: -1,
+    };
+    let signed = bench.guard.sign(&Bls, &bench.quorum, request, SECOND);
+    signed.unwrap().unwrap();
+    for extensions in [vec![], vec![extension.clone(); 2]] {
+        let echo = Vote {
+            extensions,
+            ..own.clone()
+        };
+        bench.hear(echo, true, 0);
+        assert!(bench.guard.may_sign_for(1));
+    }
+    bench.hear(vote(VoteType::Precommit, (1, 0), block(2)), true, 0);
+    assert!(!bench.guard.may_sign_for(1));
+}
+
+#[test]
+fn should_wait_again_when_another_process_votes_before_it_has_a_record() {
+    let mut bench = Bench::without_record();
+    // This one may be from before the start.
+    bench.hear(vote(VoteType::Prevote, (7, 0), block(1)), true, 1);
+    bench.follow(7, 3);
+    bench.hear(vote(VoteType::Prevote, (8, 0), block(1)), false, 4);
+    bench.hear(vote(VoteType::Prevote, (8, 0), block(1)), true, 5);
+    // Blocks from before the vote do not count any more.
+    bench.follow(8, 4);
+    bench.follow(9, 5);
+    assert!(!bench.guard.may_sign_for(10));
+    bench.follow(10, 8);
+    bench.follow(11, 9);
+    assert!(bench.guard.may_sign_for(12));
+    bench.hear(vote(VoteType::Precommit, (12, 0), block(1)), true, 10);
+    assert!(matches!(
+        bench.prevote((12, 0), block(1)),
         Err(Refusal::Stopped(_))
     ));
 }
@@ -401,7 +507,7 @@ fn answer_slowly(pieces: usize, pause: u64) -> CoreSigner {
             std::thread::sleep(Duration::from_millis(pause));
         }
     });
-    CoreSigner::new(&address, "user", "password").unwrap()
+    CoreSigner::new(&address, "user", "password")
 }
 
 /// Makes the guard hand a request to a signer, and gives what came of it.

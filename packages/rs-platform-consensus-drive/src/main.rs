@@ -178,8 +178,9 @@ async fn run_node(node: &NodeArguments, config: PlatformConfig) -> Result<(), Bo
     let Some(drive) = opened.await?? else {
         return Ok(());
     };
+    // Dash Core is there by now, and says which masternode this is.
+    let home = spawn_blocking(move || home.out_of_service()).await??;
     if node.import {
-        // Dash Core is there by now, and says which masternode this is.
         let (home, chain) = (home.clone(), genesis.chain.clone());
         let taking = spawn_blocking(move || {
             take_over(&home, &chain, false).map_err(|error| error.to_string())

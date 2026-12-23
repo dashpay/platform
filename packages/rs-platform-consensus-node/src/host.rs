@@ -121,6 +121,21 @@ impl Host {
         }
     }
 
+    /// Tells the guard of the last block.
+    pub(crate) fn tell_guard(&mut self) -> Result<(), Halt> {
+        let chain = &self.chain;
+        let Some(validator) = self.validator.as_mut().filter(|_| chain.last_height > 0) else {
+            return Ok(());
+        };
+        let time = Time::from(chain.last_block_time);
+        let precision = chain.params.clock_precision();
+        let now = (self.clock)().canonical();
+        validator
+            .guard
+            .follow_commit(chain.last_height, time, precision, now)
+            .map_err(|error| Halt(error.to_string()))
+    }
+
     /// Opens the log of the current height. Gives what the height started with, when the log
     /// goes back to its start.
     pub(crate) fn open_log(&mut self) -> Result<Option<Beginning>, Halt> {
@@ -389,6 +404,10 @@ impl Env for Host {
             .ok_or_else(|| Halt("the log holds an odd time".to_string()))
     }
 
+    fn skip_log(&mut self) {
+        self.is_recording = false;
+    }
+
     fn log(&mut self, input: &Input) -> Result<(), Halt> {
         self.is_recording = is_logged(input);
         if !self.is_recording {
@@ -581,7 +600,6 @@ impl Env for Host {
         self.store
             .follow(&decided)
             .map_err(failed("the state store"))?;
-        let precision = self.chain.params.clock_precision();
         self.chain = Arc::new(decided.state.clone());
         self.transactions.decided(
             decided.block.height(),
@@ -592,14 +610,7 @@ impl Env for Host {
         self.evidence
             .follow(self.chain.clone(), &decided.block.evidence)
             .map_err(failed("the evidence"))?;
-        if let Some(validator) = &mut self.validator {
-            let state = decided.state;
-            let time = Time::from(state.last_block_time);
-            let now = (self.clock)().canonical();
-            validator
-                .guard
-                .follow_commit(state.last_height, time, precision, now);
-        }
+        self.tell_guard()?;
         self.start_log(&decided.beginning)
     }
 }

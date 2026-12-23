@@ -139,9 +139,10 @@ pub(crate) fn run_engine(
 
 fn liveness_task(node: &Node, output: &Output) -> Option<LivenessTask> {
     match output {
-        Output::Announce(announcement) => {
-            Some(LivenessTask::Announce(*announcement, node.quorum()?))
-        }
+        Output::Announce(announcement) => Some(LivenessTask::Announce(
+            *announcement,
+            node.signing_quorum()?,
+        )),
         Output::StopLiveness | Output::WatchProposer { .. } => Some(LivenessTask::Stop),
         Output::SignRoundSkip {
             silence,
@@ -151,7 +152,7 @@ fn liveness_task(node: &Node, output: &Output) -> Option<LivenessTask> {
             silence: *silence,
             index: *index,
             timeout: *timeout,
-            quorum: node.quorum()?,
+            quorum: node.signing_quorum()?,
         }),
         _ => None,
     }

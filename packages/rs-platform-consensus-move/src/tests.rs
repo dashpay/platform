@@ -6,10 +6,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use flate2::read::GzDecoder;
-use platform_consensus::machine::{Input, Peer, Step};
+use platform_consensus::machine::{Input, Peer, Step, Timeout};
 use platform_consensus::proto::abci::ResponseProcessProposal;
 use platform_consensus::proto::types as pb;
-use platform_consensus::{Bls, ChainState, Message, PreviousBlock, Time, Vote, VoteType};
+use platform_consensus::{Bls, ChainState, Message, PreviousBlock, Time, Vote, VoteType, SECOND};
 use platform_consensus_node::{write_log, Past, PastBlock, RocksDatabase, Store};
 use platform_consensus_safety::{FileRecord, Lock, Position, Record, RecordStep, RecordStore};
 use prost::Message as _;
@@ -21,6 +21,7 @@ use crate::import::{import, Imported, Node, Signing};
 use crate::keys::{self, key};
 use crate::level::Level;
 use crate::place::{Owner, Places};
+use crate::resume::{resume, Resumption};
 use crate::signed::{self, Signed};
 use crate::source::{omits_witnesses, Locks, ParamsInfo, Responses, Tenderdash, BLOCKS, STATES};
 use crate::wal::{Entry, Wal};
@@ -577,9 +578,104 @@ fn should_read_a_log_that_ends_in_the_middle_of_a_message() {
     let home = Home::new(TWO);
     let whole = home.entries();
     let mut log = fs::read(&home.places.wal).expect("it reads");
-    log.truncate(log.len() - 5);
-    fs::write(&home.places.wal, log).expect("it writes");
+    let end = log.len();
+    log.truncate(end - 5);
+    fs::write(&home.places.wal, &log).expect("it writes");
     assert_eq!(home.entries(), whole[..whole.len() - 1]);
+    // After a power failure the file can have its new length and not its new content.
+    log.resize(end, 0);
+    fs::write(&home.places.wal, &log).expect("it writes");
+    assert_eq!(home.entries(), whole[..whole.len() - 1]);
+    log.resize(end + 4096, 0);
+    fs::write(&home.places.wal, &log).expect("it writes");
+    assert_eq!(home.entries(), whole[..whole.len() - 1]);
+}
+
+#[test]
+fn should_know_that_a_validator_outside_the_quorum_signed_nothing() {
+    let mut home = Home::new(TWO);
+    home.me = [1; 32];
+    fs::remove_file(&home.places.wal).expect("it goes");
+    fs::remove_file(home.places.sign_state.as_ref().expect("a file")).expect("it goes");
+    let signing = signing(home.import().expect("it is imported"));
+    assert!(matches!(signing, Signing::Known(_)), "{signing:?}");
+    let next = home.last() + 1;
+    let record = home.record().expect("a record");
+    assert_eq!(record, signed::nothing_signed("moves", home.me, next));
+}
+
+#[test]
+fn should_notice_that_tenderdash_ran_after_the_import() {
+    let home = Home::new(TWO);
+    home.import().expect("it is imported");
+    let held = home.places.hold().expect("nobody has it");
+    assert!(refusal(home.import()).contains("Tenderdash is running"));
+    drop(held);
+    let before = home.record().expect("a record");
+
+    let round = before.position.round;
+    let height = home.last() + 1;
+    let timeouts = [round + 1, round + 2].map(|round| {
+        Entry::Input(Input::Timeout(Timeout {
+            duration: SECOND,
+            height,
+            round,
+            step: Step::Propose,
+        }))
+    });
+    let wal = Wal::new(&home.places.wal);
+    wal.append(&timeouts, Time(0)).expect("it writes");
+    assert!(refusal(home.places.check()).contains("Run `import`"));
+    home.import().expect("it is imported again");
+    let after = home.record().expect("a record");
+    assert!(after.position > before.position, "{after:?}");
+    assert!(home.places.check().expect("it can start").is_imported);
+    assert!(matches!(home.import(), Ok(Imported::Nothing(_))));
+}
+
+#[test]
+fn should_sign_again_only_when_an_operator_vouches_for_a_standstill() {
+    let home = Home::new(TWO);
+    let last = home.last();
+    home.import().expect("it is imported");
+    let meta = home.store().meta(last).expect("it reads").expect("one");
+    let header = meta.header.expect("a header");
+    let hash = meta.block_id.expect("one").hash;
+    let block_time = Time::from(header.time.expect("a time"));
+    let later = block_time.plus(3600 * SECOND);
+    let resume = |round, last_block: &[u8], now| {
+        let last_block = last_block.try_into().expect("a hash");
+        home.run(|node| resume(node, &Resumption { last_block, round }, now))
+    };
+    assert!(refusal(resume(9, &hash, later)).contains("goes on by itself"));
+
+    let mut old = home.record().expect("a record");
+    let block = platform_consensus::BlockId {
+        hash: vec![4; 32],
+        ..Default::default()
+    };
+    old.lock = Some(Lock::new(0, &block));
+    old.stopped = Some("another process votes".to_string());
+    home.save(&old);
+    assert!(refusal(resume(9, &[3; 32], later)).contains("is another one"));
+    assert!(refusal(resume(9, &hash, block_time.plus(SECOND))).contains("ten minutes"));
+    assert!(refusal(resume(0, &hash, later)).contains("round 0"));
+    assert_eq!(home.record().as_ref(), Some(&old));
+
+    resume(9, &hash, later).expect("it may sign");
+    let record = home.record().expect("a record");
+    let position = Position {
+        height: last + 1,
+        round: 8,
+        step: RecordStep::Precommit,
+    };
+    assert_eq!((record.position, record.stopped), (position, None));
+    assert_eq!(record.lock, old.lock);
+    assert!(refusal(resume(10, &hash, later)).contains("goes on by itself"));
+
+    fs::remove_file(home.places.record()).expect("it goes");
+    resume(3, &hash, later).expect("it may sign");
+    assert_eq!(home.record().expect("a record").position.round, 2);
 }
 
 #[test]
@@ -771,6 +867,15 @@ fn should_stay_stopped_while_another_process_may_vote() {
     let record = home.record().expect("a record");
     assert!(record.position.height > 1);
     assert_eq!(record.stopped, stopped.stopped);
+
+    // Also when nobody can tell any more what was signed.
+    home.export().expect_err("it may still vote");
+    fs::remove_file(home.places.engine.join("owner.json")).expect("it goes");
+    fs::remove_dir_all(home.places.blocks()).expect("it goes");
+    fs::remove_file(&home.places.wal).expect("it goes");
+    let signing = signing(home.import().expect("it is imported"));
+    assert!(matches!(signing, Signing::Stopped(_)), "{signing:?}");
+    assert_eq!(home.record().expect("a record").stopped, stopped.stopped);
 }
 
 #[test]

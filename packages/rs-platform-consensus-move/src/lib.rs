@@ -13,6 +13,7 @@ mod import;
 mod keys;
 mod level;
 mod place;
+mod resume;
 mod signed;
 mod source;
 #[cfg(test)]
@@ -22,4 +23,5 @@ mod wal;
 pub use error::MoveError;
 pub use export::{export, Exported};
 pub use import::{import, Imported, Node, Signing};
-pub use place::{Origin, Places};
+pub use place::{Held, Origin, Places};
+pub use resume::{resume, Resumption};

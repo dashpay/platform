@@ -43,7 +43,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if let Some(command) = &arguments.command {
         return command.run();
     }
-    let home = Home::read(&arguments.home.ok_or("which node?")?)?;
+    let home = Home::read(&arguments.home.ok_or("which node?")?)?.out_of_service()?;
     let genesis = read_genesis(&home)?;
     let parts = if home.mode == Mode::Seed {
         None
