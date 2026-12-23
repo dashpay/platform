@@ -1219,9 +1219,9 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
 /// creates may bill (`choose_first_reservation`: their hashes and the competitor scan's budget),
 /// the work the refunds of each of its erases cause for other identities
 /// (`erase_refund_recipient_reservation`, priced at the epoch check tx estimates in), and the
-/// `refersTo` lookups of its creates (`reference_lookup_reservation`: the computed keys' hashes,
-/// an allowance for each lookup query and the delete of each document a lookup consumes, priced
-/// in the block check tx estimates in), and the permission decisions of its document actions
+/// `refersTo` reads of its creates and replaces (`reference_lookup_reservation`), including
+/// the computed keys' hashes and deletes of consumed documents on creates, and the permission
+/// decisions of its document actions
 /// (`permission_reservation`: an allowance for each role leaf and total a decision may read,
 /// and the fetch of each other contract a leaf reads), and the read of whether the recipient
 /// of each of its transfers is an identity (`transfer_recipient_reservation`).

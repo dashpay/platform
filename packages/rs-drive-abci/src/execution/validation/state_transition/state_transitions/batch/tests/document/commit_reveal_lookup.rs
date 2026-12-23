@@ -497,33 +497,45 @@ mod commit_reveal_lookup_tests {
             change: impl FnOnce(&mut Document),
             height: u64,
         ) -> StateTransitionExecutionResult {
-            let platform_version = self.platform_version;
-            let mut replacement = document.clone();
-            replacement
-                .increment_revision()
-                .expect("the revision increments");
-            change(&mut replacement);
-            let contract = self.contract.clone();
-            let document_type = contract
-                .document_type_for_name(type_name)
-                .expect("expected the document type");
-            let writer = self.writer(who);
-            let nonce = writer.next_nonce;
-            writer.next_nonce += 1;
-            let transition = BatchTransition::new_document_replacement_transition_from_document(
-                replacement,
-                document_type,
-                &writer.key,
-                nonce,
-                0,
-                None,
-                &writer.signer,
-                platform_version,
-                None,
-            )
-            .await
-            .expect("expected the replace transition");
+            let transition = self
+                .replacement_transition(who, type_name, document, change)
+                .await;
             self.process(&transition, height)
+        }
+
+        async fn replacement_transition(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+            change: impl FnOnce(&mut Document),
+        ) -> StateTransition {
+            let platform_version = self.platform_version;
+                let mut replacement = document.clone();
+                replacement
+                    .increment_revision()
+                    .expect("the revision increments");
+                change(&mut replacement);
+                let contract = self.contract.clone();
+                let document_type = contract
+                    .document_type_for_name(type_name)
+                    .expect("expected the document type");
+                let writer = self.writer(who);
+                let nonce = writer.next_nonce;
+                writer.next_nonce += 1;
+                BatchTransition::new_document_replacement_transition_from_document(
+                    replacement,
+                    document_type,
+                    &writer.key,
+                    nonce,
+                    0,
+                    None,
+                    &writer.signer,
+                    platform_version,
+                    None,
+                )
+                .await
+                .expect("expected the replace transition")
         }
 
         /// Deletes `document`, a `type_name` document, as `who`, its owner, in block
@@ -4977,6 +4989,139 @@ mod commit_reveal_lookup_tests {
                 "at {protocol_version}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn should_reserve_document_reference_by_id_on_create() {
+        for platform_version in [
+            PlatformVersion::get(15).expect("expected protocol version 15"),
+            PlatformVersion::latest(),
+        ] {
+            let mut fixture =
+                handle_fixture_at("permanentDocument", platform_version, |_, post| {
+                    post["properties"]["authorHandle"] = serde_json::json!({
+                        "type": "array",
+                        "byteArray": true,
+                        "minItems": 32,
+                        "maxItems": 32,
+                        "contentMediaType": "application/x.dash.dpp.identifier",
+                        "position": 0,
+                        "refersTo": { "type": "permanentDocument", "documentType": "handle" }
+                    });
+                    post["required"] = serde_json::json!(["body"]);
+                });
+            let handle = make_handle(&mut fixture, Who::Alice, "alice", COMMIT_HEIGHT).await;
+            let contract = fixture.contract.clone();
+            let (_, without_reference) = fixture
+                .creation_transition(
+                    &contract,
+                    Who::Carol,
+                    "post",
+                    &[("body", text("no author"))],
+                    &["authorHandle"],
+                    None,
+                )
+                .await;
+            let without_allowance = with_tight_lookup_allowance(platform_version, 0);
+            for level in [FirstTimeCheck, Recheck] {
+                assert_eq!(
+                    required_check_tx_fee(&fixture, &without_reference, level, platform_version),
+                    required_check_tx_fee(&fixture, &without_reference, level, &without_allowance)
+                );
+            }
+
+            let (document, transition) = fixture
+                .creation_transition(
+                    &contract,
+                    Who::Mallory,
+                    "post",
+                    &[
+                        ("authorHandle", Value::Identifier(handle.id().to_buffer())),
+                        ("body", text("gm")),
+                    ],
+                    &[],
+                    None,
+                )
+                .await;
+            assert_reserves_document_read(&fixture, &document, &transition);
+        }
+    }
+
+    #[tokio::test]
+    async fn should_reserve_document_reference_lookup_on_replace() {
+        for platform_version in [
+            PlatformVersion::get(15).expect("expected protocol version 15"),
+            PlatformVersion::latest(),
+        ] {
+            let mut fixture = handle_fixture_at("permanentDocument", platform_version, |_, _| {});
+            make_handle(&mut fixture, Who::Alice, "alice", COMMIT_HEIGHT).await;
+            make_handle(&mut fixture, Who::Carol, "carol", COMMIT_HEIGHT).await;
+            let (mut document, result) =
+                post(&mut fixture, Who::Mallory, "alice", REVEAL_HEIGHT).await;
+            assert_matches!(
+                result,
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            );
+
+            document.set("authorHandle", text("carol"));
+            let transition = fixture
+                .replacement_transition(Who::Mallory, "post", &document, |_| {})
+                .await;
+            assert_reserves_document_read(&fixture, &document, &transition);
+        }
+    }
+
+    fn required_check_tx_fee(
+        fixture: &CommitRevealFixture,
+        transition: &StateTransition,
+        level: CheckTxLevel,
+        platform_version: &PlatformVersion,
+    ) -> Credits {
+        let (errors, fee) = fixture.check_tx_at_version(transition, level, platform_version);
+        assert!(errors.is_empty(), "{errors:?}");
+        fee.expect("expected an estimated fee").total_base_fee()
+    }
+
+    fn assert_reserves_document_read(
+        fixture: &CommitRevealFixture,
+        document: &Document,
+        transition: &StateTransition,
+    ) {
+        let platform_version = fixture.platform_version;
+        let query = lookup_query_cost(
+            fixture,
+            "post",
+            document.properties(),
+            fixture.id(Who::Mallory),
+            platform_version,
+        );
+        assert!(query > 0);
+        let without_allowance = with_tight_lookup_allowance(platform_version, 0);
+        let tight_version = with_tight_lookup_allowance(platform_version, query);
+        let allowance = platform_version
+            .fee_version
+            .document_reference
+            .lookup_query_credits_reserved;
+        for level in [FirstTimeCheck, Recheck] {
+            let baseline = required_check_tx_fee(fixture, transition, level, &without_allowance);
+            for (version, expected) in [(&tight_version, query), (platform_version, allowance)] {
+                assert_eq!(
+                    required_check_tx_fee(fixture, transition, level, version),
+                    baseline + expected,
+                    "protocol version {}, {level:?}",
+                    platform_version.protocol_version
+                );
+            }
+        }
+
+        // The block also reads document state outside reference validation. Fund the signer
+        // with the estimate from the configured allowance, including its margin for reads.
+        hold_to_the_check_tx_estimate(fixture, Who::Mallory, transition, platform_version);
+        let result = fixture.process(transition, REVEAL_HEIGHT + 1);
+        assert_matches!(
+            result,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
     }
 
     /// The fee check tx judges `transition` by on its first check at `platform_version`, the

@@ -44,8 +44,8 @@ use drive::state_transition_action::StateTransitionAction;
 /// It is `lookup_query_credits_reserved`, set well above what reading any one entity costs, for
 /// each document action, whose own reads (its token's status and contract, a document already
 /// stored under its id or its index entries) cost less together, and again for each reference
-/// (`refersTo`) a create or a replace may check. References are counted off the document type
-/// and not the document, so the count is never short; one found by its id is in no reservation.
+/// (`refersTo`) a create or a replace may check. This bound uses the document type's maximum
+/// reference count even when the admission estimate already reserves a document query.
 pub(super) fn unreserved_reads(
     action: &StateTransitionAction,
     platform_version: &PlatformVersion,
