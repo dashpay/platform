@@ -396,14 +396,7 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentityWithWaitResult<IS> for Identity {
             settings,
         )
         .await?;
-        let (submission, broadcast) =
-            TransitionSubmission::submit_request(&state_transition, request, sdk, settings).await?;
-        broadcast_then_wait(broadcast, submission, |submission| async move {
-            submission
-                .wait_for_identity_with_wait_result(sdk, settings)
-                .await
-        })
-        .await
+        submit_identity_create_and_wait(sdk, &state_transition, request, settings).await
     }
 
     #[cfg(feature = "core_key_wallet")]
@@ -755,8 +748,31 @@ where
     wait_after_broadcast(broadcast, async move { wait(submission).await }).await
 }
 
+/// Send a signed identity create built by
+/// [`identity_create_with_asset_lock_and_private_key`] and wait for its result: the second
+/// half of
+/// [`PutIdentityWithWaitResult::put_to_platform_and_wait_for_response_with_private_key_with_wait_result`],
+/// for a caller that signed the create earlier.
+pub(crate) async fn submit_identity_create_and_wait(
+    sdk: &Sdk,
+    state_transition: &StateTransition,
+    request: BroadcastStateTransitionRequest,
+    settings: Option<PutSettings>,
+) -> Result<TypedWaitResult<Identity>, Error> {
+    let (submission, broadcast) =
+        TransitionSubmission::submit_request(state_transition, request, sdk, settings).await?;
+    broadcast_then_wait(broadcast, submission, |submission| async move {
+        submission
+            .wait_for_identity_with_wait_result(sdk, settings)
+            .await
+    })
+    .await
+}
+
 /// Build and structurally validate the identity create, without broadcasting.
-async fn identity_create_with_asset_lock_and_private_key<S: Signer<IdentityPublicKey>>(
+pub(crate) async fn identity_create_with_asset_lock_and_private_key<
+    S: Signer<IdentityPublicKey>,
+>(
     identity: &Identity,
     sdk: &Sdk,
     asset_lock_proof: AssetLockProof,

@@ -67,6 +67,7 @@
 //!   emit it.
 
 use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 use zeroize::Zeroize;
 
 use dpp::consensus::basic::BasicError;
@@ -86,7 +87,7 @@ use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProo
 use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, Purpose, SecurityLevel};
-use dpp::prelude::{AssetLockProof, Identifier};
+use dpp::prelude::{AssetLockProof, Identifier, UserFeeIncrease};
 use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::StateTransition;
@@ -98,12 +99,14 @@ use crate::platform::transition::asset_lock_submission::{
     is_instant_lock_proof_invalid, needs_chain_lock_proof, submit_with_cl_height_retry,
 };
 use crate::platform::transition::broadcast::TypedWaitResult;
-use crate::platform::transition::put_identity::PutIdentityWithWaitResult;
+use crate::platform::transition::put_identity::{
+    identity_create_with_asset_lock_and_private_key, submit_identity_create_and_wait,
+};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::types::identity::PublicKeyHash;
 use crate::platform::Fetch;
 use crate::{Error, ProtocolVersionInfo, Sdk};
-use dapi_grpc::platform::v0::ResponseMetadata;
+use dapi_grpc::platform::v0::{BroadcastStateTransitionRequest, ResponseMetadata};
 use rs_dapi_client::RequestSettings;
 
 /// Hard cap on the amount an invitation can lock (0.26 DASH). The voucher is a
@@ -1087,7 +1090,7 @@ impl Sdk {
     /// [`Self::claim_invitation`] that returns the claimed identity with what the wait for its
     /// create established: the guarantee, the metadata, the receipt and the state before the
     /// create's block, as the asset-lock create's twin returns them
-    /// ([`PutIdentityWithWaitResult::put_to_platform_and_wait_for_response_with_private_key_with_wait_result`]),
+    /// ([`PutIdentityWithWaitResult::put_to_platform_and_wait_for_response_with_private_key_with_wait_result`](crate::platform::transition::put_identity::PutIdentityWithWaitResult::put_to_platform_and_wait_for_response_with_private_key_with_wait_result)),
     /// for the submission that created it (the islock proof, or the ChainLock fallback).
     ///
     /// A claim that landed earlier, adopted from a read of the identity at the invitation's
@@ -1100,6 +1103,49 @@ impl Sdk {
         identity_signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<TypedWaitResult<Identity>, InvitationError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+    {
+        // Boxed so that this future does not grow by both halves: each holds
+        // the signed transitions inline.
+        let prepared = Box::pin(self.prepare_invitation_claim(
+            invitation,
+            keys_map,
+            identity_signer,
+            settings,
+        ))
+        .await?;
+        Box::pin(self.send_prepared_invitation_claim(prepared, identity_signer)).await
+    }
+
+    /// The first half of [`Self::claim_invitation`]: everything up to and including signing.
+    /// Nothing is broadcast, so a caller can store the signed transitions
+    /// ([`PreparedInvitationClaim::signed_transitions`]) before
+    /// [`Self::send_prepared_invitation_claim`] sends them.
+    ///
+    /// It refetches the funding transaction and rebuilds the proof, runs the lookups and the key
+    /// checks of the one-call claim, and returns its refusals unchanged
+    /// ([`InvitationError::AlreadyClaimed`], [`InvitationError::KeysAlreadyRegistered`],
+    /// [`InvitationError::NotReady`], all before anything is signed).
+    ///
+    /// The claim is signed at `settings`' `user_fee_increase`, once for the proof it is
+    /// submitted with first, and once more for the ChainLock fallback when the link carries an
+    /// islock and the funding transaction is already chain-locked. The fallback is signed here
+    /// rather than when the islock proof is refused, so that a caller that stored both can
+    /// still send it after a restart, when it no longer has the voucher key. Both spend the
+    /// same credit output, so at most one of them executes.
+    ///
+    /// A claim none of whose transitions could be built is refused as the one-call claim
+    /// refuses it: an islock claim over this SDK's size limit with no ChainLock fallback is
+    /// [`InvitationError::NotChainLocked`] with `after_broadcast: true`, which does not tell
+    /// this SDK's size check from a node's.
+    pub async fn prepare_invitation_claim<S>(
+        &self,
+        invitation: ParsedInvitation,
+        keys_map: BTreeMap<KeyID, IdentityPublicKey>,
+        identity_signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<PreparedInvitationClaim, InvitationError>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -1144,16 +1190,11 @@ impl Sdk {
             validate_claim_keys_structure(&keys_map, rules)?;
             validate_claim_keys_active(&keys_map, &version_info)?;
 
-            // The voucher key signs the asset lock's outer ST signature (ECDSA
-            // over the credit-output pubkey hash), scrubbed on every exit path
-            // by the native secret-key owner.
-            let voucher_priv =
-                PrivateKey::from_byte_array(&invitation.voucher_key.to_bytes(), self.network)
-                    .map_err(|e| invalid(format!("invalid invitation voucher scalar: {e}")))?;
+            // Scrubbed on every exit path by the native secret-key owner.
+            let voucher_priv = voucher_private_key(&invitation, self.network)?;
 
-            // Build the placeholder identity ONCE so both the primary attempt
-            // and the IS→CL fallback submit the same key set without a
-            // `keys_map` clone.
+            // Build the placeholder identity ONCE so every signed attempt
+            // submits the same key set without a `keys_map` clone.
             let placeholder = Identity::V0(IdentityV0 {
                 id: Identifier::default(),
                 public_keys: keys_map,
@@ -1161,46 +1202,315 @@ impl Sdk {
                 revision: 0,
             });
 
-            // Submit the primary proof first and — only when the IS proof is
-            // unusable (a stale islock, a claim too large to submit with it,
-            // or a funding transaction over the input cap) — the ChainLock
-            // fallback over the SAME credit output. Each submission is wrapped
-            // in the CL-height-too-low retry (Platform's observed Core tip briefly
-            // behind the proof's chain-locked height; harmless for an IS
-            // proof, which never triggers it).
-            let placeholder = &placeholder;
-            let voucher_priv = &voucher_priv;
-            let submitted =
-                submit_claim_with_chain_lock_fallback(primary, chain_fallback, move |proof| {
-                    submit_with_cl_height_retry(settings, move |s| {
-                        placeholder.put_to_platform_and_wait_for_response_with_private_key_with_wait_result(
-                            self,
-                            proof.clone(),
-                            voucher_priv,
-                            identity_signer,
-                            s,
-                        )
-                    })
-                })
-                .await;
-
-            // A lost-ACK duplicate of this very submission ("already in the
-            // mempool / in chain") is resolved inside the result wait. What
-            // reaches here is a claim repeated after an earlier one landed,
-            // refused because its outpoint is consumed: adopt the identity
-            // when it carries exactly the keys we submitted.
-            adopt_already_landed_claim(submitted, &out_point, placeholder.public_keys(), || {
-                // Read as `Identity::fetch` reads it, keeping the metadata for the result
-                Identity::fetch_with_metadata(
+            // Boxed, as the `PutIdentity` methods that build the same create
+            // are: the future is large.
+            let sign = |proof: AssetLockProof| async {
+                let signed = Box::pin(identity_create_with_asset_lock_and_private_key(
+                    &placeholder,
                     self,
-                    prospective_identity_id,
-                    Some(RequestSettings::default()),
-                )
-            })
+                    proof.clone(),
+                    &voucher_priv,
+                    identity_signer,
+                    settings,
+                ))
+                .await;
+                PreparedAttempt { proof, signed }
+            };
+            let primary = sign(primary).await;
+            // A primary refused for a reason a ChainLock proof does not mend
+            // ends the claim, as it does when it is submitted: the signer is
+            // not asked for the fallback.
+            let fallback_may_be_sent = match &primary.signed {
+                Ok(_) => true,
+                Err(error) => needs_chain_lock_proof(error, &primary.proof),
+            };
+            let chain_fallback = match chain_fallback {
+                Some(proof) if fallback_may_be_sent => Some(sign(proof).await),
+                _ => None,
+            };
+            drop(voucher_priv);
+
+            PreparedInvitationClaim {
+                prospective_identity_id,
+                out_point,
+                primary,
+                chain_fallback,
+                invitation,
+                placeholder,
+                settings,
+            }
+            .refuse_unbuilt()
             .await
         })
         .await
     }
+
+    /// The second half of [`Self::claim_invitation`]: broadcast a claim
+    /// [`Self::prepare_invitation_claim`] signed and wait for its result, as the one-call
+    /// claim does. The transition signed for the first proof is submitted as prepared; the
+    /// prepared ChainLock fallback follows only when the islock proof is unusable (a stale
+    /// islock, a claim too large with it, a funding transaction over the input cap).
+    ///
+    /// Each submission keeps the retry for a ChainLock height Platform has not reached yet.
+    /// That retry raises `user_fee_increase`, which changes the signed bytes, so it alone
+    /// signs again here, with `identity_signer` and the voucher key the prepared claim holds
+    /// until this call ends. Those transitions are not among
+    /// [`PreparedInvitationClaim::signed_transitions`].
+    ///
+    /// The result is [`Self::claim_invitation_with_wait_result`]'s, a claim that landed
+    /// earlier and is adopted included.
+    pub async fn send_prepared_invitation_claim<S>(
+        &self,
+        prepared: PreparedInvitationClaim,
+        identity_signer: &S,
+    ) -> Result<TypedWaitResult<Identity>, InvitationError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+    {
+        let prospective_identity_id = prepared.prospective_identity_id;
+        prepared
+            .send_with(
+                self,
+                identity_signer,
+                |transition, request, settings| async move {
+                    // Boxed, as the `PutIdentity` method that sends the same
+                    // create is: the future is large.
+                    Box::pin(submit_identity_create_and_wait(
+                        self,
+                        &transition,
+                        request,
+                        settings,
+                    ))
+                    .await
+                },
+                // Read as `Identity::fetch` reads it, keeping the metadata for the result
+                || {
+                    Identity::fetch_with_metadata(
+                        self,
+                        prospective_identity_id,
+                        Some(RequestSettings::default()),
+                    )
+                },
+            )
+            .await
+    }
+}
+
+/// A signed identity create with the broadcast request built from it.
+type SignedCreate = (StateTransition, BroadcastStateTransitionRequest);
+
+/// One proof a claim can be submitted with, and the claim signed for it at the settings it was
+/// prepared with, or why that could not be built.
+struct PreparedAttempt {
+    proof: AssetLockProof,
+    signed: Result<SignedCreate, Error>,
+}
+
+/// An invitation claim signed and not yet sent, from [`Sdk::prepare_invitation_claim`]; sent by
+/// [`Sdk::send_prepared_invitation_claim`].
+///
+/// [`Self::signed_transitions`] is what a caller stores before sending. The value itself is not
+/// stored: it holds the invitation, with its voucher key, to sign the claim again for the
+/// ChainLock height retry, and scrubs the key when it is dropped.
+pub struct PreparedInvitationClaim {
+    prospective_identity_id: Identifier,
+    out_point: OutPoint,
+    primary: PreparedAttempt,
+    /// Signed over the same credit output, when the primary is an InstantSend proof and the
+    /// funding transaction is chain-locked.
+    chain_fallback: Option<PreparedAttempt>,
+    invitation: ParsedInvitation,
+    /// The keys every attempt submits, under a placeholder id.
+    placeholder: Identity,
+    settings: Option<PutSettings>,
+}
+
+impl std::fmt::Debug for PreparedInvitationClaim {
+    /// Names the claim only: the value holds the invitation, a bearer secret.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedInvitationClaim")
+            .field("prospective_identity_id", &self.prospective_identity_id)
+            .field("signed_transitions", &self.signed_transitions().count())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PreparedInvitationClaim {
+    /// The identity the claim creates (derived from the credit outpoint).
+    pub fn prospective_identity_id(&self) -> Identifier {
+        self.prospective_identity_id
+    }
+
+    /// The voucher's credit outpoint, which every transition of the claim spends.
+    pub fn out_point(&self) -> OutPoint {
+        self.out_point
+    }
+
+    /// The signed identity creates of this claim, in the order
+    /// [`Sdk::send_prepared_invitation_claim`] submits them: the one for the proof the claim is
+    /// submitted with first, then the ChainLock fallback when there is one. There is at least
+    /// one. An islock claim too large to submit is left out, and its fallback is then the only
+    /// one.
+    ///
+    /// They spend the same outpoint, so at most one executes, and they hold no private key.
+    pub fn signed_transitions(&self) -> impl Iterator<Item = &StateTransition> {
+        std::iter::once(&self.primary)
+            .chain(&self.chain_fallback)
+            .filter_map(|attempt| attempt.signed.as_ref().ok())
+            .map(|(transition, _)| transition)
+    }
+
+    /// Refuse a claim none of whose transitions could be built, with the error the submission
+    /// seam gives when each proof is refused that way ([`submit_claim_with_chain_lock_fallback`]).
+    /// Nothing is submitted: the seam is only handed the refusals.
+    async fn refuse_unbuilt(self) -> Result<Self, InvitationError> {
+        if self.signed_transitions().next().is_some() {
+            return Ok(self);
+        }
+        let Self {
+            primary,
+            chain_fallback,
+            ..
+        } = self;
+        let (fallback_proof, fallback_signed) = match chain_fallback {
+            Some(attempt) => (Some(attempt.proof), Some(attempt.signed)),
+            None => (None, None),
+        };
+        let mut unbuilt = std::iter::once(primary.signed).chain(fallback_signed);
+        let refused = submit_claim_with_chain_lock_fallback(primary.proof, fallback_proof, |_| {
+            let refusal = match unbuilt.next() {
+                Some(Err(refusal)) => refusal,
+                _ => Error::Generic("the invitation claim could not be signed".to_string()),
+            };
+            std::future::ready(Err::<std::convert::Infallible, _>(refusal))
+        })
+        .await;
+        match refused {
+            Err(refusal) => Err(refusal),
+            Ok(never) => match never {},
+        }
+    }
+
+    /// Submit the prepared claim: the body of [`Sdk::send_prepared_invitation_claim`], with
+    /// its two network steps injected (tests script them). `submit` sends one signed create
+    /// and waits for its result; `fetch` reads the identity at the invitation's id, for
+    /// [`adopt_already_landed_claim`].
+    async fn send_with<S, Sub, SubFut, F, FFut>(
+        self,
+        sdk: &Sdk,
+        identity_signer: &S,
+        submit: Sub,
+        fetch: F,
+    ) -> Result<TypedWaitResult<Identity>, InvitationError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        Sub: Fn(StateTransition, BroadcastStateTransitionRequest, Option<PutSettings>) -> SubFut,
+        SubFut: std::future::Future<Output = Result<TypedWaitResult<Identity>, Error>>,
+        F: FnOnce() -> FFut,
+        FFut: std::future::Future<Output = Result<(Option<Identity>, ResponseMetadata), Error>>,
+    {
+        let Self {
+            out_point,
+            primary,
+            chain_fallback,
+            invitation,
+            placeholder,
+            settings,
+            ..
+        } = self;
+        // Signs only a retry at a raised fee, scrubbed on every exit path by
+        // the native secret-key owner.
+        let voucher_priv = voucher_private_key(&invitation, sdk.network)?;
+        let prepared_fee = user_fee_increase(settings);
+        let (fallback_proof, fallback_signed) = match chain_fallback {
+            Some(attempt) => (Some(attempt.proof), Some(attempt.signed)),
+            None => (None, None),
+        };
+        // The fallback is the ChainLock proof that follows an InstantSend primary.
+        let has_fallback = fallback_proof.is_some();
+        // Each prepared transition is submitted once, at the fee it was signed with.
+        let primary_signed = Mutex::new(Some(primary.signed));
+        let fallback_signed = Mutex::new(fallback_signed);
+
+        // Submit the primary proof first and — only when the IS proof is
+        // unusable (a stale islock, a claim too large to submit with it,
+        // or a funding transaction over the input cap) — the ChainLock
+        // fallback over the SAME credit output. Each submission is wrapped
+        // in the CL-height-too-low retry (Platform's observed Core tip briefly
+        // behind the proof's chain-locked height; harmless for an IS
+        // proof, which never triggers it).
+        let (placeholder, voucher_priv, submit) = (&placeholder, &voucher_priv, &submit);
+        let (primary_signed, fallback_signed) = (&primary_signed, &fallback_signed);
+        let submitted =
+            submit_claim_with_chain_lock_fallback(primary.proof, fallback_proof, move |proof| {
+                let prepared = if has_fallback && matches!(proof, AssetLockProof::Chain(_)) {
+                    fallback_signed
+                } else {
+                    primary_signed
+                };
+                submit_with_cl_height_retry(settings, move |s| {
+                    let proof = proof.clone();
+                    async move {
+                        let as_prepared = (user_fee_increase(s) == prepared_fee)
+                            .then(|| take_prepared(prepared))
+                            .flatten();
+                        let (transition, request) = match as_prepared {
+                            Some(signed) => signed?,
+                            None => {
+                                Box::pin(identity_create_with_asset_lock_and_private_key(
+                                    placeholder,
+                                    sdk,
+                                    proof,
+                                    voucher_priv,
+                                    identity_signer,
+                                    s,
+                                ))
+                                .await?
+                            }
+                        };
+                        submit(transition, request, s).await
+                    }
+                })
+            })
+            .await;
+
+        // A lost-ACK duplicate of this very submission ("already in the
+        // mempool / in chain") is resolved inside the result wait. What
+        // reaches here is a claim repeated after an earlier one landed,
+        // refused because its outpoint is consumed: adopt the identity
+        // when it carries exactly the keys we submitted.
+        keys_taken_on_broadcast(
+            adopt_already_landed_claim(submitted, &out_point, placeholder.public_keys(), fetch)
+                .await,
+        )
+    }
+}
+
+/// The transition prepared for a proof, the first time it is asked for.
+fn take_prepared(
+    prepared: &Mutex<Option<Result<SignedCreate, Error>>>,
+) -> Option<Result<SignedCreate, Error>> {
+    prepared
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+}
+
+/// The fee increase a claim is signed with at `settings`.
+fn user_fee_increase(settings: Option<PutSettings>) -> UserFeeIncrease {
+    settings
+        .and_then(|settings| settings.user_fee_increase)
+        .unwrap_or_default()
+}
+
+/// The voucher key as the key that signs the asset lock's outer ST signature
+/// (ECDSA over the credit-output pubkey hash).
+fn voucher_private_key(
+    invitation: &ParsedInvitation,
+    network: Network,
+) -> Result<PrivateKey, InvitationError> {
+    PrivateKey::from_byte_array(&invitation.voucher_key.to_bytes(), network)
+        .map_err(|e| invalid(format!("invalid invitation voucher scalar: {e}")))
 }
 
 /// The 20-byte hash of every key a claim submits: what Platform checks
@@ -1221,11 +1531,12 @@ fn claim_key_hashes(
     Ok(hashes)
 }
 
-/// Broadcast the claim only when its preflight lets it through, and read
-/// Platform's refusal of taken keys as [`InvitationError::KeysAlreadyRegistered`].
+/// Go on with the claim only when its preflight lets it through, and read
+/// a refusal of taken keys as [`InvitationError::KeysAlreadyRegistered`].
 ///
 /// `preflight` and `submit` are the injectable seams (production passes
-/// [`preflight_claim`] and the signed submission with its adopt path).
+/// [`preflight_claim`] and the signing of the claim, which broadcasts nothing;
+/// the submission that follows reads Platform's refusal the same way).
 async fn claim_unless_refused<T, P, S, SFut>(preflight: P, submit: S) -> Result<T, InvitationError>
 where
     P: std::future::Future<Output = Result<(), InvitationError>>,
@@ -4585,6 +4896,478 @@ mod tests {
                 ),
                 "got {result:?}"
             );
+        }
+
+        /// The claim as its two halves: [`Sdk::prepare_invitation_claim`] signs and sends
+        /// nothing, and the submission of what it signed
+        /// ([`PreparedInvitationClaim::send_with`], with the network steps scripted) sends those
+        /// bytes. The mock SDK answers the funding transaction and the lookups only, so a
+        /// broadcast would find no expectation.
+        mod prepare_then_send {
+            use super::super::super::{ParsedInvitation, PreparedInvitationClaim};
+            use super::*;
+            use crate::platform::transition::broadcast::TypedWaitResult;
+            use crate::platform::transition::broadcast_request::{
+                decode_submission, BroadcastRequestForStateTransition,
+            };
+            use crate::platform::transition::put_settings::PutSettings;
+            use crate::sdk::put_test_support::{broadcast_count, CountingSigner};
+            use crate::Sdk;
+            use dpp::consensus::basic::identity::{
+                InvalidAssetLockProofCoreChainHeightError,
+                InvalidInstantAssetLockProofSignatureError,
+            };
+            use dpp::consensus::ConsensusError;
+            use dpp::dashcore::InstantLock;
+            use dpp::identity::accessors::IdentityGettersV0;
+            use dpp::identity::state_transition::AssetLockProved;
+            use dpp::prelude::AssetLockProof;
+            use dpp::serialization::PlatformSerializable;
+            use dpp::state_transition::split_form::RawStateTransition;
+            use dpp::state_transition::StateTransition;
+            use std::collections::VecDeque;
+            use std::sync::atomic::Ordering;
+            use std::sync::Mutex;
+
+            /// What the invitation's link and its funding transaction are like.
+            #[derive(Clone, Copy)]
+            struct Funding {
+                islock: bool,
+                chain_locked: bool,
+            }
+
+            const ISLOCK_AND_CHAIN_LOCKED: Funding = Funding {
+                islock: true,
+                chain_locked: true,
+            };
+            const CHAIN_LOCKED_ONLY: Funding = Funding {
+                islock: false,
+                chain_locked: true,
+            };
+
+            /// A mock SDK at protocol version 15 that answers the funding transaction of an
+            /// invitation and the claim's lookups, with the invitation and its id.
+            async fn sdk_answering(
+                funding: Funding,
+                by_id: impl FnOnce(Identifier) -> Option<Identity>,
+                by_hash: impl Fn([u8; 20]) -> Option<Identity>,
+            ) -> (Sdk, ParsedInvitation, Identifier) {
+                let key = voucher();
+                let tx = asset_lock_tx_paying_voucher_at(&key, 0);
+                let txid = tx.txid().to_string();
+                let invitation_id = identity_id_for_out_point(OutPoint::new(tx.txid(), 0));
+                let mut raw = Vec::new();
+                tx.consensus_encode(&mut raw)
+                    .expect("encode the funding tx");
+                let islock_hex = funding.islock.then(|| {
+                    let islock = InstantLock {
+                        txid: tx.txid(),
+                        ..Default::default()
+                    };
+                    let mut bytes = Vec::new();
+                    islock
+                        .consensus_encode(&mut bytes)
+                        .expect("encode the islock");
+                    hex::encode(bytes)
+                });
+
+                let mut sdk = SdkBuilder::new_mock()
+                    .with_network(Network::Testnet)
+                    .with_version(
+                        PlatformVersion::get(LAST_VERSION_ADMITTING_CLASSICAL_KEYS)
+                            .expect("protocol version 15"),
+                    )
+                    .build()
+                    .expect("mock sdk");
+                let metadata = ResponseMetadata {
+                    protocol_version: LAST_VERSION_ADMITTING_CLASSICAL_KEYS,
+                    height: 1,
+                    time_ms: chrono::Utc::now().timestamp_millis() as u64,
+                    ..Default::default()
+                };
+                sdk.accept_verified_metadata("test", &metadata, None)
+                    .expect("fresh metadata");
+                sdk.mock()
+                    .expect_request(
+                        &GetTransactionRequest { id: txid.clone() },
+                        GetTransactionResponse {
+                            transaction: raw,
+                            height: 100,
+                            is_chain_locked: funding.chain_locked,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .expect("expect the funding tx");
+                sdk.mock()
+                    .expect_fetch(invitation_id, by_id(invitation_id))
+                    .await
+                    .expect("expect the lookup by id");
+                for hash in claim_key_hashes(&claim_keys()).expect("key hashes") {
+                    sdk.mock()
+                        .expect_fetch(PublicKeyHash(hash), by_hash(hash))
+                        .await
+                        .expect("expect the lookup by key hash");
+                }
+                (sdk, parsed(key, txid, islock_hex), invitation_id)
+            }
+
+            /// Prepare the claim of an unclaimed invitation with `claim_keys()`, signed by
+            /// `signer` at `settings`.
+            async fn prepare(
+                funding: Funding,
+                signer: &CountingSigner,
+                settings: Option<PutSettings>,
+            ) -> (Sdk, PreparedInvitationClaim, Identifier) {
+                let (sdk, invitation, invitation_id) =
+                    sdk_answering(funding, |_| None, |_| None).await;
+                let prepared = sdk
+                    .prepare_invitation_claim(invitation, claim_keys(), signer, settings)
+                    .await
+                    .expect("the claim is prepared");
+                (sdk, prepared, invitation_id)
+            }
+
+            fn bytes(transition: &StateTransition) -> Vec<u8> {
+                transition.serialize_to_bytes().expect("serialize")
+            }
+
+            fn signed_bytes(prepared: &PreparedInvitationClaim) -> Vec<Vec<u8>> {
+                prepared.signed_transitions().map(bytes).collect()
+            }
+
+            fn proof_of(transition: &StateTransition) -> &AssetLockProof {
+                let StateTransition::IdentityCreate(create) = transition else {
+                    panic!("a claim is an identity create, got {transition:?}");
+                };
+                create.asset_lock_proof()
+            }
+
+            fn stale_islock() -> Error {
+                ConsensusError::from(InvalidInstantAssetLockProofSignatureError::new()).into()
+            }
+
+            fn chain_lock_height_not_reached() -> Error {
+                ConsensusError::from(InvalidAssetLockProofCoreChainHeightError::new(100, 99)).into()
+            }
+
+            /// Send `prepared` with a scripted submission: each call records the signed
+            /// create it was handed and answers with the next scripted result, `Ok` as the
+            /// created identity. The request must carry the transition's own bytes. No
+            /// identity is read.
+            async fn send(
+                sdk: &Sdk,
+                prepared: PreparedInvitationClaim,
+                signer: &CountingSigner,
+                script: Vec<Result<(), Error>>,
+            ) -> (
+                Result<TypedWaitResult<Identity>, InvitationError>,
+                Vec<StateTransition>,
+            ) {
+                let created = identity_at(prepared.prospective_identity_id());
+                let script = Mutex::new(VecDeque::from(script));
+                let submitted = Mutex::new(Vec::new());
+                let result = prepared
+                    .send_with(
+                        sdk,
+                        signer,
+                        |transition, request, _| {
+                            assert_eq!(request.state_transition, bytes(&transition));
+                            submitted.lock().expect("submitted").push(transition);
+                            let answer = script
+                                .lock()
+                                .expect("script")
+                                .pop_front()
+                                .expect("script exhausted: more was submitted than scripted");
+                            let created = created.clone();
+                            async move {
+                                answer.map(|()| {
+                                    TypedWaitResult::from_read(created, ResponseMetadata::default())
+                                })
+                            }
+                        },
+                        || async { Err(Error::Generic("no read is expected".to_string())) },
+                    )
+                    .await;
+                assert!(script.lock().expect("script").is_empty());
+                (result, submitted.into_inner().expect("submitted"))
+            }
+
+            /// Preparing signs the claim for the islock proof and for the ChainLock fallback
+            /// over the same outpoint, names the identity it creates, and sends neither.
+            #[tokio::test]
+            async fn should_sign_both_proofs_of_a_claim_without_broadcasting() {
+                let signer = CountingSigner::default();
+                let (sdk, prepared, invitation_id) =
+                    prepare(ISLOCK_AND_CHAIN_LOCKED, &signer, None).await;
+
+                assert_eq!(prepared.prospective_identity_id(), invitation_id);
+                assert_eq!(
+                    identity_id_for_out_point(prepared.out_point()),
+                    invitation_id
+                );
+                let transitions: Vec<_> = prepared.signed_transitions().collect();
+                assert_eq!(transitions.len(), 2);
+                assert!(matches!(
+                    proof_of(transitions[0]),
+                    AssetLockProof::Instant(_)
+                ));
+                assert!(matches!(proof_of(transitions[1]), AssetLockProof::Chain(_)));
+                // Each transition is signed by both keys of the claim.
+                assert_eq!(signer.0.load(Ordering::SeqCst), 2 * claim_keys().len());
+                for transition in transitions {
+                    let request = transition
+                        .broadcast_request_for_state_transition()
+                        .expect("a broadcast request");
+                    assert_eq!(broadcast_count(&sdk, &request).await, 0);
+                }
+            }
+
+            /// Without a ChainLock fallback to sign (the funding transaction is not
+            /// chain-locked, or the link has no islock) the claim is signed once.
+            #[tokio::test]
+            async fn should_sign_a_claim_once_when_it_has_no_fallback() {
+                for (funding, instant) in [
+                    (
+                        Funding {
+                            islock: true,
+                            chain_locked: false,
+                        },
+                        true,
+                    ),
+                    (CHAIN_LOCKED_ONLY, false),
+                ] {
+                    let signer = CountingSigner::default();
+                    let (_, prepared, _) = prepare(funding, &signer, None).await;
+                    let transitions: Vec<_> = prepared.signed_transitions().collect();
+                    assert_eq!(transitions.len(), 1);
+                    assert_eq!(
+                        matches!(proof_of(transitions[0]), AssetLockProof::Instant(_)),
+                        instant
+                    );
+                    assert_eq!(signer.0.load(Ordering::SeqCst), claim_keys().len());
+                }
+            }
+
+            /// The preflight's refusals come back from the prepare step as from the one-call
+            /// claim, before the signer is asked for anything.
+            #[tokio::test]
+            async fn should_refuse_a_claimed_invitation_and_taken_keys_without_signing() {
+                let signer = CountingSigner::default();
+
+                let (sdk, invitation, invitation_id) = sdk_answering(
+                    ISLOCK_AND_CHAIN_LOCKED,
+                    |id| Some(identity_at(id)),
+                    |_| None,
+                )
+                .await;
+                let result = sdk
+                    .prepare_invitation_claim(invitation, claim_keys(), &signer, None)
+                    .await;
+                assert!(
+                    matches!(
+                        result,
+                        Err(InvitationError::AlreadyClaimed { identity_id, after_broadcast: false })
+                            if identity_id == invitation_id
+                    ),
+                    "got {result:?}"
+                );
+
+                let foreign = Identifier::new([9; 32]);
+                let (sdk, invitation, _) = sdk_answering(
+                    ISLOCK_AND_CHAIN_LOCKED,
+                    |_| None,
+                    |_| Some(identity_at(foreign)),
+                )
+                .await;
+                let result = sdk
+                    .prepare_invitation_claim(invitation, claim_keys(), &signer, None)
+                    .await;
+                assert!(
+                    matches!(
+                        result,
+                        Err(InvitationError::KeysAlreadyRegistered { identity_id: Some(id), rejection: None })
+                            if id == foreign
+                    ),
+                    "got {result:?}"
+                );
+
+                assert_eq!(signer.0.load(Ordering::SeqCst), 0);
+            }
+
+            /// A signer that fails ends the prepare step with its error, as it ends the
+            /// one-call claim, and is not asked to sign the fallback as well.
+            #[tokio::test]
+            async fn should_report_a_signing_failure_from_the_prepare_step() {
+                let (sdk, invitation, _) =
+                    sdk_answering(ISLOCK_AND_CHAIN_LOCKED, |_| None, |_| None).await;
+                let result = sdk
+                    .prepare_invitation_claim(invitation, claim_keys(), &UnusedSigner, None)
+                    .await;
+                assert!(
+                    matches!(
+                        &result,
+                        Err(InvitationError::Sdk(Error::Protocol(ProtocolError::Generic(message))))
+                            if message == "not signing in this test"
+                    ),
+                    "got {result:?}"
+                );
+            }
+
+            /// What a caller stores is what a restarted wallet sends: the signed bytes decode,
+            /// as a stored submission is decoded, to the same transition with the same id,
+            /// encode to the same bytes again, and a second prepare of the same claim signs
+            /// the same bytes.
+            #[tokio::test]
+            async fn should_keep_the_signed_bytes_of_a_prepared_claim_stable() {
+                let (sdk, prepared, _) =
+                    prepare(ISLOCK_AND_CHAIN_LOCKED, &CountingSigner::default(), None).await;
+                for transition in prepared.signed_transitions() {
+                    let stored = bytes(transition);
+                    let raw = RawStateTransition {
+                        transaction: stored.clone(),
+                        witness: None,
+                    };
+                    let decoded = decode_submission(&raw, sdk.version()).expect("decode");
+                    assert_eq!(&decoded, transition);
+                    assert_eq!(bytes(&decoded), stored);
+                    assert_eq!(
+                        decoded.transaction_id().expect("id"),
+                        transition.transaction_id().expect("id")
+                    );
+                }
+
+                let (_, again, _) =
+                    prepare(ISLOCK_AND_CHAIN_LOCKED, &CountingSigner::default(), None).await;
+                assert_eq!(signed_bytes(&again), signed_bytes(&prepared));
+            }
+
+            /// Sending submits the transition signed for the islock proof, byte for byte,
+            /// and neither signs again nor touches the fallback when it is accepted.
+            #[tokio::test]
+            async fn should_send_the_prepared_transition_as_it_was_signed() {
+                let signer = CountingSigner::default();
+                let (sdk, prepared, invitation_id) =
+                    prepare(ISLOCK_AND_CHAIN_LOCKED, &signer, None).await;
+                let stored = signed_bytes(&prepared);
+                let signed_at_prepare = signer.0.load(Ordering::SeqCst);
+
+                let (result, submitted) = send(&sdk, prepared, &signer, vec![Ok(())]).await;
+
+                let created = result.expect("the claim is created").value;
+                assert_eq!(created.id(), invitation_id);
+                let submitted: Vec<_> = submitted.iter().map(bytes).collect();
+                assert_eq!(submitted, stored[..1]);
+                assert_eq!(signer.0.load(Ordering::SeqCst), signed_at_prepare);
+            }
+
+            /// A stale islock is followed by the fallback signed at the prepare step, byte
+            /// for byte: nothing is signed after the first broadcast.
+            #[tokio::test]
+            async fn should_send_the_prepared_fallback_after_a_stale_islock() {
+                let signer = CountingSigner::default();
+                let (sdk, prepared, _) = prepare(ISLOCK_AND_CHAIN_LOCKED, &signer, None).await;
+                let stored = signed_bytes(&prepared);
+                let signed_at_prepare = signer.0.load(Ordering::SeqCst);
+
+                let (result, submitted) =
+                    send(&sdk, prepared, &signer, vec![Err(stale_islock()), Ok(())]).await;
+
+                assert!(result.is_ok(), "got {result:?}");
+                let submitted: Vec<_> = submitted.iter().map(bytes).collect();
+                assert_eq!(submitted, stored);
+                assert_eq!(signer.0.load(Ordering::SeqCst), signed_at_prepare);
+            }
+
+            /// A fallback that is refused too leaves the claim unconfirmed, as in the
+            /// one-call claim: the islock claim before it may have been accepted.
+            #[tokio::test]
+            async fn should_keep_the_claim_unconfirmed_when_the_prepared_fallback_is_refused() {
+                let signer = CountingSigner::default();
+                let (sdk, prepared, _) = prepare(ISLOCK_AND_CHAIN_LOCKED, &signer, None).await;
+
+                let (result, submitted) = send(
+                    &sdk,
+                    prepared,
+                    &signer,
+                    vec![
+                        Err(stale_islock()),
+                        Err(Error::Config("refused".to_string())),
+                    ],
+                )
+                .await;
+
+                assert!(
+                    matches!(
+                        &result,
+                        Err(InvitationError::Sdk(
+                            Error::StateTransitionResultUnconfirmed(_)
+                        ))
+                    ),
+                    "got {result:?}"
+                );
+                assert_eq!(submitted.len(), 2);
+            }
+
+            /// A stale islock with no fallback prepared is the retry-later signal of the
+            /// one-call claim, after the one submission.
+            #[tokio::test]
+            async fn should_ask_to_retry_when_a_stale_islock_has_no_prepared_fallback() {
+                let signer = CountingSigner::default();
+                let funding = Funding {
+                    islock: true,
+                    chain_locked: false,
+                };
+                let (sdk, prepared, _) = prepare(funding, &signer, None).await;
+
+                let (result, submitted) =
+                    send(&sdk, prepared, &signer, vec![Err(stale_islock())]).await;
+
+                assert!(
+                    matches!(
+                        &result,
+                        Err(InvitationError::NotChainLocked {
+                            after_broadcast: true,
+                            ..
+                        })
+                    ),
+                    "got {result:?}"
+                );
+                assert_eq!(submitted.len(), 1);
+            }
+
+            /// Only the ChainLock height retry signs again: it raises the fee, so its bytes
+            /// differ from the prepared ones, which were submitted first.
+            #[tokio::test(start_paused = true)]
+            async fn should_sign_again_only_to_retry_a_chain_lock_height_not_reached() {
+                let signer = CountingSigner::default();
+                let settings = Some(PutSettings {
+                    user_fee_increase: Some(3),
+                    ..Default::default()
+                });
+                let (sdk, prepared, _) = prepare(CHAIN_LOCKED_ONLY, &signer, settings).await;
+                let stored = signed_bytes(&prepared);
+                let signed_at_prepare = signer.0.load(Ordering::SeqCst);
+
+                let (result, submitted) = send(
+                    &sdk,
+                    prepared,
+                    &signer,
+                    vec![Err(chain_lock_height_not_reached()), Ok(())],
+                )
+                .await;
+
+                assert!(result.is_ok(), "got {result:?}");
+                assert_eq!(submitted.len(), 2);
+                assert_eq!(bytes(&submitted[0]), stored[0]);
+                assert_eq!(submitted[0].user_fee_increase(), 3);
+                assert_eq!(submitted[1].user_fee_increase(), 4);
+                assert_eq!(proof_of(&submitted[1]), proof_of(&submitted[0]));
+                assert_eq!(
+                    signer.0.load(Ordering::SeqCst),
+                    signed_at_prepare + claim_keys().len()
+                );
+            }
         }
     }
 }
