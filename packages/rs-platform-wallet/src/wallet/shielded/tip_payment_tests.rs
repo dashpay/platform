@@ -904,15 +904,21 @@ async fn should_refuse_a_zero_tip_before_confirming_its_recipient() {
         )
         .await;
     assert_matches!(result, Err(PlatformWalletError::ShieldedKeyDerivation(_)));
-    assert_eq!(
-        coordinator
-            .store()
-            .read()
+    // Nothing is on file for either payer a refused tip was for.
+    for payer in [PAYER, ShieldedTipSource::Account(5)] {
+        assert_eq!(
+            coordinator
+                .store()
+                .read()
+                .await
+                .confirmed_tip_recipient(wallet.wallet_id(), &payer_key(payer), "b0b")
+                .unwrap(),
+            None
+        );
+        assert!(staged_on_file(&coordinator, &wallet, payer, "b0b")
             .await
-            .confirmed_tip_recipient(wallet.wallet_id(), &payer_key(PAYER), "b0b")
-            .unwrap(),
-        None
-    );
+            .is_empty());
+    }
 }
 
 #[tokio::test]
@@ -1003,14 +1009,24 @@ async fn should_refuse_a_tip_to_the_account_it_is_paid_from() {
         )
         .await;
     assert_matches!(result, Err(PlatformWalletError::InvalidParameter(_)));
+    // Nothing is on file for the payer the refused tip was for.
     assert_eq!(
         coordinator
             .store()
             .read()
             .await
-            .confirmed_tip_recipient(wallet.wallet_id(), &payer_key(PAYER), "me")
+            .confirmed_tip_recipient(
+                wallet.wallet_id(),
+                &payer_key(ShieldedTipSource::Identity(id)),
+                "me"
+            )
             .unwrap(),
         None
+    );
+    assert!(
+        staged_on_file(&coordinator, &wallet, ShieldedTipSource::Identity(id), "me")
+            .await
+            .is_empty()
     );
 
     let result = wallet
