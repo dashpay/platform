@@ -76,7 +76,9 @@ pub(super) async fn arm_pending_release<S: ShieldedStore>(
 /// Save a note spend's record, then hand its Pending row to the host: the one place a note
 /// spend's row reaches the persister. The note reservations take the spend's anchor
 /// ([`arm_pending_release`]), the record is saved durably ([`arm_redrive_with_context`]), and
-/// only then is the row queued, with no await after the save. A stop at any point before leaves
+/// only then is the row queued, under the same store write guard: a settlement or the sync
+/// pass's sweep that drops the record and fails the row takes that guard after the Pending row
+/// reached the host, so the host takes the rows in the store's order. A stop at any point before leaves
 /// no Pending row on the host, only the in-memory one, which the sync pass fails once nothing
 /// holds its notes; a stop after it leaves a record that rehydrates and resolves the row.
 /// Returns whether the reservations took the anchor.
@@ -97,7 +99,7 @@ pub(super) async fn arm_spend_record<S: ShieldedStore>(
 ) -> WalletResult<bool> {
     let anchored =
         arm_pending_release(store, id, anchor, anchor_height, pending_entry, notes).await?;
-    arm_redrive_with_context(
+    let saved = arm_redrive_with_context(
         store,
         id,
         pending_entry.as_ref().map(|entry| entry.id),
@@ -112,6 +114,7 @@ pub(super) async fn arm_spend_record<S: ShieldedStore>(
     )
     .await?;
     queue_pending_row(persister, id, pending_entry);
+    drop(saved);
     Ok(anchored)
 }
 
@@ -320,11 +323,14 @@ pub(crate) async fn arm_redrive_before_broadcast<S: ShieldedStore>(
         None,
     )
     .await
+    .map(drop)
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn arm_redrive_with_context<S: ShieldedStore>(
-    store: &Arc<RwLock<S>>,
+/// Returns the store write guard the record was saved under, so a caller can hand the spend's
+/// row to the host before any other writer sees the record.
+pub(super) async fn arm_redrive_with_context<'a, S: ShieldedStore>(
+    store: &'a Arc<RwLock<S>>,
     id: SubwalletId,
     activity_id: Option<[u8; 32]>,
     anchor: [u8; 32],
@@ -335,7 +341,7 @@ pub(super) async fn arm_redrive_with_context<S: ShieldedStore>(
     payment_started: Option<&PaymentStarted>,
     anchor_recorded_at: u64,
     spend_context: Option<SpendContext>,
-) -> WalletResult<()> {
+) -> WalletResult<tokio::sync::RwLockWriteGuard<'a, S>> {
     use dpp::serialization::PlatformSerializable;
 
     let activity_id = activity_id.ok_or_else(|| {
@@ -394,7 +400,7 @@ pub(super) async fn arm_redrive_with_context<S: ShieldedStore>(
     if let Some(payment_started) = payment_started {
         payment_started.mark();
     }
-    Ok(())
+    Ok(store)
 }
 
 pub(crate) fn discharge_read_back_private_payments<S: ShieldedStore>(
