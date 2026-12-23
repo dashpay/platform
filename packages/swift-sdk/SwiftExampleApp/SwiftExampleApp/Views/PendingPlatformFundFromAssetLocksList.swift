@@ -11,7 +11,8 @@
 //      `AssetLockAddressTopUp` (4) or `AssetLockShieldedAddressTopUp` (5) —
 //      at a recoverable status (`isVisibleAsResumable`, i.e.
 //      `[1, 3] ∪ {5}`): the crash-recovery case where the user killed the
-//      app between asset-lock broadcast and ST submission. A wallet
+//      app between asset-lock broadcast and ST submission. Built (0)
+//      address top-ups can resume by exact outpoint too. A wallet
 //      drain's Built (0) checkpoint with no Max-transfer marker is also
 //      listed (`isOfferedForResume`).
 //
@@ -160,8 +161,8 @@ struct PendingPlatformFundFromAssetLocksList: View {
     /// checkpoint is offered even at Built, because Rust resumes it by exact
     /// outpoint by rebroadcasting its transaction. A funding type or status
     /// Rust does not know is not offered. Everything else follows
-    /// `isResumableTopUp`, which keeps every other Built row out: that one
-    /// is owned by a build still in flight.
+    /// `isResumableTopUp`, which offers Built address top-ups by exact outpoint.
+    /// The wallet-wide active funding guard prevents concurrent resumes.
     nonisolated static func isOfferedForResume(
         fundingTypeRaw: Int,
         statusRaw: Int,
@@ -231,6 +232,8 @@ struct PendingPlatformFundFromAssetLocksList: View {
 
     nonisolated static func isResumableTopUp(fundingTypeRaw: Int, statusRaw: Int) -> Bool {
         guard fundingTypeRaw == 4 || fundingTypeRaw == 5 else { return false }
+        // Rust can rebroadcast the original transaction after an interrupted top-up.
+        if fundingTypeRaw == 4 && statusRaw == 0 { return true }
         return PersistentAssetLock.isVisibleAsResumable(statusRaw: statusRaw)
     }
 }
@@ -423,7 +426,7 @@ struct ResumablePlatformFundFromAssetLockRow: View {
         } else {
             // Nothing is driving a fund on this wallet, so every visible row
             // (statusRaw 1/2/3/5, per the list's `isVisibleAsResumable`
-            // filter, plus a markerless drain checkpoint at 0, which Rust
+            // filter, plus a Built address top-up or markerless drain at 0, which Rust
             // rebroadcasts) is a genuinely-resumable orphan with no driver: a
             // proof-ready (`canFundIdentity`, statusRaw 2/3/5) lock submits
             // as soon as a recipient is picked; a Broadcast (statusRaw 1)

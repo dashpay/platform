@@ -1138,6 +1138,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         F: FnOnce(BinaryData, PaymentStarted) -> Fut + Send,
         Fut: Future<Output = WalletResult<ResponseMetadata>> + Send,
     {
+        // Before the provider is asked for a key and before anything is signed, sealed or
+        // paid. The entry is built against the DashPay this build bundles, which says nothing
+        // of what the network takes.
+        self.refuse_dashpay_type_closed_to_new_documents(
+            PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+        )
+        .await?;
         let PreparedContactRequest {
             sender_identity,
             sender_key_index,

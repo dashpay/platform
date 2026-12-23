@@ -302,7 +302,7 @@ class DashDatabaseTest {
     }
 
     @Test
-    fun schemaIsAtVersion24WithTheSweepHoldIndexes() = runTest {
+    fun schemaIsAtVersion25WithTheSweepHoldIndexes() = runTest {
         // The sweep-hold columns land in ONE migration (10 → 11), with the
         // two `pending_inputs` indexes the sweep's claimed-row lookup
         // (`spendingTxid`) and the end-of-round collector
@@ -319,9 +319,10 @@ class DashDatabaseTest {
         // 20 → 21 the DashPay profile payment address columns,
         // 21 → 22 the per-key repair record ("left unchecked" and "refused")
         // on `public_keys`, 22 → 23 the identity recipient column on
-        // `asset_locks`, and 23 → 24 the post-quantum Platform address
-        // table.
-        assertEquals(24, db.openHelper.readableDatabase.version)
+        // `asset_locks`, 23 → 24 the post-quantum Platform address table, and
+        // 24 → 25 the per-wallet transaction accounting table with its
+        // backfill marker on `wallets`.
+        assertEquals(25, db.openHelper.readableDatabase.version)
         val indexes = mutableSetOf<String>()
         db.openHelper.readableDatabase.query("PRAGMA index_list('pending_inputs')").use { c ->
             val nameColumn = c.getColumnIndexOrThrow("name")

@@ -365,6 +365,18 @@ where
     })
 }
 
+/// Check deprecation independently of activation. A caller that can name the
+/// inactive address type can then report it instead of the whole transition.
+pub(crate) fn refuse_deprecated_addresses(
+    credited: &[&PlatformAddress],
+    platform_version: &PlatformVersion,
+) -> WalletResult<()> {
+    refuse_unless_valid(validate_credited_address_types(
+        credited.iter().copied(),
+        platform_version,
+    ))
+}
+
 pub(crate) async fn refuse_uncreditable_addresses<Fut>(
     credited: &[&PlatformAddress],
     transition_type: StateTransitionType,
@@ -375,10 +387,7 @@ pub(crate) async fn refuse_uncreditable_addresses<Fut>(
 where
     Fut: Future<Output = Result<u32, dash_sdk::Error>>,
 {
-    refuse_unless_valid(validate_credited_address_types(
-        credited.iter().copied(),
-        sdk_version,
-    ))?;
+    refuse_deprecated_addresses(credited, sdk_version)?;
     if !sends_core_lock || !validity_depends_on_network_version(credited) {
         return Ok(());
     }
@@ -461,194 +470,9 @@ pub fn handoff_failure_source() -> PlatformWalletError {
     )
 }
 
+/// Whether `error` says that no resume pays its lock, read through the payment-class wrapper.
 fn refuses_resume(error: &PlatformWalletError) -> bool {
-    use PlatformWalletError as E;
-    match error.dispatched_source() {
-        E::AssetLockNotTracked(..)
-        | E::AssetLockAlreadyConsumed(..)
-        | E::AssetLockFundingMismatch { .. }
-        // A registration lock resumed for another slot: the role check's
-        // refusal, as for another funding family.
-        | E::AssetLockRegistrationSlotMismatch { .. }
-        | E::AssetLockInputConflict { .. }
-        | E::AssetLockTooManyInputs { .. }
-        // No resume pays a lock that records no recipient until one is
-        // assigned, nor one Platform may already have used, nor a row the
-        // build removed before sending.
-        | E::AssetLockRecipientUnknown(..)
-        | E::AssetLockConsumptionUnknown(..)
-        | E::AssetLockAbandonedBeforeSend { .. } => true,
-        E::DocumentEraseBusy
-        | E::WalletCreation(..)
-        | E::PersisterLoad(..)
-        | E::PersisterStore(..)
-        | E::PersisterFlush(..)
-        | E::PersisterRestore(..)
-        | E::WalletNotFound(..)
-        | E::AccountNotFound(..)
-        | E::WalletRemovedBeforeSend(..)
-        | E::WalletRemovedBeforeKeysStored(..)
-        | E::P2pqkhAddressStorageUnsupported
-        | E::PendingOperationStore(..)
-        | E::PendingOperationInProgress { .. }
-        | E::EarlierOperationExecuted { .. }
-        | E::PendingOperationNotAbandoned { .. }
-        | E::IdentityKeysNeedNewerSdkVersion { .. }
-        | E::NewIdentityClassicalDashPayKeys { .. }
-        | E::NewIdentityKeysRefused(_)
-        | E::IdentityFundingBelowMinimum { .. }
-        | E::IdentityKeysNotDerivedAtSlot { .. }
-        | E::PreparedPaymentAddressTaken(..)
-        | E::WalletAlreadyExists(..)
-        | E::IdentityAlreadyExists(..)
-        | E::IdentityNotFound(..)
-        | E::NoUsableSigningKey { .. }
-        | E::IdentityBalanceUnavailable(..)
-        | E::NoPrimaryIdentity
-        | E::InvalidIdentityData(..)
-        | E::InvitationNetworkMismatch { .. }
-        | E::InvitationClaimedByThisWallet { .. }
-        | E::InvitationAlreadyClaimed { .. }
-        | E::InvitationKeysAlreadyRegistered { .. }
-        | E::InvitationVoucherTooSmall { .. }
-        | E::InvitationNotReady(..)
-        | E::Persistence(..)
-        | E::ContactRequestNotFound(..)
-        | E::IdentityIndexNotSet(..)
-        | E::IdentityDiscoveryIncomplete { .. }
-        | E::DashpayReceivingAccountAlreadyExists { .. }
-        | E::DashpayExternalAccountAlreadyExists { .. }
-        | E::DashpayAccountBuild { .. }
-        | E::AssetLockTransaction(..)
-        | E::TransactionBroadcast(..)
-        | E::TransactionBroadcastUnconfirmed(..)
-        | E::StaleReservation
-        | E::TransactionBuild(..)
-        | E::InputMidBroadcast { .. }
-        | E::MessageSigningAddressInvalid { .. }
-        | E::MessageSigningMessageInvalid { .. }
-        | E::MessageSigningKeyUnavailable { .. }
-        | E::MessageSigningFailed { .. }
-        | E::CoreInsufficientFunds { .. }
-        | E::CorePooledInsufficientFunds { .. }
-        | E::CoreFundsAwaitingFinality { .. }
-        | E::NoSpendableInputs { .. }
-        | E::AssetLockProofWait(..)
-        | E::AssetLockInputContested { .. }
-        | E::AssetLockInsufficientFunds { .. }
-        | E::AssetLockFeeAboveCeiling { .. }
-        | E::AssetLockFundsAwaitingFinality { .. }
-        | E::AssetLockRecipientMismatch { .. }
-        | E::AssetLockIdentityRecipientMismatch { .. }
-        | E::AssetLockIdentityNotLoaded { .. }
-        | E::PaymentAlreadyDispatched { .. }
-        | E::RefusedBeforeDispatch { .. }
-        | E::Sdk(..)
-        | E::IdentityLookupFailed { .. }
-        | E::PrivateContactRequestNeedsPrivateReply(..)
-        | E::PrivateContactRequestPending(..)
-        | E::PublicContactRequestUnconfirmed(..)
-        | E::PrivateContactStoreNotRead(..)
-        | E::PrivateContactPaymentsNotRestored
-        | E::PrivateContactRecoveryUnsupported
-        | E::DpnsNameNotFound { .. }
-        | E::DecisionProposalNotFound { .. }
-        | E::ContractNotFound { .. }
-        | E::DocumentNotFound { .. }
-        | E::DocumentNotForSale { .. }
-        | E::DocumentPriceChanged { .. }
-        | E::InsufficientIdentityCredits { .. }
-        | E::ContestedNameNotTradable { .. }
-        | E::AddressNonceMismatch { .. }
-        | E::AddressSync(..)
-        | E::AddressOperation(..)
-        | E::BalanceHistoryInconsistentHeights { .. }
-        | E::InvalidParameter(..)
-        | E::MasternodeListUnavailable
-        | E::OnlyOutputAddressesFunded { .. }
-        | E::OnlyDustInputs { .. }
-        | E::ChangeBelowMinimumOutput { .. }
-        | E::InputSumOverflow
-        | E::AddressNotFound(..)
-        | E::KeyDerivation(..)
-        | E::IdentityUpdateKeysAlreadyHeld { .. }
-        | E::WalletLocked
-        | E::SeedMismatch { .. }
-        | E::SeedBindingUnanswered { .. }
-        | E::ContactSyncUnreachable { .. }
-        | E::SpvAlreadyRunning
-        | E::NoWalletsConfigured
-        | E::SpvError(..)
-        | E::QuorumNotVerified { .. }
-        | E::SpvProcessRestartRequired(..)
-        | E::TokenError(..)
-        | E::TokenOperationFailed { .. }
-        | E::FinalityTimeout(..)
-        | E::AssetLockExpired(..)
-        | E::AssetLockNotChainLocked { .. }
-        | E::ShieldedNoUnspentNotes
-        | E::ShieldedInsufficientBalance { .. }
-        | E::ShieldedPlanChanged { .. }
-        | E::ShieldedSpendTooManyNotes { .. }
-        | E::ShieldedWithdrawalAmountOutOfRange { .. }
-        | E::WithdrawalAmountOutOfRange { .. }
-        | E::AddressFeeAboveLimit { .. }
-        | E::NetworkProtocolVersionUnsupported { .. }
-        | E::PlatformShieldCapacityExceeded { .. }
-        | E::ShieldedBuildError(..)
-        | E::ShieldedBroadcastFailed(..)
-        | E::ShieldedBroadcastMaybeDelivered(..)
-        | E::ShieldedBroadcastUnconfirmed { .. }
-        | E::ShieldedIdentityCreateInputsConsumed { .. }
-        | E::ShieldedIdentityDebitPending { .. }
-        | E::ShieldedTipPending
-        | E::ShieldedBalanceBusy
-        | E::PlatformAddressStateBusy
-        | E::ShieldedTipRecipientMismatch { .. }
-        | E::ShieldedRecoveryCorrupted { .. }
-        | E::ShieldedRecoveryKeysRequired { .. }
-        | E::ShieldedSpendUnconfirmed { .. }
-        | E::ShieldedSpendNotExecuted { .. }
-        | E::MasternodeWithdrawalUnconfirmed { .. }
-        | E::ShieldedSyncFailed(..)
-        | E::ShutdownIncomplete(..)
-        | E::ShieldedTreeUpdateFailed(..)
-        | E::ShieldedStoreError(..)
-        | E::ShieldedMerkleWitnessUnavailable(..)
-        | E::ShieldedNoRecordedAnchor(..)
-        | E::ShieldedKeyDerivation(..)
-        | E::ShieldedNotBound
-        | E::PendingBatchStoreUnavailable
-        | E::PendingBatchResolution(_)
-        | E::ShieldedTooManyNotes { .. }
-        | E::ShieldedProtocolVersionMismatch { .. }
-        | E::TokenShieldedPoolDisabled { .. }
-        | E::TokenConfigurationUnavailable { .. }
-        | E::TokenMintToPoolNotPermitted { .. }
-        | E::TokenBurnFromPoolNotPermitted { .. }
-        | E::TokenShieldedInsufficientBalance { .. }
-        | E::TokenShieldedPoolSpendPending { .. }
-        | E::MasternodeVotingKeyNotInWallet { .. }
-        | E::KeyExchangeNoShieldedFunds { .. }
-        | E::KeyExchangeSigningKeyMissing { .. }
-        | E::KeyExchangeRecipientKeyMissing { .. }
-        | E::KeyExchangeRecipientNotFound { .. }
-        | E::KeyExchangeRecipientKeysUnsettled { .. }
-        | E::KeyExchangeProofStale { .. }
-        | E::KeyExchangeSameIdentity
-        | E::KeyExchangePending { .. }
-        | E::KeyExchangeAlreadyEstablished { .. }
-        | E::KeyExchangeScanBehind { .. }
-        | E::KeyExchangeSigningKeyNotHeld { .. }
-        | E::KeyExchangeShieldedBalanceNotKnown { .. }
-        | E::KeyExchangeKeyNoLongerInForce { .. }
-        | E::KeyExchangeSigningTurnedOff { .. }
-        | E::KeyExchangeSigningCutOffStale { .. }
-        | E::KeyExchangeNotSealed(..)
-        | E::KeyExchangeSecretNotReopened { .. }
-        | E::KeyExchangeSecretNotYetReopened { .. }
-        | E::KeyExchangeNotKept { .. } => false,
-    }
+    error.dispatched_source().class().refuses_resume()
 }
 
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {

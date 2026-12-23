@@ -274,10 +274,12 @@ impl PlatformWallet {
     ) -> WalletResult<()> {
         let _admission = self.admit_shielded_spend(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
-        check_recipient_hrp(to_platform_addr_bech32m, self.sdk().network)?;
+        check_recipient_hrp(to_platform_addr_bech32m, self.sdk().network)
+            .map_err(PlatformWalletError::before_dispatch)?;
         let to = dpp::address_funds::PlatformAddress::from_bech32m_string(to_platform_addr_bech32m)
             .map_err(|e| {
                 PlatformWalletError::ShieldedBuildError(format!("invalid platform address: {e}"))
+                    .before_dispatch()
             })?;
         super::super::shielded::operations::unshield_with_plan(
             &self.core().sdk,
@@ -346,7 +348,7 @@ impl PlatformWallet {
         expected_plan: Option<&[u8; 32]>,
     ) -> WalletResult<Option<Credits>> {
         // A zero amount must not queue behind a long-running shielded operation.
-        ensure_positive_amount(amount)?;
+        ensure_positive_amount(amount).map_err(PlatformWalletError::before_dispatch)?;
 
         let (_admission, _shield_guard) =
             self.admit_single_flight_shielded_spend(coordinator).await?;
@@ -972,7 +974,9 @@ impl PlatformWallet {
     ) -> WalletResult<()> {
         let _admission = self.admit_shielded_spend(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
-        let parsed = self.withdrawal_address(to_core_address)?;
+        let parsed = self
+            .withdrawal_address(to_core_address)
+            .map_err(PlatformWalletError::before_dispatch)?;
         super::super::shielded::operations::withdraw_with_plan(
             &self.core().sdk,
             coordinator.store(),

@@ -68,7 +68,6 @@ class RoomRowCollectionGuardTest {
         "ui/shielded/ShieldedTokenSpendScreens.kt identityDao.observeByWallet", // id to label pairs
         "ui/wallet/SendTransactionScreen.kt identityDao.observeByWallet", // IdentitySourceOption values
         "ui/wallet/WalletDetailScreen.kt shieldedDao.observeUnspentNotesByWallet", // has notes
-        "ui/wallet/WalletDetailScreen.kt txoDao.observeByWallet", // transaction count
     )
 
     private val sourceRoot = File("src/main/java/org/dashfoundation/example")

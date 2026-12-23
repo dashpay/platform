@@ -21,6 +21,7 @@ mod batch;
 mod contract_moderation;
 mod contract_moderation_wallet;
 mod contract_queries;
+mod contract_save;
 mod contract_update;
 mod credits;
 mod dashpay;

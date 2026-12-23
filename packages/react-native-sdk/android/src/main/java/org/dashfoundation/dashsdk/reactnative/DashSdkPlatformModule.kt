@@ -336,6 +336,7 @@ class DashSdkPlatformModule(reactContext: ReactApplicationContext) : NativeDashS
         "accounts" to dao.countAccounts(),
         "transactions" to dao.countTransactions(),
         "transaction_account_involvements" to dao.countTransactionAccountInvolvements(),
+        "transaction_accounting" to dao.countTransactionAccounting(),
         "txos" to dao.countTxos(),
         "core_addresses" to dao.countCoreAddresses(),
         "asset_locks" to dao.countAssetLocks(),
