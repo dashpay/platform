@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use platform_consensus::proto::types::DuplicateVoteEvidence;
 use platform_consensus::{
-    ChainState, ConsensusError, PartSet, SignatureScheme, VerifiedBlock, Witnesses,
+    Block, ChainState, ConsensusError, PartSet, SignatureScheme, VerifiedBlock, Witnesses,
 };
 
 use crate::app::{Application, Genesis};
@@ -119,13 +119,14 @@ impl Follower {
     }
 
     /// Checks the next block and the commit for it, and has the application run it. The block
-    /// needs its witnesses, encoded as the block commits to them, unless it has none.
+    /// needs its witnesses, encoded as the block commits to them, unless it has none. Gives the
+    /// block.
     pub fn apply(
         &mut self,
         block: &[u8],
         commit: &[u8],
         witnesses: Option<&[u8]>,
-    ) -> Result<(), ApplyError> {
+    ) -> Result<Arc<Block>, ApplyError> {
         let parts = PartSet::from_bytes(block);
         let VerifiedBlock { block, commit } =
             self.chain.verify(self.bls.as_ref(), block, commit)?;
@@ -182,7 +183,7 @@ impl Follower {
         self.evidence
             .follow(self.chain.clone(), &stored.block.evidence)
             .map_err(halt)?;
-        Ok(())
+        Ok(stored.block)
     }
 
     /// Gives the application back, for a node that takes part from here on.

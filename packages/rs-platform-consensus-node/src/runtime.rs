@@ -12,7 +12,7 @@ use platform_consensus::machine::{Config, Input, Output, Peer as MachinePeer};
 use platform_consensus::proto::consensus::message::Sum as ConsensusSum;
 use platform_consensus::proto::p2p::envelope::Sum;
 use platform_consensus::proto::types::DuplicateVoteEvidence;
-use platform_consensus::{Remembering, SignatureScheme, Time};
+use platform_consensus::{Block, ConsensusParams, Remembering, SignatureScheme, Time};
 use platform_consensus_p2p::{
     Channel, Event, Letter, NodeAddress, NodeInfo, NodeKey, Peer, Router, RouterBuilder,
     RouterSettings, Sent,
@@ -40,6 +40,7 @@ use crate::mempool::{Checker, Mempool, MempoolSettings};
 use crate::neighbours::neighbours;
 use crate::news::{News, Newsroom};
 use crate::node::{halt, Node, NodeError, Parts};
+use crate::pool::Transactions;
 use crate::services::{
     address_channel, evidence_channel, run_addresses, run_evidence, run_transactions,
     transaction_channel, TransactionGate,
@@ -715,10 +716,11 @@ impl Engine {
                 return Ok(Some(follower.into_app()));
             };
             match follower.apply(&block, &commit, witnesses.as_deref()) {
-                Ok(()) => {
+                Ok(block) => {
                     if height % 1000 == 0 {
                         info!(height, "catching up");
                     }
+                    self.clear_mempool(&block, &follower.chain().params)?;
                     self.height.send_replace(height);
                     news.tell_of_evidence(follower.take_validated());
                     let chain = follower.chain();
@@ -751,6 +753,21 @@ impl Engine {
                 Err(ApplyError::Stopped(error)) => return Err(error),
             }
         }
+    }
+
+    /// Forgets the transactions that a block brought, as they do not have to wait any more.
+    fn clear_mempool(&self, block: &Block, params: &ConsensusParams) -> Result<(), NodeError> {
+        self.mempool.follow_params(params);
+        if block.transactions.is_empty() {
+            return Ok(());
+        }
+        let height = block.height();
+        let response = self.store.response(height).map_err(halt)?;
+        let results = response.unwrap_or_default().tx_results;
+        self.mempool
+            .clone()
+            .decided(height, &block.transactions, &results);
+        Ok(())
     }
 
     /// Decides blocks with the others until the node is to stop.
