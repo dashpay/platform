@@ -90,7 +90,10 @@ sealed class AppTransitionException(message: String) : Exception(message) {
      */
     class Unsupported(message: String) : AppTransitionException(message)
 
-    /** Malformed, already signed, or not in its one canonical encoding. */
+    /**
+     * Malformed, already signed, not in its one canonical encoding, or asking for a key, key
+     * limits or a recipient address type that Platform refuses.
+     */
     class Invalid(message: String) : AppTransitionException(message)
 
     /** [ownerId] (32 bytes) has to sign, and this wallet does not hold it. */

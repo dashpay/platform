@@ -96,7 +96,8 @@ public enum AppTransitionError: LocalizedError, Sendable, Equatable {
     /// A type or version this SDK does not know, one no identity key signs,
     /// or one not active on the network. The wallet may need an update.
     case unsupported(message: String)
-    /// Malformed, already signed, or not in its one canonical encoding.
+    /// Malformed, already signed, not in its one canonical encoding, or asking
+    /// for a key, key limits or a recipient address type that Platform refuses.
     case invalid(message: String)
     /// `ownerId` has to sign, and this wallet does not hold it.
     case notHeld(ownerId: Identifier)

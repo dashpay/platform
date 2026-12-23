@@ -14,7 +14,9 @@ use dash_sdk::dapi_grpc::tonic::Code;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
+use dash_sdk::platform::transition::update_identity_key_limits::raised_key_limits;
 use dash_sdk::platform::{ContextProvider, Fetch};
+use dpp::address_funds::PlatformAddress;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::fee::fee_error::FeeError;
 use dpp::consensus::state::state_error::StateError;
@@ -26,7 +28,9 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
+use dpp::identity::{
+    Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel, TimestampMillis,
+};
 use dpp::platform_value::with_value_decode_depth_limit;
 use dpp::prelude::Identifier;
 use dpp::serialization::{PlatformDeserializableUntrusted, PlatformSerializable};
@@ -37,8 +41,11 @@ use dpp::state_transition::batch_transition::batched_transition::BatchedTransiti
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::contract_fee_claim_transition::accessors::ContractFeeClaimTransitionAccessorsV0;
 use dpp::state_transition::contract_user_moderation_transition::accessors::ContractUserModerationTransitionAccessorsV0;
+use dpp::state_transition::identity_credit_transfer_to_addresses_transition::accessors::IdentityCreditTransferToAddressesTransitionAccessorsV0;
 use dpp::state_transition::identity_credit_withdrawal_transition::accessors::IdentityCreditWithdrawalTransitionAccessorsV0;
 use dpp::state_transition::identity_credit_withdrawal_transition::methods::validate_withdrawal_output_script;
+use dpp::state_transition::identity_key_limits_update_transition::accessors::IdentityKeyLimitsUpdateTransitionAccessorsV0;
+use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
 use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::split_form::RawStateTransition;
@@ -50,10 +57,16 @@ use dpp::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
 use dpp::voting::votes::Vote;
 use dpp::ProtocolError;
 
+use super::key_limits::refuse_limits_the_network_refuses;
 use super::key_selection::PLATFORM_SIGNING_KEY_TYPES;
 use super::state_transition_summary::{summarize, StateTransitionSummary};
+use super::update::{
+    refuse_added_keys_the_network_refuses, refuse_keys_the_identity_already_holds,
+};
 use super::IdentityWallet;
 use crate::error::PlatformWalletError;
+use crate::wallet::asset_lock::orchestration::refuse_deprecated_addresses;
+use crate::WalletResult;
 
 /// The transitions an identity key signs: the variant byte in front of the serialized
 /// `StateTransition`, and the newest structure version (the byte after it) this build decodes.
@@ -137,7 +150,8 @@ pub enum AppTransitionError {
     /// network does not accept at its current protocol version.
     #[error("the transition is not supported: {0}")]
     Unsupported(String),
-    /// Malformed, already signed, or not in its one canonical encoding.
+    /// Malformed, already signed, not in its one canonical encoding, or asking for a key, key
+    /// limits or a recipient address type that Platform refuses.
     #[error("the transition is invalid: {0}")]
     Invalid(String),
     #[error("identity {owner_id} is not held by this wallet")]
@@ -193,9 +207,9 @@ impl IdentityWallet {
     /// it for approval, signing and sending nothing.
     ///
     /// The checks run in this order: known type and version, exact decode, no signature of its
-    /// own, canonical encoding, active on the network now, its identity held by this wallet, a
-    /// key that may sign it. The identity, and the contracts of a document batch, are read from
-    /// Platform.
+    /// own, canonical encoding, active on the network now, its identity held by this wallet, no
+    /// key, key limits or recipient address type that Platform refuses, a key that may sign it.
+    /// The identity, and the contracts of a document batch, are read from Platform.
     pub async fn review_app_transition<S>(
         &self,
         transition_bytes: &[u8],
@@ -304,12 +318,17 @@ impl IdentityWallet {
             .await
             .map_err(read_failed)?;
         check_active(&transition, network_version)?;
+        let platform_version = PlatformVersion::get(network_version)
+            .map_err(|error| AppTransitionError::Unsupported(error.to_string()))?;
 
         let held = self.identity_held_for_app(&owner_id).await?;
-        let identity = Identity::fetch(sdk, owner_id)
+        let (identity, metadata) = Identity::fetch_with_metadata(sdk, owner_id, None)
             .await
-            .map_err(read_failed)?
-            .ok_or_else(|| read_failed(format!("identity {owner_id} was not found")))?;
+            .map_err(read_failed)?;
+        let identity =
+            identity.ok_or_else(|| read_failed(format!("identity {owner_id} was not found")))?;
+        refuse_what_the_network_refuses(&transition, &identity, metadata.time_ms, platform_version)
+            .map_err(|error| AppTransitionError::Invalid(error.to_string()))?;
         let mut contracts = BTreeMap::new();
         for id in level_contract_ids(&transition) {
             contracts.insert(id, fetch_contract(sdk, id).await?);
@@ -422,6 +441,54 @@ fn check_active(
         "{} is not active at the network's protocol version {network_version}",
         transition.name()
     )))
+}
+
+/// The refusals the wallet's own calls make before they sign, for the same change built by an
+/// app: the keys an identity update adds, the limits a key limits update sets and the address
+/// types a transfer credits. Platform charges for some of them. `block_time` is that of the block `identity` was
+/// read from.
+fn refuse_what_the_network_refuses(
+    transition: &StateTransition,
+    identity: &Identity,
+    block_time: TimestampMillis,
+    platform_version: &PlatformVersion,
+) -> WalletResult<()> {
+    match transition {
+        StateTransition::IdentityUpdate(update) => {
+            let added: Vec<IdentityPublicKey> = update
+                .public_keys_to_add()
+                .iter()
+                .map(IdentityPublicKey::from)
+                .collect();
+            refuse_keys_the_identity_already_holds(identity, &added)?;
+            refuse_added_keys_the_network_refuses(&added, Some(block_time), platform_version)
+        }
+        StateTransition::IdentityKeyLimitsUpdate(update) => {
+            let (key_id, expires_at) = (update.key_id(), update.expires_at());
+            let key = identity.public_keys().get(&key_id);
+            let current_budget = key.and_then(|key| key.total_budget()).unwrap_or_default();
+            // A total that is not above the current one adds nothing, which is refused.
+            let add_budget = update
+                .total_budget()
+                .map(|total_budget| total_budget.saturating_sub(current_budget));
+            raised_key_limits(identity, key_id, add_budget, expires_at)
+                .map_err(|error| PlatformWalletError::InvalidIdentityData(error.to_string()))?;
+            key.map_or(Ok(()), |key| {
+                refuse_limits_the_network_refuses(
+                    key,
+                    update.total_budget(),
+                    expires_at,
+                    Some(block_time),
+                    platform_version,
+                )
+            })
+        }
+        StateTransition::IdentityCreditTransferToAddresses(transfer) => {
+            let credited: Vec<&PlatformAddress> = transfer.recipient_addresses().keys().collect();
+            refuse_deprecated_addresses(&credited, platform_version)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The contracts whose document types set the level a batch needs. A batch with a token

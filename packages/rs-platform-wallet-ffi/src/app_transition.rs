@@ -38,8 +38,9 @@ pub const APP_TRANSITION_STATUS_OK: u8 = 0;
 /// `AppTransitionRefusalFFI::status`: a type or version this build does not
 /// know, one no identity key signs, or one not active on the network.
 pub const APP_TRANSITION_STATUS_UNSUPPORTED: u8 = 1;
-/// `AppTransitionRefusalFFI::status`: malformed, already signed, or not in its
-/// canonical encoding.
+/// `AppTransitionRefusalFFI::status`: malformed, already signed, not in its
+/// canonical encoding, or asking for a key, key limits or a recipient address
+/// type that Platform refuses.
 pub const APP_TRANSITION_STATUS_INVALID: u8 = 2;
 /// `AppTransitionRefusalFFI::status`: `owner_id` is not held by this wallet.
 pub const APP_TRANSITION_STATUS_NOT_HELD: u8 = 3;

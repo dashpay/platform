@@ -14,9 +14,11 @@ use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIde
 use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
 use dpp::data_contract::TokenConfiguration;
 use dpp::data_contracts::SystemDataContract;
+use dpp::fee::Credits;
 use dpp::identity::contract_bounds::ContractBounds;
 use dpp::identity::core_script::CoreScript;
 use dpp::identity::identity_nonce::MergeIdentityNonceResult;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
 use dpp::prelude::CoreBlockHeight;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
 use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
@@ -26,8 +28,11 @@ use dpp::state_transition::batch_transition::token_transfer_transition::v0::Toke
 use dpp::state_transition::batch_transition::{
     BatchTransition, BatchTransitionV1, DocumentCreateTransition, TokenTransferTransition,
 };
+use dpp::state_transition::identity_credit_transfer_to_addresses_transition::v0::IdentityCreditTransferToAddressesTransitionV0;
 use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
 use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
+use dpp::state_transition::identity_key_limits_update_transition::v0::IdentityKeyLimitsUpdateTransitionV0;
+use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
 use dpp::system_data_contracts::load_system_data_contract;
 use simple_signer::signer::SimpleSigner;
 use std::cell::Cell;
@@ -416,6 +421,185 @@ async fn should_refuse_bytes_other_than_the_reviewed_ones_before_reading_or_sign
             refused,
             Err(AppTransitionError::Invalid(message)) if message.contains("not the reviewed")
         );
+    }
+}
+
+/// The time of the block the identity is read from.
+const BLOCK_TIME: TimestampMillis = 1_800_000_000_000;
+
+/// The most a temporary classical key may carry and the longest it may last.
+fn temporary_key_bounds() -> (Credits, TimestampMillis) {
+    let limits = &PlatformVersion::latest().system_limits;
+    (
+        limits.max_temporary_classical_key_budget.unwrap(),
+        limits.max_temporary_classical_key_lifetime_ms.unwrap(),
+    )
+}
+
+fn temporary_key(total_budget: Credits, expires_at: TimestampMillis) -> IdentityPublicKey {
+    let mut key = auth(4, SecurityLevel::HIGH);
+    key.set_data(hex::decode(MASTER_PUBLIC_KEY).unwrap().into());
+    key.with_limits(Some(total_budget), Some(expires_at))
+}
+
+fn hash160_key() -> IdentityPublicKey {
+    let mut key = auth(4, SecurityLevel::HIGH);
+    key.set_key_type(KeyType::ECDSA_HASH160);
+    key.set_data(vec![7; 20].into());
+    key
+}
+
+/// The keys the wallet's identity holds: key 3 carries a budget of 1,000 and has expired at
+/// [`BLOCK_TIME`], and key 5 has no limits and is disabled.
+fn held_keys() -> [IdentityPublicKey; 4] {
+    [
+        auth(0, SecurityLevel::MASTER),
+        key(1, Purpose::TRANSFER, SecurityLevel::CRITICAL),
+        auth(3, SecurityLevel::HIGH).with_limits(Some(1_000), Some(BLOCK_TIME - 1)),
+        disabled(auth(5, SecurityLevel::HIGH)),
+    ]
+}
+
+fn adds(key: IdentityPublicKey) -> StateTransition {
+    IdentityUpdateTransitionV0 {
+        identity_id: identifier(1),
+        revision: 1,
+        nonce: 1,
+        add_public_keys: vec![key.into()],
+        ..Default::default()
+    }
+    .into()
+}
+
+fn raises(
+    key_id: KeyID,
+    total_budget: Option<Credits>,
+    expires_at: Option<TimestampMillis>,
+) -> StateTransition {
+    IdentityKeyLimitsUpdateTransitionV0 {
+        identity_id: identifier(1),
+        nonce: 1,
+        key_id,
+        total_budget,
+        expires_at,
+        ..Default::default()
+    }
+    .into()
+}
+
+fn pays(recipient: PlatformAddress) -> StateTransition {
+    IdentityCreditTransferToAddressesTransitionV0 {
+        identity_id: identifier(1),
+        recipient_addresses: [(recipient, 1_000_000)].into(),
+        nonce: 1,
+        ..Default::default()
+    }
+    .into()
+}
+
+/// Reviews, then signs, `transition` for an identity with [`held_keys`], read from a block at
+/// [`BLOCK_TIME`] of a network at `network_version`.
+async fn reviewed_and_signed<S>(
+    transition: &StateTransition,
+    network_version: u32,
+    signer: &S,
+) -> [Result<(), AppTransitionError>; 2]
+where
+    S: Signer<IdentityPublicKey> + Send + Sync,
+{
+    let owner = identity(identifier(1), held_keys());
+    let mut sdk = fixtures::latest_sdk();
+    sdk.mock_verified_protocol_version(network_version).unwrap();
+    sdk.mock()
+        .set_response_time_ms(BLOCK_TIME)
+        .expect_fetch(owner.id(), Some(owner.clone()))
+        .await
+        .unwrap();
+    let wallet = wallet_with_identity_on(sdk, owner).await;
+    let bytes = transition.serialize_to_bytes().unwrap();
+    let wallet = wallet.identity();
+    [
+        wallet
+            .review_app_transition(&bytes, signer)
+            .await
+            .map(|_| ()),
+        wallet
+            .sign_app_transition(&bytes, 0, &hash_single(&bytes), signer)
+            .await
+            .map(|_| ()),
+    ]
+}
+
+#[tokio::test]
+async fn should_refuse_what_the_wallets_own_calls_refuse_before_choosing_a_key() {
+    let (most, longest) = temporary_key_bounds();
+    let latest = BLOCK_TIME + longest;
+    let mut held_id = temporary_key(most, latest);
+    held_id.set_id(3);
+    let mut held_data = temporary_key(most, latest);
+    held_data.set_data(auth(3, SecurityLevel::HIGH).data().clone());
+
+    for (transition, reason) in [
+        (adds(held_id), "already hold"),
+        (adds(held_data), "already hold"),
+        (adds(hash160_key()), "may not be added"),
+        (adds(temporary_key(most + 1, latest)), "credits, got"),
+        (adds(temporary_key(most, BLOCK_TIME)), "already expired"),
+        (
+            adds(temporary_key(most, latest + 1)),
+            "expiry may be at most",
+        ),
+        (raises(9, Some(2_000), None), "no key 9"),
+        (raises(5, Some(2_000), None), "is disabled"),
+        (raises(0, Some(2_000), None), "no budget"),
+        (raises(0, None, Some(latest)), "no expiry"),
+        (raises(3, Some(1_000), Some(latest)), "not raising it"),
+        (raises(3, Some(500), Some(latest)), "not raising it"),
+        (
+            raises(3, None, Some(BLOCK_TIME - 1)),
+            "does not move the expiry",
+        ),
+        (raises(3, None, Some(BLOCK_TIME)), "still be expired"),
+        (raises(3, Some(2_000), None), "still be expired"),
+        (
+            raises(3, Some(most + 1), Some(latest)),
+            "budget may be at most",
+        ),
+        (raises(3, None, Some(latest + 1)), "expiry may be at most"),
+        (pays(PlatformAddress::P2pkh([1; 20])), "address"),
+        (pays(PlatformAddress::P2sh([2; 20])), "address"),
+    ] {
+        let network_version = PlatformVersion::latest().protocol_version;
+        for refused in reviewed_and_signed(&transition, network_version, &NeverAsked).await {
+            assert_matches!(
+                &refused,
+                Err(AppTransitionError::Invalid(message)) if message.contains(reason),
+                "{reason}: {refused:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn should_review_what_the_network_takes_at_the_version_it_runs() {
+    let (most, longest) = temporary_key_bounds();
+    let latest = BLOCK_TIME + longest;
+    let latest_version = PlatformVersion::latest().protocol_version;
+
+    for (transition, network_version) in [
+        (adds(temporary_key(most, latest)), latest_version),
+        (raises(3, Some(most), Some(latest)), latest_version),
+        (pays(PlatformAddress::P2pqkh([8; 32])), latest_version),
+        (pays(PlatformAddress::P2pqsh([9; 32])), latest_version),
+        (adds(hash160_key()), 15),
+        (adds(temporary_key(most + 1, latest + 1)), 15),
+        (raises(3, Some(most + 1), Some(latest + 1)), 15),
+        (pays(PlatformAddress::P2pkh([1; 20])), 15),
+        (pays(PlatformAddress::P2sh([2; 20])), 15),
+    ] {
+        let signer = HoldsAllBut::default();
+        let [reviewed, _] = reviewed_and_signed(&transition, network_version, &signer).await;
+        assert_eq!(reviewed, Ok(()), "at {network_version}: {transition:?}");
     }
 }
 
