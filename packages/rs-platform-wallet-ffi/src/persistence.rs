@@ -3046,10 +3046,11 @@ impl PlatformWalletPersistence for FFIPersister {
 
     // Fan-out coverage note: `pending_contact_crypto_added` /
     // `pending_contact_crypto_cleared` have no vtable slots yet, so the
-    // deferred contact-crypto queue is NOT durable on FFI hosts — the
-    // recurring sweep re-enqueues after a restart (see the field docs on
-    // `PlatformWalletChangeSet`). Wire host callbacks before relying on
-    // restart-immediate drains.
+    // deferred contact-crypto queue is NOT durable on FFI hosts. A load
+    // queues the account builds missing for the restored contacts again
+    // (`DashPayView::queue_missing_contact_accounts`); the recurring sweep
+    // re-enqueues the rest after a restart. Wire host callbacks before
+    // relying on a restart-immediate drain of any other op.
 
     fn persistence_capabilities(&self) -> PersistenceCapabilities {
         self.declared_capabilities
@@ -3995,9 +3996,8 @@ impl PlatformWalletPersistence for FFIPersister {
             // attest `CORE_SWEEP_REMOVAL` (the derivation below requires the
             // slot structurally), so the round is refused one layer up
             // instead. NOTE: that refusal is the watermark-strip gate in the
-            // core bridge, which lands with the producer — nothing in THIS
-            // crate consults `CORE_SWEEP_REMOVAL` yet, and until the
-            // producer exists no round can carry sweeps at all.
+            // core bridge, beside the producer that fills `sweeps` — nothing
+            // in THIS crate consults `CORE_SWEEP_REMOVAL`.
             if !core_cs.sweeps.is_empty() {
                 if let Some(cb) = self.wallet_changeset_sweeps_callback {
                     let (batches, _batch_storage) = build_sweep_batches_for_callback(core_cs);
@@ -6939,10 +6939,10 @@ fn build_address_pools_from_derived(
             // protocol-aware and live next to other key-derivation
             // logic in the non-FFI crate; the FFI shim's job is
             // only to marshal the resulting string into the C ABI.
-            // Falls back to an empty string for non-Standard
-            // variants whose account-level path doesn't render —
-            // the address string remains the authoritative join
-            // key on the persister side regardless.
+            // Falls back to an empty string only when the
+            // derivation index is not a valid `ChildIndex` — the
+            // address string remains the authoritative join key
+            // on the persister side regardless.
             let path_str =
                 platform_wallet::derivation_path_string_for_derived_address(d).unwrap_or_default();
             let path_c = CString::new(path_str)

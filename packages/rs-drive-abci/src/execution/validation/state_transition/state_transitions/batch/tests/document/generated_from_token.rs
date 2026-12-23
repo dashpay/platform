@@ -467,7 +467,8 @@ mod generated_from_token_tests {
         assert_eq!(moved.storage_fee, 25_218_000);
         // As the create: the other token's contract is one byte fewer to read
         // and with the hash of the signable bytes (+10_100)
-        assert_eq!(moved.processing_fee, 1_903_160);
+        // One storage refund recipient balance read (+10_000).
+        assert_eq!(moved.processing_fee, 1_913_160);
     }
 
     #[tokio::test]

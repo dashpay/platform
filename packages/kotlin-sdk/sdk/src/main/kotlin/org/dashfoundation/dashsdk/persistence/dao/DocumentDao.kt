@@ -133,6 +133,10 @@ interface DocumentDao {
     @Delete
     suspend fun deleteKeyword(keyword: KeywordEntity)
 
+    /** Drop a contract's keywords before a save writes its current ones. */
+    @Query("DELETE FROM keywords WHERE dataContractId = :contractId")
+    suspend fun deleteKeywordsOfContract(contractId: ByteArray)
+
     @Query("DELETE FROM keywords")
     suspend fun deleteAllKeywords()
 

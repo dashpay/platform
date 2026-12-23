@@ -306,6 +306,31 @@ const batchResult: BatchResult = {
   },
   receipt: { blockHeight: '42', code: 0, gasUsed: '1200' },
   intent: includedIntent,
+  stateBeforeBlock: {
+    type: 'verified',
+    items: [
+      {
+        itemIndex: 0,
+        kind: { type: 'documentCreate' },
+        entries: [
+          {
+            key: { type: 'document', contractId: C, documentType: 'note', documentId: A, contested: false },
+            state: { type: 'absent' },
+          },
+        ],
+      },
+    ],
+    batchEntries: [],
+    ownerBalance: null,
+    metadata: {
+      height: '41',
+      coreChainLockedHeight: 7,
+      epoch: 3,
+      timeMs: '1765999999000',
+      protocolVersion: 16,
+      chainId: 'dashmate_local',
+    },
+  },
 };
 
 /** The calls of `tokens.ts`, over the native module `DashSdkTokens`. */

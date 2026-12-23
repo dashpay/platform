@@ -94,8 +94,8 @@ export interface IdentityTokenSyncSnapshot {
 
 /**
  * A token row the SDK stores (iOS `PersistentToken`, Android `TokenEntity`),
- * read as it is. The SDKs write these rows when a contract with tokens is
- * stored; capability flags are true when the token has the rule.
+ * read as it is. `saveDataContract` writes these rows when it saves a contract
+ * with tokens; capability flags are true when the token has the rule.
  */
 export interface StoredToken {
   /**
@@ -1580,6 +1580,11 @@ export type BatchStateKey =
     }
   | { type: 'groupActionStatus'; contractId: Hex; groupPosition: number; actionId: Hex }
   | { type: 'identityCreditBalance'; identityId: IdentityId }
+  | { type: 'identityRevision'; identityId: IdentityId }
+  /** A Platform address in its storage form: the type byte, then the hash, hex. */
+  | { type: 'addressBalance'; address: Hex }
+  /** A nullifier of the shielded credit pool: present once its note is spent. */
+  | { type: 'creditPoolNullifier'; nullifier: Hex }
   | BatchOtherValue;
 
 /** A token's direct purchase price as the proof shows it. */
@@ -1600,6 +1605,9 @@ export type BatchStateValue =
   | { type: 'groupSignerPower'; memberPower: number; totalPower: number | null }
   | { type: 'groupActionStatus'; status: BatchGroupActionStatus }
   | { type: 'rawBytes'; bytes: Hex }
+  | { type: 'revision'; revision: UInt64String }
+  /** What a Platform address holds: the nonce of its last spend and its credits. */
+  | { type: 'addressFunds'; nonce: number; balance: UInt64String }
   | BatchOtherValue;
 
 /** What the proof shows at an entry's key (`EntryState`). */
@@ -1624,7 +1632,11 @@ export interface BatchItemResult {
   entries: BatchStateEntry[];
 }
 
-/** The response metadata the quorum signature binds. */
+/**
+ * The response metadata of a proof. The quorum signature binds its height,
+ * time, protocol version, Core chain locked height and chain id; `epoch` is
+ * reported by the node and is not covered by it.
+ */
 export interface BatchResponseMetadata {
   /** The height the final state speaks for. */
   height: UInt64String;
@@ -1636,12 +1648,100 @@ export interface BatchResponseMetadata {
 }
 
 /**
+ * An identity's balance and revision at the block before, as the state
+ * before a credit transfer, a top-up or a credit withdrawal holds them;
+ * `null` when the identity had no balance yet, or the kind does not read its
+ * revision.
+ */
+export interface BatchIdentityStateBeforeBlock {
+  identityId: IdentityId;
+  balance: UInt64String | null;
+  revision: UInt64String | null;
+}
+
+/**
+ * What the node's answer says of the state the transition's keys held at
+ * the block before the one the outcome's `metadata` names
+ * (`StateBeforeBlockVerification`). The native SDK verified it; a missing or
+ * unread before side is an ordinary result.
+ *
+ * - `notInResponse`: the node did not prove it (the wait reached the node
+ *   after the block was finalized, the node was at its limits, it was not
+ *   asked for, or the protocol version is before 16).
+ * - `notReadable`: the answer carried a proof the native SDK has no reader
+ *   for; nothing of it was verified.
+ * - `verified`: a batch of document and token items, in the shape of the
+ *   batch outcome's final state.
+ * - `verifiedBalanceTransfer`: a credit transfer between two identities.
+ * - `verifiedIdentity`: a top-up or a credit withdrawal of an identity.
+ * - `verifiedEntries`: every other kind read, one entry per key the proof
+ *   names.
+ *
+ * Each verified shape is verified against its own block's quorum
+ * signature; its `metadata` is of that block, whose height is one below the
+ * outcome's.
+ */
+export type BatchStateBeforeBlock =
+  | { type: 'notInResponse' }
+  | { type: 'notReadable' }
+  | {
+      type: 'verified';
+      items: BatchItemResult[];
+      batchEntries: BatchStateEntry[];
+      ownerBalance: UInt64String | null;
+      metadata: BatchResponseMetadata;
+    }
+  | {
+      type: 'verifiedBalanceTransfer';
+      sender: BatchIdentityStateBeforeBlock;
+      recipient: BatchIdentityStateBeforeBlock;
+      ownerBalance: UInt64String | null;
+      metadata: BatchResponseMetadata;
+    }
+  | {
+      type: 'verifiedIdentity';
+      identity: BatchIdentityStateBeforeBlock;
+      ownerBalance: UInt64String | null;
+      metadata: BatchResponseMetadata;
+    }
+  | {
+      type: 'verifiedEntries';
+      entries: BatchStateEntry[];
+      ownerBalance: UInt64String | null;
+      metadata: BatchResponseMetadata;
+    }
+  | BatchOtherValue;
+
+/**
+ * The evidence of a typed write's wait (`WaitEvidence`): what the native SDK
+ * established beside the value the write returns. The proofs and the receipt
+ * are verified; the metadata's `epoch` is reported by the node and is not
+ * covered by the quorum signature. The `...WithWaitResult` calls return it.
+ */
+export interface WaitEvidence {
+  /** What the proof of the write's value establishes. */
+  guarantee: { type: 'executionProved' } | { type: 'affectedState' } | BatchOtherValue;
+  /** The proof binds the execution, or a verified receipt reports code 0. */
+  executionProved: boolean;
+  /** The owner's credit balance at `metadata`'s block, when the proof carries it. */
+  ownerBalance: UInt64String | null;
+  /** The block the proof of the write's value authenticates. */
+  metadata: BatchResponseMetadata;
+  /** The receipt of the block holding the transition, `null` when the node sent none. */
+  receipt: BatchReceipt | null;
+  /** What the transition's keys held at the block before `metadata`'s. */
+  stateBeforeBlock: BatchStateBeforeBlock;
+}
+
+/**
  * The verified outcome of an executed batch (`BatchResult`), in two parts
  * that are never folded into one: the final state the merged proof shows at
  * `metadata.height` (one result per item in wire order, the batch's own
  * entries, the proof's guarantee and the signer's balance), which by itself
  * does not show that this batch executed; and the `receipt` that proves the
  * block holding it and its result code, `null` when the answer carried none.
+ * Beside them, `stateBeforeBlock` holds what the same keys held at the block
+ * before, when the node proved it.
  */
 export interface BatchResult {
   items: BatchItemResult[];
@@ -1658,6 +1758,8 @@ export interface BatchResult {
    * call; `null` only where the SDK's result has none.
    */
   intent: BatchIntent | null;
+  /** What the batch's keys held at the block before `metadata.height`, when the node proved it. */
+  stateBeforeBlock: BatchStateBeforeBlock;
 }
 
 /**

@@ -1,6 +1,6 @@
 use crate::error::Error;
 use crate::state_transition_action::action_convert_to_operations::batch::DriveHighLevelBatchOperationConverter;
-use crate::state_transition_action::action_convert_to_operations::in_the_owners_name::written_in_the_owners_name;
+use crate::state_transition_action::action_convert_to_operations::in_the_owners_name::signed_in_the_owners_name;
 use crate::util::batch::DriveOperation::{DocumentOperation, IdentityOperation};
 use crate::util::batch::{DocumentOperationType, DriveOperation, IdentityOperationType};
 use crate::util::object_size_info::DocumentInfo::DocumentOwnedInfo;
@@ -145,10 +145,11 @@ impl DriveHighLevelBatchOperationConverter for DocumentUpdatePriceTransitionActi
             2 => {
                 // Protocol version 16: generation 1 written in the document owner's name, which
                 // document permissions let another identity reprice. The owner keys the
-                // document's `$ownerId` index paths, its storage stays with whoever holds it,
-                // and the signer, `owner_id`, pays: its nonce is bumped, any token cost is its
-                // own, and it owns and pays for a pricing history record. A price update by the
-                // owner of a document whose storage it holds writes what generation 1 writes.
+                // document's `$ownerId` index paths, and the signer, `owner_id`, pays: its nonce
+                // is bumped, any token cost is its own, and it owns and pays for a pricing
+                // history record. A price update by the owner writes what generation 1 writes,
+                // which hands the owner the storage a gas sponsor may hold; one by another
+                // identity leaves the storage with whoever holds it.
                 let data_contract_id = self.base().data_contract_id();
                 let document_type_name = self.base().document_type_name().clone();
                 let identity_contract_nonce = self.base().identity_contract_nonce();
@@ -192,8 +193,9 @@ impl DriveHighLevelBatchOperationConverter for DocumentUpdatePriceTransitionActi
                         nonce: identity_contract_nonce,
                     }),
                     DocumentOperation(DocumentOperationType::UpdateDocument {
-                        owned_document_info: written_in_the_owners_name(
+                        owned_document_info: signed_in_the_owners_name(
                             document,
+                            owner_id,
                             storage_holder_id,
                             epoch,
                         ),

@@ -282,7 +282,9 @@ impl<'a> TransitionSubmission<'a> {
     /// The version 1 wait, which a node serves from protocol version 16 for every kind of
     /// state transition, with the receipt of the transaction's inclusion. With
     /// `prove_state_before_block` it also asks for the proof of the transition's keys at the
-    /// block before the one that executed it.
+    /// block before the one that executed it. Only the mock and the tests build it from a
+    /// submission; the SDK's own waits build it from the wait policy.
+    #[cfg(any(test, feature = "mocks"))]
     pub(super) fn wait_request_v1(
         &self,
         prove_state_before_block: bool,

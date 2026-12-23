@@ -21,6 +21,21 @@
 # while the call is in flight, then `ok` or `error`: a wait for `ok|error`
 # ends as soon as the call does, and the assertion after it says which. On a
 # failure Maestro's screenshot shows the call's output under its status.
+#
+# Every scroll has its own timeout, far above Maestro's default of 20 s. A
+# scroll reads the whole screen after each swipe, which has taken 8 s on the
+# iOS runner, and gives up when its time is over without looking at what the
+# last swipe brought in: two swipes were enough to fail a step whose element
+# was on screen. A scroll ends as soon as its element is in place, so the
+# timeout costs nothing when the flow passes.
+#
+# Every scroll down is followed by the same scroll up. Maestro counts an
+# element behind the app's bars as visible, and a tap on it lands on the bar.
+# `centerElement` avoids the tab bar, but on the way down it only checks that
+# the element is not too low: one swipe moves the list by more than half the
+# screen, which can carry a button that was in view behind the session bar.
+# The scroll up checks that the element is not too high and brings it back.
+# When the element is in place already, it does nothing.
 appId: org.dashfoundation.dashsdk.example
 name: Example app testnet smoke
 ---
@@ -44,7 +59,13 @@ name: Example app testnet smoke
     element:
       id: 'events-subscribe-button'
     direction: DOWN
-    timeout: 60000
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'events-subscribe-button'
+    direction: UP
+    timeout: 180000
     centerElement: true
 - tapOn:
     id: 'events-subscribe-button'
@@ -62,7 +83,7 @@ name: Example app testnet smoke
     element:
       id: 'open-wallet'
     direction: UP
-    timeout: 30000
+    timeout: 180000
     centerElement: true
 - tapOn:
     id: 'open-wallet'
@@ -70,7 +91,7 @@ name: Example app testnet smoke
     element:
       id: 'openManager-network-testnet'
     direction: UP
-    timeout: 60000
+    timeout: 180000
     centerElement: true
 - tapOn:
     id: 'openManager-network-testnet'
@@ -80,6 +101,13 @@ name: Example app testnet smoke
     element:
       id: 'openManager-button'
     direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'openManager-button'
+    direction: UP
+    timeout: 180000
     centerElement: true
 - tapOn:
     id: 'openManager-button'
@@ -99,6 +127,13 @@ name: Example app testnet smoke
     element:
       id: 'configureShielded-button'
     direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'configureShielded-button'
+    direction: UP
+    timeout: 180000
     centerElement: true
 - assertVisible:
     id: 'configureShielded-dbPath-input'
@@ -121,6 +156,13 @@ name: Example app testnet smoke
     element:
       id: 'createWallet-mnemonic-input'
     direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'createWallet-mnemonic-input'
+    direction: UP
+    timeout: 180000
     centerElement: true
 - tapOn:
     id: 'createWallet-mnemonic-input'
@@ -132,6 +174,13 @@ name: Example app testnet smoke
     element:
       id: 'createWallet-button'
     direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'createWallet-button'
+    direction: UP
+    timeout: 180000
     centerElement: true
 - tapOn:
     id: 'createWallet-button'
@@ -158,7 +207,13 @@ name: Example app testnet smoke
     element:
       id: 'open-names'
     direction: DOWN
-    timeout: 30000
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'open-names'
+    direction: UP
+    timeout: 180000
     centerElement: true
 - tapOn:
     id: 'open-names'
@@ -174,6 +229,13 @@ name: Example app testnet smoke
     element:
       id: 'searchNames-button'
     direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'searchNames-button'
+    direction: UP
+    timeout: 180000
     centerElement: true
 - tapOn:
     id: 'searchNames-button'
@@ -195,6 +257,7 @@ name: Example app testnet smoke
     element:
       id: 'resolveName-name-input'
     direction: UP
+    timeout: 180000
     centerElement: true
 - tapOn:
     id: 'resolveName-name-input'
@@ -204,6 +267,13 @@ name: Example app testnet smoke
     element:
       id: 'resolveName-button'
     direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'resolveName-button'
+    direction: UP
+    timeout: 180000
     centerElement: true
 - tapOn:
     id: 'resolveName-button'
@@ -236,7 +306,13 @@ name: Example app testnet smoke
     element:
       id: 'open-shielded'
     direction: DOWN
-    timeout: 30000
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'open-shielded'
+    direction: UP
+    timeout: 180000
     centerElement: true
 - tapOn:
     id: 'open-shielded'
@@ -244,6 +320,13 @@ name: Example app testnet smoke
     element:
       id: 'bindShielded-accounts-input'
     direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'bindShielded-accounts-input'
+    direction: UP
+    timeout: 180000
     centerElement: true
 - tapOn:
     id: 'bindShielded-accounts-input'
@@ -253,6 +336,13 @@ name: Example app testnet smoke
     element:
       id: 'bindShielded-button'
     direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'bindShielded-button'
+    direction: UP
+    timeout: 180000
     centerElement: true
 - tapOn:
     id: 'bindShielded-button'
@@ -269,16 +359,33 @@ name: Example app testnet smoke
     element:
       id: 'syncShieldedNow-button'
     direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'syncShieldedNow-button'
+    direction: UP
+    timeout: 180000
     centerElement: true
 - tapOn:
     id: 'syncShieldedNow-button'
+# The wait for the pass to end is long: fail here if the tap started nothing.
+- assertVisible:
+    id: 'syncShieldedNow-status'
+    text: 'running|ok|error'
 - tapOn:
     id: 'tab-sync'
 - scrollUntilVisible:
     element:
       id: 'events-count'
     direction: DOWN
-    timeout: 60000
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'events-count'
+    direction: UP
+    timeout: 180000
     centerElement: true
 - extendedWaitUntil:
     label: Wait for the first event
@@ -298,6 +405,13 @@ name: Example app testnet smoke
     element:
       id: 'syncShieldedNow-status'
     direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'syncShieldedNow-status'
+    direction: UP
+    timeout: 180000
     centerElement: true
 - extendedWaitUntil:
     label: Wait for the sync pass to end
@@ -312,6 +426,13 @@ name: Example app testnet smoke
     element:
       id: 'shieldedBalance-button'
     direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'shieldedBalance-button'
+    direction: UP
+    timeout: 180000
     centerElement: true
 - tapOn:
     id: 'shieldedBalance-button'
@@ -335,7 +456,7 @@ name: Example app testnet smoke
     element:
       id: 'open-wallet'
     direction: UP
-    timeout: 30000
+    timeout: 180000
     centerElement: true
 - tapOn:
     id: 'open-wallet'
@@ -343,7 +464,13 @@ name: Example app testnet smoke
     element:
       id: 'deleteWallet-button'
     direction: DOWN
-    timeout: 60000
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'deleteWallet-button'
+    direction: UP
+    timeout: 180000
     centerElement: true
 - tapOn:
     id: 'deleteWallet-button'
@@ -360,6 +487,7 @@ name: Example app testnet smoke
     element:
       id: 'closeManager-button'
     direction: UP
+    timeout: 180000
     centerElement: true
 - tapOn:
     id: 'closeManager-button'

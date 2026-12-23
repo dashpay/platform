@@ -55,6 +55,15 @@
   read of the send (`KeyExchangeSigningCutOffStale`, retryable; the SDK's new
   `Sdk::last_seen_height` gives the latest block it has accepted). A pause of
   the switch refuses nothing.
+- **drive, sdk (protocol version 16):** a proved delete of a document is
+  reported as `AffectedState` on every document type, as it already was on a
+  type with permissions. Its proof is the document's absence, which is there too
+  when the document never existed or something else removed it. A strict wait
+  (`broadcast_and_wait`, `wait_for_response`, `broadcastAndWait`,
+  `waitForResponse`) accepts a delete only with the verified receipt of its
+  execution, and returns `ExecutionNotProved` when the node sent none. The typed
+  deletes (`Sdk::document_delete`, `documents.delete`) are unchanged, and so is
+  every wait below protocol version 16.
 - **dpp, platform-wallet:** a private key signs for a standalone `ECDSA_P384`
   identity key. `KeyType::signs_with_private_key` answers true for it,
   `KeyType::sign_with_private_key` signs with its 48 byte scalar, and

@@ -28,6 +28,7 @@ import {
 import { numberArg, withoutOmitted } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
+import { StartSpv } from '../sync/StartSpv';
 import { dashToDuffs, parsePaymentLink } from './walletLogic';
 
 const ACCOUNT_TYPES = [
@@ -152,9 +153,11 @@ export function SendScreen({ params }: ScreenProps) {
         />
       </Action>
 
+      <StartSpv name="walletSend" managerId={managerId} />
+
       <Action
         call="sendCoreTransaction"
-        note="Builds, signs and broadcasts one payment to every recipient, through the manager's SPV client: start it on the Sync tab first (the SDK refuses a broadcast while it is not running). An amount that is not DASH with at most 8 decimals is sent as typed, for the SDK to refuse."
+        note="Builds, signs and broadcasts one payment to every recipient, through the manager's SPV client: start it above or on the Sync tab first (the SDK refuses a broadcast while it is not running). An amount that is not DASH with at most 8 decimals is sent as typed, for the SDK to refuse."
         run={() =>
           sendCoreTransaction(
             managerId,
