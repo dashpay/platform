@@ -1,10 +1,17 @@
 package org.dashfoundation.dashsdk.wallet
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import org.dashfoundation.dashsdk.Network
+import org.dashfoundation.dashsdk.Sdk
+import org.dashfoundation.dashsdk.config.SdkConfig
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.FundingNative
 import org.dashfoundation.dashsdk.ffi.NativeLoader
+import org.dashfoundation.dashsdk.persistence.DashDatabase
+import org.dashfoundation.dashsdk.security.WalletStorage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -95,5 +102,49 @@ class ShieldedTipWithPlanBindingTest {
             "must name the resolver, got: ${e.message}",
             e.message.orEmpty().contains("mnemonic_resolver_handle"),
         )
+    }
+
+    /**
+     * Only the plan native reads a digest, and it refuses one that is not 32
+     * bytes before any FFI call, so that refusal shows the public overload
+     * takes the plan call and hands it the plan's digest.
+     */
+    @Test
+    fun shouldSendThePlanDigestOfThePublicOverload(): Unit = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = DashDatabase.createInMemory(context)
+        val sdk = Sdk.create(SdkConfig(network = Network.TESTNET))
+        try {
+            PlatformWalletManager(sdk, Network.TESTNET, db, WalletStorage(context)).use { manager ->
+                val amount = 1_000L
+                val refused = runCatching {
+                    manager.sendShieldedTip(
+                        walletId = ID,
+                        source = ShieldedTipSource.Account(0),
+                        username = "alice",
+                        expectedRecipient = ShieldedTipRecipient(ID, ADDRESS),
+                        amount = amount,
+                        plan = ShieldedSpendPlan(
+                            kind = ShieldedSpendKind.Transfer,
+                            coreFeePerByte = 0,
+                            amount = amount,
+                            recipientAmount = amount,
+                            fee = 1L,
+                            totalInput = amount + 1L,
+                            totalDebited = amount + 1L,
+                            noteCount = 1,
+                            digest = ByteArray(31),
+                        ),
+                    )
+                }.exceptionOrNull()
+                assertTrue(
+                    "the overload must be refused for its plan digest, got: $refused",
+                    refused is DashSdkError && refused.message.orEmpty().contains("planDigest"),
+                )
+            }
+        } finally {
+            runCatching { db.close() }
+            runCatching { sdk.close() }
+        }
     }
 }
