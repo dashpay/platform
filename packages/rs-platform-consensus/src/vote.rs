@@ -181,6 +181,16 @@ impl Vote {
         }
     }
 
+    /// Whether another vote has the same extensions, whatever their signatures.
+    pub fn has_same_extensions(&self, other: &Self) -> bool {
+        let contents = |vote: &Self| {
+            let extensions = vote.extensions.iter();
+            let contents = extensions.map(|one| (one.r#type, one.extension.clone()));
+            contents.collect::<Vec<_>>()
+        };
+        contents(self) == contents(other)
+    }
+
     /// What tells apart the votes for a block whose extensions can be recovered together.
     pub(crate) fn extension_identity(
         &self,

@@ -158,7 +158,7 @@ impl VoteSet {
     }
 
     /// The validator's vote for the same block, when that is known.
-    fn same_vote(&self, vote: &Vote) -> Option<&Arc<Vote>> {
+    pub fn same_vote(&self, vote: &Vote) -> Option<&Arc<Vote>> {
         let index = usize::try_from(vote.index).ok()?;
         let kept = self
             .get(index)
@@ -474,7 +474,10 @@ impl HeightVoteSet {
             return false;
         };
         let has_room = match self.get(vote.round, vote.vote_type) {
-            Some(votes) => votes.same_vote(vote).is_none(),
+            // The application is asked about other extensions again.
+            Some(votes) => votes.same_vote(vote).is_none_or(|held| {
+                vote.vote_type == VoteType::Precommit && !held.has_same_extensions(vote)
+            }),
             None => self.may_open_round(&vote.pro_tx_hash),
         };
         self.has_public_keys

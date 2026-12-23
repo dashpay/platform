@@ -99,7 +99,9 @@ impl Machine {
         if self.is_processed(round) {
             return Ok(());
         }
-        match self.process(env, &block, round) {
+        // Without them nothing is run, and what was run last still counts.
+        let witnesses = self.held_witnesses(&block)?;
+        match self.process(env, &block, witnesses, round) {
             Ok(uncommitted) => {
                 self.state.uncommitted = Some(uncommitted);
                 self.state.processed_block_id = block.id.clone();
@@ -131,8 +133,13 @@ impl Machine {
         self.ensure_processed(env, state.round)
     }
 
-    fn process(&mut self, env: &mut dyn Env, block: &Block, round: i32) -> Act<Uncommitted> {
-        let witnesses = self.held_witnesses(block)?;
+    fn process(
+        &mut self,
+        env: &mut dyn Env,
+        block: &Block,
+        witnesses: Witnesses,
+        round: i32,
+    ) -> Act<Uncommitted> {
         self.validate_block(env, block)?;
         let response = env.process_proposal(RequestProcessProposal::from_block(
             block,

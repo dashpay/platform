@@ -350,6 +350,13 @@ impl Gossip {
                 if !peer.has_vote(vote.height, vote.round, vote.vote_type, index) {
                     return Err(Fault::Odd("a vote of no validator"));
                 }
+                // Anybody can send a good vote again with other extensions.
+                let votes = view.votes.get(vote.round, vote.vote_type);
+                if vote.height == height
+                    && votes.is_some_and(|votes| votes.same_vote(vote).is_some())
+                {
+                    return Ok(None);
+                }
             }
             Message::ProposerHeartbeat(_) | Message::RoundSkipVote(_) => {}
         }

@@ -95,13 +95,7 @@ impl Machine {
             .precommits(vote.round)
             .and_then(|precommits| precommits.get(index));
         if known.is_some_and(|known| {
-            known.signature == vote.signature
-                && known.extensions.len() == vote.extensions.len()
-                && known
-                    .extensions
-                    .iter()
-                    .zip(&vote.extensions)
-                    .all(|(a, b)| a.r#type == b.r#type && a.extension == b.extension)
+            known.signature == vote.signature && known.has_same_extensions(vote)
         }) {
             return Ok(false);
         }
