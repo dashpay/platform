@@ -178,6 +178,22 @@ test('should press the button of every step of the smoke test', () => {
   expect(pressed.filter(id => steps.includes(id))).toStrictEqual(steps);
 });
 
+test('should give every scroll of the smoke flow time for slow screen reads', () => {
+  // Maestro's default is 20 s, which a scroll of two swipes exceeds on a
+  // runner that takes 8 s to read a screen; see the flow's header.
+  const scrolls = flowSteps(SMOKE).filter(
+    ({ command }) => command === 'scrollUntilVisible',
+  );
+  expect(scrolls.length).toBeGreaterThan(10);
+  for (const { block } of scrolls) {
+    const timeout = /\n\s+timeout: (\d+)/.exec(block)?.[1];
+    expect([selectorIds(block)[0], Number(timeout) >= 120_000]).toStrictEqual([
+      selectorIds(block)[0],
+      true,
+    ]);
+  }
+});
+
 test('should take the mnemonic from DASH_SMOKE_MNEMONIC, not from the flow', () => {
   expect(SMOKE).toMatch(/\n\s+text: (["'])\$\{DASH_SMOKE_MNEMONIC\}\1\n/);
   expect(SMOKE).not.toMatch(/\babandon\b/);
