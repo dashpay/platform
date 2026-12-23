@@ -199,6 +199,7 @@
     "platform_wallet_manager_shielded_identity_top_up_from_pool": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_preview_identity_key_limits_update": "packages/rs-platform-wallet-ffi/src/identity_key_limits.rs",
     "platform_wallet_update_identity_key_limits_as_reviewed_with_signer": "packages/rs-platform-wallet-ffi/src/identity_key_limits.rs",
+    "platform_wallet_temporary_classical_key_bounds": "packages/rs-platform-wallet-ffi/src/identity_temporary_key_bounds.rs",
     "platform_wallet_refresh_identity": "packages/rs-platform-wallet-ffi/src/wallet.rs",
     "platform_wallet_manager_shielded_token_unshield": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_token_spend_preview": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
@@ -6541,6 +6542,55 @@
           "kind": "manual",
           "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
           "id": "ID-20",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "identity.temporary_key_bounds",
+      "title": "Read the longest a temporary classical key may last and the most credits it may carry, at the network's protocol version",
+      "area": "shared_policy",
+      "shared_apis": [
+        "platform_wallet_temporary_classical_key_bounds"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "ManagedPlatformWallet.temporaryClassicalKeyBounds marshals only: platform-wallet reads both bounds from the SystemLimits of the protocol version the network runs now. SwiftExampleApp does not show them yet, and no public network runs protocol version 16, so the call has not been run against one."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "rs-unified-sdk-jni and the Kotlin SDK do not bridge the export."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/temporary_key_bounds.rs",
+          "id": "should_give_the_bounds_of_the_version_the_network_runs",
+          "command": "cargo test -p platform-wallet --lib temporary_key_bounds",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/identity_temporary_key_bounds.rs",
+          "id": "should_carry_each_bound_as_a_flag_and_a_value",
+          "command": "cargo test -p platform-wallet-ffi --lib identity_temporary_key_bounds",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/TemporaryClassicalKeyBoundsTests.swift",
+          "id": "testCarriesEachBoundWhoseFlagIsSet",
+          "command": "swift test --package-path packages/swift-sdk --filter TemporaryClassicalKeyBoundsTests",
           "covers_restart": false
         }
       ]
