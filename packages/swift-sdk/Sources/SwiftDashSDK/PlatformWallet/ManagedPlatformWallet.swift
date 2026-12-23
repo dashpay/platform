@@ -5237,6 +5237,59 @@ extension ManagedPlatformWallet {
         }.value
     }
 
+    /// The bounds the network holds a temporary classical key to, as
+    /// `temporaryClassicalKeyBounds()` reports them: an ECDSA key that
+    /// carries an expiry, such as a login key shared with another device.
+    /// Both values come from Rust, which reads them from the tables of the
+    /// protocol version the network runs; `nil` means the network holds such
+    /// a key to no bound of that kind (before protocol version 16).
+    public struct TemporaryClassicalKeyBounds: Equatable, Sendable {
+        /// Longest the key may last, in milliseconds, counted from the time
+        /// of the block that adds the key or moves its expiry.
+        public let maxLifetimeMilliseconds: UInt64?
+        /// Most credits the key may carry as its total budget.
+        public let maxTotalBudget: UInt64?
+
+        public init(maxLifetimeMilliseconds: UInt64?, maxTotalBudget: UInt64?) {
+            self.maxLifetimeMilliseconds = maxLifetimeMilliseconds
+            self.maxTotalBudget = maxTotalBudget
+        }
+
+        init(ffi: TemporaryClassicalKeyBoundsFFI) {
+            self.init(
+                maxLifetimeMilliseconds: ffi.has_max_lifetime_ms ? ffi.max_lifetime_ms : nil,
+                maxTotalBudget: ffi.has_max_total_budget ? ffi.max_total_budget : nil
+            )
+        }
+    }
+
+    /// The bounds the network holds a temporary classical key to as of this
+    /// call, for a screen to show and to check a request against before it
+    /// asks for a key. Bridges
+    /// `platform_wallet_temporary_classical_key_bounds`: Rust reads them at
+    /// the protocol version the network proves now
+    /// (`IdentityWallet::temporary_classical_key_bounds`). Nothing is signed
+    /// or sent, and the wallet and the network still judge the key itself.
+    ///
+    /// The call blocks on the network, so it runs on a detached task, off the
+    /// caller's actor.
+    ///
+    /// - Throws: `PlatformWalletError`: `.notFound` for a wallet handle Rust
+    ///   does not know, `.networkProtocolVersionUnsupported` (81), or the
+    ///   SDK's error when the network's version could not be proved. The
+    ///   bounds are then not known.
+    public func temporaryClassicalKeyBounds() async throws -> TemporaryClassicalKeyBounds {
+        let handle = self.handle
+        return try await Task.detached(priority: .userInitiated) { [self] in
+            // Pins the wallet, whose `deinit` destroys `handle`, for the call.
+            try withExtendedLifetime(self) {
+                var out = TemporaryClassicalKeyBoundsFFI()
+                try platform_wallet_temporary_classical_key_bounds(handle, &out).check()
+                return TemporaryClassicalKeyBounds(ffi: out)
+            }
+        }.value
+    }
+
     /// Parse a raw `IdentityUpdateTransition` from DPP bytes without
     /// signing or broadcasting it. Accepts both standard tagged bytes
     /// and Yappr's tagless `dash-st:` framing.
