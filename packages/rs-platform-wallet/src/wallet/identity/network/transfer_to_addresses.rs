@@ -13,8 +13,10 @@ use dash_sdk::platform::transition::transfer_to_addresses::TransferToAddressesWi
 
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
+use dpp::state_transition::StateTransitionType;
 
 use crate::error::PlatformWalletError;
+use crate::wallet::asset_lock::orchestration::refuse_uncreditable_addresses;
 
 use super::signing_key::{wallet_credit_signing_key, SigningAttempts};
 use super::*;
@@ -33,6 +35,23 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         let identity = self.identity_snapshot(identity_id).await?;
+
+        // A recipient of a type that is no longer credited is refused here, before a key is
+        // chosen or the signer asked, with the consensus error a node gives the transfer and
+        // marked as not sent. It is judged at this SDK's version and at the version the network
+        // runs now (one proved query): an SDK that has not learned the network's version yet, or
+        // is pinned below it, would otherwise sign and send what the network refuses, and one at
+        // that version would refuse it itself only after the signature, as possibly sent.
+        let credited: Vec<&PlatformAddress> = recipient_addresses.keys().collect();
+        refuse_uncreditable_addresses(
+            &credited,
+            StateTransitionType::IdentityCreditTransferToAddresses,
+            self.core.sdk.version(),
+            true,
+            || self.core.sdk.network_protocol_version_now(),
+        )
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
 
         let signer = &SigningAttempts::new(signer);
         let (identity, recipient_addresses) = (&identity, &recipient_addresses);
@@ -81,3 +100,6 @@ impl IdentityWallet {
         Ok((address_infos, new_balance, proof_height))
     }
 }
+
+#[cfg(test)]
+mod tests;
