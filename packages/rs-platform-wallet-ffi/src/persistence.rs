@@ -14866,7 +14866,9 @@ mod tests {
         // No row writer: the host cannot rewrite or delete a tracked-lock
         // row, so it may restore none, and the load fails. It keeps no rows,
         // so a row write or removal is a no-op; one carrying recipients is
-        // still refused, as nothing records them.
+        // still refused, as nothing records them. The row comes back with no
+        // recipients, so only the row-writer rule fails the load.
+        unsafe { (*host).found = false };
         let no_writer = reader(false);
         assert!(no_writer.load().is_err(), "a restored row with no writer");
         assert!(store(&no_writer, consumed(Some(&recipients))).is_err());
