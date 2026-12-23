@@ -2082,6 +2082,39 @@ extension SDK {
         proTxHash: Data,
         votingPrivateKey: Data
     ) async throws {
+        try await castContestedResourceVote(
+            dataContractId: dataContractId, documentTypeName: documentTypeName, indexName: indexName,
+            indexValues: indexValues, choice: choice, proTxHash: proTxHash,
+            votingPrivateKey: votingPrivateKey, waitEvidence: .discard)
+    }
+
+    /// ``castContestedResourceVote(dataContractId:documentTypeName:indexName:indexValues:choice:proTxHash:votingPrivateKey:)``
+    /// with the evidence of its wait: what Rust verified about the vote.
+    public nonisolated func castContestedResourceVoteWithWaitResult(
+        dataContractId: String,
+        documentTypeName: String,
+        indexName: String,
+        indexValues: [String],
+        choice: ContestedResourceVoteChoice,
+        proTxHash: Data,
+        votingPrivateKey: Data
+    ) async throws -> WaitEvidence {
+        try await castContestedResourceVote(
+            dataContractId: dataContractId, documentTypeName: documentTypeName, indexName: indexName,
+            indexValues: indexValues, choice: choice, proTxHash: proTxHash,
+            votingPrivateKey: votingPrivateKey, waitEvidence: .keep)
+    }
+
+    private nonisolated func castContestedResourceVote<Evidence>(
+        dataContractId: String,
+        documentTypeName: String,
+        indexName: String,
+        indexValues: [String],
+        choice: ContestedResourceVoteChoice,
+        proTxHash: Data,
+        votingPrivateKey: Data,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         guard proTxHash.count == 32 else {
             throw SDKError.invalidParameter("proTxHash must be exactly 32 bytes")
         }
@@ -2106,24 +2139,30 @@ extension SDK {
         ])
         let networkValue = network.ffiValue
 
-        try await performBlockingQuery { handle in
-            let result = proTxHash.withUnsafeBytes { proTxPtr in
-                votingPrivateKey.withUnsafeBytes { keyPtr in
-                    dash_sdk_contested_resource_cast_vote(
-                        handle,
-                        dataContractId,
-                        documentTypeName,
-                        indexName,
-                        indexValuesJson,
-                        voteChoiceTag,
-                        contenderId,
-                        proTxPtr.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                        keyPtr.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                        networkValue
-                    )
+        return try await performBlockingQuery { handle in
+            var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+            defer { dash_sdk_string_free(waitEvidenceJSON) }
+            let result = waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                proTxHash.withUnsafeBytes { proTxPtr in
+                    votingPrivateKey.withUnsafeBytes { keyPtr in
+                        dash_sdk_contested_resource_cast_vote_with_wait_result(
+                            handle,
+                            dataContractId,
+                            documentTypeName,
+                            indexName,
+                            indexValuesJson,
+                            voteChoiceTag,
+                            contenderId,
+                            proTxPtr.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                            keyPtr.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                            networkValue,
+                            waitResultOut
+                        )
+                    }
                 }
             }
             try Self.processVoidResult(result)
+            return try waitEvidence.read(waitEvidenceJSON)
         }
     }
 
@@ -2168,6 +2207,41 @@ extension SDK {
         votingAddress: Data,
         signer: KeychainSigner
     ) async throws {
+        try await castContestedResourceVote(
+            dataContractId: dataContractId, documentTypeName: documentTypeName, indexName: indexName,
+            indexValues: indexValues, choice: choice, proTxHash: proTxHash,
+            votingAddress: votingAddress, signer: signer, waitEvidence: .discard)
+    }
+
+    /// ``castContestedResourceVote(dataContractId:documentTypeName:indexName:indexValues:choice:proTxHash:votingAddress:signer:)``
+    /// with the evidence of its wait: what Rust verified about the vote.
+    public nonisolated func castContestedResourceVoteWithWaitResult(
+        dataContractId: String,
+        documentTypeName: String,
+        indexName: String,
+        indexValues: [String],
+        choice: ContestedResourceVoteChoice,
+        proTxHash: Data,
+        votingAddress: Data,
+        signer: KeychainSigner
+    ) async throws -> WaitEvidence {
+        try await castContestedResourceVote(
+            dataContractId: dataContractId, documentTypeName: documentTypeName, indexName: indexName,
+            indexValues: indexValues, choice: choice, proTxHash: proTxHash,
+            votingAddress: votingAddress, signer: signer, waitEvidence: .keep)
+    }
+
+    private nonisolated func castContestedResourceVote<Evidence>(
+        dataContractId: String,
+        documentTypeName: String,
+        indexName: String,
+        indexValues: [String],
+        choice: ContestedResourceVoteChoice,
+        proTxHash: Data,
+        votingAddress: Data,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         guard proTxHash.count == 32 else {
             throw SDKError.invalidParameter("proTxHash must be exactly 32 bytes")
         }
@@ -2191,30 +2265,36 @@ extension SDK {
             ("contenderId", contenderId),
         ])
 
-        try await performBlockingQuery { handle in
+        return try await performBlockingQuery { handle in
+            var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+            defer { dash_sdk_string_free(waitEvidenceJSON) }
             // The signer's FFI handle holds an unretained pointer to
             // `signer`, so pin it for the whole call (see the lifetime
             // contract on `KeychainSigner`).
             let result = withExtendedLifetime(signer) {
-                proTxHash.withUnsafeBytes { proTxPtr in
-                    votingAddress.withUnsafeBytes { addressPtr in
-                        dash_sdk_contested_resource_cast_vote_with_signer(
-                            handle,
-                            dataContractId,
-                            documentTypeName,
-                            indexName,
-                            indexValuesJson,
-                            voteChoiceTag,
-                            contenderId,
-                            proTxPtr.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                            addressPtr.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                            signer.handle
-                        )
+                waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                    proTxHash.withUnsafeBytes { proTxPtr in
+                        votingAddress.withUnsafeBytes { addressPtr in
+                            dash_sdk_contested_resource_cast_vote_with_signer_with_wait_result(
+                                handle,
+                                dataContractId,
+                                documentTypeName,
+                                indexName,
+                                indexValuesJson,
+                                voteChoiceTag,
+                                contenderId,
+                                proTxPtr.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                addressPtr.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                signer.handle,
+                                waitResultOut
+                            )
+                        }
                     }
                 }
             }
             // Keeps the Rust error code (e.g. InvalidParameter); no data on success.
             try DecisionProposalFFI.throwIfFailed(result)
+            return try waitEvidence.read(waitEvidenceJSON)
         }
     }
 

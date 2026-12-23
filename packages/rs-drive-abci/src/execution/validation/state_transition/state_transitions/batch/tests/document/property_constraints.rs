@@ -3085,7 +3085,7 @@ mod property_constraints_tests {
         });
 
         let mut fixture = stored_offer(rules.clone()).await;
-        let recipient = Identifier::new([9; 32]);
+        let recipient = fixture.other_identity(962).0.id();
         fixture.block_info = at_block(NOW + HOUR_MS, 21);
         expect_violated(
             fixture.transfer(recipient).await,

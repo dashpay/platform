@@ -74,10 +74,10 @@ pub use platform_address::{
 };
 pub use shielded::{
     AddressWitnessWasm, IdentityTopUpFromShieldedPoolTransitionWasm,
-    PrivateDocumentCreateFromShieldedPoolTransitionWasm, SerializedOrchardActionWasm,
-    ShieldFromAssetLockTransitionWasm, ShieldFromIdentityTransitionWasm, ShieldTransitionWasm,
-    ShieldedTransferTransitionWasm, ShieldedWithdrawalTransitionWasm,
-    TokenPurchaseFromShieldedPoolTransitionWasm,
+    PrivateDocumentCreateFromShieldedPoolTransitionWasm, PrivateDocumentEntriesTargetWasm,
+    SerializedOrchardActionWasm, ShieldFromAssetLockTransitionWasm,
+    ShieldFromIdentityTransitionWasm, ShieldTransitionWasm, ShieldedTransferTransitionWasm,
+    ShieldedWithdrawalTransitionWasm, TokenPurchaseFromShieldedPoolTransitionWasm,
     TokenShieldedTransferWithShieldedFeeTransitionWasm, TokenUnshieldWithShieldedFeeTransitionWasm,
     UnshieldTransitionWasm,
 };

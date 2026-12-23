@@ -2,15 +2,21 @@
 //! contract's documents between the two can be keyed with.
 //!
 //! A key exchange is an entry of the private `keyExchange` type of the key exchange system
-//! contract: 5,120 encrypted bytes in one of its 256 buckets, which the chain stores without
+//! contract: 1,371 encrypted bytes in one of its 256 buckets, which the chain stores without
 //! reading. One identity, the initiator, writes it to another, the recipient, and nothing about
 //! the two is public. The entry's bytes are `platform_encryption`'s key exchange format
 //! (version 1, its byte layout is in that module and in the key exchange guide):
 //!
 //! - the initiator encapsulates to the recipient's `ML_KEM_768_ECDH_P384` key (type 13), bound
 //!   to `keyExchange`, which gives both a 32-byte secret;
-//! - the initiator signs the exchange with its `ML_DSA_65_ECDSA_P384` key (type 11), an
-//!   AUTHENTICATION key at HIGH or CRITICAL; both halves of the signature are checked;
+//! - the initiator signs the exchange with an `ECDSA_P384` key (type 10), an AUTHENTICATION
+//!   key at MEDIUM with no expiry. The secret is post-quantum; this signature, which says who wrote the
+//!   entry, is classical, and 96 bytes. It cannot be forged into the past: an entry carries
+//!   the time of the block that appended it ([`KeyExchangeEntry::block_time_ms`]), which its
+//!   writer does not choose, and a reader judges the key by that time;
+//! - the signature stops counting once the network turns ECDSA P-384 off: a reader refuses an
+//!   entry appended at or after the time the `KeyTypeEcdsaP384` emergency switch went off
+//!   ([`KeyExchangeSigningCutOff`]), and keeps every entry appended before it;
 //! - the secret is sealed for the initiator too, under its seed-only recovery secret, so it
 //!   reads its own exchanges back without knowing the recipient.
 //!
@@ -26,10 +32,10 @@
 //!   [`PreparedKeyExchange::seal`]: write one from a wallet whose sender recovery secret and
 //!   signing key stay in a signer, to a recipient whose key is read with a bound.
 //! - [`open_key_exchange_as_initiator`], [`open_key_exchange_as_recipient`] and
-//!   [`open_key_exchange_with_secret`], then [`Sdk::fetch_key_exchange_keys`] and
-//!   [`UnverifiedKeyExchange::verify`]: read one entry of a proved page ([`KeyExchangeEntry`]),
-//!   against its two identities proved at or after the block that appended it
-//!   ([`KeyExchangeCheck`]).
+//!   [`open_key_exchange_with_secret`], then [`Sdk::fetch_key_exchange_keys`],
+//!   [`Sdk::fetch_key_exchange_signing_cut_off`] and [`UnverifiedKeyExchange::verify`]: read
+//!   one entry of a proved page ([`KeyExchangeEntry`]), against its two identities proved at or
+//!   after the block that appended it and against the signing cut-off ([`KeyExchangeCheck`]).
 //! - [`Sdk::fetch_key_exchange_counts`], [`KeyExchangeCursors`] and
 //!   [`Sdk::fetch_key_exchange_page`] ([`KeyExchangePage`]): find new ones, counts first. Both
 //!   reads need protocol version 16, which installs the key exchange contract.
@@ -40,8 +46,8 @@
 //! | Class | What the reader does | Outcomes |
 //! | --- | --- | --- |
 //! | Verified | keeps the exchange | [`KeyExchangeCheck::Verified`] |
-//! | Final | passes the entry over | [`KeyExchangeError::NotForRecipient`], `Envelope`, `WrongBucket`, `OtherRecipientKey`, `SameIdentity`, `UnusableKey` (a named key proved absent included), `Signature`, `IdentityNotFound` |
-//! | Not yet | reads it again later | [`RecipientOpening::NotYetProvable`], [`RecipientOpening::KeyUnavailable`], [`KeyExchangeCheck::NotYetProvable`], and every failed read (a page, the identities' keys) |
+//! | Final | passes the entry over | [`KeyExchangeError::NotForRecipient`], `Envelope`, `WrongBucket`, `OtherRecipientKey`, `SameIdentity`, `UnusableKey` (a named key proved absent included), `Signature`, `IdentityNotFound`, `SignedAfterCutOff` |
+//! | Not yet | reads it again later | [`RecipientOpening::NotYetProvable`], [`RecipientOpening::KeyUnavailable`], [`KeyExchangeCheck::NotYetProvable`], [`KeyExchangeCheck::SigningCutOffNotYetProvable`], and every failed read (a page, the identities' keys, the signing cut-off) |
 //! | The caller's own failure | fixes its keys or its call | [`KeyExchangeError::Encapsulation`] (a private key handed over that is not one), [`KeyExchangeError::OtherParties`] (identities given that the entry does not name), [`KeyExchangeError::KeyNotRead`] (keys read that do not include the one the entry names) |
 //!
 //! A reader checks its candidate keys are available before it reads pages, and takes
@@ -73,6 +79,7 @@
 //! The envelope, the routing and the use key are client conventions, new compositions of
 //! standard parts, and have not been reviewed by a cryptographer.
 
+use crate::platform::emergency_switches::{EmergencySwitch, EmergencySwitchSnapshot};
 use crate::platform::private_document_entries::{
     PrivateDocumentEntries, PrivateDocumentEntriesQuery, PrivateDocumentEntry,
 };
@@ -96,7 +103,7 @@ use dpp::prelude::TimestampMillis;
 use dpp::system_data_contracts::key_exchange_contract;
 use dpp::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
 use dpp::util::ml_kem_768_ecdh_p384::MlKem768EcdhP384Error;
-use dpp::util::{ml_dsa_65_ecdsa_p384, ml_kem_768_ecdh_p384};
+use dpp::util::{ecdsa_p384, ml_kem_768_ecdh_p384};
 use dpp::version::feature_initial_protocol_versions::KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION;
 use drive::drive::document::private_document_store::private_document_store_key;
 use drive::drive::RootTree;
@@ -152,7 +159,8 @@ pub fn key_exchange_recipient_public_key(key_id: KeyID, data: Vec<u8>) -> Identi
 }
 
 /// The key `key_id` that signs the exchanges an identity writes, with the public key `data`: an
-/// `ML_DSA_65_ECDSA_P384` AUTHENTICATION key of HIGH level, bound to the `keyExchange` type
+/// `ECDSA_P384` AUTHENTICATION key of MEDIUM level, the level at which Platform takes a
+/// lasting key of that type, bound to the `keyExchange` type
 /// ([`key_exchange_key_bounds`]). It meets [`key_exchange_initiator_keys`]'s rule. Bound so, it
 /// can sign no state transition: Platform refuses a contract-bound AUTHENTICATION key on any
 /// transition but a batch, and a batch naming `keyExchange`, a private type, at all. A client
@@ -162,9 +170,9 @@ pub fn key_exchange_signing_public_key(key_id: KeyID, data: Vec<u8>) -> Identity
     IdentityPublicKeyV0 {
         id: key_id,
         purpose: Purpose::AUTHENTICATION,
-        security_level: SecurityLevel::HIGH,
+        security_level: SecurityLevel::MEDIUM,
         contract_bounds: Some(key_exchange_key_bounds()),
-        key_type: KeyType::ML_DSA_65_ECDSA_P384,
+        key_type: KeyType::ECDSA_P384,
         read_only: false,
         data: data.into(),
         disabled_at: None,
@@ -233,6 +241,19 @@ pub enum KeyExchangeError {
     /// failure ([`Self::is_callers_own_failure`]) and no entry can produce it.
     #[error("row {0} is not one of the 16 rows of the key exchange buckets")]
     InvalidRow(u8),
+    /// The entry was appended at or after the time the network turned ECDSA P-384 off, from
+    /// which a P-384 signature no longer proves who wrote an exchange
+    /// ([`KeyExchangeSigningCutOff`]). Final: off is latched, so no later proof says otherwise.
+    #[error(
+        "the entry was appended at {block_time_ms}, at or after {off_since_ms}, when ECDSA P-384 \
+         was turned off"
+    )]
+    SignedAfterCutOff {
+        /// The time of the block that appended the entry.
+        block_time_ms: TimestampMillis,
+        /// The time of the block that turned ECDSA P-384 off.
+        off_since_ms: TimestampMillis,
+    },
 }
 
 impl KeyExchangeError {
@@ -253,7 +274,72 @@ impl KeyExchangeError {
             | Self::NotForRecipient
             | Self::WrongBucket { .. }
             | Self::OtherRecipientKey { .. }
-            | Self::IdentityNotFound(_) => false,
+            | Self::IdentityNotFound(_)
+            | Self::SignedAfterCutOff { .. } => false,
+        }
+    }
+}
+
+/// When a P-384 signature stopped proving who wrote a key exchange, as the network proves it:
+/// the time the `KeyTypeEcdsaP384` emergency switch went off, if it has, and the height of the
+/// block the proof is of ([`Sdk::fetch_key_exchange_signing_cut_off`]).
+///
+/// An exchange proves its sender with a classical signature, which wallets check and the chain
+/// does not. The evonodes turn ECDSA P-384 off with that switch once it can no longer be
+/// trusted, and from the block that does, a reader refuses every entry appended at or after
+/// that block's time ([`KeyExchangeError::SignedAfterCutOff`]). An entry appended before it
+/// stays valid: its block time, which its writer did not choose, proves it was signed while
+/// P-384 held. A writer reads the cut-off before it signs, and writes nothing once the switch
+/// is off: the chain would still store the entry, and no reader would accept it.
+///
+/// Off is latched: no vote turns the switch back on and its time never changes. So a switch
+/// proved off decides every entry, whatever block the proof is of. A switch proved not off
+/// decides only the entries appended up to that block: a later entry is not judged
+/// ([`KeyExchangeCheck::SigningCutOffNotYetProvable`]) until a newer proof is read.
+///
+/// A pause of the switch refuses nothing. The status records when a pause ends and not when it
+/// began, so "appended during a pause" cannot be proved, and a pause may end without the switch
+/// going off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyExchangeSigningCutOff {
+    off_since_ms: Option<TimestampMillis>,
+    proved_at_height: u64,
+}
+
+impl KeyExchangeSigningCutOff {
+    /// The cut-off `snapshot`, a proved read of the switches, gives: the status of its
+    /// `KeyTypeEcdsaP384` switch and the height of its block. The one way to build a cut-off,
+    /// so that no other switch's status, and no height of another read, can stand in. A
+    /// snapshot that does not list the switch is of a block where it does not exist yet, so it
+    /// is not off there.
+    pub fn from_snapshot(snapshot: &EmergencySwitchSnapshot) -> Self {
+        Self {
+            off_since_ms: snapshot
+                .switches()
+                .iter()
+                .find(|entry| entry.switch() == EmergencySwitch::KeyTypeEcdsaP384)
+                .and_then(|entry| entry.status().off_since_ms()),
+            proved_at_height: snapshot.block_height(),
+        }
+    }
+
+    /// The time of the block that turned ECDSA P-384 off, if it is off.
+    pub fn off_since_ms(&self) -> Option<TimestampMillis> {
+        self.off_since_ms
+    }
+
+    /// The height of the block the proof is of.
+    pub fn proved_at_height(&self) -> u64 {
+        self.proved_at_height
+    }
+
+    /// The height of the latest block whose entries this decides: every height once the switch
+    /// is off, and the proof's own height while it is not. A reader that holds an entry of a
+    /// later block reads the cut-off again.
+    pub fn decides_up_to_height(&self) -> u64 {
+        match self.off_since_ms {
+            Some(_) => u64::MAX,
+            None => self.proved_at_height,
         }
     }
 }
@@ -270,6 +356,16 @@ pub enum KeyExchangeCheck {
     NotYetProvable {
         /// The identity proved too early.
         identity: Identifier,
+        /// The height of the block that appended the entry: a proof at or after it is needed.
+        entry_height: u64,
+        /// The height of the block the proof given is of.
+        proved_at_height: u64,
+    },
+    /// The signing cut-off was proved, with ECDSA P-384 not off, at a block before the one that
+    /// appended the entry, so the switch may have gone off in between: nothing is judged. Fetch
+    /// the cut-off again ([`Sdk::fetch_key_exchange_signing_cut_off`]), later or from another
+    /// node, and check again. Not yet: never a refusal of the entry.
+    SigningCutOffNotYetProvable {
         /// The height of the block that appended the entry: a proof at or after it is needed.
         entry_height: u64,
         /// The height of the block the proof given is of.
@@ -447,7 +543,7 @@ pub struct KeyExchangeEntry {
     pub block_height: u64,
     /// The time in milliseconds of the block that appended the entry.
     pub block_time_ms: TimestampMillis,
-    /// The entry: `platform_encryption::KEY_EXCHANGE_ENTRY_LEN` (5,120) bytes when it is an
+    /// The entry: `platform_encryption::KEY_EXCHANGE_ENTRY_LEN` (1,371) bytes when it is an
     /// exchange of this format.
     pub data: Vec<u8>,
 }
@@ -557,15 +653,17 @@ fn why_not_recipient_key(key: &IdentityPublicKey) -> Option<String> {
         })
 }
 
-/// Why `key` is not a key that signs an exchange, `None` when it is: an
-/// `ML_DSA_65_ECDSA_P384` AUTHENTICATION key at HIGH or CRITICAL, unbound or bound so that it
-/// may be used for `keyExchange`. Whether it is in force is checked apart.
+/// Why `key` is not a key that signs an exchange, `None` when it is: an `ECDSA_P384`
+/// AUTHENTICATION key at MEDIUM with no expiry, unbound or bound so that it may be used for
+/// `keyExchange`. Whether it is in force is checked apart.
+///
+/// MEDIUM is the level at which Platform takes a lasting `ECDSA_P384` key. Above it the type
+/// is a temporary key, one made to be handed out for a few days, and a MEDIUM key may carry
+/// an expiry too: an exchange outlasts the key that signed it, so a key that is handed out for
+/// a time signs none. A budget alone bounds no time, and an exchange spends nothing.
 fn why_not_initiator_key(key: &IdentityPublicKey) -> Option<String> {
-    if key.key_type() != KeyType::ML_DSA_65_ECDSA_P384 {
-        return Some(format!(
-            "is an {} key, not ML_DSA_65_ECDSA_P384",
-            key.key_type()
-        ));
+    if key.key_type() != KeyType::ECDSA_P384 {
+        return Some(format!("is an {} key, not ECDSA_P384", key.key_type()));
     }
     if key.purpose() != Purpose::AUTHENTICATION {
         return Some(format!(
@@ -573,14 +671,14 @@ fn why_not_initiator_key(key: &IdentityPublicKey) -> Option<String> {
             key.purpose().wire_name()
         ));
     }
-    if !matches!(
-        key.security_level(),
-        SecurityLevel::HIGH | SecurityLevel::CRITICAL
-    ) {
+    if key.security_level() != SecurityLevel::MEDIUM {
         return Some(format!(
-            "has security level {}, not HIGH or CRITICAL",
+            "has security level {}, not MEDIUM",
             key.security_level()
         ));
+    }
+    if key.expires_at().is_some() {
+        return Some("has an expiry, and an exchange outlasts the key that signs it".to_string());
     }
     (!bounds_authorize_key_exchange(key.contract_bounds()))
         .then(|| "is bound to something other than the key exchange contract".to_string())
@@ -684,9 +782,9 @@ pub fn key_exchange_initiator_key(
     )
 }
 
-/// The keys of `identity` that can sign an exchange at the block time `at_ms`, HIGH before
-/// CRITICAL, then lowest key id first: `ML_DSA_65_ECDSA_P384` AUTHENTICATION keys, unbound or
-/// bound to the key exchange contract or its `keyExchange` type, in force. An identity without
+/// The keys of `identity` that can sign an exchange at the block time `at_ms`, lowest key id
+/// first: `ECDSA_P384` AUTHENTICATION keys at MEDIUM with no expiry, unbound or bound to the
+/// key exchange contract or its `keyExchange` type, in force. An identity without
 /// one adds one before it starts an exchange; it answers over an exchange written to it without
 /// one.
 pub fn key_exchange_initiator_keys(
@@ -698,7 +796,7 @@ pub fn key_exchange_initiator_keys(
         .values()
         .filter(|key| why_not_initiator_key(key).is_none() && in_force_at(key, at_ms))
         .collect();
-    keys.sort_by_key(|key| (key.security_level() != SecurityLevel::HIGH, key.id()));
+    keys.sort_by_key(|key| key.id());
     keys
 }
 
@@ -767,7 +865,7 @@ impl fmt::Debug for PreparedKeyExchange {
 
 /// A sealed exchange: the entry to append, where, and what it establishes.
 pub struct SealedKeyExchange {
-    /// The entry, `platform_encryption::KEY_EXCHANGE_ENTRY_LEN` (5,120) bytes.
+    /// The entry, `platform_encryption::KEY_EXCHANGE_ENTRY_LEN` (1,371) bytes.
     pub entry: Vec<u8>,
     /// The bucket to append it to.
     pub bucket: u8,
@@ -862,16 +960,16 @@ impl PreparedKeyExchange {
     }
 
     /// The entry, with `signature` the initiator key's signature over
-    /// [`Self::signing_message`]: checked here, both halves, so a signer that signed with
+    /// [`Self::signing_message`]: checked here, so a signer that signed with
     /// another key or another message is caught before anything is paid for.
     pub fn seal(self, signature: &[u8]) -> Result<SealedKeyExchange, KeyExchangeError> {
         let signature: &[u8; KEY_EXCHANGE_SIGNATURE_LEN] = signature.try_into().map_err(|_| {
             KeyExchangeError::Signature(format!(
-                "{} bytes, where an ML_DSA_65_ECDSA_P384 signature is {KEY_EXCHANGE_SIGNATURE_LEN}",
+                "{} bytes, where an ECDSA_P384 signature is {KEY_EXCHANGE_SIGNATURE_LEN}",
                 signature.len()
             ))
         })?;
-        ml_dsa_65_ecdsa_p384::verify_data_signature(
+        ecdsa_p384::verify_data_signature(
             &self.signing_message,
             signature,
             self.initiator_key.data().as_slice(),
@@ -1211,54 +1309,110 @@ impl UnverifiedKeyExchange {
         }
     }
 
-    /// [`Self::verify`] against the identities [`Sdk::fetch_key_exchange_keys`] fetched.
+    /// What the signing cut-off alone settles of this entry, which needs neither identity:
+    ///
+    /// - `Err(`[`KeyExchangeError::SignedAfterCutOff`]`)`, final, when the entry was appended
+    ///   at or after the time ECDSA P-384 was turned off;
+    /// - `Ok(Some(`[`KeyExchangeCheck::SigningCutOffNotYetProvable`]`))` when `cut_off` is not
+    ///   off and was proved at a block before the one that appended the entry: read it again;
+    /// - `Ok(None)` when the cut-off refuses nothing and the identities decide.
+    ///
+    /// [`Self::verify`] and [`Self::verify_fetched`] judge this first. A reader calls it before
+    /// it fetches the identities, so that an entry the cut-off already settles costs no
+    /// identity read and cannot be held up by one that fails.
+    pub fn check_signing_cut_off(
+        &self,
+        cut_off: &KeyExchangeSigningCutOff,
+    ) -> Result<Option<KeyExchangeCheck>, KeyExchangeError> {
+        if let Some(off_since_ms) = cut_off.off_since_ms() {
+            if self.block_time_ms >= off_since_ms {
+                return Err(KeyExchangeError::SignedAfterCutOff {
+                    block_time_ms: self.block_time_ms,
+                    off_since_ms,
+                });
+            }
+        }
+        if cut_off.decides_up_to_height() < self.block_height {
+            return Ok(Some(KeyExchangeCheck::SigningCutOffNotYetProvable {
+                entry_height: self.block_height,
+                proved_at_height: cut_off.proved_at_height(),
+            }));
+        }
+        Ok(None)
+    }
+
+    /// [`Self::verify`] against the identities [`Sdk::fetch_key_exchange_keys`] fetched and
+    /// the cut-off [`Sdk::fetch_key_exchange_signing_cut_off`] fetched.
     /// An identity the entry names that was not fetched is the caller's own failure
-    /// ([`KeyExchangeError::OtherParties`]).
+    /// ([`KeyExchangeError::OtherParties`]), unless the cut-off already settles the entry
+    /// ([`Self::check_signing_cut_off`]), which is judged first.
     pub fn verify_fetched(
         &self,
         keys: &BTreeMap<Identifier, ProvedKeys>,
+        cut_off: &KeyExchangeSigningCutOff,
     ) -> Result<KeyExchangeCheck, KeyExchangeError> {
+        if let Some(settled) = self.check_signing_cut_off(cut_off)? {
+            return Ok(settled);
+        }
         let proved = |id: Identifier| {
             keys.get(&id).ok_or(KeyExchangeError::OtherParties {
                 initiator: self.initiator_id(),
                 recipient: self.recipient_id(),
             })
         };
-        self.verify(proved(self.initiator_id())?, proved(self.recipient_id())?)
+        self.verify(
+            proved(self.initiator_id())?,
+            proved(self.recipient_id())?,
+            cut_off,
+        )
     }
 
     /// Checks the entry against its two identities as the network proves them (`initiator` and
-    /// `recipient`, [`Sdk::fetch_key_exchange_keys`]), and against the record it was
+    /// `recipient`, [`Sdk::fetch_key_exchange_keys`]), against the signing cut-off as the
+    /// network proves it (`cut_off`, [`Sdk::fetch_key_exchange_signing_cut_off`]), and against
+    /// the record it was
     /// opened from ([`KeyExchangeEntry`]): the bucket it was read from, and the height and time
     /// of the block that appended it, which Drive's 16-byte header gives. Never the time of the
     /// response, the reader's clock or a time the entry's own bytes give.
     ///
+    /// - The entry was appended before ECDSA P-384 was turned off. This is judged first, as it
+    ///   needs neither identity: an entry appended at or after the time the switch went off is
+    ///   refused ([`KeyExchangeError::SignedAfterCutOff`]), and one appended after the block a
+    ///   cut-off that is not off was proved at is not judged
+    ///   ([`KeyExchangeCheck::SigningCutOffNotYetProvable`]).
     /// - Each identity must be proved at or after the block that appended the entry. A node may
     ///   serve a snapshot from the block before (the SDK's default height tolerance), whose keys
     ///   predate a key disabled in that block: for such a proof nothing is judged, and the
     ///   result is [`KeyExchangeCheck::NotYetProvable`], to check again with a newer proof.
     /// - The entry names the bucket it was read from, and the two identities given, which exist.
     /// - The recipient's key that opened it, when one did, is the one it names.
-    /// - The initiator's key it names signs exchanges, both halves of its signature verify, and
+    /// - The initiator's key it names signs exchanges, its signature verifies, and
     ///   the recipient's key it names takes exchanges.
-    /// - Each of the two keys was in force at the append time: its `disabled_at` and
-    ///   `expires_at`, as the identity holds them now, are after the entry's block time. A key
-    ///   disabled or expired later leaves the entry readable; one disabled or expired at or
-    ///   before it refuses it.
+    /// - Each of the two keys was in force at the append time: its `disabled_at`, and for the
+    ///   recipient's key its `expires_at`, as the identity holds them now, are after the
+    ///   entry's block time. A key disabled or expired later leaves the entry readable; one
+    ///   disabled or expired at or before it refuses it. The initiator's key has no expiry: one
+    ///   that has is refused whenever it expires.
     ///
     /// This does not establish that the keys were eligible when the entry was appended. Only
     /// their current state is proved: their type, purpose, security level and bounds are their
     /// current ones, and Platform records when a key was disabled, not when it was added, so a
     /// key added after the entry is judged as if it had been there. Adding a key takes the
-    /// identity's master key, so a key added later still speaks for the identity's owner. A
-    /// key's expiry is the limit it carries now: an identity that extends an expired key's
-    /// expiry revives it, so an entry refused against a proof read before the extension reads
-    /// against one read after it, once the new expiry is past the entry's block time.
+    /// identity's master key, so a key added later still speaks for the identity's owner. The
+    /// recipient key's expiry is the limit it carries now: an identity that extends an expired
+    /// recipient key's expiry revives it, so an entry refused against a proof read before the
+    /// extension reads against one read after it, once the new expiry is past the entry's
+    /// block time. The initiator's key has no such case: Platform gives no expiry to a key
+    /// registered without one.
     pub fn verify(
         &self,
         initiator: &ProvedKeys,
         recipient: &ProvedKeys,
+        cut_off: &KeyExchangeSigningCutOff,
     ) -> Result<KeyExchangeCheck, KeyExchangeError> {
+        if let Some(settled) = self.check_signing_cut_off(cut_off)? {
+            return Ok(settled);
+        }
         for (named, proved) in [
             (self.initiator_id(), initiator),
             (self.recipient_id(), recipient),
@@ -1330,7 +1484,7 @@ impl UnverifiedKeyExchange {
             &self.kem_ciphertext,
             &self.recovery,
         );
-        ml_dsa_65_ecdsa_p384::verify_data_signature(
+        ecdsa_p384::verify_data_signature(
             &message,
             self.signature.as_slice(),
             initiator_key.data().as_slice(),
@@ -1559,6 +1713,9 @@ const GET_PATH_ELEMENTS_METHOD: &str = "get_path_elements";
 /// The gRPC method a page of a bucket is read with.
 const GET_PRIVATE_DOCUMENT_ENTRIES_METHOD: &str = "get_private_document_entries";
 
+/// The gRPC method the signing cut-off is read with.
+const GET_EMERGENCY_SWITCHES_METHOD: &str = "get_emergency_switches";
+
 /// What reading the key exchanges with `method` needs: protocol version 16, which installs the
 /// key exchange contract and its 256 stores. Before it a count reads stores that do not exist,
 /// and a page of bucket 0, which request V0 reads, is asked of a contract that does not exist.
@@ -1644,6 +1801,33 @@ impl Sdk {
         key_ids: &BTreeSet<KeyID>,
     ) -> Result<ProvedKeys, Error> {
         fetch_identity_keys(self, identity_id, key_ids.clone()).await
+    }
+
+    /// When a P-384 signature stopped proving who wrote a key exchange, as the network proves
+    /// it now: one proved read of where the emergency switches stand
+    /// ([`Sdk::emergency_switch_snapshot`]), which a node may serve from the block before the
+    /// latest. A reader checks every entry against it ([`UnverifiedKeyExchange::verify`]), and
+    /// reads it again for an entry of a later block while the switch is not off
+    /// ([`KeyExchangeSigningCutOff::decides_up_to_height`]). A failed read is an error, to
+    /// read again later: it refuses no entry.
+    ///
+    /// The answer never goes back: it is of the latest block this SDK, or a clone of it, has
+    /// read the switches at, this read included. So a read served from an older block cannot
+    /// undo a switch this SDK has already seen off, and a writer that read its buckets with
+    /// this SDK signs on evidence at least as new as its reader's.
+    ///
+    /// Below protocol version 16 the call is refused with [`Error::ProtocolVersionNotActive`]
+    /// before anything is read: the SDK may first ask the network which version it runs.
+    pub async fn fetch_key_exchange_signing_cut_off(
+        &self,
+    ) -> Result<KeyExchangeSigningCutOff, Error> {
+        self.establish_protocol_requirement(
+            key_exchange_requirement(GET_EMERGENCY_SWITCHES_METHOD),
+            None,
+        )
+        .await?;
+        let snapshot = self.latest_emergency_switch_snapshot().await?;
+        Ok(KeyExchangeSigningCutOff::from_snapshot(&snapshot))
     }
 
     /// A proved page of bucket `bucket` of the `keyExchange` type, from `start_position`.
@@ -2063,6 +2247,7 @@ impl Sdk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::emergency_switches::{EmergencySwitchStatus, EmergencySwitchStatuses};
     use dpp::dashcore::hashes::sha256;
     use dpp::dashcore::key::rand::rngs::StdRng;
     use dpp::dashcore::key::rand::SeedableRng;
@@ -2070,6 +2255,7 @@ mod tests {
     use dpp::identity::identity_public_key::v1::IdentityPublicKeyV1;
     use dpp::identity::v0::IdentityV0;
     use dpp::platform_value::BinaryData;
+    use dpp::util::ml_dsa_65_ecdsa_p384;
     use dpp::version::PlatformVersion;
     use dpp::ProtocolError;
     use platform_encryption::KEY_EXCHANGE_ENTRY_LEN;
@@ -2079,8 +2265,8 @@ mod tests {
     const RECIPIENT_ID: [u8; 32] = [0x33; 32];
     const RECIPIENT_PRIVATE_KEY: [u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] =
         [0x44; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE];
-    const INITIATOR_PRIVATE_KEY: [u8; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE] =
-        [0x55; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
+    const INITIATOR_PRIVATE_KEY: [u8; ecdsa_p384::PRIVATE_KEY_SIZE] =
+        [0x55; ecdsa_p384::PRIVATE_KEY_SIZE];
     const RANDOMNESS: [u8; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE] =
         [0x77; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE];
     const INITIATOR_KEY_ID: KeyID = 2;
@@ -2161,6 +2347,37 @@ mod tests {
         }
     }
 
+    /// The signing cut-off proved at `height` with ECDSA P-384 not off: it refuses nothing.
+    fn not_off_at(height: u64) -> KeyExchangeSigningCutOff {
+        cut_off_of(EmergencySwitchStatus::default(), height)
+    }
+
+    /// The signing cut-off of a snapshot proved at `height` in which the `KeyTypeEcdsaP384`
+    /// switch stands at `status`.
+    fn cut_off_of(status: EmergencySwitchStatus, height: u64) -> KeyExchangeSigningCutOff {
+        cut_off_of_switch(EmergencySwitch::KeyTypeEcdsaP384, status, height)
+    }
+
+    /// The signing cut-off of a snapshot proved at `height` in which `switch` stands at
+    /// `status` and no other switch has one.
+    fn cut_off_of_switch(
+        switch: EmergencySwitch,
+        status: EmergencySwitchStatus,
+        height: u64,
+    ) -> KeyExchangeSigningCutOff {
+        let metadata = ResponseMetadata {
+            height,
+            protocol_version: PlatformVersion::latest().protocol_version,
+            ..Default::default()
+        };
+        let snapshot = EmergencySwitchSnapshot::new(
+            Some(EmergencySwitchStatuses([(switch, status)].into())),
+            &metadata,
+        )
+        .expect("a snapshot");
+        KeyExchangeSigningCutOff::from_snapshot(&snapshot)
+    }
+
     /// `sealed` as read back from the bucket it was written to.
     fn read(sealed: &SealedKeyExchange) -> KeyExchangeEntry {
         appended(&sealed.entry, sealed.bucket)
@@ -2193,6 +2410,7 @@ mod tests {
             match self.verify(
                 &keys_at(initiator, APPENDED_AT_HEIGHT),
                 &keys_at(recipient, APPENDED_AT_HEIGHT),
+                &not_off_at(APPENDED_AT_HEIGHT),
             )? {
                 KeyExchangeCheck::Verified(exchange) => Ok(exchange),
                 other => panic!("proved at the entry's height, yet {other:?}"),
@@ -2200,19 +2418,18 @@ mod tests {
         }
     }
 
-    /// Signs with the one composite key it holds, as a wallet's signer signs with an identity
-    /// key.
+    /// Signs with the one P-384 key it holds, as a wallet's signer signs with an identity key.
     #[derive(Debug)]
-    struct CompositeSigner([u8; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE]);
+    struct P384Signer([u8; ecdsa_p384::PRIVATE_KEY_SIZE]);
 
     #[async_trait::async_trait]
-    impl Signer<IdentityPublicKey> for CompositeSigner {
+    impl Signer<IdentityPublicKey> for P384Signer {
         async fn sign(
             &self,
             _key: &IdentityPublicKey,
             data: &[u8],
         ) -> Result<BinaryData, ProtocolError> {
-            ml_dsa_65_ecdsa_p384::sign(data, &self.0)
+            ecdsa_p384::sign(data, &self.0)
                 .map(BinaryData::new)
                 .map_err(|e| ProtocolError::Generic(e.to_string()))
         }
@@ -2278,31 +2495,28 @@ mod tests {
     fn initiator_key(disabled_at: Option<TimestampMillis>) -> IdentityPublicKey {
         key_v0(
             INITIATOR_KEY_ID,
-            KeyType::ML_DSA_65_ECDSA_P384,
+            KeyType::ECDSA_P384,
             Purpose::AUTHENTICATION,
-            SecurityLevel::HIGH,
+            SecurityLevel::MEDIUM,
             None,
-            ml_dsa_65_ecdsa_p384::public_key_from_private_key(&INITIATOR_PRIVATE_KEY)
-                .expect("a public key"),
+            ecdsa_p384::public_key_from_private_key(&INITIATOR_PRIVATE_KEY).expect("a public key"),
             disabled_at,
         )
     }
 
     /// The keys a new identity registers for key exchanges, as the role functions define them,
     /// are the keys the rules take: key 4 is the one an exchange is written to, key 5 the one
-    /// that signs. A composite MASTER key of the same type as key 5 (the new identity's key 0)
-    /// never signs an exchange, though it is in force: the rule takes HIGH and CRITICAL only.
+    /// that signs. The composite MASTER key (the new identity's key 0) never signs an exchange,
+    /// though it is in force and holds a P-384 half: the rule takes an `ECDSA_P384` key only.
     #[test]
     fn should_take_the_defined_key_exchange_keys_and_never_the_composite_master_key() {
-        let composite = ml_dsa_65_ecdsa_p384::public_key_from_private_key(&INITIATOR_PRIVATE_KEY)
-            .expect("a public key");
         let master = key_v0(
             0,
             KeyType::ML_DSA_65_ECDSA_P384,
             Purpose::AUTHENTICATION,
             SecurityLevel::MASTER,
             None,
-            composite.clone(),
+            ml_dsa_65_ecdsa_p384::public_key_from_private_key(&[0x55; 80]).expect("a public key"),
             None,
         );
         let recipient = key_exchange_recipient_public_key(
@@ -2310,7 +2524,10 @@ mod tests {
             ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(&[7u8; 112])
                 .expect("an encapsulation key"),
         );
-        let signing = key_exchange_signing_public_key(5, composite);
+        let signing = key_exchange_signing_public_key(
+            5,
+            ecdsa_p384::public_key_from_private_key(&INITIATOR_PRIVATE_KEY).expect("a public key"),
+        );
         assert_eq!(
             recipient.contract_bounds(),
             Some(&key_exchange_key_bounds())
@@ -2381,8 +2598,7 @@ mod tests {
         )
         .expect("prepared");
         let signature =
-            ml_dsa_65_ecdsa_p384::sign(prepared.signing_message(), &INITIATOR_PRIVATE_KEY)
-                .expect("signed");
+            ecdsa_p384::sign(prepared.signing_message(), &INITIATOR_PRIVATE_KEY).expect("signed");
         prepared.seal(&signature).expect("sealed")
     }
 
@@ -2404,6 +2620,10 @@ mod tests {
         let sealed = guide_entry();
         assert_eq!(sealed.bucket, 108);
         assert_eq!(sealed.entry.len(), KEY_EXCHANGE_ENTRY_LEN);
+        // The entry the SDK seals is the size the contract's type declares: the layout is
+        // `platform_encryption`'s and the size the contract's, and an append of another size
+        // is refused
+        assert_eq!(sealed.entry.len(), key_exchange::ENTRY_SIZE as usize);
         let expected = include_str!("key_exchange_entry_v1.hex").trim();
         assert_eq!(hex::encode(&sealed.entry), expected, "the entry");
         assert_eq!(
@@ -2469,9 +2689,8 @@ mod tests {
                 &[randomness; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE],
             )
             .expect("prepared");
-            let signature =
-                ml_dsa_65_ecdsa_p384::sign(prepared.signing_message(), &INITIATOR_PRIVATE_KEY)
-                    .expect("signed");
+            let signature = ecdsa_p384::sign(prepared.signing_message(), &INITIATOR_PRIVATE_KEY)
+                .expect("signed");
             prepared.seal(&signature).expect("sealed")
         };
         let first = sealed(0x77);
@@ -2489,7 +2708,7 @@ mod tests {
     }
 
     const GUIDE_ENTRY_SHA256: &str =
-        "36cd3a154bbc70219e4158c9efa7fada6f109b2c1517c68cfb16eff5757840b2";
+        "792868c7a8c42002db23fe127ffa5520b8376a22e2d8f96f726b6e2900f93c31";
     const GUIDE_SHARED_SECRET: &str =
         "df890bcc4bf27de883432d92c362298276f458ce4780a33321e1fc743237450f";
     const GUIDE_EXCHANGE_ID: &str =
@@ -2542,8 +2761,7 @@ mod tests {
         )
         .expect("prepared");
         let signature =
-            ml_dsa_65_ecdsa_p384::sign(to_second.signing_message(), &INITIATOR_PRIVATE_KEY)
-                .expect("signed");
+            ecdsa_p384::sign(to_second.signing_message(), &INITIATOR_PRIVATE_KEY).expect("signed");
         let sealed = to_second.seal(&signature).expect("sealed");
         let keys = |key: &IdentityPublicKey| {
             let of = |private_key: &[u8; 112]| {
@@ -2578,8 +2796,7 @@ mod tests {
         )
         .expect("prepared");
         let signature =
-            ml_dsa_65_ecdsa_p384::sign(to_first.signing_message(), &INITIATOR_PRIVATE_KEY)
-                .expect("signed");
+            ecdsa_p384::sign(to_first.signing_message(), &INITIATOR_PRIVATE_KEY).expect("signed");
         let sealed_to_first = to_first.seal(&signature).expect("sealed");
         let opened = open_as_recipient(&read(&sealed_to_first), &two_keys, keys)
             .expect("the older key opens it")
@@ -2613,6 +2830,7 @@ mod tests {
             match opened.verify(
                 &keys_at(&initiator(), initiator_at),
                 &keys_at(&recipient(), recipient_at),
+                &not_off_at(APPENDED_AT_HEIGHT),
             ) {
                 Ok(KeyExchangeCheck::NotYetProvable {
                     identity,
@@ -2634,13 +2852,18 @@ mod tests {
             opened.verify(
                 &keys_at(&disabled, before),
                 &keys_at(&recipient(), APPENDED_AT_HEIGHT),
+                &not_off_at(APPENDED_AT_HEIGHT),
             ),
             Ok(KeyExchangeCheck::NotYetProvable { .. })
         ));
         for at in [APPENDED_AT_HEIGHT, APPENDED_AT_HEIGHT + 5] {
             assert!(
                 matches!(
-                    opened.verify(&keys_at(&initiator(), at), &keys_at(&recipient(), at),),
+                    opened.verify(
+                        &keys_at(&initiator(), at),
+                        &keys_at(&recipient(), at),
+                        &not_off_at(APPENDED_AT_HEIGHT),
+                    ),
                     Ok(KeyExchangeCheck::Verified(_))
                 ),
                 "proved at {at}"
@@ -2651,9 +2874,284 @@ mod tests {
             opened.verify(
                 &missing,
                 &keys_at(&recipient(), APPENDED_AT_HEIGHT),
+                &not_off_at(APPENDED_AT_HEIGHT),
             ),
             Err(KeyExchangeError::IdentityNotFound(id)) if id == Identifier::new(INITIATOR_ID)
         ));
+    }
+
+    /// The status of the `KeyTypeEcdsaP384` switch that three quarters of the evonodes turned
+    /// off in a block of time `off_since_ms`.
+    fn off_since(off_since_ms: TimestampMillis) -> EmergencySwitchStatus {
+        let off = EmergencySwitchStatus::default()
+            .advance(3, 4, off_since_ms, PlatformVersion::latest())
+            .expect("advances");
+        assert_eq!(off.off_since_ms(), Some(off_since_ms));
+        off
+    }
+
+    /// An entry appended at or after the time ECDSA P-384 was turned off is refused, for good,
+    /// whatever block the switch was proved at and whatever its keys and signature show. One
+    /// appended before that time stays verified: its block time proves it was signed while
+    /// P-384 held.
+    #[test]
+    fn should_refuse_an_entry_appended_once_ecdsa_p384_is_off() {
+        let sealed = guide_entry();
+        let opened =
+            open_key_exchange_as_initiator(&read(&sealed), &RECOVERY_SECRET).expect("it opens");
+        let check = |off_since_ms: TimestampMillis, proved_at_height: u64| {
+            opened.verify(
+                &keys_at(&initiator(), APPENDED_AT_HEIGHT),
+                &keys_at(&recipient(), APPENDED_AT_HEIGHT),
+                &cut_off_of(off_since(off_since_ms), proved_at_height),
+            )
+        };
+        // Off in the entry's own block, or in an earlier one. A proof of a block before the
+        // entry's decides it too: off is latched.
+        for off_since_ms in [APPENDED_AT, APPENDED_AT - 1] {
+            for proved_at_height in [APPENDED_AT_HEIGHT - 1, APPENDED_AT_HEIGHT + 7] {
+                let refused = check(off_since_ms, proved_at_height)
+                    .map(|_| ())
+                    .expect_err("appended once P-384 was off");
+                assert_eq!(
+                    refused,
+                    KeyExchangeError::SignedAfterCutOff {
+                        block_time_ms: APPENDED_AT,
+                        off_since_ms,
+                    }
+                );
+                assert!(!refused.is_callers_own_failure(), "final");
+            }
+        }
+        // Off in a later block: the entry was appended while P-384 held.
+        assert!(matches!(
+            check(APPENDED_AT + 1, APPENDED_AT_HEIGHT + 7),
+            Ok(KeyExchangeCheck::Verified(_))
+        ));
+
+        // The cut-off refuses before either identity is looked at, so it needs neither proved.
+        let missing = ProvedKeys::absent(Identifier::new(INITIATOR_ID), APPENDED_AT_HEIGHT - 1);
+        assert!(matches!(
+            opened.verify(
+                &missing,
+                &keys_at(&recipient(), APPENDED_AT_HEIGHT - 1),
+                &cut_off_of(off_since(APPENDED_AT), APPENDED_AT_HEIGHT),
+            ),
+            Err(KeyExchangeError::SignedAfterCutOff { .. })
+        ));
+    }
+
+    /// A cut-off proved, with P-384 not off, at a block before the one that appended the entry
+    /// says nothing of that block: the entry is not judged, even where its keys would refuse
+    /// it. Proved at the entry's block or after, it is judged.
+    #[test]
+    fn should_defer_until_the_cut_off_is_proved_at_the_entry_height() {
+        let sealed = guide_entry();
+        let opened =
+            open_key_exchange_as_initiator(&read(&sealed), &RECOVERY_SECRET).expect("it opens");
+        let before = APPENDED_AT_HEIGHT - 1;
+        let disabled = identity(INITIATOR_ID, vec![initiator_key(Some(APPENDED_AT - 1))]);
+        for initiator in [initiator(), disabled] {
+            match opened.verify(
+                &keys_at(&initiator, APPENDED_AT_HEIGHT),
+                &keys_at(&recipient(), APPENDED_AT_HEIGHT),
+                &not_off_at(before),
+            ) {
+                Ok(KeyExchangeCheck::SigningCutOffNotYetProvable {
+                    entry_height,
+                    proved_at_height,
+                }) => assert_eq!(
+                    (entry_height, proved_at_height),
+                    (APPENDED_AT_HEIGHT, before)
+                ),
+                other => panic!("expected a deferral, got {other:?}"),
+            }
+        }
+        for at in [APPENDED_AT_HEIGHT, APPENDED_AT_HEIGHT + 5] {
+            assert!(
+                matches!(
+                    opened.verify(
+                        &keys_at(&initiator(), APPENDED_AT_HEIGHT),
+                        &keys_at(&recipient(), APPENDED_AT_HEIGHT),
+                        &not_off_at(at),
+                    ),
+                    Ok(KeyExchangeCheck::Verified(_))
+                ),
+                "proved at {at}"
+            );
+        }
+        assert_eq!(not_off_at(before).decides_up_to_height(), before);
+        assert_eq!(
+            cut_off_of(off_since(APPENDED_AT), before).decides_up_to_height(),
+            u64::MAX
+        );
+    }
+
+    /// The cut-off settles an entry before its identities are looked up: with none fetched,
+    /// an entry appended once P-384 was off is refused and one past a cut-off that is not off
+    /// is deferred, where an entry the cut-off does not settle is the caller's own failure.
+    #[test]
+    fn should_judge_the_cut_off_before_the_fetched_identities() {
+        let sealed = guide_entry();
+        let opened =
+            open_key_exchange_as_initiator(&read(&sealed), &RECOVERY_SECRET).expect("it opens");
+        let none_fetched = BTreeMap::new();
+
+        let off = cut_off_of(off_since(APPENDED_AT), APPENDED_AT_HEIGHT);
+        assert!(matches!(
+            opened.verify_fetched(&none_fetched, &off),
+            Err(KeyExchangeError::SignedAfterCutOff { .. })
+        ));
+        assert!(matches!(
+            opened.check_signing_cut_off(&off),
+            Err(KeyExchangeError::SignedAfterCutOff { .. })
+        ));
+
+        let behind = not_off_at(APPENDED_AT_HEIGHT - 1);
+        assert!(matches!(
+            opened.verify_fetched(&none_fetched, &behind),
+            Ok(KeyExchangeCheck::SigningCutOffNotYetProvable { .. })
+        ));
+        assert!(matches!(
+            opened.check_signing_cut_off(&behind),
+            Ok(Some(KeyExchangeCheck::SigningCutOffNotYetProvable { .. }))
+        ));
+
+        let current = not_off_at(APPENDED_AT_HEIGHT);
+        assert!(matches!(opened.check_signing_cut_off(&current), Ok(None)));
+        let missing = opened
+            .verify_fetched(&none_fetched, &current)
+            .map(|_| ())
+            .expect_err("no identity was fetched");
+        assert!(missing.is_callers_own_failure(), "{missing:?}");
+    }
+
+    /// Only the `KeyTypeEcdsaP384` switch of a snapshot sets the cut-off: another switch that
+    /// is off leaves it not off.
+    #[test]
+    fn should_take_the_cut_off_from_the_ecdsa_p384_switch_alone() {
+        let other = cut_off_of_switch(
+            EmergencySwitch::KeyTypeMlDsa65,
+            off_since(APPENDED_AT),
+            APPENDED_AT_HEIGHT,
+        );
+        assert_eq!(other.off_since_ms(), None);
+        assert_eq!(other.proved_at_height(), APPENDED_AT_HEIGHT);
+        let own = cut_off_of(off_since(APPENDED_AT), APPENDED_AT_HEIGHT);
+        assert_eq!(own.off_since_ms(), Some(APPENDED_AT));
+    }
+
+    /// A pause of the switch refuses nothing: an entry appended while it runs is verified.
+    #[test]
+    fn should_keep_an_entry_appended_during_a_pause_of_ecdsa_p384() {
+        let sealed = guide_entry();
+        let opened =
+            open_key_exchange_as_initiator(&read(&sealed), &RECOVERY_SECRET).expect("it opens");
+        let paused = EmergencySwitchStatus::default()
+            .advance(1, 4, APPENDED_AT - 1, PlatformVersion::latest())
+            .expect("advances");
+        assert!(paused.is_paused_at(APPENDED_AT));
+        assert!(!paused.is_off());
+        assert!(matches!(
+            opened.verify(
+                &keys_at(&initiator(), APPENDED_AT_HEIGHT),
+                &keys_at(&recipient(), APPENDED_AT_HEIGHT),
+                &cut_off_of(paused, APPENDED_AT_HEIGHT),
+            ),
+            Ok(KeyExchangeCheck::Verified(_))
+        ));
+    }
+
+    /// The cut-off is read from the `KeyTypeEcdsaP384` switch of a proved read of the switches,
+    /// with the height of the block that answered: off when that switch is, whatever another
+    /// switch shows, and not off when it has no stored status.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_read_the_cut_off_from_the_ecdsa_p384_switch() {
+        use crate::platform::emergency_switches::EmergencySwitchStatusesQuery;
+
+        for (statuses, off_since_ms) in [
+            (
+                vec![(EmergencySwitch::KeyTypeEcdsaP384, off_since(APPENDED_AT))],
+                Some(APPENDED_AT),
+            ),
+            (
+                vec![(EmergencySwitch::KeyTypeMlDsa65, off_since(APPENDED_AT))],
+                None,
+            ),
+            (vec![], None),
+        ] {
+            let mut sdk: Sdk = crate::SdkBuilder::new_mock()
+                .with_version(PlatformVersion::latest())
+                .build()
+                .expect("a mock sdk");
+            sdk.mock()
+                .set_response_protocol_version(PlatformVersion::latest().protocol_version)
+                .set_response_height(APPENDED_AT_HEIGHT + 3)
+                .set_response_time_ms(APPENDED_AT + 9);
+            sdk.mock()
+                .expect_fetch(
+                    EmergencySwitchStatusesQuery,
+                    Some(EmergencySwitchStatuses(statuses.into_iter().collect())),
+                )
+                .await
+                .expect("the expectation is set");
+            let cut_off = sdk
+                .fetch_key_exchange_signing_cut_off()
+                .await
+                .expect("the switches are read");
+            assert_eq!(cut_off.off_since_ms(), off_since_ms);
+            assert_eq!(cut_off.proved_at_height(), APPENDED_AT_HEIGHT + 3);
+            assert_eq!(sdk.last_seen_height(), APPENDED_AT_HEIGHT + 3);
+        }
+
+        // A later read served from an older block, where the switch was not off yet, does not
+        // undo what this SDK has seen: the cut-off stays off, at the later block.
+        let mut sdk: Sdk = crate::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("a mock sdk");
+        let off: EmergencySwitchStatuses = EmergencySwitchStatuses(
+            [(EmergencySwitch::KeyTypeEcdsaP384, off_since(APPENDED_AT))].into(),
+        );
+        for (height, statuses, expected) in [
+            (APPENDED_AT_HEIGHT, Some(off), Some(APPENDED_AT)),
+            (APPENDED_AT_HEIGHT - 1, None, Some(APPENDED_AT)),
+        ] {
+            sdk.mock()
+                .set_response_protocol_version(PlatformVersion::latest().protocol_version)
+                .set_response_height(height)
+                .set_response_time_ms(APPENDED_AT);
+            sdk.mock()
+                .remove_fetch_expectation::<EmergencySwitchStatuses, _>(
+                    EmergencySwitchStatusesQuery,
+                )
+                .await;
+            sdk.mock()
+                .expect_fetch(EmergencySwitchStatusesQuery, statuses)
+                .await
+                .expect("the expectation is set");
+            let cut_off = sdk
+                .fetch_key_exchange_signing_cut_off()
+                .await
+                .expect("the switches are read");
+            assert_eq!(cut_off.off_since_ms(), expected, "read at {height}");
+            assert_eq!(cut_off.proved_at_height(), APPENDED_AT_HEIGHT);
+        }
+
+        // Below protocol version 16 nothing is read
+        let before: Sdk = crate::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::get(15).expect("protocol version 15"))
+            .build()
+            .expect("a mock sdk");
+        let refused = before.fetch_key_exchange_signing_cut_off().await;
+        assert!(
+            matches!(
+                refused,
+                Err(Error::ProtocolVersionNotActive { required: 16, .. })
+            ),
+            "{refused:?}"
+        );
     }
 
     /// The initiator reads back an exchange it wrote with its recovery secret alone; another
@@ -2729,14 +3227,21 @@ mod tests {
                 })],
             )
         };
-        assert!(
-            verify(&expiring(APPENDED_AT + 1), &recipient()).is_ok(),
-            "expires after"
-        );
-        assert!(
-            verify(&expiring(APPENDED_AT), &recipient()).is_err(),
-            "expires at the append time"
-        );
+        // A signing key with an expiry signs no exchange, in force at the append time or not:
+        // an exchange outlasts the key that signed it
+        for expires_at in [APPENDED_AT, APPENDED_AT + 1, u64::MAX] {
+            assert!(
+                matches!(
+                    verify(&expiring(expires_at), &recipient()),
+                    Err(KeyExchangeError::UnusableKey { .. })
+                ),
+                "expires at {expires_at}"
+            );
+            assert!(
+                key_exchange_initiator_keys(&expiring(expires_at), APPENDED_AT - 1).is_empty(),
+                "expires at {expires_at}"
+            );
+        }
     }
 
     /// The entry must name the bucket it was read from, the identities given, and the key that
@@ -2779,15 +3284,15 @@ mod tests {
             Err(KeyExchangeError::OtherRecipientKey { .. })
         ));
 
-        // The same entry under another composite key of the initiator: the signature is
-        // checked against the key the entry names
+        // The same entry under another P-384 key of the initiator: the signature is checked
+        // against the key the entry names
         let other_key = key_v0(
             INITIATOR_KEY_ID,
-            KeyType::ML_DSA_65_ECDSA_P384,
+            KeyType::ECDSA_P384,
             Purpose::AUTHENTICATION,
-            SecurityLevel::HIGH,
+            SecurityLevel::MEDIUM,
             None,
-            ml_dsa_65_ecdsa_p384::public_key_from_private_key(&[0x56; 80]).expect("a key"),
+            ecdsa_p384::public_key_from_private_key(&[0x56; 48]).expect("a key"),
             None,
         );
         assert!(matches!(
@@ -2795,7 +3300,7 @@ mod tests {
             Err(KeyExchangeError::Signature(_))
         ));
 
-        for at in [0usize, 1, 1137, 1138, 1185, 1186, 5119] {
+        for at in [0usize, 1, 1137, 1138, 1185, 1186, 1370] {
             let mut tampered = sealed.entry.clone();
             tampered[at] ^= 1;
             let tampered = appended(&tampered, 108);
@@ -2836,8 +3341,9 @@ mod tests {
             .map(|_| ())
         };
         assert!(prepare(&initiator(), &recipient()).is_ok());
-        let composite = ml_dsa_65_ecdsa_p384::public_key_from_private_key(&INITIATOR_PRIVATE_KEY)
-            .expect("a key");
+        let p384 = ecdsa_p384::public_key_from_private_key(&INITIATOR_PRIVATE_KEY).expect("a key");
+        let composite =
+            ml_dsa_65_ecdsa_p384::public_key_from_private_key(&[0x55; 80]).expect("a key");
         let signer_with =
             |key_type, purpose, level, bounds: Option<ContractBounds>, data: Vec<u8>| {
                 identity(
@@ -2858,53 +3364,73 @@ mod tests {
                 signer_with(
                     KeyType::ECDSA_SECP256K1,
                     Purpose::AUTHENTICATION,
-                    SecurityLevel::HIGH,
+                    SecurityLevel::MEDIUM,
                     None,
                     vec![2; 33],
                 ),
-                "a classical key",
-            ),
-            (
-                signer_with(
-                    KeyType::ML_DSA_65_ECDSA_P384,
-                    Purpose::AUTHENTICATION,
-                    SecurityLevel::MASTER,
-                    None,
-                    composite.clone(),
-                ),
-                "a MASTER key",
-            ),
-            (
-                signer_with(
-                    KeyType::ML_DSA_65_ECDSA_P384,
-                    Purpose::AUTHENTICATION,
-                    SecurityLevel::MEDIUM,
-                    None,
-                    composite.clone(),
-                ),
-                "a MEDIUM key",
+                "a key on another curve",
             ),
             (
                 signer_with(
                     KeyType::ML_DSA_65_ECDSA_P384,
                     Purpose::AUTHENTICATION,
                     SecurityLevel::HIGH,
+                    None,
+                    composite,
+                ),
+                "a composite key, whose signature the entry has no room for",
+            ),
+            (
+                signer_with(
+                    KeyType::ECDSA_P384,
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::HIGH,
+                    None,
+                    p384.clone(),
+                ),
+                "a HIGH key, which Platform takes only as a temporary key",
+            ),
+            (
+                signer_with(
+                    KeyType::ECDSA_P384,
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::CRITICAL,
+                    None,
+                    p384.clone(),
+                ),
+                "a CRITICAL key, which Platform takes only as a temporary key",
+            ),
+            (
+                signer_with(
+                    KeyType::ECDSA_P384,
+                    Purpose::ENCRYPTION,
+                    SecurityLevel::MEDIUM,
+                    None,
+                    p384.clone(),
+                ),
+                "a key that is not an AUTHENTICATION key",
+            ),
+            (
+                signer_with(
+                    KeyType::ECDSA_P384,
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::MEDIUM,
                     Some(ContractBounds::SingleContract {
                         id: Identifier::new([9; 32]),
                     }),
-                    composite.clone(),
+                    p384.clone(),
                 ),
                 "a key bound to another contract",
             ),
             (
                 signer_with(
-                    KeyType::ML_DSA_65_ECDSA_P384,
+                    KeyType::ECDSA_P384,
                     Purpose::AUTHENTICATION,
-                    SecurityLevel::HIGH,
+                    SecurityLevel::MEDIUM,
                     Some(ContractBounds::ContractGroup {
                         id: Identifier::new([9; 32]),
                     }),
-                    composite.clone(),
+                    p384.clone(),
                 ),
                 "a key bound to a contract group",
             ),
@@ -2918,17 +3444,17 @@ mod tests {
             );
         }
         let bound_to_contract = signer_with(
-            KeyType::ML_DSA_65_ECDSA_P384,
+            KeyType::ECDSA_P384,
             Purpose::AUTHENTICATION,
-            SecurityLevel::CRITICAL,
+            SecurityLevel::MEDIUM,
             Some(ContractBounds::SingleContract {
                 id: key_exchange_contract::ID,
             }),
-            composite,
+            p384,
         );
         assert!(
             prepare(&bound_to_contract, &recipient()).is_ok(),
-            "CRITICAL, bound to the contract"
+            "bound to the contract"
         );
 
         let unbound_recipient = identity(
@@ -3010,12 +3536,12 @@ mod tests {
             .expect("prepared")
         };
         let sealed = prepare()
-            .sign_and_seal(&CompositeSigner(INITIATOR_PRIVATE_KEY))
+            .sign_and_seal(&P384Signer(INITIATOR_PRIVATE_KEY))
             .await
             .expect("sealed");
         assert_eq!(sealed.bucket, 108);
         assert!(matches!(
-            prepare().sign_and_seal(&CompositeSigner([0x56; 80])).await,
+            prepare().sign_and_seal(&P384Signer([0x56; 48])).await,
             Err(KeyExchangeError::Signature(_))
         ));
     }
@@ -3087,6 +3613,7 @@ mod tests {
                 .verify(
                     &keys_at(&disabled, entry.block_height),
                     &keys_at(&recipient(), entry.block_height),
+                    &not_off_at(entry.block_height),
                 )
                 .map(|check| matches!(check, KeyExchangeCheck::Verified(_)))
         };
@@ -3495,7 +4022,7 @@ mod tests {
             .await
             .expect("the named keys are read");
         assert!(matches!(
-            opened.verify_fetched(&fetched),
+            opened.verify_fetched(&fetched, &not_off_at(APPENDED_AT_HEIGHT)),
             Ok(KeyExchangeCheck::Verified(_))
         ));
 
@@ -3506,7 +4033,7 @@ mod tests {
             .await
             .expect("the named keys are read");
         let refused = opened
-            .verify_fetched(&fetched)
+            .verify_fetched(&fetched, &not_off_at(APPENDED_AT_HEIGHT))
             .map(|_| ())
             .expect_err("the key is proved absent");
         assert!(
@@ -3609,6 +4136,7 @@ mod tests {
             .verify(
                 &initiator_read(vec![(7, Some(initiator_key(None)))]),
                 &recipient_keys,
+                &not_off_at(APPENDED_AT_HEIGHT),
             )
             .map(|_| ())
             .expect_err("key 2 was not read");
@@ -3625,6 +4153,7 @@ mod tests {
             .verify(
                 &initiator_read(vec![(INITIATOR_KEY_ID, None)]),
                 &recipient_keys,
+                &not_off_at(APPENDED_AT_HEIGHT),
             )
             .map(|_| ())
             .expect_err("key 2 is proved absent");
@@ -3638,6 +4167,7 @@ mod tests {
             opened.verify(
                 &initiator_read(vec![(INITIATOR_KEY_ID, Some(initiator_key(None)))]),
                 &recipient_keys,
+                &not_off_at(APPENDED_AT_HEIGHT),
             ),
             Ok(KeyExchangeCheck::Verified(_))
         ));
@@ -3653,7 +4183,11 @@ mod tests {
         assert_eq!(covering_7.key(INITIATOR_KEY_ID), ProvedKey::NotRead);
         assert_eq!(covering_7.key(7), ProvedKey::Absent);
         assert!(matches!(
-            opened.verify(&covering_7, &recipient_keys),
+            opened.verify(
+                &covering_7,
+                &recipient_keys,
+                &not_off_at(APPENDED_AT_HEIGHT)
+            ),
             Err(KeyExchangeError::KeyNotRead { .. })
         ));
     }
@@ -3685,7 +4219,7 @@ mod tests {
             keys_at(&recipient(), APPENDED_AT_HEIGHT),
         )]);
         let missing = opened
-            .verify_fetched(&only_recipient)
+            .verify_fetched(&only_recipient, &not_off_at(APPENDED_AT_HEIGHT))
             .map(|_| ())
             .expect_err("the initiator was not fetched");
         assert!(matches!(missing, KeyExchangeError::OtherParties { .. }));
@@ -3843,8 +4377,7 @@ mod tests {
         assert_eq!(sealed.get(), 1);
         assert_eq!(prepared.bucket(), 108);
         let signature =
-            ml_dsa_65_ecdsa_p384::sign(prepared.signing_message(), &INITIATOR_PRIVATE_KEY)
-                .expect("signed");
+            ecdsa_p384::sign(prepared.signing_message(), &INITIATOR_PRIVATE_KEY).expect("signed");
         let entry = prepared.seal(&signature).expect("sealed").entry;
         assert_eq!(
             hex::encode(sha256::Hash::hash(&entry).to_byte_array()),

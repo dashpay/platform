@@ -23,6 +23,7 @@ use crate::contested_resource::parse_index_values_json;
 use crate::sdk::SDKWrapper;
 use crate::types::{FFINetwork, SDKHandle, SignerHandle};
 use crate::voting::masternode_vote::MasternodeVoter;
+use crate::wait_result::{with_wait_result, WaitEvidence};
 use crate::{DashSDKResult, FFIError};
 use dash_sdk::dpp::identity::signer::Signer;
 use dash_sdk::dpp::platform_value::{Identifier, Value};
@@ -123,8 +124,8 @@ pub enum ContestedResourceVoteChoiceFFI {
 ///   readable bytes for the duration of the call.
 /// - All pointers must reference readable memory; passing dangling or
 ///   misaligned pointers is undefined behavior.
-#[no_mangle]
 #[allow(clippy::too_many_arguments)]
+#[no_mangle]
 pub unsafe extern "C" fn dash_sdk_contested_resource_cast_vote(
     sdk_handle: *const SDKHandle,
     contract_id: *const c_char,
@@ -137,6 +138,74 @@ pub unsafe extern "C" fn dash_sdk_contested_resource_cast_vote(
     voting_private_key: *const u8,
     network: FFINetwork,
 ) -> DashSDKResult {
+    contested_resource_cast_vote(
+        sdk_handle,
+        contract_id,
+        document_type_name,
+        index_name,
+        index_values_json,
+        vote_choice,
+        contender_identity_id,
+        voter_pro_tx_hash,
+        voting_private_key,
+        network,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_contested_resource_cast_vote`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// # Safety
+/// - As for [`dash_sdk_contested_resource_cast_vote`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_contested_resource_cast_vote_with_wait_result(
+    sdk_handle: *const SDKHandle,
+    contract_id: *const c_char,
+    document_type_name: *const c_char,
+    index_name: *const c_char,
+    index_values_json: *const c_char,
+    vote_choice: u8,
+    contender_identity_id: *const c_char,
+    voter_pro_tx_hash: *const u8,
+    voting_private_key: *const u8,
+    network: FFINetwork,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        contested_resource_cast_vote(
+            sdk_handle,
+            contract_id,
+            document_type_name,
+            index_name,
+            index_values_json,
+            vote_choice,
+            contender_identity_id,
+            voter_pro_tx_hash,
+            voting_private_key,
+            network,
+            evidence,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn contested_resource_cast_vote(
+    sdk_handle: *const SDKHandle,
+    contract_id: *const c_char,
+    document_type_name: *const c_char,
+    index_name: *const c_char,
+    index_values_json: *const c_char,
+    vote_choice: u8,
+    contender_identity_id: *const c_char,
+    voter_pro_tx_hash: *const u8,
+    voting_private_key: *const u8,
+    network: FFINetwork,
+    evidence: &mut WaitEvidence,
+) -> DashSDKResult {
     match cast_vote_inner(
         sdk_handle,
         contract_id,
@@ -145,6 +214,7 @@ pub unsafe extern "C" fn dash_sdk_contested_resource_cast_vote(
         index_values_json,
         vote_choice,
         contender_identity_id,
+        evidence,
         || MasternodeVoter::from_raw(voter_pro_tx_hash, voting_private_key, network),
     ) {
         Ok(()) => DashSDKResult::success(std::ptr::null_mut()),
@@ -191,8 +261,8 @@ pub unsafe extern "C" fn dash_sdk_contested_resource_cast_vote(
 /// - `voter_pro_tx_hash` must point to 32 readable bytes and `voting_address`
 ///   to 20 readable bytes for the duration of the call.
 /// - `signer_handle` must be a valid signer handle that outlives the call.
-#[no_mangle]
 #[allow(clippy::too_many_arguments)]
+#[no_mangle]
 pub unsafe extern "C" fn dash_sdk_contested_resource_cast_vote_with_signer(
     sdk_handle: *const SDKHandle,
     contract_id: *const c_char,
@@ -205,6 +275,74 @@ pub unsafe extern "C" fn dash_sdk_contested_resource_cast_vote_with_signer(
     voting_address: *const u8,
     signer_handle: *const SignerHandle,
 ) -> DashSDKResult {
+    contested_resource_cast_vote_with_signer(
+        sdk_handle,
+        contract_id,
+        document_type_name,
+        index_name,
+        index_values_json,
+        vote_choice,
+        contender_identity_id,
+        voter_pro_tx_hash,
+        voting_address,
+        signer_handle,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_contested_resource_cast_vote_with_signer`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// # Safety
+/// - As for [`dash_sdk_contested_resource_cast_vote_with_signer`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_contested_resource_cast_vote_with_signer_with_wait_result(
+    sdk_handle: *const SDKHandle,
+    contract_id: *const c_char,
+    document_type_name: *const c_char,
+    index_name: *const c_char,
+    index_values_json: *const c_char,
+    vote_choice: u8,
+    contender_identity_id: *const c_char,
+    voter_pro_tx_hash: *const u8,
+    voting_address: *const u8,
+    signer_handle: *const SignerHandle,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        contested_resource_cast_vote_with_signer(
+            sdk_handle,
+            contract_id,
+            document_type_name,
+            index_name,
+            index_values_json,
+            vote_choice,
+            contender_identity_id,
+            voter_pro_tx_hash,
+            voting_address,
+            signer_handle,
+            evidence,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn contested_resource_cast_vote_with_signer(
+    sdk_handle: *const SDKHandle,
+    contract_id: *const c_char,
+    document_type_name: *const c_char,
+    index_name: *const c_char,
+    index_values_json: *const c_char,
+    vote_choice: u8,
+    contender_identity_id: *const c_char,
+    voter_pro_tx_hash: *const u8,
+    voting_address: *const u8,
+    signer_handle: *const SignerHandle,
+    evidence: &mut WaitEvidence,
+) -> DashSDKResult {
     match cast_vote_inner(
         sdk_handle,
         contract_id,
@@ -213,6 +351,7 @@ pub unsafe extern "C" fn dash_sdk_contested_resource_cast_vote_with_signer(
         index_values_json,
         vote_choice,
         contender_identity_id,
+        evidence,
         || MasternodeVoter::from_signer_handle(voter_pro_tx_hash, voting_address, signer_handle),
     ) {
         Ok(()) => DashSDKResult::success(std::ptr::null_mut()),
@@ -233,6 +372,7 @@ unsafe fn cast_vote_inner<S, F>(
     index_values_json: *const c_char,
     vote_choice: u8,
     contender_identity_id: *const c_char,
+    evidence: &mut WaitEvidence,
     read_voter: F,
 ) -> Result<(), FFIError>
 where
@@ -272,7 +412,7 @@ where
     let wrapper = &*(sdk_handle as *const SDKWrapper);
     wrapper
         .runtime
-        .block_on(voter.put_vote(&wrapper.sdk, &vote))
+        .block_on(voter.put_vote(&wrapper.sdk, &vote, evidence))
 }
 
 /// The contested-resource [`Vote`] the vote arguments of

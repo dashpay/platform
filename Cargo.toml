@@ -40,6 +40,7 @@ members = [
     "packages/dash-platform-queries",
     "packages/rs-sdk",
     "packages/rs-sdk-address-scan-tests",
+    "packages/rs-platform-wallet-admission-tests",
     "packages/strategy-tests",
     "packages/simple-signer",
     "packages/rs-json-schema-compatibility-validator",

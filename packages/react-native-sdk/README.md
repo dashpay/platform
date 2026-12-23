@@ -28,9 +28,8 @@ so far:
   Release APK built without R8): all 42 calls, every event, a JavaScript
   reload, `closeManager` while a sync runs, the error fields, both
   `androidKeySecurityPolicy` values, and calls on a locked device. A Release
-  build with R8 on needs a keep rule (see
-  [Android: R8 minification](#android-r8-minification), tracked in
-  [#7197](https://github.com/dashpay/platform/issues/7197)).
+  build with R8 on has not been run live since the Kotlin SDK gained the keep
+  rule it needs (see [Android: R8 minification](#android-r8-minification)).
 - **iOS: built, not run yet.** Debug and Release build for the iOS
   Simulator, with static libraries and with both `use_frameworks!` linkages;
   a Debug build with `:static` linkage needs React Native built from source
@@ -147,19 +146,9 @@ them instead. See `packages/kotlin-sdk/sdk/src/main/res/xml/`.
 
 ### Android: R8 minification
 
-The Kotlin SDK's library does not ship a keep rule for the DataStore classes
-its secret store uses yet
-([#7197](https://github.com/dashpay/platform/issues/7197)). With R8 on
-(`minifyEnabled = true`), R8 renames their fields, and `createWallet` and
-every mnemonic read fail. Until a release of `org.dashj:dash-sdk-android`
-ships the rule, a host that minifies adds it to its own ProGuard rules
-(`android/app/proguard-rules.pro`):
-
-```proguard
--keepclassmembers class * extends androidx.datastore.preferences.protobuf.GeneratedMessageLite {
-    <fields>;
-}
-```
+From version 5.2.0 the Kotlin SDK's library ships the keep rules a host that
+minifies (`minifyEnabled = true`) needs, including the one for the DataStore
+classes its secret store uses. The host adds none of its own.
 
 ### Android: `androidKeySecurityPolicy`
 
@@ -541,12 +530,12 @@ DashPay syncs. Their events (`spvProgress`, `spvTip`,
 `platformAddressSyncWalletResult`, `platformAddressSyncCompleted`; see
 `SyncEvent`) come from the native module `DashSdkSync`, which forwards a
 manager's events from the first call of `sync.ts` that names that manager.
-`resetPlatformAddressSyncState` and `clearShielded` reset what the SDK holds
-in memory and leave the SDK's stored rows as they are: both SDKs leave those
-to the host, and this package never writes the SDKs' stores (on Android the
-Kotlin SDK forgets the stored post-quantum addresses' proven state in its own
-`PlatformBalanceSyncService.clearLocalState`, which this package does not
-call). The Platform address sync events and `syncPlatformAddressNow`'s result
+`resyncWallet` is the recovery for a wallet whose synced data is wrong or
+stuck: it reads the chain again and deletes nothing.
+`resetPlatformAddressSyncState` resets what the SDK holds in memory and leaves
+the SDK's stored rows as they are: both SDKs leave those to the host, and this
+package never writes the SDKs' stores.
+The Platform address sync events and `syncPlatformAddressNow`'s result
 carry a pass id: after a reset, drop every event whose id is below the one
 `syncPlatformAddressNow` resolved, which came from a pass that began before
 the reset.
@@ -806,18 +795,10 @@ On iOS:
   elsewhere.
 - **Devnets, regtest and explicit DAPI addresses.** The Swift SDK takes no
   DAPI configuration at construction yet.
-- **Stored-key masternode votes on Android, from React Native alone.** The
-  Kotlin SDK signs a masternode vote only with a voting key recorded on the
-  loaded identity's stored row. `storeMasternodeKey` stores a voting key on
-  Android only for an identity whose row is already stored on the manager's
-  network (`MasternodeVotingKeyStore.storeIfAbsent`), and rejects otherwise.
-  The Kotlin SDK call that writes the row of a loaded masternode identity
-  with its voting key (`MasternodeVotingKeyStore.storeLoadedIdentity`) has
-  no call in this package yet, so on Android the stored-key votes of
-  `voting.ts` sign only for rows the host app stored natively. On iOS a
-  React Native host can load the masternode, store its voting key with
-  `storeMasternodeKey` and vote. Owner and payout keys are stored on iOS
-  only.
+- **A masternode's owner and payout keys on Android.** The Kotlin SDK has
+  no slot for them, so `storeMasternodeKey('owner' | 'payout')` rejects on
+  Android and stores them on iOS only. Stored-key votes need only the voting
+  key, which `loadAndStoreMasternodeIdentity` stores on both platforms.
 - Contacts for identities created at protocol version 16 need the
   post-quantum contact flow, which is not built in the SDKs yet (see
   [Contacts](https://github.com/dashpay/platform/blob/v5.2-dev/book/src/dashpay/contacts.md#protocol-version-16)).

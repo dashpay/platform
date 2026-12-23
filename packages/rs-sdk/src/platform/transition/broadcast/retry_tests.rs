@@ -10,7 +10,7 @@ use crate::SdkBuilder;
 use dapi_grpc::mock::Mockable;
 #[cfg(feature = "mocks")]
 use dapi_grpc::platform::v0::wait_for_state_transition_result_request::{
-    Version, WaitForStateTransitionResultRequestV0,
+    Version, WaitForStateTransitionResultRequestV0, WaitForStateTransitionResultRequestV1,
 };
 #[cfg(feature = "mocks")]
 use dapi_grpc::platform::v0::WaitForStateTransitionResultRequest;
@@ -692,13 +692,26 @@ async fn expect_wait_for_bytes(
     sdk: &Sdk,
     sent_bytes: &[u8],
 ) -> WaitForStateTransitionResultRequest {
-    let wait = WaitForStateTransitionResultRequest {
-        version: Some(Version::V0(WaitForStateTransitionResultRequestV0 {
-            state_transition_hash: hash_single(sent_bytes).to_vec(),
-            prove: true,
-            request_user_balance: false,
-            prove_state_before_block: false,
-        })),
+    let state_transition_hash = hash_single(sent_bytes).to_vec();
+    // From protocol version 16 every wait is version 1 and asks for the state before the block
+    let wait = if sdk.version().protocol_version >= 16 {
+        WaitForStateTransitionResultRequest {
+            version: Some(Version::V1(WaitForStateTransitionResultRequestV1 {
+                state_transition_hash,
+                prove: true,
+                request_user_balance: false,
+                prove_state_before_block: true,
+            })),
+        }
+    } else {
+        WaitForStateTransitionResultRequest {
+            version: Some(Version::V0(WaitForStateTransitionResultRequestV0 {
+                state_transition_hash,
+                prove: true,
+                request_user_balance: false,
+                prove_state_before_block: false,
+            })),
+        }
     };
     sdk.mock_dapi()
         .lock()

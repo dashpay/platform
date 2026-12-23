@@ -64,7 +64,7 @@ class RegistrationKeysTest {
             Triple(KeyType.ML_DSA_65, KeyPurpose.AUTHENTICATION, SecurityLevel.CRITICAL) to null,
             Triple(KeyType.ML_DSA_65, KeyPurpose.TRANSFER, SecurityLevel.CRITICAL) to null,
             Triple(KeyType.ML_KEM_768_ECDH_P384, KeyPurpose.DECRYPTION, SecurityLevel.MEDIUM) to keyExchange,
-            Triple(KeyType.ML_DSA_65_ECDSA_P384, KeyPurpose.AUTHENTICATION, SecurityLevel.HIGH) to keyExchange,
+            Triple(KeyType.ECDSA_P384, KeyPurpose.AUTHENTICATION, SecurityLevel.MEDIUM) to keyExchange,
         ).mapIndexed { keyId, (role, bounds) ->
             IdentityPubkey(
                 keyId = keyId,

@@ -129,7 +129,7 @@ The `KeyType` enum determines the cryptographic algorithm and key size:
 | `ECDSA_SECP256K1` | 0 | 33 bytes | Yes | Standard Bitcoin/Dash curve. Default. |
 | `BLS12_381` | 1 | 48 bytes | Yes | BLS signatures, used by masternodes. |
 | `ECDSA_HASH160` | 2 | 20 bytes | No | RIPEMD160(SHA256) of an ECDSA public key. Core address type. |
-| `BIP13_SCRIPT_HASH` | 3 | 20 bytes | No | Script hash. Core address type. |
+| `BIP13_SCRIPT_HASH` | 3 | 20 bytes | No | Core script hash. From protocol version 16, the TRANSFER key for a [masternode payout to a script](../architecture/masternode-identities.md#payouts-as-transfer-keys). It cannot sign. |
 | `EDDSA_25519_HASH160` | 4 | 20 bytes | No | RIPEMD160(SHA256) of an Ed25519 public key. |
 | `ML_DSA_65` | 5 | 1,952 bytes | Yes | ML-DSA-65 (FIPS 204), secure against a quantum computer. From protocol version 16. |
 | `ML_KEM_768` | 6 | 1,184 bytes | No | ML-KEM-768 (FIPS 203) encapsulation key, to encrypt to. Signs nothing. From protocol version 16. |
@@ -291,7 +291,9 @@ a proof of possession with `BasicECDSAP384Error` (20021).
 
 By itself an `ECDSA_P384` key is allowed in two places, both for `AUTHENTICATION`:
 
-- at the `MEDIUM` security level, with or without limits;
+- at the `MEDIUM` security level, with or without limits. The key that signs an identity's
+  [key exchanges](../dashpay/contacts.md) is one, bound to the key exchange contract's
+  `keyExchange` type;
 - as a temporary key above `MEDIUM`: a key with an expiry (`expires_at`), at `HIGH` or
   `CRITICAL`. A `MASTER` key may not have an expiry, so a P-384 master key is never allowed.
   A budget alone does not make a key temporary, as it does not bound how long the key can be
@@ -400,8 +402,10 @@ Three kinds of classical key may still be added:
 A new identity's master key is therefore an `ML_DSA_65`, `SLH_DSA_SHA2_128S`,
 `ML_DSA_65_HASH256`, `ML_DSA_65_ECDSA_P384` or `ML_DSA_44` key. Its transfer keys are post-quantum too, so a withdrawal names its output
 script: one without takes its address from an `ECDSA_HASH160` or `BIP13_SCRIPT_HASH` transfer
-key, which a new identity cannot have. Keys the system writes are not in a transition and are
-not held to the rule: the keys of masternode identities follow Core's masternode list.
+key, which a new identity cannot have. The system writes
+[masternode identity keys](../architecture/masternode-identities.md) from Core's masternode
+list, outside identity creation transitions. From protocol version 16 it writes a masternode
+payout to a script as a `BIP13_SCRIPT_HASH` TRANSFER key.
 
 ### Unique vs Non-Unique Keys
 
@@ -665,10 +669,11 @@ Keys can be re-enabled by clearing the `disabled_at` field:
 
 ### Masternode Keys
 
-Masternode identities have a special rule: all their keys are registered as non-unique,
-regardless of key type. This allows the same BLS key to be used across multiple
-masternode identities (e.g., during key rotation or when the same operator runs
-multiple masternodes).
+[Masternode identity](../architecture/masternode-identities.md) keys are registered as
+non-unique regardless of key type. This allows the same BLS key to be used across multiple
+masternode identities, for example when the same operator runs multiple masternodes.
+From protocol version 16 a masternode payout to a script uses a `BIP13_SCRIPT_HASH`
+TRANSFER key.
 
 ## Signing and Verification
 
@@ -866,8 +871,10 @@ answering at the block it has reached, so a key can change between two pages.
 Only pages of one block are known to be one set of keys, and the height in each
 answer's signed metadata tells which block a page is of. The identity's revision
 does not tell: an identity update raises it, but a change of a key's limits does
-not, and neither do the keys the network gives a masternode identity. A caller
-that pages itself compares the heights and starts over when they differ.
+not. Updates to [masternode identity keys](../architecture/masternode-identities.md),
+including the `BIP13_SCRIPT_HASH` TRANSFER key for a script payout from protocol
+version 16, also leave the revision unchanged. A caller that pages itself compares
+the heights and starts over when they differ.
 
 **In the Rust SDK:**
 

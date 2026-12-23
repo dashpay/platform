@@ -7,6 +7,7 @@ use dpp::fee::archive_fee::ArchiveBytes;
 use dpp::block::block_info::BlockInfo;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::check_tx_reservation::CheckTxReservation;
+use crate::execution::validation::state_transition::check_tx_verification::sponsored_refusal::{signer_for_recheck, unreserved_reads};
 use crate::execution::validation::state_transition::check_tx_verification::CheckTxExecutionEvent;
 use crate::execution::validation::state_transition::transformer::StateTransitionSignerAwareActionTransformer;
 use crate::execution::validation::state_transition::shield_from_asset_lock::StateTransitionShieldFromAssetLockTransitionActionTransformer;
@@ -33,6 +34,7 @@ use crate::execution::validation::state_transition::batch::choose_first_reservat
 use crate::execution::validation::state_transition::batch::erase_refund_recipient_reservation;
 use crate::execution::validation::state_transition::batch::permission_reservation;
 use crate::execution::validation::state_transition::batch::reference_lookup_reservation;
+use crate::execution::validation::state_transition::batch::transfer_recipient_reservation;
 use crate::execution::validation::state_transition::common::asset_lock::proof::verify_is_not_spent::AssetLockProofVerifyIsNotSpent;
 use crate::execution::validation::state_transition::processor::address_witnesses::{StateTransitionAddressWitnessValidationV0, StateTransitionHasAddressWitnessValidationV0};
 use crate::execution::validation::state_transition::processor::traits::shielded_proof::{
@@ -832,6 +834,7 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                 reserve_unvalidated_state_work(&action, platform, platform_version)?
             };
             let reserved_bounds = reservation.bounds.clone();
+            let unreserved_reads = reservation.unreserved_reads;
             state_transition_execution_context.add_operations(reservation.into_operations());
 
             let event = ExecutionEvent::create_from_state_transition_action(
@@ -846,6 +849,7 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                 CheckTxExecutionEvent {
                     event,
                     reserved_bounds,
+                    unreserved_reads,
                 },
             )))
         }
@@ -1073,13 +1077,17 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                     return Ok(ConsensusValidationResult::new_with_errors(result.errors));
                 }
 
+                let signer = relies_on_gas_sponsor_to_pay
+                    .then(|| signer_for_recheck(platform, state_transition, platform_version))
+                    .transpose()?;
                 let state_transition_action_result = transform_into_action_for_check_tx(
                     state_transition,
                     platform,
                     &remaining_address_balances,
                     // Advanced structure validation is the only consumer of what
-                    // this transformer resolves for the signer. Recheck skips it.
-                    None,
+                    // this transformer resolves for the signer. Recheck runs it only
+                    // for a batch whose failure nobody could be charged for.
+                    signer.as_ref(),
                     ValidationMode::RecheckTx,
                     relies_on_gas_sponsor_to_pay,
                     &mut state_transition_execution_context,
@@ -1126,6 +1134,22 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                 }
 
                 let action = if relies_on_gas_sponsor_to_pay {
+                    // A block judges the totals `propertyConstraints` read in its advanced
+                    // structure validation, and other writes move them while a batch waits.
+                    // What it meters is no part of the recheck's estimate
+                    let result = state_transition.validate_advanced_structure_from_state(
+                        &next_block_info(platform.state.last_block_info()),
+                        platform.config.network,
+                        &action,
+                        signer.as_ref(),
+                        &mut StateTransitionExecutionContext::default_for_platform_version(
+                            platform_version,
+                        )?,
+                        platform_version,
+                    )?;
+                    if !result.is_valid() {
+                        return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                    }
                     // At the next block's height, as on the first check: judged at the last
                     // block's, a reveal exactly old enough for the next block would leave the
                     // mempool although that block accepts it
@@ -1164,6 +1188,7 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                     reserve_unvalidated_state_work(&action, platform, platform_version)?
                 };
                 let reserved_bounds = reservation.bounds.clone();
+                let unreserved_reads = reservation.unreserved_reads;
                 state_transition_execution_context.add_operations(reservation.into_operations());
 
                 let event = ExecutionEvent::create_from_state_transition_action(
@@ -1178,6 +1203,7 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                     CheckTxExecutionEvent {
                         event,
                         reserved_bounds,
+                        unreserved_reads,
                     },
                 )))
             }
@@ -1197,30 +1223,42 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
 /// an allowance for each lookup query and the delete of each document a lookup consumes, priced
 /// in the block check tx estimates in), and the permission decisions of its document actions
 /// (`permission_reservation`: an allowance for each role leaf and total a decision may read,
-/// and the fetch of each other contract a leaf reads).
+/// and the fetch of each other contract a leaf reads), and the read of whether the recipient
+/// of each of its transfers is an identity (`transfer_recipient_reservation`).
 /// Fee validation holds the payer to all of them; the gas check tx reports leaves out the
 /// bounds (see `CheckTxReservation`).
 ///
 /// Mempool admission only, at every protocol version: a block validates the state and bills
 /// what it reads. No erase exists before protocol version 15, no lookup before 14 and no
-/// permissions before 16, so their reservations add nothing there.
+/// permissions before 16, and no block reads a transfer's recipient before 16, so their
+/// reservations add nothing there.
 pub(in crate::execution) fn reserve_unvalidated_state_work<C>(
     action: &StateTransitionAction,
     platform: &PlatformRef<C>,
     platform_version: &PlatformVersion,
 ) -> Result<CheckTxReservation, Error> {
     let mut reserved = choose_first_reservation(action, platform_version)?;
+    reserved.unreserved_reads = unreserved_reads(action, platform_version)?;
     if let StateTransitionAction::BatchAction(batch) = action {
         for transition in batch.transitions() {
-            if let BatchedTransitionAction::DocumentAction(DocumentTransitionAction::EraseAction(
-                _,
-            )) = transition
-            {
-                reserved.billed.push(erase_refund_recipient_reservation(
-                    platform.drive,
-                    platform.state.last_committed_block_epoch_ref(),
-                    platform_version,
-                )?);
+            match transition {
+                BatchedTransitionAction::DocumentAction(DocumentTransitionAction::EraseAction(
+                    _,
+                )) => {
+                    reserved.billed.push(erase_refund_recipient_reservation(
+                        platform.drive,
+                        platform.state.last_committed_block_epoch_ref(),
+                        platform_version,
+                    )?);
+                }
+                BatchedTransitionAction::DocumentAction(
+                    DocumentTransitionAction::TransferAction(_),
+                ) => {
+                    reserved
+                        .billed
+                        .extend(transfer_recipient_reservation(platform_version)?);
+                }
+                _ => {}
             }
         }
     }

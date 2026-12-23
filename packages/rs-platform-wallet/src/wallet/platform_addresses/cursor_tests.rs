@@ -10,7 +10,7 @@ use dash_sdk::platform::address_sync::AddressSyncResult;
 use key_wallet::PlatformP2PKHAddress;
 
 use super::{
-    lock_order_tests::{cursor, manager, register},
+    lock_order_tests::{address_at, cursor, funds_at, manager, prove, register, seed_of},
     PlatformAddressTag,
 };
 use crate::{
@@ -111,4 +111,34 @@ async fn should_agree_with_the_store_again_after_a_write_the_store_refused() {
     stored.merge(store.last_address_write().unwrap());
     assert_eq!(held(&wallet).await, (1150, 1_700_000_200, 0));
     assert_eq!(in_the_store(&stored), (1150, 1_700_000_200, 0));
+}
+
+#[tokio::test]
+async fn should_store_the_first_position_with_the_balances_held_when_the_scan_restarts() {
+    let (manager, store) = manager();
+    let wallet = register(&manager).await;
+    let address = address_at(&wallet, 0).await;
+    let funded = funds_at(100, 0, 50);
+    prove(&wallet, address, funded).await;
+    end_a_pass(&wallet, (60, 1_700_000_000, 58)).await;
+
+    wallet.platform().restart_scan().await.unwrap();
+
+    let stored = store.last_address_write().unwrap();
+    assert_eq!(
+        (
+            stored.sync_height,
+            stored.sync_timestamp,
+            stored.last_known_recent_block
+        ),
+        (Some(0), Some(0), Some(0))
+    );
+    let balances: Vec<_> = stored
+        .addresses
+        .iter()
+        .map(|entry| (entry.address, entry.funds))
+        .collect();
+    assert_eq!(balances, vec![(address, funded)]);
+    assert_eq!(held(&wallet).await, (0, 0, 0));
+    assert_eq!(seed_of(&wallet, &address).await, Some(funded));
 }

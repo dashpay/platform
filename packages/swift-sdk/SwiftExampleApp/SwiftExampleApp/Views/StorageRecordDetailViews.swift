@@ -1568,12 +1568,7 @@ struct PlatformAddressesSyncStateStorageDetailView: View {
     var body: some View {
         Form {
             Section("Scope") {
-                // `walletId` is the 32-byte unique scope key for this
-                // sync-state row. The current persistence layer writes a
-                // network-scoped key (one row per network) rather than a
-                // concrete wallet id, but the column name is preserved
-                // for schema compatibility — see model header doc.
-                FieldRow(label: "Scope Key (Hex)", value: hexString(record.walletId))
+                FieldRow(label: "Wallet ID", value: hexString(record.walletId))
             }
             Section("Sync Watermark") {
                 FieldRow(label: "Network", value: record.network.displayName)
@@ -2839,6 +2834,70 @@ struct LockedOutpointStorageDetailView: View {
             }
         }
         .navigationTitle("Locked Outpoint")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - PersistentPendingOperation
+
+/// The stored columns of one pending operation. What the operation is and
+/// where it stands is in `body`, which only Rust reads
+/// (`PendingOperationsView` shows it).
+struct PendingOperationStorageDetailView: View {
+    let record: PersistentPendingOperation
+
+    var body: some View {
+        Form {
+            Section("Wallet") {
+                FieldRow(label: "Network", value: Network(rawValue: record.networkRaw)?.displayName ?? "raw \(record.networkRaw)")
+                FieldRow(label: "Wallet ID", value: hexString(record.walletId))
+            }
+            Section {
+                FieldRow(label: "Operation ID", value: hexString(record.operationId))
+                FieldRow(label: "Intent Key", value: record.intentKey)
+                FieldRow(label: "Open", value: record.isOpen ? "Yes" : "No")
+                FieldRow(label: "Created At", value: "\(record.createdAt)")
+                FieldRow(label: "Closed At", value: record.closedAt.map { "\($0)" } ?? "—")
+                FieldRow(label: "Body", value: "\(record.body.count) bytes")
+            } header: {
+                Text("Pending Operation")
+            } footer: {
+                Text("Times are seconds since the Unix epoch, as Rust stored them. The body is "
+                    + "Rust's encoding of the whole record.")
+            }
+            Section("Held (\(record.gates.count))") {
+                ForEach(record.gates) { gate in
+                    Text(hexString(gate.key))
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1).truncationMode(.middle)
+                }
+            }
+        }
+        .navigationTitle("Pending Operation")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - PersistentPendingOperationGate
+
+struct PendingOperationGateStorageDetailView: View {
+    let record: PersistentPendingOperationGate
+
+    var body: some View {
+        Form {
+            Section {
+                FieldRow(label: "Key", value: hexString(record.key))
+                FieldRow(
+                    label: "Operation ID",
+                    value: record.operation.map { hexString($0.operationId) } ?? "—")
+            } header: {
+                Text("Held Resource")
+            } footer: {
+                Text("While its operation is open, no other operation of the wallet may hold "
+                    + "the same key.")
+            }
+        }
+        .navigationTitle("Pending Operation Gate")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

@@ -43,8 +43,8 @@ fn select(
     )
 }
 
-/// The estimate by the number of inputs and the archive fee of the bytes, which the network
-/// charges on top of it.
+/// What the network asks the paying row for before the archive fee, and the archive fee of the
+/// bytes, which it charges on top of that.
 fn fee_with_bytes(
     selected: &BTreeMap<PlatformAddress, Credits>,
     amount: Credits,
@@ -60,7 +60,7 @@ fn fee_with_bytes(
         version,
     )
     .unwrap() as Credits;
-    AddressFundsTransferTransition::estimate_min_fee(selected.len(), 1, version)
+    transfer_admission_reserve(selected.keys(), outputs(amount).keys(), version)
         + size * version.fee_version.archive.transaction_credit_per_byte
 }
 
@@ -93,10 +93,10 @@ fn should_leave_the_archive_fee_on_the_first_input_of_every_kind_of_selection() 
 }
 
 #[test]
-fn should_select_as_before_where_no_archive_fee_is_charged() {
+fn should_leave_no_archive_fee_where_none_is_charged() {
     for number in [11, 14, 15] {
         let version = PlatformVersion::get(number).unwrap();
-        let fee = AddressFundsTransferTransition::estimate_min_fee(1, 1, version);
+        let fee = transfer_admission_reserve([&p2pkh(1)], outputs(AMOUNT).keys(), version);
         let balances = [(p2pkh(1), AMOUNT + fee)];
         let selected = select(&balances, AMOUNT, &DEDUCT, version).unwrap();
         assert_eq!(selected, BTreeMap::from([(p2pkh(1), AMOUNT)]));
@@ -108,9 +108,9 @@ fn should_select_as_before_where_no_archive_fee_is_charged() {
 fn should_take_smaller_witnesses_when_the_largest_balances_cannot_pay_for_their_own() {
     let version = version_charging_archive_fee();
     let balances = [
-        (p2pqkh(1), 45_000_000),
-        (p2pkh(1), 40_000_000),
-        (p2pkh(2), 40_000_000),
+        (p2pqkh(1), 55_000_000),
+        (p2pkh(1), 50_000_000),
+        (p2pkh(2), 50_000_000),
         (p2pqkh(2), 10_000_000),
     ];
     let amount = 71_000_000;
@@ -144,7 +144,7 @@ fn should_take_smaller_witnesses_when_the_largest_balances_cannot_pay_for_their_
         [p2pkh(1), p2pkh(2)]
     );
     assert!(
-        40_000_000 - selected[&p2pkh(1)] >= fee_with_bytes(&selected, amount, &DEDUCT, &version)
+        50_000_000 - selected[&p2pkh(1)] >= fee_with_bytes(&selected, amount, &DEDUCT, &version)
     );
 }
 
@@ -182,7 +182,7 @@ fn should_count_named_inputs_at_the_least_their_witnesses_can_take() {
     };
     let full = |inputs: &BTreeMap<PlatformAddress, Credits>| {
         fee_with_bytes(inputs, AMOUNT, &REDUCE, &version)
-            - AddressFundsTransferTransition::estimate_min_fee(1, 1, &version)
+            - transfer_admission_reserve(inputs.keys(), outputs(AMOUNT).keys(), &version)
     };
     let per_byte = version.fee_version.archive.transaction_credit_per_byte;
     let classic = BTreeMap::from([(p2pkh(1), AMOUNT)]);

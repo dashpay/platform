@@ -336,6 +336,13 @@ sdk-address-scan-tests:
   - packages/rs-sdk-address-scan-tests/**
   - *sdk
 
+platform-wallet-admission-tests:
+  - .github/workflows/tests*
+  - packages/rs-platform-wallet-admission-tests/**
+  - packages/rs-drive-abci/**
+  - *drive
+  - *platform_wallet
+
 dash-platform-balance-checker:
   - .github/workflows/tests*
   - packages/dash-platform-balance-checker/**

@@ -2563,7 +2563,7 @@ extension ManagedPlatformWallet {
     /// identity, as the network holds it now, lacks an enabled key of either
     /// role, the key an exchange is written to (an `ML_KEM_768_ECDH_P384`
     /// DECRYPTION key of MEDIUM level) and the key that signs the exchanges
-    /// it writes (an `ML_DSA_65_ECDSA_P384` AUTHENTICATION key of HIGH level),
+    /// it writes (an `ECDSA_P384` AUTHENTICATION key of MEDIUM level),
     /// whichever it lacks. Where none is needed this returns `[]`, and neither
     /// the resolver nor the persister is called: `[]` means no update is
     /// needed, so do not call `updateIdentity` with no keys.
@@ -3707,6 +3707,9 @@ extension ManagedPlatformWallet {
     /// preflight found the identity and `.maybeSent` when Platform refused
     /// the claim; neither is retryable.
     ///
+    /// `.invitationVoucherTooSmall` is Platform's refusal of a voucher that
+    /// does not pay for the new identity: this attempt did not consume it.
+    ///
     /// Returns the freshly-registered invitee `ManagedIdentity`.
     public func claimInvitation(
         uri: String,
@@ -3845,6 +3848,46 @@ extension ManagedPlatformWallet {
                 }
                 try result.check()
                 return InvitationClaimStatus(out)
+            }
+        }.value
+    }
+
+    /// Whether an invitation's voucher looks large enough to claim now, from
+    /// ``invitationAmountCheck(amountDuffs:)``.
+    public struct InvitationAmountCheck: Equatable, Sendable {
+        /// Rust's estimate, in duffs, of what a claim takes from the voucher
+        /// at the network's protocol version.
+        public let estimatedDuffs: UInt64
+        /// The voucher is below the estimate. The estimate errs high, so the
+        /// claim may still succeed: warn, never refuse it or drop the link.
+        public let mayBeTooSmall: Bool
+
+        public init(estimatedDuffs: UInt64, mayBeTooSmall: Bool) {
+            self.estimatedDuffs = estimatedDuffs
+            self.mayBeTooSmall = mayBeTooSmall
+        }
+    }
+
+    /// Whether an invitation holding `amountDuffs`
+    /// (``InvitationClaimStatus/amountDuffs``) looks large enough to claim
+    /// now, for a screen to warn first. Advice only: Platform decides, and its
+    /// refusal (`.invitationVoucherTooSmall`) does not consume the voucher.
+    /// Bridges `platform_wallet_invitation_amount_check`.
+    ///
+    /// The call blocks on the network, so it runs on a detached task, off the
+    /// caller's actor. Throws as ``invitationMinimumDuffs()`` does.
+    public func invitationAmountCheck(amountDuffs: UInt64) async throws -> InvitationAmountCheck {
+        let handle = self.handle
+        return try await Task.detached(priority: .userInitiated) { [self] () -> InvitationAmountCheck in
+            // Pins the wallet, whose `deinit` destroys `handle`, for the call.
+            try withExtendedLifetime(self) {
+                var estimatedDuffs: UInt64 = 0
+                var mayBeTooSmall = false
+                try platform_wallet_invitation_amount_check(
+                    handle, amountDuffs, &estimatedDuffs, &mayBeTooSmall
+                ).check()
+                return InvitationAmountCheck(
+                    estimatedDuffs: estimatedDuffs, mayBeTooSmall: mayBeTooSmall)
             }
         }.value
     }
@@ -4869,6 +4912,23 @@ extension ManagedPlatformWallet {
     /// withdrawal is 28,360,000 credits (versions 12 and 13: 1,000,000).
     /// Nothing here checks the minimum: a smaller amount is signed and
     /// broadcast, and the node refuses it.
+    ///
+    /// The withdrawal is one of the wallet's pending operations
+    /// (`PlatformWalletManager.pendingOperations(walletId:)`): Rust keeps
+    /// its signed bytes before sending them, sends the same bytes again
+    /// after a restart, and reports its outcome through
+    /// `lastResolvedPendingOperation` once it is proved. While its outcome
+    /// is not known, a second withdrawal of the same identity throws
+    /// `PlatformWalletError.pendingOperationInProgress` and nothing is
+    /// signed. `.earlierOperationExecuted` means an earlier withdrawal
+    /// turned out to have executed; calling again withdraws again. An error
+    /// whose `payment` class is `.maybeSent`, a node's own refusal
+    /// included, usually leaves the operation open: do not withdraw again
+    /// until it is resolved or the user gives up on it. The class does not
+    /// say whether the record is open: a withdrawal proved to have failed in
+    /// a block carries the same class, and its record is closed unless
+    /// the proved balance is still to be stored, so read
+    /// `pendingOperations(walletId:)` to know.
     public func withdrawCredits(
         identityId: Identifier,
         amount: UInt64,

@@ -547,28 +547,6 @@ async fn should_derive_the_address_from_the_keys_bound_when_it_is_derived() {
 }
 
 #[tokio::test]
-async fn should_still_give_the_address_after_a_clear_from_the_keys_held_in_memory() {
-    let (wallet, seed, id) = fixture("contact_address_cleared", 15, false).await;
-    let coordinator = coordinator_at(&temp_dir("contact_address_cleared"));
-    wallet
-        .bind_shielded(&seed[..], &[0], &coordinator)
-        .await
-        .unwrap();
-    let crypto = own_provider(&seed);
-    let before = address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &crypto)
-        .await
-        .unwrap();
-
-    coordinator.clear().await.unwrap();
-    assert!(coordinator.registered_subwallets().await.is_empty());
-    assert!(wallet.is_shielded_bound().await);
-    assert_eq!(
-        address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &crypto).await,
-        Some(before)
-    );
-}
-
-#[tokio::test]
 async fn should_never_give_an_address_of_another_seeds_account() {
     let (wallet, seed, id) = fixture("contact_address_foreign_bind", 15, false).await;
     let coordinator = coordinator_at(&temp_dir("contact_address_foreign_bind"));

@@ -3,6 +3,7 @@
 //! Mirrors the structure of `platform_wallet::wallet::platform_addresses`.
 
 mod balance_history;
+mod fee_limit;
 mod fund_from_asset_lock;
 mod funding_fee;
 mod p2pqkh;
@@ -13,6 +14,7 @@ mod withdrawal;
 
 // Re-export all FFI types and functions.
 pub use balance_history::*;
+pub use fee_limit::*;
 pub use fund_from_asset_lock::*;
 pub use funding_fee::*;
 pub use p2pqkh::*;

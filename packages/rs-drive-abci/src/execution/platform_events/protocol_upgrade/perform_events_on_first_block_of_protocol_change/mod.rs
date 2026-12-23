@@ -6,6 +6,8 @@ mod v3;
 #[cfg(test)]
 mod credit_pool_backfill_tests;
 #[cfg(test)]
+mod masternode_payout_key_reconciliation_tests;
+#[cfg(test)]
 mod operator_payout_reconciliation_tests;
 #[cfg(test)]
 mod token_history_storage_flags_tests;

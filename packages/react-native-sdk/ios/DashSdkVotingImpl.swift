@@ -237,10 +237,7 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            (manager: try DashSdkArguments.string(managerId, "managerId"),
-             proposal: try DashSdkArguments.string(proposalId, "proposalId"),
-             choice: try DashSdkVotingMarshal.yesNoChoice(try DashSdkArguments.string(choice, "choice"), "choice"),
-             voter: try DashSdkVotingMarshal.voter(try DashSdkVotingObject.of(voter, "voter")))
+            try Self.decisionProposalVoteArguments(managerId, proposalId, choice, voter)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             try await Self.withStoredVotingKey(try DashSdkCalls.entry(input.manager), input.voter) { sdk, address, signer in
@@ -253,6 +250,40 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
             }
             return nil
         }
+    }
+
+    @objc(castDecisionProposalVoteWithWaitResult:proposalId:choice:voter:resolve:reject:)
+    public func castDecisionProposalVoteWithWaitResult(
+        _ managerId: Any?, proposalId: Any?, choice: Any?, voter: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.decisionProposalVoteArguments(managerId, proposalId, choice, voter)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let evidence = try await Self.withStoredVotingKey(
+                try DashSdkCalls.entry(input.manager), input.voter
+            ) { sdk, address, signer in
+                try await sdk.castDecisionProposalVoteWithWaitResult(
+                    proposalId: input.proposal,
+                    choice: input.choice,
+                    proTxHash: input.voter.proTxHash,
+                    votingAddress: address,
+                    signer: signer)
+            }
+            return DashSdkBatchMarshal.waitEvidence(evidence)
+        }
+    }
+
+    /// The arguments of `castDecisionProposalVote` and its
+    /// `...WithWaitResult` sibling.
+    private static func decisionProposalVoteArguments(
+        _ managerId: Any?, _ proposalId: Any?, _ choice: Any?, _ voter: Any?
+    ) throws -> (manager: String, proposal: String, choice: YesNoAbstainVoteChoice, voter: Voter) {
+        (manager: try DashSdkArguments.string(managerId, "managerId"),
+         proposal: try DashSdkArguments.string(proposalId, "proposalId"),
+         choice: try DashSdkVotingMarshal.yesNoChoice(try DashSdkArguments.string(choice, "choice"), "choice"),
+         voter: try DashSdkVotingMarshal.voter(try DashSdkVotingObject.of(voter, "voter")))
     }
 
     // MARK: - Multiple choice proposals
@@ -478,10 +509,7 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            (manager: try DashSdkArguments.string(managerId, "managerId"),
-             proposal: try DashSdkArguments.string(proposalId, "proposalId"),
-             choice: try DashSdkVotingMarshal.multipleChoiceVote(try DashSdkVotingObject.of(choice, "choice")),
-             voter: try DashSdkVotingMarshal.voter(try DashSdkVotingObject.of(voter, "voter")))
+            try Self.multipleChoiceProposalVoteArguments(managerId, proposalId, choice, voter)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             try await Self.withStoredVotingKey(try DashSdkCalls.entry(input.manager), input.voter) { sdk, address, signer in
@@ -494,6 +522,40 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
             }
             return nil
         }
+    }
+
+    @objc(castMultipleChoiceProposalVoteWithWaitResult:proposalId:choice:voter:resolve:reject:)
+    public func castMultipleChoiceProposalVoteWithWaitResult(
+        _ managerId: Any?, proposalId: Any?, choice: Any?, voter: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.multipleChoiceProposalVoteArguments(managerId, proposalId, choice, voter)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let evidence = try await Self.withStoredVotingKey(
+                try DashSdkCalls.entry(input.manager), input.voter
+            ) { sdk, address, signer in
+                try await sdk.castMultipleChoiceProposalVoteWithWaitResult(
+                    proposalId: input.proposal,
+                    choice: input.choice,
+                    proTxHash: input.voter.proTxHash,
+                    votingAddress: address,
+                    signer: signer)
+            }
+            return DashSdkBatchMarshal.waitEvidence(evidence)
+        }
+    }
+
+    /// The arguments of `castMultipleChoiceProposalVote` and its
+    /// `...WithWaitResult` sibling.
+    private static func multipleChoiceProposalVoteArguments(
+        _ managerId: Any?, _ proposalId: Any?, _ choice: Any?, _ voter: Any?
+    ) throws -> (manager: String, proposal: String, choice: MultipleChoiceVoteChoice, voter: Voter) {
+        (manager: try DashSdkArguments.string(managerId, "managerId"),
+         proposal: try DashSdkArguments.string(proposalId, "proposalId"),
+         choice: try DashSdkVotingMarshal.multipleChoiceVote(try DashSdkVotingObject.of(choice, "choice")),
+         voter: try DashSdkVotingMarshal.voter(try DashSdkVotingObject.of(voter, "voter")))
     }
 
     // MARK: - Contested resources (DPNS contests)
@@ -545,12 +607,7 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            let given = try DashSdkVotingObject.of(args, "args")
-            return (
-                manager: try DashSdkArguments.string(managerId, "managerId"),
-                poll: try DashSdkVotingMarshal.poll(given),
-                choice: try DashSdkVotingMarshal.contestedChoice(try given.object("choice")),
-                voter: try DashSdkVotingMarshal.voter(try given.object("voter")))
+            try Self.contestedResourceVoteArguments(managerId, args)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             try await Self.withStoredVotingKey(try DashSdkCalls.entry(input.manager), input.voter) { sdk, address, signer in
@@ -566,6 +623,47 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
             }
             return nil
         }
+    }
+
+    @objc(castContestedResourceVoteWithWaitResult:args:resolve:reject:)
+    public func castContestedResourceVoteWithWaitResult(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            try Self.contestedResourceVoteArguments(managerId, args)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let evidence = try await Self.withStoredVotingKey(
+                try DashSdkCalls.entry(input.manager), input.voter
+            ) { sdk, address, signer in
+                try await sdk.castContestedResourceVoteWithWaitResult(
+                    dataContractId: input.poll.contractId,
+                    documentTypeName: input.poll.documentType,
+                    indexName: input.poll.indexName,
+                    indexValues: input.poll.indexValues,
+                    choice: input.choice,
+                    proTxHash: input.voter.proTxHash,
+                    votingAddress: address,
+                    signer: signer)
+            }
+            return DashSdkBatchMarshal.waitEvidence(evidence)
+        }
+    }
+
+    /// The arguments of `castContestedResourceVote` and its
+    /// `...WithWaitResult` sibling.
+    private static func contestedResourceVoteArguments(_ managerId: Any?, _ args: Any?) throws -> (
+        manager: String,
+        poll: (contractId: String, documentType: String, indexName: String, indexValues: [String]),
+        choice: ContestedResourceVoteChoice,
+        voter: Voter
+    ) {
+        let given = try DashSdkVotingObject.of(args, "args")
+        return (
+            manager: try DashSdkArguments.string(managerId, "managerId"),
+            poll: try DashSdkVotingMarshal.poll(given),
+            choice: try DashSdkVotingMarshal.contestedChoice(try given.object("choice")),
+            voter: try DashSdkVotingMarshal.voter(try given.object("voter")))
     }
 
     @objc(castMasternodeContestedResourceVote:walletId:args:resolve:reject:)
@@ -651,6 +749,71 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
             let sdk = try DashSdkCalls.entry(input.manager).sdk
             return DashSdkVotingMarshal.votingKeyCheck(
                 try await sdk.checkMasternodeVotingKey(proTxHash: input.proTxHash, votingAddress: input.address.data))
+        }
+    }
+
+    /// The load and the store SwiftExampleApp's Load Identity makes for a
+    /// masternode's voting key, in one call: the key's voting address (formed
+    /// in Rust), `SDK.loadMasternodeForVoting` with it, then, for a loaded
+    /// identity, `KeychainManager.storeLoadedIdentity` in a context of the
+    /// manager's container. A refused load stores no row and no key;
+    /// `KeychainManager.recordRefusedLoad` records the refusal on a row this
+    /// device already stores for the voter identity it names, holding the
+    /// same key. `checkRecorded` of a `keyRefused` or `refused` answer is
+    /// false when the stored key could not be read (a locked device), so the
+    /// refusal is not recorded: unlock and load again. A manager closed during
+    /// the load is refused and nothing is written. The key is zeroed once the
+    /// call ends.
+    @objc(loadAndStoreMasternodeIdentity:args:resolve:reject:)
+    public func loadAndStoreMasternodeIdentity(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let given = try DashSdkVotingObject.of(args, "args")
+            return (
+                manager: try DashSdkArguments.string(managerId, "managerId"),
+                proTxHash: try given.bytes("proTxHash", length: DashSdkVotingMarshal.proTxHashLength),
+                identityType: try DashSdkVotingMarshal.masternodeIdentityType(
+                    try given.string("identityType"), "args.identityType"),
+                text: try given.string("votingPrivateKey"),
+                alias: try given.optionalString("alias"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            var key = try KeyValidation.privateKeyBytes(fromText: input.text)
+            defer { key.resetBytes(in: 0..<key.count) }
+            let address = try SDK.masternodeVotingAddress(privateKey: key)
+            let load = try await entry.sdk.loadMasternodeForVoting(proTxHash: input.proTxHash, votingAddress: address)
+            // A close during the load has begun the manager's shutdown, so its
+            // store is not written; nothing below suspends, so no close starts
+            // before the writes end.
+            guard (try? DashSdkCalls.entry(input.manager)) === entry else {
+                throw DashSdkBridgeError("the manager was closed during the load, so nothing was stored")
+            }
+            let loaded: MasternodeVotingLoadedIdentity
+            switch load {
+            case .refused(let message, let votingKeyRefusedFor):
+                // A failed record rejects the call, as a refusal's failed
+                // record in the store does.
+                let record = try KeychainManager.shared.recordRefusedLoad(
+                    message,
+                    votingKeyRefusedFor: votingKeyRefusedFor,
+                    votingPrivateKey: key,
+                    network: entry.network,
+                    in: ModelContext(entry.modelContainer))
+                return DashSdkVotingMarshal.masternodeIdentityStoreRefused(load, record: record)
+            case .loaded(let identity):
+                loaded = identity
+            }
+            let store = try KeychainManager.shared.storeLoadedIdentity(
+                loaded,
+                proTxHash: input.proTxHash,
+                identityType: input.identityType,
+                network: entry.network,
+                votingPrivateKey: key,
+                alias: input.alias,
+                in: ModelContext(entry.modelContainer))
+            return DashSdkVotingMarshal.masternodeIdentityStore(store, of: loaded)
         }
     }
 
@@ -863,19 +1026,24 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         return address
     }
 
+    /// A masternode vote's voter, as `DashSdkVotingMarshal.voter` reads it:
+    /// the identity whose stored voting key signs, and its pro_tx_hash.
+    private typealias Voter = (identityId: Data, proTxHash: Data)
+
     /// Runs `cast` with the voting key stored for `voter.identityId` signable,
     /// as the Swift SDK's `_with_signer` votes are made: inside
     /// `KeychainSigner.withStoredMasternodeVotingKey(identityId:)`, which
     /// hands `cast` the key's voting address and zeroes the key afterwards.
+    /// Returns what `cast` returns.
     @MainActor
-    private static func withStoredVotingKey(
+    private static func withStoredVotingKey<T: Sendable>(
         _ entry: DashSdkManagerEntry,
-        _ voter: (identityId: Data, proTxHash: Data),
-        _ cast: (SDK, Data, KeychainSigner) async throws -> Void
-    ) async throws {
+        _ voter: Voter,
+        _ cast: (SDK, Data, KeychainSigner) async throws -> T
+    ) async throws -> T {
         let sdk = entry.sdk
         let signer = KeychainSigner(modelContainer: entry.modelContainer, network: entry.network)
-        try await signer.withStoredMasternodeVotingKey(identityId: voter.identityId) { votingAddress in
+        return try await signer.withStoredMasternodeVotingKey(identityId: voter.identityId) { votingAddress in
             try await cast(sdk, votingAddress, signer)
         }
     }
