@@ -1182,8 +1182,8 @@ pub enum PlatformWalletError {
     /// Platform's rules for an identity's keys, at the protocol version the network runs,
     /// refuse a key an identity update adds, or the limits a key limits update would leave a
     /// key with: a key type that may no longer be added (an `ECDSA_HASH160` key from protocol
-    /// version 16), or a temporary classical key whose total budget or expiry is beyond what
-    /// such a key may carry. The network charges for refusing an expiry that is too late. The
+    /// version 16), a temporary classical key whose total budget or expiry is beyond what
+    /// such a key may carry, or a key whose expiry has already passed. The network charges for refusing an expiry that is too late. The
     /// wallet asks Platform's own check and reads the bounds from the version's tables, and
     /// refuses before anything is signed or sent, so nothing was charged. The message names
     /// the key and the reason. A retry of the same change meets the same refusal; an expiry

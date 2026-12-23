@@ -834,7 +834,10 @@ fn should_let_an_update_add_a_temporary_key_within_its_bounds() {
 #[test]
 fn should_refuse_to_add_a_key_type_the_network_no_longer_takes() {
     let result = refused_added(hash160_key(), Some(PROVED_TIME), PlatformVersion::latest());
-    assert_keys_update_refused(&result, "protocol version 16");
+    assert_keys_update_refused(
+        &result,
+        "classical key type ECDSA_HASH160, which may not be added",
+    );
 
     // An unlimited secp256k1 authentication key is one too from protocol version 16.
     let result = refused_added(
@@ -842,7 +845,7 @@ fn should_refuse_to_add_a_key_type_the_network_no_longer_takes() {
         Some(PROVED_TIME),
         PlatformVersion::latest(),
     );
-    assert_keys_update_refused(&result, "protocol version 16");
+    assert_keys_update_refused(&result, "which may not be added");
 }
 
 #[test]
@@ -856,9 +859,33 @@ fn should_refuse_to_add_a_temporary_key_with_a_budget_beyond_its_bound() {
         Some(PROVED_TIME),
         latest,
     );
-    assert_keys_update_refused(&above, "protocol version 16");
+    assert_keys_update_refused(&above, &format!("at most {most} credits, got {}", most + 1));
     let without = refused_added(limited_key(None, expires_at), Some(PROVED_TIME), latest);
-    assert_keys_update_refused(&without, "protocol version 16");
+    assert_keys_update_refused(&without, &format!("at most {most} credits, it has none"));
+}
+
+/// The block that takes the update is no earlier than the last one the wallet proved, and the
+/// network refuses, for a fee, to add a key whose expiry that block has reached: the usual way
+/// there is an expiry given in seconds. With no proved time there is nothing to hold it to.
+#[test]
+fn should_refuse_to_add_a_key_that_has_expired_by_the_proved_block_time() {
+    let (most, _) = temporary_key_bounds();
+    let latest = PlatformVersion::latest();
+
+    for expires_at in [PROVED_TIME, PROVED_TIME - 1, PROVED_TIME / 1000] {
+        let result = refused_added(
+            limited_key(Some(most), Some(expires_at)),
+            Some(PROVED_TIME),
+            latest,
+        );
+        assert_keys_update_refused(&result, "already expired");
+    }
+    refused_added(
+        limited_key(Some(most), Some(PROVED_TIME + 1)),
+        Some(PROVED_TIME),
+        latest,
+    )
+    .unwrap();
 }
 
 /// The expiry is counted from the last block time the wallet proved, the time source a key
@@ -920,7 +947,13 @@ async fn should_refuse_an_update_adding_a_key_the_network_refuses_before_signing
         )
         .await;
 
-    assert_keys_update_refused(&refused, "protocol version 16");
+    assert_keys_update_refused(
+        &refused,
+        &format!(
+            "protocol version {}",
+            PlatformVersion::latest().protocol_version
+        ),
+    );
     assert_eq!(
         cached_identity(wallet.identity(), &identity_id)
             .await

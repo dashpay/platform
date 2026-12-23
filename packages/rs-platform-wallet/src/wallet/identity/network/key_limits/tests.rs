@@ -356,7 +356,7 @@ fn should_refuse_a_change_that_leaves_the_key_expired_at_a_proved_block() {
     );
     assert_matches!(
             &result,
-            Err(PlatformWalletError::InvalidIdentityData(message)) if message.contains("still be expired"));
+            Err(PlatformWalletError::IdentityKeysUpdateRefused(message)) if message.contains("still be expired"));
     let result = previewed(&identity(), 4, Some(10), None, proved_time, &signer);
     assert!(result.is_err(), "{result:?}");
     let result = to_submit(

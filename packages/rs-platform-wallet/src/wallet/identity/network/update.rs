@@ -399,10 +399,13 @@ fn refuse_keys_the_identity_already_holds(
 ///   `SystemLimits::max_temporary_classical_key_lifetime_ms` after `proved_time`, the last
 ///   block time the wallet proved for the identity. The network counts from the block that
 ///   takes the update and charges for refusing a later expiry (40223). With no proved time
-///   such a key is refused.
+///   such a key is refused;
+/// - an expiry of any added key that is not later than `proved_time`
+///   (`IdentityPublicKey::is_expired_at`): the block that takes the update is no earlier, and
+///   the network refuses to add a key that has already expired, and charges for it.
 ///
 /// Before protocol version 16 no key is a temporary classical key and the structure check is
-/// the earlier one, so nothing more is refused there than the network refuses.
+/// the earlier one, so nothing is refused there that the network takes.
 fn refuse_added_keys_the_network_refuses(
     add_public_keys: &[IdentityPublicKey],
     proved_time: Option<TimestampMillis>,
@@ -432,6 +435,16 @@ fn refuse_added_keys_the_network_refuses(
         )));
     }
     add_public_keys.iter().try_for_each(|key| {
+        if let Some(proved_time) = proved_time.filter(|proved_time| key.is_expired_at(*proved_time))
+        {
+            return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
+                "key {} expires at {:?}, which is not later than the block time {proved_time} \
+                 the wallet already proved: the network refuses to add a key that has already \
+                 expired",
+                key.id(),
+                key.expires_at()
+            )));
+        }
         refuse_outside_temporary_classical_key_bounds(
             key,
             key.total_budget(),

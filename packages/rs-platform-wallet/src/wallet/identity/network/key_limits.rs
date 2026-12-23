@@ -79,7 +79,7 @@ where
                 new_expires_at.or(key.expires_at()),
             );
             if resulting.is_expired_at(proved_time) {
-                return Err(PlatformWalletError::InvalidIdentityData(format!(
+                return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
                     "key {key_id} would still be expired after this update: its expiry is not \
                      later than the block time {proved_time} the wallet already proved; \
                      extend it past that"
