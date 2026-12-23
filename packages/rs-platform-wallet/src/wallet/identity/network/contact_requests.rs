@@ -11,6 +11,7 @@ mod seed_provider;
 use crate::WalletResult;
 use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use dpp::data_contract::document_type::restricted_creation::CreationRestrictionMode;
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::document::DocumentV0Getters;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -327,6 +328,26 @@ pub(super) enum ReplyOutcome {
     /// A reply to the request's sender was already tracked by the time the
     /// pair was claimed or reserved: nothing was sent, and it is adopted.
     AlreadyReplied,
+}
+
+/// Refuses to create a document of `document_type` when its data contract closes the type to
+/// new documents (`creationRestrictionMode` "no creation allowed"), as
+/// [`PlatformWalletError::DocumentTypeClosedToNewDocuments`]: the network would refuse the
+/// create, and charges for refusing a `contactRequest`. The rule is the contract's, read here
+/// from the contract the network holds; the wallet keeps no protocol version for it. A type
+/// only its contract's owner creates is left to the network, which knows the owner.
+pub(super) fn refuse_document_type_closed_to_new_documents(
+    document_type: DocumentTypeRef<'_>,
+) -> WalletResult<()> {
+    match document_type.creation_restriction_mode() {
+        CreationRestrictionMode::NoCreationAllowed => {
+            Err(PlatformWalletError::DocumentTypeClosedToNewDocuments {
+                contract_id: document_type.data_contract_id(),
+                document_type_name: document_type.name().clone(),
+            })
+        }
+        CreationRestrictionMode::NoRestrictions | CreationRestrictionMode::OwnerOnly => Ok(()),
+    }
 }
 
 pub(super) fn sent_contact_request_query(
@@ -695,6 +716,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .prepare_contact_request(shielded_address.as_ref().map(|derived| derived.address))
             .await
             .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?;
+        // Asked of the contract the request would be built against, before a signing key is
+        // chosen: a request found on Platform above is still adopted where the type is closed.
+        refuse_document_type_closed_to_new_documents(prepared.contact_request_document_type())?;
         let attempts = SigningAttempts::new(signer);
         let select_signing_key = || async {
             let identity = self.sender_identity_now(sender_identity_id).await?;

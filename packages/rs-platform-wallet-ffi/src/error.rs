@@ -1310,6 +1310,23 @@ pub enum PlatformWalletFFIResultCode {
     /// Message: text naming the network's protocol version and Platform's
     /// reason. It is not a stable format.
     ErrorNewIdentityKeysRefused = 117,
+
+    /// Maps `PlatformWalletError::DocumentTypeClosedToNewDocuments`: the data
+    /// contract the network holds closes the document type to new documents
+    /// (`creationRestrictionMode` "no creation allowed"), so the wallet
+    /// refused the create before anything was signed, paid or sent: not sent,
+    /// nothing was charged. From protocol version 16 DashPay closes
+    /// `contactRequest` and `privateContactRequest` this way, so it comes from
+    /// the sends and accepts of a public contact request (the network would
+    /// charge for refusing that one, consensus error 10416) and of a version
+    /// 1 private contact request. Not retryable: the same send meets the same
+    /// refusal for as long as the contract closes the type. It was a network
+    /// refusal, reported as unconfirmed or under a general code, before.
+    ///
+    /// Message: text naming the document type and the contract. It is not a
+    /// stable format. Swift mirror:
+    /// `PlatformWalletError.documentTypeClosedToNewDocuments`.
+    ErrorDocumentTypeClosedToNewDocuments = 118,
 }
 
 /// Whether a failed payment may have left the wallet, carried on every
@@ -2146,6 +2163,10 @@ impl PlatformWalletFFIResult {
             // Keys Platform's own rules refuse at the network's version.
             PlatformWalletError::NewIdentityKeysRefused(_) => {
                 PlatformWalletFFIResultCode::ErrorNewIdentityKeysRefused
+            }
+            // A document type its contract closes to new documents.
+            PlatformWalletError::DocumentTypeClosedToNewDocuments { .. } => {
+                PlatformWalletFFIResultCode::ErrorDocumentTypeClosedToNewDocuments
             }
             PlatformWalletError::PendingBatchResolution(_) => {
                 PlatformWalletFFIResultCode::ErrorPendingBatchResolution
@@ -3765,6 +3786,13 @@ mod tests {
             (
                 PlatformWalletError::NewIdentityKeysRefused("refused".into()),
                 PlatformWalletFFIResultCode::ErrorNewIdentityKeysRefused,
+            ),
+            (
+                PlatformWalletError::DocumentTypeClosedToNewDocuments {
+                    contract_id: Identifier::from([7; 32]),
+                    document_type_name: "contactRequest".into(),
+                },
+                PlatformWalletFFIResultCode::ErrorDocumentTypeClosedToNewDocuments,
             ),
             (
                 PlatformWalletError::WalletRemovedBeforeKeysStored("w".into()),
