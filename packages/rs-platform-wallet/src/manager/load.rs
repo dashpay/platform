@@ -251,15 +251,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     );
                 }
             }
-            let queued =
-                DashPayView::<SpvBroadcaster>::queue_missing_contact_accounts(&mut platform_info);
-            if queued > 0 {
-                tracing::info!(
-                    wallet_id = %hex::encode(expected_wallet_id),
-                    queued,
-                    "load: queued the DashPay accounts missing for restored contacts"
-                );
-            }
             crate::wallet::asset_lock::sync::recovery::seed_observed_input_conflicts(
                 &platform_info,
             );
@@ -342,6 +333,16 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                         load_error = Some(e);
                         break 'load;
                     }
+                }
+                let queued = DashPayView::<SpvBroadcaster>::queue_missing_contact_accounts(
+                    &mut platform_info,
+                );
+                if queued > 0 {
+                    tracing::info!(
+                        wallet_id = %hex::encode(expected_wallet_id),
+                        queued,
+                        "load: queued the DashPay accounts missing for restored contacts"
+                    );
                 }
                 let mut wm = self.wallet_manager.write().await;
                 if let Err(e) = wm.insert_wallet(wallet, platform_info) {

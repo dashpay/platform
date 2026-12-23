@@ -17,8 +17,8 @@ use crate::test_support::block_rescan::{process_block_once, transaction_paying};
 use crate::test_support::{NoopTestEventHandler, RecordingPersister};
 use crate::wallet::identity::network::SeedCryptoProvider;
 use crate::wallet::identity::{
-    derive_contact_payment_address, derive_contact_xpub, EstablishedContact, ManagedIdentity,
-    PaymentDirection,
+    derive_contact_payment_address, derive_contact_xpub, ContactRequest, EstablishedContact,
+    ManagedIdentity, PaymentDirection,
 };
 
 const REQUEST_HEIGHT: u32 = 200;
@@ -67,12 +67,17 @@ fn external_account() -> AccountType {
     }
 }
 
-fn established() -> EstablishedContact {
-    EstablishedContact::new(
-        contact(),
-        fixtures::request(owner(), contact(), REQUEST_HEIGHT, 1),
-        fixtures::request(contact(), owner(), REQUEST_HEIGHT, 2),
-    )
+fn sent_request() -> ContactRequest {
+    fixtures::request(owner(), contact(), REQUEST_HEIGHT, 1)
+}
+
+fn established(managed: &mut ManagedIdentity) {
+    let received = fixtures::request(contact(), owner(), REQUEST_HEIGHT, 2);
+    managed.apply_established_contact(EstablishedContact::new(contact(), sent_request(), received));
+}
+
+fn sent_only(managed: &mut ManagedIdentity) {
+    managed.apply_sent_contact_request(sent_request());
 }
 
 /// A contact's payment to the first address of our receiving account for it.
@@ -81,10 +86,15 @@ fn payment() -> Transaction {
     transaction_paying(&[address], PAID, 0)
 }
 
-/// What a host hands back for a wallet that knows `contact` as established:
-/// the wallet without key material, and `accounts` as the contact accounts it
-/// stored. The queue of account builds is not part of it, as no host returns it.
-fn stored_wallet(accounts: &[AccountType], index: Option<u32>) -> ClientStartState {
+/// What a host hands back for a wallet that knows the contact as `relation`
+/// sets it: the wallet without key material, and `accounts` as the contact
+/// accounts it stored. The queue of account builds is not part of it, as no
+/// host returns it.
+fn stored_wallet(
+    relation: fn(&mut ManagedIdentity),
+    accounts: &[AccountType],
+    index: Option<u32>,
+) -> ClientStartState {
     let mut wallet = Wallet::from_seed_bytes(
         seed(),
         Network::Testnet,
@@ -106,7 +116,7 @@ fn stored_wallet(accounts: &[AccountType], index: Option<u32>) -> ClientStartSta
         index.unwrap_or(0),
     );
     managed.identity_index = index;
-    managed.apply_established_contact(established());
+    relation(&mut managed);
     let mut identity_manager = IdentityManagerStartState::default();
     match index {
         Some(index) => {
@@ -141,13 +151,15 @@ fn stored_wallet(accounts: &[AccountType], index: Option<u32>) -> ClientStartSta
 }
 
 async fn load(
+    relation: fn(&mut ManagedIdentity),
     accounts: Vec<AccountType>,
     index: Option<u32>,
 ) -> (
     PlatformWalletManager<RecordingPersister>,
     Arc<PlatformWallet>,
 ) {
-    let persister = RecordingPersister::new().loading(move || stored_wallet(&accounts, index));
+    let persister =
+        RecordingPersister::new().loading(move || stored_wallet(relation, &accounts, index));
     let manager = PlatformWalletManager::new(
         Arc::new(mock_testnet()),
         Arc::new(persister),
@@ -205,7 +217,7 @@ async fn assert_recorded(
 
 #[tokio::test]
 async fn should_record_a_contacts_payment_after_loading_the_contact_without_its_account() {
-    let (manager, wallet) = load(Vec::new(), Some(0)).await;
+    let (manager, wallet) = load(established, Vec::new(), Some(0)).await;
     let payment = payment();
 
     unlock(&wallet).await;
@@ -224,7 +236,12 @@ async fn should_record_a_contacts_payment_after_loading_the_contact_without_its_
 
 #[tokio::test]
 async fn should_record_a_contacts_payment_after_loading_the_contact_with_its_account() {
-    let (manager, wallet) = load(vec![receiving_account(), external_account()], Some(0)).await;
+    let (manager, wallet) = load(
+        established,
+        vec![receiving_account(), external_account()],
+        Some(0),
+    )
+    .await;
     let payment = payment();
 
     deliver(&manager, &wallet, &payment, SYNCED_HEIGHT + 1).await;
@@ -233,7 +250,7 @@ async fn should_record_a_contacts_payment_after_loading_the_contact_with_its_acc
 
 #[tokio::test]
 async fn should_find_a_payment_missed_before_the_load_once_the_sent_requests_are_read() {
-    let (manager, wallet) = load(Vec::new(), Some(0)).await;
+    let (manager, wallet) = load(established, Vec::new(), Some(0)).await;
     let wallet_id = wallet.wallet_id();
     let payment = payment();
     let missed_at = REQUEST_HEIGHT + 300;
@@ -279,7 +296,7 @@ async fn queued_kinds(
 
 #[tokio::test]
 async fn should_queue_both_accounts_of_a_loaded_contact_that_has_neither() {
-    let (manager, wallet) = load(Vec::new(), Some(0)).await;
+    let (manager, wallet) = load(established, Vec::new(), Some(0)).await;
 
     assert_eq!(
         queued_kinds(&manager, &wallet).await,
@@ -291,15 +308,40 @@ async fn should_queue_both_accounts_of_a_loaded_contact_that_has_neither() {
 }
 
 #[tokio::test]
+async fn should_queue_the_sending_account_of_a_loaded_contact_that_lacks_only_it() {
+    let (manager, wallet) = load(established, vec![receiving_account()], Some(0)).await;
+
+    // The receiving build is queued with it and finds its account in place.
+    assert!(queued_kinds(&manager, &wallet)
+        .await
+        .contains(&PendingContactCryptoKind::RegisterExternal));
+}
+
+#[tokio::test]
+async fn should_queue_the_receiving_account_of_a_loaded_contact_that_has_not_replied() {
+    let (manager, wallet) = load(sent_only, Vec::new(), Some(0)).await;
+
+    assert_eq!(
+        queued_kinds(&manager, &wallet).await,
+        [PendingContactCryptoKind::RegisterReceiving]
+    );
+}
+
+#[tokio::test]
 async fn should_queue_nothing_for_a_loaded_contact_that_has_its_accounts() {
-    let (manager, wallet) = load(vec![receiving_account(), external_account()], Some(0)).await;
+    let (manager, wallet) = load(
+        established,
+        vec![receiving_account(), external_account()],
+        Some(0),
+    )
+    .await;
 
     assert!(queued_kinds(&manager, &wallet).await.is_empty());
 }
 
 #[tokio::test]
 async fn should_queue_nothing_for_a_contact_of_an_identity_the_wallet_does_not_own() {
-    let (manager, wallet) = load(Vec::new(), None).await;
+    let (manager, wallet) = load(established, Vec::new(), None).await;
 
     assert!(queued_kinds(&manager, &wallet).await.is_empty());
 }

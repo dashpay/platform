@@ -2090,15 +2090,18 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let enqueued_at_ms = now_ms();
         let mut queued = 0;
         for owner in info.identity_manager.identity_ids() {
+            let is_ours = info
+                .identity_manager
+                .managed_identity(&owner)
+                .is_some_and(|managed| managed.identity_index.is_some());
+            if !is_ours {
+                continue;
+            }
             let builds: Vec<_> = Self::collect_account_build_candidates(info, &owner)
                 .iter()
                 .flat_map(|candidate| candidate.account_builds(&owner, enqueued_at_ms))
                 .collect();
-            let Some(managed) = info
-                .identity_manager
-                .managed_identity_mut(&owner)
-                .filter(|managed| managed.identity_index.is_some())
-            else {
+            let Some(managed) = info.identity_manager.managed_identity_mut(&owner) else {
                 continue;
             };
             queued += builds.len();
