@@ -11,6 +11,8 @@ const DEFAULT_CONNECT_TIMEOUT: Option<Duration> = None;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_RETRIES: usize = 5;
 const DEFAULT_BAN_FAILED_ADDRESS: bool = true;
+const DEFAULT_BAN_BUSY_ADDRESS: bool = true;
+const DEFAULT_OUTSIDE_ACTIVE_SET: bool = false;
 
 /// DAPI request settings.
 ///
@@ -43,8 +45,39 @@ pub struct RequestSettings {
     pub retries: Option<usize>,
     /// Ban DAPI address if node not responded or responded with error.
     pub ban_failed_address: Option<bool>,
+    /// Ban a DAPI address whose node answered that it is busy or rate limited (gRPC
+    /// `ResourceExhausted`), or that what was asked is not ready yet (gRPC `Unavailable`
+    /// with a `retry-after` header).
+    ///
+    /// Such a node is working. A request to a method with a tight limit of its own sets this
+    /// to `false`: the request then moves to another node, and this one stays available to
+    /// every other request. Every other failure is still banned as
+    /// [ban_failed_address](Self::ban_failed_address) says, which also turns this off when
+    /// it is `false`.
+    pub ban_busy_address: Option<bool>,
     /// Maximum gRPC response size in bytes (decoding limit).
     pub max_decoding_message_size: Option<usize>,
+    /// Send each attempt of the request to a live address outside the client's active set, picked
+    /// at random ([AddressList::get_live_standby_address](crate::AddressList::get_live_standby_address)),
+    /// instead of the next one in the rotation that every other request takes
+    /// ([AddressList::get_live_address](crate::AddressList::get_live_address)).
+    ///
+    /// For a request that would tell the nodes answering the client's other requests something
+    /// they should not learn together, such as the identity a payment just sent to. Best effort:
+    /// each attempt goes to a node that is outside the active set when it is picked, but that
+    /// node sees the request, nothing stops operators from sharing what they log, and the set
+    /// changes, even between the pick and the send, so that node may take the client's other
+    /// requests before or after.
+    ///
+    /// The request opens a connection to a node the client may not have one to, and advances no
+    /// rotation. Each attempt to a standby goes to an address none of the request's earlier
+    /// attempts went to. Once no live address outside the active set is left untried, as with a
+    /// list of no more addresses than the set holds, or once the request reaches its last
+    /// permitted attempt after earlier ones to standbys failed, that attempt and the rest of the
+    /// request's take the active set's next address, as without this setting, and may repeat
+    /// one an earlier attempt used. A request with no retries keeps its one attempt on a
+    /// standby. Defaults to `false`.
+    pub outside_active_set: Option<bool>,
 }
 
 impl RequestSettings {
@@ -56,7 +89,9 @@ impl RequestSettings {
             timeout: None,
             retries: None,
             ban_failed_address: None,
+            ban_busy_address: None,
             max_decoding_message_size: None,
+            outside_active_set: None,
         }
     }
 
@@ -69,9 +104,11 @@ impl RequestSettings {
             timeout: rhs.timeout.or(self.timeout),
             retries: rhs.retries.or(self.retries),
             ban_failed_address: rhs.ban_failed_address.or(self.ban_failed_address),
+            ban_busy_address: rhs.ban_busy_address.or(self.ban_busy_address),
             max_decoding_message_size: rhs
                 .max_decoding_message_size
                 .or(self.max_decoding_message_size),
+            outside_active_set: rhs.outside_active_set.or(self.outside_active_set),
         }
     }
 
@@ -84,7 +121,11 @@ impl RequestSettings {
             ban_failed_address: self
                 .ban_failed_address
                 .unwrap_or(DEFAULT_BAN_FAILED_ADDRESS),
+            ban_busy_address: self.ban_busy_address.unwrap_or(DEFAULT_BAN_BUSY_ADDRESS),
             max_decoding_message_size: self.max_decoding_message_size,
+            outside_active_set: self
+                .outside_active_set
+                .unwrap_or(DEFAULT_OUTSIDE_ACTIVE_SET),
             #[cfg(not(target_arch = "wasm32"))]
             ca_certificate: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -108,8 +149,14 @@ pub struct AppliedRequestSettings {
     pub retries: usize,
     /// Ban DAPI address if node not responded or responded with error.
     pub ban_failed_address: bool,
+    /// Ban a DAPI address whose node answered that it is busy or rate limited; see
+    /// [RequestSettings::ban_busy_address].
+    pub ban_busy_address: bool,
     /// Maximum gRPC response size in bytes (decoding limit).
     pub max_decoding_message_size: Option<usize>,
+    /// Send each attempt to a live address outside the active set; see
+    /// [RequestSettings::outside_active_set].
+    pub outside_active_set: bool,
     /// Certificate Authority certificate to use for verifying the server's certificate.
     #[cfg(not(target_arch = "wasm32"))]
     pub ca_certificate: Option<Certificate>,
@@ -180,7 +227,10 @@ impl AppliedRequestSettings {
             timeout: _,
             retries: _,
             ban_failed_address: _,
+            ban_busy_address: _,
             max_decoding_message_size,
+            // Which node a request goes to, not how its channel is built.
+            outside_active_set: _,
             #[cfg(not(target_arch = "wasm32"))]
             ca_certificate,
             #[cfg(not(target_arch = "wasm32"))]
@@ -233,7 +283,9 @@ mod tests {
             retries: Some(3),
             connect_timeout: Some(Duration::from_secs(2)),
             ban_failed_address: Some(true),
+            ban_busy_address: Some(false),
             max_decoding_message_size: Some(1024),
+            outside_active_set: None,
         };
 
         // Override with partial settings
@@ -242,7 +294,9 @@ mod tests {
             retries: None,
             connect_timeout: None,
             ban_failed_address: None,
+            ban_busy_address: None,
             max_decoding_message_size: None,
+            outside_active_set: None,
         };
 
         let result = base.override_by(override_settings);
@@ -250,6 +304,7 @@ mod tests {
         assert_eq!(result.retries, Some(3)); // preserved from base
         assert_eq!(result.connect_timeout, Some(Duration::from_secs(2))); // preserved
         assert_eq!(result.ban_failed_address, Some(true)); // preserved
+        assert_eq!(result.ban_busy_address, Some(false)); // preserved
         assert_eq!(result.max_decoding_message_size, Some(1024)); // preserved
     }
 
@@ -260,7 +315,9 @@ mod tests {
             retries: Some(3),
             connect_timeout: None,
             ban_failed_address: None,
+            ban_busy_address: None,
             max_decoding_message_size: None,
+            outside_active_set: None,
         };
 
         let result = base.override_by(RequestSettings::default());
@@ -277,7 +334,38 @@ mod tests {
         assert_eq!(applied.timeout, Duration::from_secs(10));
         assert_eq!(applied.retries, 5);
         assert!(applied.ban_failed_address);
+        assert!(applied.ban_busy_address);
         assert!(applied.max_decoding_message_size.is_none());
+        assert!(!applied.outside_active_set);
+    }
+
+    #[test]
+    fn should_keep_a_request_outside_the_active_set_unless_overridden() {
+        let outside = RequestSettings {
+            outside_active_set: Some(true),
+            ..RequestSettings::default()
+        };
+        assert!(
+            RequestSettings::default()
+                .override_by(outside)
+                .finalize()
+                .outside_active_set
+        );
+        assert!(
+            outside
+                .override_by(RequestSettings::default())
+                .finalize()
+                .outside_active_set
+        );
+        assert!(
+            !outside
+                .override_by(RequestSettings {
+                    outside_active_set: Some(false),
+                    ..RequestSettings::default()
+                })
+                .finalize()
+                .outside_active_set
+        );
     }
 
     #[test]
@@ -287,7 +375,9 @@ mod tests {
             timeout: Some(Duration::from_secs(30)),
             retries: Some(10),
             ban_failed_address: Some(false),
+            ban_busy_address: Some(false),
             max_decoding_message_size: Some(4096),
+            outside_active_set: None,
         };
 
         let applied = settings.finalize();
@@ -295,6 +385,7 @@ mod tests {
         assert_eq!(applied.timeout, Duration::from_secs(30));
         assert_eq!(applied.retries, 10);
         assert!(!applied.ban_failed_address);
+        assert!(!applied.ban_busy_address);
         assert_eq!(applied.max_decoding_message_size, Some(4096));
     }
 
@@ -392,6 +483,8 @@ mod tests {
             timeout: Some(Duration::from_secs(30)),
             retries: Some(1),
             ban_failed_address: Some(false),
+            ban_busy_address: Some(false),
+            outside_active_set: Some(true),
             ..RequestSettings::default()
         }
         .finalize();
@@ -400,7 +493,7 @@ mod tests {
         assert_eq!(
             custom.connection_key(),
             default.connection_key(),
-            "timeout/retries/banning must not split pooled connections"
+            "timeout/retries/banning/node choice must not split pooled connections"
         );
     }
 

@@ -1,8 +1,9 @@
 //! Yes/no vote polls, served from protocol version 15: a poll's status and tallies
 //! (`getYesNoVotePollState`) and a masternode's answer on a poll (`getMasternodeYesNoVote`).
 //!
-//! A poll is named by the `VotePoll` itself, as `getVotePollsByEndDate` returns it and a yes/no
-//! vote carries it; the SDK derives the poll's id from it.
+//! A poll is named by the `VotePoll` itself, as `getVotePollsByEndDate` returns it; the SDK
+//! derives the poll's id from its purpose. The state returns the poll as it was opened, rule
+//! included, so a caller can check it against the poll it asked about.
 
 use crate::sdk::WasmSdk;
 use crate::{ProofMetadataResponseWasm, WasmSdkError};
@@ -45,6 +46,8 @@ export interface YesNoVotePollResult {
 
 /** The state of an opened yes/no vote poll. */
 export interface YesNoVotePollState {
+  /** The poll as it was opened: its purpose and the rule that decides it. */
+  votePoll: VotePoll;
   /** 'started' while the poll is open, 'finished' once it closed. */
   status: 'started' | 'finished';
   /** The block the poll opened in; set while it is open. */
@@ -66,7 +69,7 @@ export interface MasternodeYesNoVote {
 "#;
 
 /// Sets `key` on `object`.
-fn set(object: &Object, key: &str, value: JsValue) -> Result<(), WasmSdkError> {
+pub(crate) fn set(object: &Object, key: &str, value: JsValue) -> Result<(), WasmSdkError> {
     Reflect::set(object, &key.into(), &value)
         .map(|_| ())
         .map_err(|_| WasmSdkError::generic(format!("failed to set `{key}`")))
@@ -82,7 +85,7 @@ fn yes_no_vote_poll(vote_poll: &VotePollWasm) -> Result<YesNoVotePoll, WasmSdkEr
     }
 }
 
-fn block_to_js(block: &BlockInfo) -> Result<JsValue, WasmSdkError> {
+pub(crate) fn block_to_js(block: &BlockInfo) -> Result<JsValue, WasmSdkError> {
     let object = Object::new();
     set(&object, "height", BigInt::from(block.height).into())?;
     set(&object, "coreHeight", JsValue::from(block.core_height))?;
@@ -92,7 +95,7 @@ fn block_to_js(block: &BlockInfo) -> Result<JsValue, WasmSdkError> {
 }
 
 /// The state of an opened poll; `undefined` for a poll never opened.
-fn state_to_js(state: Option<YesNoVotePollState>) -> Result<JsValue, WasmSdkError> {
+pub(crate) fn state_to_js(state: Option<YesNoVotePollState>) -> Result<JsValue, WasmSdkError> {
     let Some(state) = state else {
         return Ok(JsValue::UNDEFINED);
     };
@@ -100,6 +103,11 @@ fn state_to_js(state: Option<YesNoVotePollState>) -> Result<JsValue, WasmSdkErro
         return Ok(JsValue::UNDEFINED);
     };
     let object = Object::new();
+    set(
+        &object,
+        "votePoll",
+        VotePollWasm::from(VotePoll::YesNoVotePoll(stored_info.vote_poll().clone())).into(),
+    )?;
     match stored_info.status() {
         YesNoVotePollStatus::Started(start_block) => {
             set(&object, "status", JsValue::from_str("started"))?;
@@ -157,7 +165,7 @@ fn state_to_js(state: Option<YesNoVotePollState>) -> Result<JsValue, WasmSdkErro
 }
 
 /// A masternode's answer; `undefined` when it has not voted on the poll.
-fn vote_to_js(vote: Option<MasternodeYesNoVote>) -> Result<JsValue, WasmSdkError> {
+pub(crate) fn vote_to_js(vote: Option<MasternodeYesNoVote>) -> Result<JsValue, WasmSdkError> {
     let Some(vote) = vote else {
         return Ok(JsValue::UNDEFINED);
     };

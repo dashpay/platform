@@ -6,7 +6,7 @@
 //! - `[FetchMany]`: An async trait that fetches multiple items of a specific type from Platform.
 
 use super::fetch::check_before_sending;
-use super::LimitQuery;
+use super::{FetchUnproved, LimitQuery};
 use crate::platform::documents::document_query::DocumentQuery;
 use crate::sdk::ProofResponseMetadata;
 use crate::{error::Error, mock::MockResponse, platform::query::Query, sync::retry, Sdk};
@@ -235,21 +235,17 @@ where
         let mut settings = sdk.query_settings();
         let mut owned_rich: <Self as FetchMany<K, O>>::Query =
             Self::prepare_query(query.query(&settings)?);
-        let mut owned_wire: <Self as FetchMany<K, O>>::Request = owned_rich.query(&settings)?;
-        let required_protocol_version = owned_wire.needs_protocol_version();
-        if required_protocol_version.is_some() {
-            sdk.ensure_network_serves(
-                required_protocol_version,
-                owned_wire.method_name(),
-                request_settings,
-            )
-            .await?;
+        let requirement = owned_rich.protocol_requirement(&settings)?;
+        if requirement.is_some() {
+            sdk.ensure_network_serves(requirement, request_settings)
+                .await?;
             // Asking the network for its version may have raised the version requests are
             // encoded with: encode the request again at it.
             settings = sdk.query_settings();
             owned_rich = Self::prepare_query(query.query(&settings)?);
-            owned_wire = owned_rich.query(&settings)?;
         }
+        let required_protocol_version = requirement.map(|requirement| requirement.protocol_version);
+        let owned_wire: <Self as FetchMany<K, O>>::Request = owned_rich.query(&settings)?;
         check_before_sending::<<Self as FetchMany<K, O>>::Query, O>(
             &owned_rich,
             settings.protocol_version,
@@ -289,6 +285,7 @@ where
                 Ok(parsed)
             })
             .map_err(|e| ExecutionError {
+                possibly_accepted: false,
                 inner: e,
                 address: Some(address.clone()),
                 retries,
@@ -409,15 +406,47 @@ impl FetchMany<EpochIndex, ExtendedEpochInfos> for ExtendedEpochInfo {
 /// Retrieve finalized epochs.
 ///
 /// Returns [FinalizedEpochInfos](drive_proof_verifier::types::FinalizedEpochInfos).
+/// With proofs disabled the node supplies the totals directly. Responses that
+/// omit both archive totals, including those from older nodes, decode as V0.
 ///
 /// ## Supported query types
 ///
 /// * [FinalizedEpochQuery](super::types::finalized_epoch::FinalizedEpochQuery) - query that specifies finalized epoch matching criteria
 /// * [`(EpochIndex, EpochIndex)`] - tuple of (start_epoch, end_epoch) indices
 /// * [`LimitQuery<FinalizedEpochQuery>`](super::LimitQuery) - limit query that allows to specify maximum number of objects to fetch
+#[async_trait::async_trait]
 impl FetchMany<EpochIndex, FinalizedEpochInfos> for FinalizedEpochInfo {
     type Query = GetFinalizedEpochInfosRequest;
     type Request = GetFinalizedEpochInfosRequest;
+
+    async fn fetch_many<Q: Query<Self::Query>>(
+        sdk: &Sdk,
+        query: Q,
+    ) -> Result<FinalizedEpochInfos, Error> {
+        Self::fetch_many_with_metadata(sdk, query, None)
+            .await
+            .map(|(epochs, _)| epochs)
+    }
+
+    async fn fetch_many_with_metadata<Q: Query<Self::Query>>(
+        sdk: &Sdk,
+        query: Q,
+        settings: Option<RequestSettings>,
+    ) -> Result<(FinalizedEpochInfos, ResponseMetadata), Error> {
+        if sdk.prove() {
+            Self::fetch_many_with_metadata_and_proof(sdk, query, settings)
+                .await
+                .map(|(epochs, metadata, _)| (epochs, metadata))
+        } else {
+            FinalizedEpochInfos::fetch_unproved_with_settings(
+                sdk,
+                query,
+                settings.unwrap_or_default(),
+            )
+            .await
+            .map(|(epochs, metadata)| (epochs.unwrap_or_default(), metadata))
+        }
+    }
 }
 
 /// Fetch information about number of votes for each protocol version upgrade.

@@ -57,13 +57,15 @@ An identifier (a 32-byte id) can hold any value. `refersTo` says what it points 
 
 A key that belongs to another target is refused when the contract is registered.
 
+From protocol version 15 a `permanentDocument` or `moderatedDocument` reference may leave its target to the document: a `contractId` and a `documentType` written `"$self.<property>"` are read from the properties of the referring document that hold the contract and the document type, and `documentTypeRequirements` says what that type must look like. See [A Target the Document Names](refers-to-dynamic.md).
+
 ### `identity`
 
 The value is the id of an identity that exists. The check reads the identity's revision. Identities are never removed, so a validated reference never dangles.
 
 ### `contract`
 
-The value is the id of a data contract that exists. [`contractRequirements`](#contractrequirements) can ask more of it: that it declares elected moderation, has reached a certain age, belongs to the writer, and so on. Contracts are never deleted.
+The value is the id of a data contract that exists. [`contractRequirements`](#contractrequirements) can ask more of it: that it declares elected moderation, has reached a certain age, belongs to the referring document's owner, and so on. Contracts are never deleted.
 
 ### `token`
 
@@ -135,7 +137,7 @@ One key of one identity, which must exist and not be disabled. Identity keys can
 
   ```json
   "senderKeyId": {
-    "type": "integer", "minimum": 0, "maximum": 4294967295,
+    "type": "u32", "minimum": 0, "maximum": 4294967295,
     "refersTo": {
       "type": "identityPublicKey",
       "identityProperty": "$ownerId",
@@ -162,7 +164,7 @@ The contract holding `documentType`, as a base58 string or an array of 32 bytes.
 States what the referenced document must hold once found. It takes 1 to 10 entries, on `permanentDocument`, `moderatedDocument` and `deletableDocument` references, each keyed by a property of the referenced document. An entry valued with a referring value, `{ "<referenced property>": "<referring value>" }`, must hold as an equality when the referring document is written; an entry valued with an object holds a literal, an inequality, a list or an ordering instead (see [Conditions](#conditions)). Two typed arrays compare as lists (see [Typed arrays](#typed-arrays)). `where` never finds the document: the value does, as its id, or [`findBy`](refers-to-lookup.md) does. `where` is checked against the document found.
 
 - **The key** is the referenced side: a property of the referenced document type, a dotted path for a nested one, or one of the referenced document's own identifiers: `$ownerId` (its current owner, which follows it through transfers), `$creatorId` (its creator, which never changes, on types that record it, see [System Properties](system-properties.md)) or `$id` (its id). A system name needs an identifier on the referring side.
-- **The value** is the referring side: a property of the declaring document type, a dotted path for a nested one, or `"$ownerId"`, the writer. An entry whose value is `"$ownerId"` is a write gate: only an identity whose id equals the referenced side may create or replace the document. A referring value may appear once among the equalities.
+- **The value** is the referring side: a property of the declaring document type, a dotted path for a nested one, or the writer: `"$ownerId"`, or from protocol version 16 `"$actorId"`, the identity signing the write. On a type with [`permissions`](permissions.md) only `"$actorId"` names the writer, and `"$ownerId"` as a value or a bound is refused (see [The writer on a type with permissions](refers-to-lookup.md#the-writer-on-a-type-with-permissions)); wherever this chapter writes `"$ownerId"` for the writer, `"$actorId"` may stand in its place. An entry whose value is the writer is a write gate: only an identity whose id equals the referenced side may create or replace the document. A referring value may appear once among the equalities.
 - **Absence counts.** Both sides absent agree; one side absent is a mismatch, as a different value is.
 - **Values, not keys.** The two sides compare as values of their type: strings as text (so `""` is not `"\0"`), byte arrays and identifiers as bytes (an identifier equals the same 32 bytes, however it is carried), integers as numbers whatever width they are carried at, floats exactly, bit for bit (so `-0.0` is not `0.0`). A value of any length compares, past the 255 bytes of an index key too.
 - The comparison reads the document already fetched for the existence check, so it costs nothing more. An entry that does not hold refuses the write with `ReferencedDocumentPropertyMismatchError` (40127); no document found is still `ReferencedEntityNotFoundError` (40120).
@@ -280,13 +282,13 @@ What a `contract` reference requires of the referenced contract beyond existing.
 | | `"electionOpen"` | the contract declares an elected team, and its own `electionDelay`, counted from the contract's creation, has passed at the block time of the write (or it declares no delay) |
 | `minimumAgeSeconds` | integer, 1 to 4294967295 | the contract's recorded creation time is at least that many seconds before the block time of the write |
 | `minimumSecondsSinceUpdate` | integer, 1 to 4294967295 | the same, counted from the later of its creation and its last update |
-| `owner` | `"self"` | the contract is owned by the writer of the referring document |
+| `owner` | `"self"` | the contract is owned by the owner of the referring document: its writer, or on a type with [`permissions`](permissions.md), where a grantee may write it, its owner |
 | | `"other"` | the contract is owned by anyone else |
 | `readonly` | `true` | the contract's config is `readonly`: it can never be updated again |
 | `keepsHistory` | `true` | the contract's config keeps history |
 | `ownerProtected` | `true` or `false` | the contract's elected moderation protects, or does not protect, its owner from the team; a contract without elected moderation meets neither |
 
-A contract with no recorded creation time never meets `minimumAgeSeconds` or `minimumSecondsSinceUpdate`. The requirements are judged against the contract already fetched for the existence check, the writer and the block time, so they cost no further read. The first unmet one refuses the write with `ReferencedContractRequirementNotMetError` (40135); a contract that does not exist is still `ReferencedEntityNotFoundError` (40120).
+A contract with no recorded creation time never meets `minimumAgeSeconds` or `minimumSecondsSinceUpdate`. The requirements are judged against the contract already fetched for the existence check, the referring document's owner and the block time, so they cost no further read. The first unmet one refuses the write with `ReferencedContractRequirementNotMetError` (40135); a contract that does not exist is still `ReferencedEntityNotFoundError` (40120).
 
 The moderation charters contract uses both moderation values: a proposal (`submittedCharter.targetContractId`) needs a target that is `elected`, so teams can form while the target's election delay runs, and the charter that opens the election (`electedCharter.targetContractId`) needs it `electionOpen`:
 
@@ -294,7 +296,7 @@ The moderation charters contract uses both moderation values: a proposal (`submi
 "refersTo": { "type": "contract", "contractRequirements": { "moderation": "electionOpen" } }
 ```
 
-`owner` is the one requirement judged against the writer, and a transfer or a purchase changes the owner without a write. On a type whose documents can be transferred or traded, a reference carrying `owner` is therefore checked again on every replace, so a new owner has to repoint it at a contract that meets the requirement for them, or remove it where it is optional. Such a reference may not sit under an `immutable` property of such a type, which could never be repointed. See [Elected Moderation](../data-model/contract-moderation.md#elected-moderation) for the moderation values.
+`owner` is the one requirement judged against the referring document's owner, and a transfer or a purchase changes the owner without a write. On a type whose documents can be transferred or traded, a reference carrying `owner` is therefore checked again on every replace, so a new owner has to repoint it at a contract that meets the requirement for them, or remove it where it is optional. Such a reference may not sit under an `immutable` property of such a type, which could never be repointed. See [Elected Moderation](../data-model/contract-moderation.md#elected-moderation) for the moderation values.
 
 ### `keyIdProperty` and `identityProperty`
 
@@ -302,7 +304,7 @@ The two forms of `identityPublicKey`. A declaration takes exactly one of them.
 
 - **`keyIdProperty`**, on the identity property: the path of the integer property of the same document type holding the key id. It must exist, be an integer, and not carry a key reference of its own. If the identity is set and the key id is not, the write is refused with `ReferencedKeyIdPropertyInvalidError` (40125).
 - **`identityProperty`**, on the key id property: whose key the value is.
-  - `"$ownerId"`: the writer. The writer's existence is already proven, so the key fetch is the only read.
+  - `"$ownerId"`: the referring document's owner, who is the writer on a type without [`permissions`](permissions.md); a grantee's replace still names the owner's key. The owner's existence is already proven, so the key fetch is the only read.
   - `"$creatorId"`: the document's creator, only on a type that records creator ids. A document written before its type recorded them has none, and setting the key id on it is refused (40125).
   - The path of an identifier property of the same type, which must exist, be an identifier and not carry an `identityPublicKey` reference of its own. A key id set while that property is not set is refused (40125).
 
@@ -342,9 +344,9 @@ A replace checks a reference again only when its outcome could have changed:
 | `identity`, `token`, `contract` | the value changed |
 | `contract` with an `owner` requirement, on a type whose documents can be transferred or traded | every replace |
 | `permanentDocument`, `moderatedDocument` | the value changed, or a referring property a `where` entry reads changed (an equality's referring side, a condition's bound) |
-| any document reference with a `where` entry whose value is `"$ownerId"`, a `notEqual` or `contains` bounded by `"$ownerId"`, or an ordering bounded by `$updatedAt`, `$transferredAt` or one of their heights | every replace |
+| any document reference with a `where` entry whose value is the writer (`"$ownerId"` or `"$actorId"`), a `notEqual` or `contains` bounded by the writer, or an ordering bounded by `$updatedAt`, `$transferredAt` or one of their heights | every replace |
 | a document reference a `propertyConstraints` rule reads through ([`referenced`](property-constraints.md#values-of-a-referenced-document)) | every replace: every replace judges every rule, and the rule reads the document as it is at the replace |
-| `permanentDocument` with `findBy`, `inList` included | also when a property `findBy` reads changed |
+| `permanentDocument` with `findBy`, `inList` included | also when a property `findBy` reads changed, and on every replace when `findBy` reads `"$actorId"` |
 | `deletableDocument`, by id or with `findBy` | every replace |
 | a document reference with a `findBy` function | never: the whole declaration, its `where` included, is judged on the create alone (see [Commit and reveal](refers-to-lookup.md#commit-and-reveal)); a type whose documents are never replaced has no replace at all |
 | `identityPublicKey` with `keyIdProperty` | the identity or the key id changed |
@@ -355,7 +357,7 @@ A replace checks a reference again only when its outcome could have changed:
 
 A value changed when the replace set it differently, added it or removed it. Changes are tracked per top-level property, so a change anywhere in an object checks again every reference inside that object. When a typed array changed, only the elements the stored list did not hold are checked, unless a rule above that applies to every element does (a referring property a `where` entry reads changed, a `where` entry checked on every replace, an `owner` requirement on such a type, or a `deletableDocument` target); then every element is checked. A reference checked again is checked whole: its existence and every `where` entry, against the document as it is at the replace. The rules for `ownerRefersTo` and `creatorRefersTo` are in [Writer and Creator References](owner-refers-to.md).
 
-The "every replace" rows exist because something the reference depends on can change without a write to the referring document: the writer after a transfer or purchase, the time of the write, the target's existence for a deletable one, or, for a reference a rule reads through, the target's own values (a `permanentDocument` target may be replaced since). Checking such a reference again costs the read its first check made, billed the same way: by id, or through the `findBy` index. A moderated target that a moderator removed is not one of them: the reference resolves to its removal record, as described [above](#moderateddocument).
+The "every replace" rows exist because something the reference depends on can change without a write to the referring document: the writer after a transfer or purchase, or a grantee signing on a type with permissions, the time of the write, the target's existence for a deletable one, or, for a reference a rule reads through, the target's own values (a `permanentDocument` target may be replaced since). Checking such a reference again costs the read its first check made, billed the same way: by id, or through the `findBy` index. A moderated target that a moderator removed is not one of them: the reference resolves to its removal record, as described [above](#moderateddocument).
 
 ### Transfers, purchases, deletes and restores
 
@@ -382,6 +384,7 @@ A contract's declarations are checked when it is registered, and again for the w
 - A declaration holds `type` and the keys its target takes, or a single `anyOf` or `allOf`.
 - A referenced `documentType` must exist (`ReferencedDocumentTypeNotFoundError`, 40121). The three document references are disjoint, each type admitting exactly one: its documents must never disappear for `permanentDocument` (`ReferencedDocumentTypeDeletableError`, 40122), disappear only through a moderator's recorded removal for `moderatedDocument` (`ReferencedDocumentTypeNotModeratedError`, 40143), and be able to disappear otherwise for `deletableDocument` (`ReferencedDocumentTypeNotDeletableError`, 40131, for a type whose documents never disappear; `ReferencedDocumentTypeModeratedError`, 40144, for one whose documents only moderators remove on the record). The last is refused at registration only: a `deletableDocument` reference promises less than such a type keeps, and a contract registered on a network before `moderatedDocument` existed may hold one, which stays writable. A `permanentDocument` with `inList` whose list is in the declaring contract is the exception: the parser checks its type and reports a deletable one as `InvalidContractStructure` (10231).
 - A reference that finds its document by the document's id (`permanentDocument`, `moderatedDocument` or `deletableDocument` without `findBy`, or with `inList`, whose list's document is read by its id) may not name an [`indexOnly`](index-only.md) type (`ReferencedDocumentTypeIndexOnlyError`, 40146): its documents exist only as index entries and can not be fetched by `$id`, so no write could check the reference. This holds for a type of the declaring contract and of another one alike. A `findBy` into such a type is refused by its own rules instead, since the type has no unique index.
+- No reference of any kind may name a [private](../contract-keywords.md#document-type) type (`ReferencedDocumentTypePrivateError`, 40150, protocol version 15): its documents are encrypted entries the chain never reads. A `findBy` of any kind, an `inList` list, a `countOf` or a `sumOf` naming a private type of the declaring contract is refused by the contract parse instead (`InvalidContractStructure`, 10231).
 - Every `where` entry must be one that can hold (40126), every key reference must fit the document type (40125), every `boundTo` must name a type a key can be bound to (10231), and every [`findBy`](refers-to-lookup.md#rules-at-registration) and [list](refers-to-list-element.md#rules-at-registration) must resolve. A rule reading a document of another contract's type through a reference must read what that type gives (40148).
 - An `immutable` property may not hold a `deletableDocument` reference that a replace could not remove: one inside an object, a typed array of them, or any `deletableDocument` found by `findBy`, except one whose key a `findBy` function computes, which is checked on the create alone. A single `deletableDocument` reference by id that is itself an immutable top-level property is allowed, but only listed without a condition: a replace the condition left free could set it to another document once it was cleared. A `contract` reference with an `owner` requirement may not sit under an immutable property of a type whose documents can be transferred or traded. All refused with `InvalidContractStructure` (10231); see [Mutability](mutability.md).
 - The type stays within the [reference budget](#the-reference-budget).
@@ -410,7 +413,9 @@ A contract's declarations are checked when it is registered, and again for the w
 | `ReferencedDocumentRemovedError` | 40145 | Write: a replace kept a `moderatedDocument` reference whose document a moderator removed, and a `where` entry checked again compares a property the removal record does not keep. |
 | `ReferencedDocumentTypeIndexOnlyError` | 40146 | Registration: a reference that finds its document by id (no `findBy`, or with `inList`) names an `indexOnly` type, whose documents can not be fetched by id. |
 | `ReferencedDocumentRuleReadInvalidError` | 40148 | Registration: a [`propertyConstraints` rule](property-constraints.md#values-of-a-referenced-document) reads, through a reference into another contract's document type, a field that type can not give it. A rule reading a type of the declaring contract is refused by the contract parse instead (10231). |
-| `ReferencedDocumentPrecededError` | 40149 | Write: the commitment a [`chooseFirst`](refers-to-lookup.md#choosing-the-first-commitment-choosefirst) reference found is preceded, in its `by` order, by a valid, unexpired commitment of another identity holding the same value at `among`. |
+| `ReferencedDocumentPrecededError` | 40149 | Write: the commitment a [`chooseFirst`](refers-to-lookup.md#choosing-the-first-commitment-choosefirst) reference found is preceded, in its `by` order, by a valid, unexpired commitment of another identity holding the same value at `among` (from protocol version 15, not for a create that opens or joins a contest when the commitments are to the contest's values alone, ranked by `$createdAtBlockHeight` alone and at least `minimumAgeBlocks` old). |
+| `ReferencedDocumentTypePrivateError` | 40150 | Registration: a reference of any kind names a private type, whose documents are encrypted entries the chain never reads (protocol version 15). |
+| `ReferencedDocumentTypeRequirementNotMetError` | 40153 | Write: a reference [naming its target through the document](refers-to-dynamic.md) points at a document type that does not meet its `documentTypeRequirements` (protocol version 15). |
 
 The registration errors name the declaration as `<documentType>.<property>`, `<documentType>.<property>[]` for typed array elements, `<documentType>.$ownerId` or `<documentType>.$creatorId` for the writer and creator references, and add the operand for a leaf of an expression (`resignation.memberId.anyOf[1]`). When a document is written, the referenced document type is looked up and its kind checked again as a safeguard (40121, 40122, 40131, 40143), but a registered contract cannot fail those checks later: contracts and document types are never removed, and neither the deletion flags nor `ttl` nor `moderatorAbilities` can change. Nor can `indexOnly`, so the indexOnly rule (40146) is checked at registration only. The other codes in the range (40128 to 40130, 40132 to 40134, 40139 to 40142, 40147) belong to other keywords. See [Error Codes](../error-handling/error-codes.md).
 
@@ -419,6 +424,7 @@ The registration errors name the declaration as `<documentType>.<property>`, `<d
 - [findBy](refers-to-lookup.md): a `permanentDocument` or `deletableDocument` found through the unique index of its type over exactly the properties `findBy` names, with the value as one part of the key. The value can be an identity (a member, an author) instead of a document id.
 - [Expressions](refers-to-expressions.md): `anyOf` and `allOf`, several targets combined in one declaration.
 - [List Elements](refers-to-list-element.md): `inList` on a `permanentDocument`, a value that must be one of the identifiers a list on another document holds.
+- [A Target the Document Names](refers-to-dynamic.md): `contractId` and `documentType` read from the referring document (`"$self.<property>"`) on a `permanentDocument` or `moderatedDocument`, a document of whichever contract and document type the referring document names, held to `documentTypeRequirements` (protocol version 15).
 - [Writer and Creator References](owner-refers-to.md): `ownerRefersTo` and `creatorRefersTo`, the same declaration applied to the document's writer or creator instead of a property.
 - [References on the elements](../data-model/documents.md#references-on-the-elements) of a typed array: a declaration on `items`, checked for every element.
 

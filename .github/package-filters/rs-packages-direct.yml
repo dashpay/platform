@@ -28,6 +28,21 @@ moderation-charters-contract:
   - packages/moderation-charters-contract/schema/**
   - packages/moderation-charters-contract/Cargo.toml
 
+decision-proposals-contract:
+  - packages/decision-proposals-contract/src/**
+  - packages/decision-proposals-contract/schema/**
+  - packages/decision-proposals-contract/Cargo.toml
+
+token-market-contract:
+  - packages/token-market-contract/src/**
+  - packages/token-market-contract/schema/**
+  - packages/token-market-contract/Cargo.toml
+
+key-exchange-contract:
+  - packages/key-exchange-contract/src/**
+  - packages/key-exchange-contract/schema/**
+  - packages/key-exchange-contract/Cargo.toml
+
 dashpay-contract:
   - packages/dashpay-contract/src/**
   - packages/dashpay-contract/schema/**
@@ -134,6 +149,9 @@ dash-platform-queries:
 dash-sdk:
   - packages/rs-sdk/**
 
+dash-sdk-cxx:
+  - packages/rs-sdk-cxx/**
+
 rs-sdk-ffi:
   - packages/rs-sdk-ffi/**
 
@@ -159,8 +177,17 @@ rs-unified-sdk-jni:
 wasm-drive-verify:
   - packages/wasm-drive-verify/**
 
+dpp-default-features-tests:
+  - packages/rs-dpp-default-features-tests/**
+
 check-features:
   - packages/check-features/**
+
+sdk-address-scan-tests:
+  - packages/rs-sdk-address-scan-tests/**
+
+platform-wallet-admission-tests:
+  - packages/rs-platform-wallet-admission-tests/**
 
 dash-platform-balance-checker:
   - packages/dash-platform-balance-checker/**

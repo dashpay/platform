@@ -1,3 +1,14 @@
+use platform_serialization_derive::PlatformSplitContent;
+use super::{
+    token_shield_transition::TokenShieldTransitionSplitContent,
+    token_unshield_transition::TokenUnshieldTransitionSplitContent,
+    token_shielded_transfer_transition::TokenShieldedTransferTransitionSplitContent,
+    token_mint_to_pool_transition::TokenMintToPoolTransitionSplitContent,
+    token_burn_from_pool_transition::TokenBurnFromPoolTransitionSplitContent,
+    token_claim_to_pool_transition::TokenClaimToPoolTransitionSplitContent,
+    token_direct_purchase_to_pool_transition::TokenDirectPurchaseToPoolTransitionSplitContent,
+};
+use crate::state_transition::batch_transition::batched_transition::DocumentEraseTransition;
 use derive_more::{Display, From};
 #[cfg(feature = "serde-conversion")]
 use serde::{Deserialize, Serialize};
@@ -72,38 +83,51 @@ pub const TOKEN_HISTORY_ID_BYTES: [u8; 32] = [
     // discriminate inner shape with the same key regardless of `$transition`.
     serde(tag = "$action", rename_all = "camelCase")
 )]
+#[derive(PlatformSplitContent)]
+#[platform_split(embedded)]
 pub enum TokenTransition {
     #[display("TokenBurnTransition({})", "_0")]
+    #[platform_split(whole)]
     Burn(TokenBurnTransition),
 
     #[display("TokenIssuanceTransition({})", "_0")]
+    #[platform_split(whole)]
     Mint(TokenMintTransition),
 
     #[display("TokenTransferTransition({})", "_0")]
+    #[platform_split(whole)]
     Transfer(TokenTransferTransition),
 
     #[display("TokenFreezeTransition({})", "_0")]
+    #[platform_split(whole)]
     Freeze(TokenFreezeTransition),
 
     #[display("TokenUnfreezeTransition({})", "_0")]
+    #[platform_split(whole)]
     Unfreeze(TokenUnfreezeTransition),
 
     #[display("TokenDestroyFrozenFundsTransition({})", "_0")]
+    #[platform_split(whole)]
     DestroyFrozenFunds(TokenDestroyFrozenFundsTransition),
 
     #[display("TokenClaimTransition({})", "_0")]
+    #[platform_split(whole)]
     Claim(TokenClaimTransition),
 
     #[display("TokenEmergencyActionTransition({})", "_0")]
+    #[platform_split(whole)]
     EmergencyAction(TokenEmergencyActionTransition),
 
     #[display("TokenConfigUpdateTransition({})", "_0")]
+    #[platform_split(whole)]
     ConfigUpdate(TokenConfigUpdateTransition),
 
     #[display("TokenDirectPurchaseTransition({})", "_0")]
+    #[platform_split(whole)]
     DirectPurchase(TokenDirectPurchaseTransition),
 
     #[display("TokenSetPriceForDirectPurchaseTransition({})", "_0")]
+    #[platform_split(whole)]
     SetPriceForDirectPurchase(TokenSetPriceForDirectPurchaseTransition),
 
     #[display("TokenShieldTransition({})", "_0")]
@@ -325,6 +349,10 @@ impl BatchTransitionResolversV0 for TokenTransition {
     }
 
     fn as_transition_purchase(&self) -> Option<&DocumentPurchaseTransition> {
+        None
+    }
+
+    fn as_transition_erase(&self) -> Option<&DocumentEraseTransition> {
         None
     }
 

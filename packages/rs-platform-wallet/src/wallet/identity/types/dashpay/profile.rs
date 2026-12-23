@@ -1,22 +1,12 @@
 //! DashPay profile models.
-//!
-//! Two structs:
-//!
-//! - [`DashPayProfile`] — the persisted/displayed profile. Stored on
-//!   [`ManagedIdentity`](crate::wallet::identity::ManagedIdentity),
-//!   emitted through [`IdentityEntry`](crate::changeset::IdentityEntry)
-//!   for round-trip via the persister. No raw avatar bytes — only
-//!   the computed hashes survive after document creation.
-//!
-//! - [`ProfileUpdate`] — input for
-//!   [`IdentityWallet::create_profile`](crate::wallet::identity::IdentityWallet)
-//!   / [`IdentityWallet::update_profile`](crate::wallet::identity::IdentityWallet).
-//!   Carries the user-provided fields plus raw avatar bytes
-//!   (pre-downloaded by the app layer). Platform-wallet computes
-//!   SHA-256 hash + DHash fingerprint from the bytes, includes them in
-//!   the document, then drops the bytes.
 
+use dpp::address_funds::PlatformAddress;
+use orchard::Address as OrchardRawAddress;
 use sha2::{Digest, Sha256};
+
+/// A change to one profile payment address. The default keeps a published
+/// address, so leaving a field out of an update never removes it.
+pub use dash_sdk::platform::dashpay::PaymentAddressUpdate;
 
 /// User-facing DashPay profile data published via the DashPay data
 /// contract. This is the **output/stored** model — no raw image bytes.
@@ -37,16 +27,76 @@ pub struct DashPayProfile {
     pub avatar_fingerprint: Option<[u8; 8]>,
     /// Public message broadcast to contacts.
     pub public_message: Option<String>,
+    /// Core P2PKH/P2SH storage address (type byte plus HASH160, 21 bytes).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub core_payment_address: Option<Vec<u8>>,
+    /// The Platform address the profile publishes, in storage form: its post-quantum address when
+    /// it has one (`postQuantumPlatformPaymentAddress`, DashPay v4: type byte 2 P2PQKH or 3 P2PQSH
+    /// and a 32-byte hash, 33 bytes), else its `platformPaymentAddress` (type byte 0 P2PKH or 1
+    /// P2SH and a HASH160, 21 bytes).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub platform_payment_address: Option<Vec<u8>>,
+    /// Complete raw Orchard address (11-byte diversifier + 32-byte pk_d).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub shielded_address: Option<Vec<u8>>,
+}
+
+/// Normalize profile data loaded from a host-owned persistence row.
+pub fn normalize_persisted_profile(mut profile: DashPayProfile) -> DashPayProfile {
+    profile.avatar_url = profile
+        .avatar_url
+        .filter(|url| !url.is_empty() && url.len() <= 2048 && url.starts_with("https://"));
+    profile.core_payment_address = profile
+        .core_payment_address
+        .filter(|address| valid_transparent_payment_address(address));
+    profile.platform_payment_address = profile
+        .platform_payment_address
+        .filter(|address| valid_platform_payment_address(address));
+    profile.shielded_address = profile
+        .shielded_address
+        .and_then(|address| validated_shielded_address(&address).map(|address| address.to_vec()));
+    profile
+}
+
+/// The one Platform address a profile publishes for payment, from the two properties a `profile`
+/// document can hold: `post_quantum`, the bytes of its `postQuantumPlatformPaymentAddress`, when
+/// they are a post-quantum address, else `older`, the bytes of its `platformPaymentAddress`.
+pub fn published_platform_address(
+    post_quantum: Option<&[u8]>,
+    older: Option<&[u8]>,
+) -> Option<Vec<u8>> {
+    post_quantum
+        .filter(|address| is_post_quantum_platform_address(address))
+        .or(older)
+        .map(<[u8]>::to_vec)
+}
+
+pub(crate) fn platform_address_updates(
+    update: PaymentAddressUpdate,
+) -> (PaymentAddressUpdate, PaymentAddressUpdate) {
+    match update {
+        PaymentAddressUpdate::Keep => (PaymentAddressUpdate::Keep, PaymentAddressUpdate::Keep),
+        PaymentAddressUpdate::Remove => {
+            (PaymentAddressUpdate::Remove, PaymentAddressUpdate::Remove)
+        }
+        PaymentAddressUpdate::Set(address) if is_post_quantum_platform_address(&address) => (
+            PaymentAddressUpdate::Remove,
+            PaymentAddressUpdate::Set(address),
+        ),
+        PaymentAddressUpdate::Set(address) => (
+            PaymentAddressUpdate::Set(address),
+            PaymentAddressUpdate::Keep,
+        ),
+    }
 }
 
 /// A cached **contact** profile, keyed by the contact's identity id on the
 /// owning [`ManagedIdentity`](crate::wallet::identity::ManagedIdentity).
 ///
-/// Unlike the owner's own `dashpay_profile`, this cache is relationship-
-/// independent — it serves established contacts, pending incoming-request
-/// senders, and (later) ignored senders from one map. Holds **only the public
-/// profile fields** parsed from the on-chain `profile` document; it must never
-/// receive anything derived from the encrypted `contactInfo` path.
+/// Unlike the owner's own `dashpay_profile`, this cache is relationship- independent — it serves
+/// established contacts, pending incoming-request senders, and (later) ignored senders from one
+/// map. Holds **only the public profile fields** parsed from the on-chain `profile` document; it
+/// must never receive anything derived from the encrypted `contactInfo` path.
 ///
 /// `profile` distinguishes three states:
 /// - `Some(p)` — fetched and present;
@@ -63,9 +113,8 @@ pub struct ContactProfileEntry {
     pub checked_at_ms: u64,
 }
 
-/// Input for profile create/update operations. Only caller-provided
-/// fields — platform-wallet computes `avatar_hash` + `avatar_fingerprint`
-/// from `avatar_bytes` internally.
+/// Input for profile create/update operations. Only caller-provided fields — platform-wallet
+/// computes `avatar_hash` + `avatar_fingerprint` from `avatar_bytes` internally.
 #[derive(Debug, Clone, Default)]
 pub struct ProfileUpdate {
     /// Display name (max 25 chars per DIP-15).
@@ -75,10 +124,41 @@ pub struct ProfileUpdate {
     /// Avatar URL (HTTPS, max 2048 chars per DIP-15).
     pub avatar_url: Option<String>,
     /// Raw image bytes pre-downloaded by the app layer.
-    /// Platform-wallet computes SHA-256 hash + DHash fingerprint,
-    /// includes them in the document, then drops the bytes.
-    /// `None` = no avatar / remove avatar.
     pub avatar_bytes: Option<Vec<u8>>,
+    /// Change to `corePaymentAddress` (21 bytes: type byte, then HASH160).
+    pub core_payment_address: PaymentAddressUpdate,
+    /// Change to the Platform address the profile publishes, in storage form.
+    pub platform_payment_address: PaymentAddressUpdate,
+    /// Change to `shieldedAddress` (the raw 43-byte Orchard address).
+    pub shielded_address: PaymentAddressUpdate,
+}
+
+pub(crate) fn parse_shielded_address(bytes: &[u8]) -> Option<OrchardRawAddress> {
+    let raw: [u8; 43] = bytes.try_into().ok()?;
+    OrchardRawAddress::from_raw_address_bytes(&raw).into()
+}
+
+/// The raw 43 bytes of a valid Orchard address, or `None`.
+pub fn validated_shielded_address(bytes: &[u8]) -> Option<[u8; 43]> {
+    parse_shielded_address(bytes).map(|address| address.to_raw_address_bytes())
+}
+
+/// Storage-form transparent address validation, matching the DashPay trigger.
+pub fn valid_transparent_payment_address(bytes: &[u8]) -> bool {
+    bytes.len() == 21 && matches!(bytes.first(), Some(0x00 | 0x01))
+}
+
+/// Whether `bytes` are the storage form of a Platform address and nothing more, as dpp's codec
+/// reads it: 21 bytes for P2PKH and P2SH, 33 for P2PQKH and P2PQSH.
+pub fn valid_platform_payment_address(bytes: &[u8]) -> bool {
+    PlatformAddress::from_bytes_exact(bytes).is_ok()
+}
+
+/// Whether `bytes` are the storage form of a post-quantum Platform address (P2PQKH or P2PQSH) and
+/// nothing more: what a profile's `postQuantumPlatformPaymentAddress` holds (DashPay v4).
+pub fn is_post_quantum_platform_address(bytes: &[u8]) -> bool {
+    PlatformAddress::from_bytes_exact(bytes)
+        .is_ok_and(|address| address.is_p2pqkh() || address.is_p2pqsh())
 }
 
 /// Compute SHA-256 hash of image bytes (DIP-15 `avatarHash` field).
@@ -100,11 +180,10 @@ pub fn calculate_avatar_hash(image_bytes: &[u8]) -> [u8; 32] {
 /// 3. Compare each pixel with its right neighbor
 /// 4. Generate 64-bit hash from comparisons
 ///
-/// Compare fingerprints by Hamming distance, never by equality. The bit
-/// layout matches dashj, but the pixel pipeline differs (grayscale weighting,
-/// resize filter, 9x9 vs 9x8), so the same image hashed by another client
-/// gives a close fingerprint, not an identical one. A cross-client test that
-/// expects identical bytes is wrong by construction.
+/// Compare fingerprints by Hamming distance, never by equality. The bit layout matches dashj, but
+/// the pixel pipeline differs (grayscale weighting, resize filter, 9x9 vs 9x8), so the same image
+/// hashed by another client gives a close fingerprint, not an identical one. A cross-client test
+/// that expects identical bytes is wrong by construction.
 ///
 /// Returns `Err` if the bytes are not a valid image.
 pub fn calculate_dhash_fingerprint(image_bytes: &[u8]) -> Result<[u8; 8], String> {
@@ -162,5 +241,99 @@ mod tests {
     #[test]
     fn test_dhash_invalid_data() {
         assert!(calculate_dhash_fingerprint(b"not an image").is_err());
+    }
+}
+
+#[cfg(test)]
+mod normalize_tests {
+    use super::*;
+
+    #[test]
+    fn should_drop_invalid_addresses_and_keep_the_rest_of_a_persisted_profile() {
+        let profile = normalize_persisted_profile(DashPayProfile {
+            avatar_url: Some("http://example.com/avatar.png".to_string()),
+            core_payment_address: Some(vec![5; 21]),
+            platform_payment_address: Some(vec![1; 20]),
+            shielded_address: Some(vec![0xff; 43]),
+            display_name: Some("Alice".to_string()),
+            ..Default::default()
+        });
+
+        assert_eq!(profile.display_name.as_deref(), Some("Alice"));
+        assert_eq!(profile.avatar_url, None);
+        assert_eq!(profile.core_payment_address, None);
+        assert_eq!(profile.platform_payment_address, None);
+        assert_eq!(profile.shielded_address, None);
+    }
+
+    #[test]
+    fn should_keep_a_persisted_platform_address_of_each_type_at_its_own_size() {
+        for address in PlatformAddress::one_of_each_type() {
+            let bytes = address.to_bytes();
+            assert!(valid_platform_payment_address(&bytes), "{address:?}");
+            assert_eq!(
+                is_post_quantum_platform_address(&bytes),
+                bytes.len() == 33,
+                "{address:?}"
+            );
+            for wrong_size in [
+                bytes[..bytes.len() - 1].to_vec(),
+                [bytes.clone(), vec![0]].concat(),
+            ] {
+                assert!(!valid_platform_payment_address(&wrong_size), "{address:?}");
+                assert!(!is_post_quantum_platform_address(&wrong_size));
+            }
+            let profile = normalize_persisted_profile(DashPayProfile {
+                platform_payment_address: Some(bytes.clone()),
+                ..Default::default()
+            });
+            assert_eq!(profile.platform_payment_address, Some(bytes));
+        }
+        assert!(!valid_platform_payment_address(&[1; 33]));
+        assert!(!valid_platform_payment_address(&[9; 21]));
+    }
+
+    #[test]
+    fn should_publish_the_post_quantum_platform_address_over_the_older_one() {
+        let post_quantum = PlatformAddress::P2pqkh([7; 32]).to_bytes();
+        let older = PlatformAddress::P2pkh([7; 20]).to_bytes();
+
+        assert_eq!(
+            published_platform_address(Some(&post_quantum), Some(&older)),
+            Some(post_quantum.clone())
+        );
+        assert_eq!(
+            published_platform_address(Some(&post_quantum), None),
+            Some(post_quantum)
+        );
+        assert_eq!(
+            published_platform_address(None, Some(&older)),
+            Some(older.clone())
+        );
+        assert_eq!(
+            published_platform_address(Some(&[1; 33]), Some(&older)),
+            Some(older)
+        );
+        assert_eq!(published_platform_address(Some(&[1; 33]), None), None);
+        assert_eq!(published_platform_address(None, None), None);
+    }
+
+    #[test]
+    fn should_turn_a_platform_address_change_into_a_change_to_each_property() {
+        use PaymentAddressUpdate::{Keep, Remove, Set};
+
+        let post_quantum = PlatformAddress::P2pqsh([7; 32]).to_bytes();
+        let older = PlatformAddress::P2sh([7; 20]).to_bytes();
+
+        assert_eq!(platform_address_updates(Keep), (Keep, Keep));
+        assert_eq!(platform_address_updates(Remove), (Remove, Remove));
+        assert_eq!(
+            platform_address_updates(Set(post_quantum.clone())),
+            (Remove, Set(post_quantum))
+        );
+        assert_eq!(
+            platform_address_updates(Set(older.clone())),
+            (Set(older), Keep)
+        );
     }
 }

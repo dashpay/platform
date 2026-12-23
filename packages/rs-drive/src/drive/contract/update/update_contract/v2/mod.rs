@@ -3,6 +3,7 @@ use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
+use crate::util::estimated_layers::EstimatedLayers;
 use crate::util::storage_flags::StorageFlags;
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -20,12 +21,9 @@ use dpp::data_contract::associated_token::token_configuration::accessors::v0::To
 use dpp::data_contract::associated_token::token_configuration::accessors::v1::TokenConfigurationV1Getters;
 use dpp::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Getters;
 use dpp::data_contract::associated_token::token_distribution_rules::accessors::v1::TokenDistributionRulesV1Getters;
-use dpp::fee::default_costs::CachedEpochIndexFeeVersions;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
-use grovedb::batch::KeyInfoPath;
-use grovedb::{Element, EstimatedLayerInformation, TransactionArg};
-use std::collections::HashMap;
+use grovedb::{Element, TransactionArg};
 
 impl Drive {
     /// Updates a data contract.
@@ -59,7 +57,6 @@ impl Drive {
         apply: bool,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
-        previous_fee_versions: Option<&CachedEpochIndexFeeVersions>,
     ) -> Result<FeeResult, Error> {
         if !apply {
             return self.insert_contract(
@@ -137,13 +134,11 @@ impl Drive {
             .data_contracts
             .insert_rewritten(updated_contract_fetch_info, transaction.is_some());
 
-        Drive::calculate_fee(
+        self.calculate_fee(
             None,
             Some(drive_operations),
             &block_info.epoch,
-            self.config.epochs_per_era,
             platform_version,
-            previous_fee_versions,
         )
     }
 
@@ -160,8 +155,7 @@ impl Drive {
         drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
-        let mut estimated_costs_only_with_layer_info =
-            None::<HashMap<KeyInfoPath, EstimatedLayerInformation>>;
+        let mut estimated_costs_only_with_layer_info = None::<EstimatedLayers>;
         let batch_operations = self.update_contract_operations_v2(
             contract_element,
             contract,
@@ -189,9 +183,7 @@ impl Drive {
         contract: &DataContract,
         original_contract: &DataContract,
         block_info: &BlockInfo,
-        estimated_costs_only_with_layer_info: &mut Option<
-            HashMap<KeyInfoPath, EstimatedLayerInformation>,
-        >,
+        estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
         transaction: TransactionArg,
         drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
@@ -235,9 +227,7 @@ impl Drive {
         contract: &DataContract,
         original_contract: &DataContract,
         block_info: &BlockInfo,
-        estimated_costs_only_with_layer_info: &mut Option<
-            HashMap<KeyInfoPath, EstimatedLayerInformation>,
-        >,
+        estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<LowLevelDriveOperation>, Error> {
@@ -458,6 +448,7 @@ mod tests {
     use crate::fees::op::LowLevelDriveOperation;
     use crate::util::storage_flags::StorageFlags;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
+    use std::borrow::Cow;
     use dpp::block::block_info::BlockInfo;
     use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
     use dpp::data_contract::accessors::v1::{DataContractV1Getters, DataContractV1Setters};
@@ -551,7 +542,6 @@ mod tests {
                 true,
                 None,
                 platform_version,
-                None,
             )
             .expect("update adding the token should succeed");
 
@@ -650,7 +640,6 @@ mod tests {
                 true,
                 None,
                 platform_version,
-                None,
             )
             .expect("update adding the token should succeed");
 
@@ -698,7 +687,6 @@ mod tests {
                 true,
                 None,
                 platform_version,
-                None,
             )
             .expect("a later update should leave the claims subtree alone");
     }
@@ -815,7 +803,6 @@ mod tests {
                     true,
                     None,
                     platform_version,
-                    None,
                 )
                 .expect("update keeping existing tokens should succeed");
         }
@@ -880,7 +867,6 @@ mod tests {
                 true,
                 None,
                 platform_version,
-                None,
             )
             .expect("update adding the token should succeed");
 
@@ -1039,7 +1025,6 @@ mod tests {
                 true,
                 None,
                 platform_version,
-                None,
             )
             .expect("update adding two tokens should succeed");
 
@@ -1076,7 +1061,6 @@ mod tests {
                 true,
                 None,
                 platform_version,
-                None,
             )
             .expect("update after the upgrade should succeed");
 
@@ -1169,7 +1153,6 @@ mod tests {
                     true,
                     None,
                     platform_version,
-                    None,
                 )
                 .expect("update keeping existing tokens should succeed");
         }
@@ -1231,16 +1214,22 @@ mod tests {
                             false,
                             None,
                             platform_version,
-                            None,
                         )
                         .expect("estimate adding a pooled token through contract update")
                 } else {
+                    // Priced with the flags a contract update's estimate prices every element
+                    // with (an insert of the contract, its owner in each element's flags), so
+                    // the two estimates differ only in the pool: a contract with many stores
+                    // (DashPay v4's 256 private ones) would otherwise make the update dearer
                     drive
                         .apply_contract(
                             &contract,
                             BlockInfo::default(),
                             false,
-                            StorageFlags::optional_default_as_cow(),
+                            Some(Cow::Owned(StorageFlags::new_single_epoch(
+                                BlockInfo::default().epoch.index,
+                                Some(contract.owner_id().to_buffer()),
+                            ))),
                             None,
                             platform_version,
                         )
@@ -1255,7 +1244,6 @@ mod tests {
                             true,
                             None,
                             platform_version,
-                            None,
                         )
                         .expect("add token through contract update");
                 } else {
@@ -1303,7 +1291,6 @@ mod tests {
                         false,
                         None,
                         platform_version,
-                        None,
                     )
                     .expect("estimate updating a contract whose token owns a pool");
                 assert!(estimate_with_pool.processing_fee > 0);
@@ -1322,7 +1309,6 @@ mod tests {
                         true,
                         None,
                         platform_version,
-                        None,
                     )
                     .expect("update existing token without recreating storage");
                 assert_eq!(

@@ -12,12 +12,14 @@ use drive::state_transition_action::batch::batched_transition::document_transiti
 use drive::state_transition_action::batch::batched_transition::token_transition::TokenTransitionAction;
 use drive::state_transition_action::batch::BatchTransitionAction;
 use drive::state_transition_action::system::bump_identity_data_contract_nonce_action::BumpIdentityDataContractNonceAction;
+use crate::execution::validation::state_transition::authorization::TransitionForm;
 use crate::error::Error;
 use crate::error::execution::ExecutionError;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_shielded_token_payment::validate_document_shielded_token_payment;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_create_transition_action::DocumentCreateTransitionActionValidation;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_delete_transition_action::DocumentDeleteTransitionActionValidation;
+use crate::execution::validation::state_transition::batch::action_validation::document::document_erase_transition_action::DocumentEraseTransitionActionValidation;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_index_only_delete_transition_action::DocumentIndexOnlyDeleteTransitionActionValidation;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_purchase_transition_action::DocumentPurchaseTransitionActionValidation;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_replace_transition_action::DocumentReplaceTransitionActionValidation;
@@ -63,6 +65,9 @@ pub mod fetch_documents;
 mod index_only_batch_entries;
 mod moderators_pot_settle;
 mod seated_charter_reads;
+
+// The next state validator shares this module's private per-batch bookkeeping.
+pub(in crate::execution::validation::state_transition::state_transitions::batch) mod validate_state_v1;
 
 pub(in crate::execution::validation::state_transition::state_transitions::batch) trait DocumentsBatchStateTransitionStateValidationV0
 {
@@ -196,6 +201,17 @@ impl DocumentsBatchStateTransitionStateValidationV0 for BatchTransition {
                         )?
                     }
                     DocumentTransitionAction::PurchaseAction(purchase_action) => purchase_action
+                        .validate_state(
+                            platform,
+                            owner_id,
+                            block_info,
+                            execution_context,
+                            transaction,
+                            platform_version,
+                        )?,
+                    // Protocols through 14 publish no erase bounds, so their accepted batches
+                    // never reach this arm.
+                    DocumentTransitionAction::EraseAction(erase_action) => erase_action
                         .validate_state(
                             platform,
                             owner_id,
@@ -665,6 +681,7 @@ impl DocumentsBatchStateTransitionStateValidationV0 for BatchTransition {
         let validation_result = self.try_into_action_v0(
             platform,
             block_info,
+            TransitionForm::Legacy,
             validation_mode.should_validate_batch_valid_against_state(),
             tx,
             &mut execution_context,

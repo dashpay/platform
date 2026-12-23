@@ -29,7 +29,8 @@ impl TokenConfigUpdateTransitionActionStructureValidationV0 for TokenConfigUpdat
     /// which Drive refuses for a read-only one. An update that is not performed yet, a group
     /// member's vote, is refused too, as the group action it opens or joins could never close.
     ///
-    /// Then the marketplace rules of the trade mode the update proposes (protocol version 15): a
+    /// Then the marketplace rules of the trade mode the update proposes (reached with a tradeable
+    /// mode from protocol version 16, the first whose `is_allowed` gate lets one through): a
     /// `MarketplaceTradeMode` item can make a token tradeable only if the token is transferable
     /// (`NonTransferableTokenTradeableError`, 10281), the rule contract create and update apply to
     /// the configuration they carry. `transferable` is fixed at creation and no other item changes
@@ -78,6 +79,9 @@ impl TokenConfigUpdateTransitionActionStructureValidationV0 for TokenConfigUpdat
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::pad_contract;
+    use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+    use dpp::data_contract::DataContract;
     use dpp::consensus::basic::BasicError;
     use dpp::consensus::state::state_error::StateError;
     use dpp::consensus::ConsensusError;
@@ -187,6 +191,45 @@ mod tests {
                 "perform_action={perform_action}: {:?}",
                 result.errors
             );
+        }
+    }
+
+    #[test]
+    fn should_measure_the_stored_contract_only_on_the_vote_performing_a_token_update() {
+        let version = PlatformVersion::latest();
+        for perform in [false, true] {
+            let mut action = max_supply_update(perform);
+            let TokenConfigUpdateTransitionAction::V0(update) = &mut action;
+            let TokenBaseTransitionAction::V0(base) = &mut update.base;
+            let contract = &mut Arc::make_mut(&mut base.data_contract).contract;
+            let mut format =
+                DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+                    contract, version,
+                )
+                .unwrap();
+            // Adding a five-byte max supply to a contract just inside the limit puts it one byte over.
+            pad_contract(&mut format, 99_996, version);
+            *contract =
+                DataContract::try_from_platform_versioned(format, true, &mut vec![], version)
+                    .unwrap();
+            update.update_token_configuration_item =
+                TokenConfigurationChangeItem::MaxSupply(Some(1_000_000));
+            let result = action
+                .validate_structure_v0(&mut execution_context(version), version)
+                .unwrap();
+            if perform {
+                assert!(
+                    matches!(
+                        result.errors.as_slice(),
+                        [ConsensusError::BasicError(BasicError::DataContractMaxSerializedSizeExceededError(e))]
+                            if e.serialized_size() == 100_001 && e.max_serialized_size() == 100_000
+                    ),
+                    "{:?}",
+                    result.errors
+                );
+            } else {
+                assert!(result.is_valid(), "{:?}", result.errors);
+            }
         }
     }
 

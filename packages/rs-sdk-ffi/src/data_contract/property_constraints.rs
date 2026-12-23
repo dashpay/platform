@@ -41,7 +41,7 @@ use dash_sdk::dpp::data_contract::document_type::methods::{
     DocumentTypeBasicMethods, DocumentTypeV0Methods,
 };
 use dash_sdk::dpp::data_contract::document_type::property_constraints::{
-    AggregateKind, AggregateRead, DocumentSystemValues, PropertyRead, StoredVersion,
+    AggregateKind, AggregateRead, DocumentSystemValues, PropertyRead,
 };
 use dash_sdk::dpp::data_contract::document_type::DocumentTypeRef;
 use dash_sdk::dpp::document::{Document, DocumentV0Getters};
@@ -63,7 +63,7 @@ const PROPERTY_CONSTRAINTS_KEYWORD: &str = "propertyConstraints";
 /// Get the `propertyConstraints` rules of a document type as a JSON array
 ///
 /// Each element is
-/// `{ "name": string, "rule": object, "reads": [{ "path": string, "kind": string }], "readsOwner": bool, "readsSystem": [string], "readsStored": bool, "readsTotals": [{ "kind": string, "documentType": string, "property"?: string, "filter": [string] }], "readsReferenced": [{ "reference": string, "path": string, "kind": string }] }`:
+/// `{ "name": string, "rule": object, "reads": [{ "path": string, "kind": string }], "readsOwner": bool, "readsActor": bool, "readsSystem": [string], "readsStored": bool, "readsTotals": [{ "kind": string, "documentType": string, "property"?: string, "filter": [string] }], "readsReferenced": [{ "reference": string, "path": string, "kind": string }] }`:
 /// the rule's name (its key in `propertyConstraints`), the rule exactly as the
 /// document type's schema declares it, every property it reads in declared
 /// order (`kind` is `"value"` for an integer operand, `"presence"` for
@@ -72,9 +72,10 @@ const PROPERTY_CONSTRAINTS_KEYWORD: &str = "propertyConstraints";
 /// `"count"` for a `count` operand, `"elements"` for the array a `contains`
 /// looks in and `"bytes"` for a byte array a `byteAt` operand reads a byte of,
 /// or a `startsWith` or `endsWith` tests; a property of the stored version is listed
-/// under its `$old.` path; `$ownerId` and `$old.$ownerId` are no properties and are not
-/// listed), whether it reads `$ownerId` or `$old.$ownerId` (or a
+/// under its `$old.` path; `$ownerId`, `$old.$ownerId` and `$actorId` are no properties and
+/// are not listed), whether it reads `$ownerId` or `$old.$ownerId` (or a
 /// total that depends on the owner), which makes a transfer or a purchase answer to it too,
+/// whether it reads `$actorId`, the identity signing the write (protocol version 16),
 /// the system values it reads (`"$createdAt"`, `"$revision"`, `"$old.$updatedAt"`, ...),
 /// which make a price update answer to a rule reading the update's, a transfer or purchase
 /// one reading the transfer's and each one reading `$revision`, whether it reads the stored
@@ -144,7 +145,8 @@ pub unsafe extern "C" fn dash_sdk_data_contract_get_property_constraints(
 /// `properties_json` is the document's properties as `dash_sdk_document_create`
 /// takes them (a JSON object keyed by property name, byte arrays as hex or
 /// base64 and identifiers as base58 or hex strings), and `owner_id` the 32
-/// bytes of the identity that will own it, which `$ownerId` reads. The
+/// bytes of the identity that will own it, which `$ownerId` reads, and which
+/// `$actorId` reads too, since the owner signs its create. The
 /// properties are turned into the document `dash_sdk_document_create` builds,
 /// with the same parsing, sanitizing and `create_document_from_data`, so every
 /// value is typed as it would be sent; the document is then judged by DPP's
@@ -160,7 +162,9 @@ pub unsafe extern "C" fn dash_sdk_data_contract_get_property_constraints(
 /// neither is a rule reading a `countOf` or `sumOf` total (`"readsTotals"`),
 /// which the platform reads from state when the document is sent, nor one
 /// reading a value of a document a reference points at (`"readsReferenced"`),
-/// which the platform reads when it checks the reference.
+/// which the platform reads when it checks the reference, nor one reading a
+/// property generated from state (`sys.tokens`), which the transition builders
+/// leave out and the platform writes when the document is sent.
 /// Nothing but the rules is checked: not the JSON schema, not the state.
 ///
 /// The result is the first rule broken, as
@@ -333,7 +337,7 @@ fn property_constraints_json(
             )
         })?;
         let reads: Vec<serde_json::Value> = constraint
-            .own_property_reads()
+            .document_property_reads()
             .into_iter()
             .map(|(path, read)| json!({ "path": path, "kind": read_kind_name(read) }))
             .collect();
@@ -349,6 +353,7 @@ fn property_constraints_json(
             "rule": rule,
             "reads": reads,
             "readsOwner": constraint.reads_owner(),
+            "readsActor": constraint.reads_actor(),
             "readsSystem": constraint
                 .system_reads()
                 .into_iter()
@@ -382,7 +387,8 @@ fn total_read_json(read: &AggregateRead) -> serde_json::Value {
 }
 
 /// The system values the create of `document` will have, as far as a client
-/// can tell before its block: its owner and its revision, the device clock in
+/// can tell before its block: its owner, who signs it and is read as
+/// `$actorId` too, and its revision, the device clock in
 /// place of the block time it records as its creation, update and transfer,
 /// and no stored version, so a path through `$old.` reads absent, as consensus
 /// reads it on a create, and a stored time, height or revision 0. The block
@@ -399,8 +405,7 @@ fn system_values_for_create(document: &Document) -> DocumentSystemValues {
         updated_at: Some(now),
         transferred_at: Some(now),
         revision: document.revision(),
-        stored: Some(StoredVersion::Absent),
-        ..DocumentSystemValues::owned_by(document.owner_id())
+        ..DocumentSystemValues::created_by(document.owner_id())
     }
 }
 
@@ -498,6 +503,7 @@ mod tests {
     use crate::dash_sdk_error_free;
     use crate::test_utils::test_utils::destroy_mock_sdk_handle;
     use crate::types::dash_sdk_string_free;
+    use dash_sdk::dpp::data_contract::document_type::property_constraints::StoredVersion;
     use dash_sdk::dpp::data_contract::DataContractFactory;
     use dash_sdk::dpp::platform_value::platform_value;
     use dash_sdk::dpp::platform_value::string_encoding::Encoding;
@@ -575,6 +581,42 @@ mod tests {
             .expect("offer contract")
             .data_contract()
             .clone()
+    }
+
+    /// A `note` type whose `pinnedBy` may only name the identity signing the write, created at
+    /// `platform_version` (16 or later, which reads `$actorId` in a rule).
+    fn serialized_pinned_contract(platform_version: &PlatformVersion) -> Vec<u8> {
+        let documents = platform_value!({
+            "note": {
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "maxLength": 64, "position": 0 },
+                    "pinnedBy": {
+                        "type": "array",
+                        "byteArray": true,
+                        "minItems": 32,
+                        "maxItems": 32,
+                        "contentMediaType": "application/x.dash.dpp.identifier",
+                        "position": 1
+                    }
+                },
+                "required": ["text"],
+                "additionalProperties": false,
+                "propertyConstraints": {
+                    "pinnedBySigner": {
+                        "anyOf": [{ "absent": "pinnedBy" }, { "equal": ["pinnedBy", "$actorId"] }]
+                    }
+                }
+            }
+        });
+        let factory = DataContractFactory::new(platform_version.protocol_version)
+            .expect("factory for the protocol version");
+        factory
+            .create_with_value_config(Identifier::new(OWNER), 1, documents, None, None)
+            .expect("note contract")
+            .data_contract()
+            .serialize_to_bytes_with_platform_version(platform_version)
+            .expect("serialized contract")
     }
 
     fn serialized_contract(platform_version: &PlatformVersion) -> Vec<u8> {
@@ -685,6 +727,7 @@ mod tests {
                         { "path": "closedAt", "kind": "presence" }
                     ],
                     "readsOwner": false,
+                    "readsActor": false,
                     "readsSystem": [],
                     "readsStored": false,
                     "readsTotals": [],
@@ -698,6 +741,7 @@ mod tests {
                         { "path": "price", "kind": "value" }
                     ],
                     "readsOwner": false,
+                    "readsActor": false,
                     "readsSystem": [],
                     "readsStored": false,
                     "readsTotals": [],
@@ -711,6 +755,7 @@ mod tests {
                         { "path": "fee", "kind": "value" }
                     ],
                     "readsOwner": false,
+                    "readsActor": false,
                     "readsSystem": [],
                     "readsStored": false,
                     "readsTotals": [],
@@ -724,6 +769,7 @@ mod tests {
                         { "path": "sellerId", "kind": "identifier" }
                     ],
                     "readsOwner": true,
+                    "readsActor": false,
                     "readsSystem": [],
                     "readsStored": false,
                     "readsTotals": [],
@@ -734,6 +780,7 @@ mod tests {
                     "rule": declared["tieredFee"],
                     "reads": [{ "path": "fee", "kind": "value" }],
                     "readsOwner": false,
+                    "readsActor": false,
                     "readsSystem": [],
                     "readsStored": false,
                     "readsTotals": [],
@@ -857,6 +904,21 @@ mod tests {
         assert_eq!(both["rule"], "discountBelowPrice");
     }
 
+    /// A create is signed by its owner, which the client knows before the block: the values
+    /// it is checked with read that owner as `$actorId` too, as consensus does.
+    #[test]
+    fn should_read_a_creates_owner_as_its_actor() {
+        let document = Document::V0(dash_sdk::dpp::document::DocumentV0 {
+            owner_id: Identifier::new(OWNER),
+            revision: Some(1),
+            ..Default::default()
+        });
+        let system = system_values_for_create(&document);
+        assert_eq!(system.owner_id, Some(Identifier::new(OWNER)));
+        assert_eq!(system.actor_id, Some(Identifier::new(OWNER)));
+        assert_eq!(system.stored, Some(StoredVersion::Absent));
+    }
+
     #[test]
     fn should_read_the_owner_for_owner_id() {
         let platform_version = PlatformVersion::latest();
@@ -875,6 +937,51 @@ mod tests {
             owned_by_the_seller.expect("checked"),
             serde_json::Value::Null
         );
+    }
+
+    /// `$actorId` is the identity signing the write, not a property of the document, so the
+    /// descriptor lists it apart from what the rule reads of the document.
+    #[test]
+    fn should_report_a_read_of_the_signer_apart_from_the_document_reads() {
+        let platform_version = PlatformVersion::latest();
+        let sdk = sdk_handle(platform_version);
+        let contract = serialized_pinned_contract(platform_version);
+
+        let rules = rules_of(sdk, &contract, "note");
+        destroy_mock_sdk_handle(sdk);
+
+        let rule = &rules.expect("rules of note")[0];
+        assert_eq!(rule["readsActor"], json!(true));
+        assert_eq!(rule["readsOwner"], json!(false));
+        assert_eq!(
+            rule["reads"],
+            json!([
+                { "path": "pinnedBy", "kind": "presence" },
+                { "path": "pinnedBy", "kind": "identifier" }
+            ])
+        );
+    }
+
+    /// A create is signed by the identity that will own the document, so a rule reading
+    /// `$actorId` is judged with the owner, as consensus judges it.
+    #[test]
+    fn should_read_the_owner_signing_the_create_for_actor_id() {
+        let platform_version = PlatformVersion::latest();
+        let sdk = sdk_handle(platform_version);
+        let contract = serialized_pinned_contract(platform_version);
+        let pinned_by = |pinner: [u8; 32]| json!({ "text": "hi", "pinnedBy": base58(pinner) });
+
+        let pinned_by_the_owner = check(sdk, &contract, "note", pinned_by(OWNER), OWNER);
+        let pinned_by_another = check(sdk, &contract, "note", pinned_by(OTHER), OWNER);
+        destroy_mock_sdk_handle(sdk);
+
+        assert_eq!(
+            pinned_by_the_owner.expect("checked"),
+            serde_json::Value::Null
+        );
+        let violation = pinned_by_another.expect("checked");
+        assert_eq!(violation["rule"], "pinnedBySigner");
+        assert_eq!(violation["violation"], "NotMet");
     }
 
     /// Parsers before protocol version 14 ignore the keyword, so an SDK at such
@@ -1219,6 +1326,7 @@ mod tests {
                         { "path": "price", "kind": "value" }
                     ],
                     "readsOwner": false,
+                    "readsActor": false,
                     "readsSystem": [],
                     "readsStored": false,
                     "readsTotals": [],
@@ -1239,6 +1347,7 @@ mod tests {
                         { "path": "endsAt", "kind": "value" }
                     ],
                     "readsOwner": true,
+                    "readsActor": false,
                     "readsSystem": ["$createdAt"],
                     "readsStored": false,
                     "readsTotals": [],
@@ -1324,6 +1433,93 @@ mod tests {
         }
         assert_eq!(other.expect("checked"), serde_json::Value::Null);
     }
+
+    /// An `order` type whose `decimals` are generated from the token `tokenId`
+    /// names (`sys.tokens.decimals`, protocol version 15), with a rule needing
+    /// them and one bounding the `label`.
+    fn order_contract_bytes() -> Vec<u8> {
+        let platform_version = PlatformVersion::latest();
+        let documents = platform_value!({
+            "order": {
+                "type": "object",
+                "properties": {
+                    "tokenId": {
+                        "type": "array",
+                        "byteArray": true,
+                        "minItems": 32,
+                        "maxItems": 32,
+                        "contentMediaType": "application/x.dash.dpp.identifier",
+                        "position": 0
+                    },
+                    "decimals": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 255,
+                        "position": 1,
+                        "generatedFrom": {
+                            "function": "sys.tokens.decimals",
+                            "params": ["tokenId"]
+                        }
+                    },
+                    "label": { "type": "string", "maxLength": 32, "position": 2 }
+                },
+                "required": ["tokenId"],
+                "additionalProperties": false,
+                "propertyConstraints": {
+                    "decimalsPresent": { "present": "decimals" },
+                    "shortLabel": { "lessThanOrEqual": [{ "length": "label" }, 8] }
+                }
+            }
+        });
+        DataContractFactory::new(platform_version.protocol_version)
+            .expect("factory for the protocol version")
+            .create_with_value_config(Identifier::new(OWNER), 1, documents, None, None)
+            .expect("order contract")
+            .data_contract()
+            .serialize_to_bytes_with_platform_version(platform_version)
+            .expect("serialized contract")
+    }
+
+    /// The transition builders leave out a property generated from state, which
+    /// the platform writes when the document arrives: the pre-check does not
+    /// judge a rule reading it, whatever the document holds, and judges the
+    /// others.
+    #[test]
+    fn should_leave_a_rule_reading_a_state_generated_property_unjudged() {
+        let sdk = sdk_handle(PlatformVersion::latest());
+        let contract = order_contract_bytes();
+        let token = base58([5; 32]);
+
+        let left_out = check(
+            sdk,
+            &contract,
+            "order",
+            json!({ "tokenId": token, "label": "short" }),
+            OWNER,
+        );
+        let sent = check(
+            sdk,
+            &contract,
+            "order",
+            json!({ "tokenId": token, "decimals": 6, "label": "short" }),
+            OWNER,
+        );
+        let long_label = check(
+            sdk,
+            &contract,
+            "order",
+            json!({ "tokenId": token, "label": "a long label" }),
+            OWNER,
+        );
+        destroy_mock_sdk_handle(sdk);
+
+        assert_eq!(left_out.expect("checked"), serde_json::Value::Null);
+        assert_eq!(sent.expect("checked"), serde_json::Value::Null);
+        let long_label = long_label.expect("checked");
+        assert_eq!(long_label["rule"], "shortLabel");
+        assert_eq!(long_label["violation"], "NotMet");
+    }
+
     /// A `profile` type with an optional DIP-33 `corePaymentAddress` of 21 bytes
     /// and an optional `payload` of at most 8, and two rules on their bytes:
     /// `addressType` (the address's type byte is 0 or 1) and `taggedPayload` (a
@@ -1459,7 +1655,7 @@ mod tests {
                 "type": "object",
                 "documentsCountable": true,
                 "properties": {
-                    "price": { "type": "integer", "minimum": 0, "maximum": 1000000000, "position": 0 },
+                    "price": { "type": "integer", "minimum": 0, "maximum": 100000000, "position": 0 },
                     "category": { "type": "integer", "minimum": 0, "maximum": 100, "position": 1 }
                 },
                 "required": ["price", "category"],

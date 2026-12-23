@@ -17,6 +17,7 @@ use dpp::version::PlatformVersion;
 use drive::grovedb::Transaction;
 
 mod v0;
+mod v1;
 
 impl<C> Platform<C>
 where
@@ -158,6 +159,7 @@ Your software version: {}, latest supported protocol version: {}."#,
                 // This is for events like adding stuff to the root tree, or making structural changes/fixes
                 self.perform_events_on_first_block_of_protocol_change(
                     platform_state,
+                    &mut block_platform_state,
                     &block_info,
                     transaction,
                     old_protocol_version,
@@ -187,9 +189,20 @@ Your software version: {}, latest supported protocol version: {}."#,
                 block_platform_version,
                 timer,
             ),
+            1 => self.run_block_proposal_v1(
+                block_proposal,
+                known_from_us,
+                epoch_info,
+                transaction,
+                platform_state,
+                block_platform_state,
+                last_committed_platform_version,
+                block_platform_version,
+                timer,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "run_block_proposal".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }
@@ -253,7 +266,7 @@ mod tests {
             proposed_app_version: app_version,
             proposer_pro_tx_hash: [0u8; 32],
             validator_set_quorum_hash: [0u8; 32],
-            raw_state_transitions: raw,
+            raw_state_transitions: raw.into(),
         }
     }
 

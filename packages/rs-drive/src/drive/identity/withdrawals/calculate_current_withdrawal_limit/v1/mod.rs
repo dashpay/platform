@@ -188,6 +188,13 @@ mod tests {
         platform_version
             .system_limits
             .daily_withdrawal_limit_percent = Some(15);
+        // The totals below sit above a daily floor of one 500 Dash withdrawal. Pinned like
+        // the percent: protocol version 16 floors the daily limit at 4000 Dash and a Core fee.
+        platform_version.system_limits.max_withdrawal_amount = dash_to_credits!(500);
+        platform_version
+            .dpp
+            .methods
+            .max_withdrawal_amount_with_core_fee = None;
         let transaction = drive.grove.start_transaction();
 
         let t0 = 10 * DAY_IN_MS;
@@ -268,6 +275,13 @@ mod tests {
         platform_version
             .system_limits
             .daily_withdrawal_limit_percent = Some(15);
+        // The totals below sit above a daily floor of one 500 Dash withdrawal. Pinned like
+        // the percent: protocol version 16 floors the daily limit at 4000 Dash and a Core fee.
+        platform_version.system_limits.max_withdrawal_amount = dash_to_credits!(500);
+        platform_version
+            .dpp
+            .methods
+            .max_withdrawal_amount_with_core_fee = None;
         let transaction = drive.grove.start_transaction();
 
         let t0 = 10 * DAY_IN_MS;
@@ -339,7 +353,6 @@ mod tests {
                 &block(day_one),
                 Some(&transaction),
                 &platform_version,
-                None,
             )
             .expect("expected to apply the pooling operations");
         drive
@@ -368,6 +381,13 @@ mod tests {
         platform_version
             .system_limits
             .daily_withdrawal_limit_percent = Some(15);
+        // The totals below sit above a daily floor of one 500 Dash withdrawal. Pinned like
+        // the percent: protocol version 16 floors the daily limit at 4000 Dash and a Core fee.
+        platform_version.system_limits.max_withdrawal_amount = dash_to_credits!(500);
+        platform_version
+            .dpp
+            .methods
+            .max_withdrawal_amount_with_core_fee = None;
         let transaction = drive.grove.start_transaction();
 
         let hour = DAY_IN_MS / 24;
@@ -433,6 +453,13 @@ mod tests {
         platform_version
             .system_limits
             .daily_withdrawal_limit_percent = Some(15);
+        // The totals below sit above a daily floor of one 500 Dash withdrawal. Pinned like
+        // the percent: protocol version 16 floors the daily limit at 4000 Dash and a Core fee.
+        platform_version.system_limits.max_withdrawal_amount = dash_to_credits!(500);
+        platform_version
+            .dpp
+            .methods
+            .max_withdrawal_amount_with_core_fee = None;
         let transaction = drive.grove.start_transaction();
 
         let hour = DAY_IN_MS / 24;
@@ -500,6 +527,13 @@ mod tests {
         platform_version
             .system_limits
             .daily_withdrawal_limit_percent = Some(15);
+        // The totals below sit above a daily floor of one 500 Dash withdrawal. Pinned like
+        // the percent: protocol version 16 floors the daily limit at 4000 Dash and a Core fee.
+        platform_version.system_limits.max_withdrawal_amount = dash_to_credits!(500);
+        platform_version
+            .dpp
+            .methods
+            .max_withdrawal_amount_with_core_fee = None;
         let transaction = drive.grove.start_transaction();
 
         let hour = DAY_IN_MS / 24;
@@ -572,7 +606,6 @@ mod tests {
                 &block(t2),
                 Some(&transaction),
                 &platform_version,
-                None,
             )
             .expect("expected to apply the pooling operations");
         drive

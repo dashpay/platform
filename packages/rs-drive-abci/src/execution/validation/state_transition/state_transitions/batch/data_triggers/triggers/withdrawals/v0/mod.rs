@@ -187,6 +187,7 @@ mod tests {
 
         let delete_transition: DocumentDeleteTransitionAction = DocumentDeleteTransitionActionV0 {
             base: base_transition,
+            bar: None,
         }
         .into();
 
@@ -313,7 +314,6 @@ mod tests {
                 true,
                 None,
                 platform_version,
-                None,
             )
             .expect("expected to insert a document successfully");
 
@@ -332,6 +332,7 @@ mod tests {
                     declared_action_fee: None,
                     shielded_token_payment: None,
                 }),
+                bar: None,
             }),
         );
 

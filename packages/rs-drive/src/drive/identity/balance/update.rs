@@ -493,7 +493,6 @@ mod tests {
                     apply,
                     Some(&db_transaction),
                     platform_version,
-                    None,
                 )
                 .expect("expected to remove from identity balance");
 
@@ -547,7 +546,10 @@ mod tests {
                 .expect("expected to create an identity");
 
             let fee_result = FeeResult::default_with_fees(0, 0);
-            let fee_change = fee_result.clone().into_balance_change(identity.id());
+            let fee_change = fee_result
+                .clone()
+                .into_balance_change(identity.id())
+                .unwrap();
 
             let (drive_operations, fee_result_outcome) = drive
                 .apply_balance_change_from_fee_to_identity_operations(
@@ -592,7 +594,10 @@ mod tests {
                 fee_refunds: FeeRefunds(refunds_per_epoch_by_identifier),
                 ..Default::default()
             };
-            let fee_change = fee_result.clone().into_balance_change(identity.id());
+            let fee_change = fee_result
+                .clone()
+                .into_balance_change(identity.id())
+                .unwrap();
 
             let (drive_operations, fee_result_outcome) = drive
                 .apply_balance_change_from_fee_to_identity_operations(
@@ -672,7 +677,7 @@ mod tests {
                 fee_refunds: FeeRefunds(refunds_per_epoch_by_identifier),
                 ..Default::default()
             };
-            let fee_change = fee_result.clone().into_balance_change(payer.id());
+            let fee_change = fee_result.clone().into_balance_change(payer.id()).unwrap();
 
             assert_eq!(fee_change.change(), &BalanceChange::NoBalanceChange);
 
@@ -706,7 +711,7 @@ mod tests {
             let platform_version = PlatformVersion::latest();
 
             let fee_result = FeeResult::default_with_fees(100000, 100);
-            let fee_change = fee_result.into_balance_change([0; 32].into());
+            let fee_change = fee_result.into_balance_change([0; 32].into()).unwrap();
 
             let result = drive.apply_balance_change_from_fee_to_identity_operations(
                 fee_change,
@@ -761,7 +766,10 @@ mod tests {
                 fee_refunds: FeeRefunds(refunds_per_epoch_by_identifier),
                 ..Default::default()
             };
-            let fee_change = fee_result.clone().into_balance_change(identity.id());
+            let fee_change = fee_result
+                .clone()
+                .into_balance_change(identity.id())
+                .unwrap();
 
             let (drive_operations, fee_result_outcome) = drive
                 .apply_balance_change_from_fee_to_identity_operations(
@@ -838,7 +846,10 @@ mod tests {
                 fee_refunds: FeeRefunds(refunds_per_epoch_by_identifier),
                 ..Default::default()
             };
-            let fee_change = fee_result.clone().into_balance_change(identity.id());
+            let fee_change = fee_result
+                .clone()
+                .into_balance_change(identity.id())
+                .unwrap();
 
             let (drive_operations, fee_result_outcome) = drive
                 .apply_balance_change_from_fee_to_identity_operations(
@@ -898,7 +909,10 @@ mod tests {
                 ..Default::default()
             };
 
-            let fee_change = fee_result.clone().into_balance_change(identity.id());
+            let fee_change = fee_result
+                .clone()
+                .into_balance_change(identity.id())
+                .unwrap();
 
             let (drive_operations, fee_result_outcome) = drive
                 .apply_balance_change_from_fee_to_identity_operations(
@@ -952,7 +966,7 @@ mod tests {
                 ..Default::default()
             };
 
-            let fee_change = fee_result.into_balance_change(identity.id());
+            let fee_change = fee_result.into_balance_change(identity.id()).unwrap();
 
             let (drive_operations, fee_result_outcome) = drive
                 .apply_balance_change_from_fee_to_identity_operations(
@@ -1012,7 +1026,7 @@ mod tests {
                 ..Default::default()
             };
 
-            let fee_change = fee_result.into_balance_change(identity.id());
+            let fee_change = fee_result.into_balance_change(identity.id()).unwrap();
 
             let result = drive.apply_balance_change_from_fee_to_identity_operations(
                 fee_change,
@@ -1066,7 +1080,6 @@ mod tests {
                 true,
                 None,
                 platform_version,
-                None,
             );
 
             assert!(matches!(
@@ -1089,7 +1102,6 @@ mod tests {
                 true,
                 None,
                 platform_version,
-                None,
             );
 
             assert!(matches!(

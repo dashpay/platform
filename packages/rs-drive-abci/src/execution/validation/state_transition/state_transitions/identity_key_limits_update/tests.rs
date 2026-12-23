@@ -13,23 +13,30 @@ use dpp::block::block_info::BlockInfo;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::signature::SignatureError;
+use dpp::consensus::state::identity::identity_public_key_limit_not_set_error::KeyLimit;
+use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::dash_to_credits;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::document_type::random_document::{
+    CreateRandomDocument, DocumentFieldFillSize, DocumentFieldFillType,
+};
+use dpp::document::document_methods::DocumentMethodsV0;
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, TimestampMillis};
+use dpp::platform_value::Bytes32;
 use dpp::serialization::{PlatformSerializable, Signable};
-use dpp::state_transition::data_contract_create_transition::methods::DataContractCreateTransitionMethodsV0;
-use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
+use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
+use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::identity_key_limits_update_transition::methods::IdentityKeyLimitsUpdateTransitionMethodsV0;
 use dpp::state_transition::identity_key_limits_update_transition::v0::IdentityKeyLimitsUpdateTransitionV0;
 use dpp::state_transition::identity_key_limits_update_transition::IdentityKeyLimitsUpdateTransition;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::{StateTransition, StateTransitionSingleSigned};
-use dpp::tests::fixtures::get_data_contract_fixture;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive::drive::identity::key::fetch::{IdentityKeysRequest, KeyIDIdentityPublicKeyPairBTreeMap};
@@ -49,6 +56,7 @@ const MISSING_IDENTITY_PUBLIC_KEY_IDS: u32 = 40209;
 const IDENTITY_PUBLIC_KEY_ALREADY_EXPIRED: u32 = 40219;
 const IDENTITY_PUBLIC_KEY_LIMIT_NOT_SET: u32 = 40220;
 const IDENTITY_PUBLIC_KEY_LIMIT_NOT_RAISED: u32 = 40221;
+const TEMPORARY_IDENTITY_PUBLIC_KEY_LIMIT_EXCEEDED: u32 = 40223;
 
 const MASTER_KEY_ID: KeyID = 0;
 const CRITICAL_KEY_ID: KeyID = 1;
@@ -206,27 +214,61 @@ impl Setup {
         transition
     }
 
-    /// A data contract creation signed by the limited key: a transition a CRITICAL key may
+    /// A DPNS preorder creation signed by the limited key: a transition a key with limits may
     /// sign, so the mempool judges the key's budget on it
-    async fn contract_creation_signed_by_limited_key(&self) -> StateTransition {
+    async fn document_creation_signed_by_limited_key(&self) -> StateTransition {
         let platform_version = PlatformVersion::latest();
-        let data_contract = get_data_contract_fixture(
-            Some(self.identity.id()),
-            1,
-            platform_version.protocol_version,
-        )
-        .data_contract_owned();
-        DataContractCreateTransition::new_from_data_contract(
-            data_contract,
-            self.take_nonce(),
-            &self.identity.clone().into_partial_identity_info(),
-            LIMITED_KEY_ID,
+        let dpns = self
+            .platform
+            .drive
+            .cache
+            .system_data_contracts
+            .load_dpns(platform_version)
+            .expect("expected the DPNS contract");
+        let preorder = dpns
+            .document_type_for_name("preorder")
+            .expect("expected the preorder type");
+        let mut rng = StdRng::seed_from_u64(433);
+        let entropy = Bytes32::random_with_rng(&mut rng);
+        let mut document = preorder
+            .random_document_with_identifier_and_entropy(
+                &mut rng,
+                self.identity.id(),
+                entropy,
+                DocumentFieldFillType::FillIfNotRequired,
+                DocumentFieldFillSize::AnyDocumentFillSize,
+                platform_version,
+            )
+            .expect("expected a document");
+        // The first identity contract nonce, which the document id commits to
+        let identity_contract_nonce = 2;
+        document
+            .set_id_for_creation(
+                preorder,
+                &entropy.0,
+                identity_contract_nonce,
+                platform_version,
+            )
+            .expect("expected to set the document id");
+        let limited_key = self
+            .identity
+            .public_keys()
+            .get(&LIMITED_KEY_ID)
+            .expect("expected the limited key");
+        BatchTransition::new_document_creation_transition_from_document(
+            document,
+            preorder,
+            entropy.0,
+            limited_key,
+            identity_contract_nonce,
+            0,
+            None,
             &self.signer,
             platform_version,
             None,
         )
         .await
-        .expect("expected to build the contract creation")
+        .expect("expected to build the document creation")
     }
 
     fn process(
@@ -346,7 +388,7 @@ async fn should_raise_the_budget_of_a_spent_key_so_it_can_sign_again() {
             version,
         )
         .expect("expected to spend the whole budget");
-    let errors = setup.check_tx(&setup.contract_creation_signed_by_limited_key().await);
+    let errors = setup.check_tx(&setup.document_creation_signed_by_limited_key().await);
     assert!(
         matches!(errors.as_slice(), [error] if error.code() == PUBLIC_KEY_BUDGET_EXHAUSTED),
         "a spent key is refused at admission: {errors:?}"
@@ -377,7 +419,7 @@ async fn should_raise_the_budget_of_a_spent_key_so_it_can_sign_again() {
         .expect("expected to commit");
 
     // The key is usable again: its transitions are admitted to the mempool.
-    let errors = setup.check_tx(&setup.contract_creation_signed_by_limited_key().await);
+    let errors = setup.check_tx(&setup.document_creation_signed_by_limited_key().await);
     assert!(
         errors.is_empty(),
         "a topped up key is admitted again: {errors:?}"
@@ -742,6 +784,257 @@ async fn should_prove_the_rewritten_key() {
         .is_err(),
         "a different total budget must not verify against the proof"
     );
+}
+
+/// The longest a temporary classical key may last and the most it may spend, at the latest
+/// protocol version. The limited key of [`Setup`] is an ECDSA_SECP256K1 key at CRITICAL, so
+/// with an expiry it is such a key.
+fn temporary_classical_key_bounds() -> (TimestampMillis, Credits) {
+    let limits = &PlatformVersion::latest().system_limits;
+    (
+        limits
+            .max_temporary_classical_key_lifetime_ms
+            .expect("expected a longest lifetime at the latest version"),
+        limits
+            .max_temporary_classical_key_budget
+            .expect("expected a largest budget at the latest version"),
+    )
+}
+
+#[tokio::test]
+async fn should_renew_a_temporary_classical_key_for_at_most_its_longest_lifetime() {
+    let (max_lifetime_ms, _) = temporary_classical_key_bounds();
+    let latest_expiry = BLOCK_TIME_MS + max_lifetime_ms;
+
+    // One millisecond past the longest lifetime, counted from the block of the update, is
+    // refused with a fee, and the key keeps its expiry.
+    let setup = Setup::new(Some(BUDGET), Some(BLOCK_TIME_MS + 1));
+    let tx = setup.platform.drive.grove.start_transaction();
+    let transition = setup
+        .update(MASTER_KEY_ID, LIMITED_KEY_ID, None, Some(latest_expiry + 1))
+        .await;
+    let execution = setup.process(&transition, &tx);
+    assert_paid_with_code(&execution, TEMPORARY_IDENTITY_PUBLIC_KEY_LIMIT_EXCEEDED);
+    assert_matches!(
+        &execution,
+        StateTransitionExecutionResult::PaidConsensusError {
+            error: ConsensusError::StateError(
+                StateError::TemporaryIdentityPublicKeyLimitExceededError(error)
+            ),
+            ..
+        } if error.public_key_id() == LIMITED_KEY_ID
+            && error.limit() == KeyLimit::Expiry
+            && error.value() == Some(latest_expiry + 1)
+            && error.maximum() == latest_expiry
+    );
+    assert_eq!(
+        setup.stored_key(LIMITED_KEY_ID, &tx).expires_at(),
+        Some(BLOCK_TIME_MS + 1)
+    );
+
+    // The longest lifetime itself is accepted, for a key about to expire and for an expired
+    // one, which the update revives.
+    for stored_expiry in [BLOCK_TIME_MS + 1, BLOCK_TIME_MS - 1] {
+        let setup = Setup::new(Some(BUDGET), Some(stored_expiry));
+        let tx = setup.platform.drive.grove.start_transaction();
+        let transition = setup
+            .update(MASTER_KEY_ID, LIMITED_KEY_ID, None, Some(latest_expiry))
+            .await;
+        assert_success(&setup.process(&transition, &tx));
+        assert_eq!(
+            setup.stored_key(LIMITED_KEY_ID, &tx).expires_at(),
+            Some(latest_expiry)
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_keep_the_budget_of_a_temporary_classical_key_within_its_bound() {
+    let (_, max_total_budget) = temporary_classical_key_bounds();
+
+    let setup = Setup::new(Some(BUDGET), Some(BLOCK_TIME_MS + 1));
+    let tx = setup.platform.drive.grove.start_transaction();
+    let transition = setup
+        .update(
+            MASTER_KEY_ID,
+            LIMITED_KEY_ID,
+            Some(max_total_budget + 1),
+            None,
+        )
+        .await;
+    let execution = setup.process(&transition, &tx);
+    assert_matches!(
+        &execution,
+        StateTransitionExecutionResult::PaidConsensusError {
+            error: ConsensusError::StateError(
+                StateError::TemporaryIdentityPublicKeyLimitExceededError(error)
+            ),
+            ..
+        } if error.public_key_id() == LIMITED_KEY_ID
+            && error.limit() == KeyLimit::Budget
+            && error.value() == Some(max_total_budget + 1)
+            && error.maximum() == max_total_budget
+    );
+    assert_eq!(
+        setup.stored_key(LIMITED_KEY_ID, &tx).total_budget(),
+        Some(BUDGET)
+    );
+    assert_eq!(setup.remaining_budget(LIMITED_KEY_ID, &tx), Some(BUDGET));
+
+    // The largest budget itself is accepted.
+    let transition = setup
+        .update(MASTER_KEY_ID, LIMITED_KEY_ID, Some(max_total_budget), None)
+        .await;
+    assert_success(&setup.process(&transition, &tx));
+    assert_eq!(
+        setup.stored_key(LIMITED_KEY_ID, &tx).total_budget(),
+        Some(max_total_budget)
+    );
+}
+
+/// A classical key with a budget and no expiry was stored before protocol version 16, which
+/// adds none. It is no temporary key, it lasts like every classical key stored before, and its
+/// budget is raised as before.
+#[tokio::test]
+async fn should_not_bound_the_budget_of_a_classical_key_without_an_expiry() {
+    let (_, max_total_budget) = temporary_classical_key_bounds();
+    let setup = Setup::new(Some(BUDGET), None);
+    let tx = setup.platform.drive.grove.start_transaction();
+
+    let transition = setup
+        .update(
+            MASTER_KEY_ID,
+            LIMITED_KEY_ID,
+            Some(max_total_budget + 1),
+            None,
+        )
+        .await;
+    assert_success(&setup.process(&transition, &tx));
+    assert_eq!(
+        setup.stored_key(LIMITED_KEY_ID, &tx).total_budget(),
+        Some(max_total_budget + 1)
+    );
+}
+
+/// A temporary classical key stored before protocol version 16 may lack a budget, carry one
+/// above the largest, or expire years away. It keeps working, but an update that would leave
+/// it outside either bound is refused, paid, whichever limit the update raises: renewing it
+/// would keep alive a key with no bound on what it spends, and topping it up would give more
+/// to spend to a key that lasts for years. [`Setup`] writes the key to Drive directly, as a
+/// key stored before protocol version 16 was.
+#[tokio::test]
+async fn should_refuse_to_raise_a_limit_of_a_temporary_classical_key_stored_outside_its_bounds() {
+    let (max_lifetime_ms, max_total_budget) = temporary_classical_key_bounds();
+    let in_bounds_expiry = BLOCK_TIME_MS + 1;
+    let far_expiry = BLOCK_TIME_MS + 2 * max_lifetime_ms;
+
+    for (stored_budget, stored_expiry, total_budget, expires_at, refused_limit, refused_value) in [
+        // No budget: renewing it is refused for the budget it lacks, even an expired key.
+        (
+            None,
+            in_bounds_expiry,
+            None,
+            Some(BLOCK_TIME_MS + 2),
+            KeyLimit::Budget,
+            None,
+        ),
+        (
+            None,
+            BLOCK_TIME_MS - 1,
+            None,
+            Some(BLOCK_TIME_MS + 2),
+            KeyLimit::Budget,
+            None,
+        ),
+        // A budget above the largest: renewing it is refused for that budget.
+        (
+            Some(max_total_budget + 1),
+            in_bounds_expiry,
+            None,
+            Some(BLOCK_TIME_MS + 2),
+            KeyLimit::Budget,
+            Some(max_total_budget + 1),
+        ),
+        // An expiry years away: topping it up is refused for that expiry.
+        (
+            Some(BUDGET),
+            far_expiry,
+            Some(BUDGET + 1),
+            None,
+            KeyLimit::Expiry,
+            Some(far_expiry),
+        ),
+    ] {
+        let setup = Setup::new(stored_budget, Some(stored_expiry));
+        let tx = setup.platform.drive.grove.start_transaction();
+        let transition = setup
+            .update(MASTER_KEY_ID, LIMITED_KEY_ID, total_budget, expires_at)
+            .await;
+        let execution = setup.process(&transition, &tx);
+        assert_matches!(
+            &execution,
+            StateTransitionExecutionResult::PaidConsensusError {
+                error: ConsensusError::StateError(
+                    StateError::TemporaryIdentityPublicKeyLimitExceededError(error)
+                ),
+                ..
+            } if error.public_key_id() == LIMITED_KEY_ID
+                && error.limit() == refused_limit
+                && error.value() == refused_value,
+            "{stored_budget:?}/{stored_expiry}: {execution:?}"
+        );
+        let key = setup.stored_key(LIMITED_KEY_ID, &tx);
+        assert_eq!(
+            key.total_budget(),
+            stored_budget,
+            "the key keeps its limits"
+        );
+        assert_eq!(key.expires_at(), Some(stored_expiry));
+    }
+}
+
+/// The mempool transforms without a state validation stage and answers with the same code as
+/// a block.
+#[tokio::test]
+async fn should_answer_the_mempool_for_a_temporary_classical_key_out_of_its_bounds() {
+    let (max_lifetime_ms, max_total_budget) = temporary_classical_key_bounds();
+    let setup = Setup::new(Some(BUDGET), Some(BLOCK_TIME_MS + 1));
+
+    for (total_budget, expires_at) in [
+        (Some(max_total_budget + 1), None),
+        (None, Some(BLOCK_TIME_MS + 2 * max_lifetime_ms)),
+    ] {
+        let transition = setup
+            .update(MASTER_KEY_ID, LIMITED_KEY_ID, total_budget, expires_at)
+            .await;
+        let errors = setup.check_tx(&transition);
+        assert!(
+            matches!(errors.as_slice(), [error] if error.code() == TEMPORARY_IDENTITY_PUBLIC_KEY_LIMIT_EXCEEDED),
+            "{total_budget:?}/{expires_at:?}: {errors:?}"
+        );
+    }
+}
+
+/// Protocol version 15 runs generation 0, which bounds neither limit of any key.
+#[tokio::test]
+async fn should_not_bound_a_classical_key_with_an_expiry_before_protocol_version_16() {
+    let (max_lifetime_ms, max_total_budget) = temporary_classical_key_bounds();
+    let platform_version = PlatformVersion::get(15).expect("protocol version 15");
+    let setup = Setup::new_at(Some(BUDGET), Some(BLOCK_TIME_MS + 1), platform_version);
+    let tx = setup.platform.drive.grove.start_transaction();
+
+    let transition = setup
+        .update(
+            MASTER_KEY_ID,
+            LIMITED_KEY_ID,
+            Some(max_total_budget + 1),
+            Some(BLOCK_TIME_MS + 2 * max_lifetime_ms),
+        )
+        .await;
+    assert_success(&setup.process(&transition, &tx));
+    let key = setup.stored_key(LIMITED_KEY_ID, &tx);
+    assert_eq!(key.total_budget(), Some(max_total_budget + 1));
+    assert_eq!(key.expires_at(), Some(BLOCK_TIME_MS + 2 * max_lifetime_ms));
 }
 
 #[tokio::test]

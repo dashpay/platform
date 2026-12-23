@@ -13,6 +13,7 @@ pub use crate::request_settings::AppliedRequestSettings;
 use crate::{CanRetry, RequestSettings, Uri};
 use dapi_grpc::mock::Mockable;
 pub use futures::future::BoxFuture;
+pub use grpc::{exceeds_message_size_limit, older_query_version_refusal, OlderQueryVersionRefusal};
 use std::any;
 use std::fmt::Debug;
 use std::time::Duration;
@@ -23,11 +24,13 @@ pub(crate) use proxy::PROXY_CONNECT_TIMEOUT;
 pub use proxy::{ProxyEndpoint, ProxyError, Socks5Auth, Socks5Proxy};
 #[cfg(not(target_arch = "wasm32"))]
 pub use tonic_channel::{
-    create_channel, CoreGrpcClient, PlatformGrpcClient, TokioBackonSleeper as BackonSleeper,
+    create_channel, new_core_client, new_platform_client, CoreGrpcClient, PlatformGrpcClient,
+    TokioBackonSleeper as BackonSleeper,
 };
 #[cfg(target_arch = "wasm32")]
 pub use wasm_channel::{
-    create_channel, CoreGrpcClient, PlatformGrpcClient, WasmBackonSleeper as BackonSleeper,
+    create_channel, new_core_client, new_platform_client, CoreGrpcClient, PlatformGrpcClient,
+    WasmBackonSleeper as BackonSleeper,
 };
 
 /// Sleep for the given duration.
@@ -51,6 +54,15 @@ pub async fn sleep(duration: Duration) {
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) fn grpc_web_base_url(uri: &str) -> &str {
     uri.trim_end_matches('/')
+}
+
+/// Request-specific disposition of a failed dispatched attempt.
+#[derive(Debug, Clone, Copy)]
+pub struct RequestErrorClassification {
+    /// Delivery may have happened; this is not an execution verdict.
+    pub possibly_accepted: bool,
+    /// Whether another transport attempt is eligible within the existing budget.
+    pub retry: bool,
 }
 
 /// Generic transport layer request.
@@ -78,6 +90,18 @@ pub trait TransportRequest: Clone + Send + Sync + Debug + Mockable {
     /// gRPC method name
     fn method_name(&self) -> &'static str;
 
+    /// Whether the request's message declares a version and the request carries none, as a
+    /// default-constructed one does. Every node refuses such a request, and the node that
+    /// serves queries does so with a status that reads as its own fault: the node is banned
+    /// and the request sent to the next. [DapiClient](crate::DapiClient) refuses it with
+    /// INVALID_ARGUMENT instead, without sending it.
+    ///
+    /// `false` for a request whose message declares no version, and for one nodes serve
+    /// without a version.
+    fn lacks_version(&self) -> bool {
+        false
+    }
+
     /// When the request asks a proof of nothing (an empty id list), the INVALID_ARGUMENT
     /// message every node refuses it with. [DapiClient](crate::DapiClient) then refuses it
     /// the same way without sending it: a node released before that refusal answers with an
@@ -95,8 +119,20 @@ pub trait TransportRequest: Clone + Send + Sync + Debug + Mockable {
     ///
     /// The SDK's fetch paths refuse such a request until the network has proven that
     /// version; a caller that executes the request directly owns the check.
+    ///
+    /// A `GetDocumentsRequest` declares nothing: which networks serve it depends on the
+    /// features of the query it was encoded from, which `DocumentQuery::required_protocol_version`
+    /// (in `dash-platform-queries`) reads from the version tables before the query is encoded.
     fn needs_protocol_version(&self) -> Option<u32> {
         None
+    }
+
+    /// Classify a dispatched failure. Reads retain their existing retry behavior.
+    fn classify_error(&self, error: &TransportError) -> RequestErrorClassification {
+        RequestErrorClassification {
+            possibly_accepted: false,
+            retry: error.can_retry(),
+        }
     }
 
     /// Perform transport request asynchronously.
@@ -154,6 +190,12 @@ impl CanRetry for TransportError {
     fn rate_limit_ban_duration(&self) -> Option<std::time::Duration> {
         match self {
             TransportError::Grpc(status) => status.rate_limit_ban_duration(),
+        }
+    }
+
+    fn is_node_busy(&self) -> bool {
+        match self {
+            TransportError::Grpc(status) => status.is_node_busy(),
         }
     }
 }
@@ -280,6 +322,31 @@ mod tests {
                 "Expected code {:?} to be retryable",
                 code
             );
+        }
+    }
+
+    #[test]
+    fn should_tell_a_message_over_a_size_limit_from_other_statuses() {
+        use dapi_grpc::tonic::Status;
+        let over = [
+            Status::out_of_range(
+                "Error, decoded message length too large: found 5000000 bytes, the limit is: 4194304 bytes",
+            ),
+            Status::resource_exhausted(
+                "Error decompressing: size limit, of 4194304 bytes, exceeded while decompressing message",
+            ),
+        ];
+        for status in over {
+            assert!(exceeds_message_size_limit(&status), "{status:?}");
+            assert!(!status.can_retry(), "{status:?}");
+        }
+        let other = [
+            Status::out_of_range("offset out of range"),
+            Status::resource_exhausted("429"),
+            Status::internal("Error, decoded message length too large"),
+        ];
+        for status in other {
+            assert!(!exceeds_message_size_limit(&status), "{status:?}");
         }
     }
 

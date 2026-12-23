@@ -228,6 +228,7 @@ mod tests {
             setup::TestPlatformBuilder,
         };
         use dpp::block::block_info::BlockInfo;
+        use dpp::block::finalized_epoch_info::v0::getters::FinalizedEpochInfoGettersV0;
         use dpp::block::finalized_epoch_info::FinalizedEpochInfo;
         use dpp::identity::accessors::IdentityGettersV0;
         use dpp::platform_value::btreemap_extensions::BTreeValueMapHelper;
@@ -260,9 +261,10 @@ mod tests {
         fn missing_proposer_fixture(
             count: u16,
             processing_fees: Credits,
+            platform_version: &PlatformVersion,
         ) -> (TempPlatform<MockCoreRPCLike>, Vec<[u8; 32]>, DataContract) {
-            let platform_version = PlatformVersion::latest();
             let platform = TestPlatformBuilder::new()
+                .with_initial_protocol_version(platform_version.protocol_version)
                 .build_with_mock_rpc()
                 .set_initial_state_structure();
             let transaction = platform.drive.grove.start_transaction();
@@ -312,7 +314,6 @@ mod tests {
                     &BlockInfo::default_with_epoch(current_epoch),
                     Some(&transaction),
                     platform_version,
-                    None,
                 )
                 .expect("seed total system credits");
             let mut proposers =
@@ -353,7 +354,15 @@ mod tests {
 
         #[test]
         fn should_finish_epoch_payout_with_missing_proposers_and_conserve_their_full_allocations() {
-            let platform_version = PlatformVersion::latest();
+            check_missing_proposer_payout(PlatformVersion::get(15).unwrap(), false);
+        }
+
+        #[test]
+        fn should_finalize_missing_proposer_payouts_with_archive_totals() {
+            check_missing_proposer_payout(PlatformVersion::latest(), true);
+        }
+
+        fn check_missing_proposer_payout(platform_version: &PlatformVersion, with_archive: bool) {
             for (count, missing, fees) in [
                 (1, vec![], 101),
                 (1, vec![0], 101),
@@ -364,7 +373,8 @@ mod tests {
                 (3, vec![0, 1, 2], 0),
                 (3, vec![0], 1),
             ] {
-                let (platform, proposers, _) = missing_proposer_fixture(count, fees);
+                let (platform, proposers, _) =
+                    missing_proposer_fixture(count, fees, platform_version);
                 let transaction = platform.drive.grove.start_transaction();
                 for index in &missing {
                     remove_proposer_balance(&platform, proposers[*index], &transaction);
@@ -381,6 +391,7 @@ mod tests {
                         2,
                         None,
                         None,
+                        0,
                         0,
                         &transaction,
                         &mut batch,
@@ -406,7 +417,6 @@ mod tests {
                         &BlockInfo::default_with_epoch(current_epoch),
                         Some(&transaction),
                         platform_version,
-                        None,
                     )
                     .expect("missing proposer must not fail the epoch distribution batch");
                 let mut returned = 0;
@@ -469,15 +479,22 @@ mod tests {
                         platform_version,
                     )
                     .unwrap();
-                let FinalizedEpochInfo::V0(info) =
-                    finalized.get(&1).expect("paid epoch final info");
-                assert_eq!(info.total_blocks_in_epoch, count as u64);
-                assert_eq!(info.total_processing_fees, fees);
-                assert_eq!(info.total_distributed_storage_fees, 0);
-                assert_eq!(info.core_block_rewards, 0);
+                let info = finalized.get(&1).expect("paid epoch final info");
+                match info {
+                    FinalizedEpochInfo::V0(_) => assert!(!with_archive),
+                    FinalizedEpochInfo::V1(summary) => {
+                        assert!(with_archive);
+                        assert_eq!(summary.total_distributed_archive_fees, 0);
+                        assert_eq!(summary.total_created_archive_fees, 0);
+                    }
+                }
+                assert_eq!(info.total_blocks_in_epoch(), count as u64);
+                assert_eq!(info.total_processing_fees(), fees);
+                assert_eq!(info.total_distributed_storage_fees(), 0);
+                assert_eq!(info.core_block_rewards(), 0);
                 assert_eq!(
-                    info.block_proposers,
-                    proposers
+                    info.block_proposers(),
+                    &proposers
                         .iter()
                         .map(|id| (Identifier::new(*id), 1))
                         .collect()
@@ -497,7 +514,8 @@ mod tests {
             for (percentage, expected_share_total, expected_return) in
                 [(5000, 32u64, 36), (15000, 66, 2), (0, 0, 68)]
             {
-                let (platform, proposers, contract) = missing_proposer_fixture(3, 101);
+                let (platform, proposers, contract) =
+                    missing_proposer_fixture(3, 101, platform_version);
                 let transaction = platform.drive.grove.start_transaction();
                 let recipient = [7; 32];
                 create_test_identity(
@@ -550,6 +568,7 @@ mod tests {
                         None,
                         None,
                         0,
+                        0,
                         &transaction,
                         &mut batch,
                         platform_version,
@@ -569,7 +588,6 @@ mod tests {
                         &BlockInfo::default_with_epoch(current_epoch),
                         Some(&transaction),
                         platform_version,
-                        None,
                     )
                     .expect("pay shares without an owner balance");
                 assert_eq!(
@@ -616,7 +634,7 @@ mod tests {
         fn should_propagate_corrupt_proposer_balance_reads_without_applying_distribution() {
             let platform_version = PlatformVersion::latest();
             for balance in [Element::new_sum_item(-1), Element::new_item(vec![1])] {
-                let (platform, proposers, _) = missing_proposer_fixture(1, 101);
+                let (platform, proposers, _) = missing_proposer_fixture(1, 101, platform_version);
                 let transaction = platform.drive.grove.start_transaction();
                 platform
                     .drive
@@ -642,6 +660,7 @@ mod tests {
                         2,
                         None,
                         None,
+                        0,
                         0,
                         &transaction,
                         &mut vec![],
@@ -675,7 +694,7 @@ mod tests {
         #[test]
         fn should_pay_a_zero_proposer_balance_created_in_the_distribution_transaction() {
             let platform_version = PlatformVersion::latest();
-            let (platform, proposers, _) = missing_proposer_fixture(1, 101);
+            let (platform, proposers, _) = missing_proposer_fixture(1, 101, platform_version);
             let removal = platform.drive.grove.start_transaction();
             remove_proposer_balance(&platform, proposers[0], &removal);
             platform
@@ -710,6 +729,7 @@ mod tests {
                     None,
                     None,
                     0,
+                    0,
                     &transaction,
                     &mut batch,
                     platform_version,
@@ -724,7 +744,6 @@ mod tests {
                     &BlockInfo::default_with_epoch(current_epoch),
                     Some(&transaction),
                     platform_version,
-                    None,
                 )
                 .unwrap();
             assert_eq!(
@@ -788,7 +807,8 @@ mod tests {
             }
             .into();
             for missing in [false, true] {
-                let (platform, proposers, _) = missing_proposer_fixture(1, 101);
+                let (platform, proposers, _) =
+                    missing_proposer_fixture(1, 101, PlatformVersion::latest());
                 let transaction = platform.drive.grove.start_transaction();
                 if missing {
                     remove_proposer_balance(&platform, proposers[0], &transaction);
@@ -820,7 +840,6 @@ mod tests {
                             &BlockInfo::default_with_epoch(Epoch::new(2).unwrap()),
                             Some(&transaction),
                             legacy,
-                            None,
                         )
                         .unwrap();
                     assert_eq!(
@@ -975,7 +994,6 @@ mod tests {
                     &BlockInfo::default_with_epoch(next_epoch_tree),
                     Some(&transaction),
                     platform_version,
-                    None,
                 )
                 .expect("should apply batch");
 
@@ -1080,9 +1098,94 @@ mod tests {
                     true,
                     Some(transaction),
                     platform_version,
-                    None,
                 )
                 .expect("expected to insert the reward share");
+        }
+
+        #[test]
+        fn should_pay_wide_proposer_and_reward_share_products_and_cap_the_share() {
+            let fees = 3_000_000_000_000_000;
+            let platform_version = PlatformVersion::latest();
+            for (blocks, percentage) in [(300_000, 10_000), (1, 10_000), (300_000, 15_000)] {
+                let (platform, proposers, contract) =
+                    missing_proposer_fixture(1, fees, platform_version);
+                let transaction = platform.drive.grove.start_transaction();
+                let recipient = [7; 32];
+                create_test_identity(
+                    &platform.drive,
+                    recipient,
+                    Some(7),
+                    Some(&transaction),
+                    platform_version,
+                )
+                .unwrap();
+                insert_reward_share(
+                    &platform,
+                    &contract,
+                    proposers[0],
+                    recipient,
+                    percentage,
+                    &transaction,
+                    platform_version,
+                );
+                let epoch = Epoch::new(1).unwrap();
+                let counts = GroveDbOpBatch::from_operations(vec![
+                    epoch.update_proposer_block_count_operation(&proposers[0], blocks)
+                ]);
+                platform
+                    .drive
+                    .grove_apply_batch(counts, false, Some(&transaction), &platform_version.drive)
+                    .unwrap();
+                let payout =
+                    |height, batch: &mut Vec<DriveOperation>, version: &PlatformVersion| {
+                        platform
+                        .add_distribute_fees_from_oldest_unpaid_epoch_pool_to_proposers_operations(
+                            2,
+                            Some(height),
+                            Some(1),
+                            0,
+                            0,
+                            &transaction,
+                            batch,
+                            version,
+                        )
+                    };
+                assert!(matches!(
+                    payout(1 + blocks, &mut vec![], PlatformVersion::get(15).unwrap()),
+                    Err(Error::Execution(ExecutionError::Overflow(_)))
+                ));
+                assert!(matches!(
+                    payout(1, &mut vec![], platform_version),
+                    Err(Error::Execution(ExecutionError::CorruptedCodeExecution(_)))
+                ));
+                let mut batch = vec![];
+                payout(1 + blocks, &mut batch, platform_version)
+                    .unwrap()
+                    .unwrap();
+                platform
+                    .drive
+                    .apply_drive_operations(
+                        batch,
+                        true,
+                        &BlockInfo::default_with_epoch(Epoch::new(2).unwrap()),
+                        Some(&transaction),
+                        platform_version,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    platform
+                        .drive
+                        .fetch_identity_balance(recipient, Some(&transaction), platform_version)
+                        .unwrap(),
+                    Some(fees)
+                );
+                assert!(platform
+                    .drive
+                    .calculate_total_credits_balance(Some(&transaction), &platform_version.drive)
+                    .unwrap()
+                    .ok()
+                    .unwrap());
+            }
         }
 
         #[test]
@@ -1225,7 +1328,6 @@ mod tests {
                     &BlockInfo::default_with_epoch(next_epoch_tree),
                     Some(&transaction),
                     platform_version,
-                    None,
                 )
                 .expect("should apply batch");
 
@@ -1395,7 +1497,6 @@ mod tests {
                     &BlockInfo::default_with_epoch(next_epoch_tree),
                     Some(&transaction),
                     platform_version,
-                    None,
                 )
                 .expect("should apply batch");
 

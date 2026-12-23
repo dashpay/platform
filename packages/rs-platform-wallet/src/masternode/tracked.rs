@@ -1,43 +1,18 @@
 //! Tracked masternodes: nodes the user follows that belong to NO wallet.
-//!
-//! A tracked masternode is a registry row — proTxHash, optional label, and a
-//! cached [`TrackedMasternodeSnapshot`] of everything the wallet layer has
-//! learned about the node from three sources:
-//!
-//! * the deterministic masternode list (service address, operator key,
-//!   voting key id, platform node id, validity) — refreshed on every read;
-//! * the node's Platform **owner identity** (id = display-order proTxHash;
-//!   key 0 = payout-address TRANSFER key, key 1 = owner OWNER key) and
-//!   **operator identity** (operator payout TRANSFER key) — the only
-//!   sources for the owner / payout key hashes an SPV client can't see;
-//! * the ProRegTx itself via DAPI Core `getTransaction` (registration
-//!   height, collateral, original keys / payout script).
-//!
-//! Secrets never enter this module: keys a user attaches to a tracked node
-//! live in the host's secure storage (Keychain / Keystore) and are passed
-//! per call into [`PlatformWalletManager::tracked_masternode_withdraw`],
-//! mirroring `dash_sdk_contested_resource_cast_vote`.
-//!
-//! Persistence goes through
-//! [`PlatformWalletPersistence::persist_tracked_masternodes`] /
-//! [`load_tracked_masternodes`](PlatformWalletPersistence::load_tracked_masternodes)
-//! as a whole-set replace per network (the set is user-curated and small).
-//! A backend that doesn't implement the pair simply keeps tracking
-//! session-scoped; hosts read
-//! [`PersistenceCapabilities::TRACKED_MASTERNODES`] to know which they got.
 
-use std::collections::BTreeMap;
+use crate::WalletResult;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dash_sdk::platform::Fetch;
-use dashcore::hashes::Hash;
 use dashcore::transaction::special_transaction::provider_registration::ProviderMasternodeType;
 use dashcore::transaction::TransactionPayload;
-use dashcore::{Address as DashAddress, Network};
+use dashcore::{Address as DashAddress, Network, OutPoint, Transaction};
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::{Identity, Purpose};
+use dpp::identity::{Identity, KeyType, Purpose};
 use dpp::prelude::Identifier;
+use key_wallet_manager::WalletManager;
 use serde_json::{json, Value};
 
 use super::list::MasternodeListSummary;
@@ -48,20 +23,21 @@ use super::record::{
     owner_payout_script, platform_http_port, ListMembership, MasternodeRecord, MasternodeSource,
     MasternodeStatus,
 };
+use super::update_service::{display_hex, require_requested_transaction};
 use crate::changeset::{PersistenceCapabilities, PlatformWalletPersistence};
 use crate::error::PlatformWalletError;
 use crate::manager::PlatformWalletManager;
 use crate::wallet::masternode_withdrawal::{
-    execute_masternode_withdrawal, MasternodeWithdrawalKey, RawSecretCoreSigner,
+    drive_payout_script, execute_masternode_withdrawal, MasternodeWithdrawalKey, PayoutRule,
+    RawSecretCoreSigner,
 };
+use crate::wallet::outpoint_locks::{
+    named_collateral, persist_outpoint_locks, track_masternode_collaterals,
+    untrack_masternode_collateral_blocking,
+};
+use crate::wallet::platform_wallet::PlatformWalletInfo;
 
-// ---------------------------------------------------------------------------
-// Model
-// ---------------------------------------------------------------------------
-
-/// What the ProRegTx said at registration. Fetched once (DAPI Core
-/// `getTransaction`) and cached; the DML / Platform snapshots carry the
-/// *current* values where they can change.
+/// What the ProRegTx said at registration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistrationDetails {
     /// Confirmation height of the ProRegTx (0 = still unknown).
@@ -82,26 +58,68 @@ pub struct RegistrationDetails {
     pub platform_http_port: Option<u16>,
 }
 
-/// Key hashes learned from the node's Platform identities — the fields the
+/// Keys and payout information learned from the node's Platform identities, which the
 /// masternode list does not carry.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlatformKeySnapshot {
     /// OWNER key of the owner identity.
     pub owner_key_hash: Option<[u8; 20]>,
-    /// TRANSFER key of the owner identity = hash160 behind the CURRENT
-    /// payout address (what a withdrawal is signed with / paid to).
+    /// Core output script resolved from the owner identity at the last refresh.
+    pub payout_script: Option<Vec<u8>>,
+    /// Active P2PKH payout key of the owner identity. A script hash cannot sign.
     pub payout_key_hash: Option<[u8; 20]>,
-    /// TRANSFER key of the operator identity.
+    /// Active P2PKH payout key of the operator identity.
     pub operator_payout_key_hash: Option<[u8; 20]>,
-    /// Owner identity balance in credits at the last refresh (the
-    /// claimable amount). Display hint only — hosts re-read live before a
-    /// withdrawal.
+    /// Owner identity balance in credits at the last refresh (the claimable amount). Display hint
+    /// only — hosts re-read live before a withdrawal.
     pub owner_identity_balance: Option<u64>,
 }
 
-/// Everything learned about a tracked masternode so far. Every field is
-/// re-fetchable; missing pieces stay `None` and the record models them as
-/// unknown rather than inventing defaults.
+impl PlatformKeySnapshot {
+    /// A successful owner fetch records the balance even when there is no payout key.
+    fn owner_fetched(&self) -> bool {
+        self.owner_identity_balance.is_some()
+    }
+
+    fn update_owner(&mut self, identity: &Identity, rule: PayoutRule) {
+        self.owner_key_hash = identity
+            .public_keys()
+            .values()
+            .rev()
+            .find(|key| {
+                key.purpose() == Purpose::OWNER
+                    && !key.is_disabled()
+                    && key.key_type() == KeyType::ECDSA_HASH160
+            })
+            .and_then(|key| key.data().as_slice().try_into().ok());
+        self.payout_key_hash = active_p2pkh_transfer_key_hash(identity);
+        self.payout_script = drive_payout_script(identity, rule)
+            .into_script()
+            .map(|script| script.to_bytes());
+        self.owner_identity_balance = Some(identity.balance());
+    }
+
+    fn update_operator(&mut self, identity: &Identity) {
+        self.operator_payout_key_hash = active_p2pkh_transfer_key_hash(identity);
+    }
+}
+
+/// An explicit output can be signed by a re-enabled key outside Drive's default
+/// payout window. The identity map orders keys by numeric ID.
+fn active_p2pkh_transfer_key_hash(identity: &Identity) -> Option<[u8; 20]> {
+    identity
+        .public_keys()
+        .values()
+        .rev()
+        .find(|key| {
+            key.purpose() == Purpose::TRANSFER
+                && !key.is_disabled()
+                && key.key_type() == KeyType::ECDSA_HASH160
+        })
+        .and_then(|key| key.data().as_slice().try_into().ok())
+}
+
+/// Everything learned about a tracked masternode so far.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrackedMasternodeSnapshot {
     /// The node's DML entry as of the last refresh.
@@ -148,16 +166,15 @@ impl TrackedMasternode {
             platform_node_id: list
                 .and_then(|l| l.platform_node_id)
                 .or(reg.and_then(|r| r.platform_node_id)),
-            payout_key_hash: platform
-                .and_then(|p| p.payout_key_hash)
-                .or(reg.and_then(|r| p2pkh_script_hash(&r.payout_script))),
+            payout_key_hash: match platform {
+                Some(p) if p.owner_fetched() => p.payout_key_hash,
+                _ => reg.and_then(|r| p2pkh_script_hash(&r.payout_script)),
+            },
             operator_payout_key_hash: platform.and_then(|p| p.operator_payout_key_hash),
         }
     }
 
-    /// Build the display record. `list_now` is the node's CURRENT list
-    /// entry: `None` = the DML isn't available, `Some(None)` = available
-    /// but the node is gone (retired), `Some(Some(_))` = present.
+    /// Build the display record.
     pub fn record(&self, list_now: Option<Option<&MasternodeListSummary>>) -> MasternodeRecord {
         let live = list_now.flatten();
         let cached = self.snapshot.list.as_ref();
@@ -177,15 +194,14 @@ impl TrackedMasternode {
             }
         };
 
-        // Payout: the owner identity's CURRENT transfer key wins over the
-        // registered script; both may be absent before enrichment.
-        let payout_script = platform
-            .and_then(|p| p.payout_key_hash)
-            .map(|hash| p2pkh_script(&hash))
-            .or_else(|| {
-                reg.map(|r| r.payout_script.clone())
-                    .filter(|script| !script.is_empty())
-            });
+        // Older snapshots stored an untyped hash that could belong to a P2SH script.
+        // Only a refresh can establish the current payout when the script is missing.
+        let payout_script = match platform {
+            Some(p) if p.owner_fetched() => p.payout_script.clone(),
+            _ => reg
+                .filter(|r| !r.payout_script.is_empty())
+                .map(|r| r.payout_script.clone()),
+        };
 
         MasternodeRecord {
             pro_tx_hash: self.pro_tx_hash,
@@ -234,27 +250,12 @@ impl TrackedMasternode {
     }
 }
 
-/// `OP_DUP OP_HASH160 <hash> OP_EQUALVERIFY OP_CHECKSIG`.
-fn p2pkh_script(hash: &[u8; 20]) -> Vec<u8> {
-    let mut script = Vec::with_capacity(25);
-    script.extend_from_slice(&[0x76, 0xa9, 0x14]);
-    script.extend_from_slice(hash);
-    script.extend_from_slice(&[0x88, 0xac]);
-    script
-}
-
-// ---------------------------------------------------------------------------
-// What a set of attached keys enables
-// ---------------------------------------------------------------------------
-
-/// What a host can do with a masternode given the key roles it holds for
-/// it. Pure policy shared by both mobile hosts, so the gating never
-/// diverges.
+/// What a host can do with a masternode given the key roles it holds for it. Pure policy shared by
+/// both mobile hosts, so the gating never diverges.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MasternodeCapabilities {
-    /// Withdraw the owner identity's claimable balance (owner key — the
-    /// identity's OWNER key — or the payout-address TRANSFER key; a
-    /// withdrawal transition accepts either purpose).
+    /// Withdraw the owner identity's claimable balance (owner key — the identity's OWNER key — or
+    /// the payout-address TRANSFER key; a withdrawal transition accepts either purpose).
     pub can_withdraw: bool,
     /// Cast governance / contested-resource votes.
     pub can_vote: bool,
@@ -281,15 +282,6 @@ pub fn capabilities_for_roles(
     caps
 }
 
-// ---------------------------------------------------------------------------
-// Snapshot JSON codec (persistence wire format)
-// ---------------------------------------------------------------------------
-//
-// Hand-rolled over `serde_json::Value` so the crate's optional `serde`
-// derive feature stays optional. Versioned; readers are lenient (a missing
-// or malformed section is simply "not learned yet"), so the format can grow
-// fields without a migration.
-
 const SNAPSHOT_JSON_VERSION: u64 = 1;
 
 fn hex_opt<const N: usize>(bytes: Option<[u8; N]>) -> Value {
@@ -308,6 +300,11 @@ fn list_to_json(list: &MasternodeListSummary) -> Value {
     json!({
         "proTxHash": hex::encode(list.pro_tx_hash),
         "serviceAddress": list.service_address.map(|a| a.to_string()),
+        "serviceAddresses": list
+            .service_addresses
+            .iter()
+            .map(|a| a.to_string())
+            .collect::<Vec<_>>(),
         "platformHttpPort": list.platform_http_port,
         "operatorPubKey": hex::encode(list.operator_public_key),
         "votingKeyId": hex::encode(list.voting_key_id),
@@ -315,24 +312,34 @@ fn list_to_json(list: &MasternodeListSummary) -> Value {
         "isValid": list.is_valid,
         "isEvonode": list.is_evonode,
         "hasExtendedNetInfo": list.has_extended_net_info,
+        "operatorKeyIsLegacy": list.operator_key_is_legacy,
     })
 }
 
 fn list_from_json(value: &Value) -> Option<MasternodeListSummary> {
+    let service_address: Option<std::net::SocketAddr> = value["serviceAddress"]
+        .as_str()
+        .and_then(|s| s.parse().ok());
     Some(MasternodeListSummary {
         pro_tx_hash: parse_hex(&value["proTxHash"])?,
-        service_address: value["serviceAddress"]
-            .as_str()
-            .and_then(|s| s.parse().ok()),
+        service_address,
+        service_addresses: value["serviceAddresses"]
+            .as_array()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|e| e.as_str()?.parse().ok())
+                    .collect()
+            })
+            .unwrap_or_else(|| service_address.into_iter().collect()),
         platform_http_port: value["platformHttpPort"].as_u64().map(|p| p as u16),
         operator_public_key: parse_hex(&value["operatorPubKey"])?,
         voting_key_id: parse_hex(&value["votingKeyId"])?,
         platform_node_id: parse_hex(&value["platformNodeId"]),
         is_valid: value["isValid"].as_bool()?,
         is_evonode: value["isEvonode"].as_bool()?,
-        // Absent on snapshots persisted before the field existed; the
-        // next refresh rewrites it from the live entry.
         has_extended_net_info: value["hasExtendedNetInfo"].as_bool().unwrap_or(false),
+        operator_key_is_legacy: value["operatorKeyIsLegacy"].as_bool().unwrap_or(false),
     })
 }
 
@@ -373,6 +380,7 @@ fn registration_from_json(value: &Value) -> Option<RegistrationDetails> {
 fn platform_to_json(platform: &PlatformKeySnapshot) -> Value {
     json!({
         "ownerKeyHash": hex_opt(platform.owner_key_hash),
+        "payoutScript": platform.payout_script.as_ref().map(hex::encode),
         "payoutKeyHash": hex_opt(platform.payout_key_hash),
         "operatorPayoutKeyHash": hex_opt(platform.operator_payout_key_hash),
         "ownerIdentityBalance": platform.owner_identity_balance,
@@ -385,6 +393,9 @@ fn platform_from_json(value: &Value) -> Option<PlatformKeySnapshot> {
     }
     Some(PlatformKeySnapshot {
         owner_key_hash: parse_hex(&value["ownerKeyHash"]),
+        payout_script: value["payoutScript"]
+            .as_str()
+            .and_then(|script| hex::decode(script).ok()),
         payout_key_hash: parse_hex(&value["payoutKeyHash"]),
         operator_payout_key_hash: parse_hex(&value["operatorPayoutKeyHash"]),
         owner_identity_balance: value["ownerIdentityBalance"].as_u64(),
@@ -404,9 +415,7 @@ pub fn snapshot_to_json(snapshot: &TrackedMasternodeSnapshot) -> String {
     .to_string()
 }
 
-/// Read a persisted snapshot. Lenient: an unreadable document yields the
-/// empty snapshot ("nothing learned yet"), and each section is optional —
-/// tracked rows are cache, every field is re-fetchable.
+/// Read a persisted snapshot.
 pub fn snapshot_from_json(text: &str) -> TrackedMasternodeSnapshot {
     let Ok(value) = serde_json::from_str::<Value>(text) else {
         return TrackedMasternodeSnapshot::default();
@@ -420,10 +429,6 @@ pub fn snapshot_from_json(text: &str) -> TrackedMasternodeSnapshot {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Registry (manager surface)
-// ---------------------------------------------------------------------------
-
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -432,16 +437,12 @@ fn now_unix() -> u64 {
 }
 
 fn not_tracked(pro_tx_hash: &[u8; 32]) -> PlatformWalletError {
-    let mut display = *pro_tx_hash;
-    display.reverse();
     PlatformWalletError::InvalidParameter(format!(
         "masternode {} is not tracked",
-        hex::encode(display)
+        display_hex(pro_tx_hash)
     ))
 }
 
-/// Assign `order_index` / `type_index` over a sorted record list, the same
-/// per-type numbering the wallet aggregation uses.
 fn number_records(records: &mut [MasternodeRecord]) {
     let (mut evonode_n, mut masternode_n) = (0u32, 0u32);
     for (idx, record) in records.iter_mut().enumerate() {
@@ -456,30 +457,24 @@ fn number_records(records: &mut [MasternodeRecord]) {
     }
 }
 
-/// The manager's tracked-masternode registry: the rows plus the per-node
-/// refresh gates. Both live behind one `Arc`, so every
-/// [`TrackedMasternodes`] handle a manager hands out shares the rows AND
+/// The manager's tracked-masternode registry: the rows plus the per-node refresh gates. Both live
+/// behind one `Arc`, so every [`TrackedMasternodes`] handle a manager hands out shares the rows AND
 /// the gates that order the refreshes writing to them.
 #[derive(Default)]
 pub(crate) struct TrackedMasternodeRegistry {
     rows: std::sync::RwLock<TrackedMasternodeMap>,
-    /// One gate per node, created on demand and dropped once no pass holds
-    /// it. Held for a whole refresh pass — see [`refresh_row_and_persist`].
     gates: std::sync::Mutex<BTreeMap<[u8; 32], std::sync::Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl TrackedMasternodeRegistry {
-    /// Take `pro_tx_hash`'s refresh gate. The `std` lock over the gate map
-    /// is released before the `await`, so waiting for a gate never blocks
-    /// the runtime thread.
+    /// Take `pro_tx_hash`'s refresh gate. The `std` lock over the gate map is released before the
+    /// `await`, so waiting for a gate never blocks the runtime thread.
     async fn refresh_gate(&self, pro_tx_hash: &[u8; 32]) -> tokio::sync::OwnedMutexGuard<()> {
         let gate = {
             let mut gates = self
                 .gates
                 .lock()
                 .expect("tracked masternode gate map lock poisoned");
-            // Every pass keeps its own clone alive for its whole duration,
-            // so a gate the map alone references has no pass on it.
             gates.retain(|_, gate| std::sync::Arc::strong_count(gate) > 1);
             std::sync::Arc::clone(gates.entry(*pro_tx_hash).or_default())
         };
@@ -487,13 +482,8 @@ impl TrackedMasternodeRegistry {
     }
 }
 
-/// Shared handle to the tracked-masternode registry and everything its
-/// operations need (SPV for the list, the SDK for Platform / DAPI, the
-/// persister for durability). Cloneable and `Send + Sync`, so hosts can run
-/// the network operations ([`Self::refresh`], [`Self::withdraw`]) on a
-/// worker without holding the manager. Built by
-/// [`PlatformWalletManager::tracked_masternodes_service`]; every clone
-/// shares one registry.
+/// Shared handle to the tracked-masternode registry and everything its operations need (SPV for the
+/// list, the SDK for Platform / DAPI, the persister for durability).
 #[derive(Clone)]
 pub struct TrackedMasternodes {
     registry: std::sync::Arc<TrackedMasternodeRegistry>,
@@ -501,16 +491,15 @@ pub struct TrackedMasternodes {
     sdk: std::sync::Arc<dash_sdk::Sdk>,
     persister: std::sync::Arc<dyn PlatformWalletPersistence>,
     network: Network,
+    wallet_manager: std::sync::Arc<tokio::sync::RwLock<WalletManager<PlatformWalletInfo>>>,
 }
 
-/// Apply one registry mutation and durably replace the persisted set as one
-/// linearizable operation.
 fn mutate_registry_and_persist<T>(
     registry: &TrackedMasternodeRegistry,
     persister: &dyn PlatformWalletPersistence,
     network: Network,
-    mutation: impl FnOnce(&mut TrackedMasternodeMap) -> Result<T, PlatformWalletError>,
-) -> Result<T, PlatformWalletError> {
+    mutation: impl FnOnce(&mut TrackedMasternodeMap) -> WalletResult<T>,
+) -> WalletResult<T> {
     let mut guard = registry
         .rows
         .write()
@@ -533,36 +522,21 @@ fn mutate_registry_and_persist<T>(
     Ok(result)
 }
 
-/// What a refresh pass's network half learned besides the snapshot: the
-/// masternode list it read (the returned record renders the node's LIVE
-/// status from it) and the first error it hit, if any.
+/// What a refresh pass's network half learned besides the snapshot: the masternode list it read
+/// (the returned record renders the node's LIVE status from it) and the first error it hit, if any.
 #[derive(Default)]
 struct RefreshOutcome {
     list_now: Option<Vec<MasternodeListSummary>>,
     first_error: Option<PlatformWalletError>,
 }
 
-/// One refresh pass over `pro_tx_hash`: take the node's refresh gate, read
-/// the row under it, hand its snapshot to `learn`, then write the learned
-/// snapshot back and durably replace the persisted set.
-///
-/// The gate spans the read AND the write, so two passes over one node never
-/// both start from the same snapshot: `learn` always sees everything
-/// earlier passes learned, and keeps a field by simply not overwriting it —
-/// otherwise the pass that finished last would put its own pre-read clone
-/// back over the other's findings and persist the loss. Serializing also
-/// spares the second pass the network work the first one already did.
-///
-/// Only the snapshot is written: a relabel that raced the pass keeps its
-/// label, and an untrack that raced it wins — the row is gone, so the pass
-/// errors instead of resurrecting it.
 async fn refresh_row_and_persist<F, Fut>(
     registry: &TrackedMasternodeRegistry,
     persister: &dyn PlatformWalletPersistence,
     network: Network,
     pro_tx_hash: &[u8; 32],
     learn: F,
-) -> Result<(TrackedMasternode, RefreshOutcome), PlatformWalletError>
+) -> WalletResult<(TrackedMasternode, RefreshOutcome)>
 where
     F: FnOnce(TrackedMasternodeSnapshot) -> Fut,
     Fut: std::future::Future<Output = (TrackedMasternodeSnapshot, RefreshOutcome)>,
@@ -594,10 +568,6 @@ where
     Ok((tracked, outcome))
 }
 
-/// Fetch the first identity found among the candidate operator identity
-/// `ids`, in order. A missing identity moves on to the next id; a found one
-/// ends the search. A failed fetch ends it too, with the error: the next id
-/// may find an older identity while the current one was unreadable.
 async fn first_operator_identity<F, Fut, E>(
     ids: impl IntoIterator<Item = Identifier>,
     mut fetch: F,
@@ -624,27 +594,17 @@ impl std::fmt::Debug for TrackedMasternodes {
 
 impl TrackedMasternodes {
     /// Whether the configured persister keeps tracked masternodes across
-    /// restarts. When `false`, tracking still works but is session-scoped —
-    /// hosts surface that rather than pretending durability.
+    /// restarts.
     pub fn durable(&self) -> bool {
         self.persister
             .persistence_capabilities()
             .contains(PersistenceCapabilities::TRACKED_MASTERNODES)
     }
 
-    /// Apply one registry mutation and durably replace the persisted set as
-    /// one linearizable operation. The write guard deliberately spans the
-    /// persistence call: every backend is bound by the trait's non-reentrant
-    /// callback contract, and releasing it earlier would let an older
-    /// snapshot overwrite a newer concurrent mutation.
-    ///
-    /// The registry is user-curated and small, so retaining a complete
-    /// before-image is cheap and lets a rejected write restore exactly the
-    /// in-memory state the caller observed before the operation.
     fn mutate_and_persist<T>(
         &self,
-        mutation: impl FnOnce(&mut TrackedMasternodeMap) -> Result<T, PlatformWalletError>,
-    ) -> Result<T, PlatformWalletError> {
+        mutation: impl FnOnce(&mut TrackedMasternodeMap) -> WalletResult<T>,
+    ) -> WalletResult<T> {
         mutate_registry_and_persist(
             self.registry.as_ref(),
             self.persister.as_ref(),
@@ -653,8 +613,6 @@ impl TrackedMasternodes {
         )
     }
 
-    /// Hydrate the registry from the persister. A load failure logs and
-    /// leaves the registry empty rather than failing wallet hydration.
     pub(crate) fn load_from_persistence(&self) {
         match self.persister.load_tracked_masternodes(self.network) {
             Ok(rows) => {
@@ -671,6 +629,22 @@ impl TrackedMasternodes {
                 tracing::warn!(error = %e, "failed to load tracked masternodes; starting empty");
             }
         }
+    }
+
+    pub(crate) fn known_collaterals(&self) -> BTreeSet<OutPoint> {
+        self.registry
+            .rows
+            .read()
+            .expect("tracked masternode registry lock poisoned")
+            .values()
+            .filter_map(|tracked| {
+                let registration = tracked.snapshot.registration.as_ref()?;
+                Some(named_collateral(
+                    &tracked.pro_tx_hash,
+                    registration.collateral,
+                ))
+            })
+            .collect()
     }
 
     /// The wire proTxHashes currently tracked (for locate's
@@ -695,15 +669,12 @@ impl TrackedMasternodes {
             .cloned()
     }
 
-    /// Track `pro_tx_hash` (wire order). Seeds the snapshot from the
-    /// current DML entry when the list is available (local; no network —
-    /// call [`Self::refresh`] afterwards for the Platform / registration
-    /// details). Errors when already tracked. Blocking.
+    /// Track `pro_tx_hash` (wire order).
     pub fn track_blocking(
         &self,
         pro_tx_hash: [u8; 32],
         label: Option<String>,
-    ) -> Result<MasternodeRecord, PlatformWalletError> {
+    ) -> WalletResult<MasternodeRecord> {
         let list_now = self.spv.masternode_list_summaries_blocking();
         let entry = list_now
             .as_ref()
@@ -733,11 +704,21 @@ impl TrackedMasternodes {
         Ok(tracked.record(entry))
     }
 
-    /// Stop tracking. Returns `Ok(true)` when a row was removed. The
-    /// host owns any attached keys (secure storage) and deletes them
-    /// itself. Blocking.
-    pub fn untrack_blocking(&self, pro_tx_hash: &[u8; 32]) -> Result<bool, PlatformWalletError> {
-        self.mutate_and_persist(|guard| Ok(guard.remove(pro_tx_hash).is_some()))
+    /// Stop tracking. Returns `Ok(true)` when a row was removed. The host owns any attached keys
+    /// (secure storage) and deletes them itself. The wallets stop watching the masternode's
+    /// collateral; a lock already made stays. Blocking.
+    pub fn untrack_blocking(&self, pro_tx_hash: &[u8; 32]) -> WalletResult<bool> {
+        let removed = self.mutate_and_persist(|guard| Ok(guard.remove(pro_tx_hash)))?;
+        let collateral = removed
+            .as_ref()
+            .and_then(|tracked| tracked.snapshot.registration.as_ref())
+            .map(|registration| named_collateral(pro_tx_hash, registration.collateral));
+        if let Some(collateral) = collateral {
+            if !self.known_collaterals().contains(&collateral) {
+                untrack_masternode_collateral_blocking(self.wallet_manager.as_ref(), &collateral);
+            }
+        }
+        Ok(removed.is_some())
     }
 
     /// Rename a tracked masternode (`None` / blank clears the label).
@@ -746,7 +727,7 @@ impl TrackedMasternodes {
         &self,
         pro_tx_hash: &[u8; 32],
         label: Option<String>,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.mutate_and_persist(|guard| {
             let tracked = guard
                 .get_mut(pro_tx_hash)
@@ -756,10 +737,8 @@ impl TrackedMasternodes {
         })
     }
 
-    /// Every tracked masternode as a display record, with the CURRENT list
-    /// entry overlaid (status Active / Inactive / Retired, or Unknown when
-    /// the list isn't available). Sorted by when they were tracked.
-    /// Blocking.
+    /// Every tracked masternode as a display record, with the CURRENT list entry overlaid (status
+    /// Active / Inactive / Retired, or Unknown when the list isn't available).
     pub fn list_blocking(&self) -> Vec<MasternodeRecord> {
         let list_now = self.spv.masternode_list_summaries_blocking();
         self.records_with(list_now)
@@ -788,23 +767,13 @@ impl TrackedMasternodes {
         records
     }
 
-    /// Refresh everything the wallet layer can learn about a tracked
-    /// masternode: its DML entry (local), its owner / operator identities
-    /// on Platform (owner + payout key hashes, claimable balance), and —
-    /// once — its ProRegTx via DAPI Core (registration height, collateral,
-    /// original keys). Partial results are kept and persisted before an
-    /// error is returned, so a flaky step never discards what an earlier
-    /// step learned; `refreshed_at` advances only on a fully successful
-    /// pass.
-    ///
-    /// Serialized per masternode: a second refresh of the same node waits
-    /// for the one in flight instead of racing it — two passes that both
-    /// started from the same snapshot would end with the one finishing last
-    /// putting its own pre-read clone back over the other's findings.
-    pub async fn refresh(
-        &self,
-        pro_tx_hash: &[u8; 32],
-    ) -> Result<MasternodeRecord, PlatformWalletError> {
+    /// Refresh everything the wallet layer can learn about a tracked masternode: its DML entry
+    /// (local), its owner / operator identities on Platform (owner + payout key hashes, claimable
+    /// balance), and — once — its ProRegTx via DAPI Core (registration height, collateral, original
+    /// keys). Partial results are kept and persisted before an error is returned, so a flaky step
+    /// never discards what an earlier step learned; `refreshed_at` advances only on a fully
+    /// successful pass.
+    pub async fn refresh(&self, pro_tx_hash: &[u8; 32]) -> WalletResult<MasternodeRecord> {
         let (tracked, outcome) = refresh_row_and_persist(
             self.registry.as_ref(),
             self.persister.as_ref(),
@@ -813,6 +782,16 @@ impl TrackedMasternodes {
             |snapshot| self.learn(pro_tx_hash, snapshot),
         )
         .await?;
+
+        if let Some(registration) = tracked.snapshot.registration.as_ref() {
+            let collateral = named_collateral(&tracked.pro_tx_hash, registration.collateral);
+            let locked = track_masternode_collaterals(
+                self.wallet_manager.as_ref(),
+                &BTreeSet::from([collateral]),
+            )
+            .await;
+            persist_outpoint_locks(self.persister.as_ref(), locked);
+        }
 
         let entry = outcome
             .list_now
@@ -824,17 +803,11 @@ impl TrackedMasternodes {
         }
     }
 
-    /// The network half of a [`Self::refresh`] pass: everything the wallet
-    /// layer can learn about `pro_tx_hash`, merged into `snapshot`. Runs
-    /// under the node's refresh gate, so `snapshot` already carries what
-    /// earlier passes learned and a step that comes back empty leaves its
-    /// field alone rather than clearing it.
     async fn learn(
         &self,
         pro_tx_hash: &[u8; 32],
         mut snapshot: TrackedMasternodeSnapshot,
     ) -> (TrackedMasternodeSnapshot, RefreshOutcome) {
-        // 1. Current list entry (local).
         let list_now = self.spv.masternode_list_summaries().await;
         if let Some(Some(entry)) = list_now
             .as_ref()
@@ -848,30 +821,17 @@ impl TrackedMasternodes {
         display.reverse();
         let mut first_error: Option<PlatformWalletError> = None;
 
-        // 2. Owner identity: owner + payout key hashes and the claimable
-        // balance.
-        match Identity::fetch(self.sdk.as_ref(), Identifier::from(display)).await {
-            Ok(Some(identity)) => {
-                let mut platform = snapshot.platform.clone().unwrap_or_default();
-                for key in identity.public_keys().values() {
-                    let data: Option<[u8; 20]> = key.data().as_slice().try_into().ok();
-                    match key.purpose() {
-                        Purpose::OWNER => {
-                            platform.owner_key_hash = data.or(platform.owner_key_hash)
-                        }
-                        Purpose::TRANSFER => {
-                            platform.payout_key_hash = data.or(platform.payout_key_hash)
-                        }
-                        _ => {}
-                    }
-                }
-                platform.owner_identity_balance = Some(identity.balance());
-                snapshot.platform = Some(platform);
+        match Identity::fetch_with_metadata(self.sdk.as_ref(), Identifier::from(display), None)
+            .await
+        {
+            Ok((Some(identity), metadata)) => {
+                let rule = PayoutRule::fetch(self.sdk.as_ref(), metadata.protocol_version).await;
+                snapshot
+                    .platform
+                    .get_or_insert_default()
+                    .update_owner(&identity, rule);
             }
-            Ok(None) => {
-                // No owner identity (node registered before Platform, or a
-                // lagging replica) — leave the platform snapshot as-is.
-            }
+            Ok((None, _)) => {}
             Err(e) => {
                 first_error.get_or_insert(PlatformWalletError::InvalidIdentityData(format!(
                     "failed to fetch the masternode's owner identity: {e}"
@@ -879,8 +839,6 @@ impl TrackedMasternodes {
             }
         }
 
-        // 3. Operator identity (needs the operator key — list, else
-        // registration).
         let operator_key = snapshot
             .list
             .as_ref()
@@ -896,14 +854,10 @@ impl TrackedMasternodes {
             .await
             {
                 Ok(Some(identity)) => {
-                    let mut platform = snapshot.platform.clone().unwrap_or_default();
-                    platform.operator_payout_key_hash = identity
-                        .public_keys()
-                        .values()
-                        .find(|k| k.purpose() == Purpose::TRANSFER)
-                        .and_then(|k| k.data().as_slice().try_into().ok())
-                        .or(platform.operator_payout_key_hash);
-                    snapshot.platform = Some(platform);
+                    snapshot
+                        .platform
+                        .get_or_insert_default()
+                        .update_operator(&identity);
                 }
                 Ok(None) => {}
                 Err(e) => {
@@ -914,15 +868,15 @@ impl TrackedMasternodes {
             }
         }
 
-        // 4. ProRegTx (once): registration height, collateral, original
-        // keys / payout script.
         if snapshot.registration.is_none() {
             match self.sdk.get_transaction(&hex::encode(display)).await {
                 Ok(Some(fetched)) => {
-                    if let Some(details) =
-                        registration_from_transaction(&fetched.transaction, fetched.height)
-                    {
-                        snapshot.registration = Some(details);
+                    match fetched_registration(pro_tx_hash, &fetched.transaction, fetched.height) {
+                        Ok(Some(details)) => snapshot.registration = Some(details),
+                        Ok(None) => {}
+                        Err(e) => {
+                            first_error.get_or_insert(e);
+                        }
                     }
                 }
                 Ok(None) => {}
@@ -947,13 +901,12 @@ impl TrackedMasternodes {
         )
     }
 
-    /// Withdraw from a TRACKED masternode's owner identity with a
-    /// host-supplied key: the owner key (`role == Owner`; pays the
-    /// registered payout address, no destination allowed) or the
-    /// payout-address key (`role == OwnerPayout`; destination optional,
-    /// defaults to the payout address itself). The key is used for this
-    /// call only — nothing is retained. Returns the identity's new
-    /// balance in credits.
+    /// Withdraw from a TRACKED masternode's owner identity with a host-supplied key: the owner key
+    /// (`role == Owner`; pays the registered payout address, no destination allowed) or the
+    /// payout-address key (`role == OwnerPayout`; destination optional, defaults to the payout
+    /// address itself). The key is used for this call only — nothing is retained. Returns the
+    /// identity's new balance in credits. Owner withdrawals require a single registered
+    /// payout script. A later payout change can cause a refusal until it can be verified.
     pub async fn withdraw(
         &self,
         pro_tx_hash: &[u8; 32],
@@ -961,7 +914,7 @@ impl TrackedMasternodes {
         role: MasternodeKeyRole,
         secret: &[u8; 32],
         destination: Option<String>,
-    ) -> Result<u64, PlatformWalletError> {
+    ) -> WalletResult<u64> {
         let tracked = self
             .get(pro_tx_hash)
             .ok_or_else(|| not_tracked(pro_tx_hash))?;
@@ -995,7 +948,6 @@ impl TrackedMasternodes {
                             .to_string(),
                     )
                 })?;
-                // Default destination: the payout address itself.
                 let destination_text = match destination {
                     Some(text) => text,
                     None => p2pkh_address(&expected, network),
@@ -1026,8 +978,6 @@ impl TrackedMasternodes {
             }
         };
 
-        // Refuse a mismatched key BEFORE any network work — same
-        // derive-and-compare the identity signer re-checks later.
         if key_hash != expected {
             return Err(PlatformWalletError::InvalidParameter(format!(
                 "this key does not match the masternode's {} (hash160 {} vs {})",
@@ -1051,6 +1001,13 @@ impl TrackedMasternodes {
             expected,
             path,
             destination,
+            // The display record can be derived from Platform itself. Only the
+            // Core registration gives us an independent script to check against.
+            tracked
+                .snapshot
+                .registration
+                .as_ref()
+                .map(|reg| reg.payout_script.as_slice()),
             &signer,
         )
         .await
@@ -1067,10 +1024,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             sdk: self.sdk_arc(),
             persister: std::sync::Arc::clone(&self.persister) as _,
             network: self.sdk().network,
+            wallet_manager: std::sync::Arc::clone(&self.wallet_manager),
         }
     }
 
-    /// Hydrate the tracked registry from the persister (startup).
     pub(crate) fn load_tracked_masternodes_from_persistence(&self) {
         self.tracked_masternodes_service().load_from_persistence();
     }
@@ -1086,7 +1043,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 }
 
-/// Base58 P2PKH address for `hash` on `network`.
 fn p2pkh_address(hash: &[u8; 20], network: Network) -> String {
     use dashcore::address::Payload;
     use dashcore::PubkeyHash;
@@ -1095,6 +1051,15 @@ fn p2pkh_address(hash: &[u8; 20], network: Network) -> String {
         Payload::PubkeyHash(PubkeyHash::from_byte_array(*hash)),
     )
     .to_string()
+}
+
+fn fetched_registration(
+    pro_tx_hash: &[u8; 32],
+    transaction: &Transaction,
+    height: u32,
+) -> WalletResult<Option<RegistrationDetails>> {
+    require_requested_transaction(transaction, pro_tx_hash, "registration transaction")?;
+    Ok(registration_from_transaction(transaction, height))
 }
 
 /// Lift a ProRegTx into [`RegistrationDetails`]; `None` for any other
@@ -1134,528 +1099,7 @@ pub fn registration_from_transaction(
     })
 }
 
-/// Whole-registry map type held by the manager.
 pub(crate) type TrackedMasternodeMap = BTreeMap<[u8; 32], TrackedMasternode>;
 
 #[cfg(test)]
-mod tests {
-    use super::super::list::test_support::{evonode, masternode};
-    use super::*;
-    use crate::changeset::{ClientStartState, PersistenceError, PlatformWalletChangeSet};
-    use crate::wallet::platform_wallet::WalletId;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex, RwLock};
-
-    fn snapshot_full() -> TrackedMasternodeSnapshot {
-        TrackedMasternodeSnapshot {
-            list: Some(evonode(7)),
-            ever_listed: true,
-            registration: Some(RegistrationDetails {
-                height: 1000,
-                collateral: ([9u8; 32], 1),
-                owner_key_hash: [1u8; 20],
-                voting_key_hash: [2u8; 20],
-                operator_public_key: [3u8; 48],
-                payout_script: p2pkh_script(&[4u8; 20]),
-                service_address: Some("1.2.3.4:9999".to_string()),
-                is_evonode: true,
-                platform_node_id: Some([5u8; 20]),
-                platform_http_port: Some(443),
-            }),
-            platform: Some(PlatformKeySnapshot {
-                owner_key_hash: Some([1u8; 20]),
-                payout_key_hash: Some([6u8; 20]),
-                operator_payout_key_hash: Some([7u8; 20]),
-                owner_identity_balance: Some(123_456_789_000),
-            }),
-            refreshed_at: Some(1_700_000_000),
-        }
-    }
-
-    #[test]
-    fn snapshot_json_round_trips() {
-        for snapshot in [
-            TrackedMasternodeSnapshot::default(),
-            snapshot_full(),
-            TrackedMasternodeSnapshot {
-                list: Some(masternode(3)),
-                ever_listed: true,
-                ..Default::default()
-            },
-        ] {
-            let encoded = snapshot_to_json(&snapshot);
-            assert_eq!(snapshot_from_json(&encoded), snapshot, "{encoded}");
-        }
-    }
-
-    #[test]
-    fn unreadable_snapshot_json_degrades_to_empty() {
-        assert_eq!(
-            snapshot_from_json("not json"),
-            TrackedMasternodeSnapshot::default()
-        );
-        assert_eq!(
-            snapshot_from_json("{\"v\":999}"),
-            TrackedMasternodeSnapshot::default()
-        );
-    }
-
-    fn tracked() -> TrackedMasternode {
-        TrackedMasternode {
-            pro_tx_hash: [7u8; 32],
-            label: Some("my node".to_string()),
-            added_at: 1,
-            snapshot: snapshot_full(),
-        }
-    }
-
-    struct RegistryPersister {
-        registry: Arc<TrackedMasternodeRegistry>,
-        reject: AtomicBool,
-        saw_exclusive_registry_lock: AtomicBool,
-        writes: Mutex<Vec<Vec<TrackedMasternode>>>,
-    }
-
-    impl PlatformWalletPersistence for RegistryPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn persist_tracked_masternodes(
-            &self,
-            _network: Network,
-            records: &[TrackedMasternode],
-        ) -> Result<(), PersistenceError> {
-            self.saw_exclusive_registry_lock
-                .store(self.registry.rows.try_read().is_err(), Ordering::SeqCst);
-            if self.reject.load(Ordering::SeqCst) {
-                return Err(PersistenceError::backend("tracked write rejected"));
-            }
-            self.writes.lock().unwrap().push(records.to_vec());
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
-
-    fn registry_persister(
-        initial: TrackedMasternodeMap,
-    ) -> (Arc<TrackedMasternodeRegistry>, Arc<RegistryPersister>) {
-        let registry = Arc::new(TrackedMasternodeRegistry {
-            rows: RwLock::new(initial),
-            gates: Default::default(),
-        });
-        let persister = Arc::new(RegistryPersister {
-            registry: Arc::clone(&registry),
-            reject: AtomicBool::new(false),
-            saw_exclusive_registry_lock: AtomicBool::new(false),
-            writes: Mutex::new(Vec::new()),
-        });
-        (registry, persister)
-    }
-
-    #[test]
-    fn registry_mutation_remains_exclusive_until_whole_set_is_persisted() {
-        let (registry, persister) = registry_persister(TrackedMasternodeMap::new());
-        let row = tracked();
-
-        mutate_registry_and_persist(
-            registry.as_ref(),
-            persister.as_ref(),
-            Network::Testnet,
-            |rows| {
-                rows.insert(row.pro_tx_hash, row.clone());
-                Ok(())
-            },
-        )
-        .unwrap();
-
-        assert!(persister.saw_exclusive_registry_lock.load(Ordering::SeqCst));
-        assert_eq!(persister.writes.lock().unwrap().as_slice(), &[vec![row]]);
-    }
-
-    #[test]
-    fn rejected_whole_set_write_restores_the_complete_registry() {
-        let original = tracked();
-        let mut initial = TrackedMasternodeMap::new();
-        initial.insert(original.pro_tx_hash, original.clone());
-        let (registry, persister) = registry_persister(initial.clone());
-        persister.reject.store(true, Ordering::SeqCst);
-
-        let error = mutate_registry_and_persist(
-            registry.as_ref(),
-            persister.as_ref(),
-            Network::Testnet,
-            |rows| {
-                rows.get_mut(&original.pro_tx_hash).unwrap().label = Some("changed".to_string());
-                rows.insert(
-                    [8; 32],
-                    TrackedMasternode {
-                        pro_tx_hash: [8; 32],
-                        label: None,
-                        added_at: 2,
-                        snapshot: TrackedMasternodeSnapshot::default(),
-                    },
-                );
-                Ok(())
-            },
-        )
-        .unwrap_err();
-
-        assert!(error
-            .to_string()
-            .contains("failed to persist tracked masternodes"));
-        assert_eq!(*registry.rows.read().unwrap(), initial);
-    }
-
-    /// Two refresh passes over one node, interleaved so the pass that
-    /// learns nothing writes last. Its snapshot must not be the pre-read
-    /// clone that predates what the other pass learned — in memory or in
-    /// the persisted set.
-    #[tokio::test]
-    async fn interleaved_refresh_passes_keep_what_the_other_learned() {
-        let hash = [7u8; 32];
-        let mut initial = TrackedMasternodeMap::new();
-        initial.insert(
-            hash,
-            TrackedMasternode {
-                pro_tx_hash: hash,
-                label: Some("my node".to_string()),
-                added_at: 1,
-                snapshot: TrackedMasternodeSnapshot::default(),
-            },
-        );
-        let (registry, persister) = registry_persister(initial);
-
-        let (learning_tx, learning_rx) = tokio::sync::oneshot::channel();
-        let (release_learner_tx, release_learner_rx) = tokio::sync::oneshot::channel();
-        let (release_blind_tx, release_blind_rx) = tokio::sync::oneshot::channel();
-
-        // The pass that learns the registration, held mid-pass so the other
-        // one can start while it is still in its network half.
-        let learner = {
-            let (registry, persister) = (Arc::clone(&registry), Arc::clone(&persister));
-            tokio::spawn(async move {
-                refresh_row_and_persist(
-                    registry.as_ref(),
-                    persister.as_ref(),
-                    Network::Testnet,
-                    &hash,
-                    move |mut snapshot| async move {
-                        learning_tx.send(()).expect("the test awaits this");
-                        release_learner_rx.await.expect("the test releases this");
-                        snapshot.registration = snapshot_full().registration;
-                        (snapshot, RefreshOutcome::default())
-                    },
-                )
-                .await
-            })
-        };
-        learning_rx
-            .await
-            .expect("the learner starts its network half");
-
-        // The pass whose network half comes back empty: it keeps a field by
-        // not overwriting it, so it may only write a snapshot it read AFTER
-        // the learner's.
-        let blind = {
-            let (registry, persister) = (Arc::clone(&registry), Arc::clone(&persister));
-            tokio::spawn(async move {
-                refresh_row_and_persist(
-                    registry.as_ref(),
-                    persister.as_ref(),
-                    Network::Testnet,
-                    &hash,
-                    move |snapshot| async move {
-                        release_blind_rx.await.expect("the test releases this");
-                        (snapshot, RefreshOutcome::default())
-                    },
-                )
-                .await
-            })
-        };
-        // Let it get as far as it can while the learner still holds the row.
-        tokio::task::yield_now().await;
-
-        release_learner_tx.send(()).expect("the learner waits");
-        learner.await.expect("learner task").expect("learner pass");
-        release_blind_tx.send(()).expect("the blind pass waits");
-        blind.await.expect("blind task").expect("blind pass");
-
-        let live = registry
-            .rows
-            .read()
-            .unwrap()
-            .get(&hash)
-            .expect("still tracked")
-            .clone();
-        assert_eq!(live.snapshot.registration, snapshot_full().registration);
-        let persisted = persister
-            .writes
-            .lock()
-            .unwrap()
-            .last()
-            .cloned()
-            .expect("both passes persisted the set");
-        assert_eq!(persisted, vec![live]);
-    }
-
-    fn bare_identity(id: Identifier) -> Identity {
-        use dpp::identity::v0::IdentityV0;
-        IdentityV0 {
-            id,
-            public_keys: BTreeMap::new(),
-            balance: 0,
-            revision: 0,
-        }
-        .into()
-    }
-
-    /// The operator identity id derived from the listed key bytes, then the
-    /// one derived from the same key's legacy-scheme bytes.
-    fn operator_candidates() -> (Identifier, Identifier) {
-        (Identifier::from([1u8; 32]), Identifier::from([2u8; 32]))
-    }
-
-    /// Run the operator identity lookup over `[listed, legacy]`, answering
-    /// each fetch with `answer`. Returns the id of the identity it settled
-    /// on (or its error) and every id it requested, in order.
-    async fn lookup_operator_identity(
-        answer: impl Fn(Identifier) -> Result<Option<Identity>, String>,
-    ) -> (Result<Option<Identifier>, String>, Vec<Identifier>) {
-        let (listed, legacy) = operator_candidates();
-        let mut requested = Vec::new();
-        let found = first_operator_identity([listed, legacy], |id| {
-            requested.push(id);
-            std::future::ready(answer(id))
-        })
-        .await;
-        (found.map(|identity| identity.map(|i| i.id())), requested)
-    }
-
-    /// A node whose operator key Core re-encodes has no identity under the
-    /// listed bytes; its identity lives under the legacy-scheme id.
-    #[tokio::test]
-    async fn operator_identity_lookup_falls_back_to_the_legacy_id_when_the_listed_one_is_missing() {
-        let (listed, legacy) = operator_candidates();
-        let (found, requested) =
-            lookup_operator_identity(|id| Ok((id == legacy).then(|| bare_identity(id)))).await;
-        assert_eq!(requested, vec![listed, legacy]);
-        assert_eq!(found, Ok(Some(legacy)));
-    }
-
-    /// An identity under the listed bytes is the current one: the legacy id
-    /// is never requested, even when an identity exists there too.
-    #[tokio::test]
-    async fn operator_identity_lookup_stops_at_the_first_identity_found() {
-        let (listed, _) = operator_candidates();
-        let (found, requested) = lookup_operator_identity(|id| Ok(Some(bare_identity(id)))).await;
-        assert_eq!(requested, vec![listed]);
-        assert_eq!(found, Ok(Some(listed)));
-    }
-
-    /// A failed fetch of the listed id is reported, not papered over with
-    /// the identity under the legacy id: that one may be stale while the
-    /// current one was merely unreadable.
-    #[tokio::test]
-    async fn operator_identity_lookup_returns_a_fetch_error_without_trying_the_next_id() {
-        let (listed, _) = operator_candidates();
-        let (found, requested) = lookup_operator_identity(|id| {
-            if id == listed {
-                Err("listed id unreadable".to_string())
-            } else {
-                Ok(Some(bare_identity(id)))
-            }
-        })
-        .await;
-        assert_eq!(requested, vec![listed]);
-        assert_eq!(found, Err("listed id unreadable".to_string()));
-    }
-
-    #[test]
-    fn record_prefers_live_list_then_snapshot_then_registration() {
-        let t = tracked();
-        // Live entry present and valid ⇒ Active, live fields win.
-        let mut live = evonode(7);
-        live.platform_http_port = Some(1443);
-        let record = t.record(Some(Some(&live)));
-        assert_eq!(record.status, MasternodeStatus::Active);
-        assert_eq!(record.platform_http_port, Some(1443));
-        assert_eq!(record.source, MasternodeSource::Tracked);
-        assert_eq!(record.label.as_deref(), Some("my node"));
-        // Platform payout key wins over the registered script.
-        assert_eq!(record.payout_script, Some(p2pkh_script(&[6u8; 20])));
-        assert_eq!(record.owner_key_hash, Some([1u8; 20]));
-        assert!(record.has_registration);
-        assert_eq!(record.registration_height, 1000);
-
-        // List available but node gone ⇒ Retired (snapshot fields still
-        // render).
-        let record = t.record(Some(None));
-        assert_eq!(record.status, MasternodeStatus::Retired);
-        assert!(record.service_address.is_some());
-
-        // List unavailable ⇒ Unknown, never a fabricated Active.
-        let record = t.record(None);
-        assert_eq!(record.status, MasternodeStatus::Unknown);
-
-        // PoSe-banned live entry ⇒ Inactive.
-        let mut banned = evonode(7);
-        banned.is_valid = false;
-        assert_eq!(
-            t.record(Some(Some(&banned))).status,
-            MasternodeStatus::Inactive
-        );
-    }
-
-    #[test]
-    fn bare_tracked_row_models_everything_unknown() {
-        let bare = TrackedMasternode {
-            pro_tx_hash: [1u8; 32],
-            label: None,
-            added_at: 0,
-            snapshot: TrackedMasternodeSnapshot::default(),
-        };
-        let record = bare.record(None);
-        assert_eq!(record.status, MasternodeStatus::Unknown);
-        assert!(!record.has_registration);
-        assert_eq!(record.owner_key_hash, None);
-        assert_eq!(record.payout_script, None);
-        assert_eq!(record.service_address, None);
-        let reference = bare.key_reference();
-        assert_eq!(reference, MasternodeKeyReference::default());
-    }
-
-    #[test]
-    fn key_reference_prefers_current_values() {
-        let reference = tracked().key_reference();
-        // Voting / operator / node id come from the (current) list entry of
-        // `evonode(7)`, not the registration.
-        assert_eq!(reference.voting_key_id, Some([7u8; 20]));
-        assert_eq!(reference.operator_public_key, Some([7u8; 48]));
-        assert_eq!(reference.platform_node_id, Some([7u8 ^ 0xFF; 20]));
-        // Owner / payout come from Platform.
-        assert_eq!(reference.owner_key_hash, Some([1u8; 20]));
-        assert_eq!(reference.payout_key_hash, Some([6u8; 20]));
-        assert_eq!(reference.operator_payout_key_hash, Some([7u8; 20]));
-    }
-
-    #[test]
-    fn capabilities_follow_roles() {
-        use MasternodeKeyRole::*;
-        assert_eq!(
-            capabilities_for_roles([]),
-            MasternodeCapabilities::default()
-        );
-        assert!(capabilities_for_roles([Owner]).can_withdraw);
-        assert!(capabilities_for_roles([OwnerPayout]).can_withdraw);
-        assert!(!capabilities_for_roles([Voting]).can_withdraw);
-        assert!(capabilities_for_roles([Voting]).can_vote);
-        assert!(capabilities_for_roles([Operator]).can_update_service);
-        assert!(capabilities_for_roles([PlatformNode]).identifies_platform_node);
-        let all = capabilities_for_roles(MasternodeKeyRole::ALL);
-        assert!(all.can_withdraw && all.can_vote && all.can_update_service);
-    }
-
-    #[test]
-    fn numbering_is_per_type_in_order() {
-        let t = tracked();
-        let mut records = vec![
-            {
-                let mut r = t.record(None);
-                r.is_evonode = false;
-                r
-            },
-            t.record(None),
-            t.record(None),
-        ];
-        number_records(&mut records);
-        assert_eq!(records[0].order_index, 0);
-        assert_eq!(records[0].type_index, 1, "Masternode 1");
-        assert_eq!(records[1].type_index, 1, "Evonode 1");
-        assert_eq!(records[2].type_index, 2, "Evonode 2");
-    }
-
-    #[test]
-    fn registration_details_lift_from_a_proregtx() {
-        // Reuse the aggregation fixture: rust-dashcore's testnet ProRegTx.
-        let raw = "0300010001ca9a43051750da7c5f858008f2ff7732d15691e48eb7f845c791e5dca78bab58010000006b483045022100fe8fec0b3880bcac29614348887769b0b589908e3f5ec55a6cf478a6652e736502202f30430806a6690524e4dd599ba498e5ff100dea6a872ebb89c2fd651caa71ed012103d85b25d6886f0b3b8ce1eef63b720b518fad0b8e103eba4e85b6980bfdda2dfdffffffff018e37807e090000001976a9144ee1d4e5d61ac40a13b357ac6e368997079678c888ac00000000fd1201010000000000ca9a43051750da7c5f858008f2ff7732d15691e48eb7f845c791e5dca78bab580000000000000000000000000000ffff010205064e1f3dd03f9ec192b5f275a433bfc90f468ee1a3eb4c157b10706659e25eb362b5d902d809f9160b1688e201ee6e94b40f9b5062d7074683ef05a2d5efb7793c47059c878dfad38a30fafe61575db40f05ab0a08d55119b0aad300001976a9144fbc8fb6e11e253d77e5a9c987418e89cf4a63d288ac3477990b757387cb0406168c2720acf55f83603736a314a37d01b135b873a27b411fb37e49c1ff2b8057713939a5513e6e711a71cff2e517e6224df724ed750aef1b7f9ad9ec612b4a7250232e1e400da718a9501e1d9a5565526e4b1ff68c028763";
-        let bytes = hex::decode(raw).unwrap();
-        let tx: dashcore::Transaction = dashcore::consensus::encode::deserialize(&bytes).unwrap();
-        let details = registration_from_transaction(&tx, 4242).expect("ProRegTx lifts");
-        assert_eq!(details.height, 4242);
-        assert_eq!(details.service_address.as_deref(), Some("1.2.5.6:19999"));
-        assert!(!details.is_evonode);
-        assert_eq!(details.platform_node_id, None);
-        assert!(p2pkh_script_hash(&details.payout_script).is_some());
-        // A non-provider tx lifts nothing.
-        let plain = dashcore::Transaction {
-            version: 2,
-            lock_time: 0,
-            input: vec![],
-            output: vec![],
-            special_transaction_payload: None,
-        };
-        assert_eq!(registration_from_transaction(&plain, 1), None);
-    }
-
-    /// A tracked node's ProRegTx is fetched once and cached, so a version-3
-    /// registration must be read right the first time: its payout from the
-    /// payout list when it names one payout, none when it splits the reward
-    /// (never an empty script), and its platform HTTP port from the extended
-    /// address map.
-    #[test]
-    fn registration_details_lift_from_a_core_v24_proregtx() {
-        use super::super::record::core_v24_vectors::*;
-
-        let one = registration_from_transaction(&decode(PRO_REG_TX_ONE_PAYOUT), 15_146)
-            .expect("ProRegTx lifts");
-        assert_eq!(
-            devnet_address(&one.payout_script),
-            "yQohnoFhM5avKnzVzAX79xT8uCKviaPxj4"
-        );
-        assert_eq!(one.service_address, None, "it announces no address");
-        assert_eq!(one.platform_http_port, None);
-
-        let p2sh = registration_from_transaction(&decode(PRO_REG_TX_P2SH_PAYOUT), 15_166)
-            .expect("ProRegTx lifts");
-        assert_eq!(
-            devnet_address(&p2sh.payout_script),
-            "8yyRcXHGCXypDWTCNZMHUYZJJEC87GqLfK"
-        );
-
-        let split = registration_from_transaction(&decode(PRO_REG_TX_TWO_PAYOUTS), 15_153)
-            .expect("ProRegTx lifts");
-        assert!(split.payout_script.is_empty());
-        let tracked = TrackedMasternode {
-            pro_tx_hash: [0x31; 32],
-            label: None,
-            added_at: 0,
-            snapshot: TrackedMasternodeSnapshot {
-                registration: Some(split),
-                ..Default::default()
-            },
-        };
-        assert_eq!(tracked.record(None).payout_script, None);
-        assert_eq!(tracked.key_reference().payout_key_hash, None);
-
-        let details =
-            registration_from_transaction(&evonode_registration(), 15_146).expect("ProRegTx lifts");
-        assert!(details.is_evonode);
-        assert_eq!(
-            details.service_address.as_deref(),
-            Some("68.67.122.237:20001")
-        );
-        assert_eq!(details.platform_http_port, Some(1443));
-    }
-}
+mod tests;

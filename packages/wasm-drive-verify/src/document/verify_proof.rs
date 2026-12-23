@@ -1,4 +1,5 @@
 use crate::utils::bounds::{check_array_bounds, check_object_bounds};
+use crate::utils::contract::data_contract_from_caller_bytes;
 use crate::utils::error::{
     format_error, format_error_with_context, format_result_error, format_result_error_with_context,
     ErrorCategory,
@@ -8,9 +9,7 @@ use crate::utils::platform_version::get_platform_version_with_validation;
 use crate::utils::proof::supported_grovedb_proof;
 use crate::utils::serialization::document_to_js_value;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::data_contract::DataContract;
 use dpp::platform_value::Value;
-use dpp::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted;
 use drive::query::{DriveDocumentQuery, InternalClauses, OrderClause, WhereClause, WhereOperator};
 use indexmap::IndexMap;
 use js_sys::{Array, Object, Reflect, Uint8Array};
@@ -72,9 +71,8 @@ pub fn verify_document_proof(
         ));
     };
 
-    let contract =
-        DataContract::versioned_deserialize_untrusted(&contract_bytes, true, platform_version)
-            .map_err(|e| format_result_error(ErrorCategory::DeserializationError, e))?;
+    let contract = data_contract_from_caller_bytes(&contract_bytes, platform_version)
+        .map_err(|e| format_result_error(ErrorCategory::DeserializationError, e))?;
 
     // Get document type
     let document_type = contract

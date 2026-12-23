@@ -164,6 +164,9 @@ RUN if [[ "$TARGETARCH" == "arm64" ]] ; then export PROTOC_ARCH=aarch_64; else e
 # Note that CC / CXX can be updated later on (eg. when configuring sccache)
 RUN rm /usr/bin/cc && \
     ln -s /usr/bin/clang /usr/bin/cc
+# rs-x11-hash archives its wasm32 build with `llvm-ar`, which Alpine keeps off PATH
+RUN ln -s "$(ls -d /usr/lib/llvm*/bin | sort -V | tail -n 1)/llvm-ar" /usr/local/bin/llvm-ar && \
+    llvm-ar --version
 RUN <<EOS
 echo "export CXX='clang++'" >> /root/env
 echo "export CC='clang'" >> /root/env
@@ -405,6 +408,9 @@ COPY --parents \
     packages/keyword-search-contract \
     packages/app-connect-contract \
     packages/moderation-charters-contract \
+    packages/decision-proposals-contract \
+    packages/token-market-contract \
+    packages/key-exchange-contract \
     packages/data-contracts \
     packages/strategy-tests \
     packages/simple-signer \
@@ -423,9 +429,13 @@ COPY --parents \
     packages/dash-platform-queries \
     packages/rs-sdk \
     packages/rs-sdk-ffi \
+    packages/rs-sdk-cxx \
     packages/rs-unified-sdk-ffi \
     packages/rs-unified-sdk-jni \
     packages/check-features \
+    packages/rs-dpp-default-features-tests \
+    packages/rs-sdk-address-scan-tests \
+    packages/rs-platform-wallet-admission-tests \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \
     packages/rs-scripts \
@@ -530,6 +540,9 @@ COPY --parents \
     packages/keyword-search-contract \
     packages/app-connect-contract \
     packages/moderation-charters-contract \
+    packages/decision-proposals-contract \
+    packages/token-market-contract \
+    packages/key-exchange-contract \
     packages/withdrawals-contract \
     packages/masternode-reward-shares-contract \
     packages/dpns-contract \
@@ -553,9 +566,13 @@ COPY --parents \
     packages/dash-platform-queries \
     packages/rs-sdk \
     packages/rs-sdk-ffi \
+    packages/rs-sdk-cxx \
     packages/rs-unified-sdk-ffi \
     packages/rs-unified-sdk-jni \
     packages/check-features \
+    packages/rs-dpp-default-features-tests \
+    packages/rs-sdk-address-scan-tests \
+    packages/rs-platform-wallet-admission-tests \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \
     packages/rs-scripts \
@@ -705,6 +722,7 @@ COPY --parents \
     packages/rs-sdk \
     packages/rs-sdk-trusted-context-provider \
     # Common
+    packages/simple-signer \
     packages/wasm-dpp \
     packages/wasm-dpp2 \
     packages/wasm-sdk \
@@ -716,6 +734,9 @@ COPY --parents \
     packages/keyword-search-contract \
     packages/app-connect-contract \
     packages/moderation-charters-contract \
+    packages/decision-proposals-contract \
+    packages/token-market-contract \
+    packages/key-exchange-contract \
     packages/masternode-reward-shares-contract \
     packages/dpns-contract \
     packages/data-contracts \
@@ -748,6 +769,24 @@ RUN --mount=type=cache,sharing=shared,id=cargo_registry_index,target=${CARGO_HOM
     export SKIP_GRPC_PROTO_BUILD=1 && \
     # Build JS Dash SDK and dependencies
     yarn run ultra -r --filter '+dash' --build && \
+    if [[ -x /usr/bin/sccache ]]; then sccache --show-stats; fi && \
+    # Remove target directory to save space
+    rm -rf target
+
+#
+# STAGE: BUILD EVO SDK
+#
+# Apart from build-js: the release build of wasm-sdk takes longer than all the
+# rest, and the dashmate helper does not use it.
+FROM build-js AS build-evo-sdk
+
+RUN --mount=type=cache,sharing=shared,id=cargo_registry_index,target=${CARGO_HOME}/registry/index \
+    --mount=type=cache,sharing=shared,id=cargo_registry_cache,target=${CARGO_HOME}/registry/cache \
+    --mount=type=cache,sharing=locked,id=cargo_git,target=${CARGO_HOME}/git/db \
+    --mount=type=secret,id=AWS \
+    source /root/env && \
+    unset CFLAGS CXXFLAGS && \
+    export SKIP_GRPC_PROTO_BUILD=1 && \
     # Build Evo SDK (and wasm-sdk) — the platform test suite's proof verifier
     yarn run ultra -r --filter '+@dashevo/evo-sdk' --build && \
     if [[ -x /usr/bin/sccache ]]; then sccache --show-stats; fi && \
@@ -863,6 +902,9 @@ COPY --from=build-dashmate-helper /platform/packages/document-history-contract p
 COPY --from=build-dashmate-helper /platform/packages/keyword-search-contract packages/keyword-search-contract
 COPY --from=build-dashmate-helper /platform/packages/app-connect-contract packages/app-connect-contract
 COPY --from=build-dashmate-helper /platform/packages/moderation-charters-contract packages/moderation-charters-contract
+COPY --from=build-dashmate-helper /platform/packages/decision-proposals-contract packages/decision-proposals-contract
+COPY --from=build-dashmate-helper /platform/packages/token-market-contract packages/token-market-contract
+COPY --from=build-dashmate-helper /platform/packages/key-exchange-contract packages/key-exchange-contract
 COPY --from=build-dashmate-helper /platform/packages/withdrawals-contract packages/withdrawals-contract
 COPY --from=build-dashmate-helper /platform/packages/masternode-reward-shares-contract packages/masternode-reward-shares-contract
 COPY --from=build-dashmate-helper /platform/packages/dpns-contract packages/dpns-contract
@@ -877,7 +919,7 @@ ENTRYPOINT ["/platform/packages/dashmate/docker/entrypoint.sh"]
 #
 # STAGE: TEST SUITE BUILD
 #
-FROM build-js AS build-test-suite
+FROM build-evo-sdk AS build-test-suite
 
 COPY packages/platform-test-suite packages/platform-test-suite
 
@@ -968,6 +1010,9 @@ COPY --parents \
     packages/keyword-search-contract \
     packages/app-connect-contract \
     packages/moderation-charters-contract \
+    packages/decision-proposals-contract \
+    packages/token-market-contract \
+    packages/key-exchange-contract \
     packages/withdrawals-contract \
     packages/masternode-reward-shares-contract \
     packages/dpns-contract \
@@ -987,11 +1032,15 @@ COPY --parents \
     packages/dash-platform-queries \
     packages/rs-sdk \
     packages/rs-sdk-ffi \
+    packages/rs-sdk-cxx \
     packages/rs-unified-sdk-ffi \
     packages/rs-unified-sdk-jni \
     packages/rs-platform-wallet \
     packages/rs-platform-wallet-storage \
     packages/check-features \
+    packages/rs-dpp-default-features-tests \
+    packages/rs-sdk-address-scan-tests \
+    packages/rs-platform-wallet-admission-tests \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \
     packages/rs-scripts \

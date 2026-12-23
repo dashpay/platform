@@ -11,8 +11,8 @@
 //! the platform OS keyring. The internal SPI is
 //! `keyring_core::api::CredentialStoreApi`
 //! ([`secrets::EncryptedFileStore`], [`secrets::default_credential_store`]).
-//! See [`SECRETS.md`](../SECRETS.md) for the full key shape,
-//! memory-hygiene contract, and audit hooks.
+//! See [`SECRETS.md`](../SECRETS.md) for the threat model, the
+//! key shape and what it asks of the host binary.
 //!
 //! ## Canonical type paths
 //!
@@ -36,10 +36,6 @@ pub const SIZE_LIMIT_BYTES: usize = 16 * 1024 * 1024;
 
 #[cfg(any(feature = "sqlite", feature = "secrets"))]
 mod parent_permissions;
-// Named by both error enums' ancestor-rejection variants, so it has to be
-// reachable wherever either of them is.
-#[cfg(any(feature = "sqlite", feature = "secrets"))]
-pub use parent_permissions::InsecureAncestor;
 
 #[cfg(feature = "kv")]
 pub mod kv;
@@ -57,8 +53,8 @@ pub use kv::{KvError, KvStore, ObjectId};
 pub use sqlite::{
     default_auto_backup_dir, prune_backups_in, AutoBackupOperation, CommitReport,
     DeleteWalletReport, FlushMode, JournalMode, LoadCtx, LoadDegradation, LoadPolicy, LoadSite,
-    OwningAccount, PruneReport, RetentionPolicy, SqlitePersister, SqlitePersisterConfig,
-    Synchronous, WalletStorageError,
+    OwningAccount, PruneReport, RetentionPolicy, SqliteOutboxStore, SqlitePersister,
+    SqlitePersisterConfig, Synchronous, WalletStorageError,
 };
 
 // Compile-time assertions: `Send + Sync` and `PlatformWalletPersistence`
@@ -69,6 +65,7 @@ const fn _send_sync_check<T: Send + Sync>() {}
 #[cfg(feature = "sqlite")]
 const _: () = {
     _send_sync_check::<SqlitePersister>();
+    _send_sync_check::<SqliteOutboxStore>();
     _send_sync_check::<WalletStorageError>();
 };
 

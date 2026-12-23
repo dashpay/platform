@@ -1,7 +1,13 @@
 use crate::error::WasmDppResult;
+use crate::identifier::IdentifierWasm;
 use crate::impl_wasm_type_info;
 use dpp::consensus::ConsensusError;
+use dpp::consensus::basic::BasicError;
 use dpp::consensus::codes::ErrorWithCode;
+use dpp::consensus::state::document::document_action_not_permitted_error::{
+    DocumentActionNotPermittedError, DocumentActionRefusal,
+};
+use dpp::consensus::state::state_error::StateError;
 use dpp::serialization::PlatformDeserializableUntrusted;
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -104,7 +110,8 @@ pub enum DocumentReferenceErrorCodeWasm {
     /// `permanentDocument`, `deletableDocument` or `moderatedDocument`
     /// reference without `findBy`, or one with `inList`, whose list's
     /// document is read by its id) names an `indexOnly` document type,
-    /// reported at contract registration. Such a type's documents exist only
+    /// reported at contract registration, or when a document is written for a
+    /// reference whose target the document names. Such a type's documents exist only
     /// as index entries and cannot be fetched by id, so no write could check
     /// the reference.
     ReferencedDocumentTypeIndexOnly = 40146,
@@ -125,6 +132,17 @@ pub enum DocumentReferenceErrorCodeWasm {
     /// valid commitment in that order wins (the earliest block's, ordered by
     /// `$createdAtBlockHeight` ascending).
     ReferencedDocumentPreceded = 40149,
+    /// A reference of any kind names a private document type (protocol version
+    /// 15), reported at contract registration. A private type's documents are
+    /// encrypted entries an anonymous transition appends and the chain never
+    /// reads, so no write could check the reference.
+    ReferencedDocumentTypePrivate = 40150,
+    /// A reference naming its target through the referring document
+    /// (`contractId` and `documentType` written `$self.<property>`, protocol version 15)
+    /// points at a document type that does not meet the reference's
+    /// `documentTypeRequirements`: its properties do not fill the slots the
+    /// reference requires.
+    ReferencedDocumentTypeRequirementNotMet = 40153,
     /// A create cannot reveal the preimage of a `refersTo` `findBy`
     /// function: a value a param reads is absent, or a variable-length
     /// value holds the one-byte separator that follows it in the preimage.
@@ -134,7 +152,7 @@ pub enum DocumentReferenceErrorCodeWasm {
 impl DocumentReferenceErrorCodeWasm {
     /// The reference-validation error a code names, or `None` when the code
     /// is not in the 40120-40125 range, 40131, 40135-40138, 40142-40146,
-    /// 40148, 40149 or 10423.
+    /// 40148-40150, 40153 or 10423.
     fn from_code(code: u32) -> Option<Self> {
         match code {
             40120 => Some(Self::ReferencedEntityNotFound),
@@ -155,6 +173,8 @@ impl DocumentReferenceErrorCodeWasm {
             40146 => Some(Self::ReferencedDocumentTypeIndexOnly),
             40148 => Some(Self::ReferencedDocumentRuleReadInvalid),
             40149 => Some(Self::ReferencedDocumentPreceded),
+            40150 => Some(Self::ReferencedDocumentTypePrivate),
+            40153 => Some(Self::ReferencedDocumentTypeRequirementNotMet),
             10423 => Some(Self::DocumentReferencePreimageInvalid),
             _ => None,
         }
@@ -368,6 +388,157 @@ impl DocumentGeneratedFromErrorCodeWasm {
     }
 }
 
+/// Consensus error codes emitted by a document type's `permissions` (protocol
+/// version 16+), which decide who may create, replace, delete, erase,
+/// transfer, reprice or buy its documents.
+///
+/// Branch on an error's `code` against this instead of matching its message:
+///
+/// ```js
+/// try {
+///   await sdk.documents.replace({ document, identityKey, signer });
+/// } catch (e) {
+///   if (e.code === DocumentPermissionErrorCode.DocumentActionNotPermitted) {
+///     // no rule of the type grants the signer this action on the document
+///     const { reason, action, actorId } = e.documentActionNotPermitted ?? {};
+///   }
+/// }
+/// ```
+///
+/// `documentActionNotPermitted` says which action of which document was refused, to whom and
+/// why (see [`DocumentActionNotPermittedWasm`]).
+///
+/// The code is there when the node refuses the transition as it is broadcast: no rule could
+/// permit it whatever the roles and totals, the transition never enters the mempool, and
+/// nothing is paid and no nonce spent. A batch whose signer can pay only through a gas
+/// sponsor is judged in full when it is broadcast, so a refusal found then comes back that
+/// way. The state can change while such a batch waits in the mempool, for example when its
+/// signer loses a role: a refusal that arises then is not reported to the broadcast, since the
+/// recheck only drops the batch, and the wait for its result gets none.
+///
+/// Any other refusal that needs the roles or totals a block reads is made in the block, paid
+/// with the nonce spent, and comes back while the document call waits for the result. The code
+/// is there too when the call settles the refusal with a verified receipt proving that the block
+/// refused this very transition with it. A delete or an erase reads that receipt from the wait's
+/// answer, or else looks it up in the block; every other document call only looks it up in the
+/// block. A call that finds none there ends as an unconfirmed result whose `code` is -1 and
+/// whose message carries the node's error: that message is what the node reported, not a proved
+/// refusal. The waits that accept an affected state (`waitForAffectedState` and
+/// `broadcastAndWaitForAffectedState`) pass the node's code on with or without a receipt.
+#[wasm_bindgen(js_name = "DocumentPermissionErrorCode")]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum DocumentPermissionErrorCodeWasm {
+    /// The document type's `permissions` refuse the action: no rule granting
+    /// it covers every top-level property the create sets or the replace
+    /// changes, or none names the signer as a subject it holds with a `when`
+    /// that holds. A refusal at mempool admission is unpaid and spends no
+    /// nonce; a refusal processed in a block is paid and spends the nonce.
+    DocumentActionNotPermitted = 40156,
+}
+
+impl DocumentPermissionErrorCodeWasm {
+    /// The permissions error a code names, or `None` for any other code.
+    fn from_code(code: u32) -> Option<Self> {
+        match code {
+            40156 => Some(Self::DocumentActionNotPermitted),
+            _ => None,
+        }
+    }
+}
+
+/// Why a document type's `permissions` refuse an action.
+///
+/// `FieldsNotGranted`: rules grant the action, but none of them covers every top-level property
+/// the create sets or the replace changes, so no rule could permit it, whoever signs.
+/// `NotPermitted`: no rule grants the action at all, or none that covers what is written names
+/// the signer as a subject it holds with a `when` that holds. Only the type's rules
+/// (`DataContract.documentTypePermissions`) tell whether another signer could do it.
+#[wasm_bindgen(js_name = "DocumentActionRefusal")]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum DocumentActionRefusalWasm {
+    FieldsNotGranted = "FieldsNotGranted",
+    NotPermitted = "NotPermitted",
+}
+
+impl From<DocumentActionRefusal> for DocumentActionRefusalWasm {
+    fn from(refusal: DocumentActionRefusal) -> Self {
+        match refusal {
+            DocumentActionRefusal::FieldsNotGranted => Self::FieldsNotGranted,
+            DocumentActionRefusal::NotPermitted => Self::NotPermitted,
+        }
+    }
+}
+
+/// What a permissions refusal (code 40156) says: which action of which document was refused,
+/// to whom, and why.
+#[wasm_bindgen(js_name = "DocumentActionNotPermitted")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DocumentActionNotPermittedWasm(DocumentActionNotPermittedError);
+
+impl DocumentActionNotPermittedWasm {
+    /// The permissions refusal `error` is, or `None` for any other consensus error.
+    pub fn of(error: &ConsensusError) -> Option<Self> {
+        match error {
+            ConsensusError::StateError(StateError::DocumentActionNotPermittedError(refusal)) => {
+                Some(Self(refusal.clone()))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[wasm_bindgen(js_class = DocumentActionNotPermitted)]
+impl DocumentActionNotPermittedWasm {
+    #[wasm_bindgen(getter = "documentId")]
+    pub fn document_id(&self) -> IdentifierWasm {
+        (*self.0.document_id()).into()
+    }
+
+    #[wasm_bindgen(getter = "documentTypeName")]
+    pub fn document_type_name(&self) -> String {
+        self.0.document_type_name().to_string()
+    }
+
+    /// The action refused, as a rule of `permissions` spells it.
+    #[wasm_bindgen(getter = "action", unchecked_return_type = "DocumentPermissionAction")]
+    pub fn action(&self) -> String {
+        self.0.action().to_string()
+    }
+
+    /// The identity that signed the transition.
+    #[wasm_bindgen(getter = "actorId")]
+    pub fn actor_id(&self) -> IdentifierWasm {
+        (*self.0.actor_id()).into()
+    }
+
+    #[wasm_bindgen(getter = "reason")]
+    pub fn reason(&self) -> DocumentActionRefusalWasm {
+        self.0.reason().into()
+    }
+}
+
+/// Structural errors in document and token batches.
+#[wasm_bindgen(js_name = "BatchErrorCode")]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum BatchErrorCodeWasm {
+    /// Contract nonces must increase in wire order across documents and tokens.
+    NonIncreasingNonce = 10429,
+    /// At most one item can carry a shielded bundle.
+    MultipleShieldedBundles = 10430,
+    /// History erasure must be submitted alone.
+    DocumentErase = 10431,
+    /// A mint must name its recipient.
+    MintMissingRecipient = 10432,
+}
+
+/// Paid failures specific to claims into a token pool.
+#[wasm_bindgen(js_name = "TokenClaimToPoolErrorCode")]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum TokenClaimToPoolErrorCodeWasm {
+    /// The distribution no longer pays the amount the claimant proved.
+    AmountMismatch = 40727,
+}
+
 #[wasm_bindgen(js_name = "ConsensusError")]
 pub struct ConsensusErrorWasm(ConsensusError);
 
@@ -396,9 +567,8 @@ impl ConsensusErrorWasm {
     }
 
     /// The reference-validation error this is, or `undefined` when it is
-    /// not one of codes 40120-40125, 40131, 40135-40138, 40142-40146, 40148,
-    /// 40149
-    /// and 10423.
+    /// not one of codes 40120-40125, 40131, 40135-40138, 40142-40146,
+    /// 40148-40150, 40153 and 10423.
     #[wasm_bindgen(getter = "documentReferenceErrorCode")]
     pub fn document_reference_error_code(&self) -> Option<DocumentReferenceErrorCodeWasm> {
         DocumentReferenceErrorCodeWasm::from_code(self.0.code())
@@ -444,6 +614,55 @@ impl ConsensusErrorWasm {
     pub fn document_generated_from_error_code(&self) -> Option<DocumentGeneratedFromErrorCodeWasm> {
         DocumentGeneratedFromErrorCodeWasm::from_code(self.0.code())
     }
+
+    /// The batch structure error, or undefined for an unrelated consensus error.
+    #[wasm_bindgen(getter = "batchErrorCode")]
+    pub fn batch_error_code(&self) -> Option<BatchErrorCodeWasm> {
+        let code = self.0.code();
+        [
+            BatchErrorCodeWasm::NonIncreasingNonce,
+            BatchErrorCodeWasm::MultipleShieldedBundles,
+            BatchErrorCodeWasm::DocumentErase,
+            BatchErrorCodeWasm::MintMissingRecipient,
+        ]
+        .into_iter()
+        .find(|kind| *kind as u32 == code)
+    }
+
+    /// Zero-based wire index of the offending batch item, or `undefined` for other errors.
+    #[wasm_bindgen(getter = "batchItemIndex")]
+    pub fn batch_item_index(&self) -> Option<u16> {
+        let ConsensusError::BasicError(error) = &self.0 else {
+            return None;
+        };
+        match error {
+            BasicError::NonIncreasingBatchNonceError(e) => Some(e.item_index()),
+            BasicError::MultipleBatchShieldedBundlesError(e) => Some(e.item_index()),
+            BasicError::BatchDocumentEraseError(e) => Some(e.item_index()),
+            BasicError::BatchMintMissingRecipientError(e) => Some(e.item_index()),
+            _ => None,
+        }
+    }
+
+    /// The claim error, or undefined for an unrelated consensus error.
+    #[wasm_bindgen(getter = "tokenClaimToPoolErrorCode")]
+    pub fn token_claim_to_pool_error_code(&self) -> Option<TokenClaimToPoolErrorCodeWasm> {
+        let mismatch = TokenClaimToPoolErrorCodeWasm::AmountMismatch;
+        (self.0.code() == mismatch as u32).then_some(mismatch)
+    }
+
+    /// The permissions error this is, or `undefined` when it is not code
+    /// 40156.
+    #[wasm_bindgen(getter = "documentPermissionErrorCode")]
+    pub fn document_permission_error_code(&self) -> Option<DocumentPermissionErrorCodeWasm> {
+        DocumentPermissionErrorCodeWasm::from_code(self.0.code())
+    }
+
+    /// What the permissions refusal says, or `undefined` when this is not code 40156.
+    #[wasm_bindgen(getter = "documentActionNotPermitted")]
+    pub fn document_action_not_permitted(&self) -> Option<DocumentActionNotPermittedWasm> {
+        DocumentActionNotPermittedWasm::of(&self.0)
+    }
 }
 
 impl From<ConsensusError> for ConsensusErrorWasm {
@@ -457,8 +676,11 @@ impl_wasm_type_info!(ConsensusErrorWasm, ConsensusError);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dpp::consensus::basic::BasicError;
-    use dpp::consensus::basic::document::DocumentReferencePreimageInvalidError;
+    use dpp::consensus::basic::document::{
+        BatchDocumentEraseError, BatchMintMissingRecipientError,
+        DocumentReferencePreimageInvalidError, MultipleBatchShieldedBundlesError,
+        NonIncreasingBatchNonceError,
+    };
     use dpp::consensus::state::document::referenced_contract_requirement_not_met_error::ReferencedContractRequirementNotMetError;
     use dpp::consensus::state::document::referenced_document_list_invalid_error::ReferencedDocumentListInvalidError;
     use dpp::consensus::state::document::referenced_document_lookup_invalid_error::ReferencedDocumentLookupInvalidError;
@@ -471,12 +693,15 @@ mod tests {
     use dpp::consensus::state::document::referenced_document_type_moderated_error::ReferencedDocumentTypeModeratedError;
     use dpp::consensus::state::document::referenced_document_type_not_found_error::ReferencedDocumentTypeNotFoundError;
     use dpp::consensus::state::document::referenced_document_type_not_moderated_error::ReferencedDocumentTypeNotModeratedError;
+    use dpp::consensus::state::document::referenced_document_type_private_error::ReferencedDocumentTypePrivateError;
+    use dpp::consensus::state::document::referenced_document_type_requirement_not_met_error::ReferencedDocumentTypeRequirementNotMetError;
     use dpp::consensus::state::document::referenced_entity_not_found_error::ReferencedEntityNotFoundError;
     use dpp::consensus::state::document::referenced_identity_key_disabled_error::ReferencedIdentityKeyDisabledError;
     use dpp::consensus::state::document::referenced_identity_key_not_found_error::ReferencedIdentityKeyNotFoundError;
     use dpp::consensus::state::document::referenced_identity_key_requirement_not_met_error::ReferencedIdentityKeyRequirementNotMetError;
     use dpp::consensus::state::document::referenced_key_id_property_invalid_error::ReferencedKeyIdPropertyInvalidError;
     use dpp::consensus::state::state_error::StateError;
+    use dpp::consensus::state::token::TokenClaimToPoolAmountMismatchError;
     use dpp::data_contract::document_type::DocumentPropertyReferenceTarget;
     use dpp::prelude::Identifier;
 
@@ -514,6 +739,122 @@ mod tests {
         );
         // A neighbouring code is not claimed.
         assert_eq!(DocumentImmutabilityErrorCodeWasm::from_code(40127), None);
+    }
+
+    /// Every field of a permissions refusal reaches JS as a value, so an app does not read
+    /// them out of the message.
+    #[test]
+    fn should_give_every_field_of_a_permissions_refusal() {
+        let (document_id, actor_id) = (id(), Identifier::from([2u8; 32]));
+        for (reason, expected) in [
+            (
+                DocumentActionRefusal::FieldsNotGranted,
+                DocumentActionRefusalWasm::FieldsNotGranted,
+            ),
+            (
+                DocumentActionRefusal::NotPermitted,
+                DocumentActionRefusalWasm::NotPermitted,
+            ),
+        ] {
+            let error = ConsensusErrorWasm(
+                DocumentActionNotPermittedError::new(
+                    document_id,
+                    "page".to_string(),
+                    "update_price".to_string(),
+                    actor_id,
+                    reason,
+                )
+                .into(),
+            );
+            assert_eq!(
+                error.document_permission_error_code(),
+                Some(DocumentPermissionErrorCodeWasm::DocumentActionNotPermitted)
+            );
+            let refusal = error
+                .document_action_not_permitted()
+                .expect("a permissions refusal");
+            assert_eq!(Identifier::from(refusal.document_id()), document_id);
+            assert_eq!(refusal.document_type_name(), "page");
+            assert_eq!(refusal.action(), "update_price");
+            assert_eq!(Identifier::from(refusal.actor_id()), actor_id);
+            assert_eq!(refusal.reason(), expected);
+        }
+        assert_eq!(
+            ConsensusErrorWasm(ConsensusError::DefaultError).document_action_not_permitted(),
+            None
+        );
+    }
+
+    #[test]
+    fn should_mirror_batch_error_codes_and_item_indices() {
+        let errors: [(ConsensusError, BatchErrorCodeWasm, u16); 4] = [
+            (
+                NonIncreasingBatchNonceError::new(2).into(),
+                BatchErrorCodeWasm::NonIncreasingNonce,
+                2,
+            ),
+            (
+                MultipleBatchShieldedBundlesError::new(1).into(),
+                BatchErrorCodeWasm::MultipleShieldedBundles,
+                1,
+            ),
+            (
+                BatchDocumentEraseError::new(0).into(),
+                BatchErrorCodeWasm::DocumentErase,
+                0,
+            ),
+            (
+                BatchMintMissingRecipientError::new(3).into(),
+                BatchErrorCodeWasm::MintMissingRecipient,
+                3,
+            ),
+        ];
+        for (error, expected, index) in errors {
+            let error = ConsensusErrorWasm(error);
+            assert_eq!(error.batch_error_code(), Some(expected));
+            assert_eq!(error.batch_item_index(), Some(index));
+        }
+        let other = ConsensusErrorWasm(ConsensusError::DefaultError);
+        assert_eq!(other.batch_error_code(), None);
+        assert_eq!(other.batch_item_index(), None);
+    }
+
+    #[test]
+    fn should_mirror_the_claim_to_pool_amount_mismatch_code() {
+        let error = TokenClaimToPoolAmountMismatchError::new(id(), 444, 445);
+        assert_eq!(
+            ConsensusErrorWasm(error.into()).token_claim_to_pool_error_code(),
+            Some(TokenClaimToPoolErrorCodeWasm::AmountMismatch)
+        );
+    }
+
+    /// Built from the real DPP error, for the same reason as the test above.
+    #[test]
+    fn permission_error_code_mirrors_the_dpp_error() {
+        use dpp::consensus::state::document::document_action_not_permitted_error::{
+            DocumentActionNotPermittedError, DocumentActionRefusal,
+        };
+
+        let error: ConsensusError =
+            StateError::DocumentActionNotPermittedError(DocumentActionNotPermittedError::new(
+                id(),
+                "page".to_string(),
+                "replace".to_string(),
+                Identifier::from([2u8; 32]),
+                DocumentActionRefusal::NotPermitted,
+            ))
+            .into();
+
+        assert_eq!(
+            DocumentPermissionErrorCodeWasm::DocumentActionNotPermitted as u32,
+            error.code()
+        );
+        assert_eq!(
+            ConsensusErrorWasm(error).document_permission_error_code(),
+            Some(DocumentPermissionErrorCodeWasm::DocumentActionNotPermitted)
+        );
+        // A neighbouring code is not claimed.
+        assert_eq!(DocumentPermissionErrorCodeWasm::from_code(40154), None);
     }
 
     /// Built from the real DPP error, for the same reason as the test above.
@@ -840,6 +1181,28 @@ mod tests {
                 )
                 .into(),
                 DocumentReferenceErrorCodeWasm::ReferencedDocumentTypeIndexOnly,
+            ),
+            (
+                StateError::ReferencedDocumentTypePrivateError(
+                    ReferencedDocumentTypePrivateError::new(
+                        id(),
+                        "privateContactRequest".to_string(),
+                        "requestId".to_string(),
+                    ),
+                )
+                .into(),
+                DocumentReferenceErrorCodeWasm::ReferencedDocumentTypePrivate,
+            ),
+            (
+                StateError::ReferencedDocumentTypeRequirementNotMetError(
+                    ReferencedDocumentTypeRequirementNotMetError::new(
+                        id(),
+                        "post".to_string(),
+                        "descriptionId".to_string(),
+                    ),
+                )
+                .into(),
+                DocumentReferenceErrorCodeWasm::ReferencedDocumentTypeRequirementNotMet,
             ),
             (
                 StateError::ReferencedDocumentRuleReadInvalidError(

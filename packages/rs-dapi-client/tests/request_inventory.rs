@@ -4,14 +4,20 @@
 //! different question, and refuses a method, oneof arm or enum value it does not know with
 //! UNIMPLEMENTED or UNKNOWN. Either answer gets an honest node banned, so a request using
 //! such a feature must declare the protocol version from which every node serves it
-//! (`TransportRequest::needs_protocol_version`).
+//! (`TransportRequest::needs_protocol_version`). A document request is the exception: the
+//! SDK decides it from the query it encodes the request from
+//! (`DocumentQuery::required_protocol_version` in `dash-platform-queries`, from the version
+//! tables), so its additions are `NoGate` here and must get a feature slot there.
 //!
 //! `request_inventory/v4.1.1.txt` lists what 4.1 nodes understand: every method and every
 //! field, oneof arm and enum value reachable from a request in v4.1.1's `platform.proto`.
 //! `request_inventory/v5.0.txt` lists the same for 5.0 nodes, whose first protocol version
-//! is 14. This test fails on anything reachable from a request today that is in neither
-//! list nor in [`ADDITIONS`], and on an addition 5.0 nodes do not know that declares 14 or
-//! less. It checks each addition's verdict against `needs_protocol_version` on real wire
+//! is 14, and `request_inventory/v5.1.txt` for 5.1 nodes, whose first is 15. This test fails
+//! on anything reachable from a request today that is in none of the lists nor in
+//! [`ADDITIONS`], and on an addition 5.0 nodes do not know that declares 14 or less, or one
+//! 5.1 nodes do not know that declares 15 or less. A feature a later release added inside a
+//! method an earlier one added is declared on its own, as one added inside a method 4.1 nodes
+//! know is. It checks each addition's verdict against `needs_protocol_version` on real wire
 //! bytes, and that requests made only of what 4.1 nodes know need no protocol version.
 
 use dapi_grpc::platform::v0 as proto;
@@ -49,14 +55,33 @@ const ADDITIONS: &[(&str, Verdict)] = &[
     // Added in 5.1: a 5.0 node does not know the methods.
     ("rpc getYesNoVotePollState GetYesNoVotePollStateRequest", Verdict::Gate(15)),
     ("rpc getMasternodeYesNoVote GetMasternodeYesNoVoteRequest", Verdict::Gate(15)),
-    // A 4.1 node drops both and proves the plain page or the inner query instead.
+    // Added in 5.2: a 5.1 node does not know the methods.
+    ("rpc getEmergencySwitches GetEmergencySwitchesRequest", Verdict::Gate(16)),
+    ("rpc getEmergencySwitchFlips GetEmergencySwitchFlipsRequest", Verdict::Gate(16)),
+    ("rpc getAddressesPublicKeys GetAddressesPublicKeysRequest", Verdict::Gate(16)),
+    ("rpc getPrivateDocumentEntries GetPrivateDocumentEntriesRequest", Verdict::Gate(15)),
+    // Added in 5.2 inside a method 5.1 added: request V1 names a bucket, and a node before
+    // protocol 16 refuses it as a version it does not take, which gets it banned.
+    (
+        "field GetPrivateDocumentEntriesRequest.v1 = 2 GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1",
+        Verdict::Gate(16),
+    ),
+    (
+        "rpc getRecentStateTransitionStatus GetRecentStateTransitionStatusRequest",
+        Verdict::Gate(15),
+    ),
+    ("rpc getOwnerTransactionsInBlock GetOwnerTransactionsInBlockRequest", Verdict::Gate(15)),
+    ("rpc getBlocks GetBlocksRequest", Verdict::Gate(15)),
+    // A 4.1 node drops both and proves the plain page or the inner query instead. The SDK
+    // refuses them before protocol 14 from the query they are encoded from, which reads its
+    // version tables; the wire request declares nothing.
     (
         "field GetDocumentsRequest.GetDocumentsRequestV1.chained = 13 GetDocumentsRequest.GetDocumentsRequestV1.ChainedJoin",
-        Verdict::Gate(14),
+        Verdict::NoGate("decided by DocumentQuery::required_protocol_version before encoding"),
     ),
     (
         "field GetDocumentsRequest.GetDocumentsRequestV1.sub_queries = 14 repeated GetDocumentsRequest.GetDocumentsRequestV1.SubQuery",
-        Verdict::Gate(14),
+        Verdict::NoGate("decided by DocumentQuery::required_protocol_version before encoding"),
     ),
     // A 4.1 node drops `token_id` and proves the credit pool instead.
     ("field GetShieldedEncryptedNotesRequest.GetShieldedEncryptedNotesRequestV0.token_id = 4 bytes", Verdict::Gate(14)),
@@ -67,35 +92,78 @@ const ADDITIONS: &[(&str, Verdict)] = &[
     ("field GetShieldedNullifiersRequest.GetShieldedNullifiersRequestV0.token_id = 3 bytes", Verdict::Gate(14)),
     (
         "field GetDocumentsRequest.WhereClause.time_range = 4 GetDocumentsRequest.TimeRangeSelection",
-        Verdict::NoGate("sent only with the IN_TIME_RANGE operator, which every node before protocol 14 refuses with INVALID_ARGUMENT"),
+        Verdict::NoGate("sent only with the IN_TIME_RANGE operator, which every node before protocol 14 refuses with INVALID_ARGUMENT; the SDK refuses it before then from the query"),
     ),
     (
         "field GetDocumentsRequest.WhereClause.integer_range = 5 GetDocumentsRequest.IntegerRangeSelection",
-        Verdict::NoGate("sent only with the IN_INTEGER_RANGE operator, which every node before protocol 14 refuses with INVALID_ARGUMENT"),
+        Verdict::NoGate("sent only with the IN_INTEGER_RANGE operator, which every node before protocol 14 refuses with INVALID_ARGUMENT; the SDK refuses it before then from the query"),
     ),
     (
         "enum GetDocumentsRequest.WhereOperator.IN_TIME_RANGE = 11",
-        Verdict::NoGate("every node before protocol 14 refuses it with INVALID_ARGUMENT"),
+        Verdict::NoGate("every node before protocol 14 refuses it with INVALID_ARGUMENT; the SDK refuses it before then from the query"),
     ),
     (
         "enum GetDocumentsRequest.WhereOperator.IN_INTEGER_RANGE = 12",
-        Verdict::NoGate("every node before protocol 14 refuses it with INVALID_ARGUMENT"),
+        Verdict::NoGate("every node before protocol 14 refuses it with INVALID_ARGUMENT; the SDK refuses it before then from the query"),
     ),
     (
         "enum GetDocumentsRequest.WhereOperator.CONTAINS = 13",
-        Verdict::NoGate("every node before protocol 14 refuses it with INVALID_ARGUMENT, and the SDK checks it against its own version"),
+        Verdict::NoGate("every node before protocol 14 refuses it with INVALID_ARGUMENT; the SDK refuses it before then from the query"),
     ),
     (
         "enum GetDocumentsRequest.WhereOperator.CONTAINS_ANY = 14",
-        Verdict::NoGate("every node before protocol 14 refuses it with INVALID_ARGUMENT, and the SDK checks it against its own version"),
+        Verdict::NoGate("every node before protocol 14 refuses it with INVALID_ARGUMENT; the SDK refuses it before then from the query"),
     ),
+    // A node before protocol 14 refuses it with UNKNOWN, which gets it banned.
     (
         "field GetIdentityByNonUniquePublicKeyHashRequest.v1 = 2 GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV1",
-        Verdict::NoGate("the SDK selects it only once a verified answer shows protocol 14"),
+        Verdict::Gate(14),
+    ),
+    // A 5.0 node does not know V1, and every node before protocol 15 refuses it: the history
+    // layout it reads exists only from protocol 15.
+    (
+        "field GetDocumentHistoryRequest.v1 = 2 GetDocumentHistoryRequest.GetDocumentHistoryRequestV1",
+        Verdict::Gate(15),
     ),
     (
         "field WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0.request_user_balance = 3 bool",
         Verdict::NoGate("a node that drops it answers without the balance, which the result allows"),
+    ),
+    // Added in 5.2: a 5.1 node does not know the method.
+    (
+        "rpc subscribeToEvents SubscribeToEventsRequest",
+        Verdict::Gate(16),
+    ),
+    // Added in 5.2: the identity requests that say which keys they want, and the keys
+    // request that pages all keys with a proof. A node before protocol 16 refuses them,
+    // which gets it banned.
+    (
+        "field GetIdentityRequest.v1 = 2 GetIdentityRequest.GetIdentityRequestV1",
+        Verdict::Gate(16),
+    ),
+    (
+        "field GetIdentityKeysRequest.v1 = 2 GetIdentityKeysRequest.GetIdentityKeysRequestV1",
+        Verdict::Gate(16),
+    ),
+    (
+        "field GetIdentityByPublicKeyHashRequest.v1 = 2 GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1",
+        Verdict::Gate(16),
+    ),
+    (
+        "field GetIdentityByNonUniquePublicKeyHashRequest.v2 = 3 GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2",
+        Verdict::Gate(16),
+    ),
+    (
+        "field WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0.prove_state_before_block = 4 bool",
+        Verdict::NoGate("a node that drops it answers with a proof of current state and no state_before_block, which the result allows"),
+    ),
+    // A 5.1 gateway drops the witness and forwards the transaction alone.
+    ("field BroadcastStateTransitionRequest.witness = 2 bytes", Verdict::Gate(16)),
+    // Added in 5.2: version 1 wait carries multi-item batch proofs and item-level refusals.
+    // A node before protocol 16 refuses V1, which gets it banned.
+    (
+        "field WaitForStateTransitionResultRequest.v1 = 2 WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1",
+        Verdict::Gate(16),
     ),
 ];
 
@@ -110,6 +178,19 @@ macro_rules! requests {
                     let request = proto::$request::decode(bytes)
                         .unwrap_or_else(|error| panic!("{method}: {error}"));
                     return Some(request.needs_protocol_version());
+                }
+            )+
+            None
+        }
+
+        /// `lacks_version` of the request of `method` decoded from `bytes`; `None` when no
+        /// request type is listed for the method.
+        fn lacks_version(method: &str, bytes: &[u8]) -> Option<bool> {
+            $(
+                if proto::$request::default().method_name() == method {
+                    let request = proto::$request::decode(bytes)
+                        .unwrap_or_else(|error| panic!("{method}: {error}"));
+                    return Some(request.lacks_version());
                 }
             )+
             None
@@ -150,6 +231,7 @@ requests!(
     GetIdentityByPublicKeyHashRequest,
     GetIdentityByNonUniquePublicKeyHashRequest,
     WaitForStateTransitionResultRequest,
+    GetRecentStateTransitionStatusRequest,
     GetConsensusParamsRequest,
     GetProtocolVersionUpgradeStateRequest,
     GetProtocolVersionUpgradeVoteStatusRequest,
@@ -162,6 +244,11 @@ requests!(
     GetVotePollsByEndDateRequest,
     GetYesNoVotePollStateRequest,
     GetMasternodeYesNoVoteRequest,
+    GetEmergencySwitchesRequest,
+    GetEmergencySwitchFlipsRequest,
+    GetPrivateDocumentEntriesRequest,
+    GetOwnerTransactionsInBlockRequest,
+    GetBlocksRequest,
     GetPrefundedSpecializedBalanceRequest,
     GetTotalCreditsInPlatformRequest,
     GetPathElementsRequest,
@@ -183,6 +270,7 @@ requests!(
     GetGroupActionSignersRequest,
     GetAddressInfoRequest,
     GetAddressesInfosRequest,
+    GetAddressesPublicKeysRequest,
     GetAddressesTrunkStateRequest,
     GetAddressesBranchStateRequest,
     GetRecentAddressBalanceChangesRequest,
@@ -193,6 +281,7 @@ requests!(
     GetShieldedPoolStateRequest,
     GetShieldedNotesCountRequest,
     GetShieldedNullifiersRequest,
+    SubscribeToEventsRequest,
 );
 
 // ---------------------------------------------------------------------------------------
@@ -860,6 +949,32 @@ fn should_declare_every_request_feature_older_nodes_do_not_know() {
             );
         }
     }
+    let five_one = inventory("v5.1");
+    // Everything 5.1 nodes do not know, also inside what 5.1 added, is declared on its own.
+    let reached_past_five_one =
+        schema.reachable(&|item| additions.contains_key(item) && !five_one.contains(item));
+    let later_than_five_one: Vec<_> = reached_past_five_one
+        .iter()
+        .filter(|item| !five_one.contains(*item) && !additions.contains_key(item.as_str()))
+        .collect();
+    assert!(
+        later_than_five_one.is_empty(),
+        "request features 5.1 nodes do not know, without a verdict in ADDITIONS:\n{}",
+        later_than_five_one
+            .iter()
+            .map(|item| format!("  {item}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    for (item, verdict) in &additions {
+        if let (false, Verdict::Gate(version)) = (five_one.contains(*item), verdict) {
+            assert!(
+                *version > 15,
+                "{item}: 5.1 nodes do not know it, so it needs a version after 15, the first \
+                 5.1 nodes sign"
+            );
+        }
+    }
     let undeclared: Vec<_> = reachable
         .iter()
         .filter(|item| !baseline.contains(*item) && !additions.contains_key(item.as_str()))
@@ -875,9 +990,15 @@ fn should_declare_every_request_feature_older_nodes_do_not_know() {
             .collect::<Vec<_>>()
             .join("\n")
     );
+    // An addition inside a method a later release added is reached through that method
     let stale: Vec<_> = additions
         .keys()
-        .filter(|item| !reachable.iter().any(|reached| reached == *item))
+        .filter(|item| {
+            !reachable
+                .iter()
+                .chain(reached_past_five_one.iter())
+                .any(|reached| reached == *item)
+        })
         .collect();
     assert!(stale.is_empty(), "additions no request reaches: {stale:?}");
 }
@@ -922,7 +1043,8 @@ fn should_need_no_protocol_version_for_requests_older_nodes_understand() {
 fn should_need_the_declared_protocol_version_for_each_addition() {
     let schema = head();
     let baseline = baseline();
-    for (addition, verdict) in additions() {
+    let declared = additions();
+    for (addition, verdict) in declared.clone() {
         let expected = match verdict {
             Verdict::Gate(version) => Some(version),
             Verdict::NoGate(reason) => {
@@ -935,8 +1057,9 @@ fn should_need_the_declared_protocol_version_for_each_addition() {
             .strip_prefix("rpc ")
             .and_then(|rest| rest.split(' ').nth(1))
         {
-            // Nothing of a new method is known to older nodes: any request needs it.
-            let sets = |_: &str| true;
+            // Nothing of a new method is known to older nodes: any request needs it, but for
+            // what a later release added inside it, declared on its own and checked below
+            let sets = |item: &str| !declared.contains_key(item);
             for (bytes, _) in shapes(&schema, request, &sets, None, None) {
                 assert_eq!(needs(&schema, request, &bytes), expected, "{addition}");
                 checked += 1;
@@ -952,18 +1075,40 @@ fn should_need_the_declared_protocol_version_for_each_addition() {
                 let (name, _) = path.rsplit_once('.').unwrap();
                 (name, number.parse::<i64>().unwrap())
             });
-            // Requests that carry the addition on top of what 4.1 nodes know.
-            let sets = |item: &str| baseline.contains(item) || item == addition;
             for (method, request) in &schema.rpcs {
-                if !baseline.contains(&format!("rpc {method} {request}")) {
+                let rpc = format!("rpc {method} {request}");
+                // Requests that carry the addition on top of what 4.1 nodes know, or, in a
+                // method a later release added, on top of the rest of that method
+                let method_added = declared.contains_key(rpc.as_str());
+                if !baseline.contains(&rpc) && !method_added {
                     continue;
                 }
+                let sets = |item: &str| {
+                    item == addition
+                        || if method_added {
+                            !declared.contains_key(item)
+                        } else {
+                            baseline.contains(item)
+                        }
+                };
+                // In a method a later release added, a request needs what the method needs
+                // too, whichever is later
+                let method_gate = match declared.get(rpc.as_str()) {
+                    Some(Verdict::Gate(version)) => Some(*version),
+                    _ => None,
+                };
+                let expected_here = match (expected, method_gate) {
+                    (Some(addition_gate), Some(method_gate)) => {
+                        Some(addition_gate.max(method_gate))
+                    }
+                    (addition_gate, method_gate) => addition_gate.or(method_gate),
+                };
                 let watched = addition.starts_with("field ").then_some(addition);
                 for (bytes, wrote) in shapes(&schema, request, &sets, enum_value, watched) {
                     if wrote {
                         assert_eq!(
                             needs(&schema, request, &bytes),
-                            expected,
+                            expected_here,
                             "{addition} in {method}: {}",
                             hex(&bytes)
                         );
@@ -976,13 +1121,73 @@ fn should_need_the_declared_protocol_version_for_each_addition() {
     }
 }
 
+/// Methods whose request declares a version and is sent without one all the same, with why
+/// no node is banned for it.
+const SENT_WITHOUT_VERSION: &[(&str, &str)] = &[(
+    "getStatus",
+    "version 0 has no fields, and nodes answer the request with or without it",
+)];
+
+/// A request whose message declares a version lacks it exactly when none is set, whichever
+/// method it belongs to: the client refuses it without a node, where a node would answer
+/// with a status that gets it banned. A request whose message declares none never lacks one.
+#[test]
+fn should_lack_a_version_exactly_when_a_declared_version_is_not_set() {
+    let schema = head();
+    let sets = |_: &str| true;
+    let mut declaring = 0;
+    for (method, request) in &schema.rpcs {
+        let declares_a_version = schema.messages[request]
+            .iter()
+            .any(|field| field.oneof.as_deref() == Some("version"));
+        let exemption = SENT_WITHOUT_VERSION
+            .iter()
+            .find(|(exempt, _)| exempt == method);
+        if let Some((_, reason)) = exemption {
+            assert!(
+                declares_a_version && !reason.is_empty(),
+                "{method}: an exemption is for a request that declares a version, and says \
+                 why no node is banned"
+            );
+        }
+        declaring += usize::from(declares_a_version);
+        assert_eq!(
+            lacks_version(&snake(method), &[]),
+            Some(declares_a_version && exemption.is_none()),
+            "{method}({request}) without a version"
+        );
+        for (pick, (bytes, _)) in shapes(&schema, request, &sets, None, None)
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(
+                lacks_version(&snake(method), &bytes),
+                Some(false),
+                "{method}, oneof arms #{pick}: {}",
+                hex(&bytes)
+            );
+        }
+    }
+    assert!(
+        declaring > SENT_WITHOUT_VERSION.len(),
+        "no request declares a version: the proto reader no longer finds them"
+    );
+    for (exempt, _) in SENT_WITHOUT_VERSION {
+        assert!(
+            schema.rpcs.iter().any(|(method, _)| method == exempt),
+            "{exempt}: an exemption for a method the service does not have"
+        );
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The shapes a 4.1 node answers differently, spelled out.
+/// The shapes a 4.1 node answers differently or refuses, spelled out. A document request
+/// declares nothing whatever it carries: the SDK decides from the query it encodes it from.
 #[test]
-fn should_need_protocol_14_only_for_composite_chained_and_token_pool_requests() {
+fn should_need_protocol_14_only_for_token_pool_and_non_unique_v1_requests() {
     use proto::get_documents_request::get_documents_request_v1::{ChainedJoin, SubQuery};
     use proto::get_documents_request::{GetDocumentsRequestV0, GetDocumentsRequestV1, Version};
     let documents = |v1: GetDocumentsRequestV1| proto::GetDocumentsRequest {
@@ -1008,7 +1213,7 @@ fn should_need_protocol_14_only_for_composite_chained_and_token_pool_requests() 
             ..plain.clone()
         })
         .needs_protocol_version(),
-        Some(14)
+        None
     );
     assert_eq!(
         documents(GetDocumentsRequestV1 {
@@ -1016,7 +1221,7 @@ fn should_need_protocol_14_only_for_composite_chained_and_token_pool_requests() 
             ..plain
         })
         .needs_protocol_version(),
-        Some(14)
+        None
     );
 
     macro_rules! token_pool {
@@ -1066,6 +1271,22 @@ fn should_need_protocol_14_only_for_composite_chained_and_token_pool_requests() 
         GetShieldedNullifiersRequest,
         get_shielded_nullifiers_request,
         GetShieldedNullifiersRequestV0
+    );
+
+    use proto::get_identity_by_non_unique_public_key_hash_request::{
+        GetIdentityByNonUniquePublicKeyHashRequestV0 as NonUniqueV0,
+        GetIdentityByNonUniquePublicKeyHashRequestV1 as NonUniqueV1, Version as NonUnique,
+    };
+    let non_unique = |version| proto::GetIdentityByNonUniquePublicKeyHashRequest {
+        version: Some(version),
+    };
+    assert_eq!(
+        non_unique(NonUnique::V0(NonUniqueV0::default())).needs_protocol_version(),
+        None
+    );
+    assert_eq!(
+        non_unique(NonUnique::V1(NonUniqueV1::default())).needs_protocol_version(),
+        Some(14)
     );
 }
 

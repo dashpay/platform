@@ -6,12 +6,13 @@ mod tests {
     use crate::execution::check_tx::CheckTxLevel;
     use crate::execution::validation::state_transition::state_transitions::shielded_common::compute_platform_sighash;
     use crate::execution::validation::state_transition::state_transitions::test_helpers::{
-        create_dummy_serialized_action, get_proving_key, process_transition,
-        serialize_authorized_bundle_with_flags, setup_platform,
+        create_dummy_serialized_action, create_output_address_for, get_proving_key,
+        process_transition, serialize_authorized_bundle_with_flags, setup_platform,
     };
     use crate::platform_types::platform::PlatformRef;
     use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
     use assert_matches::assert_matches;
+    use dpp::address_funds::PlatformAddress;
     use dpp::consensus::basic::BasicError;
     use dpp::consensus::signature::SignatureError;
     use dpp::consensus::state::state_error::StateError;
@@ -22,10 +23,12 @@ mod tests {
     use dpp::identity::KeyType::ECDSA_SECP256K1;
     use dpp::platform_value::BinaryData;
     use dpp::serialization::{PlatformSerializable, Signable};
+    use dpp::shielded::archive_fee::lock_archive_quote;
     use dpp::shielded::{shield_from_asset_lock_extra_sighash_data, SerializedAction};
     use dpp::state_transition::shield_from_asset_lock_transition::v0::ShieldFromAssetLockTransitionV0;
     use dpp::state_transition::shield_from_asset_lock_transition::v1::ShieldFromAssetLockTransitionV1;
     use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
+    use dpp::state_transition::split_form::StateTransitionForm;
     use dpp::state_transition::StateTransition;
     use dpp::tests::fixtures::instant_asset_lock_proof_fixture;
     use grovedb_commitment_tree::{
@@ -126,8 +129,14 @@ mod tests {
         (asset_lock_proof, pk.to_vec())
     }
 
+    /// The address the asset-lock surplus of [`create_signed_shield_from_asset_lock_transition`]
+    /// goes to: a P2PQKH address, since from protocol version 16 a transition may not credit a
+    /// P2PKH or a P2SH address.
+    const SURPLUS_OUTPUT: PlatformAddress = PlatformAddress::P2pqkh([0x33; 32]);
+
     /// Build a ShieldFromAssetLock StateTransition with the given fields and ECDSA signature.
     /// The `signature` field is computed over the signable bytes using `dashcore::signer::sign`.
+    /// The surplus goes to [`SURPLUS_OUTPUT`].
     fn create_signed_shield_from_asset_lock_transition(
         asset_lock_proof: dpp::identity::state_transition::asset_lock_proof::AssetLockProof,
         asset_lock_private_key: &[u8],
@@ -136,6 +145,31 @@ mod tests {
         anchor: [u8; 32],
         proof: Vec<u8>,
         binding_signature: [u8; 64],
+    ) -> StateTransition {
+        create_signed_shield_from_asset_lock_transition_with_surplus_output(
+            asset_lock_proof,
+            asset_lock_private_key,
+            actions,
+            value_balance,
+            anchor,
+            proof,
+            binding_signature,
+            SURPLUS_OUTPUT,
+        )
+    }
+
+    /// [`create_signed_shield_from_asset_lock_transition`] with the surplus going to
+    /// `surplus_output`, for a protocol version that may not credit [`SURPLUS_OUTPUT`].
+    #[allow(clippy::too_many_arguments)]
+    fn create_signed_shield_from_asset_lock_transition_with_surplus_output(
+        asset_lock_proof: dpp::identity::state_transition::asset_lock_proof::AssetLockProof,
+        asset_lock_private_key: &[u8],
+        actions: Vec<SerializedAction>,
+        value_balance: u64,
+        anchor: [u8; 32],
+        proof: Vec<u8>,
+        binding_signature: [u8; 64],
+        surplus_output: PlatformAddress,
     ) -> StateTransition {
         // Create unsigned transition to compute signable bytes
         let unsigned = ShieldFromAssetLockTransitionV1 {
@@ -148,9 +182,9 @@ mod tests {
             // Route the asset-lock surplus to a platform address. The fixture lock is ~1 Dash
             // while the shield amount is small, so the surplus exceeds the 0.2-Dash implicit-fee
             // cap; a surplus_output is required for the transition to be accepted (and it
-            // exercises the surplus-to-address path end-to-end). Must match the signed literal
+            // exercises the surplus-to-address path end-to-end). Must match the signed value
             // below so the ECDSA signature commits to the same destination.
-            surplus_output: Some(dpp::address_funds::PlatformAddress::P2pkh([0x33; 20])),
+            surplus_output: Some(surplus_output),
             signature: Default::default(),
         };
 
@@ -171,7 +205,7 @@ mod tests {
                 anchor,
                 proof,
                 binding_signature,
-                surplus_output: Some(dpp::address_funds::PlatformAddress::P2pkh([0x33; 20])),
+                surplus_output: Some(surplus_output),
                 signature: BinaryData::new(signature.to_vec()),
             },
         ))
@@ -572,6 +606,12 @@ mod tests {
 
     mod signature_validation {
         use super::*;
+        use crate::execution::validation::state_transition::state_transitions::test_helpers::{
+            build_outputs_only_bundle_bound, process_transition_and_commit,
+            setup_platform_at_protocol_version, OutputsOnlyBundle,
+        };
+        use dpp::tests::utils::{high_s_twin, uncompressed_header_twin};
+        use std::collections::BTreeMap;
 
         #[test]
         fn test_wrong_ecdsa_signature_returns_error() {
@@ -642,11 +682,97 @@ mod tests {
                 )]
             );
         }
-    }
 
-    // ==========================================
-    // ZK PROOF VERIFICATION TESTS
-    // ==========================================
+        /// The asset lock's one-time key is checked by recovering the public key, which takes
+        /// any S and either header form. A third party can replace a shield's signature with its
+        /// high-S twin, or with the twin whose header names an uncompressed key, and change the
+        /// transition's hash. Protocol version 14 accepts each twin, for replay; from protocol
+        /// version 15 a block refuses each unpaid, with the error of a signature that does not
+        /// verify, and leaves the asset lock unused. The signature the key made is accepted at
+        /// both.
+        ///
+        /// The bundle is proved for real, so a transition that passes the signature check is
+        /// executed.
+        #[test]
+        fn should_refuse_an_asset_lock_signature_twin_from_protocol_version_15() {
+            let latest = PlatformVersion::latest().protocol_version;
+            let twins: [(&str, fn(&[u8]) -> Vec<u8>); 2] = [
+                ("high-S twin", high_s_twin),
+                ("uncompressed header twin", uncompressed_header_twin),
+            ];
+            // (protocol version, the twins submitted before the signature itself). The asset
+            // lock is consumed by the first transition a block accepts, so at 14 each twin gets
+            // its own platform, as does the signature.
+            // Every platform below is funded by the same asset lock, so a bundle proved against
+            // it serves each platform whose protocol version binds the lock the same way.
+            let mut bundles: BTreeMap<Vec<u8>, OutputsOnlyBundle> = BTreeMap::new();
+            for (protocol_version, submitted) in [
+                (14, &twins[..0]),
+                (14, &twins[..1]),
+                (14, &twins[1..]),
+                (latest, &twins[..]),
+            ] {
+                let platform_version =
+                    PlatformVersion::get(protocol_version).expect("known protocol version");
+                let platform = setup_platform_at_protocol_version(protocol_version);
+
+                let mut rng = StdRng::seed_from_u64(567);
+                let (asset_lock_proof, asset_lock_pk) = create_asset_lock_proof_with_key(&mut rng);
+                let extra_sighash_data =
+                    shield_from_asset_lock_extra_sighash_data(&asset_lock_proof, platform_version)
+                        .expect("the binding of the funding asset lock");
+                let bundle = bundles
+                    .entry(extra_sighash_data.clone())
+                    .or_insert_with(|| build_outputs_only_bundle_bound(5_000, &extra_sighash_data))
+                    .clone();
+                let signed = create_signed_shield_from_asset_lock_transition_with_surplus_output(
+                    asset_lock_proof,
+                    &asset_lock_pk,
+                    bundle.actions,
+                    bundle.amount,
+                    bundle.anchor,
+                    bundle.proof,
+                    bundle.binding_signature,
+                    create_output_address_for(0x33, platform_version),
+                );
+                let signature = signed.signature().expect("signed").to_vec();
+
+                let mut asset_lock_used = false;
+                for (twin_label, twin) in submitted {
+                    let mut malleated = signed.clone();
+                    malleated.set_signature(twin(&signature).into());
+                    let result =
+                        process_transition_and_commit(&platform, malleated, platform_version);
+                    if protocol_version == 14 {
+                        assert_matches!(
+                            result.execution_results().as_slice(),
+                            [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+                            "protocol version 14 accepts the {twin_label}"
+                        );
+                        asset_lock_used = true;
+                    } else {
+                        assert_matches!(
+                            result.execution_results().as_slice(),
+                            [StateTransitionExecutionResult::UnpaidConsensusError(
+                                ConsensusError::SignatureError(SignatureError::BasicECDSAError(_))
+                            )],
+                            "protocol version {protocol_version} refuses the {twin_label}"
+                        );
+                    }
+                }
+                if !asset_lock_used {
+                    // No twin was accepted, so the asset lock is unused and the signature the
+                    // key made still shields.
+                    let result = process_transition_and_commit(&platform, signed, platform_version);
+                    assert_matches!(
+                        result.execution_results().as_slice(),
+                        [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+                        "protocol version {protocol_version} accepts the signature"
+                    );
+                }
+            }
+        }
+    }
 
     mod proof_verification {
         use super::*;
@@ -996,7 +1122,6 @@ mod tests {
             };
             use dpp::block::block_info::BlockInfo;
             use dpp::block::epoch::Epoch;
-            use dpp::fee::default_costs::CachedEpochIndexFeeVersions;
             use dpp::identity::KeyType;
             use dpp::shielded::compute_minimum_shielded_fee;
             use dpp::state_transition::StateTransitionEstimatedFeeValidation;
@@ -1080,13 +1205,7 @@ mod tests {
 
                 let result = platform
                     .platform
-                    .validate_fees_of_event(
-                        &event,
-                        &BlockInfo::default(),
-                        None,
-                        platform_version,
-                        &CachedEpochIndexFeeVersions::new(),
-                    )
+                    .validate_fees_of_event(&event, &BlockInfo::default(), None, platform_version)
                     .expect("fee validation runs");
                 assert!(
                     result.is_valid(),
@@ -1472,7 +1591,7 @@ mod tests {
 
             // --- Assert result is VerifiedAssetLockConsumedWithAddressInfos ---
             // The transition built by `create_signed_shield_from_asset_lock_transition` sets
-            // `surplus_output: Some(P2pkh([0x33; 20]))` (the fixture lock funds a surplus well above
+            // `surplus_output: Some(SURPLUS_OUTPUT)` (the fixture lock funds a surplus well above
             // the implicit-fee cap, so an explicit surplus output is required). The verifier
             // therefore proves BOTH the consumed asset-lock outpoint AND the surplus-output address
             // balance, returning the combined variant.
@@ -1496,7 +1615,7 @@ mod tests {
             );
 
             // The surplus credit must be provably present at the signed surplus-output address.
-            let surplus_address = dpp::address_funds::PlatformAddress::P2pkh([0x33; 20]);
+            let surplus_address = SURPLUS_OUTPUT;
             let surplus_balance = balances.get(&surplus_address).unwrap_or_else(|| {
                 panic!(
                     "surplus address missing from proven balances: {:?}",
@@ -1587,7 +1706,7 @@ mod tests {
             assert!(value_balance < 0);
             let shield_amount = (-value_balance) as u64;
 
-            // This helper sets `surplus_output: Some(P2pkh([0x33; 20]))`.
+            // This helper sets `surplus_output: Some(SURPLUS_OUTPUT)`.
             let transition = create_signed_shield_from_asset_lock_transition(
                 asset_lock_proof,
                 &asset_lock_pk,
@@ -1642,9 +1761,9 @@ mod tests {
                 .expect("expected to commit transaction");
 
             // --- Reconstruct the PRODUCTION merged query exactly as the verifier does ---
-            // {outpoint} ∪ {real surplus address [0x33; 20]}, both with cleared limits, then a
+            // {outpoint} ∪ {real surplus address SURPLUS_OUTPUT}, both with cleared limits, then a
             // limit that can never truncate the legitimate result set.
-            let real_surplus = dpp::address_funds::PlatformAddress::P2pkh([0x33; 20]);
+            let real_surplus = SURPLUS_OUTPUT;
 
             let mut outpoint_query = Query::new();
             outpoint_query.insert_key(outpoint.to_vec());
@@ -2089,7 +2208,17 @@ mod tests {
                 &instant_asset_lock_proof_fixture(None, None),
                 platform_version,
             );
-            let pool_fee = pool_fee_for_actions(probe_num_actions, platform_version);
+            let pool_fee = pool_fee_for_actions(probe_num_actions, platform_version)
+                + lock_archive_quote(
+                    &instant_asset_lock_proof_fixture(None, None),
+                    probe_num_actions,
+                    SHIELD_VALUE_BASE,
+                    None,
+                    StateTransitionForm::Legacy,
+                    platform_version,
+                )
+                .unwrap()
+                .0;
 
             // Step 2: choose `shield_value` so the required lock value is a whole number of duffs.
             let correction = (CREDITS_PER_DUFF
@@ -2351,7 +2480,17 @@ mod tests {
                 build_valid_shield_bundle(shield_value, &asset_lock_proof, platform_version);
 
             // Production fee + the consumed lock value, so we can pin the surplus exactly.
-            let pool_fee = pool_fee_for_actions(actions.len(), platform_version);
+            let pool_fee = pool_fee_for_actions(actions.len(), platform_version)
+                + lock_archive_quote(
+                    &asset_lock_proof,
+                    actions.len(),
+                    shield_amount,
+                    Some(SURPLUS_OUTPUT),
+                    StateTransitionForm::Legacy,
+                    platform_version,
+                )
+                .unwrap()
+                .0;
             let consumed = DEFAULT_FIXTURE_LOCK_DUFFS * CREDITS_PER_DUFF;
             let surplus_amount = consumed
                 .checked_sub(shield_amount)
@@ -2408,7 +2547,7 @@ mod tests {
 
             // (c) The surplus-output address balance rose by exactly `surplus_amount`. The fresh
             //     platform has no other addresses, so the address-tree delta equals the surplus
-            //     credited to the signed surplus-output address (`P2pkh([0x33; 20])`).
+            //     credited to the signed surplus-output address (`SURPLUS_OUTPUT`).
             assert_eq!(
                 credits_after.total_in_addresses - credits_before.total_in_addresses,
                 surplus_amount as i64,
@@ -2593,8 +2732,8 @@ mod tests {
                 [0u8; 36],
                 None,
                 // The fixture lock holds 1 Dash, far past the implicit fee cap, so the surplus
-                // needs somewhere to go.
-                Some(PlatformAddress::P2pkh([0x33; 20])),
+                // needs somewhere to go: an address of a type the version may credit.
+                Some(create_output_address_for(0x33, platform_version)),
                 0,
                 platform_version,
             )
@@ -2793,7 +2932,15 @@ mod tests {
                 anchor: v1.anchor,
                 proof: v1.proof.clone(),
                 binding_signature: v1.binding_signature,
-                surplus_output: v1.surplus_output,
+                // Version 0 is admitted only before protocol version 14, where no P2PQKH address
+                // is active, so its surplus goes to the P2PKH address a builder for those
+                // versions pays it to.
+                surplus_output: v1.surplus_output.map(|_| {
+                    create_output_address_for(
+                        0x33,
+                        PlatformVersion::get(13).expect("protocol version 13"),
+                    )
+                }),
                 signature: Default::default(),
             };
             let unsigned: StateTransition = v0.clone().into();

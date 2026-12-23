@@ -1,6 +1,6 @@
 # Deletion
 
-A document can leave the state three ways: its owner deletes it, the contract's moderators delete it, or the platform deletes it when its time to live runs out. `canBeDeleted` rules the first, and `deleteConstraints` can narrow it to the documents that meet its rules; `moderatorAbilities.delete`, `moderatorAbilities.deleteWithin` and `moderatorAbilities.deleteSettled` the second, and `ttl` the third (see [Time To Live](ttl.md)). Each is independent of the others: a type may let moderators remove what its authors cannot retract, or expire documents that nobody may delete by hand.
+A document can leave the state three ways: its owner deletes it, the contract's moderators delete it, or the platform deletes it when its time to live runs out. On a type with [`permissions`](permissions.md) the first is a delete by whoever the type's rules let delete it, the owner or another identity. `canBeDeleted` rules the first, and `deleteConstraints` can narrow it to the documents that meet its rules; `moderatorAbilities.delete`, `moderatorAbilities.deleteWithin` and `moderatorAbilities.deleteSettled` the second, and `ttl` the third (see [Time To Live](ttl.md)). Each is independent of the others: a type may let moderators remove what its authors cannot retract, or expire documents that nobody may delete by hand.
 
 ## `canBeDeleted`
 
@@ -12,8 +12,8 @@ Whether a document's owner may delete it. Set it to `false` for records that oth
 | **Value** | boolean, or `"onlyWhenConsumed"` |
 | **Default** | the contract config's `documentsCanBeDeletedContractDefault`, which is `true` unless the contract says otherwise |
 | **Since** | protocol version 1; `"onlyWhenConsumed"` protocol version 14 |
-| **On update** | Fixed (`DocumentTypeUpdateError`, 40212), except that a type which keeps history before and after the update may change it from `true` to `false`. Adding or removing the key without changing its value is refused too, as a schema change (`IncompatibleDocumentTypeSchemaError`, 10246). |
-| **Errors** | `InvalidDocumentTransitionActionError` (10404) for a delete of a type set to `false` or `"onlyWhenConsumed"`, or, from protocol version 14, of a type that keeps history; `DocumentOwnerIdMismatchError` (40102) for a delete by anyone but the owner |
+| **On update** | Fixed (`DocumentTypeUpdateError`, 40212), except that a type which keeps history before and after the update may change it from `true` to `false` when it does not allow erasure. Adding or removing the key without changing its value is refused too, as a schema change (`IncompatibleDocumentTypeSchemaError`, 10246). |
+| **Errors** | `InvalidDocumentTransitionActionError` (10404) for a delete of a type set to `false` or `"onlyWhenConsumed"`, or, at protocol version 14, of a type that keeps history; `DocumentOwnerIdMismatchError` (40102) for a delete by anyone but the owner |
 
 ### Example
 
@@ -34,20 +34,20 @@ A commenter may take a comment down at any time. Since `true` is the usual defau
 
 ### How it works
 
-- The owner deletes a document with a delete transition that names its id. Anyone else is refused (`DocumentOwnerIdMismatchError`, 40102), and a document that does not exist is `DocumentNotFoundError` (40101).
-- The owner is refunded the part of the document's storage fee that has not yet been paid out to past epochs. A document of a type with a `ttl` refunds nothing. See [Refunds](../fees/overview.md#refunds).
+- The owner deletes a document with a delete transition that names its id. Anyone else is refused (`DocumentOwnerIdMismatchError`, 40102), and a document that does not exist is `DocumentNotFoundError` (40101). On a type with [`permissions`](permissions.md) the rules decide who deletes instead, and an identity they do not permit is refused with `DocumentActionNotPermittedError` (40156).
+- The owner is refunded the part of the document's storage fee that has not yet been paid out to past epochs. Storage the contract owner paid for as the document's [gas sponsor](token-cost.md#who-pays-the-gas-gasfeespaidby) is refunded to them instead. A document of a type with a `ttl` refunds nothing. See [Refunds](../fees/overview.md#refunds).
 - A delete may carry a token cost or an action fee, like any document action. See [Token Costs](token-cost.md) and [Action Fees](action-fees.md).
 - An identity that is banned or suspended on a moderated contract may still delete its own documents. See [Contract Moderation](../data-model/contract-moderation.md#the-model). On a type set to `false` it can retract them instead, when the type declares [`retractedWhen`](#retractedwhen).
 - `false` binds only the owner. The contract's moderators, when the type allows them, and the platform, when the type has a `ttl`, still delete such documents.
 - `"onlyWhenConsumed"` binds the owner as `false` does, and lets a create consume the document (see [below](#deleted-only-when-consumed)).
-- Drive never deletes a document whose type keeps history (`documentsKeepHistory`). From protocol version 14 a delete of such a document is refused with 10404 whatever `canBeDeleted` says; before it, the delete failed inside Drive as an internal error.
+- Through protocol version 14, Drive refuses to delete a document whose type keeps history (`documentsKeepHistory`): 10404 at version 14, and an internal error before it. From version 15, an allowed owner delete removes the current pointer and indexes while retaining its revisions and a lifecycle record. Retained revision storage is refunded only when an allowed erase removes it. See [`canBeErased`](#canbeerased).
 - Documents of an `indexOnly` type are deleted with an index-only delete transition that carries their values, since there is no stored row to name by id. A delete by id of such a document is refused (10404). See [Index-Only Types](index-only.md).
 
 ### Rules at registration
 
-- From protocol version 14, a type with `documentsKeepHistory: true` must set `canBeDeleted: false` (`InvalidContractStructure`, 10231). The default is `true`, so it has to be written out. A contract registered earlier with both flags on stays readable, but its next update is checked like a new contract, so that update must turn `canBeDeleted` off on the type. That is the one change to `canBeDeleted` an update may make.
+- At protocol version 14, a type with `documentsKeepHistory: true` must set `canBeDeleted: false` (`InvalidContractStructure`, 10231); older types stay readable but must withdraw deletion on their next update. From version 15, deletable history is admitted, including legacy types whose flag is already true. A history type may withdraw deletion on update only when it does not allow erasure.
 - For references, a type whose owner may delete its documents is deletable: a `permanentDocument` reference, `inList` included, may not point at it (`ReferencedDocumentTypeDeletableError`, 40122), and a `deletableDocument` reference may. See [References](refers-to.md).
-- `"onlyWhenConsumed"` is refused on a type that keeps history or is `indexOnly` (`InvalidContractStructure`, 10231): the storage layer never deletes a document that keeps history, and an `indexOnly` type has no stored row a reference finds, so nothing could consume either.
+- `"onlyWhenConsumed"` is refused on a type that keeps history or is `indexOnly` (`InvalidContractStructure`, 10231): history types cannot be consumed, and an `indexOnly` type has no stored row a reference finds.
 
 ### Deleted only when consumed
 
@@ -76,6 +76,80 @@ A preorder stays until the name registration that reveals it consumes it (the `p
 - For references the type is deletable, as with `true`: its documents can leave state without a record. A `permanentDocument` reference to it is refused (40122), and so is a `moderatedDocument` one (40143), even when the type also lets its moderators delete with records; a `deletableDocument` reference is the one that points at it.
 - Fixed on update: an update may neither set nor remove it (`DocumentTypeUpdateError`, 40212). Setting it would let documents leave state under the `permanentDocument` references made to a type that promised they never would; removing it would leave the references that consume its documents nothing to delete.
 - Before protocol version 14 the meta-schemas accept only a boolean, so a contract carrying the string is refused (`JsonSchemaError`, 10101).
+
+### A tombstone: deleted for good
+
+A consume also lets a type offer two ways out for a document: a plain delete, after which its unique values are free for anybody, and one that leaves a marker keeping them taken. DPNS v3 (protocol version 15) does this for names. Its `domain` sets `canBeDeleted: true`, and a second type, `tombstone`, consumes the domain it names:
+
+```json
+"tombstone": {
+  "type": "object",
+  "documentsMutable": false,
+  "canBeDeleted": false,
+  "transferable": 0,
+  "tradeMode": 0,
+  "indices": [
+    {
+      "name": "parentNameAndLabel",
+      "properties": [{ "normalizedParentDomainName": "asc" }, { "normalizedLabel": "asc" }],
+      "countable": "countable"
+    }
+  ],
+  "properties": {
+    "normalizedLabel": {
+      "type": "string",
+      "maxLength": 63,
+      "refersTo": {
+        "type": "deletableDocument",
+        "documentType": "domain",
+        "findBy": { "normalizedParentDomainName": "normalizedParentDomainName", "normalizedLabel": "." },
+        "where": { "$ownerId": "$ownerId" },
+        "consume": true
+      },
+      "position": 0
+    },
+    "normalizedParentDomainName": { "type": "string", "maxLength": 63, "position": 1 }
+  },
+  "required": ["$createdAt", "normalizedLabel", "normalizedParentDomainName"],
+  "additionalProperties": false
+}
+```
+
+and the `domain` refuses a create while a tombstone of its name exists, a [`countOf`](property-constraints.md#totals-of-other-documents) rule over the tombstone's countable index:
+
+```json
+"propertyConstraints": {
+  "nameIsNotTombstoned": {
+    "equal": [
+      { "countOf": ["tombstone", { "normalizedParentDomainName": "normalizedParentDomainName", "normalizedLabel": "normalizedLabel" }] },
+      0
+    ]
+  }
+}
+```
+
+- The tombstone is created by the identity holding the name, and only by it: the `where` entry holds the domain found to the creator's own (`ReferencedDocumentPropertyMismatchError` for anyone else's, `ReferencedEntityNotFoundError`, 40120, for a name that is not registered). The create and the delete of the domain are one write, as a batch carries one document transition.
+- A tombstone is immutable, can not be deleted and can not be transferred, so the name stays unregistrable for as long as the protocol keeps the document. The type's `description` says what may undo it: a tombstoned name may later be brought back and redistributed through a direct or indirect will of the DAO. Nothing does so at protocol version 15.
+- The rule is judged on every create of a `domain`, one that opens a [contest](contested.md) included, and no tombstone can appear while a contest runs, since there is no domain to consume until it ends.
+- A contested name can only be tombstoned. A value a contest awarded is never contested again (its vote's record stays), so a delete would leave it registrable by nobody without saying so; the DPNS `domain` delete trigger refuses it (`DataTriggerConditionError`). A consume is no delete transition and runs no trigger.
+- The tombstone's index is countable and not unique, as a unique index keeps no total. It holds one tombstone per name all the same: a second tombstone would need a second domain of the name to consume.
+
+## `canBeErased`
+
+Whether the retained history of a deleted document may be removed, from protocol version 15.
+
+| | |
+|---|---|
+| **Where** | document type |
+| **Value** | boolean |
+| **Default** | `false` |
+| **Since** | protocol version 15 |
+| **On update** | Fixed in both directions (`DocumentTypeUpdateError`, 40212) |
+| **Requires** | `documentsKeepHistory: true` and `canBeDeleted: true` |
+
+Delete and erase are separate operations. Delete removes the current pointer and indexes, retaining the revisions. The document's current owner authorizes erasure with the first erase transition; on a type with [`permissions`](permissions.md) an identity a rule grants `erase` may send it instead. Once erasure starts, any identity may pay to continue it in bounded chunks; the final chunk removes the lifecycle record and history without leaving a receipt. Each removed revision refunds its recorded storage payer. An erase carries no token payment or action fee.
+
+A type that allows erasure cannot withdraw deletion on update. A history type cannot carry a contested index, moderator deletion or a `ttl`. See [Keep-History Documents](../drive/keep-history-documents.md) for the complete lifecycle, temporal reads and proof behavior.
 
 ## `retractedWhen`
 
@@ -130,7 +204,7 @@ All refusals below are `InvalidContractStructure` (10231), checked on every pars
 
 ## `deleteConstraints`
 
-Rules the stored document must meet for its owner to delete it. `canBeDeleted: true` lets an owner delete any of its documents at any time; `deleteConstraints` holds the delete to conditions, written in the grammar of [`propertyConstraints`](property-constraints.md): a poll may be deleted only before its first vote, an order only while it is still open, an address only when its owner keeps another.
+Rules the stored document must meet for a delete transition to delete it: its owner's, and on a type with [`permissions`](permissions.md) that of anyone the rules let delete it. `canBeDeleted: true` lets an owner delete any of its documents at any time; `deleteConstraints` holds the delete to conditions, written in the grammar of [`propertyConstraints`](property-constraints.md): a poll may be deleted only before its first vote, an order only while it is still open, an address only when its owner keeps another.
 
 | | |
 |---|---|
@@ -166,7 +240,7 @@ Rules the stored document must meet for its owner to delete it. `canBeDeleted: t
       "refersTo": { "type": "deletableDocument", "documentType": "poll" },
       "position": 0
     },
-    "choice": { "type": "integer", "minimum": 0, "maximum": 9, "position": 1 }
+    "choice": { "type": "u8", "minimum": 0, "maximum": 9, "position": 1 }
   },
   "required": ["pollId", "choice"],
   "indices": [
@@ -182,10 +256,11 @@ Without the keyword, the poll had to be undeletable for its votes to be sure it 
 
 ### How it works
 
-- **The owner's delete.** When the owner deletes a document, consensus fetches it, checks the owner, then checks every rule in name order against the stored document, and refuses the delete at the first rule it breaks with `DocumentDeleteConstraintViolatedError` (40147). The error names the document, the rule, and why it failed, with the reasons of [`propertyConstraints`](property-constraints.md#how-it-works). It is a state error, so the delete is paid for and the nonce is spent, and the document stays.
-- **What a rule reads.** The stored document's properties, its `$ownerId` (the owner deleting it), the times and heights the type lists in `required`, and its `$revision` on a type that keeps one, as stored, by their plain paths: the rule is judged on the stored document itself, so `$old.` is refused. A `countOf` or `sumOf` reads a total from state as it will be once the document is gone: a total over the type's own documents no longer counts it, so `{ "greaterThanOrEqual": [{ "countOf": ["address", { "$ownerId": "$ownerId" }] }, 1] }` keeps the last address of each owner. Each total is a billed read.
+- **The owner's delete.** When the owner deletes a document, consensus fetches it, checks the owner, then checks every rule in name order against the stored document, and refuses the delete at the first rule it breaks with `DocumentDeleteConstraintViolatedError` (40147).
+- **Every delete transition on a type with permissions.** There the type's rules decide who may delete a document, and the delete constraints then bind every delete transition the rules permit, whoever deletes: the owner or another identity. They are integrity rules about the document, not about who acts. `$ownerId` reads the stored owner and `$actorId` the identity deleting. The error names the document, the rule, and why it failed, with the reasons of [`propertyConstraints`](property-constraints.md#how-it-works). It is a state error, so the delete is paid for and the nonce is spent, and the document stays.
+- **What a rule reads.** The stored document's properties, its `$ownerId` (the stored owner, who deletes it unless the type's permissions let another identity), from protocol version 16 `$actorId` (the identity deleting), the times and heights the type lists in `required`, and its `$revision` on a type that keeps one, as stored, by their plain paths: the rule is judged on the stored document itself, so `$old.` is refused. A `countOf` or `sumOf` reads a total from state as it will be once the document is gone: a total over the type's own documents no longer counts it, so `{ "greaterThanOrEqual": [{ "countOf": ["address", { "$ownerId": "$ownerId" }] }, 1] }` keeps the last address of each owner. Each total is a billed read.
 - **`$id` in a filter.** A filter may match a key by the document's own id, `"$id"`, which is what makes "while no vote points at it" a rule. The key must be an identifier property of the counted type. `$id` is a filter value in `propertyConstraints` too, as the example shows; it is not an operand anywhere else.
-- **Only the owner's delete.** The contract's moderators delete as their abilities allow, and a `ttl` expires documents on time, whatever the rules say. A `refersTo` with `consume` may not target the type, since a consume deletes without a delete transition to judge. A banned or suspended owner, who may still delete its documents, is held to the rules like any other.
+- **Only delete transitions.** The contract's moderators delete as their abilities allow, `deleteSettled` included, and a `ttl` expires documents on time, whatever the rules say. A `refersTo` with `consume` may not target the type, since a consume deletes without a delete transition to judge. A banned or suspended owner, who may still delete its documents, is held to the rules like any other.
 - **The totals are those of the block.** Each state transition of a block is applied before the next is validated, so a vote earlier in the block counts, and a vote later in the block finds the poll gone (`ReferencedEntityNotFoundError`, 40120).
 - A total of another type is judged at the delete alone. The rules do not stop the counted documents from changing later, which is what the example wants: deleting the last vote frees the poll.
 
@@ -242,7 +317,7 @@ Authors cannot retract a post, but the contract's moderators can remove one for 
 All refusals below are `InvalidContractStructure` (10231).
 
 - The contract's config must declare `moderation`. Moderation cannot be added by a later update, so without it nobody could ever delete anything. In return the `moderation` block may keep no banlist, suspension list or warning list at all when a document type gives its moderators an ability.
-- Refused on a type that keeps history (Drive never deletes those documents), on an `indexOnly` type (there is no stored row to name), on a type with `creationRestrictionMode` 1 or 2 (its documents are the contract owner's or the platform's), and on a type with a contested index (a restore could not go through the vote the index requires).
+- Refused on a type that keeps history (history lifecycle deletion is owner-only), on an `indexOnly` type (there is no stored row to name), on a type with `creationRestrictionMode` 1 or 2 (its documents are the contract owner's or the platform's), and on a type with a contested index (a restore could not go through the vote the index requires).
 - For references, the type is no longer permanent even with `canBeDeleted: false`: a `permanentDocument` reference, `inList` included, may not point at it (40122). With `canBeDeleted: false`, no `ttl` and removal records kept (the default), its documents leave state only on a moderator's record, and a [`moderatedDocument`](refers-to.md#moderateddocument) reference is the one that points at it, resolving to the document or to its removal record; a `deletableDocument` reference is refused (40144). Otherwise a `deletableDocument` reference points at it.
 
 ## `moderatorAbilities.deleteWithin`
@@ -261,7 +336,7 @@ Limits the moderators' deletion to a window after a document's last change. Once
 ### How it works
 
 - The window is measured from the document's `$updatedAt`, or from its `$createdAt` on a type that does not record `$updatedAt`. A deletion at exactly that time plus the window still passes; after it, every moderator is refused, the contract owner included. On a type that sets [`deleteSettled`](#moderatorabilitiesdeletesettled), the seated team may still delete it together.
-- A replace or a price update moves `$updatedAt`, so new content opens the window again. A transfer, a purchase or a moderator's [field change](moderator-abilities.md#changefields) does not move it.
+- A replace or a price update moves `$updatedAt` where the type records it, so it opens the window again, also when it changes nothing. It does so whoever signs it: on a type with [`permissions`](permissions.md#moderation) that may be an identity other than the owner. A transfer, a purchase or a moderator's [field change](moderator-abilities.md#changefields) does not move it. A window measured from `$createdAt` never opens again.
 - A restored document comes back with its old `$updatedAt`, so it may already be settled.
 - The window says nothing about the document's own owner, whose deletion `canBeDeleted` rules at any age.
 
@@ -312,7 +387,7 @@ The team deletes a settled document the way a token group carries out an action:
 - **Proposing.** A member of the seated team sends the contract user moderation transition's `deleteSettledDocument` action, naming the document type, the document id and a reason. The proposal is its own approval. It is kept under the contract as a team action, naming the document as it is (its last modification and revision) and the reason, by an id the proposer's client computes from the contract, the proposer, its nonce, the document and the reason. A rule the proposer meets alone (`{ "leader": true }` proposed by the leader) deletes the document at once.
 - **Approving.** The other members send the `approveTeamAction` action with that id. What is deleted and why is the proposal's: an approval carries nothing else. The team's actions and who approved each are readable with `getContractTeamActions` and `getContractTeamActionSigners`, which is how a member finds what the others proposed.
 - **Running.** The approval that meets the rule deletes the document as a moderator's `deleteDocument` would: its removal record (unless the type sets `deleteKeepsRecord: false`, with the proposal's reason and the member whose approval deleted it), and the owner's refund as `deleteRefundsOwner` says. The action then moves, with the approvals that counted, from the contract's active team actions to its closed ones, for good.
-- **Nothing lapses.** A proposal stays active until it runs. Once the document changes (the author edits it, it changes hands, or a moderator changes its fields: anything that moves its `$revision`), an approval is refused (41211): the team would be approving the deletion of content it never saw. A member proposes afresh instead, a new action. Two proposals may name one document; once one runs, the other takes no approval (the document is gone, 40101) and stays active, as a token group's action that never gathers its power does. An edit by the author opens the `deleteWithin` window again anyway, in which any moderator deletes the document alone; a moderator's change of its fields does not.
+- **Nothing lapses.** A proposal stays active until it runs. Once the document changes (it is replaced or repriced, whoever signs it, it changes hands, or a moderator changes its fields: anything that moves its `$revision`), an approval is refused (41211): the team would be approving the deletion of content it never saw. A member proposes afresh instead, a new action. Two proposals may name one document; once one runs, the other takes no approval (the document is gone, 40101) and stays active, as a token group's action that never gathers its power does. A write that moves `$updatedAt` (a replace or a price update, by the owner or by an identity the type's [`permissions`](permissions.md#moderation) let write it) opens the `deleteWithin` window again anyway, in which any moderator deletes the document alone; a transfer, a purchase or a moderator's change of its fields does not.
 - **Members the leader added.** The leader names whom it adds (`addedModerator`), so without a limit it could add members who approve whatever it proposes, and take them off again once they had. Unless the rule sets `approversPredateDocument: false`, a member the leader added counts only for documents created after its addition (the default whenever more than one approval is needed; a rule one approval meets, the leader meets alone, so it dates nobody by default): its `addedModerator`'s `$createdAt` is earlier than the document's `$createdAt`. One added in the same block as the document does not count. Its proposal or approval of an older document is refused (41212). The leader and the elected members always count, for documents older than the team too: the election seated them, not the leader. What the rule needs is not lowered for it: a team with too few members from before a document never deletes that document once settled. Every addition comes after the seat, so a document written before the seat counts only the leader and the elected members: under a rule asking for more approvals than those, no document older than the seat is ever deleted once settled, and the rule can not change. Pick `approvals` no higher than the leader plus the members a charter is expected to elect, or set `approversPredateDocument: false`.
 - **Members who left.** A member who left the team since approving no longer counts. When the approvals given could meet the rule, an approval reads the team and drops the approvals of members who are gone, refunded to them: one who comes back after that approves again, while one back before any such read still has its approval counted. A member the leader takes off and adds again sits in the new addition: under `approversPredateDocument` its approval of a document created before the new addition is dropped the same way, and it approves that document no more. A dropped approval no longer proves: the proof of that member's proposal or approval fails from then on.
 - **The checks of a proposal**, in order, each refusal paid: the document type exists (10406) and sets `deleteSettled` (41204); a team is seated (41205): the interim moderators and the contract owner never delete a settled document; the signer is on the team (41101) and the declaration gives the team `deleteDocuments` on the type (41201); the reason names a reason document the team's proposal lists (41203); the document exists (40101) and its owner is not protected (41102); the document is settled (41206: within the window, use `deleteDocument`); a signer the leader added was added before the document was created (41212).
@@ -443,7 +518,7 @@ Whether the owner of a document a moderator deletes is refunded its storage. By 
 
 ### How it works
 
-- With `true`, the owner is refunded as for their own deletion: the part of the storage fee not yet paid out to past epochs. The refund goes to the owner, not to the moderator, who still pays for the transition and the record. A document of a type with a `ttl` refunds nothing either way.
+- With `true`, the storage is refunded as for the owner's own deletion: the part of the storage fee not yet paid out to past epochs, to the owner, or to the contract owner for storage they paid for as the document's [gas sponsor](token-cost.md#who-pays-the-gas-gasfeespaidby). The deleting moderator gets none of it as moderator, and still pays for the transition and the record. A document of a type with a `ttl` refunds nothing either way.
 - With `false`, the credits stay in the storage pools they were paid into.
 
 ### Rules at registration
@@ -455,6 +530,8 @@ Whether the owner of a document a moderator deletes is refunded its storage. By 
 | Who deletes | Allowed by | Refund to the owner |
 |---|---|---|
 | The document's owner | `canBeDeleted: true`, on a type that does not keep history, when the stored document meets every `deleteConstraints` rule | Yes, except on a type with a `ttl` |
+| An identity a type's `permissions` let delete it, the owner included (protocol version 16) | a rule granting `delete`, when the stored document meets every `deleteConstraints` rule | As for the owner's delete: to whoever paid for the storage, not to the identity deleting |
+| The document's owner, retaining history from protocol version 15 | `canBeDeleted: true`, when the stored document meets every `deleteConstraints` rule | Removed pointer/index storage only; retained revisions are refunded to their payers on erase |
 | The contract's moderators | `moderatorAbilities.delete: true`, within `moderatorAbilities.deleteWithin` when set | Only with `moderatorAbilities.deleteRefundsOwner: true`, except on a type with a `ttl` |
 | The seated moderation team, together | `moderatorAbilities.deleteSettled`, once `moderatorAbilities.deleteWithin` has passed | As for the moderators |
 | The platform | `ttl`, once it has passed | No |
@@ -466,7 +543,7 @@ Which reference may point at a type follows from which of the three it allows. A
 - [Deleting Documents](../data-model/contract-moderation.md#deleting-documents), [Deleting Settled Documents](../data-model/contract-moderation.md#deleting-settled-documents) and [Restoring Documents](../data-model/contract-moderation.md#restoring-documents), for the moderation transition, the approvals and the removal record
 - [Moderator Abilities](moderator-abilities.md), for the `moderatorAbilities` object and the fields only moderators write
 - [Time To Live](ttl.md), the third way a document leaves the state
-- [History](history.md), for why a type that keeps history can never delete
+- [History](history.md) and [Keep-History Documents](../drive/keep-history-documents.md), for retained revisions, lifecycle states and proofs
 - [Mutability](mutability.md), for `immutable` and the conditions `retractedWhen` shares with it, and [Creation, Transfers and Trading](ownership-and-trading.md)
 - [propertyConstraints](property-constraints.md), for the grammar of `deleteConstraints` and the totals its rules read
 - [References](refers-to.md), for `permanentDocument`, `moderatedDocument` and `deletableDocument`

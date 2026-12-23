@@ -18,20 +18,27 @@ use crate::types::data_contracts_latest_versions::{
 };
 use crate::types::evonode_status::EvoNodeStatus;
 use crate::types::identity_keys_remaining_budgets::IdentityKeysRemainingBudgets;
+use crate::types::private_document_entries::{
+    private_document_entries_from_response, PrivateDocumentEntries,
+};
 use crate::types::yes_no_vote_polls::{MasternodeYesNoVote, YesNoVotePollState};
-use crate::types::CurrentQuorumsInfo;
+use crate::types::{CurrentQuorumsInfo, FinalizedEpochInfos};
 use crate::Error;
 use dapi_grpc::platform::v0::ResponseMetadata;
 use dapi_grpc::platform::v0::{self as platform};
 use dapi_grpc::platform::v0::get_contract_moderation_action_counts_response::get_contract_moderation_action_counts_response_v0::Result as ModerationActionCountsResult;
+use dapi_grpc::platform::v0::get_finalized_epoch_infos_response::{
+    get_finalized_epoch_infos_response_v0::{FinalizedEpochInfo as EpochEntry, Result as EpochResult},
+    Version as EpochResponseVersion,
+};
 use dapi_grpc::tonic::async_trait;
 use dpp::block::block_info::BlockInfo;
-use dpp::block::epoch::Epoch;
+use dpp::block::epoch::{Epoch, EpochIndex, MAX_EPOCH};
+use dpp::block::finalized_epoch_info::{v0::FinalizedEpochInfoV0, v1::FinalizedEpochInfoV1, FinalizedEpochInfo};
 use dpp::bls::PublicKey as BlsPublicKey;
 use dpp::core_types::validator::v0::ValidatorV0;
 use dpp::core_types::validator_set::v0::ValidatorSetV0;
 use dpp::core_types::validator_set::ValidatorSet;
-use dpp::dashcore::hashes::Hash;
 use dpp::dashcore::{Network, ProTxHash, PubkeyHash, QuorumHash};
 use dpp::data_contract::DataContract;
 use dpp::identifier::Identifier;
@@ -39,6 +46,9 @@ use dpp::serialization::PlatformDeserializableWithPotentialValidationFromVersion
 use dpp::version::PlatformVersion;
 use dpp::voting::vote_choices::yes_no_abstain_vote_choice::YesNoAbstainVoteChoice;
 use dpp::voting::vote_info_storage::yes_no_vote_poll_stored_info::v0::YesNoVotePollStoredInfoV0;
+use dpp::voting::vote_polls::yes_no_vote_poll::{
+    VotingPowerRounding, YesNoMinimumVotingPower, YesNoVotePoll, YesNoVotePollPurpose,
+};
 use dpp::voting::vote_info_storage::yes_no_vote_poll_stored_info::{
     YesNoVotePollResult, YesNoVotePollStatus,
 };
@@ -673,6 +683,147 @@ mod tests {
     }
 }
 
+impl FromUnproved<platform::GetFinalizedEpochInfosRequest> for FinalizedEpochInfos {
+    type Request = platform::GetFinalizedEpochInfosRequest;
+    type Response = platform::GetFinalizedEpochInfosResponse;
+
+    fn maybe_from_unproved_with_metadata<I: Into<Self::Request>, O: Into<Self::Response>>(
+        _request: I,
+        response: O,
+        _network: Network,
+        _platform_version: &PlatformVersion,
+    ) -> Result<(Option<Self>, ResponseMetadata), Error> {
+        let EpochResponseVersion::V0(response) =
+            response.into().version.ok_or(Error::EmptyVersion)?;
+        let metadata = response.metadata.ok_or(Error::EmptyResponseMetadata)?;
+        let entries = match response.result {
+            Some(EpochResult::Epochs(epochs)) => epochs.finalized_epoch_infos,
+            Some(EpochResult::Proof(_)) => {
+                return Err(Error::ResponseDecodeError {
+                    error: "expected unproved finalized epochs, got a proof".to_string(),
+                })
+            }
+            None => return Ok((None, metadata)),
+        };
+        let mut epochs = Self::default();
+        for entry in entries {
+            let index = EpochIndex::try_from(entry.number)
+                .ok()
+                .filter(|&index| index <= MAX_EPOCH)
+                .ok_or_else(|| Error::ResponseDecodeError {
+                    error: format!("{} is not an epoch index", entry.number),
+                })?;
+            if epochs
+                .insert(index, Some(finalized_epoch_from_proto(entry)?))
+                .is_some()
+            {
+                return Err(Error::ResponseDecodeError {
+                    error: format!("duplicate finalized epoch {index}"),
+                });
+            }
+        }
+        Ok((Some(epochs), metadata))
+    }
+}
+
+fn finalized_epoch_from_proto(entry: EpochEntry) -> Result<FinalizedEpochInfo, Error> {
+    let mut block_proposers = BTreeMap::new();
+    for proposer in entry.block_proposers {
+        let id = Identifier::from(parse_hash_32("proposer id", &proposer.proposer_id)?);
+        if block_proposers
+            .insert(id, u64::from(proposer.block_count))
+            .is_some()
+        {
+            return Err(Error::ResponseDecodeError {
+                error: "duplicate block proposer in finalized epoch".to_string(),
+            });
+        }
+    }
+    let permille = (entry.fee_multiplier * 1000.0).round();
+    if !(0.0..u64::MAX as f64).contains(&permille) {
+        return Err(Error::ResponseDecodeError {
+            error: format!(
+                "invalid finalized epoch fee multiplier {}",
+                entry.fee_multiplier
+            ),
+        });
+    }
+    let fee_multiplier_permille = permille as u64;
+
+    // The epoch's protocol version can predate its payout. Only V0 and older
+    // servers omit both totals. Either field identifies V1 even when zero.
+    if entry.total_distributed_archive_fees.is_none() && entry.total_created_archive_fees.is_none()
+    {
+        Ok(FinalizedEpochInfo::V0(FinalizedEpochInfoV0 {
+            first_block_time: entry.first_block_time,
+            first_block_height: entry.first_block_height,
+            total_blocks_in_epoch: entry.total_blocks_in_epoch,
+            first_core_block_height: entry.first_core_block_height,
+            next_epoch_start_core_block_height: entry.next_epoch_start_core_block_height,
+            total_processing_fees: entry.total_processing_fees,
+            total_distributed_storage_fees: entry.total_distributed_storage_fees,
+            total_created_storage_fees: entry.total_created_storage_fees,
+            core_block_rewards: entry.core_block_rewards,
+            block_proposers,
+            fee_multiplier_permille,
+            protocol_version: entry.protocol_version,
+        }))
+    } else {
+        Ok(FinalizedEpochInfo::V1(FinalizedEpochInfoV1 {
+            first_block_time: entry.first_block_time,
+            first_block_height: entry.first_block_height,
+            total_blocks_in_epoch: entry.total_blocks_in_epoch,
+            first_core_block_height: entry.first_core_block_height,
+            next_epoch_start_core_block_height: entry.next_epoch_start_core_block_height,
+            total_processing_fees: entry.total_processing_fees,
+            total_distributed_storage_fees: entry.total_distributed_storage_fees,
+            total_created_storage_fees: entry.total_created_storage_fees,
+            core_block_rewards: entry.core_block_rewards,
+            block_proposers,
+            fee_multiplier_permille,
+            protocol_version: entry.protocol_version,
+            total_distributed_archive_fees: entry
+                .total_distributed_archive_fees
+                .unwrap_or_default(),
+            total_created_archive_fees: entry.total_created_archive_fees.unwrap_or_default(),
+        }))
+    }
+}
+
+#[cfg(test)]
+mod finalized_epoch_tests {
+    use super::*;
+    use dpp::block::finalized_epoch_info::v1::getters::FinalizedEpochInfoGettersV1;
+
+    #[test]
+    fn should_recognize_v1_by_either_archive_field_even_when_zero() {
+        for (distributed, created, is_v1) in [
+            (None, None, false),
+            (Some(0), Some(0), true),
+            (Some(0), None, true),
+            (None, Some(0), true),
+            (Some(u64::MAX), None, true),
+            (None, Some(42), true),
+        ] {
+            let epoch = finalized_epoch_from_proto(EpochEntry {
+                total_distributed_archive_fees: distributed,
+                total_created_archive_fees: created,
+                ..Default::default()
+            })
+            .unwrap();
+            assert_eq!(matches!(epoch, FinalizedEpochInfo::V1(_)), is_v1);
+            assert_eq!(
+                epoch.total_distributed_archive_fees(),
+                distributed.unwrap_or_default()
+            );
+            assert_eq!(
+                epoch.total_created_archive_fees(),
+                created.unwrap_or_default()
+            );
+        }
+    }
+}
+
 impl FromUnproved<platform::GetDataContractsLatestVersionsRequest> for DataContractsLatestVersions {
     type Request = platform::GetDataContractsLatestVersionsRequest;
     type Response = platform::GetDataContractsLatestVersionsResponse;
@@ -1235,6 +1386,58 @@ impl FromUnproved<platform::GetContractFeePotsRequest> for ContractFeePots {
     }
 }
 
+impl FromUnproved<platform::GetPrivateDocumentEntriesRequest> for PrivateDocumentEntries {
+    type Request = platform::GetPrivateDocumentEntriesRequest;
+    type Response = platform::GetPrivateDocumentEntriesResponse;
+
+    fn maybe_from_unproved_with_metadata<I: Into<Self::Request>, O: Into<Self::Response>>(
+        request: I,
+        response: O,
+        _network: Network,
+        _platform_version: &PlatformVersion,
+    ) -> Result<(Option<Self>, ResponseMetadata), Error>
+    where
+        Self: Sized,
+    {
+        use platform::get_private_document_entries_response::get_private_document_entries_response_v0::Result as V0Result;
+
+        let request: Self::Request = request.into();
+        let response: Self::Response = response.into();
+
+        // The request bounds the page the response may hold
+        let start_position = match request.version.ok_or(Error::EmptyVersion)? {
+            platform::get_private_document_entries_request::Version::V0(request_v0) => {
+                request_v0.start_position
+            }
+            platform::get_private_document_entries_request::Version::V1(request_v1) => {
+                request_v1.start_position
+            }
+        };
+
+        let platform::get_private_document_entries_response::Version::V0(v0) =
+            response.version.ok_or(Error::EmptyVersion)?;
+        let metadata = v0.metadata.ok_or(Error::EmptyResponseMetadata)?;
+
+        let page = match v0.result {
+            Some(V0Result::Entries(page)) => {
+                private_document_entries_from_response(page, start_position)?
+            }
+            Some(V0Result::Proof(_)) => {
+                return Err(Error::ResponseDecodeError {
+                    error: "expected unproved private document entries, got a proof".to_string(),
+                })
+            }
+            None => {
+                return Err(Error::ResponseDecodeError {
+                    error: "the private document entries response carries no result".to_string(),
+                })
+            }
+        };
+
+        Ok((Some(page), metadata))
+    }
+}
+
 impl FromUnproved<platform::GetYesNoVotePollStateRequest> for YesNoVotePollState {
     type Request = platform::GetYesNoVotePollStateRequest;
     type Response = platform::GetYesNoVotePollStateResponse;
@@ -1302,12 +1505,76 @@ fn yes_no_vote_poll_state_from_response(
             })
         }
     };
+    let vote_poll = yes_no_vote_poll_from_response(state.vote_poll.ok_or_else(|| {
+        Error::ResponseDecodeError {
+            error: "an opened yes/no vote poll's state needs the poll".to_string(),
+        }
+    })?)?;
     Ok(Some(YesNoVotePollState {
-        stored_info: Some(YesNoVotePollStoredInfoV0 { status }.into()),
+        stored_info: Some(YesNoVotePollStoredInfoV0 { vote_poll, status }.into()),
         yes_voting_power: state.yes_voting_power,
         no_voting_power: state.no_voting_power,
         abstain_voting_power: state.abstain_voting_power,
     }))
+}
+
+/// The poll, rule included, from the response's fields. Only the shape is checked, not the rule:
+/// the platform checked it when the poll opened, against the limits of that protocol version,
+/// which a later version may change, so checking against the reader's limits could refuse a
+/// poll that is stored. The rule's arithmetic stays safe on any values (a zero denominator needs
+/// more than any poll can gather).
+fn yes_no_vote_poll_from_response(
+    vote_poll: platform::get_yes_no_vote_poll_state_response::get_yes_no_vote_poll_state_response_v0::YesNoVotePoll,
+) -> Result<YesNoVotePoll, Error> {
+    use platform::get_yes_no_vote_poll_state_response::get_yes_no_vote_poll_state_response_v0::yes_no_vote_poll::{
+        MinimumVotingPower, Purpose, VotingPowerRounding as RoundingProto,
+    };
+
+    let decode_error = |error: String| Error::ResponseDecodeError { error };
+    let narrow = |value: u32, what: &str| {
+        u8::try_from(value).map_err(|_| decode_error(format!("{value} is not a {what}")))
+    };
+    let purpose = match vote_poll
+        .purpose
+        .ok_or_else(|| decode_error("a yes/no vote poll needs a purpose".to_string()))?
+    {
+        Purpose::DecisionProposal(decision_proposal) => YesNoVotePollPurpose::DecisionProposal {
+            document_id: Identifier::from_bytes(&decision_proposal.document_id).map_err(|_| {
+                decode_error("a decision proposal's document id is 32 bytes".to_string())
+            })?,
+        },
+    };
+    let minimum_voting_power = match vote_poll.minimum_voting_power.ok_or_else(|| {
+        decode_error("a yes/no vote poll needs a minimum voting power".to_string())
+    })? {
+        MinimumVotingPower::Absolute(voting_power) => {
+            YesNoMinimumVotingPower::Absolute { voting_power }
+        }
+        MinimumVotingPower::FractionOfTotal(fraction) => YesNoMinimumVotingPower::FractionOfTotal {
+            numerator: narrow(fraction.numerator, "share numerator")?,
+            denominator: narrow(fraction.denominator, "share denominator")?,
+            rounding: match RoundingProto::try_from(fraction.rounding)
+                .map_err(|_| decode_error(format!("{} is not a rounding", fraction.rounding)))?
+            {
+                RoundingProto::Down => VotingPowerRounding::Down,
+                RoundingProto::Up => VotingPowerRounding::Up,
+                RoundingProto::DownPlusOne => VotingPowerRounding::DownPlusOne,
+                RoundingProto::UpMinusOne => VotingPowerRounding::UpMinusOne,
+            },
+        },
+    };
+    Ok(YesNoVotePoll {
+        purpose,
+        supermajority_numerator: narrow(
+            vote_poll.supermajority_numerator,
+            "supermajority numerator",
+        )?,
+        supermajority_denominator: narrow(
+            vote_poll.supermajority_denominator,
+            "supermajority denominator",
+        )?,
+        minimum_voting_power,
+    })
 }
 
 fn yes_no_vote_poll_block_from_response(
@@ -2325,5 +2592,220 @@ mod contract_moderation_tests {
             ModerationActionCountsResult::Proof(Default::default()),
         ))
         .expect_err("expected a proof to be refused");
+    }
+}
+
+#[cfg(test)]
+mod yes_no_vote_poll_state_tests {
+    use super::*;
+    use dapi_grpc::platform::v0::get_yes_no_vote_poll_state_response::get_yes_no_vote_poll_state_response_v0::{
+        yes_no_vote_poll, yes_no_vote_poll_state, YesNoVotePoll as YesNoVotePollProto,
+        YesNoVotePollBlock, YesNoVotePollState as YesNoVotePollStateProto,
+    };
+
+    fn vote_poll_proto() -> YesNoVotePollProto {
+        YesNoVotePollProto {
+            purpose: Some(yes_no_vote_poll::Purpose::DecisionProposal(
+                yes_no_vote_poll::DecisionProposal {
+                    document_id: vec![0xc1; 32],
+                },
+            )),
+            supermajority_numerator: 2,
+            supermajority_denominator: 3,
+            minimum_voting_power: Some(yes_no_vote_poll::MinimumVotingPower::FractionOfTotal(
+                yes_no_vote_poll::FractionOfTotal {
+                    numerator: 1,
+                    denominator: 10,
+                    rounding: yes_no_vote_poll::VotingPowerRounding::DownPlusOne.into(),
+                },
+            )),
+        }
+    }
+
+    fn started_state(vote_poll: Option<YesNoVotePollProto>) -> YesNoVotePollStateProto {
+        YesNoVotePollStateProto {
+            status: Some(yes_no_vote_poll_state::Status::Started(
+                YesNoVotePollBlock {
+                    height: 7,
+                    core_height: 42,
+                    time_ms: 1_000,
+                    epoch: 0,
+                },
+            )),
+            yes_voting_power: 5,
+            no_voting_power: 1,
+            abstain_voting_power: 4,
+            vote_poll,
+        }
+    }
+
+    #[test]
+    fn should_read_the_poll_and_its_rule_from_an_unproved_state() {
+        let state = yes_no_vote_poll_state_from_response(started_state(Some(vote_poll_proto())))
+            .expect("expected the state to decode")
+            .expect("expected an opened poll");
+        let stored_info = state.stored_info.expect("expected the stored info");
+        assert_eq!(
+            stored_info.vote_poll(),
+            &YesNoVotePoll {
+                purpose: YesNoVotePollPurpose::DecisionProposal {
+                    document_id: Identifier::new([0xc1; 32]),
+                },
+                supermajority_numerator: 2,
+                supermajority_denominator: 3,
+                minimum_voting_power: YesNoMinimumVotingPower::FractionOfTotal {
+                    numerator: 1,
+                    denominator: 10,
+                    rounding: VotingPowerRounding::DownPlusOne,
+                },
+            }
+        );
+        assert_eq!(state.yes_voting_power, 5);
+    }
+
+    #[test]
+    fn should_refuse_an_opened_poll_without_its_poll_or_with_a_bad_rule() {
+        yes_no_vote_poll_state_from_response(started_state(None))
+            .expect_err("expected an opened poll without its poll to be refused");
+        let short_document_id = YesNoVotePollProto {
+            purpose: Some(yes_no_vote_poll::Purpose::DecisionProposal(
+                yes_no_vote_poll::DecisionProposal {
+                    document_id: vec![0xc1; 31],
+                },
+            )),
+            ..vote_poll_proto()
+        };
+        let wide_numerator = YesNoVotePollProto {
+            supermajority_numerator: 256,
+            ..vote_poll_proto()
+        };
+        let unknown_rounding = YesNoVotePollProto {
+            minimum_voting_power: Some(yes_no_vote_poll::MinimumVotingPower::FractionOfTotal(
+                yes_no_vote_poll::FractionOfTotal {
+                    numerator: 1,
+                    denominator: 10,
+                    rounding: 9,
+                },
+            )),
+            ..vote_poll_proto()
+        };
+        for vote_poll in [short_document_id, wide_numerator, unknown_rounding] {
+            yes_no_vote_poll_state_from_response(started_state(Some(vote_poll)))
+                .expect_err("expected a malformed poll to be refused");
+        }
+    }
+
+    #[test]
+    fn should_read_a_poll_never_opened_as_none() {
+        let never_opened = YesNoVotePollStateProto {
+            status: None,
+            vote_poll: None,
+            ..started_state(None)
+        };
+        assert!(yes_no_vote_poll_state_from_response(never_opened)
+            .expect("expected the state to decode")
+            .is_none());
+    }
+}
+
+#[cfg(test)]
+mod private_document_entries_tests {
+    use super::*;
+    use dapi_grpc::platform::v0::get_private_document_entries_request::{
+        GetPrivateDocumentEntriesRequestV0, Version as RequestVersion,
+    };
+    use dapi_grpc::platform::v0::get_private_document_entries_response::get_private_document_entries_response_v0::{
+        PrivateDocumentEntries as EntriesProto, PrivateDocumentEntry as EntryProto,
+        Result as EntriesResult,
+    };
+    use dapi_grpc::platform::v0::get_private_document_entries_response::{
+        GetPrivateDocumentEntriesResponseV0, Version as ResponseVersion,
+    };
+
+    /// Reads an unproved page answering a request from `start_position`, whose entries are at
+    /// `positions` in a store of `total_count`.
+    fn parse(
+        start_position: u64,
+        positions: &[u64],
+        total_count: u64,
+    ) -> Result<Option<PrivateDocumentEntries>, Error> {
+        let request = platform::GetPrivateDocumentEntriesRequest {
+            version: Some(RequestVersion::V0(GetPrivateDocumentEntriesRequestV0 {
+                data_contract_id: vec![1; 32],
+                document_type_name: "secret".to_string(),
+                start_position,
+                prove: false,
+            })),
+        };
+        let response = platform::GetPrivateDocumentEntriesResponse {
+            version: Some(ResponseVersion::V0(GetPrivateDocumentEntriesResponseV0 {
+                result: Some(EntriesResult::Entries(EntriesProto {
+                    entries: positions
+                        .iter()
+                        .map(|&position| EntryProto {
+                            position,
+                            block_height: 10 + position,
+                            block_time_ms: 500 * position,
+                            data: vec![7; 4],
+                        })
+                        .collect(),
+                    total_count,
+                })),
+                metadata: Some(ResponseMetadata::default()),
+            })),
+        };
+        <PrivateDocumentEntries as FromUnproved<platform::GetPrivateDocumentEntriesRequest>>::maybe_from_unproved(
+            request,
+            response,
+            Network::Testnet,
+            PlatformVersion::latest(),
+        )
+    }
+
+    fn assert_refused(result: Result<Option<PrivateDocumentEntries>, Error>) {
+        assert!(
+            matches!(result, Err(Error::ResponseDecodeError { .. })),
+            "expected the page to be refused, got {result:?}"
+        );
+    }
+
+    #[test]
+    fn should_read_the_page_the_request_asked_for() {
+        let page = parse(64, &[64, 65, 66], 70)
+            .expect("expected the page to be read")
+            .expect("expected a page");
+        assert_eq!(page.total_count, 70);
+        assert_eq!(
+            page.entries
+                .iter()
+                .map(|entry| (entry.position, entry.block_height, entry.block_time_ms))
+                .collect::<Vec<_>>(),
+            vec![(64, 74, 32_000), (65, 75, 32_500), (66, 76, 33_000)]
+        );
+
+        // A page ending at the store's last entry
+        let page = parse(64, &[64, 65, 66, 67, 68, 69], 70)
+            .expect("expected the page to be read")
+            .expect("expected a page");
+        assert_eq!(page.entries.len(), 6);
+
+        // Past the store's end, a page is empty
+        let page = parse(128, &[], 70)
+            .expect("expected the page to be read")
+            .expect("expected a page");
+        assert!(page.entries.is_empty());
+        assert_eq!(page.total_count, 70);
+    }
+
+    #[test]
+    fn should_refuse_a_page_that_is_not_the_one_asked_for() {
+        // Not starting at the requested position, and with a gap
+        assert_refused(parse(64, &[0, 2], 70));
+        assert_refused(parse(64, &[65, 66], 70));
+        assert_refused(parse(64, &[64, 66], 70));
+        // A position at or past the store's count
+        assert_refused(parse(64, &[64, 65, 66, 67, 68, 69, 70], 70));
+        // Empty, though the store holds entries from the requested position
+        assert_refused(parse(64, &[], 70));
     }
 }

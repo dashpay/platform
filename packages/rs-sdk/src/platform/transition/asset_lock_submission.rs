@@ -10,22 +10,33 @@
 //!   rejection (the proof's ChainLock is ahead of Platform's Core view).
 //! - [`as_state_transition_max_size_exceeded`] — the transition is over
 //!   `max_state_transition_size`.
+//! - [`as_asset_lock_transaction_too_many_inputs`] — Platform's consensus
+//!   10534 rejection (the asset lock transaction has more inputs than
+//!   `max_asset_lock_transaction_inputs`).
 //! - [`needs_chain_lock_proof`] — whether a failed submit should be retried
 //!   with a ChainLock proof for the same outpoint: a stale islock, or an
-//!   InstantSend proof that made the transition too large.
+//!   InstantSend proof that made the transition too large or whose
+//!   transaction has more inputs than an InstantSend proof may carry.
+//! - [`chain_lock_proof_covers_archive_shortfall`] — whether switching proofs
+//!   saves enough archive fees to cover a reported balance shortfall.
 //! - [`submit_with_cl_height_retry`] — retry-on-10506 wrapper that bumps
 //!   `user_fee_increase` between attempts so Tenderdash's invalid-tx hash
 //!   cache (24h on mainnet/testnet) can't silently drop resubmits.
 
 use std::time::Duration;
 
-use dpp::consensus::basic::identity::InvalidAssetLockProofCoreChainHeightError;
+use dpp::consensus::basic::identity::{
+    IdentityAssetLockTransactionTooManyInputsError, InvalidAssetLockProofCoreChainHeightError,
+};
 use dpp::consensus::basic::state_transition::StateTransitionMaxSizeExceededError;
 use dpp::consensus::basic::BasicError;
+use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::dashcore::OutPoint;
+use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::prelude::AssetLockProof;
+use dpp::version::PlatformVersion;
 
 use super::put_settings::PutSettings;
 use crate::Error;
@@ -150,10 +161,29 @@ pub fn as_state_transition_max_size_exceeded(
     }
 }
 
+/// The `IdentityAssetLockTransactionTooManyInputsError` (DPP consensus code
+/// 10534) an SDK error carries, if any: Platform refused the asset lock
+/// transaction for having more inputs than `max_asset_lock_transaction_inputs`.
+///
+/// From protocol version 15 Platform applies the cap only to the transaction
+/// an InstantSend proof embeds; before it, also to the transaction Drive
+/// fetches from Core for a ChainLock proof.
+pub fn as_asset_lock_transaction_too_many_inputs(
+    error: &Error,
+) -> Option<&IdentityAssetLockTransactionTooManyInputsError> {
+    match error.consensus_error() {
+        Some(ConsensusError::BasicError(
+            BasicError::IdentityAssetLockTransactionTooManyInputsError(e),
+        )) => Some(e),
+        _ => None,
+    }
+}
+
 /// Whether a failed submit with `proof` should be retried with a ChainLock
-/// proof for the same outpoint: Platform could not verify the IS lock, or
-/// the IS proof made the transition too large and a ChainLock proof in its
-/// place brings it under the limit.
+/// proof for the same outpoint: Platform could not verify the IS lock, the
+/// IS proof made the transition too large and a ChainLock proof in its
+/// place brings it under the limit, or Platform refused the IS proof's
+/// transaction for having more inputs than the input cap.
 ///
 /// For the size case: an InstantSend proof embeds the whole funding
 /// transaction and its InstantLock, so it grows with every funding input,
@@ -163,11 +193,32 @@ pub fn as_state_transition_max_size_exceeded(
 /// with a ChainLock proof, so it is not retried: the retry waits for a
 /// ChainLock first, which would only delay the same error.
 ///
-/// Only an InstantSend `proof` qualifies: a ChainLock proof has no smaller
-/// proof to give way to, whatever the error says.
+/// For the input cap case: from protocol version 15 the cap holds only the
+/// transaction an InstantSend proof embeds, so a lock with more inputs than
+/// the cap can be consumed with a ChainLock proof. Before protocol 15 the
+/// ChainLock proof is refused with the same error, so there the retry only
+/// delays that refusal by one ChainLock wait.
+///
+/// Only an InstantSend `proof` qualifies: a ChainLock proof has no other
+/// proof kind to give way to, whatever the error says.
 pub fn needs_chain_lock_proof(error: &Error, proof: &AssetLockProof) -> bool {
     matches!(proof, AssetLockProof::Instant(_))
-        && (is_instant_lock_proof_invalid(error) || chain_lock_proof_fits(error, proof))
+        && (is_instant_lock_proof_invalid(error)
+            || chain_lock_proof_fits(error, proof)
+            || is_instant_proof_over_the_input_cap(error, proof))
+}
+
+/// Whether `error` is the input cap refusal of `proof`'s own transaction. The
+/// transaction is measured against the cap the error names, as the size
+/// case measures the proof itself, so a refusal that does not match the
+/// proof does not start a ChainLock wait.
+fn is_instant_proof_over_the_input_cap(error: &Error, proof: &AssetLockProof) -> bool {
+    let (Some(too_many_inputs), AssetLockProof::Instant(instant)) =
+        (as_asset_lock_transaction_too_many_inputs(error), proof)
+    else {
+        return false;
+    };
+    instant.transaction().input.len() > usize::from(too_many_inputs.max_inputs())
 }
 
 /// Bytes a transition sheds when it carries a ChainLock proof for the same
@@ -199,6 +250,38 @@ fn chain_lock_proof_fits(error: &Error, proof: &AssetLockProof) -> bool {
     })
 }
 
+/// Whether switching to a ChainLock proof saves enough archive fees to cover
+/// the shortfall reported for this submission. Address fee strategies can
+/// draw on outputs too, so input balances alone do not establish a shortfall.
+pub fn chain_lock_proof_covers_archive_shortfall(
+    error: &Error,
+    proof: &AssetLockProof,
+    platform_version: &PlatformVersion,
+) -> bool {
+    let AssetLockProof::Instant(instant) = proof else {
+        return false;
+    };
+    let (balance, required) = match error.consensus_error() {
+        Some(ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(e))) => {
+            (e.balance(), e.required_balance())
+        }
+        Some(ConsensusError::BasicError(
+            BasicError::IdentityAssetLockTransactionOutPointNotEnoughBalanceError(e),
+        )) if e.transaction_id() == instant.transaction().txid()
+            && e.output_index() == instant.output_index() as usize =>
+        {
+            (e.credits_left(), e.credits_required())
+        }
+        _ => return false,
+    };
+    let shortfall = required.saturating_sub(balance);
+    shortfall > 0
+        && chain_lock_proof_saving(proof).is_some_and(|bytes| {
+            archive_fee(ArchiveBytes::legacy(bytes), platform_version)
+                .is_ok_and(|saving| saving >= shortfall)
+        })
+}
+
 /// The proof's length in a serialized state transition, as DPP measures it.
 fn encoded_len(proof: &AssetLockProof) -> Option<u64> {
     proof
@@ -213,8 +296,8 @@ fn encoded_len(proof: &AssetLockProof) -> Option<u64> {
 /// Each retry bumps `settings.user_fee_increase` so the resubmitted ST
 /// hashes differently — Tenderdash caches rejected ST hashes for ~24h
 /// on mainnet/testnet (`keep-invalid-txs-in-cache = true`), so an
-/// identical-bytes resubmit would be silently dropped before reaching
-/// Platform's CheckTx.
+/// identical-bytes resubmit would get the cached CheckTx rejection back
+/// without reaching Platform's CheckTx again.
 ///
 /// **Retry scope.** This wrapper retries ONLY consensus code 10506
 /// (CL-height-too-low). Every other `Error` — including
@@ -304,6 +387,18 @@ where
                     );
                     return Err(e);
                 }
+                let Some(bumped) = bump_user_fee_increase(settings.unwrap_or_default()) else {
+                    tracing::error!(
+                        "Platform rejected ChainLock proof: CL height too low \
+                         (proof claimed height={}, Platform tip={}, attempt {}); \
+                         user_fee_increase is already at its maximum, so a retry would \
+                         resubmit the same bytes; surfacing error",
+                        detail.proof_core_chain_locked_height(),
+                        detail.current_core_chain_locked_height(),
+                        attempt,
+                    );
+                    return Err(e);
+                };
                 let sleep_for = remaining.min(CL_HEIGHT_RETRY_DELAY);
                 tracing::warn!(
                     "Platform rejected ChainLock proof: CL height too low \
@@ -316,7 +411,7 @@ where
                     elapsed.as_secs(),
                     sleep_for.as_secs(),
                 );
-                settings = Some(bump_user_fee_increase(settings.unwrap_or_default()));
+                settings = Some(bumped);
                 rs_dapi_client::transport::sleep(sleep_for).await;
             }
         }
@@ -338,10 +433,10 @@ fn retry_clock() -> impl Fn() -> Duration {
     move || Duration::from_secs_f64((js_sys::Date::now() - started).max(0.0) / 1000.0)
 }
 
-/// Bump `user_fee_increase` by 1 (saturating at `u16::MAX`).
-fn bump_user_fee_increase(mut settings: PutSettings) -> PutSettings {
-    settings.user_fee_increase = Some(settings.user_fee_increase.unwrap_or(0).saturating_add(1));
-    settings
+/// Bump `user_fee_increase` by 1; `None` when it is already at `u16::MAX`.
+fn bump_user_fee_increase(mut settings: PutSettings) -> Option<PutSettings> {
+    settings.user_fee_increase = Some(settings.user_fee_increase.unwrap_or(0).checked_add(1)?);
+    Some(settings)
 }
 
 #[cfg(test)]
@@ -467,6 +562,36 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn should_stop_retrying_once_the_fee_increase_cannot_rise() {
+        use std::sync::{Arc, Mutex};
+
+        let seen: Arc<Mutex<Vec<Option<u16>>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_by_submit = seen.clone();
+        let settings = PutSettings {
+            user_fee_increase: Some(u16::MAX - 1),
+            ..Default::default()
+        };
+        let result = submit_with_cl_height_retry(Some(settings), move |settings| {
+            let seen = seen_by_submit.clone();
+            async move {
+                seen.lock()
+                    .unwrap()
+                    .push(settings.and_then(|s| s.user_fee_increase));
+                Err::<(), _>(fabricate_cl_height_too_low_error())
+            }
+        })
+        .await;
+
+        let error = result.expect_err("the rejection is surfaced");
+        assert!(as_asset_lock_proof_cl_height_too_low(&error).is_some());
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [Some(u16::MAX - 1), Some(u16::MAX)],
+            "the same bytes must not be submitted twice"
+        );
+    }
+
     /// A 10506 that arrives inside the exhausted-address-retry envelope is
     /// still a 10506: the retry bumps the fee and resubmits instead of
     /// surfacing the error on the first attempt.
@@ -508,7 +633,6 @@ mod asset_lock_already_consumed_tests {
     use crate::error::StateTransitionBroadcastError;
     use dpp::consensus::basic::identity::IdentityAssetLockTransactionOutPointAlreadyConsumedError;
     use dpp::consensus::basic::UnsupportedProtocolVersionError;
-    use dpp::dashcore::hashes::Hash;
     use dpp::dashcore::Txid;
     use dpp::ProtocolError;
 
@@ -586,10 +710,15 @@ mod asset_lock_already_consumed_tests {
 
 #[cfg(test)]
 mod chain_lock_fallback_tests {
+    use dpp::consensus::basic::identity::IdentityAssetLockTransactionOutPointNotEnoughBalanceError;
+    use dpp::consensus::basic::identity::IdentityAssetLockTransactionTooManyInputsError;
     use dpp::consensus::basic::state_transition::StateTransitionMaxSizeExceededError;
+    use dpp::consensus::state::address_funds::AddressesNotEnoughFundsError;
+    use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
     use dpp::consensus::ConsensusError;
     use dpp::dashcore::{InstantLock, ScriptBuf, Transaction, TxIn};
     use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
+    use dpp::prelude::Identifier;
 
     use super::*;
 
@@ -625,6 +754,80 @@ mod chain_lock_fallback_tests {
             core_chain_locked_height: 100,
             out_point: OutPoint::from([11u8; 36]),
         })
+    }
+
+    fn insufficient_balance(balance: u64, required: u64) -> Error {
+        ConsensusError::from(IdentityInsufficientBalanceError::new(
+            Identifier::default(),
+            balance,
+            required,
+        ))
+        .into()
+    }
+
+    #[test]
+    fn should_retry_only_when_the_smaller_proof_covers_the_archive_shortfall() {
+        let proof = instant_proof(50);
+        let pv = PlatformVersion::latest();
+        let saving = archive_fee(
+            ArchiveBytes::legacy(chain_lock_proof_saving(&proof).unwrap()),
+            pv,
+        )
+        .unwrap();
+        let balance = 500_000_000;
+        let retry = |required| {
+            chain_lock_proof_covers_archive_shortfall(
+                &insufficient_balance(balance, required),
+                &proof,
+                pv,
+            )
+        };
+        assert!(retry(balance + saving));
+        assert!(retry(balance + 1));
+        assert!(!retry(balance + saving + 1));
+        assert!(!retry(balance));
+        assert!(!retry(balance - 1));
+    }
+
+    #[test]
+    fn should_not_retry_without_an_archive_saving_or_a_structured_shortfall() {
+        let proof = instant_proof(50);
+        let error = insufficient_balance(1, 2);
+        let latest = PlatformVersion::latest();
+        let retry = chain_lock_proof_covers_archive_shortfall;
+        assert!(!retry(&error, &proof, PlatformVersion::get(15).unwrap()));
+        assert!(!retry(&error, &chain_proof(), latest));
+        assert!(!retry(&Error::Generic(error.to_string()), &proof, latest));
+        let addresses =
+            ConsensusError::from(AddressesNotEnoughFundsError::new(Default::default(), 2));
+        assert!(!retry(&addresses.into(), &proof, latest));
+        let mut unknown = latest.clone();
+        unknown.dpp.methods.archive_fee = Some(99);
+        assert!(!retry(&error, &proof, &unknown));
+    }
+
+    #[test]
+    fn should_match_an_archive_shortfall_only_for_the_submitted_outpoint() {
+        let proof = instant_proof(50);
+        let txid = proof.transaction().unwrap().txid();
+        let retry = |index| {
+            let error = ConsensusError::from(
+                IdentityAssetLockTransactionOutPointNotEnoughBalanceError::new(
+                    txid,
+                    index,
+                    100_000_000,
+                    67_499_999,
+                    67_500_000,
+                ),
+            );
+            chain_lock_proof_covers_archive_shortfall(
+                &error.into(),
+                &proof,
+                PlatformVersion::latest(),
+            )
+        };
+        assert!(retry(0));
+        assert!(!retry(1));
     }
 
     /// The SDK's pre-broadcast refusal of a transition of `actual_size_bytes`.
@@ -719,6 +922,63 @@ mod chain_lock_fallback_tests {
 
         assert!(needs_chain_lock_proof(&stale_islock, &instant_proof(1)));
         assert!(!needs_chain_lock_proof(&stale_islock, &chain_proof()));
+    }
+
+    /// Platform's refusal of an asset lock transaction with more inputs than
+    /// `max_inputs` (consensus 10534).
+    fn too_many_inputs_error(actual_inputs: u16, max_inputs: u16) -> Error {
+        ConsensusError::from(IdentityAssetLockTransactionTooManyInputsError::new(
+            actual_inputs,
+            max_inputs,
+        ))
+        .into()
+    }
+
+    /// From protocol 15 the input cap holds only the transaction an InstantSend
+    /// proof embeds, so a lock of more inputs than the cap that still fits the
+    /// size limit is consumed with a ChainLock proof for the same outpoint.
+    #[test]
+    fn should_retry_an_instant_proof_refused_for_too_many_inputs_with_a_chain_lock_proof() {
+        assert!(needs_chain_lock_proof(
+            &too_many_inputs_error(101, 100),
+            &instant_proof(101)
+        ));
+    }
+
+    /// The proof's transaction is measured against the cap the refusal names,
+    /// not a cap the SDK assumes, so the retry does not depend on the protocol
+    /// version the SDK runs at.
+    #[test]
+    fn should_measure_the_proofs_transaction_against_the_cap_the_refusal_names() {
+        assert!(needs_chain_lock_proof(
+            &too_many_inputs_error(51, 50),
+            &instant_proof(51)
+        ));
+        assert!(!needs_chain_lock_proof(
+            &too_many_inputs_error(51, 50),
+            &instant_proof(50)
+        ));
+    }
+
+    /// The refusal is checked against the proof's own transaction: a 10534 for
+    /// a proof whose transaction is within the cap it names is not about that
+    /// proof, and waiting for a ChainLock would not change it.
+    #[test]
+    fn should_not_retry_a_too_many_inputs_refusal_of_a_proof_within_the_cap() {
+        assert!(!needs_chain_lock_proof(
+            &too_many_inputs_error(101, 100),
+            &instant_proof(100)
+        ));
+    }
+
+    /// Before protocol 15 a ChainLock proof is held to the cap too, and it has no
+    /// smaller proof to give way to: the refusal is surfaced, not retried.
+    #[test]
+    fn should_not_retry_a_chain_proof_refused_for_too_many_inputs() {
+        assert!(!needs_chain_lock_proof(
+            &too_many_inputs_error(101, 100),
+            &chain_proof()
+        ));
     }
 
     #[test]

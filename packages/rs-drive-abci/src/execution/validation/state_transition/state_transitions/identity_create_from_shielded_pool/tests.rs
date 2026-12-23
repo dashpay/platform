@@ -21,6 +21,11 @@
 //! shielded transition (the shielded `OperationType` build handlers are commented out in
 //! `strategy.rs`).
 
+use super::state::v2::IdentityCreateFromShieldedPoolStateTransitionStateValidationV2;
+use dpp::fee::archive_fee::ArchiveBytes;
+use dpp::fee::fee_result::FeeResult;
+use crate::execution::types::execution_operation::ValidationOperation;
+use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContextMethodsV0;
 use super::state::v0::IdentityCreateFromShieldedPoolStateTransitionStateValidationV0;
 use super::transform_into_action::v0::IdentityCreateFromShieldedPoolStateTransitionTransformIntoActionValidationV0;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
@@ -470,13 +475,27 @@ fn validate_state_returns_unshield_fallback_on_duplicate_key_hash() {
 /// `execute_event` path (the prior conservation test bypassed it by applying converter ops directly).
 #[test]
 fn failure_path_charge_executes_through_execute_event() {
+    fallback_charge(PlatformVersion::latest(), 0, DENOMINATION);
+}
+
+#[test]
+fn should_book_archive_before_capping_the_shielded_fallback_penalty() {
+    let pv = PlatformVersion::latest();
+    let base = fallback_charge(pv, 0, DENOMINATION);
+    let bytes = 15000;
+    let archive = bytes * 6750;
+    assert_eq!(fallback_charge(pv, bytes, DENOMINATION), base + archive);
+    let floor = dpp::shielded::compute_shielded_identity_create_fee(2, 1, pv).unwrap() + archive;
+    assert!(base + archive < floor);
+    assert_eq!(fallback_charge(pv, bytes, floor), floor);
+}
+
+fn fallback_charge(platform_version: &PlatformVersion, bytes: u64, denomination: u64) -> u64 {
     use crate::execution::validation::state_transition::state_transitions::shielded_common::read_pool_total_balance;
     use crate::platform_types::event_execution_result::EventExecutionResult;
     use dpp::block::epoch::Epoch;
-    use dpp::fee::default_costs::CachedEpochIndexFeeVersions;
     use dpp::identity::accessors::IdentitySettersV0;
 
-    let platform_version = PlatformVersion::latest();
     let platform = setup_platform();
     let block_info = BlockInfo::default();
     let seed = DENOMINATION * 10;
@@ -527,10 +546,23 @@ fn failure_path_charge_executes_through_execute_event() {
     });
 
     // Run validate_state to obtain the real fallback UnshieldAction + the collision errors.
-    let st = transition(vec![dup_key], vec![action(30), action(31)]);
+    let mut st = transition(vec![dup_key], vec![action(30), action(31)]);
+    let IdentityCreateFromShieldedPoolTransition::V0(v0) = &mut st;
+    v0.denomination = denomination;
     let mut execution_context =
         StateTransitionExecutionContext::default_for_platform_version(platform_version)
             .expect("execution context");
+    execution_context.set_archive_bytes(ArchiveBytes {
+        tx_bytes: bytes,
+        declared_witness_bytes: 0,
+    });
+    if denomination < DENOMINATION {
+        // The operation cost puts the penalty just over the cap after archive pricing.
+        execution_context.add_operation(ValidationOperation::PrecalculatedOperation(FeeResult {
+            processing_fee: denomination - bytes * 6750 - 1,
+            ..Default::default()
+        }));
+    }
     let success_action =
         build_success_action(&platform, &st, &mut execution_context, platform_version);
     let platform_state = platform.state.load();
@@ -541,8 +573,9 @@ fn failure_path_charge_executes_through_execute_event() {
         core_rpc: &platform.core_rpc,
     };
     let result = st
-        .validate_state_v0(
+        .validate_state_v2(
             &platform_ref,
+            &block_info,
             success_action,
             &mut execution_context,
             None,
@@ -568,7 +601,6 @@ fn failure_path_charge_executes_through_execute_event() {
         .expect("create execution event");
 
     let transaction = platform.drive.grove.start_transaction();
-    let fee_versions = CachedEpochIndexFeeVersions::new();
     let exec_result = platform
         .platform
         .execute_event(
@@ -579,13 +611,19 @@ fn failure_path_charge_executes_through_execute_event() {
             None,
             &mut 0,
             platform_version,
-            &fee_versions,
         )
         .expect("execute_event should not error");
 
     // THE FIX: the charge executes (`UnsuccessfulPaidExecution`), NOT `UnpaidConsensusExecutionError`.
     let booked_fee = match exec_result {
         EventExecutionResult::UnsuccessfulPaidExecution(_, fee_result, _) => {
+            assert_eq!(fee_result.archive_fee, bytes * 6750);
+            if denomination == fee_result.total_base_fee() {
+                assert_eq!(
+                    fee_result.processing_fee,
+                    denomination - fee_result.archive_fee - fee_result.storage_fee
+                );
+            }
             fee_result.total_base_fee()
         }
         other => panic!(
@@ -610,9 +648,17 @@ fn failure_path_charge_executes_through_execute_event() {
     .expect("read pool balance");
     assert_eq!(
         pool_after,
-        seed - DENOMINATION,
+        seed - denomination,
         "the pool must be debited by the full denomination when the fallback charge executes"
     );
+    let credited = platform
+        .drive
+        .fetch_balance_and_nonce(&FALLBACK_ADDRESS, Some(&transaction), platform_version)
+        .unwrap()
+        .unwrap_or_default()
+        .1;
+    assert_eq!(credited, denomination - booked_fee);
+    booked_fee
 }
 
 /// BLOCKING regression for the 2026-06-10 devnet paloma chain halt (height 788): CheckTx fee
@@ -635,7 +681,6 @@ fn check_tx_fee_estimation_does_not_mutate_committed_state() {
     use crate::platform_types::platform_state::PlatformStateV0Methods;
     use crate::test::helpers::state_mutation_guard::assert_committed_root_hash_unchanged;
     use dpp::block::epoch::Epoch;
-    use dpp::fee::default_costs::CachedEpochIndexFeeVersions;
     use drive::util::batch::drive_op_batch::ShieldedPoolOperationType;
     use drive::util::batch::DriveOperation;
 
@@ -711,7 +756,6 @@ fn check_tx_fee_estimation_does_not_mutate_committed_state() {
     // Run the EXACT CheckTx estimation call (transaction = None, apply = false) and assert the
     // committed root hash is byte-identical: a single eager write in any converter arm trips this.
     let platform_state = platform.state.load();
-    let fee_versions = CachedEpochIndexFeeVersions::new();
     let fee_result = assert_committed_root_hash_unchanged(
         &platform.drive,
         platform_version,
@@ -722,7 +766,6 @@ fn check_tx_fee_estimation_does_not_mutate_committed_state() {
                 platform_state.last_block_info(),
                 None,
                 platform_version,
-                &fee_versions,
             )
         },
     )
@@ -802,7 +845,7 @@ fn converter_ops_preserve_sum_tree_credit_conservation() {
         .into_high_level_drive_operations(&Epoch::new(0).unwrap(), platform_version)
         .expect("converter ops");
     drive
-        .apply_drive_operations(ops, true, &block_info, None, platform_version, None)
+        .apply_drive_operations(ops, true, &block_info, None, platform_version)
         .expect("apply converter ops");
 
     // The end-of-block conservation invariant must still hold — this FAILS (off by `denomination`)
@@ -940,7 +983,7 @@ fn failure_path_unshield_converter_ops_preserve_sum_tree_credit_conservation() {
         .into_high_level_drive_operations(&Epoch::new(0).unwrap(), platform_version)
         .expect("converter ops");
     drive
-        .apply_drive_operations(ops, true, &block_info, None, platform_version, None)
+        .apply_drive_operations(ops, true, &block_info, None, platform_version)
         .expect("apply converter ops");
 
     // Book the penalty into the storage fee (Pools) tree — the end-of-block reconciliation the
@@ -985,7 +1028,6 @@ fn executed_transition_result_proof_roundtrips() {
     use crate::execution::types::execution_event::ExecutionEvent;
     use crate::platform_types::event_execution_result::EventExecutionResult;
     use dpp::block::epoch::Epoch;
-    use dpp::fee::default_costs::CachedEpochIndexFeeVersions;
     use dpp::state_transition::identity_create_from_shielded_pool_transition::accessors::IdentityCreateFromShieldedPoolTransitionAccessorsV0;
     use dpp::state_transition::proof_result::StateTransitionProofResult;
     use dpp::state_transition::StateTransition;
@@ -1038,7 +1080,6 @@ fn executed_transition_result_proof_roundtrips() {
     .expect("create execution event");
 
     let transaction = platform.drive.grove.start_transaction();
-    let fee_versions = CachedEpochIndexFeeVersions::new();
     let exec_result = platform
         .platform
         .execute_event(
@@ -1049,7 +1090,6 @@ fn executed_transition_result_proof_roundtrips() {
             None,
             &mut 0,
             platform_version,
-            &fee_versions,
         )
         .expect("execute_event should not error");
     assert_matches!(
@@ -1090,22 +1130,54 @@ fn executed_transition_result_proof_roundtrips() {
     );
     assert_ne!(root_hash, [0u8; 32], "root hash should not be zeroed");
 
-    let StateTransitionProofResult::VerifiedIdentityWithShieldedNullifiers(identity, statuses) =
-        result
+    // From protocol version 16 the proof holds the keys the create names, returned as those
+    // rather than as the whole identity
+    let StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(
+        created,
+        statuses,
+    ) = result
     else {
-        panic!("expected VerifiedIdentityWithShieldedNullifiers, got {result:?}");
+        panic!("expected the created identity's keys with its nullifiers, got {result:?}");
     };
 
     assert_eq!(
-        identity.id(),
-        expected_identity_id,
+        created.id, expected_identity_id,
         "the proven identity must be the one derived from the published nullifiers"
     );
     assert_eq!(
-        identity.public_keys().len(),
+        created.loaded_public_keys.len(),
         1,
         "the proven identity must hold exactly the transition's declared key"
     );
+
+    // A producer before protocol version 16 proves every key the identity holds, and its
+    // proof of the same create is still read as the whole identity
+    let before = PlatformVersion::get(15).expect("expected protocol version 15");
+    let whole_proof = platform
+        .drive
+        .prove_state_transition(&transition, None, before)
+        .expect("expected to generate the result proof")
+        .into_data()
+        .expect("expected proof data, not an error");
+    let (_, whole) = Drive::verify_state_transition_was_executed_with_proof_for_query_version(
+        &transition,
+        &block_info,
+        &whole_proof,
+        &|_| Ok(None),
+        before,
+        platform_version,
+    )
+    .expect("the older producer's proof must verify");
+    let StateTransitionProofResult::VerifiedIdentityWithShieldedNullifiers(
+        identity,
+        whole_statuses,
+    ) = whole.into_result()
+    else {
+        panic!("expected the whole identity from the older producer");
+    };
+    assert_eq!(identity.id(), expected_identity_id);
+    assert_eq!(identity.public_keys(), &created.loaded_public_keys);
+    assert_eq!(whole_statuses, statuses);
 
     assert_eq!(
         statuses.len(),
@@ -1122,7 +1194,7 @@ fn executed_transition_result_proof_roundtrips() {
     }
 }
 
-/// `validate_shielded_proof` v1 refuses a key bound to a contract group before it verifies
+/// `validate_shielded_proof` v1 and v2 refuse a key bound to a contract group before they verify
 /// proofs of possession or the bundle, and before the Orchard sighash preimage is built.
 #[test]
 fn should_refuse_a_key_bound_to_a_contract_group_before_verifying_the_proof() {
@@ -1166,7 +1238,7 @@ fn should_refuse_a_key_bound_to_a_contract_group_before_verifying_the_proof() {
     );
 }
 
-/// `validate_shielded_proof` v1 refuses a key that carries a budget or an expiry before the
+/// `validate_shielded_proof` v1 and v2 refuse a key that carries a budget or an expiry before the
 /// Orchard sighash preimage is built: the preimage lists the key fields it binds, the limits are
 /// not among them, and when every key is hash based there is no proof of possession that would
 /// bind them instead. A version 1 key without limits holds nothing the preimage misses, so it is
@@ -1297,9 +1369,14 @@ fn should_refuse_a_hash_key_of_the_wrong_size_before_verifying_the_proof() {
 
     // A 20 byte hash key gets past the check, and so does a key of the wrong size at protocol
     // version 13, which does not check the size of a hash key's data: the transition fails
-    // later, on the placeholder proof of possession of its master key.
+    // later, on the placeholder proof of possession of its master key. The 20 byte key runs at
+    // protocol version 15, the last that lets an ECDSA_HASH160 key be added; from 16 it is
+    // refused as a key of a classical type.
     for (data_len, version) in [
-        (20, PlatformVersion::latest()),
+        (
+            20,
+            PlatformVersion::get(15).expect("expected protocol version 15"),
+        ),
         (
             19,
             PlatformVersion::get(13).expect("expected protocol version 13"),

@@ -24,13 +24,15 @@ mod tests {
     use drive_abci::rpc::core::MockCoreRPCLike;
     use drive_abci::test::helpers::setup::TestPlatformBuilder;
     use drive_abci::test::helpers::withdrawals::untied_withdrawal_transaction_bytes;
+    use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
     use platform_version::version::PlatformVersion;
     use std::sync::Arc;
     use tenderdash_abci::proto::abci::response_process_proposal::ProposalStatus;
     use tenderdash_abci::proto::abci::response_verify_vote_extension::VerifyStatus;
     use tenderdash_abci::proto::abci::{
         CommitInfo, ExtendVoteExtension, RequestExtendVote, RequestFinalizeBlock,
-        RequestProcessProposal, RequestVerifyVoteExtension,
+        RequestPrepareProposal, RequestProcessProposal, RequestVerifyVoteExtension,
+        ResponseProcessProposal,
     };
     use tenderdash_abci::proto::google::protobuf::Timestamp;
     use tenderdash_abci::proto::types::{
@@ -112,7 +114,6 @@ mod tests {
                 &BlockInfo::default(),
                 Some(&transaction),
                 platform_version,
-                None,
             )
             .expect("expected to apply the enqueue operations");
         platform
@@ -148,6 +149,9 @@ mod tests {
         let proposer = outcome.proposers[round as usize].pro_tx_hash();
 
         RequestProcessProposal {
+            witnesses: vec![],
+            witnesses_omitted: false,
+            witness_part_set_header: None,
             txs: vec![],
             proposed_last_commit: None,
             misbehavior: vec![],
@@ -207,6 +211,7 @@ mod tests {
             height: proposal.height,
             round: proposal.round,
             block: Some(Block {
+                witness_part_set_header: None,
                 header: Some(Header {
                     version: proposal.version,
                     chain_id: CHAIN_ID.to_string(),
@@ -271,13 +276,17 @@ mod tests {
         extend_vote(outcome, proposal)
     }
 
-    /// Processes `proposal`, which this node must reject
-    fn reject(outcome: &ChainExecutionOutcome, proposal: &RequestProcessProposal) {
+    /// Processes `proposal` and returns the rejection response.
+    fn reject(
+        outcome: &ChainExecutionOutcome,
+        proposal: &RequestProcessProposal,
+    ) -> ResponseProcessProposal {
         let response = outcome
             .abci_app
             .process_proposal(proposal.clone())
             .expect("expected to process the proposal");
         assert_eq!(response.status, ProposalStatus::Reject as i32);
+        response
     }
 
     /// Another validator's precommit for `proposal`, carrying `vote_extensions`
@@ -359,9 +368,8 @@ mod tests {
         );
     }
 
-    /// A proposal this node rejects is not kept, even though its block execution context replaced
-    /// the accepted round's: a vote for it is rejected, and votes for the accepted round are still
-    /// verified.
+    /// Rejection after execution clears the speculative block context and transaction. The node
+    /// rejects votes for that proposal and still verifies votes for the accepted round.
     #[tokio::test]
     async fn should_not_verify_votes_against_a_rejected_proposal() {
         let mut platform = TestPlatformBuilder::new()
@@ -378,23 +386,19 @@ mod tests {
         rejected_round_1.txs = vec![vec![0u8; 10]];
 
         let round_0_extensions = accept(&outcome, &round_0);
-        reject(&outcome, &rejected_round_1);
+        let response = reject(&outcome, &rejected_round_1);
 
-        // The rejected proposal was executed, and its context replaced the accepted round's
-        let rejected_extensions: Vec<ExtendVoteExtension> = outcome
-            .abci_app
-            .block_execution_context
-            .read()
-            .unwrap()
-            .as_ref()
-            .expect("the rejected proposal left its block execution context")
-            .unsigned_withdrawal_transactions()
-            .into();
-
+        assert_ne!(
+            response.app_hash,
+            vec![0u8; 32],
+            "round 1 must be rejected after execution"
+        );
+        assert_eq!(block_execution_context_round(&outcome), None);
+        assert!(outcome.abci_app.transaction.read().unwrap().is_none());
         assert_eq!(
-            rejected_extensions.len(),
+            round_0_extensions.len(),
             1,
-            "test premise: the rejected proposal built a withdrawal transaction"
+            "test premise: the accepted proposal built a withdrawal transaction"
         );
         assert!(
             !signs(&outcome, &rejected_round_1),
@@ -402,9 +406,14 @@ mod tests {
         );
 
         assert_eq!(
-            verify(&outcome, &rejected_round_1, rejected_extensions),
+            verify(&outcome, &rejected_round_1, round_0_extensions.clone()),
             VerifyStatus::Reject as i32,
-            "a vote for a rejected proposal must be rejected"
+            "a vote for a rejected proposal carrying the accepted round's extensions must be rejected"
+        );
+        assert_eq!(
+            verify(&outcome, &rejected_round_1, vec![]),
+            VerifyStatus::Reject as i32,
+            "a vote for a rejected proposal without extensions must be rejected"
         );
         assert_eq!(
             verify(&outcome, &round_0, round_0_extensions),
@@ -538,17 +547,20 @@ mod tests {
         assert_eq!(response.status, ProposalStatus::Accept as i32);
         let round_0_app_hash = response.app_hash;
 
-        reject(outcome, &refused_round_1);
+        let response = reject(outcome, &refused_round_1);
 
-        let expected_context_round = match refusal {
-            Refusal::BeforeExecution => None,
-            Refusal::AfterExecution => Some(1),
-        };
+        match refusal {
+            Refusal::BeforeExecution => assert_eq!(response.app_hash, vec![0u8; 32]),
+            Refusal::AfterExecution => assert_ne!(response.app_hash, vec![0u8; 32]),
+        }
         assert_eq!(
             block_execution_context_round(outcome),
-            expected_context_round,
-            "test premise: the {refusal:?} refusal left the round 0 block without its block \
-             execution context"
+            None,
+            "the {refusal:?} refusal must clear the block execution context"
+        );
+        assert!(
+            outcome.abci_app.transaction.read().unwrap().is_none(),
+            "the {refusal:?} refusal must drop the speculative transaction"
         );
 
         (round_0, round_0_app_hash)
@@ -556,9 +568,8 @@ mod tests {
 
     /// Tenderdash keeps the round state of the block it accepted when this node refuses a later
     /// round's proposal, so it commits that block without asking this node to process it again.
-    /// The refused proposal has meanwhile replaced the accepted block's transaction and dropped
-    /// or replaced its block execution context, and the block must still be committed with the
-    /// app hash it was accepted with.
+    /// The refusal clears the speculative transaction and block execution context. Finalization
+    /// must re-execute the accepted block and commit it with its accepted app hash.
     async fn should_finalize_the_round_0_block_after_round_1_is_refused(refusal: Refusal) {
         let mut platform = TestPlatformBuilder::new()
             .with_config(config())
@@ -600,6 +611,96 @@ mod tests {
     async fn should_finalize_a_block_accepted_in_an_earlier_round_after_a_later_proposal_was_refused_after_execution(
     ) {
         should_finalize_the_round_0_block_after_round_1_is_refused(Refusal::AfterExecution).await;
+    }
+
+    /// Lock in the activation version for the next epoch, then lose the prepared
+    /// proposal to a refused round. Finalization must reconstruct its record.
+    #[tokio::test]
+    async fn should_rebuild_the_activating_consensus_params_when_finalizing_an_earlier_round() {
+        let mut config = config();
+        config.execution.epoch_time_length_s = 9;
+        let mut platform = TestPlatformBuilder::new()
+            .with_config(config.clone())
+            .build_with_mock_rpc();
+        let outcome = run_chain_for_strategy(
+            &mut platform,
+            2,
+            strategy(),
+            config,
+            15,
+            &mut None,
+            &mut None,
+        )
+        .await;
+        let app = &outcome.abci_app;
+        let version = &TEST_PLATFORM_V8;
+        let mut state = app.platform.state.load().as_ref().clone();
+        let core_height = state.last_committed_core_height();
+        state.set_next_epoch_protocol_version(version.protocol_version);
+        app.platform.state.store(Arc::new(state));
+        let mut round_0 = proposal(&outcome, 0, core_height, ROUND_0_BLOCK);
+        let height = round_0.height as u64;
+        assert!(!app
+            .platform
+            .state
+            .load()
+            .split_form_active_at_height(height)
+            .unwrap());
+        let prepared = app
+            .prepare_proposal(RequestPrepareProposal {
+                height: round_0.height,
+                time: round_0.time,
+                max_tx_bytes: 40_000,
+                core_chain_locked_height: core_height,
+                proposer_pro_tx_hash: round_0.proposer_pro_tx_hash.clone(),
+                proposed_app_version: round_0.proposed_app_version,
+                version: Some(Consensus { block: 0, app: 0 }),
+                quorum_hash: round_0.quorum_hash.clone(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(prepared.app_version, u64::from(version.protocol_version));
+        let expected = prepared.consensus_param_updates.unwrap();
+        assert_eq!(expected.version.unwrap().consensus_version, 3);
+        assert_eq!(
+            app.block_execution_context
+                .read()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .consensus_params_record(),
+            Some(&expected)
+        );
+
+        round_0.version.as_mut().unwrap().app = prepared.app_version;
+        if let Some(lock) = prepared.core_chain_lock_update {
+            round_0.core_chain_locked_height = lock.core_block_height;
+            round_0.core_chain_lock_update = Some(lock);
+        }
+        let accepted = app.process_proposal(round_0.clone()).unwrap();
+        assert_eq!(accepted.status, ProposalStatus::Accept as i32);
+        assert_eq!(accepted.consensus_param_updates.as_ref(), Some(&expected));
+        let refused = proposal(&outcome, 1, core_height, ROUND_1_BLOCK);
+        reject(&outcome, &refused);
+        assert_eq!(block_execution_context_round(&outcome), None);
+        assert!(app
+            .platform
+            .fetch_consensus_params(None, version)
+            .unwrap()
+            .is_none());
+
+        app.finalize_block(finalize_request(&round_0, accepted.app_hash))
+            .unwrap();
+        assert_eq!(
+            app.platform.fetch_consensus_params(None, version).unwrap(),
+            Some(expected)
+        );
+        assert!(app
+            .platform
+            .state
+            .load()
+            .split_form_active_at_height(height + 1)
+            .unwrap());
     }
 
     /// Finalizing a block this node no longer holds the execution of does not trust the app

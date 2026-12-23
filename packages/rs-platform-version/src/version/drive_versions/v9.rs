@@ -94,6 +94,7 @@ pub const DRIVE_VERSION_V9: DriveVersion = DriveVersion {
             prove_elements: 0,
             prove_multiple_state_transition_results: 0,
             prove_state_transition: 1, // changed in v9: a document batch proof carries the owner's balance (verify v1)
+            prove_batch_state_transition: None,
         },
         balances: DriveBalancesMethodVersions {
             add_to_system_credits: 0,
@@ -124,6 +125,8 @@ pub const DRIVE_VERSION_V9: DriveVersion = DriveVersion {
             estimation_costs: DriveSystemEstimationCostsMethodVersions {
                 for_total_system_credits_update: 0,
             },
+            fetch_core_fork_activation_height: None,
+            store_core_fork_activation_height: None,
         },
         operations: DriveOperationsMethodVersion {
             rollback_transaction: 0,
@@ -147,6 +150,8 @@ pub const DRIVE_VERSION_V9: DriveVersion = DriveVersion {
             fetch_platform_state_entries_bytes: 0,
             store_platform_state_entry_bytes: 0,
             delete_platform_state_entry: 0,
+            store_consensus_params_bytes: 0,
+            fetch_consensus_params_bytes: 0,
         },
         fetch: DriveFetchMethodVersions { fetch_elements: 0 },
         prefunded_specialized_balances: DrivePrefundedSpecializedMethodVersions {

@@ -3,8 +3,9 @@
 //! formulas), split by index into the layers an index shares with others
 //! and the layers only it uses; the processing (the fixed charges of a
 //! signed batch, exact, and the work of the writes, estimated for a given
-//! number of stored documents); what the contract adds (action fees, a
-//! token cost, a contest's vote fund); and what a delete refunds.
+//! number of stored documents); the archive fee for a signed legacy batch;
+//! what the contract adds (action fees, a token cost, a contest's vote fund);
+//! and what a delete refunds.
 //!
 //! Two scenarios bound the storage: every index value new (the first
 //! document with these values creates their trees) and every value already
@@ -13,10 +14,12 @@
 //!
 //! The storage is held to real inserts by `tests::should_price_what_drive_charges`.
 
+mod archive;
 mod document;
 mod grove_costs;
 mod writes;
 
+pub use archive::{document_type_create_cost_with_archive, DocumentCreateCostWithArchive};
 #[cfg(feature = "server")]
 pub(crate) use document::value_of;
 pub use document::{sized_document, FieldChoice, FieldSize};
@@ -28,6 +31,7 @@ use crate::drive::document::expiration::pricing::{
 };
 use crate::drive::document::layout::LayoutRole;
 use crate::drive::document::sdk_value::{map, number, text, texts};
+use crate::drive::document::uses_current_document_history_layout;
 use crate::error::drive::DriveError;
 use crate::error::Error;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -246,11 +250,19 @@ impl DocumentCreateCost {
         total
     }
 
-    /// The credits the create costs in fees and action fees, without a
-    /// token cost or a contest fund.
+    /// Storage, processing, and action fees.
     pub fn total_credits(&self) -> Scenarios {
+        self.total_credits_with_archive(None)
+    }
+
+    fn total_credits_with_archive(&self, archive_credits: Option<Credits>) -> Scenarios {
         let mut total = self.storage_credits;
         total.add(self.processing_credits());
+        let archive_credits = archive_credits.unwrap_or_default();
+        total.add(Scenarios {
+            new_values: archive_credits,
+            known_values: archive_credits,
+        });
         for charge in &self.contract_charges {
             if let ContractCharge::ActionFee { charged, .. } = charge {
                 let credits = charged.owner.saturating_add(charged.moderators);
@@ -272,7 +284,13 @@ impl DocumentCreateCost {
 /// document with a `ttl` pays for its bytes by its lifetime, carries no flags
 /// (so nothing is refunded) and prepays its deletion. The storage is an
 /// uncontested create's: a value that starts a contest is stored in the
-/// contest's vote poll until it ends, which this does not price.
+/// contest's vote poll until it ends, which this does not price. A signing key
+/// type that does not exist at `platform_version` (an ECDSA_P384 key before
+/// protocol version 16, say) is refused: no such key can sign there.
+///
+/// It builds no batch, so it leaves out the archive fee and, from protocol
+/// version 16, the hash of the batch's signable bytes:
+/// [`document_type_create_cost_with_archive`] prices both.
 pub fn document_create_cost(
     contract: &DataContract,
     document_type: DocumentTypeRef,
@@ -281,6 +299,15 @@ pub fn document_create_cost(
     platform_version: &PlatformVersion,
 ) -> Result<DocumentCreateCost, Error> {
     check_mirrored_method_versions(platform_version)?;
+    let key_type = assumptions.signature_key_type;
+    if key_type.initial_protocol_version() > platform_version.protocol_version {
+        return Err(Error::Drive(DriveError::InvalidInput(format!(
+            "a {key_type} key exists from protocol version {}, so it signs nothing at protocol \
+             version {}",
+            key_type.initial_protocol_version(),
+            platform_version.protocol_version
+        ))));
+    }
     let fee_version = &platform_version.fee_version;
     // A document with a `ttl` pays for its bytes by the lifetime it has
     // left, all of its `ttl` when it is created.
@@ -362,7 +389,15 @@ pub fn document_create_cost(
     let refundable = if document_type.documents_ttl_seconds().is_some() {
         Scenarios::default()
     } else {
-        refundable_bytes(&writes, &known, &elements)
+        let retains_history = document_type.documents_keep_history()
+            && platform_version
+                .drive
+                .methods
+                .document
+                .delete
+                .delete_document_for_contract_operations
+                >= 1;
+        refundable_bytes(&writes, &known, &elements, retains_history)
     };
     let refund_same_epoch = refund(document_type, refundable, credits_per_byte, 0)?;
     let refund_after_one_year = refund(
@@ -393,52 +428,58 @@ pub fn document_create_cost(
 }
 
 /// Refuses a platform version whose insert methods are not the ones the
-/// estimate mirrors (those of protocol version 14): another version of any
-/// of them may write other elements.
+/// estimate mirrors: another version of any of them may write other elements.
+/// Primary-storage generation 1 uses the per-type history layout. Index-reference
+/// generation 1 writes a keep-history type's references to the primary pointer,
+/// which `writes.rs` mirrors by selecting the v1 constructors, and describes
+/// summable entries with their sum items.
 fn check_mirrored_method_versions(platform_version: &PlatformVersion) -> Result<(), Error> {
     let document = &platform_version.drive.methods.document;
     for (method, known, received) in [
         (
             "add_document_for_contract_operations",
-            1,
+            // Generation 2 reserves retained ids without adding operations to a fresh create.
+            &[1, 2][..],
             document.insert.add_document_for_contract_operations,
         ),
         (
             "add_document_to_primary_storage",
-            0,
+            &[0, 1][..],
             document.insert.add_document_to_primary_storage,
         ),
         (
+            // 3 differs from 2 only for a document whose time range buckets
+            // have expired, which a document created now has none of.
             "add_indices_for_top_index_level_for_contract_operations",
-            2,
+            &[2, 3][..],
             document
                 .insert
                 .add_indices_for_top_index_level_for_contract_operations,
         ),
         (
             "add_indices_for_index_level_for_contract_operations",
-            2,
+            &[2][..],
             document
                 .insert
                 .add_indices_for_index_level_for_contract_operations,
         ),
         (
             "add_reference_for_index_level_for_contract_operations",
-            0,
+            &[0, 1][..],
             document
                 .insert
                 .add_reference_for_index_level_for_contract_operations,
         ),
         (
             "add_document_expiration_operations",
-            0,
+            &[0][..],
             document.expiration.add_document_expiration_operations,
         ),
     ] {
-        if received != known {
+        if !known.contains(&received) {
             return Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: format!("document_create_cost ({method})"),
-                known_versions: vec![known],
+                known_versions: known.to_vec(),
                 received,
             }));
         }
@@ -449,6 +490,10 @@ fn check_mirrored_method_versions(platform_version: &PlatformVersion) -> Result<
 /// What creating a document of `document_type` costs, for a document of
 /// the sizes `choices` name (every other variable-size value at its middle
 /// size, every optional value present).
+///
+/// Like [`document_create_cost`] it leaves out the archive fee and the hash
+/// of the batch's signable bytes; [`document_type_create_cost_with_archive`]
+/// prices both.
 pub fn document_type_create_cost(
     contract: &DataContract,
     document_type: DocumentTypeRef,
@@ -560,11 +605,25 @@ fn written_when_values_known(writes: &[Write], document_id: &[u8]) -> Vec<bool> 
 /// The storage bytes a delete refunds: those of the elements it removes that
 /// carry the owner's flags. Not refunded: elements without flags (a ranked
 /// tree's rows, trees an index writes without flags), ephemeral elements,
-/// and preallocated trees, which a delete keeps.
-fn refundable_bytes(writes: &[Write], known: &[bool], elements: &[ElementCost]) -> Scenarios {
+/// and preallocated trees, which a delete keeps. A lifecycle delete also keeps
+/// the retained revisions and their per-document history tree until erasure.
+fn refundable_bytes(
+    writes: &[Write],
+    known: &[bool],
+    elements: &[ElementCost],
+    retains_history: bool,
+) -> Scenarios {
     let mut total = Scenarios::default();
     for ((write, known), element) in writes.iter().zip(known).zip(elements) {
-        if write.flagged && !write.ephemeral && write.referring_type.is_none() {
+        if write.flagged
+            && !write.ephemeral
+            && write.referring_type.is_none()
+            && !(retains_history
+                && matches!(
+                    write.role,
+                    LayoutRole::DocumentHistory | LayoutRole::RetainedRevision
+                ))
+        {
             total.add(Scenarios {
                 new_values: element.bytes,
                 known_values: if *known { element.bytes } else { 0 },
@@ -680,8 +739,12 @@ fn processing_costs(
     platform_version: &PlatformVersion,
 ) -> Result<Vec<ProcessingCost>, Error> {
     let fee_version = &platform_version.fee_version;
-    // The primary key tree and one tree per first index level.
+    // The primary key tree, retained-history tree and first index levels.
     let type_entries = u64::from(!document_type.index_only())
+        + u64::from(
+            document_type.documents_keep_history()
+                && uses_current_document_history_layout(platform_version)?,
+        )
         + document_type.index_structure().sub_levels().len() as u64;
     let exact = |credits: Credits| Scenarios {
         new_values: credits,
@@ -1101,6 +1164,10 @@ impl DocumentCreateCost {
     /// refund: { sameEpoch, afterOneYear }, totalCredits }`; every amount
     /// that depends on the scenario is `{ newValues, knownValues }`.
     pub fn to_value(&self) -> Value {
+        self.to_value_with_archive(None)
+    }
+
+    fn to_value_with_archive(&self, archive_credits: Option<Credits>) -> Value {
         map(vec![
             ("documentType", text(&self.document_type)),
             (
@@ -1181,6 +1248,7 @@ impl DocumentCreateCost {
                                                 IndexAxis::Count => "count",
                                                 IndexAxis::Sum => "sum",
                                                 IndexAxis::Avg => "avg",
+                                                IndexAxis::BigSum => "bigSum",
                                             })
                                         })
                                         .unwrap_or(Value::Null),
@@ -1216,6 +1284,10 @@ impl DocumentCreateCost {
             ),
             ("processingCredits", scenarios(self.processing_credits())),
             (
+                "archiveCredits",
+                archive_credits.map(number).unwrap_or(Value::Null),
+            ),
+            (
                 "contractCharges",
                 Value::Array(
                     self.contract_charges
@@ -1239,7 +1311,10 @@ impl DocumentCreateCost {
                     ),
                 ]),
             ),
-            ("totalCredits", scenarios(self.total_credits())),
+            (
+                "totalCredits",
+                scenarios(self.total_credits_with_archive(archive_credits)),
+            ),
             (
                 "fields",
                 Value::Array(

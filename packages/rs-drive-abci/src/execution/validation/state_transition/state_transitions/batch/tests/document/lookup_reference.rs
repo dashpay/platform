@@ -679,12 +679,14 @@ mod lookup_reference_tests {
                 .validate_document_references(
                     &data,
                     founder,
+                    founder,
                     // The charter type records no creator ids
                     None,
                     &DocumentSystemValues::default(),
                     None,
                     // A create: there is no stored document
                     None,
+                    false,
                     &platform_ref,
                     &BlockInfo::default(),
                     &mut Vec::new(),

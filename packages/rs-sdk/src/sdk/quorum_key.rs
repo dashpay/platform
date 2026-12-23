@@ -1,30 +1,159 @@
 //! Verifying a proof signed by a quorum the context provider has not cached.
 
-use super::{verifier_version, ProofResponseMetadata, Sdk};
+use super::{verifier_version, MetadataArrival, ProofResponseMetadata, Sdk};
 use crate::Error;
-use dapi_grpc::platform::v0::{Proof, ResponseMetadata};
+use dapi_grpc::platform::v0::{
+    BroadcastStateTransitionRequest, Proof, ResponseMetadata, WaitForStateTransitionResultResponse,
+};
 use dash_context_provider::{ContextProvider, ContextProviderError};
-use drive_proof_verifier::FromProof;
+use drive_proof_verifier::{
+    verify_state_transition_result_around_verified_inclusion, FromProof,
+    StateTransitionResultAroundBlock, VerifiedTransactionReceipt,
+};
+
+/// The method name a wait's answer is accepted under.
+const WAIT_METHOD: &str = "wait_for_state_transition_result";
+
+/// How verifying a response, with quorum keys fetched as needed, ended without a result.
+pub(crate) enum KeyFetchFailure {
+    /// The verifier refused the response for a reason of its own. The caller says what
+    /// that means for the node that sent it.
+    Refused(Box<drive_proof_verifier::Error>),
+    /// Getting a quorum key decided the outcome. The error is final.
+    Decided(Box<Error>),
+}
+
+/// Run `verify` against `provider`, fetching the key of a quorum the provider has not
+/// cached.
+///
+/// Proof verification is synchronous, so a provider that caches quorum keys cannot fetch
+/// a missing one while it runs. When `verify` fails only because the provider has no key
+/// for a quorum the response names, the provider is asked to fetch it
+/// ([`ContextProvider::fetch_quorum_public_key`]) and `verify` runs again on the same
+/// response, signatures included. No request is sent again.
+///
+/// A response can name several quorums, as a page of blocks does when the validator set
+/// rotated within it, and the same quorum at several Core heights. A provider may hold a
+/// fetched key only for the Core heights near the one it was fetched for, so a quorum is
+/// fetched once at most for each Core height it is named at. `max_fetches` bounds how many
+/// fetches there are: a response that needs more is refused with the verifier's error.
+///
+/// What the provider's source said decides the result:
+/// * the key: the result of the next verification;
+/// * the quorum is absent: the original, retryable error, so the node that named the
+///   quorum is banned and the request moves on;
+/// * no answer: [`ContextProviderError::QuorumSourceUnavailable`]. It is not retryable,
+///   so the node is not banned for the source's failure; [`crate::sync::retry`] only
+///   steps over it briefly to ask another one;
+/// * nothing, because the provider cannot fetch: the original error.
+pub(crate) async fn verify_fetching_quorum_keys<T>(
+    provider: &dyn ContextProvider,
+    max_fetches: usize,
+    verify: impl Fn() -> Result<T, drive_proof_verifier::Error>,
+) -> Result<T, KeyFetchFailure> {
+    // The quorum type, quorum hash and Core height of each fetch that returned a key
+    let mut fetched: Vec<(u32, [u8; 32], u32)> = Vec::new();
+    loop {
+        let missing = match verify() {
+            Ok(verified) => return Ok(verified),
+            Err(error) => error,
+        };
+        let unavailable = |quorum_type: u32,
+                           quorum_hash: [u8; 32],
+                           core_chain_locked_height: u32,
+                           reason: String| {
+            tracing::warn!(
+                quorum_type,
+                quorum_hash = %hex::encode(quorum_hash),
+                core_chain_locked_height,
+                %reason,
+                "could not get the key of the quorum a proof names"
+            );
+            KeyFetchFailure::Decided(Box::new(
+                ContextProviderError::QuorumSourceUnavailable(reason).into(),
+            ))
+        };
+        let (quorum_type, quorum_hash, core_chain_locked_height) = match &missing {
+            drive_proof_verifier::Error::QuorumKeyUnavailable {
+                quorum_type,
+                quorum_hash,
+                core_chain_locked_height,
+                error,
+            } => {
+                // The provider broke its contract, for example by not caching the key it
+                // returned. The node is not to blame for that. A miss at another Core
+                // height is no such breach: the fetched key may not be served there.
+                if fetched.contains(&(*quorum_type, *quorum_hash, *core_chain_locked_height)) {
+                    return Err(unavailable(
+                        *quorum_type,
+                        *quorum_hash,
+                        *core_chain_locked_height,
+                        format!(
+                            "the provider fetched the key but its lookup still misses it: {error}"
+                        ),
+                    ));
+                }
+                (*quorum_type, *quorum_hash, *core_chain_locked_height)
+            }
+            drive_proof_verifier::Error::InvalidPublicKey { .. } => {
+                return Err(match fetched.last() {
+                    Some((quorum_type, quorum_hash, core_chain_locked_height)) => unavailable(
+                        *quorum_type,
+                        *quorum_hash,
+                        *core_chain_locked_height,
+                        format!("the provider supplied an unusable quorum key: {missing}"),
+                    ),
+                    None => KeyFetchFailure::Refused(Box::new(missing)),
+                });
+            }
+            _ => return Err(KeyFetchFailure::Refused(Box::new(missing))),
+        };
+        if fetched.len() >= max_fetches {
+            return Err(KeyFetchFailure::Decided(Box::new(missing.into())));
+        }
+        let Some(fetch) =
+            provider.fetch_quorum_public_key(quorum_type, quorum_hash, core_chain_locked_height)
+        else {
+            return Err(KeyFetchFailure::Decided(Box::new(missing.into())));
+        };
+
+        match fetch.await {
+            Ok(Some(_)) => fetched.push((quorum_type, quorum_hash, core_chain_locked_height)),
+            Ok(None) => {
+                tracing::warn!(
+                    quorum_type,
+                    quorum_hash = %hex::encode(quorum_hash),
+                    core_chain_locked_height,
+                    "proof names a quorum the provider's quorum source does not know"
+                );
+                // A fresh answer from the provider's source supersedes the
+                // initial lookup's failure: the node named a quorum that
+                // source does not know.
+                return Err(KeyFetchFailure::Decided(Box::new(Error::Proof(missing))));
+            }
+            Err(ContextProviderError::QuorumSourceUnavailable(reason)) => {
+                return Err(unavailable(
+                    quorum_type,
+                    quorum_hash,
+                    core_chain_locked_height,
+                    reason,
+                ));
+            }
+            Err(error) => {
+                return Err(unavailable(
+                    quorum_type,
+                    quorum_hash,
+                    core_chain_locked_height,
+                    error.to_string(),
+                ));
+            }
+        }
+    }
+}
 
 impl Sdk {
     /// Verify `response` against `provider`, fetching the key of a quorum the
-    /// provider has not cached.
-    ///
-    /// Proof verification is synchronous, so a provider that caches quorum
-    /// keys cannot fetch a missing one while it runs. When verification fails
-    /// only because the provider has no key for the quorum the proof names,
-    /// the provider is asked to fetch it
-    /// ([`ContextProvider::fetch_quorum_public_key`]) and the same response is
-    /// verified again, signature included. No request is sent again.
-    ///
-    /// What the provider's trusted source said decides the result:
-    /// * the key: the result of the second verification;
-    /// * the quorum is absent: the original, retryable error, so the node that
-    ///   named the quorum is banned and the request moves on;
-    /// * no answer: [`ContextProviderError::QuorumSourceUnavailable`]. It is
-    ///   not retryable, so the node is not banned for the source's failure;
-    ///   [`crate::sync::retry`] only steps over it briefly to ask another one;
-    /// * nothing, because the provider cannot fetch: the original error.
+    /// provider has not cached ([`verify_fetching_quorum_keys`]).
     ///
     /// A verified response's metadata is then accepted
     /// ([`Sdk::accept_verified_metadata`]). One that waited for a fetch is
@@ -41,94 +170,83 @@ impl Sdk {
         O::Request: Clone,
         O::Response: Clone + ProofResponseMetadata,
     {
-        // Both verifications use the same protocol version. The request and
+        // Every verification uses the same protocol version. The request and
         // response are copied on every call so a second verification can
         // follow a fetch; the copy is small next to proof verification itself.
         let metadata = response.response_metadata()?.clone();
         let version = verifier_version(self.version(), metadata.protocol_version);
         let arrival = self.metadata_arrival();
-        let missing = match O::maybe_from_proof_with_metadata(
-            request.clone(),
-            response.clone(),
-            self.network,
-            version,
-            provider,
-        ) {
-            Ok(verified) => {
-                self.accept_verified_metadata(method_name, &verified.1, Some(arrival))?;
-                return Ok(verified);
-            }
-            Err(error) => error,
-        };
-        let drive_proof_verifier::Error::QuorumKeyUnavailable {
-            quorum_type,
-            quorum_hash,
-            core_chain_locked_height,
-            ..
-        } = missing
-        else {
-            return Err(self.classify_verifier_error(
-                missing,
-                method_name,
-                Some(&metadata),
-                arrival,
-            ));
-        };
-        let Some(fetch) =
-            provider.fetch_quorum_public_key(quorum_type, quorum_hash, core_chain_locked_height)
-        else {
-            return Err(missing.into());
-        };
-        let unavailable = |reason: String| {
-            tracing::warn!(
-                quorum_type,
-                quorum_hash = %hex::encode(quorum_hash),
-                core_chain_locked_height,
-                %reason,
-                "could not get the key of the quorum a proof names"
-            );
-            Err(ContextProviderError::QuorumSourceUnavailable(reason).into())
-        };
-
-        match fetch.await {
-            Ok(Some(_)) => match O::maybe_from_proof_with_metadata(
-                request,
-                response,
-                self.network,
+        let network = self.network;
+        let verify = move || {
+            O::maybe_from_proof_with_metadata(
+                request.clone(),
+                response.clone(),
+                network,
                 version,
                 provider,
-            ) {
-                // The provider broke its contract, for example by not caching
-                // the key it returned. The node is not to blame for that.
-                Err(drive_proof_verifier::Error::QuorumKeyUnavailable { error, .. }) => {
-                    unavailable(format!(
-                        "the provider fetched the key but its lookup still misses it: {error}"
-                    ))
-                }
-                Err(error @ drive_proof_verifier::Error::InvalidPublicKey { .. }) => unavailable(
-                    format!("the provider supplied an unusable quorum key: {error}"),
-                ),
-                Ok(verified) => {
-                    self.accept_verified_metadata(method_name, &verified.1, Some(arrival))?;
-                    Ok(verified)
-                }
-                Err(error) => {
-                    Err(self.classify_verifier_error(error, method_name, Some(&metadata), arrival))
-                }
-            },
-            Ok(None) => {
-                tracing::warn!(
-                    quorum_type,
-                    quorum_hash = %hex::encode(quorum_hash),
-                    core_chain_locked_height,
-                    "proof names a quorum the trusted quorum source does not list"
-                );
-                // A fresh trusted answer supersedes the initial lookup's
-                // failure: the node named a quorum the source does not know.
-                Err(Error::Proof(missing))
+            )
+        };
+
+        // One quorum signs a response of this kind
+        match verify_fetching_quorum_keys(provider, 1, verify).await {
+            Ok(verified) => {
+                self.accept_verified_metadata(method_name, &verified.1, Some(arrival))?;
+                Ok(verified)
             }
-            Err(ContextProviderError::QuorumSourceUnavailable(reason)) => unavailable(reason),
-            Err(error) => unavailable(error.to_string()),
+            Err(KeyFetchFailure::Refused(error)) => Err(self
+                .classify_refused_answer(*error, method_name, Some(&metadata), arrival)
+                .await),
+            Err(KeyFetchFailure::Decided(error)) => Err(*error),
+        }
+    }
+
+    /// Verify a wait's answer for `request`, and the state before the answer's block when the
+    /// answer carries it ([`verify_state_transition_result_around_verified_inclusion`]),
+    /// fetching the key of a quorum the provider has not cached, as
+    /// [`Self::verify_fetching_quorum_key`] does.
+    ///
+    /// `response` is the answer as it arrived, and `inclusion` its receipt, verified already
+    /// over the exact bytes submitted, which for a split-form transaction are not `request`'s:
+    /// the state before the block is read only beside it.
+    ///
+    /// A state before the block that does not verify fails the answer as a whole, as a proof
+    /// of the answer's own block that does not verify does: the after side is never returned
+    /// alone. An answer without one, or with one this build has no reader for, verifies as the
+    /// answer's own proof does.
+    ///
+    /// `arrival` holds the SDK's anchors when the answer arrived, taken before anything the
+    /// wait awaited after it (the quorum key of its receipt): the answer is judged as fresh as
+    /// it was then, and one already stale then is still refused.
+    pub(crate) async fn verify_wait_fetching_quorum_keys(
+        &self,
+        request: BroadcastStateTransitionRequest,
+        response: WaitForStateTransitionResultResponse,
+        inclusion: Option<VerifiedTransactionReceipt>,
+        provider: &dyn ContextProvider,
+        arrival: MetadataArrival,
+    ) -> Result<StateTransitionResultAroundBlock, Error> {
+        let metadata = response.response_metadata()?.clone();
+        let version = verifier_version(self.version(), metadata.protocol_version);
+        let verify = move || {
+            verify_state_transition_result_around_verified_inclusion(
+                request.clone(),
+                response.clone(),
+                inclusion.clone(),
+                provider,
+                version,
+            )
+        };
+
+        // The block and the block before it can be signed by two quorums
+        match verify_fetching_quorum_keys(provider, 2, verify).await {
+            Ok(verified) => {
+                self.accept_verified_metadata(WAIT_METHOD, &verified.metadata, Some(arrival))?;
+                Ok(verified)
+            }
+            Err(KeyFetchFailure::Refused(error)) => Err(self
+                .classify_refused_answer(*error, WAIT_METHOD, Some(&metadata), arrival)
+                .await),
+            Err(KeyFetchFailure::Decided(error)) => Err(*error),
         }
     }
 }
@@ -136,8 +254,11 @@ impl Sdk {
 #[cfg(all(test, feature = "mocks"))]
 mod tests {
     use crate::error::StaleNodeError;
-    use crate::platform::transition::broadcast::{require_execution_proved, WaitForOutcome};
-    use crate::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
+    use crate::platform::transition::broadcast::default_wait_request;
+    use crate::platform::transition::broadcast::BroadcastStateTransition;
+    use crate::platform::transition::broadcast_request::{
+        BroadcastRequestForStateTransition, TransitionSubmission,
+    };
     use crate::platform::transition::put_settings::PutSettings;
     use crate::platform::ContextProvider;
     use crate::sdk::SdkInstance;
@@ -146,23 +267,33 @@ mod tests {
         get_epochs_info_response_v0::Result as EpochsResult, Version as EpochsVersion,
     };
     use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
-        wait_for_state_transition_result_response_v0::Result as WaitResult, Version as WaitVersion,
-        WaitForStateTransitionResultResponseV0,
+        wait_for_state_transition_result_response_v0::Result as WaitResult,
+        wait_for_state_transition_result_response_v1::{
+            Result as WaitV1Result, TransactionReceipt,
+        },
+        Version as WaitVersion, WaitForStateTransitionResultResponseV0,
+        WaitForStateTransitionResultResponseV1,
     };
     use dapi_grpc::platform::v0::{
         GetEpochsInfoRequest, GetEpochsInfoResponse, Proof, ResponseMetadata,
         WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
     };
-    use dash_context_provider::{ContextProviderError, QuorumKeyFuture};
+    use dash_context_provider::{
+        AdaptiveContextProvider, ContextProviderError, QuorumKeyFuture, QuorumKeySource,
+    };
     use dpp::block::extended_epoch_info::ExtendedEpochInfo;
     use dpp::dashcore::Network;
     use dpp::data_contract::TokenConfiguration;
     use dpp::prelude::{CoreBlockHeight, DataContract, Identifier};
+    use dpp::serialization::PlatformSerializable;
     use dpp::state_transition::identity_credit_withdrawal_transition::v0::IdentityCreditWithdrawalTransitionV0;
     use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
-    use dpp::state_transition::proof_result::StateTransitionProofResult;
+    use dpp::state_transition::proof_result::{
+        StateTransitionProofGuarantee, StateTransitionProofResult,
+    };
     use dpp::state_transition::StateTransition;
     use dpp::version::PlatformVersion;
+    use drive_proof_verifier::block_proof::fixtures as block_fixtures;
     use rs_dapi_client::mock::MockDapiClient;
     use rs_dapi_client::{
         Address, AddressBanInfo, AddressList, CanRetry, DumpData, ExecutionResponse,
@@ -296,6 +427,8 @@ mod tests {
             version: Some(WaitVersion::V0(WaitForStateTransitionResultResponseV0 {
                 result: Some(WaitResult::Proof(proof)),
                 metadata: Some(metadata),
+                state_before_block: None,
+                transaction_receipt: None,
             })),
         };
         (
@@ -510,7 +643,8 @@ mod tests {
                 metadata.height + 10,
             ));
         }
-        sdk.set_context_provider(provider.clone());
+        sdk.set_context_provider(provider.clone())
+            .expect("the test provider states no requirements");
         let settings = PutSettings {
             request_settings: RequestSettings {
                 ban_failed_address: Some(true),
@@ -524,7 +658,11 @@ mod tests {
         };
 
         let result = transition
-            .wait_for_outcome_with_metadata(&sdk, Some(settings))
+            .wait_for_outcome(
+                &sdk,
+                StateTransitionProofGuarantee::AffectedState,
+                Some(settings),
+            )
             .await;
 
         if unavailable && !failover {
@@ -565,18 +703,18 @@ mod tests {
             assert!(matches!(result, Err(Error::StaleNode(_))), "got {result:?}");
             assert_eq!(provider.lookups.load(Ordering::SeqCst), 2);
         } else {
-            let (outcome, verified_metadata) =
-                result.expect("the buffered wait proof verifies after key acquisition");
-            assert_eq!(verified_metadata, metadata);
-            assert!(!outcome.is_execution_proved());
-            let StateTransitionProofResult::VerifiedPartialIdentity(identity) = outcome.result()
+            let wait = result.expect("the buffered wait proof verifies after key acquisition");
+            assert_eq!(wait.metadata, metadata);
+            assert!(!wait.is_execution_proved());
+            let StateTransitionProofResult::VerifiedPartialIdentity(identity) =
+                wait.outcome.result()
             else {
                 panic!("withdrawal balance snapshot");
             };
             assert_eq!(identity.id, expected_identity);
             assert_eq!(identity.balance, Some(expected_balance));
             assert!(matches!(
-                require_execution_proved(outcome),
+                wait.require_execution_proved(),
                 Err(Error::ExecutionNotProved(_))
             ));
             assert_eq!(provider.lookups.load(Ordering::SeqCst), 2);
@@ -610,6 +748,105 @@ mod tests {
                     10
                 }
         );
+    }
+
+    /// The wait verifies the proof against the request that was broadcast, not against a fresh
+    /// serialization of the transition the submission holds. Here the two name different
+    /// identities and the recorded proof covers only the one that was sent, so verifying a
+    /// rebuilt request would fail.
+    #[tokio::test]
+    async fn should_verify_the_wait_proof_against_the_request_that_was_sent() {
+        let (sent, response, key, expected_balance) = recorded_withdrawal_wait();
+        let sent_identity = sent.owner_id().expect("withdrawal owner");
+        let request = sent
+            .broadcast_request_for_state_transition()
+            .expect("serialize the sent withdrawal");
+        let mut held = sent.clone();
+        let StateTransition::IdentityCreditWithdrawal(IdentityCreditWithdrawalTransition::V0(
+            withdrawal,
+        )) = &mut held
+        else {
+            panic!("recorded withdrawal is v0");
+        };
+        withdrawal.identity_id = Identifier::from([9; 32]);
+        assert_ne!(held.owner_id(), Some(sent_identity));
+
+        let Some(WaitVersion::V0(v0)) = response.version.as_ref() else {
+            panic!("v0 wait");
+        };
+        let metadata = v0.metadata.clone().expect("signed wait metadata");
+        let mut sdk = SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_version(
+                PlatformVersion::get(metadata.protocol_version)
+                    .expect("recorded fixture and mock response must be well formed"),
+            )
+            .with_time_tolerance(None)
+            .with_height_tolerance(Some(1))
+            .with_trusted_initial_height(metadata.height)
+            .build()
+            .expect("build mock wait SDK");
+        let SdkInstance::Mock {
+            dapi, address_list, ..
+        } = &mut sdk.inner
+        else {
+            panic!("mock SDK");
+        };
+        let address: Address = "http://127.0.0.1:9000"
+            .parse()
+            .expect("mock responder address");
+        *address_list = address.to_string().parse().expect("valid fixture address");
+        let wait = sent
+            .wait_for_state_transition_result_request()
+            .expect("construct withdrawal wait request");
+        dapi.lock()
+            .await
+            .expect(
+                &wait,
+                &Ok(ExecutionResponse {
+                    inner: response,
+                    address,
+                    retries: 0,
+                }),
+            )
+            .expect("recorded fixture and mock response must be well formed");
+        let provider = WaitQuorumSource {
+            key,
+            cached: AtomicBool::new(true),
+            unavailable: false,
+            dapi: Arc::clone(dapi),
+            request: wait,
+            failover_response: None,
+            addresses: address_list.clone(),
+            exclusion_seen: Arc::new(std::sync::Mutex::new(None)),
+        };
+        sdk.set_context_provider(provider)
+            .expect("the test provider states no requirements");
+        let settings = PutSettings {
+            request_settings: RequestSettings {
+                retries: Some(0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let submission = TransitionSubmission::from_request(&held, request);
+        let wait = submission
+            .wait_for_outcome(
+                &sdk,
+                StateTransitionProofGuarantee::AffectedState,
+                Some(settings),
+            )
+            .await
+            .expect("the proof verifies against the sent request");
+
+        assert_eq!(wait.metadata, metadata);
+        let StateTransitionProofResult::VerifiedPartialIdentity(identity) = wait.outcome.result()
+        else {
+            panic!("withdrawal balance snapshot");
+        };
+        assert_eq!(identity.id, sent_identity);
+        assert_eq!(identity.balance, Some(expected_balance));
     }
 
     fn with_proof(
@@ -714,6 +951,9 @@ mod tests {
         finish_fetch_after_ms: AtomicU64,
         /// Earliest synchronous lookup completion time, including refetch.
         finish_lookup_after_ms: AtomicU64,
+        /// Run once, the first time the SDK asks for a fetch, before the inner
+        /// fetch starts.
+        on_fetch: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     impl Counting {
@@ -726,6 +966,7 @@ mod tests {
                 raise_on_fetch: std::sync::Mutex::new(None),
                 finish_fetch_after_ms: AtomicU64::new(0),
                 finish_lookup_after_ms: AtomicU64::new(0),
+                on_fetch: std::sync::Mutex::new(None),
             })
         }
     }
@@ -779,6 +1020,10 @@ mod tests {
                 Some((quorum_type, quorum_hash, core_chain_locked_height));
             if let Some((mark, height)) = self.raise_on_fetch.lock().expect("raise lock").as_ref() {
                 mark.fetch_max(*height, Ordering::SeqCst);
+            }
+            let on_fetch = self.on_fetch.lock().expect("hook lock").take();
+            if let Some(on_fetch) = on_fetch {
+                on_fetch();
             }
             let fetch = self.inner.fetch_quorum_public_key(
                 quorum_type,
@@ -892,6 +1137,188 @@ mod tests {
         let mut asked = service.join().expect("quorum service");
         asked.sort();
         assert_eq!(asked, ["/previous", "/quorums"]);
+    }
+
+    /// An SDK in Auto with SPV synced still verifies a proof signed by a
+    /// quorum SPV has not caught up with yet, with the key the trusted
+    /// service lists: the node that sent it is honest, and would otherwise
+    /// be banned for SPV lagging behind.
+    #[tokio::test]
+    async fn should_verify_a_proof_whose_quorum_spv_has_not_seen_with_the_trusted_key() {
+        let (base_url, service) = quorum_service(vec![
+            (
+                "/quorums",
+                200,
+                current_list(SIGNING_QUORUM_HASH, &signing_quorum_key()),
+            ),
+            ("/previous", 200, empty_previous_list()),
+        ]);
+        let trusted = Arc::new(trusted_provider(base_url));
+        let adaptive = AdaptiveContextProvider::new(
+            Arc::clone(&trusted) as Arc<dyn ContextProvider>,
+            trusted.local_resolver(),
+            Network::Regtest,
+        )
+        .expect("a trusted provider of the same network");
+        let spv_client = Arc::new(SpvWithoutTheQuorum::default());
+        let spv = adaptive
+            .spv_source_slot()
+            .expect("an SPV slot")
+            .claim()
+            .expect("an empty slot");
+        spv.publish(
+            Arc::clone(&spv_client) as Arc<dyn ContextProvider>,
+            Arc::new(|| Ok(true)),
+        );
+        assert_eq!(
+            adaptive.quorum_source(),
+            Some(QuorumKeySource::Spv),
+            "a synced SPV client is asked first"
+        );
+        let provider = Counting::new(adaptive);
+        let sdk = network_sdk(Arc::clone(&provider));
+        let (request, response) = recorded_epoch_fetch();
+
+        let epoch = verify(&sdk, request, response)
+            .await
+            .expect("the trusted key verifies the proof SPV cannot");
+
+        assert!(epoch.is_some(), "the recorded epoch is proved to exist");
+        assert_eq!(
+            spv_client.lookups.load(Ordering::SeqCst),
+            2,
+            "SPV is asked first, before and after the fetch"
+        );
+        assert_eq!(
+            provider.fetches.load(Ordering::SeqCst),
+            1,
+            "the key SPV lacks is fetched"
+        );
+        let mut asked = service.join().expect("quorum service");
+        asked.sort();
+        assert_eq!(
+            asked,
+            ["/previous", "/quorums"],
+            "the key comes from the trusted service"
+        );
+    }
+
+    /// A synced SPV client that does not hold the quorum a proof names: it
+    /// answers every lookup with the error platform-wallet's SPV source
+    /// reports for a missing quorum, and counts them.
+    #[derive(Default)]
+    struct SpvWithoutTheQuorum {
+        lookups: AtomicUsize,
+    }
+
+    impl ContextProvider for SpvWithoutTheQuorum {
+        fn get_data_contract(
+            &self,
+            _id: &Identifier,
+            _platform_version: &PlatformVersion,
+        ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+            Ok(None)
+        }
+
+        fn get_token_configuration(
+            &self,
+            _token_id: &Identifier,
+        ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+            Ok(None)
+        }
+
+        fn get_quorum_public_key(
+            &self,
+            _quorum_type: u32,
+            _quorum_hash: [u8; 32],
+            _core_chain_locked_height: u32,
+        ) -> Result<[u8; 48], ContextProviderError> {
+            self.lookups.fetch_add(1, Ordering::SeqCst);
+            Err(ContextProviderError::Generic(
+                "SPV error: quorum not found".to_string(),
+            ))
+        }
+
+        fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
+            Ok(1)
+        }
+    }
+
+    /// A provider set while a verification fetches a missing quorum key does
+    /// not take that verification over: the response is verified again with
+    /// the provider the verification started with, whose cache now holds the
+    /// key, and only verifications that start later use the new provider.
+    #[tokio::test]
+    async fn should_finish_a_verification_with_the_provider_it_started_with() {
+        let (base_url, service) = quorum_service(vec![
+            (
+                "/quorums",
+                200,
+                current_list(SIGNING_QUORUM_HASH, &signing_quorum_key()),
+            ),
+            ("/previous", 200, empty_previous_list()),
+        ]);
+        let provider = Counting::new(trusted_provider(base_url));
+        let sdk = network_sdk(Arc::clone(&provider));
+        let replacement = Counting::new(CannotFetch);
+        let setter = sdk.clone();
+        let installed = Arc::clone(&replacement);
+        *provider.on_fetch.lock().expect("hook lock") = Some(Box::new(move || {
+            setter
+                .set_context_provider(installed)
+                .expect("the replacement states no requirements");
+        }));
+        let (request, response) = recorded_epoch_fetch();
+
+        let epoch = verify(&sdk, request, response.clone())
+            .await
+            .expect("the provider that fetched the key verifies the proof");
+
+        assert!(epoch.is_some(), "the recorded epoch is proved to exist");
+        assert_eq!(provider.fetches.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            provider.lookups.load(Ordering::SeqCst),
+            2,
+            "both verifications of the response ask the provider they started with"
+        );
+        assert_eq!(replacement.lookups.load(Ordering::SeqCst), 0);
+        assert_eq!(replacement.fetches.load(Ordering::SeqCst), 0);
+        service.join().expect("quorum service");
+
+        let error = verify(&sdk, request, response)
+            .await
+            .expect_err("the replacement has no key");
+        assert!(
+            matches!(
+                error,
+                Error::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable { .. })
+            ),
+            "got {error:?}"
+        );
+        assert_eq!(
+            replacement.lookups.load(Ordering::SeqCst),
+            1,
+            "a verification that starts after the change uses the new provider"
+        );
+        assert_eq!(provider.lookups.load(Ordering::SeqCst), 2);
+    }
+
+    /// A mock SDK verifies an answer it holds no expectation for through the
+    /// clone of the SDK it took when it was built, which verifies with a
+    /// provider set afterwards.
+    #[tokio::test]
+    async fn should_verify_a_mock_answer_with_a_provider_set_after_build() {
+        let provider = Counting::new(CannotFetch);
+        let sdk = SdkBuilder::new_mock().build().expect("mock sdk");
+        sdk.set_context_provider(Arc::clone(&provider))
+            .expect("the test provider states no requirements");
+        let (request, response) = recorded_epoch_fetch();
+
+        verify(&sdk, request, response)
+            .await
+            .expect_err("the provider has no key");
+
+        assert_eq!(provider.lookups.load(Ordering::SeqCst), 1);
     }
 
     /// The second verification is a full one: a key that arrived does not
@@ -1556,5 +1983,171 @@ mod tests {
         assert!(matches!(error, Error::StaleNode(_)), "got {error:?}");
         assert_eq!(provider.fetches.load(Ordering::SeqCst), 1);
         service.join().expect("quorum service");
+    }
+
+    /// The test quorum that signs receipt blocks, which the provider holds only once fetched,
+    /// and the recorded state proof's quorum, which it holds from the start.
+    struct ReceiptQuorumSource {
+        state_key: [u8; 48],
+        receipt_key_cached: AtomicBool,
+    }
+
+    impl ContextProvider for ReceiptQuorumSource {
+        fn get_data_contract(
+            &self,
+            id: &Identifier,
+            version: &PlatformVersion,
+        ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+            CannotFetch.get_data_contract(id, version)
+        }
+
+        fn get_token_configuration(
+            &self,
+            id: &Identifier,
+        ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+            CannotFetch.get_token_configuration(id)
+        }
+
+        fn get_quorum_public_key(
+            &self,
+            _quorum_type: u32,
+            quorum_hash: [u8; 32],
+            _core_chain_locked_height: u32,
+        ) -> Result<[u8; 48], ContextProviderError> {
+            if quorum_hash != block_fixtures::QUORUM_HASH {
+                return Ok(self.state_key);
+            }
+            if self.receipt_key_cached.load(Ordering::SeqCst) {
+                Ok(block_fixtures::quorum_public_key(quorum_hash))
+            } else {
+                Err(ContextProviderError::InvalidQuorum(
+                    "not cached".to_string(),
+                ))
+            }
+        }
+
+        fn fetch_quorum_public_key(
+            &self,
+            _quorum_type: u32,
+            quorum_hash: [u8; 32],
+            _core_chain_locked_height: u32,
+        ) -> Option<QuorumKeyFuture> {
+            self.receipt_key_cached.store(true, Ordering::SeqCst);
+            let key = block_fixtures::quorum_public_key(quorum_hash);
+            Some(Box::pin(async move { Ok(Some(key)) }))
+        }
+
+        fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
+            Ok(1)
+        }
+    }
+
+    /// From protocol version 16 a single transition's wait is version 1, and the wait may fetch
+    /// the quorum key of its receipt before it reads the state proof. Other requests can raise
+    /// the SDK's height mark meanwhile: the answer was fresh when it arrived and is judged as of
+    /// then. One that was already stale when it arrived is still refused.
+    #[test_case::test_case(false; "fresh_on_arrival")]
+    #[test_case::test_case(true; "stale_on_arrival")]
+    #[tokio::test]
+    async fn should_judge_a_wait_that_fetched_its_receipt_key_as_fresh_as_when_it_arrived(
+        stale_on_arrival: bool,
+    ) {
+        let (transition, recorded, state_key, expected_balance) = recorded_withdrawal_wait();
+        let Some(WaitVersion::V0(v0)) = recorded.version else {
+            panic!("v0 wait");
+        };
+        let metadata = v0.metadata.expect("signed wait metadata");
+        let Some(WaitResult::Proof(proof)) = v0.result else {
+            panic!("proved wait");
+        };
+        // The receipt of the withdrawal in the block before the recorded one, on the recorded
+        // chain, signed by the test quorum. A proof of a later block than the receipt's may be
+        // of any block; one of the receipt's own height would have to be signed under this
+        // fixture block's id, which the recorded proof is not.
+        let transaction = transition.serialize_to_bytes().expect("withdrawal bytes");
+        let transactions = [(transaction, 0, vec![], 123)];
+        let mut header = block_fixtures::header_of(metadata.height - 1, &transactions);
+        header.chain_id = metadata.chain_id.clone();
+        let mut block = block_fixtures::owner_answer_of(header, &transactions, &[0]);
+        let included = block.transactions.pop().expect("the withdrawal's paths");
+        let answer = WaitForStateTransitionResultResponse {
+            version: Some(WaitVersion::V1(WaitForStateTransitionResultResponseV1 {
+                result: Some(WaitV1Result::Proof(proof)),
+                metadata: Some(metadata.clone()),
+                state_before_block: None,
+                transaction_receipt: Some(TransactionReceipt {
+                    code: 0,
+                    result_data: included.result_data,
+                    gas_used: included.gas_used,
+                    block_proof: block.proof,
+                    transaction_proof: included.proof,
+                }),
+            })),
+        };
+        let sdk = SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_version(PlatformVersion::latest())
+            .with_time_tolerance(None)
+            .with_height_tolerance(Some(1))
+            .with_trusted_initial_height(metadata.height + if stale_on_arrival { 20 } else { 0 })
+            .build()
+            .expect("build mock wait SDK");
+        sdk.mock_dapi()
+            .lock()
+            .await
+            .expect(
+                &default_wait_request(
+                    transition.transaction_id().expect("withdrawal id"),
+                    PlatformVersion::latest(),
+                ),
+                &Ok(ExecutionResponse {
+                    inner: answer,
+                    address: "http://127.0.0.1:9000".parse().expect("mock address"),
+                    retries: 0,
+                }),
+            )
+            .expect("expect the wait");
+        let provider = Counting::new(ReceiptQuorumSource {
+            state_key,
+            receipt_key_cached: AtomicBool::new(false),
+        });
+        // Another request accepts a later block while the receipt's key is fetched
+        *provider.raise_on_fetch.lock().expect("raise lock") = Some((
+            Arc::clone(&sdk.metadata_last_seen_height),
+            metadata.height + 10,
+        ));
+        sdk.set_context_provider(provider.clone())
+            .expect("the test provider states no requirements");
+        let settings = PutSettings {
+            request_settings: RequestSettings {
+                retries: Some(0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let result = transition
+            .wait_for_outcome(
+                &sdk,
+                StateTransitionProofGuarantee::AffectedState,
+                Some(settings),
+            )
+            .await;
+
+        assert_eq!(provider.fetches.load(Ordering::SeqCst), 1);
+        if stale_on_arrival {
+            let error = result.expect_err("the answer was stale when it arrived");
+            assert!(matches!(error, Error::StaleNode(_)), "got {error:?}");
+            return;
+        }
+        let wait = result.expect("the answer was fresh when it arrived");
+        assert_eq!(wait.metadata, metadata);
+        assert_eq!(wait.receipt.expect("the verified receipt").code, 0);
+        assert!(wait.is_execution_proved());
+        let StateTransitionProofResult::VerifiedPartialIdentity(identity) = wait.outcome.result()
+        else {
+            panic!("withdrawal balance snapshot");
+        };
+        assert_eq!(identity.balance, Some(expected_balance));
     }
 }

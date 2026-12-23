@@ -201,9 +201,14 @@ shielded pool that pays the fee, both authorized only by Orchard spend keys.
 Every transition names the contract, the token position and the token id (which must derive
 from the two), the two bundles and `credit_amount`, the fee bundle's value balance. The token
 bundle's sighash binds the state transition type byte, the token id and the transparent fields
-(recipient and amount, or count and price); the fee bundle's sighash binds the type byte, the
-token id and a digest of the token bundle's actions (`token_pool_fee_bundle_extra_sighash_data`),
-so a fee bundle can only ever pay for that exact token bundle.
+(recipient and amount, or count and price), and from protocol version 15 the fee bundle's Orchard
+commitment after them (`token_pool_paid_fee_binding_extra_sighash_data`); the fee bundle's sighash
+binds the type byte, the token id and a digest of the token bundle's actions
+(`token_pool_fee_bundle_extra_sighash_data`). A fee bundle can only ever pay for that exact token
+bundle, and from protocol version 15 a token bundle lands only with its own fee bundle. The
+commitment covers the fee bundle's effecting data, not its proof or signatures, so the builder
+takes it before proving the fee bundle, signs the token bundle over it, and then signs the fee
+bundle over the token bundle's signed actions.
 
 The processor treats them like the credit pool's own pool-paid transitions: structure
 validation checks both bundles, the minimum fee validation pins `credit_amount` to exactly the
@@ -246,7 +251,24 @@ an unshield inside a batch, the identity-less `TokenUnshieldWithShieldedFee`, a 
 pool, and a document's token cost paid from the pool. Transfers inside the pool are not
 limited.
 
-State validation runs in this order, and the first failure is returned:
+From protocol version 16, `TokenClaimToPool` version 1 includes the amount in the signed
+transition. Its range is 1 through `i64::MAX`. An earlier protocol version or an amount outside
+that range leads to an unpaid refusal. Version 0 remains valid and omits the amount.
+
+The transform resolves both claim versions against the distribution. For version 1, it
+compares the signed amount with the resolved amount before proof verification. A mismatch
+gives `TokenClaimToPoolAmountMismatchError` (40727). When the amounts match, `CheckTx` and
+block execution both verify the bundle against the negative of the signed amount. A bad
+proof gives `InvalidShieldedProofError` (40902). Only block execution verifies a version 0
+claim's bundle.
+
+In `CheckTx` either error refuses the claim without charging a fee. A mismatch is refused
+before the proof is verified, so it reserves no nonce; a failed proof reserves its nonce at
+that node, like any batch bundle that fails admission. In a block either error charges the fee
+and advances the identity contract nonce. The distribution remains unclaimed and the pool stays
+unchanged.
+
+Block state validation runs in the following order.
 
 1. The token base transition (contract exists, position valid, nonce).
 2. `hasShieldedPool` on the token's configuration, else `TokenShieldedPoolNotEnabledError`.
@@ -269,8 +291,8 @@ State validation runs in this order, and the first failure is returned:
 
 Batch state validation does not run in `CheckTx`. The mempool admission path
 (`CheckTxProofVerifier`) verifies the proofs of batch token transitions keyed by the identity
-contract nonce, so a proof is verified once per nonce before the block and not again for the
-same submission.
+contract nonce: an exact verified submission is reused without proof work, and any other
+attempt at that nonce waits out the per-node doubling cooldown (60 s up to 64 min).
 
 The transitions are gated on the protocol version: below 14 `validate_is_allowed` rejects a
 batch carrying any of them with `StateTransitionNotActiveError`.
@@ -330,6 +352,8 @@ proves the spent nullifiers in the token's pool.
 `build_token_claim_to_pool_transition` and `build_token_direct_purchase_to_pool_transition`.
 They prove the bundle, bind the extra sighash data, and call the batch constructors
 (`new_token_shield_transition` and siblings) which sign with the identity key.
+The claim builder selects version 1 from protocol version 16. The batch constructor also
+accepts plain `OrchardBundleParams` for a version 0 claim at either protocol version.
 `build_document_shielded_token_payment` builds the bundle of a `TokenPaymentInfo::V1`.
 For document creation, call `Document::set_id_for_creation` with the creation nonce before
 building the payment: the proof must bind the final document ID, not the factory placeholder.

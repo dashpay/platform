@@ -1,8 +1,9 @@
 use super::MockDashPlatformSdk;
 use dpp::balances::total_single_token_balance::TotalSingleTokenBalance;
 use dpp::bincode::config::standard;
-use dpp::address_funds::PlatformAddress;
+use dpp::address_funds::{AddressPublicKey, PlatformAddress};
 use dpp::data_contract::associated_token::token_perpetual_distribution::reward_distribution_moment::RewardDistributionMoment;
+use dpp::data_contract::full_validation_is_built_in;
 use dpp::data_contract::group::Group;
 use dpp::group::group_action::GroupAction;
 use dpp::tokens::contract_info::TokenContractInfo;
@@ -26,7 +27,14 @@ use dpp::{
 };
 use drive::grovedb::Element;
 use drive_proof_verifier::types::identity_keys_remaining_budgets::IdentityKeysRemainingBudgets;
+use drive_proof_verifier::types::private_document_entries::{
+    PrivateDocumentEntries, PrivateDocumentEntry,
+};
 use drive_proof_verifier::types::yes_no_vote_polls::{MasternodeYesNoVote, YesNoVotePollState};
+use drive_proof_verifier::types::emergency_switches::{EmergencySwitchFlips, EmergencySwitchStatuses};
+use dpp::voting::emergency_switch::{
+    EmergencySwitch, EmergencySwitchStatus, EvonodeEmergencySwitchFlip,
+};
 use dpp::voting::vote_choices::yes_no_abstain_vote_choice::YesNoAbstainVoteChoice;
 use dpp::voting::vote_info_storage::yes_no_vote_poll_stored_info::YesNoVotePollStoredInfo;
 use drive_proof_verifier::types::contract_moderation::{
@@ -53,7 +61,7 @@ use drive_proof_verifier::types::token_status::TokenStatuses;
 use drive::grovedb::GroveTrunkQueryResult;
 use drive_proof_verifier::types::{
     AddressInfo, Contenders, ContestedResources, CurrentQuorumsInfo, ElementFetchRequestItem,
-    IdentityBalanceAndRevision, IndexMap, MasternodeProtocolVote, MostRecentShieldedAnchor,
+    IdentityBalanceAndRevision, IdentityKeysPage, IdentityWithKeys, IndexMap, MasternodeProtocolVote, MostRecentShieldedAnchor,
     PlatformAddressTrunkState, PrefundedSpecializedBalance, ProposerBlockCounts,
     RecentAddressBalanceChanges, RecentCompactedAddressBalanceChanges, ResourceVoteWithCount,
     RetrievedValues,
@@ -61,6 +69,9 @@ use drive_proof_verifier::types::{
     ShieldedNullifierStatus, ShieldedNullifierStatuses, ShieldedPoolState,
     TokenPreProgrammedDistributions, TotalCreditsInPlatform, VotePollsGroupedByTimestamp, Voters,
 };
+use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::KeyID;
 use std::{collections::BTreeMap, hash::Hash};
 
 static BINCODE_CONFIG: bincode::config::Configuration = bincode::config::standard();
@@ -210,9 +221,20 @@ impl MockResponse for DataContract {
     where
         Self: Sized,
     {
-        DataContract::versioned_deserialize_untrusted(buf, true, sdk.version())
-            .expect("decode data")
+        decode_mocked_contract(sdk, buf)
     }
+}
+
+/// A contract a test mocked, decoded from the bytes [`MockResponse::mock_serialize`] wrote:
+/// checked wherever this build of dpp makes the check, and decoded as written where it does
+/// not (protocol versions 1 to 14 in a build without the schema checks of those versions).
+fn decode_mocked_contract(sdk: &MockDashPlatformSdk, buf: &[u8]) -> DataContract {
+    DataContract::versioned_deserialize_untrusted(
+        buf,
+        full_validation_is_built_in(sdk.version()),
+        sdk.version(),
+    )
+    .expect("decode data")
 }
 
 // FIXME: Seems that DataContract doesn't implement PlatformVersionedDecode + PlatformVersionEncode,
@@ -226,11 +248,7 @@ impl MockResponse for (DataContract, Vec<u8>) {
     where
         Self: Sized,
     {
-        (
-            DataContract::versioned_deserialize_untrusted(buf, true, sdk.version())
-                .expect("decode data"),
-            buf.to_vec(),
-        )
+        (decode_mocked_contract(sdk, buf), buf.to_vec())
     }
 }
 
@@ -246,6 +264,175 @@ impl MockResponse for Document {
         Self: Sized,
     {
         Self::from_cbor(buf, None, None, sdk.version()).expect("decode data")
+    }
+}
+
+/// Entries as (time, revision, document bytes); the lifecycle as its state
+/// discriminant, the remaining revision count and the four lifecycle times,
+/// so a mocked deleted or erasing history round-trips with its metadata.
+type MockDocumentHistory = (
+    Vec<(u64, u64, Vec<u8>)>,
+    Option<(u8, u64, u64, u64, u64, u64)>,
+);
+
+impl MockResponse for drive_proof_verifier::types::DocumentHistoryProofInfo {
+    fn mock_serialize(&self, sdk: &MockDashPlatformSdk) -> Vec<u8> {
+        use dapi_grpc::Message;
+        bincode::encode_to_vec(
+            (
+                self.history.mock_serialize(sdk),
+                self.request.encode_to_vec(),
+                self.response.encode_to_vec(),
+            ),
+            BINCODE_CONFIG,
+        )
+        .expect("encode document history proof info")
+    }
+
+    fn mock_deserialize(sdk: &MockDashPlatformSdk, buf: &[u8]) -> Self {
+        use dapi_grpc::Message;
+        let ((history, request, response), _): ((Vec<u8>, Vec<u8>, Vec<u8>), _) =
+            bincode::decode_from_slice(buf, BINCODE_CONFIG)
+                .expect("decode document history proof info");
+        Self {
+            history: drive_proof_verifier::types::DocumentHistory::mock_deserialize(sdk, &history),
+            request: dapi_grpc::platform::v0::GetDocumentHistoryRequest::decode(request.as_slice())
+                .expect("decode document history request"),
+            response: dapi_grpc::platform::v0::GetDocumentHistoryResponse::decode(
+                response.as_slice(),
+            )
+            .expect("decode document history response"),
+        }
+    }
+}
+
+impl MockResponse for drive_proof_verifier::types::DocumentHistory {
+    fn mock_serialize(&self, sdk: &MockDashPlatformSdk) -> Vec<u8> {
+        use drive_proof_verifier::types::DocumentHistoryState;
+        let entries = self
+            .entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.time_ms,
+                    entry.revision,
+                    entry.document.mock_serialize(sdk),
+                )
+            })
+            .collect::<Vec<_>>();
+        let lifecycle = self.lifecycle.as_ref().map(|lifecycle| {
+            let state = match lifecycle.state {
+                DocumentHistoryState::Active => 0u8,
+                DocumentHistoryState::Deleted => 1,
+                DocumentHistoryState::Erasing => 2,
+                DocumentHistoryState::Absent => 3,
+            };
+            (
+                state,
+                lifecycle.remaining_revisions,
+                lifecycle.times.deleted_at_ms,
+                lifecycle.times.erasing_started_at_ms,
+                lifecycle.times.erasing_from_time_ms,
+                lifecycle.times.erasing_from_revision,
+            )
+        });
+        bincode::encode_to_vec((entries, lifecycle), BINCODE_CONFIG)
+            .expect("encode document history")
+    }
+
+    fn mock_deserialize(sdk: &MockDashPlatformSdk, buf: &[u8]) -> Self {
+        use drive_proof_verifier::types::{
+            DocumentHistoryEntry, DocumentHistoryLifecycle, DocumentHistoryLifecycleTimes,
+            DocumentHistoryState,
+        };
+        let ((entries, lifecycle), _): (MockDocumentHistory, _) =
+            bincode::decode_from_slice(buf, BINCODE_CONFIG).expect("decode document history");
+        Self {
+            entries: entries
+                .into_iter()
+                .map(|(time_ms, revision, bytes)| DocumentHistoryEntry {
+                    time_ms,
+                    revision,
+                    document: Document::mock_deserialize(sdk, &bytes),
+                })
+                .collect(),
+            lifecycle: lifecycle.map(
+                |(
+                    state,
+                    remaining_revisions,
+                    deleted_at_ms,
+                    erasing_started_at_ms,
+                    erasing_from_time_ms,
+                    erasing_from_revision,
+                )| DocumentHistoryLifecycle {
+                    state: match state {
+                        0 => DocumentHistoryState::Active,
+                        1 => DocumentHistoryState::Deleted,
+                        2 => DocumentHistoryState::Erasing,
+                        _ => DocumentHistoryState::Absent,
+                    },
+                    remaining_revisions,
+                    times: DocumentHistoryLifecycleTimes {
+                        deleted_at_ms,
+                        erasing_started_at_ms,
+                        erasing_from_time_ms,
+                        erasing_from_revision,
+                    },
+                },
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod document_history_mock_tests {
+    use super::*;
+    use drive_proof_verifier::types::{
+        DocumentHistory, DocumentHistoryLifecycle, DocumentHistoryLifecycleTimes,
+        DocumentHistoryState,
+    };
+
+    /// Every lifecycle state and every lifecycle time survives the mock
+    /// round trip, so a mocked deleted or erasing history looks to the caller
+    /// exactly as the verified one would.
+    #[test]
+    fn should_round_trip_every_lifecycle_state_with_its_times() {
+        let mut sdk = crate::SdkBuilder::default()
+            .with_version(dpp::version::PlatformVersion::latest())
+            .build()
+            .unwrap();
+        let mock = sdk.mock();
+        let sdk: &MockDashPlatformSdk = &mock;
+        for (state, remaining_revisions) in [
+            (DocumentHistoryState::Active, 3),
+            (DocumentHistoryState::Deleted, 3),
+            (DocumentHistoryState::Erasing, 1),
+            (DocumentHistoryState::Absent, 0),
+        ] {
+            let history = DocumentHistory {
+                entries: vec![],
+                lifecycle: Some(DocumentHistoryLifecycle {
+                    state,
+                    remaining_revisions,
+                    times: DocumentHistoryLifecycleTimes {
+                        deleted_at_ms: 5_000,
+                        erasing_started_at_ms: 6_000,
+                        erasing_from_time_ms: 4_000,
+                        erasing_from_revision: 3,
+                    },
+                }),
+            };
+            let recovered = DocumentHistory::mock_deserialize(sdk, &history.mock_serialize(sdk));
+            assert_eq!(recovered, history, "{state:?} did not round-trip");
+        }
+        let without_lifecycle = DocumentHistory {
+            entries: vec![],
+            lifecycle: None,
+        };
+        assert_eq!(
+            DocumentHistory::mock_deserialize(sdk, &without_lifecycle.mock_serialize(sdk)),
+            without_lifecycle
+        );
     }
 }
 
@@ -441,6 +628,99 @@ impl MockResponse for YesNoVotePollState {
             no_voting_power,
             abstain_voting_power,
         }
+    }
+}
+
+/// A page of private document entries as the mock encodes it: each entry's position, block
+/// height, block time and data, the store's count, and its chunk power when the page has it.
+type MockPrivateDocumentEntries = (Vec<(u64, u64, u64, Vec<u8>)>, u64, Option<u8>);
+
+impl MockResponse for PrivateDocumentEntries {
+    fn mock_serialize(&self, _sdk: &MockDashPlatformSdk) -> Vec<u8> {
+        let entries: Vec<(u64, u64, u64, Vec<u8>)> = self
+            .entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.position,
+                    entry.block_height,
+                    entry.block_time_ms,
+                    entry.data.clone(),
+                )
+            })
+            .collect();
+        bincode::encode_to_vec(
+            (entries, self.total_count, self.chunk_power),
+            BINCODE_CONFIG,
+        )
+        .expect("encode PrivateDocumentEntries")
+    }
+
+    fn mock_deserialize(_sdk: &MockDashPlatformSdk, buf: &[u8]) -> Self
+    where
+        Self: Sized,
+    {
+        let ((entries, total_count, chunk_power), _): (MockPrivateDocumentEntries, usize) =
+            bincode::decode_from_slice(buf, BINCODE_CONFIG).expect("decode PrivateDocumentEntries");
+        PrivateDocumentEntries {
+            entries: entries
+                .into_iter()
+                .map(
+                    |(position, block_height, block_time_ms, data)| PrivateDocumentEntry {
+                        position,
+                        block_height,
+                        block_time_ms,
+                        data,
+                    },
+                )
+                .collect(),
+            total_count,
+            chunk_power,
+        }
+    }
+}
+
+impl MockResponse for AddressPublicKey {
+    fn mock_serialize(&self, _sdk: &MockDashPlatformSdk) -> Vec<u8> {
+        self.to_storage_bytes()
+    }
+
+    fn mock_deserialize(_sdk: &MockDashPlatformSdk, buf: &[u8]) -> Self
+    where
+        Self: Sized,
+    {
+        AddressPublicKey::from_storage_bytes(buf).expect("decode AddressPublicKey")
+    }
+}
+
+impl MockResponse for EmergencySwitchStatuses {
+    fn mock_serialize(&self, _sdk: &MockDashPlatformSdk) -> Vec<u8> {
+        bincode::encode_to_vec(&self.0, BINCODE_CONFIG).expect("encode EmergencySwitchStatuses")
+    }
+
+    fn mock_deserialize(_sdk: &MockDashPlatformSdk, buf: &[u8]) -> Self
+    where
+        Self: Sized,
+    {
+        let (statuses, _): (BTreeMap<EmergencySwitch, EmergencySwitchStatus>, usize) =
+            bincode::decode_from_slice(buf, BINCODE_CONFIG)
+                .expect("decode EmergencySwitchStatuses");
+        EmergencySwitchStatuses(statuses)
+    }
+}
+
+impl MockResponse for EmergencySwitchFlips {
+    fn mock_serialize(&self, _sdk: &MockDashPlatformSdk) -> Vec<u8> {
+        bincode::encode_to_vec(&self.0, BINCODE_CONFIG).expect("encode EmergencySwitchFlips")
+    }
+
+    fn mock_deserialize(_sdk: &MockDashPlatformSdk, buf: &[u8]) -> Self
+    where
+        Self: Sized,
+    {
+        let (flips, _): (Vec<EvonodeEmergencySwitchFlip>, usize) =
+            bincode::decode_from_slice(buf, BINCODE_CONFIG).expect("decode EmergencySwitchFlips");
+        EmergencySwitchFlips(flips)
     }
 }
 
@@ -948,6 +1228,155 @@ impl MockResponse for IdentitiesContractKeys {
 }
 
 impl_mock_response!(Identity);
+
+/// The fields of an identity with keys, or of a page of keys, as a mock stores them: the id,
+/// the balance, the revision, the serialized keys and the key the next page starts after.
+type MockedIdentityKeys = (Vec<u8>, Option<u64>, u64, Vec<Vec<u8>>, Option<u32>);
+
+/// What the mocked form of an identity with keys starts with. No encoded [`Identity`] starts
+/// with it, so the two are told apart.
+const MOCKED_IDENTITY_KEYS_MARKER: &[u8] = b"identity-with-keys:";
+
+fn mock_serialize_identity_keys(
+    sdk: &MockDashPlatformSdk,
+    id: &Identifier,
+    balance: Option<u64>,
+    revision: u64,
+    public_keys: &BTreeMap<KeyID, IdentityPublicKey>,
+    next_start_after: Option<KeyID>,
+) -> Vec<u8> {
+    let fields: MockedIdentityKeys = (
+        id.to_vec(),
+        balance,
+        revision,
+        public_keys
+            .values()
+            .map(|key| key.mock_serialize(sdk))
+            .collect(),
+        next_start_after,
+    );
+    let mut encoded = MOCKED_IDENTITY_KEYS_MARKER.to_vec();
+    encoded.extend(bincode::encode_to_vec(fields, BINCODE_CONFIG).expect("encode identity keys"));
+    encoded
+}
+
+fn mock_deserialize_identity_keys(
+    sdk: &MockDashPlatformSdk,
+    buf: &[u8],
+) -> (
+    Identifier,
+    Option<u64>,
+    u64,
+    BTreeMap<KeyID, IdentityPublicKey>,
+    Option<KeyID>,
+) {
+    let buf = buf
+        .strip_prefix(MOCKED_IDENTITY_KEYS_MARKER)
+        .expect("decode identity keys");
+    let ((id, balance, revision, keys, next_start_after), _): (MockedIdentityKeys, _) =
+        bincode::decode_from_slice(buf, BINCODE_CONFIG).expect("decode identity keys");
+    let public_keys = keys
+        .iter()
+        .map(|key| {
+            let key = IdentityPublicKey::mock_deserialize(sdk, key);
+            (key.id(), key)
+        })
+        .collect();
+    (
+        Identifier::from_bytes(&id).expect("decode identity id"),
+        balance,
+        revision,
+        public_keys,
+        next_start_after,
+    )
+}
+
+impl MockResponse for IdentityWithKeys {
+    fn mock_serialize(&self, sdk: &MockDashPlatformSdk) -> Vec<u8> {
+        mock_serialize_identity_keys(
+            sdk,
+            &self.id,
+            self.balance,
+            self.revision,
+            &self.public_keys,
+            self.next_start_after,
+        )
+    }
+
+    /// A whole identity is fetched as its first page of keys and the pages after it once
+    /// the network is known to serve them. A test that registered the whole [`Identity`] for
+    /// the request is answered as a node would answer: with the first page of its keys, and
+    /// the key the next page starts after when that page is full. An identity of less than a
+    /// page is read back whichever way the SDK asks; a larger one needs its other pages
+    /// registered too, as a node would be asked for them.
+    fn mock_deserialize(sdk: &MockDashPlatformSdk, buf: &[u8]) -> Self
+    where
+        Self: Sized,
+    {
+        if !buf.starts_with(MOCKED_IDENTITY_KEYS_MARKER) {
+            let identity = Identity::mock_deserialize(sdk, buf);
+            let page_size = sdk.version().drive_abci.query.max_returned_elements as usize;
+            let whole = Self {
+                id: identity.id(),
+                balance: Some(identity.balance()),
+                revision: identity.revision(),
+                public_keys: identity.public_keys().clone(),
+                next_start_after: None,
+            };
+            let first_page: Vec<IdentityPublicKey> = whole
+                .public_keys_in_storage_order()
+                .into_iter()
+                .take(page_size)
+                .cloned()
+                .collect();
+            let next_start_after = first_page
+                .last()
+                .filter(|_| first_page.len() == page_size)
+                .map(|key| key.id());
+            return Self {
+                public_keys: first_page.into_iter().map(|key| (key.id(), key)).collect(),
+                next_start_after,
+                ..whole
+            };
+        }
+        let (id, balance, revision, public_keys, next_start_after) =
+            mock_deserialize_identity_keys(sdk, buf);
+        Self {
+            id,
+            balance,
+            revision,
+            public_keys,
+            next_start_after,
+        }
+    }
+}
+
+impl MockResponse for IdentityKeysPage {
+    fn mock_serialize(&self, sdk: &MockDashPlatformSdk) -> Vec<u8> {
+        mock_serialize_identity_keys(
+            sdk,
+            &self.identity_id,
+            None,
+            self.revision,
+            &self.public_keys,
+            self.next_start_after,
+        )
+    }
+
+    fn mock_deserialize(sdk: &MockDashPlatformSdk, buf: &[u8]) -> Self
+    where
+        Self: Sized,
+    {
+        let (identity_id, _, revision, public_keys, next_start_after) =
+            mock_deserialize_identity_keys(sdk, buf);
+        Self {
+            identity_id,
+            revision,
+            public_keys,
+            next_start_after,
+        }
+    }
+}
 impl_mock_response!(IdentityPublicKey);
 impl_mock_response!(Identifier);
 impl_mock_response!(MasternodeProtocolVote);
@@ -1088,7 +1517,7 @@ impl MockResponse for drive_proof_verifier::DocumentSum {
         Self: Sized,
     {
         let bincode_config = standard();
-        let (sum, _): (i64, _) =
+        let (sum, _): (i128, _) =
             bincode::decode_from_slice(buf, bincode_config).expect("decode DocumentSum");
         drive_proof_verifier::DocumentSum(sum)
     }
@@ -1096,9 +1525,9 @@ impl MockResponse for drive_proof_verifier::DocumentSum {
 
 /// Wire shape for `DocumentSplitSums` mock round-trip. Mirrors
 /// [`DocumentSplitCountTriples`] — preserves the `in_key` axis
-/// and the verified-vs-absent sum distinction (`Option<i64>`)
+/// and the verified-vs-absent sum distinction (`Option<i128>`)
 /// across the roundtrip.
-type DocumentSplitSumTriples = Vec<(Option<Vec<u8>>, Vec<u8>, Option<i64>)>;
+type DocumentSplitSumTriples = Vec<(Option<Vec<u8>>, Vec<u8>, Option<i128>)>;
 
 impl MockResponse for drive_proof_verifier::DocumentSplitSums {
     fn mock_serialize(&self, _sdk: &MockDashPlatformSdk) -> Vec<u8> {
@@ -1138,7 +1567,7 @@ impl MockResponse for drive_proof_verifier::DocumentAverage {
         Self: Sized,
     {
         let bincode_config = standard();
-        let ((count, sum), _): ((u64, i64), _) =
+        let ((count, sum), _): ((u64, i128), _) =
             bincode::decode_from_slice(buf, bincode_config).expect("decode DocumentAverage");
         drive_proof_verifier::DocumentAverage { count, sum }
     }
@@ -1146,9 +1575,9 @@ impl MockResponse for drive_proof_verifier::DocumentAverage {
 
 /// Wire shape for `DocumentSplitAverages` mock round-trip. Same
 /// `(in_key, key)` axes as the sum variant, but carries both
-/// `Option<u64>` (count) and `Option<i64>` (sum) so the verified-vs-
+/// `Option<u64>` (count) and `Option<i128>` (sum) so the verified-vs-
 /// absent state of each axis can roundtrip independently.
-type DocumentSplitAverageTuples = Vec<(Option<Vec<u8>>, Vec<u8>, Option<u64>, Option<i64>)>;
+type DocumentSplitAverageTuples = Vec<(Option<Vec<u8>>, Vec<u8>, Option<u64>, Option<i128>)>;
 
 impl MockResponse for drive_proof_verifier::DocumentSplitAverages {
     fn mock_serialize(&self, _sdk: &MockDashPlatformSdk) -> Vec<u8> {

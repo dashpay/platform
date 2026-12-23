@@ -52,6 +52,8 @@ pub(crate) trait StateTransitionIdentityBasedSignatureValidationV0 {
 }
 
 impl StateTransitionIdentityBasedSignatureValidationV0 for StateTransition {
+    /// The transition is in the legacy form and carries its signature, so it is its own
+    /// authorization.
     fn validate_identity_signed_state_transition(
         &self,
         drive: &Drive,
@@ -74,6 +76,8 @@ impl StateTransitionIdentityBasedSignatureValidationV0 for StateTransition {
                     drive,
                     true,
                     false,
+                    self,
+                    None,
                     tx,
                     execution_context,
                     platform_version,
@@ -85,6 +89,8 @@ impl StateTransitionIdentityBasedSignatureValidationV0 for StateTransition {
                         drive,
                         true,
                         false,
+                        self,
+                        None,
                         tx,
                         execution_context,
                         platform_version,
@@ -108,6 +114,8 @@ impl StateTransitionIdentityBasedSignatureValidationV0 for StateTransition {
                     drive,
                     true,
                     true,
+                    self,
+                    None,
                     tx,
                     execution_context,
                     platform_version,
@@ -123,6 +131,8 @@ impl StateTransitionIdentityBasedSignatureValidationV0 for StateTransition {
                     drive,
                     false,
                     false,
+                    self,
+                    None,
                     tx,
                     execution_context,
                     platform_version,
@@ -141,6 +151,7 @@ impl StateTransitionIdentityBasedSignatureValidationV0 for StateTransition {
             | StateTransition::TokenShieldedTransferWithShieldedFee(_)
             | StateTransition::TokenUnshieldWithShieldedFee(_)
             | StateTransition::TokenPurchaseFromShieldedPool(_)
+            | StateTransition::PrivateDocumentCreateFromShieldedPool(_)
             | StateTransition::Unshield(_)
             | StateTransition::ShieldFromAssetLock(_)
             | StateTransition::ShieldedWithdrawal(_)
@@ -188,6 +199,7 @@ impl StateTransitionIdentityBasedSignatureValidationV0 for StateTransition {
             | StateTransition::TokenShieldedTransferWithShieldedFee(_)
             | StateTransition::TokenUnshieldWithShieldedFee(_)
             | StateTransition::TokenPurchaseFromShieldedPool(_)
+            | StateTransition::PrivateDocumentCreateFromShieldedPool(_)
             | StateTransition::Unshield(_)
             | StateTransition::ShieldFromAssetLock(_)
             | StateTransition::ShieldedWithdrawal(_)
@@ -225,6 +237,7 @@ impl StateTransitionIdentityBasedSignatureValidationV0 for StateTransition {
             | StateTransition::TokenShieldedTransferWithShieldedFee(_)
             | StateTransition::TokenUnshieldWithShieldedFee(_)
             | StateTransition::TokenPurchaseFromShieldedPool(_)
+            | StateTransition::PrivateDocumentCreateFromShieldedPool(_)
             | StateTransition::Unshield(_)
             | StateTransition::ShieldFromAssetLock(_)
             | StateTransition::ShieldedWithdrawal(_)

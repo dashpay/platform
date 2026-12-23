@@ -120,6 +120,28 @@ final class TokenBalanceUInt64PersistenceTests: XCTestCase {
         XCTAssertEqual(balance.displayBalance, "184467440737.09551615 TKN")
     }
 
+    /// A conventions change gives the token new decimals; the copy a balance
+    /// row took earlier must not keep formatting the balance.
+    func testShouldFormatABalanceWithTheLinkedTokensDecimalsOverTheRowsOwnCopy() {
+        let token = PersistentToken(
+            contractId: Data(repeating: 0x11, count: 32),
+            position: 0,
+            name: "TKN",
+            baseSupply: "0",
+            decimals: 6
+        )
+        let balance = PersistentTokenBalance(
+            tokenId: "token",
+            identityId: identityId,
+            unsignedBalance: 100_000_000,
+            tokenDecimals: 8,
+            network: .testnet
+        )
+        XCTAssertEqual(balance.formattedBalance, "1.00000000")
+        balance.token = token
+        XCTAssertEqual(balance.formattedBalance, "100.000000")
+    }
+
     func testSignedAPIRemainsSourceCompatibleAndUnsignedAPIIsUnambiguous() {
         let signed = PersistentTokenBalance(
             tokenId: "signed",

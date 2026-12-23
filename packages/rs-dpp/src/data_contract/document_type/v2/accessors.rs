@@ -8,6 +8,7 @@ use crate::data_contract::document_type::accessors::{
 use crate::data_contract::document_type::action_fees::DocumentActionFees;
 use crate::data_contract::document_type::index::{DerivedIndexProperty, Index};
 use crate::data_contract::document_type::index_level::IndexLevel;
+use crate::data_contract::document_type::private_document::PrivateDocumentConfig;
 use crate::data_contract::document_type::property::{
     DocumentProperty, DocumentPropertyReferenceTarget, DocumentReferenceKind, GeneratedFrom,
 };
@@ -32,11 +33,16 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(any(test, feature = "fixtures-and-mocks"))]
 impl DocumentTypeV0MutGetters for DocumentTypeV2 {
     /// Drops the validators built of the schema it replaces, and the validation schema a
-    /// stored form gave the type: neither holds for the schema changed.
+    /// stored form gave the type: neither holds for the schema changed. A type built from
+    /// its typed definition holds from here on the schema the definition writes back to,
+    /// and no definition: the schema changed is no longer the definition's.
     fn schema_mut(&mut self) -> &mut Value {
         #[cfg(feature = "validation")]
         {
             self.json_schema_validator = StatelessJsonSchemaLazyValidator::new();
+        }
+        if let Some(held) = self.definition.take() {
+            self.schema = held.into_schema();
         }
         &mut self.schema
     }
@@ -47,12 +53,21 @@ impl DocumentTypeV0Getters for DocumentTypeV2 {
         &self.name
     }
 
+    /// The JSON schema of the type: the one it was built from, or the one its typed
+    /// definition writes back to, written on first use and kept. Nothing a node runs on a
+    /// contract held as definitions reads it.
     fn schema(&self) -> &Value {
-        &self.schema
+        match &self.definition {
+            Some(held) => held.schema(),
+            None => &self.schema,
+        }
     }
 
     fn schema_owned(self) -> Value {
-        self.schema
+        match self.definition {
+            Some(held) => held.into_schema(),
+            None => self.schema,
+        }
     }
 
     fn indexes(&self) -> &BTreeMap<String, Index> {
@@ -225,6 +240,9 @@ impl DocumentTypeV1Getters for DocumentTypeV2 {
 }
 
 impl DocumentTypeV2Getters for DocumentTypeV2 {
+    fn documents_can_be_erased(&self) -> bool {
+        self.documents_can_be_erased
+    }
     fn documents_countable(&self) -> bool {
         self.documents_countable || self.range_countable
     }
@@ -239,6 +257,10 @@ impl DocumentTypeV2Getters for DocumentTypeV2 {
 
     fn range_summable(&self) -> bool {
         self.range_summable
+    }
+
+    fn uses_big_sums(&self) -> bool {
+        self.big_sums
     }
 
     fn index_only(&self) -> bool {
@@ -284,6 +306,10 @@ impl DocumentTypeV2Getters for DocumentTypeV2 {
 
     fn documents_ttl_seconds(&self) -> Option<u32> {
         self.documents_ttl_seconds
+    }
+
+    fn private_document(&self) -> Option<PrivateDocumentConfig> {
+        self.private_document
     }
 
     fn documents_can_disappear(&self) -> bool {

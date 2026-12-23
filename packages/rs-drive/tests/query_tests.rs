@@ -68,7 +68,6 @@ use dpp::document::serialization_traits::{
     DocumentCborMethodsV0, DocumentPlatformConversionMethodsV0,
 };
 use dpp::document::{DocumentV0Getters, DocumentV0Setters};
-use dpp::fee::default_costs::CachedEpochIndexFeeVersions;
 use dpp::identity::TimestampMillis;
 use dpp::platform_value;
 use dpp::platform_value::string_encoding::Encoding;
@@ -78,12 +77,10 @@ use dpp::serialization::ValueConvertible;
 use dpp::tests::json_document::json_document_to_contract;
 #[cfg(feature = "server")]
 use dpp::util::cbor_serializer;
-use dpp::version::fee::FeeVersion;
 use dpp::version::PlatformVersion;
 #[cfg(feature = "server")]
 use drive::drive::contract::test_helpers::add_init_contracts_structure_operations;
 use drive::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
-use once_cell::sync::Lazy;
 use rand::prelude::StdRng;
 
 use drive::drive::document::query::QueryDocumentsOutcomeV0Methods;
@@ -280,7 +277,6 @@ pub fn setup_family_tests(
                 true,
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("document should be inserted");
     }
@@ -355,7 +351,6 @@ fn setup_family_tests_with_people(
                 true,
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("document should be inserted");
     }
@@ -430,7 +425,6 @@ pub fn setup_countable_family_tests(
                 true,
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("document should be inserted");
     }
@@ -502,7 +496,6 @@ pub fn setup_family_tests_with_nulls(count: u32, seed: u64) -> (Drive, DataContr
                 true,
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("document should be inserted");
     }
@@ -575,7 +568,6 @@ pub fn setup_family_tests_only_first_name_index(count: u32, seed: u64) -> (Drive
                 true,
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("document should be inserted");
     }
@@ -935,7 +927,6 @@ pub fn add_domains_to_contract(
                 true,
                 transaction,
                 platform_version,
-                None,
             )
             .expect("document should be inserted");
     }
@@ -977,7 +968,6 @@ pub fn add_withdrawals_to_contract(
                 true,
                 transaction,
                 platform_version,
-                None,
             )
             .expect("document should be inserted");
     }
@@ -1232,7 +1222,6 @@ pub fn setup_dpns_test_with_data(path: &str) -> (Drive, DataContract) {
                 true,
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("expected to insert a document successfully");
     }
@@ -2235,7 +2224,6 @@ mod tests {
                 true,
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("document should be inserted");
 
@@ -2280,7 +2268,6 @@ mod tests {
                 true,
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("document should be inserted");
 
@@ -2707,9 +2694,13 @@ mod tests {
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
         // the contract is stored compiled (format version 2)
+        // From protocol version 16 the fixture contract names the type each integer property
+        // is stored as, so its stored bytes say the name where they said `integer`
+        // From protocol version 16 the contract's document types are stored compiled in form 1,
+        // which holds their permissions
         let expected_app_hash = vec![
-            92, 61, 19, 245, 61, 176, 235, 45, 246, 99, 166, 165, 143, 81, 71, 235, 144, 188, 138,
-            101, 254, 68, 244, 4, 150, 10, 64, 154, 98, 76, 255, 49,
+            225, 245, 75, 253, 251, 204, 211, 205, 183, 172, 145, 210, 20, 9, 107, 139, 57, 165,
+            251, 110, 54, 51, 115, 211, 201, 103, 93, 25, 17, 186, 227, 22,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -3582,7 +3573,6 @@ mod tests {
                 true,
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("document should be inserted");
 
@@ -3627,7 +3617,6 @@ mod tests {
                 true,
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("document should be inserted");
 
@@ -4031,11 +4020,15 @@ mod tests {
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
         // the contract is stored compiled (format version 2)
+        // From protocol version 16 the fixture contract names the type each integer property
+        // is stored as, so its stored bytes say the name where they said `integer`
+        // From protocol version 16 the contract's document types are stored compiled in form 1,
+        // which holds their permissions
         assert_eq!(
             root_hash.as_slice(),
             vec![
-                74, 54, 41, 255, 135, 251, 74, 33, 130, 213, 152, 233, 67, 25, 57, 192, 2, 119, 12,
-                251, 29, 227, 38, 49, 231, 56, 236, 90, 219, 214, 167, 145
+                15, 73, 231, 0, 69, 53, 98, 67, 94, 234, 203, 249, 128, 147, 161, 205, 50, 14, 37,
+                216, 111, 45, 147, 128, 255, 60, 80, 23, 85, 138, 178, 196
             ],
         );
     }
@@ -4045,9 +4038,6 @@ mod tests {
     fn test_family_person_update() {
         let platform_version = PlatformVersion::latest();
         let (drive, contract) = setup_family_tests(10, 73509, platform_version);
-
-        let epoch_change_fee_version_test: Lazy<CachedEpochIndexFeeVersions> =
-            Lazy::new(|| BTreeMap::from([(0, FeeVersion::first())]));
 
         let db_transaction = drive.grove.start_transaction();
 
@@ -4095,7 +4085,6 @@ mod tests {
                 true,
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("document should be inserted");
 
@@ -4125,7 +4114,6 @@ mod tests {
                 storage_flags,
                 Some(&db_transaction),
                 platform_version,
-                Some(&epoch_change_fee_version_test),
             )
             .expect("expected to override document");
         assert!(fee.storage_fee > 0);
@@ -4188,9 +4176,13 @@ mod tests {
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
         // the contract is stored compiled (format version 2)
+        // From protocol version 16 the fixture contract names the type each integer property
+        // is stored as, so its stored bytes say the name where they said `integer`
+        // From protocol version 16 the contract's document types are stored compiled in form 1,
+        // which holds their permissions
         let expected_app_hash = vec![
-            92, 61, 19, 245, 61, 176, 235, 45, 246, 99, 166, 165, 143, 81, 71, 235, 144, 188, 138,
-            101, 254, 68, 244, 4, 150, 10, 64, 154, 98, 76, 255, 49,
+            225, 245, 75, 253, 251, 204, 211, 205, 183, 172, 145, 210, 20, 9, 107, 139, 57, 165,
+            251, 110, 54, 51, 115, 211, 201, 103, 93, 25, 17, 186, 227, 22,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -5051,9 +5043,6 @@ mod tests {
 
         let platform_version = PlatformVersion::latest();
 
-        let epoch_change_fee_version_test: Lazy<CachedEpochIndexFeeVersions> =
-            Lazy::new(|| BTreeMap::from([(0, FeeVersion::first())]));
-
         let db_transaction = drive.grove.start_transaction();
 
         let root_hash = drive
@@ -5065,9 +5054,13 @@ mod tests {
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
         // the contract is stored compiled (format version 2)
+        // From protocol version 16 the fixture contract names the type each integer property
+        // is stored as, so its stored bytes say the name where they said `integer`
+        // From protocol version 16 the contract's document types are stored compiled in form 1,
+        // which holds their permissions
         let expected_app_hash = vec![
-            37, 66, 65, 115, 192, 227, 95, 200, 67, 244, 49, 58, 166, 2, 98, 210, 47, 207, 13, 44,
-            90, 51, 176, 229, 73, 208, 93, 153, 88, 130, 192, 64,
+            225, 100, 180, 93, 247, 96, 155, 201, 109, 46, 137, 59, 146, 152, 205, 212, 67, 108,
+            115, 127, 7, 243, 112, 59, 229, 81, 173, 125, 217, 157, 143, 198,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -5162,7 +5155,6 @@ mod tests {
                     true,
                     Some(&db_transaction),
                     platform_version,
-                    Some(&epoch_change_fee_version_test),
                 )
                 .expect("expected to be able to delete the document");
         }
@@ -5192,9 +5184,13 @@ mod tests {
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
         // the contract is stored compiled (format version 2)
+        // From protocol version 16 the fixture contract names the type each integer property
+        // is stored as, so its stored bytes say the name where they said `integer`
+        // From protocol version 16 the contract's document types are stored compiled in form 1,
+        // which holds their permissions
         let expected_app_hash = vec![
-            92, 61, 19, 245, 61, 176, 235, 45, 246, 99, 166, 165, 143, 81, 71, 235, 144, 188, 138,
-            101, 254, 68, 244, 4, 150, 10, 64, 154, 98, 76, 255, 49,
+            225, 245, 75, 253, 251, 204, 211, 205, 183, 172, 145, 210, 20, 9, 107, 139, 57, 165,
+            251, 110, 54, 51, 115, 211, 201, 103, 93, 25, 17, 186, 227, 22,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -6169,9 +6165,11 @@ mod tests {
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
         // the contract is stored compiled (format version 2)
+        // From protocol version 16 the contract's document types are stored compiled in form 1,
+        // which holds their permissions
         let expected_app_hash = vec![
-            119, 45, 48, 0, 143, 30, 16, 190, 245, 70, 103, 196, 20, 213, 21, 214, 130, 249, 79,
-            50, 31, 27, 193, 104, 163, 68, 255, 21, 36, 154, 69, 194,
+            233, 27, 100, 211, 196, 79, 43, 188, 35, 245, 121, 196, 78, 46, 13, 232, 16, 72, 75,
+            166, 195, 39, 221, 1, 13, 34, 48, 179, 214, 219, 70, 100,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash,);
@@ -6269,9 +6267,11 @@ mod tests {
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
         // the contract is stored compiled (format version 2)
+        // From protocol version 16 the contract's document types are stored compiled in form 1,
+        // which holds their permissions
         let expected_app_hash = vec![
-            119, 45, 48, 0, 143, 30, 16, 190, 245, 70, 103, 196, 20, 213, 21, 214, 130, 249, 79,
-            50, 31, 27, 193, 104, 163, 68, 255, 21, 36, 154, 69, 194,
+            233, 27, 100, 211, 196, 79, 43, 188, 35, 245, 121, 196, 78, 46, 13, 232, 16, 72, 75,
+            166, 195, 39, 221, 1, 13, 34, 48, 179, 214, 219, 70, 100,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -6369,9 +6369,11 @@ mod tests {
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
         // the contract is stored compiled (format version 2)
+        // From protocol version 16 the contract's document types are stored compiled in form 1,
+        // which holds their permissions
         let expected_app_hash = vec![
-            119, 45, 48, 0, 143, 30, 16, 190, 245, 70, 103, 196, 20, 213, 21, 214, 130, 249, 79,
-            50, 31, 27, 193, 104, 163, 68, 255, 21, 36, 154, 69, 194,
+            233, 27, 100, 211, 196, 79, 43, 188, 35, 245, 121, 196, 78, 46, 13, 232, 16, 72, 75,
+            166, 195, 39, 221, 1, 13, 34, 48, 179, 214, 219, 70, 100,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -6469,9 +6471,11 @@ mod tests {
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
         // the contract is stored compiled (format version 2)
+        // From protocol version 16 the contract's document types are stored compiled in form 1,
+        // which holds their permissions
         let expected_app_hash = vec![
-            119, 45, 48, 0, 143, 30, 16, 190, 245, 70, 103, 196, 20, 213, 21, 214, 130, 249, 79,
-            50, 31, 27, 193, 104, 163, 68, 255, 21, 36, 154, 69, 194,
+            233, 27, 100, 211, 196, 79, 43, 188, 35, 245, 121, 196, 78, 46, 13, 232, 16, 72, 75,
+            166, 195, 39, 221, 1, 13, 34, 48, 179, 214, 219, 70, 100,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -6603,7 +6607,6 @@ mod tests {
                 true,
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("document should be inserted");
 
@@ -6647,7 +6650,6 @@ mod tests {
                 true,
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("document should be inserted");
 
@@ -6668,9 +6670,11 @@ mod tests {
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
         // the contract is stored compiled (format version 2)
+        // From protocol version 16 the contract's document types are stored compiled in form 1,
+        // which holds their permissions
         let expected_app_hash = vec![
-            233, 15, 202, 8, 172, 197, 50, 42, 37, 33, 16, 122, 126, 213, 111, 81, 88, 13, 151, 55,
-            194, 191, 94, 56, 87, 149, 160, 43, 90, 95, 59, 170,
+            222, 192, 230, 52, 201, 237, 65, 32, 194, 221, 244, 219, 139, 235, 102, 204, 79, 168,
+            46, 97, 7, 224, 70, 252, 229, 10, 150, 120, 38, 216, 212, 209,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -6811,7 +6815,6 @@ mod tests {
                 true,
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("document should be inserted");
 
@@ -6858,7 +6861,6 @@ mod tests {
                 true,
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("document should be inserted");
 
@@ -6879,9 +6881,11 @@ mod tests {
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
         // the contract is stored compiled (format version 2)
+        // From protocol version 16 the contract's document types are stored compiled in form 1,
+        // which holds their permissions
         let expected_app_hash = vec![
-            233, 15, 202, 8, 172, 197, 50, 42, 37, 33, 16, 122, 126, 213, 111, 81, 88, 13, 151, 55,
-            194, 191, 94, 56, 87, 149, 160, 43, 90, 95, 59, 170,
+            222, 192, 230, 52, 201, 237, 65, 32, 194, 221, 244, 219, 139, 235, 102, 204, 79, 168,
+            46, 97, 7, 224, 70, 252, 229, 10, 150, 120, 38, 216, 212, 209,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -7034,7 +7038,6 @@ mod tests {
                 true,
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("document should be inserted");
 
@@ -7079,7 +7082,6 @@ mod tests {
                 true,
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("document should be inserted");
 
@@ -7100,9 +7102,11 @@ mod tests {
         // protocol version 14 stores the contract's version item beside the contract, one more
         // element under the contract's root subtree in the app hash; from protocol version 15
         // the contract is stored compiled (format version 2)
+        // From protocol version 16 the contract's document types are stored compiled in form 1,
+        // which holds their permissions
         let expected_app_hash = vec![
-            233, 15, 202, 8, 172, 197, 50, 42, 37, 33, 16, 122, 126, 213, 111, 81, 88, 13, 151, 55,
-            194, 191, 94, 56, 87, 149, 160, 43, 90, 95, 59, 170,
+            222, 192, 230, 52, 201, 237, 65, 32, 194, 221, 244, 219, 139, 235, 102, 204, 79, 168,
+            46, 97, 7, 224, 70, 252, 229, 10, 150, 120, 38, 216, 212, 209,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash,);
@@ -7323,9 +7327,13 @@ mod tests {
         // integers (switching them off afterwards leaves the parsed types), so its `status`,
         // `pooling`, `coreFeePerByte` and `transactionIndex` are unsigned. The system
         // withdrawals contract keeps them i64, whose keys do not change
+        // From protocol version 16 the fixture contract names the type each integer property
+        // is stored as, so its stored bytes say the name where they said `integer`
+        // From protocol version 16 the contract's document types are stored compiled in form 1,
+        // which holds their permissions
         let expected_app_hash = vec![
-            39, 79, 30, 231, 184, 19, 239, 83, 110, 164, 56, 18, 201, 117, 50, 237, 201, 198, 84,
-            73, 135, 188, 194, 147, 81, 126, 213, 245, 167, 147, 164, 117,
+            68, 113, 171, 61, 61, 34, 52, 213, 121, 165, 158, 161, 165, 209, 151, 165, 214, 166,
+            55, 200, 112, 175, 211, 151, 37, 182, 146, 117, 203, 163, 119, 127,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -7410,9 +7418,13 @@ mod tests {
         // integers (switching them off afterwards leaves the parsed types), so its `status`,
         // `pooling`, `coreFeePerByte` and `transactionIndex` are unsigned. The system
         // withdrawals contract keeps them i64, whose keys do not change
+        // From protocol version 16 the fixture contract names the type each integer property
+        // is stored as, so its stored bytes say the name where they said `integer`
+        // From protocol version 16 the contract's document types are stored compiled in form 1,
+        // which holds their permissions
         let expected_app_hash = vec![
-            39, 79, 30, 231, 184, 19, 239, 83, 110, 164, 56, 18, 201, 117, 50, 237, 201, 198, 84,
-            73, 135, 188, 194, 147, 81, 126, 213, 245, 167, 147, 164, 117,
+            68, 113, 171, 61, 61, 34, 52, 213, 121, 165, 158, 161, 165, 209, 151, 165, 214, 166,
+            55, 200, 112, 175, 211, 151, 37, 182, 146, 117, 203, 163, 119, 127,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -7521,9 +7533,13 @@ mod tests {
         // integers (switching them off afterwards leaves the parsed types), so its `status`,
         // `pooling`, `coreFeePerByte` and `transactionIndex` are unsigned. The system
         // withdrawals contract keeps them i64, whose keys do not change
+        // From protocol version 16 the fixture contract names the type each integer property
+        // is stored as, so its stored bytes say the name where they said `integer`
+        // From protocol version 16 the contract's document types are stored compiled in form 1,
+        // which holds their permissions
         let expected_app_hash = vec![
-            39, 79, 30, 231, 184, 19, 239, 83, 110, 164, 56, 18, 201, 117, 50, 237, 201, 198, 84,
-            73, 135, 188, 194, 147, 81, 126, 213, 245, 167, 147, 164, 117,
+            68, 113, 171, 61, 61, 34, 52, 213, 121, 165, 158, 161, 165, 209, 151, 165, 214, 166,
+            55, 200, 112, 175, 211, 151, 37, 182, 146, 117, 203, 163, 119, 127,
         ];
 
         assert_eq!(root_hash.as_slice(), expected_app_hash);
@@ -8182,7 +8198,6 @@ mod tests {
                 true,
                 None,
                 platform_version,
-                None,
             )
             .expect("should add document");
 
@@ -8417,7 +8432,6 @@ mod tests {
                     true,
                     None,
                     platform_version,
-                    None,
                 )
                 .expect("should add document");
         }
@@ -9633,7 +9647,6 @@ mod gapped_index_query_tests {
                     true,
                     None,
                     platform_version,
-                    None,
                 )
                 .expect("should add document");
         }
@@ -9957,7 +9970,6 @@ mod dpns_identity_records_paging {
                     true,
                     None,
                     platform_version,
-                    None,
                 )
                 .expect("expected to insert a domain document");
         }

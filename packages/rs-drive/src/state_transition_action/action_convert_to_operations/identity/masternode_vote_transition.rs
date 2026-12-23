@@ -2,6 +2,7 @@ use crate::state_transition_action::action_convert_to_operations::DriveHighLevel
 use crate::util::batch::DriveOperation::{IdentityOperation, PrefundedSpecializedBalanceOperation};
 use crate::util::batch::{DriveOperation, IdentityOperationType};
 
+use crate::drive::votes::resolved::votes::ResolvedVote;
 use crate::error::drive::DriveError;
 use crate::error::Error;
 use crate::state_transition_action::identity::masternode_vote::MasternodeVoteTransitionAction;
@@ -31,9 +32,24 @@ impl DriveHighLevelOperationConverter for MasternodeVoteTransitionAction {
                 let previous_resource_vote_choice_to_remove =
                     self.take_previous_resource_vote_choice_to_remove();
                 let vote = self.vote_owned();
-                // Only a yes/no poll's id reads the platform version, and no vote naming one
-                // decodes before protocol version 15.
-                let prefunded_specialized_balance_id = vote.specialized_balance_id(platform_version)?.ok_or(Error::Protocol(Box::new(ProtocolError::VoteError("vote does not have a specialized balance from where it can use to pay for processing (this should have been caught during validation)".to_string()))))?;
+                // In place in this shipped generation: a vote on an emergency switch is free, so
+                // it deducts from no fund. No such vote is built before protocol version 16,
+                // where it does not decode, so this arm is never taken there.
+                if let ResolvedVote::EmergencySwitchVote(_) = &vote {
+                    return Ok(vec![
+                        IdentityOperation(IdentityOperationType::UpdateIdentityNonce {
+                            identity_id: voter_identity_id.into_buffer(),
+                            nonce,
+                        }),
+                        IdentityOperation(IdentityOperationType::MasternodeCastVote {
+                            voter_pro_tx_hash: pro_tx_hash.to_buffer(),
+                            strength,
+                            vote,
+                            previous_resource_vote_choice_to_remove,
+                        }),
+                    ]);
+                }
+                let prefunded_specialized_balance_id = vote.specialized_balance_id()?.ok_or(Error::Protocol(Box::new(ProtocolError::VoteError("vote does not have a specialized balance from where it can use to pay for processing (this should have been caught during validation)".to_string()))))?;
 
                 let drive_operations = vec![
                     IdentityOperation(IdentityOperationType::UpdateIdentityNonce {
@@ -185,7 +201,9 @@ mod tests {
                             assert_eq!(v0.resource_vote_choice, ResourceVoteChoice::Abstain);
                         }
                     },
-                    ResolvedVote::YesNoVote(_) => panic!("expected a resource vote"),
+                    ResolvedVote::YesNoVote(_) | ResolvedVote::EmergencySwitchVote(_) => {
+                        panic!("expected a resource vote")
+                    }
                 }
             }
             other => panic!("expected MasternodeCastVote, got {:?}", other),
@@ -200,7 +218,7 @@ mod tests {
         // Build the vote and compute its expected balance ID before it is consumed
         let vote = make_resolved_vote();
         let expected_balance_id = vote
-            .specialized_balance_id(platform_version)
+            .specialized_balance_id()
             .expect("expected specialized balance id")
             .expect("expected Some balance id");
 
@@ -294,7 +312,9 @@ mod tests {
                             assert_eq!(v0.resource_vote_choice, ResourceVoteChoice::Abstain);
                         }
                     },
-                    ResolvedVote::YesNoVote(_) => panic!("expected a resource vote"),
+                    ResolvedVote::YesNoVote(_) | ResolvedVote::EmergencySwitchVote(_) => {
+                        panic!("expected a resource vote")
+                    }
                 }
             }
             other => panic!("expected MasternodeCastVote, got {:?}", other),

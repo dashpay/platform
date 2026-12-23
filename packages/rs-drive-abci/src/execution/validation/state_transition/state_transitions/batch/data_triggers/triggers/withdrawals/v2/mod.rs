@@ -214,7 +214,6 @@ mod tests {
                 true,
                 None,
                 platform_version,
-                None,
             )
             .expect("expected to insert a document successfully");
 
@@ -233,6 +232,7 @@ mod tests {
                     declared_action_fee: None,
                     shielded_token_payment: None,
                 }),
+                bar: None,
             }),
         );
 

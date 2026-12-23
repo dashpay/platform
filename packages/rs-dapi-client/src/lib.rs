@@ -11,6 +11,7 @@ pub mod dump;
 mod executor;
 #[cfg(feature = "mocks")]
 pub mod mock;
+mod mock_error;
 mod request_settings;
 pub mod transport;
 
@@ -21,6 +22,7 @@ pub use address_list::AddressListError;
 pub use address_list::AddressStatus;
 pub use connection_pool::ConnectionPool;
 pub use dapi_client::{update_address_ban_status, DapiClient, DapiClientError};
+pub use dapi_grpc::platform::TenderdashErrorCode;
 #[cfg(feature = "dump")]
 pub use dump::DumpData;
 pub use executor::{
@@ -32,6 +34,7 @@ use futures::{future::BoxFuture, FutureExt};
 pub use http::Uri;
 #[cfg(all(feature = "mocks", not(target_arch = "wasm32")))]
 pub use http_serde::http::Uri;
+pub use mock_error::MockError;
 pub use request_settings::RequestSettings;
 
 /// A DAPI request could be executed with an initialized [DapiClient].
@@ -102,6 +105,15 @@ pub trait CanRetry {
     /// falls back to the normal exponential ban ladder in that case).
     fn rate_limit_ban_duration(&self) -> Option<std::time::Duration> {
         None
+    }
+
+    /// Returns true if the node answered that it is busy or rate limited (gRPC
+    /// `ResourceExhausted`), or that what was asked is not ready yet (gRPC `Unavailable`
+    /// with a `retry-after` header): it is working, and only cannot serve this for now.
+    /// A request can ask that a node is not banned for it, see
+    /// [RequestSettings::ban_busy_address].
+    fn is_node_busy(&self) -> bool {
+        false
     }
 
     /// Get boolean flag that indicates if the error is retryable.

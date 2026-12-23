@@ -1,79 +1,26 @@
 //! Classifying the outcome of a state-transition broadcast / result wait.
-//!
-//! Shared by every Platform money-moving path that must keep "definitely
-//! rejected, safe to retry" apart from "ambiguous, may have executed, do
-//! not retry" (shielded spends, masternode credit withdrawals). The shapes
-//! are SDK-transport facts, not operation-specific, so they live here
-//! rather than behind the `shielded` feature.
 
-/// Whether an SDK error carries Platform's own consensus verdict on the
-/// transition. Two shapes qualify:
-///
-/// - `Error::Protocol(ProtocolError::ConsensusError(_))` — DAPI attached the
-///   serialized consensus error as gRPC metadata
-///   (`dash-serialized-consensus-error-bin`), which the dapi-client decodes
-///   on any failed request. This is how a CheckTx rejection of the
-///   transition surfaces from `broadcast()` (rs-dapi's
-///   `map_broadcast_error` decodes the consensus error from Tenderdash's
-///   `info` field and `TenderdashStatus` re-attaches it as metadata);
-/// - a `StateTransitionBroadcastError` whose `cause` deserialized from
-///   non-empty consensus `data` — the wait-stream error envelope for a
-///   transition Platform executed and rejected on its merits.
-///
-/// Recurses through a `NoAvailableAddressesToRetry` envelope, mirroring
-/// [`crate::error::as_address_invalid_nonce`].
-///
-/// Only these prove the transition was evaluated and REJECTED. Everything
-/// else — transport errors, timeouts, `AlreadyExists` (which proves the
-/// opposite: the transition is already in the mempool or on chain),
-/// DAPI-internal failures, cause-less broadcast envelopes (the shape DAPI
-/// uses for its own wait-side timeouts) — leaves the outcome unknown.
+use dash_sdk::dapi_client::TenderdashErrorCode;
+use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
+use dash_sdk::platform::transition::put_settings::PutSettings;
+use dpp::state_transition::split_form::RawStateTransition;
+use dpp::state_transition::StateTransition;
+use dpp::version::PlatformVersion;
+
 pub(crate) fn carries_consensus_rejection(err: &dash_sdk::Error) -> bool {
-    match err {
-        dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(_)) => true,
-        dash_sdk::Error::StateTransitionBroadcastError(e) => e.cause.is_some(),
-        dash_sdk::Error::NoAvailableAddressesToRetry(inner) => carries_consensus_rejection(inner),
-        _ => false,
-    }
+    err.is_definite_consensus_refusal()
 }
 
-/// Whether a failed `broadcast()` call DEFINITIVELY left the transition
-/// out of every mempool, so any note reservations may be released and the
-/// caller may rebuild and retry:
+/// A final consensus or server refusal, failed connection or lack of addresses can explain a
+/// failed call, not establish non-delivery. Responses are unauthenticated; a reset can follow
+/// delivery and the client retains only the last attempt. Timeouts, cancellation and ambiguous
+/// server failures are not verdicts.
 ///
-/// - a consensus verdict ([`carries_consensus_rejection`]): CheckTx
-///   evaluated the transition and refused it;
-/// - a gRPC response whose status code is a server-side rejection or a
-///   connection-establishment failure. `Unavailable` is the common shape
-///   of a connect-refused/offline attempt — classifying it as definitive
-///   keeps the no-network failure's notes immediately re-spendable
-///   instead of stranding them until the next restart — and rejection
-///   codes (`InvalidArgument`, `ResourceExhausted` = mempool full, …) are
-///   verdicts that the tx was refused admission;
-/// - no usable DAPI addresses at all (nothing was ever sent).
-///
-/// `Unavailable` is NOT an absolute never-delivered guarantee: HTTP/2
-/// stream resets after the request bytes left can surface the same code,
-/// and the dapi-client's cross-address retry only retains the LAST
-/// transport error, so an earlier-attempt delivery can hide behind a
-/// later attempt's `Unavailable`. Releasing the notes in that residual
-/// window is still fund-safe — the authoritative no-reuse guarantee is
-/// the on-chain nullifier set, so a re-selected note at worst wastes a
-/// ~30 s proof on a nullifier-already-used rejection (see the
-/// `finalize_pending` downgrade rationale in `unshield`); never fund
-/// loss. The trade is deliberate: UX for the dominant offline case over
-/// strict conservatism in a rare race.
-///
-/// Everything else leaves the outcome unknown and the caller must fall
-/// through to the result wait instead of failing: `AlreadyExists` proves
-/// the tx IS in the mempool or on chain (a lost-ACK attempt was re-sent
-/// by the dapi-client retry and hit tenderdash's dedupe), and
-/// timeout/cancellation/no-response shapes (`TimeoutReached`,
-/// `Cancelled`, gRPC `DeadlineExceeded`/`Cancelled`, plus
-/// `Internal`/`Unknown`/`Aborted`/`DataLoss`, which DAPI also uses for
-/// its own tenderdash-side failures that can postdate delivery) allow
-/// the request to have outlived its lost ACK.
-pub(crate) fn broadcast_definitely_failed(e: &dash_sdk::Error) -> bool {
+/// Never use this classification to release inputs or sign a replacement. Only the identity
+/// shield uses it, with a durable guard on the exact signed transition. New-transition retries
+/// require [`broadcast_tracking_delivery`].
+#[cfg(feature = "shielded")]
+pub(crate) fn broadcast_was_refused(e: &dash_sdk::Error) -> bool {
     use dash_sdk::dapi_client::transport::TransportError;
     use dash_sdk::dapi_client::DapiClientError;
     use dash_sdk::dapi_grpc::tonic::Code;
@@ -101,7 +48,404 @@ pub(crate) fn broadcast_definitely_failed(e: &dash_sdk::Error) -> bool {
         dash_sdk::Error::DapiClientError(DapiClientError::NoAvailableAddressesToRetry(t)) => {
             status_is_verdict(t)
         }
-        dash_sdk::Error::NoAvailableAddressesToRetry(inner) => broadcast_definitely_failed(inner),
+        dash_sdk::Error::NoAvailableAddressesToRetry(inner) => broadcast_was_refused(inner),
         _ => false,
     }
 }
+
+/// What the dispatches of one transition's broadcast proved about its
+/// delivery ([`broadcast_tracking_delivery`]).
+#[derive(Debug)]
+pub(crate) enum BroadcastDelivery {
+    /// A node admitted the transition, or already held it (`AlreadyExists`).
+    Admitted,
+    /// No dispatch proved the transition was left out of every mempool: a dispatch reached an
+    /// endpoint, which may have kept or forwarded it, whatever it answered (a consensus verdict
+    /// included, which no proof or quorum signature backs), or failed in a way that allows
+    /// delivery. It may execute, so the caller waits for its result, and an unconfirmed outcome
+    /// keeps what the transition spends held (a shielded spend's notes stay reserved).
+    MaybeDelivered(dash_sdk::Error),
+    /// The transition never left the wallet: it was refused before its first dispatch was sent,
+    /// there being no address to send it to or the SDK refusing it, with no dispatch sent before.
+    /// Nothing holds its bytes but the wallet, so it can never execute.
+    NeverDelivered(dash_sdk::Error),
+}
+
+pub(crate) fn spend_broadcast_dispatches(
+    sdk: &dash_sdk::Sdk,
+    settings: Option<&PutSettings>,
+) -> usize {
+    let configured = *sdk.query_settings().request_settings;
+    settings
+        .map_or(configured, |settings| {
+            configured.override_by(settings.request_settings)
+        })
+        .finalize()
+        .retries
+        .saturating_add(1)
+}
+
+pub(crate) fn single_dispatch_settings(settings: Option<PutSettings>) -> PutSettings {
+    let mut single = settings.unwrap_or_default();
+    single.request_settings.retries = Some(0);
+    single
+}
+
+pub(crate) async fn broadcast_tracking_delivery(
+    sdk: &dash_sdk::Sdk,
+    state_transition: &dpp::state_transition::StateTransition,
+    settings: Option<PutSettings>,
+) -> BroadcastDelivery {
+    broadcast_tracking_delivery_checked(sdk, state_transition, settings, || {
+        Ok::<(), std::convert::Infallible>(())
+    })
+    .await
+    .unwrap_or_else(|stopped| match stopped.error {})
+}
+
+/// A broadcast that `check` stopped before a dispatch
+/// ([`broadcast_tracking_delivery_checked`]).
+#[derive(Debug)]
+pub(crate) struct DispatchStopped<E> {
+    pub(crate) error: E,
+    pub(crate) may_have_been_delivered: bool,
+}
+
+/// [`broadcast_tracking_delivery`], running `check` immediately before every single dispatch,
+/// the first one included. A refusal stops the dispatches: the transition is not sent again,
+/// and the [`DispatchStopped`] says whether an earlier dispatch may have delivered it, which
+/// the caller must not read as "never left the wallet".
+pub(crate) async fn broadcast_tracking_delivery_checked<E>(
+    sdk: &dash_sdk::Sdk,
+    state_transition: &dpp::state_transition::StateTransition,
+    settings: Option<PutSettings>,
+    check: impl FnMut() -> Result<(), E>,
+) -> Result<BroadcastDelivery, DispatchStopped<E>> {
+    let dispatches = spend_broadcast_dispatches(sdk, settings.as_ref());
+    let single_dispatch = single_dispatch_settings(settings);
+    track_delivery_checked(state_transition, dispatches, check, || {
+        state_transition.broadcast(sdk, Some(single_dispatch))
+    })
+    .await
+}
+
+/// Dispatch a stored pair verbatim. Only the decoded inputs are needed for
+/// the address nonce check, never to reconstruct the outgoing bytes.
+pub(crate) async fn broadcast_stored_checked<E>(
+    sdk: &dash_sdk::Sdk,
+    transition: &StateTransition,
+    raw: &RawStateTransition,
+    settings: Option<PutSettings>,
+    check: impl FnMut() -> Result<(), E>,
+    platform_version: &PlatformVersion,
+) -> Result<BroadcastDelivery, DispatchStopped<E>> {
+    let dispatches = spend_broadcast_dispatches(sdk, settings.as_ref());
+    let single_dispatch = single_dispatch_settings(settings);
+    track_delivery_checked(transition, dispatches, check, || {
+        sdk.broadcast_raw_in_version(raw, Some(single_dispatch), platform_version)
+    })
+    .await
+}
+
+/// Track the admitting node while checking the creation fee schedule before each attempt.
+#[cfg(any(test, feature = "shielded"))]
+pub(crate) async fn broadcast_tracking_endpoint<E>(
+    sdk: &dash_sdk::Sdk,
+    state_transition: &dpp::state_transition::StateTransition,
+    check: impl FnMut() -> Result<(), E>,
+) -> Result<(BroadcastDelivery, Option<dash_sdk::sdk::Address>), DispatchStopped<E>> {
+    let single_dispatch = single_dispatch_settings(None);
+    track_endpoint(sdk, state_transition, check, |address| async move {
+        match address {
+            None => state_transition.broadcast(sdk, Some(single_dispatch)).await,
+            Some(address) => {
+                let scoped = sdk.scoped_to_address(address);
+                state_transition
+                    .broadcast(&scoped, Some(single_dispatch))
+                    .await
+            }
+        }
+    })
+    .await
+}
+
+#[cfg(any(test, feature = "shielded"))]
+pub(crate) async fn track_endpoint<E, F, Fut>(
+    sdk: &dash_sdk::Sdk,
+    state_transition: &dpp::state_transition::StateTransition,
+    check: impl FnMut() -> Result<(), E>,
+    dispatch: F,
+) -> Result<(BroadcastDelivery, Option<dash_sdk::sdk::Address>), DispatchStopped<E>>
+where
+    F: Fn(Option<dash_sdk::sdk::Address>) -> Fut,
+    Fut: std::future::Future<Output = Result<(), dash_sdk::Error>>,
+{
+    let reached: std::sync::Mutex<Option<dash_sdk::sdk::Address>> = std::sync::Mutex::new(None);
+    let tried: std::sync::Mutex<Vec<dash_sdk::sdk::Address>> = std::sync::Mutex::new(Vec::new());
+    let (reached_ref, tried_ref, dispatch_ref) = (&reached, &tried, &dispatch);
+    let delivery = track_delivery_checked(
+        state_transition,
+        spend_broadcast_dispatches(sdk, None),
+        check,
+        || async move {
+            let address = {
+                let mut tried = tried_ref.lock().unwrap_or_else(|e| e.into_inner());
+                let address = if tried.is_empty() {
+                    sdk.address_list().get_live_address()
+                } else {
+                    sdk.address_list()
+                        .get_live_addresses()
+                        .into_iter()
+                        .find(|address| !tried.contains(address))
+                        .or_else(|| sdk.address_list().get_live_address())
+                };
+                if let Some(address) = &address {
+                    tried.push(address.clone());
+                }
+                address
+            };
+            let result = dispatch_ref(address.clone()).await;
+            if let Some(address) = address {
+                if dispatch_reached_node(&result) {
+                    if let Ok(mut reached) = reached_ref.lock() {
+                        *reached = Some(address);
+                    }
+                }
+            }
+            result
+        },
+    )
+    .await?;
+    let endpoint = match delivery {
+        BroadcastDelivery::NeverDelivered(_) => None,
+        BroadcastDelivery::Admitted | BroadcastDelivery::MaybeDelivered(_) => {
+            reached.into_inner().ok().flatten()
+        }
+    };
+    Ok((delivery, endpoint))
+}
+
+#[cfg(test)]
+pub(crate) async fn track_delivery<F, Fut>(
+    state_transition: &dpp::state_transition::StateTransition,
+    dispatches: usize,
+    dispatch: F,
+) -> BroadcastDelivery
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<(), dash_sdk::Error>>,
+{
+    track_delivery_checked(
+        state_transition,
+        dispatches,
+        || Ok::<(), std::convert::Infallible>(()),
+        dispatch,
+    )
+    .await
+    .unwrap_or_else(|stopped| match stopped.error {})
+}
+
+async fn track_delivery_checked<E, C, F, Fut>(
+    state_transition: &dpp::state_transition::StateTransition,
+    dispatches: usize,
+    mut check: C,
+    mut dispatch: F,
+) -> Result<BroadcastDelivery, DispatchStopped<E>>
+where
+    C: FnMut() -> Result<(), E>,
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<(), dash_sdk::Error>>,
+{
+    use dash_sdk::dapi_client::DapiClientError;
+
+    let mut maybe_delivered: Option<dash_sdk::Error> = None;
+    for _ in 0..dispatches.max(1) {
+        if let Err(error) = check() {
+            return Err(DispatchStopped {
+                error,
+                may_have_been_delivered: maybe_delivered.is_some(),
+            });
+        }
+        let error = match dispatch().await {
+            Ok(()) => return Ok(BroadcastDelivery::Admitted),
+            Err(error) if node_holds_transition(&error) => return Ok(BroadcastDelivery::Admitted),
+            Err(error) => error,
+        };
+        let never_sent = matches!(
+            error,
+            dash_sdk::Error::DapiClientError(DapiClientError::NoAvailableAddresses)
+                | dash_sdk::Error::ProtocolVersionNotActive { .. }
+        ) || matches!(
+            &error,
+            dash_sdk::Error::NoAvailableAddressesToRetry(inner)
+                if matches!(
+                    **inner,
+                    dash_sdk::Error::DapiClientError(DapiClientError::NoAvailableAddresses)
+                )
+        );
+        if never_sent {
+            return Ok(match maybe_delivered {
+                Some(_) => BroadcastDelivery::MaybeDelivered(error),
+                None => BroadcastDelivery::NeverDelivered(error),
+            });
+        }
+        if matches!(
+            error.tenderdash_code(),
+            Some(TenderdashErrorCode::TxMalformed | TenderdashErrorCode::WitnessesForbidden)
+        ) || carries_consensus_rejection(&error)
+            && !is_address_nonce_ahead(state_transition, &error)
+        {
+            return Ok(BroadcastDelivery::MaybeDelivered(error));
+        }
+        maybe_delivered = Some(error);
+    }
+    Ok(match maybe_delivered {
+        Some(error) => BroadcastDelivery::MaybeDelivered(error),
+        None => BroadcastDelivery::MaybeDelivered(dash_sdk::Error::Generic(
+            "no broadcast dispatch was made".to_string(),
+        )),
+    })
+}
+
+#[cfg(any(test, feature = "shielded"))]
+pub(crate) fn dispatch_reached_node(result: &Result<(), dash_sdk::Error>) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(error) => node_holds_transition(error),
+    }
+}
+
+fn node_holds_transition(error: &dash_sdk::Error) -> bool {
+    if error.tenderdash_code() == Some(TenderdashErrorCode::TxAlreadyCommitted) {
+        return true;
+    }
+    match error {
+        dash_sdk::Error::AlreadyExists(_) => true,
+        dash_sdk::Error::StateTransitionResultUnconfirmed(inner)
+        | dash_sdk::Error::NoAvailableAddressesToRetry(inner) => node_holds_transition(inner),
+        _ => false,
+    }
+}
+
+fn is_address_nonce_ahead(
+    transition: &dpp::state_transition::StateTransition,
+    error: &dash_sdk::Error,
+) -> bool {
+    use dpp::consensus::state::state_error::StateError;
+    use dpp::consensus::ConsensusError;
+
+    let dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(consensus)) = error else {
+        return false;
+    };
+    matches!(consensus.as_ref(),
+        ConsensusError::StateError(StateError::AddressInvalidNonceError(nonce_error))
+            if nonce_error.provided_nonce() > nonce_error.expected_nonce()
+                && transition.inputs().and_then(|inputs| inputs.get(nonce_error.address()))
+                    .is_some_and(|(nonce, _)| *nonce == nonce_error.provided_nonce())
+    )
+}
+
+#[cfg(test)]
+pub(crate) mod test_sdks {
+    use dash_sdk::dpp::dashcore::Network;
+    use dash_sdk::dpp::prelude::CoreBlockHeight;
+    use dash_sdk::error::ContextProviderError;
+    use dash_sdk::platform::ContextProvider;
+    use dash_sdk::sdk::AddressList;
+    use dpp::data_contract::{DataContract, TokenConfiguration};
+    use dpp::prelude::Identifier;
+    use dpp::version::PlatformVersion;
+    use std::str::FromStr;
+    use std::sync::Arc;
+
+    /// A context provider that knows no contract and no quorum key: the
+    /// tests' requests fail before a proof is verified.
+    struct NoKeys;
+
+    impl ContextProvider for NoKeys {
+        fn get_data_contract(
+            &self,
+            _id: &Identifier,
+            _platform_version: &PlatformVersion,
+        ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+            Ok(None)
+        }
+
+        fn get_token_configuration(
+            &self,
+            _token_id: &Identifier,
+        ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+            Ok(None)
+        }
+
+        fn get_quorum_public_key(
+            &self,
+            _quorum_type: u32,
+            _quorum_hash: [u8; 32],
+            _core_chain_locked_height: u32,
+        ) -> Result<[u8; 48], ContextProviderError> {
+            Err(ContextProviderError::Generic("no quorum keys".to_string()))
+        }
+
+        fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
+            Ok(1)
+        }
+    }
+
+    fn sdk(addresses: AddressList) -> dash_sdk::Sdk {
+        builder(addresses)
+            .with_version(PlatformVersion::latest())
+            .build()
+            .unwrap()
+    }
+
+    fn builder(addresses: AddressList) -> dash_sdk::SdkBuilder {
+        dash_sdk::SdkBuilder::new(addresses)
+            .with_network(Network::Testnet)
+            .with_context_provider(NoKeys)
+    }
+
+    pub(crate) fn sdk_without_addresses() -> dash_sdk::Sdk {
+        sdk(AddressList::new())
+    }
+
+    pub(crate) fn sdk_with_nodes(nodes: usize) -> dash_sdk::Sdk {
+        sdk((0..nodes)
+            .map(|n| {
+                dash_sdk::sdk::Address::from_str(&format!("http://127.0.0.1:{}", 20_001 + n))
+                    .unwrap()
+            })
+            .collect::<AddressList>())
+    }
+
+    /// A loopback port that refuses every connection for as long as this is
+    /// held: bound, so nothing else can take it, and never listened on.
+    pub(crate) struct RefusingPort {
+        _bound: tokio::net::TcpSocket,
+    }
+
+    pub(crate) fn sdk_refusing_connections() -> (dash_sdk::Sdk, RefusingPort) {
+        let (addresses, port) = refusing_port();
+        (sdk(addresses), port)
+    }
+
+    pub(crate) fn cold_sdk_refusing_connections() -> (dash_sdk::Sdk, RefusingPort) {
+        let (addresses, port) = refusing_port();
+        (builder(addresses).build().unwrap(), port)
+    }
+
+    fn refusing_port() -> (AddressList, RefusingPort) {
+        let bound = tokio::net::TcpSocket::new_v4().unwrap();
+        bound
+            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .unwrap();
+        let address = bound.local_addr().unwrap();
+        (
+            AddressList::from_str(&format!("http://{address}")).unwrap(),
+            RefusingPort { _bound: bound },
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -16,11 +16,13 @@ use dash_sdk::platform::{
 };
 use dash_sdk::Error;
 use dpp::address_funds::PlatformAddress;
-use dpp::dashcore::{hashes::Hash, ProTxHash};
+use dpp::dashcore::ProTxHash;
 use dpp::data_contract::DataContractFactory;
 use dpp::platform_value::platform_value;
+use dpp::version::v15::PROTOCOL_VERSION_15;
 use dpp::version::PlatformVersion;
 use dpp::voting::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePoll;
+use drive::query::document_history_drive_query::DocumentHistoryFilter;
 use drive::query::{
     contested_resource_votes_given_by_identity_query::ContestedResourceVotesGivenByIdentityQuery,
     vote_poll_contestant_votes_query::ContestedDocumentVotePollVotesDriveQuery,
@@ -170,17 +172,16 @@ proof_only!(
         data_contract_id: id(),
         document_type_name: "domain".into(),
         document_id: other_id(),
-        start_at_ms: 123,
-        limit: Some(2),
-        offset: None
+        filter: DocumentHistoryFilter::StartAtTime(123),
+        limit: Some(2)
     },
     proto::GetDocumentHistoryRequest,
     |request: proto::GetDocumentHistoryRequest| {
-        let Some(proto::get_document_history_request::Version::V0(v0)) = request.version else {
-            panic!("expected V0 request")
+        let Some(proto::get_document_history_request::Version::V1(v1)) = request.version else {
+            panic!("expected V1 request")
         };
-        assert!(v0.prove);
-        assert_eq!(v0.document_id, other_id().to_vec());
+        assert!(v1.prove);
+        assert_eq!(v1.document_id, other_id().to_vec());
     }
 );
 
@@ -685,20 +686,6 @@ proof_only!(
 );
 
 proof_only!(
-    finalized_epochs,
-    FinalizedEpochQuery::from((1, 2)),
-    proto::GetFinalizedEpochInfosRequest,
-    |request: proto::GetFinalizedEpochInfosRequest| {
-        let Some(proto::get_finalized_epoch_infos_request::Version::V0(v0)) = request.version
-        else {
-            panic!("expected V0 request")
-        };
-        assert!(v0.prove);
-        assert_eq!(v0.end_epoch_index, 2);
-    }
-);
-
-proof_only!(
     token_distributions,
     TokenPreProgrammedDistributionsQuery {
         token_id: id(),
@@ -775,7 +762,7 @@ fn should_preserve_proved_non_unique_key_request_as_v1() {
         let settings = QuerySettings {
             request_settings: &request_settings,
             protocol_version: PlatformVersion::latest(),
-            verified_protocol_version: PlatformVersion::latest().protocol_version,
+            verified_protocol_version: PROTOCOL_VERSION_15,
             prove,
         };
         let query = NonUniquePublicKeyHashQuery {
@@ -798,6 +785,43 @@ fn should_preserve_proved_non_unique_key_request_as_v1() {
         assert!(v1.prove);
         assert_eq!(v1.public_key_hash, vec![3; 20]);
         assert_eq!(v1.start_after, Some(vec![2; 32]));
+    }
+}
+
+/// Once the network has proven the protocol version that serves V2, the proved lookup is
+/// V2: it keeps its proof flag and cursor and names no keys, which asks for the first page
+/// of all keys. An unproved one is still refused locally.
+#[test]
+fn should_preserve_proved_non_unique_key_request_as_v2() {
+    let request_settings = RequestSettings::default();
+    for prove in [true, false] {
+        let settings = QuerySettings {
+            request_settings: &request_settings,
+            protocol_version: PlatformVersion::latest(),
+            verified_protocol_version: PlatformVersion::latest().protocol_version,
+            prove,
+        };
+        let query = NonUniquePublicKeyHashQuery {
+            key_hash: [3; 20],
+            after: Some([2; 32]),
+        };
+        let result = <_ as Query<IdentityRequest>>::query(&query, &settings);
+        if !prove {
+            assert_config(result.unwrap_err(), UNPROVED_MESSAGE);
+            continue;
+        }
+        let IdentityRequest::GetIdentityByNonUniquePublicKeyHash(request) = result.unwrap() else {
+            panic!("expected identity request variant")
+        };
+        let Some(proto::get_identity_by_non_unique_public_key_hash_request::Version::V2(v2)) =
+            request.version
+        else {
+            panic!("expected V2 request")
+        };
+        assert!(v2.prove);
+        assert_eq!(v2.public_key_hash, vec![3; 20]);
+        assert_eq!(v2.start_after, Some(vec![2; 32]));
+        assert_eq!(v2.keys, None);
     }
 }
 
@@ -853,12 +877,6 @@ fn should_reject_unsupported_modes_for_older_protocol_versions() {
         <Identifier as Query<IdentityRequest>>::query(&id(), &settings).unwrap_err(),
         UNPROVED_MESSAGE,
     );
-    assert_config(
-        FinalizedEpochQuery::from((1, 2))
-            .query(&settings)
-            .unwrap_err(),
-        UNPROVED_MESSAGE,
-    );
 }
 
 #[test]
@@ -885,11 +903,30 @@ fn should_reject_unproved_epoch_conveniences() {
         .unwrap_err(),
         UNPROVED_MESSAGE,
     );
-    assert_config(
-        <(u16, u16) as Query<proto::GetFinalizedEpochInfosRequest>>::query(&(1, 2), &settings)
-            .unwrap_err(),
-        UNPROVED_MESSAGE,
-    );
+}
+
+#[test]
+fn should_preserve_both_proof_modes_for_finalized_epochs() {
+    let request_settings = RequestSettings::default();
+    for protocol_version in [PlatformVersion::get(1).unwrap(), PlatformVersion::latest()] {
+        for prove in [true, false] {
+            let settings = QuerySettings {
+                request_settings: &request_settings,
+                protocol_version,
+                verified_protocol_version: 0,
+                prove,
+            };
+            let request = FinalizedEpochQuery::from((1, 2)).query(&settings).unwrap();
+            assert_eq!(request, (1u16, 2u16).query(&settings).unwrap());
+            let Some(proto::get_finalized_epoch_infos_request::Version::V0(v0)) = request.version
+            else {
+                panic!("expected V0 request")
+            };
+            assert_eq!(v0.prove, prove);
+            assert_eq!((v0.start_epoch_index, v0.end_epoch_index), (1, 2));
+            assert!(v0.start_epoch_index_included && v0.end_epoch_index_included);
+        }
+    }
 }
 
 #[test]

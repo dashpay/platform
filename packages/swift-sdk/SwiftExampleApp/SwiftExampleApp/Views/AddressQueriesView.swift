@@ -17,6 +17,7 @@ struct AddressQueriesView: View {
         }
         .padding(.vertical, 4)
       }
+      .accessibilityIdentifier("addressQueries.getAddressInfo")
 
       NavigationLink(destination: GetAddressesInfosView()) {
         VStack(alignment: .leading, spacing: 4) {
@@ -29,6 +30,20 @@ struct AddressQueriesView: View {
         }
         .padding(.vertical, 4)
       }
+      .accessibilityIdentifier("addressQueries.getAddressesInfos")
+
+      NavigationLink(destination: GetAddressesPublicKeysView()) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Get Addresses Public Keys")
+            .font(.headline)
+          Text("Fetch the public keys Platform addresses have stored")
+            .font(.caption)
+            .foregroundColor(.secondary)
+            .lineLimit(2)
+        }
+        .padding(.vertical, 4)
+      }
+      .accessibilityIdentifier("addressQueries.getAddressesPublicKeys")
 
       NavigationLink(destination: GetTrunkStateView()) {
         VStack(alignment: .leading, spacing: 4) {
@@ -41,6 +56,7 @@ struct AddressQueriesView: View {
         }
         .padding(.vertical, 4)
       }
+      .accessibilityIdentifier("addressQueries.getAddressesTrunkState")
 
       NavigationLink(destination: GetBranchStateView()) {
         VStack(alignment: .leading, spacing: 4) {
@@ -53,6 +69,7 @@ struct AddressQueriesView: View {
         }
         .padding(.vertical, 4)
       }
+      .accessibilityIdentifier("addressQueries.getAddressesBranchState")
 
       NavigationLink(destination: GetRecentBalanceChangesView()) {
         VStack(alignment: .leading, spacing: 4) {
@@ -65,6 +82,7 @@ struct AddressQueriesView: View {
         }
         .padding(.vertical, 4)
       }
+      .accessibilityIdentifier("addressQueries.getRecentAddressBalanceChanges")
 
       NavigationLink(destination: GetCompactedBalanceChangesView()) {
         VStack(alignment: .leading, spacing: 4) {
@@ -77,6 +95,7 @@ struct AddressQueriesView: View {
         }
         .padding(.vertical, 4)
       }
+      .accessibilityIdentifier("addressQueries.getRecentCompactedAddressBalanceChanges")
     }
     .navigationTitle("Address Operations")
     .navigationBarTitleDisplayMode(.inline)
@@ -99,7 +118,7 @@ struct GetAddressInfoView: View {
             .fontWeight(.bold)
 
           Text(
-            "Query the balance and nonce for a Platform address. Supports both bech32m (tdash1.../dash1...) and hex formats."
+            "Query the balance and nonce for a Platform address of any type (P2PKH, P2SH, P2PQKH, P2PQSH). Enter it as bech32m (tdash1.../dash1...) or as the hex of its storage bytes."
           )
           .font(.body)
           .foregroundColor(.secondary)
@@ -146,22 +165,22 @@ struct GetAddressInfoView: View {
                   .foregroundColor(.secondary)
               }
 
-              // Debug info for bech32m
-              if Bech32m.looksLikePlatformAddress(viewModel.addressInput) {
-                let debug = Bech32m.debugDecode(viewModel.addressInput)
-                if let hex = debug.hex, let count = debug.byteCount {
-                  Text("Decoded: \(count) bytes")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                  Text("Hex: \(hex)")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                } else if let error = debug.error {
-                  Text("Error: \(error)")
-                    .font(.caption2)
-                    .foregroundColor(.red)
-                }
+              // The storage bytes Rust reads from a bech32m address
+              switch viewModel.bech32mDecoding {
+              case .success(let bytes)?:
+                Text("Storage form: \(bytes.count) bytes")
+                  .font(.caption2)
+                  .foregroundColor(.secondary)
+                Text("Hex: \(bytes.toHexString())")
+                  .font(.caption2)
+                  .foregroundColor(.secondary)
+                  .lineLimit(1)
+              case .failure(let error)?:
+                Text("Error: \(error.localizedDescription)")
+                  .font(.caption2)
+                  .foregroundColor(.red)
+              case nil:
+                EmptyView()
               }
             }
           }
@@ -213,11 +232,7 @@ struct GetAddressInfoView: View {
               .cornerRadius(8)
             } else if let info = viewModel.result {
               VStack(alignment: .leading, spacing: 8) {
-                let network: Network =
-                  viewModel.addressInput.lowercased().hasPrefix(Bech32m.platformHrpMainnet + "1")
-                  ? .mainnet
-                  : .testnet
-                let bech32mAddress = info.toBech32m(network: network) ?? info.addressHex
+                let bech32mAddress = info.toBech32m(network: viewModel.resultNetwork) ?? info.addressHex
 
                 ResultRow(label: "Address", value: bech32mAddress)
                 BalanceRow(label: "Balance", credits: info.balance)
@@ -266,7 +281,7 @@ struct GetAddressesInfosView: View {
             .fontWeight(.bold)
 
           Text(
-            "Query balance and nonce for multiple Platform addresses. Enter one address per line. Supports bech32m and hex formats (can be mixed)."
+            "Query balance and nonce for multiple Platform addresses of any type. Enter one address per line, as bech32m or as the hex of its storage bytes (formats and types can be mixed)."
           )
           .font(.body)
           .foregroundColor(.secondary)
@@ -280,14 +295,12 @@ struct GetAddressesInfosView: View {
             .font(.subheadline)
             .fontWeight(.medium)
 
-          TextEditor(text: $viewModel.addressesText)
+          PlainTextEditor(text: $viewModel.addressesText, monospaced: false)
             .frame(height: 120)
             .overlay(
               RoundedRectangle(cornerRadius: 8)
                 .stroke(Color.gray.opacity(0.3), lineWidth: 1)
             )
-            .autocapitalization(.none)
-            .disableAutocorrection(true)
 
           HStack {
             Button("Use Bech32m Test") {
@@ -352,11 +365,8 @@ struct GetAddressesInfosView: View {
               .background(Color.red.opacity(0.1))
               .cornerRadius(8)
             } else if let result = viewModel.result {
-              // Testnet HRP (tdash) contains the mainnet HRP (dash) as a
-              // substring, so check for the testnet prefix first.
-              let lowered = viewModel.addressesText.lowercased()
-              let isTestnet = lowered.contains(Bech32m.platformHrpTestnet + "1")
-              let network: Network = isTestnet ? .testnet : .mainnet
+              // The network of the SDK that ran the query, not the text typed
+              let network = viewModel.resultNetwork
 
               VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -640,6 +650,21 @@ struct GetTrunkStateView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
                         }
+
+                        NavigationLink(
+                          destination: GetBranchStateView(
+                            keyHex: boundary.keyHex,
+                            expectedHashHex: boundary.hashHex,
+                            checkpointHeight: "\(state.checkpointHeight)",
+                            depth: try? appState.sdk?.addresses.branchQueryDepth(
+                              estimatedCount: boundary.estimatedCount
+                            )
+                          )
+                        ) {
+                          Label("Query this branch", systemImage: "arrow.branch")
+                            .font(.caption)
+                        }
+                        .accessibilityIdentifier("addressQueries.trunk.queryBranch.\(index)")
                       }
                       .padding(8)
                       .frame(maxWidth: .infinity, alignment: .leading)
@@ -694,13 +719,33 @@ struct GetTrunkStateView: View {
 struct GetBranchStateView: View {
   @EnvironmentObject var appState: AppState
   @State private var keyHex: String = ""
-  @State private var depth: String = "6"  // Valid range: 6-9
+  // The valid range comes from the platform version; the query rejects a
+  // depth outside it.
+  @State private var depth: String = "6"
   @State private var expectedHashHex: String = ""
   @State private var checkpointHeight: String = ""
   @State private var isLoading = false
   @State private var result: PlatformBranchState?
   @State private var errorMessage: String?
   @State private var showResult = false
+
+  /// Empty fields (depth 6) by default; the trunk state view's "Query this
+  /// branch" passes one leaf boundary's key and hash, the trunk's checkpoint
+  /// height, and the depth Rust recommends for the boundary's estimated
+  /// count, so nothing has to be copied by hand. Every field stays editable.
+  init(
+    keyHex: String = "",
+    expectedHashHex: String = "",
+    checkpointHeight: String = "",
+    depth: UInt8? = nil
+  ) {
+    _keyHex = State(initialValue: keyHex)
+    _expectedHashHex = State(initialValue: expectedHashHex)
+    _checkpointHeight = State(initialValue: checkpointHeight)
+    if let depth {
+      _depth = State(initialValue: "\(depth)")
+    }
+  }
 
   var body: some View {
     ScrollView {
@@ -737,10 +782,10 @@ struct GetBranchStateView: View {
           }
 
           VStack(alignment: .leading, spacing: 4) {
-            Text("Depth (6-9)")
+            Text("Depth")
               .font(.subheadline)
               .fontWeight(.medium)
-            TextField("Query depth (6-9)", text: $depth)
+            TextField("Query depth", text: $depth)
               .textFieldStyle(RoundedBorderTextFieldStyle())
               .keyboardType(.numberPad)
           }
@@ -943,10 +988,8 @@ struct GetBranchStateView: View {
   }
 
   private var isFormValid: Bool {
-    guard let depthValue = UInt32(depth) else { return false }
     return !keyHex.isEmpty && AddressValidator.validateHash(expectedHashHex)
-      && !checkpointHeight.isEmpty && depthValue >= 6 && depthValue <= 9
-      && UInt64(checkpointHeight) != nil
+      && UInt32(depth) != nil && UInt64(checkpointHeight) != nil
   }
 
   private func fetchBranchState() {
@@ -964,8 +1007,10 @@ struct GetBranchStateView: View {
       return
     }
 
-    guard let depthValue = UInt32(depth), depthValue >= 6 && depthValue <= 9 else {
-      errorMessage = "Depth must be between 6 and 9"
+    // Only the number is parsed here; whether the depth is allowed is
+    // decided by the query (Rust and the server), whose error is shown.
+    guard let depthValue = UInt32(depth) else {
+      errorMessage = "Depth must be a whole number"
       showResult = true
       return
     }
@@ -1967,6 +2012,15 @@ struct WithdrawAddressFundsView: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
             }
+
+            VStack(alignment: .leading, spacing: 4) {
+              Text("Change Amount (credits)")
+                .font(.subheadline)
+                .fontWeight(.medium)
+              TextField("Credits kept on the change address", text: $viewModel.changeAmount)
+                .textFieldStyle(RoundedBorderTextFieldStyle())
+                .keyboardType(.numberPad)
+            }
           }
         }
         .padding()
@@ -1983,10 +2037,10 @@ struct WithdrawAddressFundsView: View {
             Text("Core Fee Per Byte")
               .font(.subheadline)
               .fontWeight(.medium)
-            TextField("e.g., 1", text: $viewModel.coreFeePerByte)
+            TextField("e.g., \(WithdrawalFees.defaultCoreFeePerByte)", text: $viewModel.coreFeePerByte)
               .textFieldStyle(RoundedBorderTextFieldStyle())
               .keyboardType(.numberPad)
-            Text("0 means use default (1)")
+            Text("0 means use default (\(WithdrawalFees.defaultCoreFeePerByte))")
               .font(.caption)
               .foregroundColor(.secondary)
           }
@@ -2316,6 +2370,7 @@ struct TopUpAddressFromAssetLockView: View {
         }
         .disabled(
           viewModel.isLoading || !viewModel.isFormValid || appState.sdk == nil
+            || !viewModel.permitsTopUp
         )
         .padding(.horizontal)
 
@@ -2335,6 +2390,11 @@ struct TopUpAddressFromAssetLockView: View {
               .padding()
               .background(Color.red.opacity(0.1))
               .cornerRadius(8)
+              if let failure = viewModel.paymentFailure {
+                ReleasePaymentHoldButton(failure: failure) {
+                  viewModel.releasePaymentHold()
+                }
+              }
             } else if let result = viewModel.result {
               VStack(alignment: .leading, spacing: 12) {
                 Label("Top Up Successful!", systemImage: "checkmark.circle.fill")

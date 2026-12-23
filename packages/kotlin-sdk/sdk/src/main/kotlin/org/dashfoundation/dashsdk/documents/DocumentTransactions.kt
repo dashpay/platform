@@ -1,6 +1,8 @@
 package org.dashfoundation.dashsdk.documents
 
+import org.dashfoundation.dashsdk.errors.handbackFailure
 import org.dashfoundation.dashsdk.wallet.op
+import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -26,7 +28,8 @@ class DocumentTransactions internal constructor(
     /**
      * Purchase for-sale [documentId] on [contractId]'s [documentType] for
      * [price] credits, with [purchaserId] as the buyer (and new owner) —
-     * signed via [signerHandle] with key [signingKeyId]. Mirrors Swift
+     * signed via [signerHandle] with the purchaser's AUTHENTICATION key the
+     * Rust side selects for the document type. Mirrors Swift
      * `ManagedPlatformWallet.purchaseDocument`'s parameter order. Consensus
      * rejects a purchase where the buyer is the current owner — the caller's
      * UI gates against that self-buy case.
@@ -41,14 +44,12 @@ class DocumentTransactions internal constructor(
         documentType: String,
         documentId: ByteArray,
         price: Long,
-        signingKeyId: Int,
         signerHandle: Long,
     ): String = gate.op {
         require(purchaserId.size == 32) { "purchaserId must be 32 bytes" }
         require(contractId.size == 32) { "contractId must be 32 bytes" }
         require(documentId.size == 32) { "documentId must be 32 bytes" }
         require(price > 0) { "price must be positive, got $price" }
-        require(signingKeyId >= 0) { "signingKeyId must be non-negative, got $signingKeyId" }
         mapNativeErrors {
             TransactionsNative.documentPurchase(
                 walletHandle,
@@ -57,7 +58,6 @@ class DocumentTransactions internal constructor(
                 documentType,
                 documentId,
                 price,
-                signingKeyId,
                 signerHandle,
             )
         }
@@ -66,8 +66,9 @@ class DocumentTransactions internal constructor(
     /**
      * Set (update) the trade price of [documentId] on [contractId]'s
      * [documentType], owned by [ownerId], to [price] credits — signed via
-     * [signerHandle] with key [signingKeyId]. Mirrors the set-price flow
-     * behind Swift `DocumentWithPriceView`.
+     * [signerHandle] with the owner's AUTHENTICATION key the Rust side
+     * selects for the document type. Mirrors the set-price flow behind Swift
+     * `DocumentWithPriceView`.
      *
      * @return the confirmed document's canonical JSON (now carrying
      *   `$price`).
@@ -79,14 +80,12 @@ class DocumentTransactions internal constructor(
         documentType: String,
         documentId: ByteArray,
         price: Long,
-        signingKeyId: Int,
         signerHandle: Long,
     ): String = gate.op {
         require(ownerId.size == 32) { "ownerId must be 32 bytes" }
         require(contractId.size == 32) { "contractId must be 32 bytes" }
         require(documentId.size == 32) { "documentId must be 32 bytes" }
         require(price >= 0) { "price must be non-negative, got $price" }
-        require(signingKeyId >= 0) { "signingKeyId must be non-negative, got $signingKeyId" }
         mapNativeErrors {
             TransactionsNative.documentSetPrice(
                 walletHandle,
@@ -95,7 +94,6 @@ class DocumentTransactions internal constructor(
                 documentType,
                 documentId,
                 price,
-                signingKeyId,
                 signerHandle,
             )
         }
@@ -105,7 +103,7 @@ class DocumentTransactions internal constructor(
      * Create + broadcast a new document on [contractId]'s [documentType],
      * owned by [ownerId] — signed via [signerHandle]. Mirrors Swift
      * `ManagedPlatformWallet.createDocument` (driven by `CreateDocumentView`).
-     * Unlike [purchase] / [setPrice] there is no `signingKeyId`:
+     * Like every document write here there is no key id:
      * `create_document_with_signer` selects an AUTHENTICATION + ECDSA key
      * satisfying the document type's security level from the wallet's
      * `IdentityManager`, so the key never crosses the FFI boundary.
@@ -150,7 +148,8 @@ class DocumentTransactions internal constructor(
     /**
      * Replace + broadcast the full property set of [documentId] on
      * [contractId]'s [documentType], owned by [ownerId] — signed via
-     * [signerHandle] with key [signingKeyId]. Mirrors Swift
+     * [signerHandle] with the owner's AUTHENTICATION key the Rust side
+     * selects for the document type. Mirrors Swift
      * `ManagedPlatformWallet.replaceDocument`. The document revision is
      * bumped on the Rust side; the caller does not pass a revision.
      *
@@ -167,13 +166,11 @@ class DocumentTransactions internal constructor(
         documentType: String,
         documentId: ByteArray,
         propertiesJson: String,
-        signingKeyId: Int,
         signerHandle: Long,
     ): String = gate.op {
         require(ownerId.size == 32) { "ownerId must be 32 bytes" }
         require(contractId.size == 32) { "contractId must be 32 bytes" }
         require(documentId.size == 32) { "documentId must be 32 bytes" }
-        require(signingKeyId >= 0) { "signingKeyId must be non-negative, got $signingKeyId" }
         mapNativeErrors {
             TransactionsNative.documentReplace(
                 walletHandle,
@@ -182,7 +179,6 @@ class DocumentTransactions internal constructor(
                 documentType,
                 documentId,
                 propertiesJson,
-                signingKeyId,
                 signerHandle,
             )
         }
@@ -190,7 +186,8 @@ class DocumentTransactions internal constructor(
 
     /**
      * Delete + broadcast [documentId] on [contractId]'s [documentType],
-     * owned by [ownerId] — signed via [signerHandle] with key [signingKeyId].
+     * owned by [ownerId] — signed via [signerHandle] with the owner's
+     * AUTHENTICATION key the Rust side selects for the document type.
      * Mirrors Swift `ManagedPlatformWallet.deleteDocument`. Delete returns no
      * document body.
      *
@@ -202,13 +199,11 @@ class DocumentTransactions internal constructor(
         contractId: ByteArray,
         documentType: String,
         documentId: ByteArray,
-        signingKeyId: Int,
         signerHandle: Long,
     ): ByteArray = gate.op {
         require(ownerId.size == 32) { "ownerId must be 32 bytes" }
         require(contractId.size == 32) { "contractId must be 32 bytes" }
         require(documentId.size == 32) { "documentId must be 32 bytes" }
-        require(signingKeyId >= 0) { "signingKeyId must be non-negative, got $signingKeyId" }
         mapNativeErrors {
             TransactionsNative.documentDelete(
                 walletHandle,
@@ -216,16 +211,105 @@ class DocumentTransactions internal constructor(
                 contractId,
                 documentType,
                 documentId,
-                signingKeyId,
                 signerHandle,
             )
         }
     }
 
     /**
+     * Delete + broadcast the `indexOnly` document [documentId] on [contractId]'s [documentType],
+     * owned by [ownerId], by its values — signed via [signerHandle] with the owner's
+     * AUTHENTICATION key that the document type's security level requires and the signer can
+     * sign with, which Rust selects. Mirrors Swift
+     * `ManagedPlatformWallet.deleteDocument(ownerIdentityId:contractId:documentType:documentId:propertiesJSON:signer:)`,
+     * over `platform_wallet_document_delete_by_values`.
+     *
+     * The delete an `indexOnly` document type needs: it keeps no document row, so the
+     * transition carries the values that identify its entries, and [delete] (ids only) is
+     * refused for it. Any other document type is refused here before anything is signed.
+     * Take [documentId] from the document as a search returns it (its `$id`), not from the
+     * create's result: the create reports the id it built before the broadcast, which can
+     * differ from the stored one. Platform identifies the entries by their values and does not
+     * match [documentId] against them. [propertiesJson] is the document's own properties as it
+     * was created with them, in the create's format. A type whose entries commit to `$createdAt`
+     * also needs that timestamp as a `"$createdAt"` number of milliseconds in the same object;
+     * no other `$` field and no property the type does not declare is accepted. Rust decides all
+     * of it. A refusal made before anything is signed (a contract or document type it cannot
+     * read, a type that is not `indexOnly`, values it does not accept) arrives as a
+     * [org.dashfoundation.dashsdk.errors.DashSdkError] whose `delivery` is
+     * [org.dashfoundation.dashsdk.errors.PaymentDelivery.NOT_SENT]: nothing was sent. Only a
+     * failure from signing onward can be
+     * [org.dashfoundation.dashsdk.errors.PaymentDelivery.MAYBE_SENT]: the delete may then have
+     * reached Platform, so read the document's state before trying again. A refusal by Platform
+     * carries its consensus code in `consensusError`.
+     *
+     * A delete whose proof came back is returned even when the caller is cancelled while the
+     * native call finishes, so a caller never mistakes a completed delete for a cancelled one.
+     *
+     * @return the 32-byte [documentId] that was passed in, once Platform returns a proof that
+     * the entry is absent at the proof's block. An index-only document keeps no row, so that
+     * proof would hold even had the entry never existed: a return does not prove that this call
+     * removed it (`Sdk::document_delete` in rs-sdk documents the same limit).
+     */
+    suspend fun deleteByValues(
+        walletHandle: Long,
+        ownerId: ByteArray,
+        contractId: ByteArray,
+        documentType: String,
+        documentId: ByteArray,
+        propertiesJson: String,
+        signerHandle: Long,
+    ): ByteArray = gate.opReturningCompletedResult {
+        require(ownerId.size == 32) { "ownerId must be 32 bytes" }
+        require(contractId.size == 32) { "contractId must be 32 bytes" }
+        require(documentId.size == 32) { "documentId must be 32 bytes" }
+        mapNativeErrors {
+            TransactionsNative.documentDeleteByValues(
+                walletHandle,
+                ownerId,
+                contractId,
+                documentType,
+                documentId,
+                propertiesJson,
+                signerHandle,
+            )
+        }
+    }
+
+    /** Rust owns eligibility, key selection, submission and lifecycle observations. */
+    suspend fun eraseAndObserve(
+        walletHandle: Long,
+        submittingIdentityId: ByteArray,
+        contractId: ByteArray,
+        documentType: String,
+        documentId: ByteArray,
+        signerHandle: Long,
+    ): DocumentEraseOutcome = gate.op {
+        require(submittingIdentityId.size == 32) { "submittingIdentityId must be 32 bytes" }
+        require(contractId.size == 32) { "contractId must be 32 bytes" }
+        require(documentId.size == 32) { "documentId must be 32 bytes" }
+        val json = mapNativeErrors {
+            TransactionsNative.documentEraseAndObserve(
+                walletHandle, submittingIdentityId, contractId, documentType, documentId, signerHandle,
+            )
+        }
+        // An outcome Kotlin cannot decode is the public
+        // DocumentEraseResultUnreadableException (read history before
+        // retrying), which fromJson raises itself for any Exception. A JVM
+        // Error (a heap that cannot hold even that, a decoder class that
+        // fails to load or initialize) takes Rust's handback class.
+        try {
+            DocumentEraseOutcome.fromJson(json)
+        } catch (error: Error) {
+            throw handbackFailure("the erase outcome", error)
+        }
+    }
+
+    /**
      * Transfer + broadcast [documentId] on [contractId]'s [documentType],
-     * from [ownerId] to [recipientId] — signed via [signerHandle] with key
-     * [signingKeyId]. Mirrors Swift `ManagedPlatformWallet.transferDocument`.
+     * from [ownerId] to [recipientId] — signed via [signerHandle] with the
+     * owner's AUTHENTICATION key the Rust side selects for the document type.
+     * Mirrors Swift `ManagedPlatformWallet.transferDocument`.
      * Only valid for document types whose schema is `transferable`; the
      * caller's UI gates against non-transferable types and self-transfer.
      *
@@ -239,14 +323,12 @@ class DocumentTransactions internal constructor(
         documentType: String,
         documentId: ByteArray,
         recipientId: ByteArray,
-        signingKeyId: Int,
         signerHandle: Long,
     ): String = gate.op {
         require(ownerId.size == 32) { "ownerId must be 32 bytes" }
         require(contractId.size == 32) { "contractId must be 32 bytes" }
         require(documentId.size == 32) { "documentId must be 32 bytes" }
         require(recipientId.size == 32) { "recipientId must be 32 bytes" }
-        require(signingKeyId >= 0) { "signingKeyId must be non-negative, got $signingKeyId" }
         mapNativeErrors {
             TransactionsNative.documentTransfer(
                 walletHandle,
@@ -255,7 +337,6 @@ class DocumentTransactions internal constructor(
                 documentType,
                 documentId,
                 recipientId,
-                signingKeyId,
                 signerHandle,
             )
         }

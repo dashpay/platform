@@ -250,7 +250,6 @@ fn insert_widgets(
                 true,
                 None,
                 platform_version,
-                None,
             )
             .expect("expected to insert document");
     }
@@ -338,7 +337,6 @@ fn value_tree_for_range_countable_index_is_count_tree_after_insert() {
             true,
             None,
             pv,
-            None,
         )
         .expect("expected to insert document");
 
@@ -417,7 +415,6 @@ fn count_tree_value_count_excludes_compound_continuation_via_non_counted() {
             true,
             None,
             pv,
-            None,
         )
         .expect("expected to insert document");
 
@@ -510,7 +507,6 @@ fn delete_decrements_count_tree_and_provable_count_aggregate() {
                 true,
                 None,
                 pv,
-                None,
             )
             .expect("expected to insert document");
     }
@@ -533,7 +529,6 @@ fn delete_decrements_count_tree_and_provable_count_aggregate() {
             true,
             None,
             pv,
-            None,
         )
         .expect("expected to delete document");
 
@@ -602,7 +597,6 @@ fn aggregate_count_grows_across_distinct_values() {
                 true,
                 None,
                 pv,
-                None,
             )
             .expect("expected to insert document");
     }
@@ -680,7 +674,6 @@ fn range_count_executor_sums_and_splits_correctly() {
                 true,
                 None,
                 pv,
-                None,
             )
             .expect("expected to insert document");
     }
@@ -861,7 +854,6 @@ fn range_count_executor_between_is_inclusive_on_both_bounds() {
                 true,
                 None,
                 pv,
-                None,
             )
             .expect("expected to insert document");
     }
@@ -962,7 +954,6 @@ fn aggregate_count_proof_verifies_and_returns_correct_count() {
                 true,
                 None,
                 pv,
-                None,
             )
             .expect("expected to insert document");
     }
@@ -1922,7 +1913,6 @@ fn range_count_executor_accepts_starts_with_in_all_four_modes() {
                 true,
                 None,
                 pv,
-                None,
             )
             .expect("insert document");
     }
@@ -2169,7 +2159,6 @@ fn setup_widget_with_5_colors_2_docs_each() -> (Drive, DataContract) {
                     true,
                     None,
                     pv,
-                    None,
                 )
                 .expect("expected to insert document");
             seed += 1;
@@ -2592,7 +2581,6 @@ fn aggregate_count_proof_counts_cars_in_parking_lots_greater_than_b() {
                     true,
                     None,
                     pv,
-                    None,
                 )
                 .expect("expected to insert car document");
             seed += 1;
@@ -2857,7 +2845,6 @@ fn range_count_executor_returns_per_lot_counts_for_lots_greater_than_b() {
                     true,
                     None,
                     pv,
-                    None,
                 )
                 .expect("expected to insert car document");
             seed += 1;
@@ -3035,7 +3022,6 @@ fn distinct_count_proof_returns_per_lot_counts_for_lots_greater_than_b() {
                     true,
                     None,
                     pv,
-                    None,
                 )
                 .expect("expected to insert car document");
             seed += 1;
@@ -3312,7 +3298,7 @@ fn distinct_count_proof_returns_per_lot_counts_for_lots_greater_than_b() {
 /// ascending order: `c, d, e, f, g`.
 ///
 /// Pins two things at once: (1) the limit is plumbed end-to-end
-/// through `execute_document_count_range_distinct_proof` →
+/// through `execute_document_count_proof` →
 /// `execute_distinct_count_with_proof` →
 /// `distinct_count_path_query`, and (2) the prover and verifier
 /// build the *exact same* `PathQuery` with that limit so the
@@ -3379,7 +3365,6 @@ fn distinct_count_proof_honors_request_limit() {
                 true,
                 None,
                 pv,
-                None,
             )
             .expect("insert");
     }
@@ -3466,7 +3451,7 @@ fn distinct_count_proof_honors_request_limit() {
 /// in-range). With `LIMIT = 5` and descending iteration the
 /// proof should cover `z, y, x, w, v` — pinning that:
 /// (1) `left_to_right = false` propagates end-to-end through
-/// `execute_document_count_range_distinct_proof` →
+/// `execute_document_count_proof` →
 /// `execute_distinct_count_with_proof` →
 /// `distinct_count_path_query`;
 /// (2) the prover and verifier agree on the descending path
@@ -3536,7 +3521,6 @@ fn distinct_count_proof_descending_returns_last_limit_keys() {
                 true,
                 None,
                 pv,
-                None,
             )
             .expect("insert");
     }
@@ -4066,5 +4050,131 @@ fn should_answer_count_proofs_and_price_the_contract_unchanged_at_protocol_versi
         totals,
         vec![(b"acme".to_vec(), 3), (b"contoso".to_vec(), 3)],
         "each brand's colors after blue"
+    );
+}
+
+/// The sum of `amount` over the widgets of `document_type` whose `brand` matches
+/// `where_clauses`, through the index that answers the range.
+fn sum_query<'a>(
+    document_type: &'a dpp::data_contract::document_type::DocumentTypeRef<'a>,
+    where_clauses: &[WhereClause],
+) -> crate::query::drive_document_sum_query::DriveDocumentSumQuery<'a> {
+    use crate::query::drive_document_sum_query::index_picker::find_range_summable_index_for_where_clauses;
+    use crate::query::drive_document_sum_query::DriveDocumentSumQuery;
+
+    let index = find_range_summable_index_for_where_clauses(
+        document_type.indexes(),
+        where_clauses,
+        "amount",
+        &[],
+    )
+    .expect("byBrand answers the range");
+    DriveDocumentSumQuery {
+        document_type: *document_type,
+        contract_id: document_type.data_contract_id().to_buffer(),
+        document_type_name: "widget".to_string(),
+        index,
+        where_clauses: where_clauses.to_vec(),
+        sum_property: "amount".to_string(),
+    }
+}
+
+/// What a client does with a contract built at another protocol version than its network's.
+/// A widget's `amount` may be as large as a 32-bit integer holds, so protocol version 15 and
+/// later keep its sums in 128 bits, where protocol version 14 keeps them in 64. A network at
+/// 14 stores and proves 64-bit sums. A client that built the contract at a later version, and
+/// registered it there as it was, holds a document type that reads sums as 128-bit: the proof
+/// the network gives verifies with the type the network holds, and with the client's it is
+/// refused as an invalid proof. Nothing is verified as a wrong number; the client is told a
+/// true proof is false, far from the registration that caused it. A client avoids it by
+/// rebuilding the contract at the network's protocol version (`DataContract::rebuild_at`)
+/// before it registers it.
+#[test]
+fn should_refuse_a_sum_proof_of_protocol_version_14_with_the_type_a_later_version_builds() {
+    use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
+
+    let version_14 = PlatformVersion::get(14).expect("protocol version 14 exists");
+    let schema = platform_value!({
+        "type": "object",
+        "documentsSummable": "amount",
+        "properties": {
+            "brand": { "type": "string", "position": 0, "maxLength": 32 },
+            "amount": {
+                "type": "integer", "position": 1, "minimum": 1, "maximum": 4294967295u64,
+            },
+        },
+        "required": ["brand", "amount"],
+        "indices": [
+            {
+                "name": "byBrand",
+                "properties": [{"brand": "asc"}],
+                "summable": "amount",
+                "rangeSummable": true,
+            },
+        ],
+        "additionalProperties": false,
+    });
+    let (drive, contract) = widget_drive(schema.clone(), version_14);
+    insert_widgets(
+        &drive,
+        &contract,
+        [("acme", 5u64), ("zeta", 7u64)].map(|(brand, amount)| {
+            BTreeMap::from([
+                ("brand".to_string(), Value::Text(brand.to_string())),
+                ("amount".to_string(), Value::U64(amount)),
+            ])
+        }),
+        version_14,
+    );
+    // The same declaration, built by a client at the latest protocol version
+    let built_later = DataContractFactory::new(PlatformVersion::latest().protocol_version)
+        .expect("expected to create factory")
+        .create_with_value_config(
+            Identifier::from([9; 32]),
+            0,
+            platform_value!({ "widget": schema }),
+            None,
+            None,
+        )
+        .expect("create contract")
+        .data_contract_owned();
+    assert_eq!(built_later.id(), contract.id());
+    let keeps_big_sums = |contract: &DataContract| {
+        contract
+            .document_type_for_name("widget")
+            .expect("widget exists")
+            .uses_big_sums()
+    };
+    assert!(!keeps_big_sums(&contract));
+    assert!(keeps_big_sums(&built_later));
+
+    let where_clauses = vec![WhereClause {
+        field: "brand".to_string(),
+        operator: WhereOperator::GreaterThan,
+        value: Value::Text("a".to_string()),
+    }];
+    let network_type = contract
+        .document_type_for_name("widget")
+        .expect("widget exists");
+    let later_type = built_later
+        .document_type_for_name("widget")
+        .expect("widget exists");
+    // The network proves the sum with the type it holds
+    let proof = sum_query(&network_type, &where_clauses)
+        .execute_aggregate_sum_with_proof(&drive, None, version_14)
+        .expect("the network proves the sum");
+
+    let (root_hash, sum) = sum_query(&network_type, &where_clauses)
+        .verify_aggregate_sum_proof(&proof, version_14)
+        .expect("the proof verifies with the type the network holds");
+    assert_eq!(root_hash, live_root_hash(&drive));
+    assert_eq!(sum, 12);
+
+    let refusal = sum_query(&later_type, &where_clauses)
+        .verify_aggregate_sum_proof(&proof, version_14)
+        .expect_err("the proof does not verify with the type a later version builds");
+    assert!(
+        refusal.to_string().contains("big sum"),
+        "refused for the width of the sum: {refusal}"
     );
 }

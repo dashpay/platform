@@ -1,28 +1,26 @@
 //! Per-wallet persistence handles.
-//!
-//! Contains:
-//! - [`WalletPersister`] — wraps the shared [`PlatformWalletPersistence`] with
-//!   a fixed `wallet_id` so callers don't need to pass the ID on every call.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use dashcore::Txid;
+use dashcore::{Address, OutPoint, Txid};
+use key_wallet::account::AccountType;
+use key_wallet::managed_account::address_pool::AddressPoolType;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 
+use crate::changeset::flush_ledger::{keeps_a_buffer, FlushLedgers};
 use crate::changeset::{
-    ClientStartState, DpnsNameStateEntry, PersistenceCapabilities, PersistenceError,
-    PlatformWalletChangeSet, PlatformWalletPersistence,
+    ClientStartState, DpnsNameStateEntry, FlushLedger, PersistenceCapabilities, PersistenceError,
+    PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence, StoreAndCommitError,
 };
 use crate::error::PlatformWalletError;
+use crate::wallet::core::WalletGeneration;
 use crate::wallet::platform_wallet::WalletId;
 use dpp::prelude::Identifier;
 
 /// Transient tx-record misses collapsed during one wait or sweep, reported as
 /// a single line when it ends.
-///
-/// Owned by the caller and dropped at its exit, so every path out — success,
-/// timeout, early return — reports exactly once, and a backend that is merely
-/// busy cannot flood the log from inside an unbounded poll loop.
 #[derive(Debug, Default)]
 pub(crate) struct TransientMissTally {
     misses: usize,
@@ -48,53 +46,494 @@ impl Drop for TransientMissTally {
 }
 
 /// Per-wallet persistence handle.
-///
-/// Thin wrapper around the shared [`PlatformWalletPersistence`] that binds
-/// a specific wallet's ID. Created by [`PlatformWallet::new`] and used
-/// internally for `queue_persist` / `flush_persist`.
 #[derive(Clone)]
 pub struct WalletPersister {
     wallet_id: WalletId,
     inner: Arc<dyn PlatformWalletPersistence>,
-    contact_payment_gate: Arc<tokio::sync::Mutex<()>>,
+    /// The registration this handle stores for, when it was made for one
+    /// ([`Self::for_registration`]). Once that registration is retired the handle stores nothing
+    /// more: the wallet's id may name another registration by then, or none, and its records are
+    /// no longer this handle's to write.
+    registration: Option<Arc<WalletGeneration>>,
+    flush_ledger: Arc<FlushLedger>,
+    #[cfg(feature = "shielded")]
+    flush_losses_at_start: u64,
+    payments: Arc<PaymentState>,
+}
+
+#[derive(Default)]
+struct PaymentState {
+    contact_payment_gate: tokio::sync::Mutex<()>,
+    held_request_dispatch: tokio::sync::RwLock<()>,
+    #[cfg(feature = "shielded")]
+    read_back_private_entries: std::sync::Mutex<BTreeSet<[u8; 32]>>,
+    #[cfg(feature = "shielded")]
+    unflushed_read_back_private_entries: std::sync::Mutex<BTreeSet<[u8; 32]>>,
+    /// The commitments of the private contact request payments whose journal
+    /// records were discharged in this session (read back, never delivered,
+    /// or proven expired). Shared by the clones the wallet and the
+    /// coordinator hold. In memory only, as are the reservations they guard.
+    discharged_private_entries: std::sync::Mutex<DischargedPrivateEntries>,
+    private_payments_unrestored: AtomicBool,
+    stored_private_markers: std::sync::Mutex<StoredPrivateMarkers>,
+    private_store_size_proved: AtomicU64,
+    private_payment_restore_failure: std::sync::Mutex<Option<String>>,
+    #[cfg(feature = "shielded")]
+    private_payment_restore_retry: std::sync::Mutex<Option<PrivatePaymentRestoreRetry>>,
+}
+
+#[cfg(feature = "shielded")]
+pub(crate) type PrivatePaymentRestoreRetry = Arc<
+    dyn Fn(WalletPersister) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// The commitments [`WalletPersister::note_discharged_private_entries`] noted, and the pairs the
+/// journal's unresolved payments hold, all updated under one lock.
+#[derive(Default)]
+struct DischargedPrivateEntries {
+    unreleased: BTreeSet<[u8; 32]>,
+    session: BTreeSet<[u8; 32]>,
+    /// The (sender, recipient) pair of each private contact request payment the shielded store's
+    /// journal keeps, by its entry's commitment
+    /// ([`WalletPersister::note_journaled_private_payments`]): the wallet's hold on the pair, which
+    /// no identity's removal drops. A commitment in `session` is never added, and one noted there
+    /// is removed, so a discharged payment holds nothing. Only a shielded build journals: empty
+    /// otherwise.
+    journaled: BTreeMap<[u8; 32], (Identifier, Identifier)>,
+}
+
+/// The marker each identity's position record was last stored with
+/// ([`WalletPersister::note_private_marker_stored`]), with how many flushes of the wallet id's
+/// records had failed for good when they were noted. One more since dropped what the backend had
+/// buffered, whoever made that flush, and a store noted here may still have been in it: so none is
+/// known stored any longer, and all are forgotten ([`WalletPersister::stored_markers`]).
+#[derive(Default)]
+struct StoredPrivateMarkers {
+    markers: BTreeMap<Identifier, bool>,
+    losses: u64,
+}
+
+/// Why records stored for a wallet are not known to be durable
+/// ([`WalletPersister::store_durably`], [`WalletPersister::flush_durably`]).
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum NotDurable {
+    /// A flush of the wallet id's records failed for good, the backend dropping what it buffered:
+    /// since before the store, for a store made durable, and since the handle was made otherwise
+    /// (`WalletPersister::buffered_writes_lost`).
+    #[error(
+        "a flush of the wallet's records failed for good, and the backend dropped what it \
+         had buffered"
+    )]
+    Lost,
+    /// The store this call made failed, so nothing was flushed. From a backend that commits a store
+    /// in one step ([`PlatformWalletPersistence::store_and_commit`]) it says more: the changeset
+    /// was refused before it was staged, so none of it is buffered and none of it is on disk, and
+    /// after a transient failure it may be issued again.
+    #[error("{0}")]
+    Store(PersistenceError),
+    /// The flush this call made failed, or the commit of a store made in one step: a transient
+    /// failure keeps what the backend buffered, any other drops it.
+    #[error("{0}")]
+    Flush(PersistenceError),
+    /// Another flush of the wallet id's records has not returned, or
+    /// returned while the call ran.
+    #[error(
+        "another flush of the wallet's records is in progress, or returned while this one \
+         ran, so what was flushed may not be everything stored, or may not be what was \
+         written last"
+    )]
+    OtherFlushUnsettled,
+}
+
+fn losses_of(
+    ledger: &FlushLedger,
+    backend: &dyn PlatformWalletPersistence,
+    wallet_id: WalletId,
+) -> u64 {
+    let dropped_unseen = if keeps_a_buffer(backend) {
+        backend.buffered_writes_dropped(wallet_id).unwrap_or(0)
+    } else {
+        0
+    };
+    ledger.lost().saturating_add(dropped_unseen)
+}
+
+/// What was counted for a wallet when it was read, before a store that is
+/// then made durable: the losses ([`WalletPersister::losses`]), and in its
+/// [`FlushLedger`] the flushes that failed at all and those that returned.
+#[derive(Clone, Copy)]
+struct FlushesSoFar {
+    lost: u64,
+    failed: u64,
+    returned: u64,
 }
 
 impl WalletPersister {
+    /// A handle for `wallet_id`'s records on `inner`.
     pub fn new(wallet_id: WalletId, inner: Arc<dyn PlatformWalletPersistence>) -> Self {
+        Self::with_registration(wallet_id, inner, None)
+    }
+
+    /// A handle for the records of the wallet registered as `registration`, which stores nothing
+    /// once that registration is retired.
+    pub(crate) fn for_registration(
+        wallet_id: WalletId,
+        inner: Arc<dyn PlatformWalletPersistence>,
+        registration: Arc<WalletGeneration>,
+    ) -> Self {
+        Self::with_registration(wallet_id, inner, Some(registration))
+    }
+
+    fn with_registration(
+        wallet_id: WalletId,
+        inner: Arc<dyn PlatformWalletPersistence>,
+        registration: Option<Arc<WalletGeneration>>,
+    ) -> Self {
+        let flush_ledger = FlushLedgers::of_backend(&inner).of(wallet_id);
+        #[cfg(feature = "shielded")]
+        let flush_losses_at_start = losses_of(&flush_ledger, inner.as_ref(), wallet_id);
         Self {
             wallet_id,
             inner,
-            contact_payment_gate: Arc::new(tokio::sync::Mutex::new(())),
+            registration,
+            #[cfg(feature = "shielded")]
+            flush_losses_at_start,
+            flush_ledger,
+            payments: Arc::default(),
         }
     }
 
-    /// Keep contact-pool snapshots in reservation order across Core and
-    /// withdrawal sends, including a Core broadcast rejection's pool rollback.
-    ///
-    /// The gate is shared by clones of this handle, not by every handle for
-    /// the same `wallet_id`: each [`Self::new`] mints its own. Ordering holds
-    /// because the only lockers (the DashPay payment paths) run on the handle
-    /// `PlatformWallet::new` builds once per wallet. Any new writer of DashPay
-    /// external-account pool snapshots must lock through a clone of that
-    /// handle; a separately constructed one (such as the incoming-payment
-    /// hook's) would silently bypass the ordering.
-    pub(crate) async fn lock_contact_payments(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.contact_payment_gate.lock().await
+    #[cfg(feature = "shielded")]
+    pub(crate) fn note_private_payment_restore(&self, failure: Option<String>) {
+        *self
+            .payments
+            .private_payment_restore_failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = failure;
     }
 
-    /// Store `changeset` for this wallet.
+    pub(crate) fn private_payment_restore_failure(&self) -> Option<String> {
+        self.payments
+            .private_payment_restore_failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    #[cfg(feature = "shielded")]
+    pub(crate) fn set_private_payment_restore_retry(&self, retry: PrivatePaymentRestoreRetry) {
+        *self
+            .payments
+            .private_payment_restore_retry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(retry);
+    }
+
+    #[cfg(feature = "shielded")]
+    pub(crate) async fn retry_private_payment_restore(&self) -> bool {
+        let retry = self
+            .payments
+            .private_payment_restore_retry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        match retry {
+            Some(retry) => {
+                retry(self.clone()).await;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub(crate) fn note_private_marker_stored(&self, owner: Identifier, marker: Option<bool>) {
+        let mut stored = self.stored_markers();
+        match marker {
+            Some(marker) => stored.markers.insert(owner, marker),
+            None => stored.markers.remove(&owner),
+        };
+    }
+
+    pub(crate) fn store_private_marker_record(
+        &self,
+        owner: Identifier,
+        marker: bool,
+        changeset: PlatformWalletChangeSet,
+    ) -> Result<(), PersistenceError> {
+        let losses_before = self.losses();
+        let outcome = self.store(changeset);
+        let mut stored = self.stored_markers();
+        if outcome.is_ok() && stored.losses == losses_before {
+            stored.markers.insert(owner, marker);
+        } else {
+            stored.markers.remove(&owner);
+        }
+        drop(stored);
+        outcome
+    }
+
+    fn stored_markers(&self) -> std::sync::MutexGuard<'_, StoredPrivateMarkers> {
+        let mut stored = self
+            .payments
+            .stored_private_markers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let losses = self.losses();
+        if stored.losses != losses {
+            stored.markers.clear();
+            stored.losses = losses;
+        }
+        stored
+    }
+
+    pub(crate) fn private_marker_stored(&self, owner: &Identifier) -> Option<bool> {
+        self.stored_markers().markers.get(owner).copied()
+    }
+
+    #[cfg(feature = "shielded")]
+    pub(crate) fn note_read_back_private_entries(
+        &self,
+        commitments: impl IntoIterator<Item = [u8; 32]>,
+    ) {
+        self.read_back_entries().extend(commitments);
+    }
+
+    #[cfg(feature = "shielded")]
+    pub(crate) fn note_read_back_once_durable(
+        &self,
+        commitments: impl IntoIterator<Item = [u8; 32]>,
+    ) {
+        let pending = {
+            let mut unflushed = self.unflushed_read_back_entries();
+            unflushed.extend(commitments);
+            std::mem::take(&mut *unflushed)
+        };
+        if pending.is_empty() {
+            return;
+        }
+        match self.flush_durably() {
+            Ok(()) => self.note_read_back_private_entries(pending),
+            Err(NotDurable::Flush(error)) if error.is_transient() => {
+                tracing::warn!(
+                    %error,
+                    kept = pending.len(),
+                    "private requests read back are not durably recorded; their journal \
+                     records stay until a later flush succeeds"
+                );
+                self.unflushed_read_back_entries().extend(pending);
+            }
+            Err(NotDurable::OtherFlushUnsettled) => {
+                tracing::warn!(
+                    kept = pending.len(),
+                    "private requests read back while another flush of this wallet's records \
+                     is in progress, returned meanwhile, or failed keeping what it took, are \
+                     not noted yet; a later call notes them"
+                );
+                self.unflushed_read_back_entries().extend(pending);
+            }
+            Err(NotDurable::Flush(error) | NotDurable::Store(error)) => {
+                tracing::error!(
+                    %error,
+                    dropped = pending.len(),
+                    "private requests read back are not durably recorded, and the backend \
+                     dropped what it buffered; their journal records stay"
+                );
+            }
+            Err(NotDurable::Lost) => tracing::warn!(
+                dropped = pending.len(),
+                "private requests read back after this wallet's records were lost are not \
+                 noted; their journal records stay for the next process"
+            ),
+        }
+    }
+
+    #[cfg(feature = "shielded")]
+    pub(crate) fn read_back_awaiting_flush(&self, commitment: &[u8; 32]) -> bool {
+        self.unflushed_read_back_entries().contains(commitment)
+    }
+
+    #[cfg(feature = "shielded")]
+    fn unflushed_read_back_entries(&self) -> std::sync::MutexGuard<'_, BTreeSet<[u8; 32]>> {
+        self.payments
+            .unflushed_read_back_private_entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(feature = "shielded")]
+    pub(crate) fn take_read_back_private_entries(&self) -> BTreeSet<[u8; 32]> {
+        std::mem::take(&mut *self.read_back_entries())
+    }
+
+    #[cfg(feature = "shielded")]
+    pub(crate) fn note_discharged_private_entries(
+        &self,
+        commitments: impl IntoIterator<Item = [u8; 32]>,
+    ) {
+        let mut discharged = self.discharged_entries();
+        for commitment in commitments {
+            discharged.unreleased.insert(commitment);
+            discharged.session.insert(commitment);
+            discharged.journaled.remove(&commitment);
+        }
+    }
+
+    #[cfg(feature = "shielded")]
+    pub(crate) fn note_journaled_private_payments(
+        &self,
+        payments: impl IntoIterator<Item = ([u8; 32], Identifier, Identifier)>,
+    ) {
+        let mut entries = self.discharged_entries();
+        for (commitment, sender, recipient) in payments {
+            if !entries.session.contains(&commitment) {
+                entries.journaled.insert(commitment, (sender, recipient));
+            }
+        }
+    }
+
+    #[cfg(feature = "shielded")]
+    pub(crate) fn forget_journaled_private_payments(&self, commitments: &[[u8; 32]]) {
+        let mut entries = self.discharged_entries();
+        for commitment in commitments {
+            entries.journaled.remove(commitment);
+        }
+    }
+
+    pub(crate) fn private_sender_journaled(&self, sender: &Identifier) -> Option<Identifier> {
+        self.discharged_entries()
+            .journaled
+            .values()
+            .find(|(journaled_sender, _)| journaled_sender == sender)
+            .map(|(_, recipient)| *recipient)
+    }
+
+    pub(crate) fn private_pair_journaled(
+        &self,
+        sender: &Identifier,
+        recipient: &Identifier,
+    ) -> bool {
+        self.discharged_entries()
+            .journaled
+            .values()
+            .any(|pair| *pair == (*sender, *recipient))
+    }
+
+    pub(crate) fn private_entry_discharged(&self, commitment: &[u8; 32]) -> bool {
+        self.discharged_entries().session.contains(commitment)
+    }
+
+    pub(crate) fn has_unreleased_discharged_private_entries(&self) -> bool {
+        !self.discharged_entries().unreleased.is_empty()
+    }
+
+    pub(crate) fn take_unreleased_discharged_private_entries(&self) -> BTreeSet<[u8; 32]> {
+        std::mem::take(&mut self.discharged_entries().unreleased)
+    }
+
+    fn discharged_entries(&self) -> std::sync::MutexGuard<'_, DischargedPrivateEntries> {
+        self.payments
+            .discharged_private_entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(feature = "shielded")]
+    pub(crate) fn has_read_back_private_entries(&self) -> bool {
+        !self.read_back_entries().is_empty()
+    }
+
+    #[cfg(feature = "shielded")]
+    pub(crate) async fn hold_until_private_payments_restored(&self) {
+        self.hold_until_private_payments_restored_while(|| Some(()))
+            .await;
+    }
+
+    /// [`Self::hold_until_private_payments_restored`], for a caller whose reason to hold may be
+    /// overtaken while the raise waits its turn: once the raise may go ahead, `still_unrestored`
+    /// answers with the caller's lock on what could overtake it, kept until the hold is raised, or
+    /// with `None` when it was overtaken and nothing is raised. Whoever releases the hold
+    /// ([`Self::private_payments_restored`]) for that reason does so under the same lock, so a
+    /// raise and a release never cross: the raise either sees the release or comes wholly before
+    /// it.
+    #[cfg(feature = "shielded")]
+    pub(crate) async fn hold_until_private_payments_restored_while<G>(
+        &self,
+        still_unrestored: impl FnOnce() -> Option<G>,
+    ) {
+        if self.private_payments_unrestored() {
+            return;
+        }
+        let _no_repeat_broadcast = self.payments.held_request_dispatch.write().await;
+        let Some(_not_overtaken) = still_unrestored() else {
+            return;
+        };
+        self.payments
+            .private_payments_unrestored
+            .store(true, Ordering::Release);
+    }
+
+    pub(crate) async fn held_request_dispatch(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
+        self.payments.held_request_dispatch.read().await
+    }
+
+    #[cfg(feature = "shielded")]
+    pub(crate) fn private_payments_restored(&self) {
+        self.payments
+            .private_payments_unrestored
+            .store(false, Ordering::Release);
+    }
+
+    pub(crate) fn private_payments_unrestored(&self) -> bool {
+        self.payments
+            .private_payments_unrestored
+            .load(Ordering::Acquire)
+    }
+
+    #[cfg(feature = "shielded")]
+    fn read_back_entries(&self) -> std::sync::MutexGuard<'_, BTreeSet<[u8; 32]>> {
+        self.payments
+            .read_back_private_entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) async fn lock_contact_payments(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.payments.contact_payment_gate.lock().await
+    }
+
+    pub(crate) fn store(&self, changeset: PlatformWalletChangeSet) -> Result<(), PersistenceError> {
+        self.refuse_once_retired()?;
+        self.inner
+            .store(self.wallet_id, self.as_the_backend_keeps_it(changeset))
+    }
+
+    /// Refuse a changeset from a handle whose registration was retired, before anything of it
+    /// reaches the backend: nothing is staged, so the caller may undo what it applied in memory.
+    /// Not retryable: the registration does not come back.
     ///
-    /// On a backend that cannot keep outbound-account markers durably (see
-    /// [`persists_outbound_account_markers`](crate::changeset::persists_outbound_account_markers)),
-    /// every established-contact row is written without its marker: a marker
-    /// that reached disk without its account — through a buffered round that
-    /// was later dropped, or a host that skips account writes — would be
-    /// trusted on restart beside the previous account. The in-memory marker is
-    /// untouched, so the running process keeps its rotation self-heal.
-    pub(crate) fn store(
+    /// Exact for a store made under the wallet's ledger guard, which a removal waits for. A store
+    /// made without one can pass this check as the removal begins and still reach the backend.
+    fn refuse_once_retired(&self) -> Result<(), PersistenceError> {
+        match &self.registration {
+            Some(registration) if registration.is_retired() => {
+                Err(PersistenceError::backend_with_kind(
+                    PersistenceErrorKind::Fatal,
+                    format!(
+                        "wallet {} was removed; its handle stores nothing more",
+                        hex::encode(self.wallet_id)
+                    ),
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn as_the_backend_keeps_it(
         &self,
         mut changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
+    ) -> PlatformWalletChangeSet {
         if !self.persists_outbound_account_markers() {
             if let Some(contacts) = changeset.contacts.as_mut() {
                 for established in contacts.established.values_mut() {
@@ -102,48 +541,276 @@ impl WalletPersister {
                 }
             }
         }
-        self.inner.store(self.wallet_id, changeset)
+        changeset
     }
 
-    /// Whether the backend keeps outbound-account markers durably (see
-    /// [`persists_outbound_account_markers`](crate::changeset::persists_outbound_account_markers)).
     pub(crate) fn persists_outbound_account_markers(&self) -> bool {
         crate::changeset::persists_outbound_account_markers(self.inner.as_ref())
     }
 
-    /// Preserve backend failure kinds, granting retry only when the backend
-    /// guarantees a failed store retained and committed nothing.
+    pub(crate) fn offers_store_and_commit(&self) -> bool {
+        self.inner.offers_store_and_commit()
+    }
+
     pub(crate) fn classify_store_failure(&self, error: PersistenceError) -> PlatformWalletError {
         PlatformWalletError::from_store_failure(self.inner.as_ref(), error)
     }
 
+    pub(crate) fn classify_not_durable(&self, not_durable: NotDurable) -> PlatformWalletError {
+        match not_durable {
+            NotDurable::Store(error) if self.inner.offers_store_and_commit() => {
+                PlatformWalletError::from_unstaged_store_failure(error)
+            }
+            NotDurable::Store(error) => self.classify_store_failure(error),
+            NotDurable::Flush(error) => PlatformWalletError::from_flush_failure(error),
+            NotDurable::Lost => PlatformWalletError::from_flush_failure(
+                PersistenceError::backend_with_kind(PersistenceErrorKind::Fatal, not_durable),
+            ),
+            NotDurable::OtherFlushUnsettled => PlatformWalletError::from_flush_failure(
+                PersistenceError::backend_with_kind(PersistenceErrorKind::Transient, not_durable),
+            ),
+        }
+    }
+
+    pub(crate) fn reset_platform_address_state(&self) -> Result<(), PersistenceError> {
+        self.inner.reset_platform_address_state(self.wallet_id)
+    }
+
     pub(crate) fn flush(&self) -> Result<(), PersistenceError> {
-        self.inner.flush(self.wallet_id)
+        self.flush_ledger.flush(self.inner.as_ref(), self.wallet_id)
+    }
+
+    /// Record `identity` as the recipient of this wallet's asset lock at
+    /// `out_point`, the recipient alone and at once
+    /// ([`PlatformWalletPersistence::assign_asset_lock_identity_recipient`]):
+    /// `Ok` once committed, and any `Err` leaves nothing to commit later.
+    /// Counted in the flush ledger like a flush: the backend writes what was
+    /// buffered first, so a failure for good there is a loss the others must
+    /// see.
+    pub(crate) fn assign_asset_lock_identity_recipient(
+        &self,
+        out_point: OutPoint,
+        identity: Identifier,
+    ) -> Result<(), PersistenceError> {
+        self.flush_ledger.assign_identity_recipient(
+            self.inner.as_ref(),
+            self.wallet_id,
+            out_point,
+            identity,
+        )
+    }
+
+    /// Clear the stored used mark of this wallet's unsent address
+    /// ([`PlatformWalletPersistence::release_unsent_pool_address`]), at once,
+    /// counted in the flush ledger as a recipient assignment is.
+    pub(crate) fn release_unsent_pool_address(
+        &self,
+        account_type: &AccountType,
+        pool_type: AddressPoolType,
+        index: u32,
+        address: &Address,
+    ) -> Result<(), PersistenceError> {
+        self.flush_ledger.release_unsent_pool_address(
+            self.inner.as_ref(),
+            self.wallet_id,
+            account_type,
+            pool_type,
+            index,
+            address,
+        )
+    }
+
+    pub(crate) fn store_durably(
+        &self,
+        changeset: PlatformWalletChangeSet,
+    ) -> Result<(), NotDurable> {
+        if self.inner.offers_store_and_commit() {
+            return self.store_and_commit(changeset);
+        }
+        let before = self.flushes_so_far();
+        self.store(changeset).map_err(NotDurable::Store)?;
+        self.flush_what_was_stored(before)
+    }
+
+    pub(crate) fn withdraw_durably(
+        &self,
+        changeset: PlatformWalletChangeSet,
+    ) -> Result<(), NotDurable> {
+        if self.inner.offers_store_and_commit() {
+            return self.store_and_commit(changeset);
+        }
+        let before = self.flushes_so_far();
+        self.store(changeset).map_err(NotDurable::Store)?;
+        if !self.store_commits_inline()
+            && (self.flush_ledger.in_flight() != 0
+                || self.flush_ledger.returned() != before.returned)
+        {
+            return Err(NotDurable::OtherFlushUnsettled);
+        }
+        self.flush_what_was_stored(before)
+    }
+
+    /// How many times what was buffered under this wallet's id was dropped: by a flush counted in
+    /// the ledger that failed for good, or by a drain of the backend the ledger does not see, which
+    /// the backend reports ([`PlatformWalletPersistence::buffered_writes_dropped`]). Compared,
+    /// never read as a number: a flush the wallet made is in both counts.
+    fn losses(&self) -> u64 {
+        losses_of(&self.flush_ledger, self.inner.as_ref(), self.wallet_id)
+    }
+
+    fn flushes_so_far(&self) -> FlushesSoFar {
+        FlushesSoFar {
+            lost: self.losses(),
+            failed: self.flush_ledger.failed(),
+            returned: self.flush_ledger.returned(),
+        }
+    }
+
+    fn flush_what_was_stored(&self, before: FlushesSoFar) -> Result<(), NotDurable> {
+        if self.store_commits_inline() {
+            return Ok(());
+        }
+        let flushed = self.flush();
+        let another_in_progress = self.flush_ledger.in_flight() != 0;
+        if let Err(error) = flushed {
+            return Err(self.not_durable_after_its_flush_failed(
+                error,
+                another_in_progress,
+                before,
+            ));
+        }
+        if another_in_progress {
+            return Err(NotDurable::OtherFlushUnsettled);
+        }
+        if self.losses() != before.lost {
+            return Err(NotDurable::Lost);
+        }
+        if self.flush_ledger.failed() != before.failed {
+            return Err(NotDurable::OtherFlushUnsettled);
+        }
+        if self.flush_ledger.returned() != before.returned + 1 {
+            return Err(NotDurable::OtherFlushUnsettled);
+        }
+        Ok(())
+    }
+
+    fn store_and_commit(&self, changeset: PlatformWalletChangeSet) -> Result<(), NotDurable> {
+        self.refuse_once_retired().map_err(NotDurable::Store)?;
+        self.flush_ledger
+            .store_and_commit(
+                self.inner.as_ref(),
+                self.wallet_id,
+                self.as_the_backend_keeps_it(changeset),
+            )
+            .map_err(|not_committed| match not_committed {
+                StoreAndCommitError::NotStaged(error) => NotDurable::Store(error),
+                StoreAndCommitError::NotCommitted(error) => NotDurable::Flush(error),
+            })
+    }
+
+    fn not_durable_after_its_flush_failed(
+        &self,
+        error: PersistenceError,
+        another_in_progress: bool,
+        before: FlushesSoFar,
+    ) -> NotDurable {
+        let another_returned = self.flush_ledger.returned() != before.returned + 1;
+        let answer = if !error.is_transient() {
+            (another_in_progress || another_returned).then_some(NotDurable::Lost)
+        } else if another_in_progress {
+            Some(NotDurable::OtherFlushUnsettled)
+        } else if self.losses() != before.lost {
+            Some(NotDurable::Lost)
+        } else {
+            another_returned.then_some(NotDurable::OtherFlushUnsettled)
+        };
+        match answer {
+            Some(answer) => {
+                tracing::warn!(
+                    %error,
+                    %answer,
+                    "a flush made to make a store durable failed, and may not be the flush \
+                     that took what was stored"
+                );
+                answer
+            }
+            None => NotDurable::Flush(error),
+        }
+    }
+
+    /// Make every record stored for this wallet before the call durable, and answer `Ok` only once
+    /// it is: at once for a backend that keeps no buffer ([`keeps_a_buffer`]), after a flush that
+    /// succeeds otherwise, and never once a flush of the wallet id's records failed for good since
+    /// this handle was made ([`Self::buffered_writes_lost`]).
+    #[cfg(feature = "shielded")]
+    pub(crate) fn flush_durably(&self) -> Result<(), NotDurable> {
+        if !keeps_a_buffer(self.inner.as_ref()) {
+            return Ok(());
+        }
+        if self.buffered_writes_lost() {
+            return Err(NotDurable::Lost);
+        }
+        let failed_before = self.flush_ledger.failed();
+        let returned_before = self.flush_ledger.returned();
+        self.flush().map_err(NotDurable::Flush)?;
+        if self.flush_ledger.in_flight() != 0 {
+            return Err(NotDurable::OtherFlushUnsettled);
+        }
+        if self.buffered_writes_lost() {
+            return Err(NotDurable::Lost);
+        }
+        if self.flush_ledger.failed() != failed_before {
+            return Err(NotDurable::OtherFlushUnsettled);
+        }
+        if self.flush_ledger.returned() != returned_before + 1 {
+            return Err(NotDurable::OtherFlushUnsettled);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "shielded")]
+    pub(crate) fn buffered_writes_lost(&self) -> bool {
+        self.losses() != self.flush_losses_at_start
+    }
+
+    pub(crate) fn note_private_store_size_proved(&self, size: u64) {
+        self.payments
+            .private_store_size_proved
+            .fetch_max(size, Ordering::SeqCst);
+    }
+
+    pub(crate) fn private_store_size_proved(&self) -> u64 {
+        self.payments
+            .private_store_size_proved
+            .load(Ordering::SeqCst)
     }
 
     pub(crate) fn store_commits_inline(&self) -> bool {
         self.inner.store_commits_inline()
     }
 
-    /// Whether the backend can hold a durable DashPay backfill record (see
-    /// [`persists_backfill_coverage`](crate::changeset::persists_backfill_coverage)).
     pub(crate) fn persists_backfill_coverage(&self) -> bool {
         crate::changeset::persists_backfill_coverage(self.inner.as_ref())
     }
 
-    /// Feature-specific persistence contracts exposed by the backend.
     pub(crate) fn persistence_capabilities(&self) -> PersistenceCapabilities {
         self.inner.persistence_capabilities()
+    }
+
+    pub(crate) fn persists_p2pqkh_addresses(&self) -> bool {
+        self.persistence_capabilities()
+            .contains(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES)
+    }
+
+    pub(crate) fn persists_private_contact_scan_state(&self) -> bool {
+        self.persistence_capabilities()
+            .contains(PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART)
     }
 
     pub(crate) fn load(&self) -> Result<ClientStartState, PersistenceError> {
         self.inner.load()
     }
 
-    /// Look up a single core transaction record by `txid`. Used by the
-    /// asset-lock proof flow to recover chainlocked records that the
-    /// in-memory map evicted (see
-    /// [`PlatformWalletPersistence::get_core_tx_record`]).
     pub(crate) fn get_core_tx_record(
         &self,
         txid: &Txid,
@@ -151,19 +818,6 @@ impl WalletPersister {
         self.inner.get_core_tx_record(self.wallet_id, txid)
     }
 
-    /// [`Self::get_core_tx_record`] with the shared transient-as-miss policy.
-    ///
-    /// A busy store is indistinguishable in outcome from "the row is not
-    /// readable right now", and every caller here already retries a miss on its
-    /// next pass, so a transient failure collapses to `Ok(None)`. A permanent
-    /// one stays an `Err`: it will not fix itself, so swallowing it would
-    /// repeat the same doomed work forever with no signal. Use
-    /// [`Self::get_core_tx_record`] directly to tell the two apart.
-    ///
-    /// Every caller is a poll loop, a per-txid sweep, or a one-shot read whose
-    /// miss leads into such a loop (the ChainLock upgrade), so the collapse is
-    /// counted into `tally` and reported once when that wait, sweep or read
-    /// ends, rather than logged per call.
     pub(crate) fn get_core_tx_record_or_transient_miss(
         &self,
         txid: &Txid,
@@ -183,26 +837,16 @@ impl WalletPersister {
         }
     }
 
-    /// Enumerate the persisted Core transaction ids scoped to this
-    /// wallet, tagged with the host's wallet-funded verdict. Used by
-    /// DashPay sent-payment reconstruction to fetch the full records
-    /// via [`Self::get_core_tx_record`]. `None` means the backend does
-    /// not support wallet-scoped enumeration (never "empty table").
+    /// Enumerate the persisted Core transaction ids scoped to this wallet, tagged with the host's
+    /// wallet-funded verdict. Used by DashPay sent-payment reconstruction to fetch the full records
+    /// via [`Self::get_core_tx_record`]. `None` means the backend does not support wallet-scoped
+    /// enumeration (never "empty table").
     pub(crate) fn list_wallet_core_txids(
         &self,
     ) -> Result<Option<Vec<crate::changeset::traits::ListedCoreTxid>>, PersistenceError> {
         self.inner.list_wallet_core_txids(self.wallet_id)
     }
 
-    /// Look up the persisted DPNS marketplace row for
-    /// `(wallet_identity_id, normalized_label)` within this wallet.
-    ///
-    /// The durable fallback the DPNS marketplace sync pass uses to
-    /// recover a departed name's `document_id` once a process restart
-    /// has left the session-scoped in-memory map empty — see
-    /// [`PlatformWalletPersistence::get_dpns_name_state`] for the full
-    /// contract. `Ok(None)` means the backend does not index DPNS rows
-    /// by label (or holds no such row); it is not an error.
     pub(crate) fn get_dpns_name_state(
         &self,
         wallet_identity_id: &Identifier,
@@ -241,33 +885,4 @@ impl PlatformWalletPersistence for NoPlatformPersistence {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// `persists_durably` is a fail-closed security capability: an
-    /// implementation that does NOT explicitly attest durability must read as
-    /// non-durable, so a backend author who forgets the override gets a loud
-    /// "requires durable persistence" refusal from the invitation flow
-    /// instead of being silently trusted with a re-exportable bearer key.
-    #[test]
-    fn durability_attestation_defaults_to_fail_closed() {
-        struct BareMinimum;
-        impl PlatformWalletPersistence for BareMinimum {
-            fn store(
-                &self,
-                _wallet_id: WalletId,
-                _changeset: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
-            }
-        }
-        assert!(!BareMinimum.persists_durably());
-        assert!(!NoPlatformPersistence.persists_durably());
-    }
-}
+mod tests;

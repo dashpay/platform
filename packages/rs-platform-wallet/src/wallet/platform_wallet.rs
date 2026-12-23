@@ -1,54 +1,166 @@
 //! The main PlatformWallet struct combining core, identity (+DashPay), and platform sub-wallets.
 
-use std::collections::BTreeMap;
+use crate::WalletResult;
+mod account_address_registration;
+mod account_address_top_up;
+#[cfg(feature = "shielded")]
+mod binding;
+#[cfg(feature = "shielded")]
+mod funding;
+mod identity_withdrawal;
+#[cfg(feature = "shielded")]
+mod private_payments;
+mod resync;
+#[cfg(feature = "shielded")]
+mod shield_from_p2pqkh;
+#[cfg(feature = "shielded")]
+mod spending;
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 use dashcore::{OutPoint, Txid};
 use dpp::prelude::CoreBlockHeight;
+use key_wallet::account::AccountType;
+#[cfg(feature = "shielded")]
+use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 #[cfg(feature = "shielded")]
 use key_wallet::PlatformP2PKHAddress;
 use key_wallet_manager::WalletManager;
+
+use super::ledger::WalletLedger;
 use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use super::asset_lock::manager::AssetLockManager;
+use super::asset_lock::sync::locate::{BlockHeaderSource, DapiSpvLocator};
 use super::asset_lock::tracked::TrackedAssetLock;
 use super::core::{CoreWallet, WalletBalance, WalletGeneration};
+use super::identity::network::{
+    identity_create_size_for_inputs, identity_funding_counted_archive_for_inputs,
+    identity_funding_fee_for_inputs, identity_funding_fee_for_selection,
+    refuse_keys_the_network_refuses_now, stored_input_key_refusal, top_up_fee_for_selection,
+    top_up_intent_key, top_up_size_for_inputs, ConfirmedTopUp, IdentityFundingInputs,
+    NoStoredKeyAddressSigner, PendingBatch, PendingBatchRecoveryError, PendingBatchStore,
+    StoreBatchNonces, TopUpScope,
+};
+#[cfg(feature = "shielded")]
+use super::identity::state::manager::NewIdentityKeyOrigin;
 use super::identity::{IdentityManager, IdentityWallet};
+#[cfg(feature = "shielded")]
+use super::persister::PrivatePaymentRestoreRetry;
 use super::persister::WalletPersister;
 #[cfg(feature = "shielded")]
 use super::platform_addresses::merge_platform_payment_candidate_addresses;
 use super::platform_addresses::PlatformAddressWallet;
 #[cfg(feature = "shielded")]
-use super::shielded::operations::shield_fee_reserve_credits;
+use super::platform_addresses::DEFAULT_P2PQKH_KEY_TYPE;
 #[cfg(feature = "shielded")]
-use crate::BlockTime;
-// Phase 4d.3 deleted the `ShieldedWallet` wrapper; per-account
-// keysets now live in `self.shielded_keys` directly. Spend
-// operations source the shared commitment-tree store from
-// `NetworkShieldedCoordinator` at call time.
+use super::shielded::note_selection::ensure_positive_amount;
+#[cfg(feature = "shielded")]
+use super::shielded::operations::{
+    shield_fee_reserve_credits, shield_fee_reserve_for_inputs, shield_size_budget_for_inputs,
+};
 use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{
     ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 use crate::error::PlatformWalletError;
+use crate::outbox::crash_point::Stage;
+use crate::outbox::record::Gate;
+use crate::outbox::Outbox;
+#[cfg(feature = "shielded")]
+use crate::validated_shielded_address;
+#[cfg(feature = "shielded")]
+use crate::BlockTime;
+use crate::{DashPayProfile, PaymentAddressUpdate, ProfileUpdate};
+#[cfg(feature = "shielded")]
+use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
+#[cfg(feature = "shielded")]
+use dpp::identity::KeyType;
 use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::prelude::Identifier;
+#[cfg(feature = "shielded")]
+use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
+#[cfg(feature = "shielded")]
+use dpp::state_transition::validate_state_transition_size;
+#[cfg(feature = "shielded")]
+use dpp::version::PlatformVersion;
+#[cfg(feature = "shielded")]
+use {
+    super::identity::network::{
+        dashpay_contract, restore_journaled_private_payments, seed_verified_key_ids,
+        JournaledPrivatePayment, KeyExchangeSource, KeyExchangeToSend, KeyExchangeWriteSource,
+    },
+    super::shielded::operations::{
+        discharge_read_back_private_payments, private_document_create_from_pool_with_metadata,
+        token_purchase_from_pool, token_shielded_transfer, token_unshield, PrivateDocumentPurpose,
+        ShieldedTokenPurchaseOutcome, ShieldedTokenSpendOutcome,
+    },
+    super::shielded::store::{
+        PendingRedrive, PrivateContactPayment, PrivatePaymentEntry, PrivatePaymentRecord,
+    },
+    super::shielded::tips::PreparedTipAccount,
+    super::shielded::token_pool_identity::{
+        token_direct_purchase_to_pool_from_identity, token_mint_to_pool_from_identity,
+        token_shield_from_identity, TokenPoolDepositor,
+    },
+    super::shielded::token_pool_identity_spend::{
+        token_burn_from_pool_from_identity, token_shielded_transfer_from_identity,
+        token_unshield_from_identity, TokenPoolIdentitySpender,
+    },
+    super::shielded::{
+        AccountViewingKeys, FileBackedShieldedStore, NetworkShieldedCoordinator, OrchardKeySet,
+        ShieldedBalanceSource, ShieldedLocalBalanceState, ShieldedStore,
+    },
+    crate::util::now_ms,
+    crate::{
+        AutoAcceptProofSource, ContactCryptoProvider, ContactRequest, EstablishedContact,
+        KeyExchangeSendOutcome, KeyExchangeWriterCryptoProvider, NewPrivateDocumentEntry,
+        PaymentStarted, PrivateDocumentEntryCreated,
+    },
+    dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+    dash_sdk::platform::key_exchange::KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+    dpp::address_funds::OrchardAddress,
+    dpp::balances::credits::TokenAmount,
+    dpp::data_contract::accessors::v0::DataContractV0Getters,
+    dpp::data_contract::TokenContractPosition,
+    dpp::data_contracts::SystemDataContract,
+    dpp::platform_value::BinaryData,
+    dpp::serialization::PlatformDeserializableTrusted,
+    dpp::shielded::builder::OrchardProver,
+    dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::{
+        PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0, PrivateDocumentEntriesTargetRef,
+    },
+    dpp::state_transition::StateTransition,
+    dpp::system_data_contracts::key_exchange_contract,
+    sha2::{Digest, Sha256},
+    std::sync::atomic::{AtomicU64, Ordering},
+};
 
 /// Unique identifier for a wallet (32-byte hash).
 pub type WalletId = [u8; 32];
 
+/// What a private contact request reply is paid with, which
+/// [`PlatformWallet::accept_contact_request_replying_in_kind`] asks for only when the reply is
+/// private: the shielded coordinator, the seed the spend authority is derived from (dropped once it
+/// is), the shielded account and the prover.
+#[cfg(feature = "shielded")]
+pub struct PrivateReplyPayment<P, Seed> {
+    pub coordinator: Arc<NetworkShieldedCoordinator>,
+    pub seed: Seed,
+    pub account: u32,
+    pub prover: P,
+}
+
 /// Cached capacity snapshot for shielding a Platform Payment account.
-///
-/// The figures are computed from the same lexicographic address ordering and
-/// fee-reserve rules used by [`PlatformWallet::shielded_shield_from_account`].
-/// No DAPI request, signing, proof construction, or broadcast is performed.
 #[cfg(feature = "shielded")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShieldedShieldPreflight {
@@ -56,24 +168,81 @@ pub struct ShieldedShieldPreflight {
     pub can_shield: bool,
     /// Sum of all funded candidate addresses in the payment account.
     pub account_balance_credits: Credits,
-    /// Sum of the lexicographically earliest representable candidate set. It
-    /// begins at the first address whose balance is strictly greater than
-    /// the fee reserve ([`Self::fee_reserve_credits`]), omits later addresses
-    /// below the versioned minimum input amount, and contains at most the
-    /// versioned maximum address-input count.
+    /// Sum of the lexicographically earliest representable candidate set.
     pub usable_balance_credits: Credits,
-    /// Balance retained on input 0 for the transition fee — the versioned
-    /// [`shield_fee_reserve_credits`] value the plan was computed with.
+    /// Balance retained on input 0 including archive fees for the selected inputs.
     pub fee_reserve_credits: Credits,
     /// Maximum claim accepted by the wallet's deterministic selector:
     /// `usable_balance_credits - fee_reserve_credits`, floored at zero.
-    /// This is not a balance-optimized subset of every funded address; it
-    /// preserves the established lexicographic selection policy within the
-    /// protocol's input-count limit.
     pub max_shieldable_credits: Credits,
     /// Human-readable explanation when [`can_shield`](Self::can_shield) is
     /// false. Capacity exhaustion is a normal result, not a structural error.
     pub reason: Option<String>,
+}
+
+/// Which addresses of a payment account a shield chooses its inputs among.
+#[cfg(feature = "shielded")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShieldInputKinds {
+    /// The `P2pkh` addresses alone: what a shield signed by a host signer spends.
+    P2pkhOnly,
+    /// The `P2pkh` addresses and the `P2pqkh` ones the wallet holds with proven credits:
+    /// what a shield that also signs with keys derived from the wallet's seed spends.
+    WithHeldP2pqkh,
+}
+
+/// The bytes a shield is budgeted at, which grow by a fixed amount per input of a kind while
+/// the input count fits one byte. Only measured when a post-quantum address is a candidate:
+/// `P2pkh` inputs reach the input cap long before the largest transition a node takes.
+#[cfg(feature = "shielded")]
+struct ShieldSizeBudget {
+    without_inputs: u64,
+    per_p2pkh: u64,
+    /// By the key type the wallet derived the address with.
+    per_p2pqkh: Vec<(KeyType, u64)>,
+    key_types: BTreeMap<PlatformAddress, KeyType>,
+}
+
+#[cfg(feature = "shielded")]
+impl ShieldSizeBudget {
+    /// `key_types` holds the key type of each `P2pqkh` candidate; one it does not name counts
+    /// with the type the wallet derives by default.
+    fn measure(key_types: &BTreeMap<PlatformAddress, KeyType>) -> WalletResult<Self> {
+        let without_inputs = shield_size_budget_for_inputs([])?;
+        let per =
+            |address, key_type| -> WalletResult<u64> {
+                Ok(shield_size_budget_for_inputs([(address, key_type)])?
+                    .saturating_sub(without_inputs))
+            };
+        let mut per_p2pqkh = Vec::new();
+        for key_type in key_types.values().copied().chain([DEFAULT_P2PQKH_KEY_TYPE]) {
+            if per_p2pqkh.iter().all(|(measured, _)| *measured != key_type) {
+                let size = per(PlatformAddress::P2pqkh([0; 32]), key_type)?;
+                per_p2pqkh.push((key_type, size));
+            }
+        }
+        Ok(Self {
+            without_inputs,
+            per_p2pkh: per(PlatformAddress::P2pkh([0; 20]), DEFAULT_P2PQKH_KEY_TYPE)?,
+            per_p2pqkh,
+            key_types: key_types.clone(),
+        })
+    }
+
+    fn of(&self, address: &PlatformAddress) -> u64 {
+        if !matches!(address, PlatformAddress::P2pqkh(_)) {
+            return self.per_p2pkh;
+        }
+        let key_type = self
+            .key_types
+            .get(address)
+            .copied()
+            .unwrap_or(DEFAULT_P2PQKH_KEY_TYPE);
+        self.per_p2pqkh
+            .iter()
+            .find(|(measured, _)| *measured == key_type)
+            .map_or(u64::MAX, |(_, size)| *size)
+    }
 }
 
 #[cfg(feature = "shielded")]
@@ -121,13 +290,6 @@ impl ShieldedShieldInputPlan {
             };
             let remaining = amount - accumulated_claim;
             let mut claim = max_claim.min(remaining);
-            // Input 0 receives the shield fee later, so even a tiny base claim
-            // clears the protocol minimum after `reserve_shield_fee_on_input_0`.
-            // Every later input has no such fee addition. If its final greedy
-            // residue is below the versioned minimum, request the minimum
-            // instead. Shield inputs are maximum contributions: their sum may
-            // exceed `amount`, and drive's reallocation leaves the excess on
-            // the source address rather than increasing the shielded output.
             if index > 0 && claim > 0 && claim < self.min_input_amount {
                 claim = self.min_input_amount;
             }
@@ -162,51 +324,110 @@ fn checked_credit_sum<'a>(
     })
 }
 
-/// Analyze funded Platform addresses once for both preflight and execution.
-///
-/// The representable set is the lexicographically earliest usable prefix,
-/// capped at `max_address_inputs`. Deliberately retaining the wallet's existing
-/// ordering policy avoids silently replacing earlier addresses with later,
-/// larger balances; consequently preflight Max means the maximum accepted by
-/// this deterministic policy, not a globally balance-optimized subset.
-///
-/// `fee_reserve` is the versioned [`shield_fee_reserve_credits`] value; it is
-/// the balance input 0 must retain unclaimed so execution can deduct the
-/// actual metered fee from that input's residue (`DeductFromInput(0)`).
-#[cfg(feature = "shielded")]
+/// The plan over candidates whose `P2pqkh` addresses are of the default key type.
+#[cfg(all(test, feature = "shielded"))]
 fn plan_shield_inputs(
+    candidates: Vec<(PlatformAddress, Credits)>,
+    platform_version: &PlatformVersion,
+) -> Result<ShieldedShieldInputPlan, PlatformWalletError> {
+    plan_shield_inputs_of_key_types(candidates, &BTreeMap::new(), platform_version)
+}
+
+/// [`plan_shield_inputs`] where `p2pqkh_key_types` names the key type of `P2pqkh` candidates,
+/// which decides how many of them one transition holds.
+#[cfg(feature = "shielded")]
+fn plan_shield_inputs_of_key_types(
     mut candidates: Vec<(PlatformAddress, Credits)>,
-    fee_reserve: Credits,
-    min_input_amount: Credits,
-    max_address_inputs: usize,
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
+    platform_version: &PlatformVersion,
 ) -> Result<ShieldedShieldInputPlan, PlatformWalletError> {
     candidates.sort_by_key(|(address, _)| *address);
-
+    let limits = &platform_version.dpp.state_transitions;
+    let min_input_amount = limits.address_funds.min_input_amount;
+    let max_address_inputs = usize::from(limits.max_address_inputs);
     let account_balance_credits =
         checked_credit_sum(candidates.iter().map(|(_, balance)| balance))?;
-    let viable_input_0 = candidates
+    let single_reserve = shield_fee_reserve_credits(platform_version)?;
+    // Legacy archive pricing is linear. With the input cap, both collection
+    // counts stay one byte, so each input adds its single-input quote less
+    // the common bundle. Measure each witness shape only once.
+    let bundle = shield_fee_reserve_for_inputs([], platform_version)?;
+    // A post-quantum witness is kilobytes: a few of them reach the largest transition a node
+    // takes before the input cap does.
+    let size_budget = candidates
         .iter()
-        .position(|(_, balance)| *balance > fee_reserve);
-    let usable_candidates: Vec<(PlatformAddress, Credits)> = viable_input_0
-        .map(|index| {
-            // Keep the fee-bearing input 0 regardless of its post-reserve base
-            // capacity: the shield fee is added to its requested claim before
-            // structure validation. Later addresses get no fee addition, so a
-            // full balance below `min_input_amount` can never form a valid
-            // input and must not inflate preflight capacity. Finally, truncate
-            // the deterministic sequence before deriving capacity so Max can
-            // always be represented by a protocol-valid input count.
-            std::iter::once(candidates[index])
-                .chain(
-                    candidates[index + 1..]
-                        .iter()
-                        .copied()
-                        .filter(|(_, balance)| *balance >= min_input_amount),
-                )
-                .take(max_address_inputs)
-                .collect()
-        })
-        .unwrap_or_default();
+        .any(|(address, _)| matches!(address, PlatformAddress::P2pqkh(_)))
+        .then(|| ShieldSizeBudget::measure(p2pqkh_key_types))
+        .transpose()?;
+    let size_with = |size: u64, address: &PlatformAddress| {
+        size_budget
+            .as_ref()
+            .map_or(0, |budget| size.saturating_add(budget.of(address)))
+    };
+    let fits = |size: u64| validate_state_transition_size(size, platform_version).is_ok();
+    let size_without_inputs = size_budget
+        .as_ref()
+        .map_or(0, |budget| budget.without_inputs);
+    let mut size = size_without_inputs;
+    let mut pq_single = None;
+    let mut fee_reserve = single_reserve;
+    let mut usable_candidates = Vec::new();
+    for (address, balance) in candidates {
+        if usable_candidates.len() == max_address_inputs {
+            break;
+        }
+        if !usable_candidates.is_empty() && balance < min_input_amount {
+            continue;
+        }
+        let size_alone = size_with(size_without_inputs, &address);
+        if !fits(size_alone) {
+            continue;
+        }
+        let single = match (address, pq_single) {
+            (PlatformAddress::P2pkh(_), _) => single_reserve,
+            (PlatformAddress::P2pqkh(_), Some(quote)) => quote,
+            _ => {
+                let quote = shield_fee_reserve_for_inputs([address], platform_version)?;
+                if matches!(address, PlatformAddress::P2pqkh(_)) {
+                    pq_single = Some(quote);
+                }
+                quote
+            }
+        };
+        if usable_candidates.is_empty() {
+            // The fee is added to the first claim before structure validation.
+            fee_reserve = single;
+            if balance > fee_reserve {
+                usable_candidates.push((address, balance));
+                size = size_alone;
+            }
+            continue;
+        }
+        let size_joined = size_with(size, &address);
+        let reserve = single
+            .checked_sub(bundle)
+            .and_then(|extra| fee_reserve.checked_add(extra))
+            .ok_or(PlatformWalletError::InputSumOverflow)?;
+        // An extra witness must pay for itself and the fee payer must
+        // still have a positive claim after reserving the entire fee.
+        if balance > reserve.saturating_sub(fee_reserve)
+            && usable_candidates[0].1 > reserve
+            && fits(size_joined)
+        {
+            usable_candidates.push((address, balance));
+            fee_reserve = reserve;
+            size = size_joined;
+        } else if usable_candidates[0].1 <= reserve {
+            // A barely viable first address must not hide a larger payer.
+            let current = checked_credit_sum(usable_candidates.iter().map(|(_, b)| b))?;
+            if balance.saturating_sub(single) > current.saturating_sub(fee_reserve) {
+                usable_candidates.clear();
+                usable_candidates.push((address, balance));
+                fee_reserve = single;
+                size = size_alone;
+            }
+        }
+    }
     let usable_balance_credits =
         checked_credit_sum(usable_candidates.iter().map(|(_, balance)| balance))?;
     let max_shieldable_credits = usable_balance_credits.saturating_sub(fee_reserve);
@@ -234,20 +455,13 @@ fn plan_shield_inputs(
 /// One confirmed spend of a tracked asset lock's input, as the
 /// double-spend screen last saw it in live transaction history.
 ///
-/// Session-scoped memory, never persisted and never restored: it exists
-/// because `apply_chain_lock` EVICTS a record from history the moment a
-/// chainlock buries it (default `keep-finalized-transactions = OFF`), and
-/// a retry after that eviction would otherwise find nothing and fall back
-/// into the proof wait the screen exists to prevent. The screen writes
-/// entries when it observes a confirmed spender, retracts them when live
-/// history re-observes that spender unconfirmed (a reorg demotes the
-/// record in place), and keeps reporting an entry whose record has LEFT
-/// history: promotion-eviction is the only path that removes a record.
-///
-/// The entry carries no finality: an eviction attests a height-based
-/// promotion, not that the spender's block is on the finalized branch, so
-/// every verdict the screen builds from this memory is the provisional
-/// one. See `wallet::asset_lock::sync::recovery`.
+/// Session-scoped memory, never persisted and never restored: it exists because `apply_chain_lock`
+/// EVICTS a record from history the moment a chainlock buries it (default
+/// `keep-finalized-transactions = OFF`), and a retry after that eviction would otherwise find
+/// nothing and fall back into the proof wait the screen exists to prevent. The screen writes
+/// entries when it observes a confirmed spender, retracts them when live history re-observes that
+/// spender unconfirmed (a reorg demotes the record in place), and keeps reporting an entry whose
+/// record has LEFT history: promotion-eviction is the only path that removes a record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObservedInputConflict {
     /// The confirmed transaction the screen saw spending the input.
@@ -257,59 +471,61 @@ pub struct ObservedInputConflict {
 }
 
 /// Consolidated mutable state for a platform wallet.
-///
-/// Lives inside `WalletManager<PlatformWalletInfo>.wallet_infos`. The `Wallet`
-/// key material is in `WalletManager.wallets` — NOT inside this struct.
-///
-/// The per-generation state (lock-free balance + lifecycle gate) is stored as
-/// `Arc<WalletGeneration>`; `Arc::ptr_eq` on it is this wallet's generation identity.
 pub struct PlatformWalletInfo {
     /// Core wallet metadata, accounts, UTXOs, balances.
     /// Delegates `WalletInfoInterface` methods.
     pub core_wallet: ManagedWalletInfo,
-    /// This wallet generation's shared state: the lock-free balance for UI reads
-    /// (updated from `ManagedWalletInfo` after each SPV block/mempool processing
-    /// and RPC refresh) and the generation's lifecycle gate.
-    ///
-    /// Deliberately `pub(crate)`, not `pub`: this `Arc` *is* the generation
-    /// identity that `Arc::ptr_eq` compares, and `PlatformWalletInfo` is
-    /// reachable mutably from outside the crate through
-    /// [`PlatformWallet::state_mut`] / [`PlatformWallet::state_mut_blocking`].
-    /// A public field would let safe downstream code drop a fresh `Arc` in here
-    /// while `PlatformWallet` and `CoreWallet` keep the original, splitting the
-    /// identity: `is_current_generation()` would then reject the still-live
-    /// wallet, generation-bound reservation cleanup would become a no-op, and
-    /// teardown would exclude through a different lifecycle gate than the
-    /// payment operations it has to fence. Read it through
-    /// [`PlatformWallet::generation`]; it is assigned only at construction.
     pub(crate) generation: Arc<WalletGeneration>,
     pub identity_manager: IdentityManager,
     pub tracked_asset_locks: BTreeMap<OutPoint, TrackedAssetLock>,
     /// Session-scoped double-spend evidence for tracked asset locks — see
-    /// [`ObservedInputConflict`]. Interior mutability because the screen
-    /// runs under the manager's read lock; a poisoned mutex degrades to
-    /// "no memory" rather than failing a resume.
+    /// [`ObservedInputConflict`].
     pub observed_input_conflicts: std::sync::Mutex<BTreeMap<OutPoint, ObservedInputConflict>>,
+    /// Outpoints of this wallet's coins that a ChainLocked transaction
+    /// spent, kept for the records the ChainLock dropped.
+    pub finalized_spends: std::collections::HashSet<OutPoint>,
     /// DPNS name states with sale price (username marketplace), keyed by
-    /// domain document id. Session-lifetime working set for the
-    /// marketplace sync/orchestration ops; the durable copy is the
-    /// host-side persister mirror fed by
-    /// [`DpnsNameStateChangeSet`](crate::changeset::DpnsNameStateChangeSet).
+    /// domain document id.
     pub dpns_name_states: BTreeMap<Identifier, crate::changeset::DpnsNameStateEntry>,
-    /// Durable half of the DashPay coreHeight backfill guard: which receival
-    /// contacts the historical rescan already covers, from which height each,
-    /// and how far the rescan reached. Restored at load from
-    /// [`ClientWalletStartState::dashpay_backfill`](crate::changeset::ClientWalletStartState::dashpay_backfill)
-    /// and written by `reconcile_dashpay_rescan` on the round that lowers the
-    /// cursor. The in-memory half is `DashPayState::rescan_triggered`; see
-    /// [`DashPayBackfillRecord`](crate::changeset::DashPayBackfillRecord)
-    /// for how the two compose.
+    /// Durable half of the DashPay coreHeight backfill guard: which receival contacts the
+    /// historical rescan already covers, from which height each, and how far the rescan reached.
     pub dashpay_backfill: crate::changeset::DashPayBackfillRecord,
-    /// Orders this wallet's queued `SyncHeightAdvanced` events against
-    /// in-memory rewinds of its scan cursor; see
-    /// [`RewindBarrier`](crate::changeset::core_bridge::RewindBarrier). In
-    /// memory only.
+    /// Orders this wallet's queued `SyncHeightAdvanced` events against in-memory rewinds of its
+    /// scan cursor; see [`RewindBarrier`](crate::changeset::core_bridge::RewindBarrier).
     pub rewind_barrier: crate::changeset::core_bridge::RewindBarrier,
+    /// The collateral of every tracked masternode whose registration is known: outpoints this
+    /// wallet locks once it holds the coin, whether the coin was here when the collateral became
+    /// tracked or a transaction check brings it in later. A wallet that never holds the coin never
+    /// locks it. In memory only, filled again from the tracked registry on load, so the collateral
+    /// of a masternode the user stops tracking stays here until then; see `wallet::outpoint_locks`.
+    pub(crate) tracked_collaterals: BTreeSet<OutPoint>,
+    pub(crate) funding_issuance_floors: BTreeMap<AccountType, u32>,
+}
+
+impl PlatformWalletInfo {
+    pub(crate) fn from_core(
+        core_wallet: ManagedWalletInfo,
+        generation: Arc<WalletGeneration>,
+    ) -> Self {
+        Self {
+            core_wallet,
+            generation,
+            identity_manager: IdentityManager::new(),
+            tracked_asset_locks: BTreeMap::new(),
+            observed_input_conflicts: Default::default(),
+            finalized_spends: Default::default(),
+            dpns_name_states: BTreeMap::new(),
+            dashpay_backfill: Default::default(),
+            rewind_barrier: Default::default(),
+            tracked_collaterals: Default::default(),
+            funding_issuance_floors: Default::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(core_wallet: ManagedWalletInfo) -> Self {
+        Self::from_core(core_wallet, Arc::new(WalletGeneration::new()))
+    }
 }
 
 /// A platform wallet that combines core UTXO functionality with identity management.
@@ -324,155 +540,237 @@ pub struct PlatformWalletInfo {
 /// clones see the same UTXOs, balances, and identities through the shared
 /// `WalletManager` lock.
 pub struct PlatformWallet {
-    wallet_id: WalletId,
-    pub(crate) sdk: Arc<dash_sdk::Sdk>,
-    pub(crate) wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
-    // Sub-wallets that hold a broadcaster are monomorphized with
-    // `SpvBroadcaster` — the only production broadcaster in use.
-    // Swapping this out to another broadcaster is a three-line flip
-    // right here plus the `new()` signature below; the sub-wallet
-    // definitions themselves stay untouched.
-    pub(crate) core: CoreWallet<SpvBroadcaster>,
-    pub(crate) identity: IdentityWallet<SpvBroadcaster>,
-    pub(crate) platform: PlatformAddressWallet,
-    /// Shared asset lock manager.
-    pub(crate) asset_locks: Arc<AssetLockManager<SpvBroadcaster>>,
-    /// Per-wallet persistence handle.
-    persister: WalletPersister,
-    /// This generation's shared state, cloned from `PlatformWalletInfo.generation`.
-    pub(crate) generation: Arc<WalletGeneration>,
-    /// Per-account Orchard keysets, populated by [`bind_shielded`].
-    /// `None` until bind has run; remains `None` for `WatchOnly`
-    /// / `ExternalSignable` wallets that have never had a
-    /// resolver-driven bind. The `RwLock` lets read paths (the
-    /// shielded sync coordinator, balance/address accessors)
-    /// observe the bound state without serializing against
-    /// unrelated wallet writes.
-    ///
-    /// Sync / spend operations source the shared
-    /// commitment-tree store from
-    /// [`NetworkShieldedCoordinator`] (one SQLite handle per
-    /// network) rather than per-wallet, so all this slot holds
-    /// is the per-account viewing-grade material (FVK / IVK /
-    /// OVK / default address), mirrored on the coordinator's
-    /// account registry. No `SpendAuthorizingKey` is resident:
-    /// spend operations re-derive the full `OrchardKeySet` from
-    /// the caller-supplied wallet seed for the duration of the
-    /// spend call only, then drop it.
-    ///
-    /// [`bind_shielded`]: Self::bind_shielded
-    /// [`NetworkShieldedCoordinator`]: crate::wallet::shielded::NetworkShieldedCoordinator
+    session: Arc<WalletSession>,
+}
+
+impl Clone for PlatformWallet {
+    fn clone(&self) -> Self {
+        Self {
+            session: Arc::clone(&self.session),
+        }
+    }
+}
+
+struct WalletSession {
+    identity: IdentityWallet<SpvBroadcaster>,
+    platform: PlatformAddressWallet,
     #[cfg(feature = "shielded")]
-    pub(crate) shielded_keys:
-        Arc<RwLock<Option<std::collections::BTreeMap<u32, super::shielded::AccountViewingKeys>>>>,
-    /// Per-wallet single-flight guard for shield-class operations
-    /// (Type 15, and the identity-side Types 21 and 22). Two concurrent
-    /// `shield` calls on one wallet would each fetch the same address
-    /// nonce and build with `nonce + 1`, so the second to reach
-    /// drive-abci is rejected as a replay after a ~30 s proof. Holding
-    /// this across fetch → build → broadcast serializes the double-tap /
-    /// retry-while-proving case. The identity-side operations also apply
-    /// the proof-attested absolute identity balance, so holding it across
-    /// their waits keeps those writes in execution order. `Arc` so cloned
-    /// wallet handles share the one lock.
-    #[cfg(feature = "shielded")]
-    pub(crate) shield_guard: Arc<tokio::sync::Mutex<()>>,
-    /// Set once this wallet has been removed from the manager, to stop
-    /// a handle that outlives the removal from binding shielded state
-    /// back onto the coordinator. Callers resolve an
-    /// `Arc<PlatformWallet>` and then hold it across a bind that can
-    /// take arbitrarily long (it may resolve a mnemonic through the
-    /// host), so a removal can complete in the middle; without this
-    /// flag the bind would re-register the wallet the removal just
-    /// detached, and the next sync pass would re-fetch and re-persist
-    /// shielded history the host believes it deleted. `Arc` so cloned
-    /// wallet handles observe the one flag.
-    #[cfg(feature = "shielded")]
-    pub(crate) shielded_detached: Arc<std::sync::atomic::AtomicBool>,
+    shielded: ShieldedSession,
+}
+
+#[cfg(feature = "shielded")]
+#[derive(Default)]
+pub(crate) struct ShieldedSession {
+    #[cfg(test)]
+    pub(crate) fail_proof: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) keys: Arc<RwLock<Option<BTreeMap<u32, super::shielded::AccountViewingKeys>>>>,
+    pub(crate) funding: tokio::sync::Mutex<()>,
+    pub(crate) config: tokio::sync::Mutex<()>,
+    pub(crate) prepared_tips: std::sync::Mutex<BTreeMap<Identifier, PreparedTipAccount>>,
+    pub(crate) tip_send: Arc<tokio::sync::Mutex<()>>,
+    /// A handle outliving removal must never register the wallet again.
+    detached: std::sync::atomic::AtomicBool,
+    binding: std::sync::Mutex<std::sync::Weak<NetworkShieldedCoordinator>>,
+    restores: Arc<std::sync::Mutex<PrivatePaymentRestores>>,
+    /// Serialize the pair check, payment and readback across all handles of this session.
+    key_exchange_send_turn: tokio::sync::Mutex<()>,
+    /// Later sends must prove bucket counts at least as recent as this session's last settlement.
+    key_exchange_settled_at_height: AtomicU64,
+}
+
+#[cfg(feature = "shielded")]
+fn ensure_ordinary_shielded_accounts(accounts: &[u32]) -> Result<(), PlatformWalletError> {
+    match accounts
+        .iter()
+        .find(|account| super::shielded::is_shielded_identity_account(**account))
+    {
+        Some(account) => Err(PlatformWalletError::InvalidParameter(format!(
+            "shielded account {account} is in the range reserved for identity accounts; an \
+             identity's account is bound from the identity, not by its number"
+        ))),
+        None => Ok(()),
+    }
 }
 
 impl PlatformWallet {
+    #[cfg(feature = "shielded")]
+    pub(crate) fn shielded(&self) -> &ShieldedSession {
+        &self.session.shielded
+    }
+
     /// Access the core wallet (balance, UTXOs, addresses).
     pub fn core(&self) -> &CoreWallet<SpvBroadcaster> {
-        &self.core
+        &self.identity().core
     }
 
     /// Access the identity wallet.
-    ///
-    /// Covers both identity-lifecycle and DashPay-contract operations in
-    /// one facade, since the underlying `ManagedIdentity` state is shared
-    /// between them. Keeps the single `SpvBroadcaster`
-    /// specialization the rest of this wallet uses.
     pub fn identity(&self) -> &IdentityWallet<SpvBroadcaster> {
-        &self.identity
+        &self.session.identity
+    }
+
+    /// Return the durable store used for unresolved atomic batches.
+    pub fn pending_batch_store(&self) -> Result<Arc<dyn PendingBatchStore>, PlatformWalletError> {
+        if let Some(store) = self.session.identity.operations.attached_batch_store.get() {
+            return Ok(store);
+        }
+        #[cfg(feature = "shielded")]
+        if let Some(coordinator) = self.bound_coordinator() {
+            return Ok(coordinator.store().clone());
+        }
+        Err(PlatformWalletError::PendingBatchStoreUnavailable)
+    }
+
+    /// Unresolved signed batches for this wallet and identity, oldest first.
+    pub async fn pending_batches(
+        &self,
+        identity_id: Identifier,
+    ) -> Result<Vec<PendingBatch>, PlatformWalletError> {
+        self.pending_batch_store()?
+            .pending_batches(self.wallet_id(), identity_id)
+            .await
+    }
+
+    /// Reconcile a stored intent after submission has returned, without signing or
+    /// broadcasting. Keep the same store for lookup and settlement.
+    pub async fn resolve_pending_batch(
+        &self,
+        identity_id: Identifier,
+        intent_id: [u8; 32],
+    ) -> Result<PendingBatch, PendingBatchRecoveryError> {
+        let store = self
+            .pending_batch_store()
+            .map_err(|_| PendingBatchRecoveryError::StoreUnavailable)?;
+        let record = store
+            .pending_batches(self.wallet_id(), identity_id)
+            .await
+            .map_err(PendingBatchRecoveryError::Lookup)?
+            .into_iter()
+            .find(|batch| batch.intent_id == intent_id)
+            .ok_or(PendingBatchRecoveryError::NotFound)?;
+        self.identity()
+            .resolve_pending_batch(record.clone(), &*store)
+            .await
+            .map_err(|source| PendingBatchRecoveryError::Resolution {
+                record: Box::new(record),
+                source,
+            })
+    }
+
+    /// Attach a durable store for unresolved atomic batches.
+    pub async fn set_pending_batch_store(
+        &self,
+        store: Arc<dyn PendingBatchStore>,
+    ) -> Result<(), PlatformWalletError> {
+        if !store.is_durable() {
+            return Err(PlatformWalletError::InvalidParameter(
+                "a pending-batch store attached to a wallet must outlive the process".into(),
+            ));
+        }
+        let attached = &self.session.identity.operations.attached_batch_store;
+        let _replacing = attached.replacing().await;
+        if attached
+            .get()
+            .is_some_and(|current| Arc::ptr_eq(&current, &store))
+        {
+            return Ok(());
+        }
+        let previous = self.pending_batch_store().ok();
+        if let Some(previous) = previous
+            .as_ref()
+            .filter(|previous| !Arc::ptr_eq(previous, &store))
+        {
+            if previous
+                .unresolved_batches()
+                .await?
+                .iter()
+                .any(|batch| batch.wallet_id == self.wallet_id() && !batch.is_resolved())
+            {
+                return Err(PlatformWalletError::InvalidParameter(
+                    "the wallet's pending-batch store still keeps unresolved batches of the wallet; it is replaced only once they are resolved".into(),
+                ));
+            }
+        }
+        self.core()
+            .sdk
+            .register_persisted_batch_source(Arc::new(StoreBatchNonces::of(&store)));
+        self.core()
+            .sdk
+            .restore_persisted_batch_nonces()
+            .await
+            .map_err(PlatformWalletError::Sdk)?;
+        attached.attach(store, previous.as_ref());
+        Ok(())
     }
 
     /// Access the platform address wallet.
     pub fn platform(&self) -> &PlatformAddressWallet {
-        &self.platform
+        &self.session.platform
     }
 
     /// Access the shared asset lock manager.
     pub fn asset_locks(&self) -> &Arc<AssetLockManager<SpvBroadcaster>> {
-        &self.asset_locks
+        &self.identity().asset_locks
     }
 
     /// Get the wallet ID.
     pub fn wallet_id(&self) -> WalletId {
-        self.wallet_id
+        self.core().wallet_id()
     }
 
     /// The Dash network this wallet operates on. Delegates to the
     /// asset-lock manager, which is the single source of truth.
     pub fn network(&self) -> dashcore::Network {
-        self.asset_locks.network()
+        self.asset_locks().network()
     }
 
     /// Get a reference to the SDK.
     pub fn sdk(&self) -> &dash_sdk::Sdk {
-        &self.sdk
+        &self.core().sdk
     }
 
-    /// Clone the underlying `Arc<dash_sdk::Sdk>` so callers (e.g. FFI
-    /// async blocks moved onto a worker runtime) can hold an
-    /// independently-owned SDK handle without keeping the
+    /// Clone the underlying `Arc<dash_sdk::Sdk>` so callers (e.g. FFI async blocks moved onto a
+    /// worker runtime) can hold an independently-owned SDK handle without keeping the
     /// `PlatformWallet` borrow alive.
     pub fn sdk_arc(&self) -> Arc<dash_sdk::Sdk> {
-        Arc::clone(&self.sdk)
+        Arc::clone(&self.core().sdk)
     }
 
     /// Get a reference to the shared wallet manager lock.
     pub fn wallet_manager(&self) -> &Arc<RwLock<WalletManager<PlatformWalletInfo>>> {
-        &self.wallet_manager
+        self.ledger().registry()
+    }
+
+    /// The owner of this registration's state: the one way wallet code reads or changes it.
+    pub(crate) fn ledger(&self) -> &Arc<WalletLedger> {
+        self.core().ledger()
     }
 
     /// Get the lock-free balance for UI reads.
     pub fn balance(&self) -> &WalletBalance {
-        self.generation.balance()
+        self.core().balance()
     }
 
     /// This wallet's [`WalletGeneration`] `Arc` — its generation identity and
     /// lifecycle gate. See [`CoreWallet::is_same_generation`].
     pub fn generation(&self) -> &Arc<WalletGeneration> {
-        &self.generation
+        self.core().generation()
     }
 
     /// Get a reference to the per-wallet persistence handle.
     ///
-    /// Callers that hold a `&PlatformWallet` and need to invoke mutation
-    /// methods on [`ManagedIdentity`] (e.g. `set_dashpay_profile`,
-    /// `record_dashpay_payment`, `add_identity`) must pass this persister
-    /// so those methods can persist the resulting changeset immediately.
+    /// Callers that hold a `&PlatformWallet` and need to invoke mutation methods on
+    /// [`ManagedIdentity`] (e.g. `set_dashpay_profile`, `record_dashpay_payment`, `add_identity`)
+    /// must pass this persister so those methods can persist the resulting changeset immediately.
     pub fn persister(&self) -> &WalletPersister {
-        &self.persister
+        &self.identity().persister
     }
 
     /// Read-lock the wallet manager and return a guard that derefs to this
     /// wallet's `PlatformWalletInfo`.
     pub async fn state(&self) -> WalletStateReadGuard<'_> {
         WalletStateReadGuard {
-            guard: self.wallet_manager.read().await,
-            wallet_id: self.wallet_id,
+            guard: self.wallet_manager().read().await,
+            wallet_id: self.wallet_id(),
         }
     }
 
@@ -480,156 +778,514 @@ impl PlatformWallet {
     /// wallet's `PlatformWalletInfo` (with `DerefMut`).
     pub async fn state_mut(&self) -> WalletStateWriteGuard<'_> {
         WalletStateWriteGuard {
-            guard: self.wallet_manager.write().await,
-            wallet_id: self.wallet_id,
+            guard: self.wallet_manager().write().await,
+            wallet_id: self.wallet_id(),
         }
     }
 
     /// Blocking read-lock.
     pub fn state_blocking(&self) -> WalletStateReadGuard<'_> {
         WalletStateReadGuard {
-            guard: self.wallet_manager.blocking_read(),
-            wallet_id: self.wallet_id,
+            guard: self.wallet_manager().blocking_read(),
+            wallet_id: self.wallet_id(),
         }
     }
 
     /// Blocking write-lock.
     ///
-    /// Uses `tokio::sync::RwLock::blocking_write` — must NOT be
-    /// called from within a tokio async context. Exists so sync
-    /// callers (e.g. SPV-driven transaction processing) can reach
-    /// mutation methods that require the wallet-manager write lock.
+    /// Uses `tokio::sync::RwLock::blocking_write` — must NOT be called from within a tokio async
+    /// context. Exists so sync callers (e.g. SPV-driven transaction processing) can reach mutation
+    /// methods that require the wallet-manager write lock.
     pub fn state_mut_blocking(&self) -> WalletStateWriteGuard<'_> {
         WalletStateWriteGuard {
-            guard: self.wallet_manager.blocking_write(),
-            wallet_id: self.wallet_id,
+            guard: self.wallet_manager().blocking_write(),
+            wallet_id: self.wallet_id(),
         }
     }
 
-    // -----------------------------------------------------------------
-    // Address-funded identity flows
-    //
-    // Composite orchestration: each flow spends or credits platform
-    // addresses through the identity sub-wallet, then routes the
-    // proof-attested `AddressInfos` through the platform-address
-    // sub-wallet's shared reconciliation seam
-    // (`PlatformAddressWallet::reconcile_address_infos`) so displayed
-    // balances and the next input selection reflect on-chain reality
-    // without waiting for the next BLAST sync round. Only this struct
-    // owns both sub-wallets, which is why the composition lives here.
-    // -----------------------------------------------------------------
-
-    /// Top up an existing identity's credit balance by spending platform
-    /// address balances, then reconcile the spent addresses' local
-    /// balances and nonces from the proof-attested post-spend
-    /// `AddressInfos`.
+    /// Top up an identity's credit balance by spending platform address balances, whoever owns the
+    /// identity, then reconcile the spent addresses' local balances and nonces from the
+    /// proof-attested post-spend `AddressInfos`.
     ///
-    /// See [`IdentityWallet::top_up_from_addresses`] for the identity-side
-    /// semantics. Reconciliation failures are logged inside the seam
-    /// rather than propagated — Platform already accepted the top-up, and
-    /// a later sync reconciles.
+    /// The identity is fetched from Platform and never added to the identity manager. When the
+    /// identity manager holds it (one of this wallet's own identities), its cached balance is
+    /// written back from the proof, so the host does not have to decide whether the identity is its
+    /// own. Reconciliation failures are logged inside the seam rather than propagated — Platform
+    /// already accepted the top-up, and a later sync reconciles.
     ///
-    /// Returns the identity's new credit balance.
-    pub async fn top_up_from_addresses<S: Signer<PlatformAddress> + Send + Sync>(
+    /// The result stands only when its proof shows every input address at or past the nonce this
+    /// top-up was signed with AND the identity balance above the balance the top-up started from,
+    /// the one in the identity fetched from Platform before signing (not the identity manager's
+    /// cached balance). Otherwise the proof does not prove this top-up executed: it is reported as
+    /// `PlatformWalletError::Sdk` holding `dash_sdk::Error::StateTransitionResultUnconfirmed` (it
+    /// may still execute, so do not submit it again), and neither the identity balance nor the
+    /// addresses are updated from it. So is a broadcast an endpoint refused once a dispatch may
+    /// have reached it, an address-nonce refusal included: such a refusal proves nothing, so the
+    /// top-up never reports [`PlatformWalletError::AddressNonceMismatch`].
+    ///
+    /// With segregated witnesses active, a top-up funded entirely by P2PKH inputs signs
+    /// the split form. Other inputs use the legacy form because the signer supplies
+    /// their script or key details only when it signs. Retries preserve both fields
+    /// of the original submission and waits use the transaction ID in either form.
+    /// The outbox holds one signed attempt per dispatched operation, so the wallet
+    /// does not automatically re-sign a split top-up in legacy form on `WitnessesForbidden`.
+    ///
+    /// The wallet keeps a record of a top-up from before it is signed until its outcome is in the
+    /// wallet's state: the exact bytes that were broadcast, the identity, and the input addresses
+    /// with their nonces. The record is in the manager's pending operation store, so it outlives
+    /// the process when that store keeps it durably
+    /// ([`PlatformWalletManager::with_pending_operation_store`]). While a top-up's outcome is
+    /// unknown, the record holds the identity's top-up and the input addresses:
+    ///
+    /// - A second top-up of the same identity first looks for the first one's outcome, from proved
+    ///   reads only. If the first can never execute, or was charged and failed, the second goes
+    ///   ahead. If the first executed, the second is refused with
+    ///   [`PlatformWalletError::EarlierOperationExecuted`] and the wallet's state shows the first
+    ///   one's result. If the first may still execute, its bytes are sent once more (the same
+    ///   bytes never execute twice) and the second is refused with
+    ///   [`PlatformWalletError::PendingOperationInProgress`]. So it is when the first one's
+    ///   address nonces are used up and nothing shows yet whether by the top-up itself: the
+    ///   wallet keeps asking for up to a day before it gives the hold up. Nothing is signed for a
+    ///   refused request.
+    /// - Any other spend from one of the input addresses (a transfer, a withdrawal, an identity
+    ///   registration, a shield) is refused with
+    ///   [`PlatformWalletError::PendingOperationInProgress`] before it is signed: it would sign
+    ///   the nonce the stored bytes hold.
+    /// - Each pass of the manager's platform address sync looks for the outcome too, so the hold
+    ///   ends without a second request.
+    ///
+    /// [`PlatformWalletManager::with_pending_operation_store`]:
+    /// crate::PlatformWalletManager::with_pending_operation_store
+    ///
+    /// A wallet removed or re-created since this handle was taken is refused with
+    /// [`PlatformWalletError::WalletRemovedBeforeSend`], with nothing fetched, signed or broadcast.
+    /// The fetch and the signing run outside the wallet generation's lifecycle gate, so a removal
+    /// never waits for the host's signer. The send takes the gate once the top-up is signed and
+    /// holds it from a second liveness check through the broadcast, and the balance write-back
+    /// and the reconciliation hold it again, so a removal waits for those; the wait for the
+    /// result holds no gate. A wallet removed while the host signed is refused with the same
+    /// error, nothing broadcast. A wallet removed while the result was awaited takes its state and
+    /// the top-up's record with it, and a result that then confirms is still returned. A caller
+    /// must not hold the gate.
+    pub async fn top_up_identity_from_addresses<S, I>(
         &self,
         identity_id: &Identifier,
-        inputs: BTreeMap<PlatformAddress, Credits>,
+        inputs: I,
         address_signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<Credits, PlatformWalletError> {
-        let (address_infos, new_balance, proof_height) = self
-            .identity
-            .top_up_from_addresses(identity_id, inputs, address_signer, settings)
-            .await?;
-        // The reconciled absolutes are pinned at the proof's block height
-        // (`AddressFunds::as_of_height`), so the sync's delta replay can
-        // never re-apply this transition's on-chain ops on top of them.
-        self.platform
-            .reconcile_address_infos(&address_infos, proof_height, "identity top-up")
+    ) -> WalletResult<Credits>
+    where
+        S: Signer<PlatformAddress> + Send + Sync,
+        I: IntoIterator<Item = (PlatformAddress, Credits)> + Send,
+    {
+        self.top_up_identity(
+            identity_id,
+            inputs,
+            address_signer,
+            settings,
+            TopUpScope::AnyIdentity,
+        )
+        .await
+    }
+
+    /// Top up an identity's credit balance by `amount` credits from the platform addresses of
+    /// `account_index`, the wallet choosing the inputs: as
+    /// [`Self::top_up_identity_from_addresses`], with the funding rows selected here.
+    ///
+    /// The inputs give the identity exactly `amount`, and the first of them (the lowest
+    /// address, which pays the fee under `[DeductFromInput(0)]`) keeps `fee_reserve` credits
+    /// to pay it from, and never less than the fee the network's protocol version requires it
+    /// to afford, raised by the fee increase of `settings`, and the archive fee of the
+    /// top-up's bytes on top, which the reserve named does not count. The caller names the reserve:
+    /// Drive charges what it meters, storage included, and nothing on the client estimates
+    /// that for a top-up yet (platform#3040), so `None` is refused before anything is asked
+    /// of the network or the signer. A reserve below the metered fee leaves a top-up that
+    /// takes the paying address down to it refused by the network; what is kept and not
+    /// charged stays on the address. The
+    /// candidates are those a transfer's automatic selection reads: the account's `P2pkh`
+    /// addresses and those of its `P2pqkh` addresses `address_signer` can sign for
+    /// (`can_sign_with`), the `P2pqkh` ones only where the network has the type, with their
+    /// balances read from Platform; the signed top-up is held to the size a state transition
+    /// may have. A `P2pqkh` address is spent with a key derived from the wallet's seed, which
+    /// only a signer built for it holds
+    /// ([`P2pqkhSeedSigner`](crate::wallet::platform_addresses::P2pqkhSeedSigner), by itself
+    /// or inside a [`WithP2pqkhSigner`](crate::wallet::platform_addresses::WithP2pqkhSigner)).
+    ///
+    /// The kept fee counts no stored input key, so a signer whose `P2pqkh` witness asks
+    /// Platform to store its public key is refused before anything is sent; to store keys,
+    /// name the inputs ([`Self::top_up_identity_from_addresses`]). A selection that cannot be
+    /// made (too little on the account, no input able to keep the fee, a top-up too large) is
+    /// refused before anything is signed.
+    ///
+    /// Returns the identity's new credit balance: for a managed identity the one the identity
+    /// manager keeps.
+    pub async fn top_up_identity_from_account_addresses<S>(
+        &self,
+        identity_id: &Identifier,
+        account_index: u32,
+        amount: Credits,
+        fee_reserve: Option<Credits>,
+        address_signer: &S,
+        settings: Option<PutSettings>,
+    ) -> WalletResult<Credits>
+    where
+        S: Signer<PlatformAddress> + Send + Sync,
+    {
+        let Some(fee_reserve) = fee_reserve else {
+            return Err(PlatformWalletError::AddressOperation(
+                "An automatic top-up needs the credits its paying address keeps for the fee: \
+                 the wallet has no estimate of the fee Platform charges for a top-up, so the \
+                 caller names the reserve."
+                    .to_string(),
+            )
+            .before_dispatch());
+        };
+        let user_fee_increase = settings
+            .and_then(|settings| settings.user_fee_increase)
+            .unwrap_or(0);
+        // The selection keeps the paying input's fee without the storage of an input's public
+        // key, so a witness asking for one is refused before it is sent.
+        let address_signer = NoStoredKeyAddressSigner::new(address_signer);
+        // Before any read of the network: a handle no longer current settles nothing, least of
+        // all the operations of a wallet re-created under its id.
+        if !self.core().is_current_generation().await {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.wallet_id(),
+            )));
+        }
+        // An earlier top-up of this identity whose outcome is not known yet is settled first,
+        // and refuses this one if it executed or still may. Then every other pending operation
+        // of the wallet is, as far as it can be: the selection may pick any address of the
+        // account, and one a pending operation still holds is refused once the top-up is
+        // recorded, before it is signed.
+        self.settle_earlier_operations(Some(&top_up_intent_key(identity_id)), &[])
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        self.settle_open_operations().await;
+        let topped_up = self
+            .top_up_identity_with(
+                identity_id,
+                async {
+                    let inputs = self
+                        .platform()
+                        .auto_select_identity_funding_inputs(
+                            account_index,
+                            amount,
+                            &BTreeMap::new(),
+                            |candidates, p2pqkh_key_types| {
+                                top_up_fee_for_selection(
+                                    *identity_id,
+                                    fee_reserve,
+                                    user_fee_increase,
+                                    candidates,
+                                    p2pqkh_key_types,
+                                    self.sdk().version(),
+                                )
+                            },
+                            top_up_size_for_inputs(*identity_id, user_fee_increase, || {
+                                self.sdk().version()
+                            }),
+                            &address_signer,
+                        )
+                        .await?;
+                    self.identity()
+                        .sign_top_up_from_addresses(
+                            identity_id,
+                            inputs,
+                            &address_signer,
+                            settings,
+                            TopUpScope::AnyIdentity,
+                        )
+                        .await
+                },
+                async |signed| self.identity().send_signed_top_up(self, signed).await,
+            )
             .await;
+        match topped_up {
+            Err(_) if address_signer.refused_a_stored_key() => Err(stored_input_key_refusal()),
+            topped_up => topped_up,
+        }
+    }
+
+    /// Top up an identity the identity manager holds, as
+    /// [`Self::top_up_identity_from_addresses`] does.
+    ///
+    /// Returns the identity's new credit balance.
+    #[deprecated(
+        note = "use `top_up_identity_from_addresses`, which tops up any identity and writes a \
+                managed identity's balance back"
+    )]
+    pub async fn top_up_from_addresses<S, I>(
+        &self,
+        identity_id: &Identifier,
+        inputs: I,
+        address_signer: &S,
+        settings: Option<PutSettings>,
+    ) -> WalletResult<Credits>
+    where
+        S: Signer<PlatformAddress> + Send + Sync,
+        I: IntoIterator<Item = (PlatformAddress, Credits)> + Send,
+    {
+        self.top_up_identity(
+            identity_id,
+            inputs,
+            address_signer,
+            settings,
+            TopUpScope::ManagedOnly,
+        )
+        .await
+    }
+
+    /// Top up an identity this wallet does not manage: now
+    /// [`Self::top_up_identity_from_addresses`], which tops up any identity.
+    ///
+    /// The identity is fetched from Platform and never added to the identity manager. Should the
+    /// identity manager hold it after all, its cached balance is written back from the proof.
+    #[deprecated(
+        note = "use `top_up_identity_from_addresses`, which tops up any identity and writes a \
+                managed identity's balance back"
+    )]
+    pub async fn top_up_external_identity_from_addresses<S, I>(
+        &self,
+        identity_id: &Identifier,
+        inputs: I,
+        address_signer: &S,
+        settings: Option<PutSettings>,
+    ) -> WalletResult<Credits>
+    where
+        S: Signer<PlatformAddress> + Send + Sync,
+        I: IntoIterator<Item = (PlatformAddress, Credits)> + Send,
+    {
+        self.top_up_identity_from_addresses(identity_id, inputs, address_signer, settings)
+            .await
+    }
+
+    async fn top_up_identity<S, I>(
+        &self,
+        identity_id: &Identifier,
+        inputs: I,
+        address_signer: &S,
+        settings: Option<PutSettings>,
+        scope: TopUpScope,
+    ) -> WalletResult<Credits>
+    where
+        S: Signer<PlatformAddress> + Send + Sync,
+        I: IntoIterator<Item = (PlatformAddress, Credits)> + Send,
+    {
+        // Before any read of the network: a handle no longer current settles nothing, least of
+        // all the operations of a wallet re-created under its id.
+        if !self.core().is_current_generation().await {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.wallet_id(),
+            )));
+        }
+        // An earlier top-up of this identity, or an earlier spend from one of these addresses,
+        // whose outcome is not known yet is settled first: its nonces decide which nonces this
+        // one may sign.
+        let inputs: Vec<(PlatformAddress, Credits)> = inputs.into_iter().collect();
+        let gates: Vec<Gate> = inputs
+            .iter()
+            .map(|(address, _)| Gate::PlatformAddress(*address))
+            .collect();
+        self.settle_earlier_operations(Some(&top_up_intent_key(identity_id)), &gates)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        self.top_up_identity_with(
+            identity_id,
+            self.identity().sign_top_up_from_addresses(
+                identity_id,
+                inputs,
+                address_signer,
+                settings,
+                scope,
+            ),
+            async |signed| self.identity().send_signed_top_up(self, signed).await,
+        )
+        .await
+    }
+
+    /// An address top-up of `identity_id` around its two steps, neither started: `sign` (build and
+    /// sign, where the host's signer may prompt) and `send` (broadcast and result wait).
+    ///
+    /// Neither step runs under the lifecycle gate: `sign` may await the host, and the real `send`
+    /// takes the gate itself for its dispatches. The gate is taken here only for the bookkeeping
+    /// of a confirmed result. A seam so a test can hand in a confirmed result the mock SDK cannot
+    /// prove.
+    pub(crate) async fn top_up_identity_with<T>(
+        &self,
+        identity_id: &Identifier,
+        sign: impl Future<Output = WalletResult<T>>,
+        send: impl AsyncFnOnce(T) -> WalletResult<ConfirmedTopUp>,
+    ) -> WalletResult<Credits> {
+        let removed =
+            || PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id()));
+        if !self.core().is_current_generation().await {
+            return Err(removed());
+        }
+        // Nothing reached the network before `send`: an error building or signing the top-up (a
+        // short input, an oversized transition) is a refusal before dispatch, keeping its
+        // diagnostic.
+        let signed = sign.await.map_err(PlatformWalletError::before_dispatch)?;
+        // Without the gate, which the send takes itself and checks the generation under again:
+        // this one only stops early for a wallet removed while the host signed.
+        if !self.core().is_current_generation().await {
+            return Err(removed());
+        }
+        let ConfirmedTopUp {
+            address_infos,
+            new_balance,
+            metadata,
+            operation,
+        } = send(signed).await?;
+        self.outbox().reached(Stage::OutcomeKnown);
+        let lifecycle = self.core().generation_payment_guard().await;
+        if !self.core().is_current_generation().await {
+            // Removed while the result was awaited: its state and the top-up's record went with
+            // it. The top-up is confirmed all the same, and an error would invite a second one.
+            return Ok(new_balance);
+        }
+        let proof_height = metadata.height;
+        let (new_balance, applied) = self
+            .apply_confirmed_top_up(
+                identity_id,
+                &address_infos,
+                proof_height,
+                new_balance,
+                metadata,
+                &lifecycle,
+            )
+            .await;
+        self.close_confirmed_operation(operation, proof_height, applied);
         Ok(new_balance)
     }
 
     /// Register a new identity funded by platform-address balances, then
     /// reconcile the spent funding addresses' local balances and nonces
     /// from the proof-attested post-spend `AddressInfos`.
-    ///
-    /// See [`IdentityWallet::register_from_addresses`] for the
-    /// identity-side semantics (placeholder construction, signer
-    /// responsibilities, local-manager registration). Reconciliation
-    /// failures are logged inside the seam rather than propagated —
-    /// Platform already accepted the registration, and a later sync
-    /// reconciles.
-    ///
-    /// Returns the registered identity.
     #[allow(clippy::too_many_arguments)]
     pub async fn register_from_addresses<IS, AS>(
         &self,
         identity: &Identity,
-        inputs: BTreeMap<PlatformAddress, Credits>,
+        inputs: IdentityFundingInputs,
         output: Option<(PlatformAddress, Credits)>,
         identity_index: u32,
         identity_signer: &IS,
         input_address_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> Result<Identity, PlatformWalletError>
+    ) -> WalletResult<Identity>
     where
         IS: Signer<IdentityPublicKey>,
         AS: Signer<PlatformAddress> + Send + Sync,
     {
-        // The optional refund-style `output` is credited on-chain via an
-        // `AddBalanceToAddress` DELTA at the proof's block height. The
-        // reconciled absolutes carry that height as their pin
-        // (`AddressFunds::as_of_height`), so the sync's delta replay drops
-        // the credit instead of re-applying it on top (ADDR-09).
-        let (registered_identity, address_infos, proof_height) = self
-            .identity
-            .register_from_addresses(
-                identity,
-                inputs,
-                output,
-                identity_index,
-                identity_signer,
-                input_address_signer,
-                settings,
-            )
-            .await?;
-        self.platform
+        let (registered_identity, address_infos, proof_height) = match inputs {
+            IdentityFundingInputs::Explicit(inputs) => {
+                self.identity()
+                    .register_from_addresses(
+                        identity,
+                        inputs,
+                        output,
+                        identity_index,
+                        identity_signer,
+                        input_address_signer,
+                        settings,
+                    )
+                    .await?
+            }
+            IdentityFundingInputs::Auto {
+                account_index,
+                amount,
+            } => {
+                let user_fee_increase = settings
+                    .and_then(|settings| settings.user_fee_increase)
+                    .unwrap_or(0);
+                let network_version = refuse_keys_the_network_refuses_now(
+                    self.sdk(),
+                    identity.public_keys().values(),
+                )
+                .await?;
+                let fee_for_inputs = identity_funding_fee_for_inputs(
+                    identity.public_keys().values(),
+                    output.is_some(),
+                    user_fee_increase,
+                    network_version,
+                )?;
+                let counted_archive = identity_funding_counted_archive_for_inputs(
+                    identity.public_keys().values(),
+                    network_version,
+                )?;
+                let create_size = identity_create_size_for_inputs(
+                    identity.public_keys().values(),
+                    output,
+                    user_fee_increase,
+                );
+                let excluded: BTreeMap<PlatformAddress, Credits> = output.into_iter().collect();
+                let total = amount
+                    .checked_add(output.map_or(0, |(_, credits)| credits))
+                    .ok_or(PlatformWalletError::InputSumOverflow)?;
+                let inputs = self
+                    .platform()
+                    .auto_select_identity_funding_inputs(
+                        account_index,
+                        total,
+                        &excluded,
+                        |candidates, p2pqkh_key_types| {
+                            identity_funding_fee_for_selection(
+                                fee_for_inputs,
+                                &counted_archive,
+                                &create_size,
+                                candidates,
+                                p2pqkh_key_types,
+                                network_version,
+                            )
+                        },
+                        &create_size,
+                        input_address_signer,
+                    )
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?;
+                let address_signer = NoStoredKeyAddressSigner::new(input_address_signer);
+                match self
+                    .identity()
+                    .register_from_addresses(
+                        identity,
+                        inputs,
+                        output,
+                        identity_index,
+                        identity_signer,
+                        &address_signer,
+                        settings,
+                    )
+                    .await
+                {
+                    Ok(registered) => registered,
+                    Err(_) if address_signer.refused_a_stored_key() => {
+                        return Err(stored_input_key_refusal());
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        };
+        self.platform()
             .reconcile_address_infos(&address_infos, proof_height, "identity registration")
             .await;
         Ok(registered_identity)
     }
 
-    /// Transfer credits from an identity to platform addresses, then
-    /// reconcile any wallet-owned recipient addresses' local balances
-    /// from the proof-attested `AddressInfos` (recipients belonging to
-    /// third parties are skipped by the seam).
-    ///
-    /// See [`IdentityWallet::transfer_credits_to_addresses_with_external_signer`]
-    /// for the identity-side semantics. Reconciliation failures are
-    /// logged inside the seam rather than propagated — Platform already
-    /// accepted the transfer, and a later sync reconciles.
-    ///
-    /// Returns the sender identity's new credit balance.
+    /// Transfer credits from an identity to platform addresses, then reconcile any wallet-owned
+    /// recipient addresses' local balances from the proof-attested `AddressInfos` (recipients
+    /// belonging to third parties are skipped by the seam).
     pub async fn transfer_credits_to_addresses_with_external_signer<S>(
         &self,
         identity_id: &Identifier,
         recipient_addresses: BTreeMap<PlatformAddress, Credits>,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<Credits, PlatformWalletError>
+    ) -> WalletResult<Credits>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        // Every recipient is credited on-chain via an `AddBalanceToAddress`
-        // DELTA at the proof's block height — and the primary use of this
-        // flow is consolidating identity credits into the wallet's OWN
-        // platform addresses. The reconciled absolutes carry that height
-        // as their pin (`AddressFunds::as_of_height`), so the sync's delta
-        // replay drops the credit instead of re-applying it on top
-        // (ADDR-09).
         let (address_infos, new_balance, proof_height) = self
-            .identity
+            .identity()
             .transfer_credits_to_addresses_with_external_signer(
                 identity_id,
                 recipient_addresses,
@@ -637,25 +1293,23 @@ impl PlatformWallet {
                 settings,
             )
             .await?;
-        self.platform
+        self.platform()
             .reconcile_address_infos(&address_infos, proof_height, "credit transfer to addresses")
             .await;
         Ok(new_balance)
     }
 
-    /// Non-blocking read-lock. Returns `None` if the lock is currently
-    /// held by a writer, or cannot be acquired without parking the
-    /// thread. Safe to call from any context — never panics, never
-    /// blocks. Intended for sync callers that run on a tokio runtime
-    /// thread (e.g. egui UI render callbacks) where blocking variants
-    /// would panic and async variants cannot be awaited.
+    /// Non-blocking read-lock. Returns `None` if the lock is currently held by a writer, or cannot
+    /// be acquired without parking the thread. Safe to call from any context — never panics, never
+    /// blocks. Intended for sync callers that run on a tokio runtime thread (e.g. egui UI render
+    /// callbacks) where blocking variants would panic and async variants cannot be awaited.
     pub fn try_state(&self) -> Option<WalletStateReadGuard<'_>> {
-        self.wallet_manager
+        self.wallet_manager()
             .try_read()
             .ok()
             .map(|guard| WalletStateReadGuard {
                 guard,
-                wallet_id: self.wallet_id,
+                wallet_id: self.wallet_id(),
             })
     }
 
@@ -663,20 +1317,21 @@ impl PlatformWallet {
     /// held by any reader or writer. Same safety properties as
     /// [`try_state`]: never panics, never blocks.
     pub fn try_state_mut(&self) -> Option<WalletStateWriteGuard<'_>> {
-        self.wallet_manager
+        self.wallet_manager()
             .try_write()
             .ok()
             .map(|guard| WalletStateWriteGuard {
                 guard,
-                wallet_id: self.wallet_id,
+                wallet_id: self.wallet_id(),
             })
     }
 
-    /// Construct a PlatformWallet from a WalletManager that already contains
-    /// the wallet. The wallet must have been inserted into the WalletManager
-    /// before calling this.
-    // Every argument is a shared handle the manager owns; a builder would
-    // only move the same nine names behind a struct.
+    /// The operations this wallet sent and does not know the outcome of.
+    pub(crate) fn outbox(&self) -> &Arc<Outbox> {
+        &self.core().outbox
+    }
+
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         sdk: Arc<dash_sdk::Sdk>,
@@ -689,1461 +1344,147 @@ impl PlatformWallet {
         sync_fault: Arc<std::sync::atomic::AtomicBool>,
         durable_cursors: crate::changeset::DurableCursors,
     ) -> Self {
-        // Build the per-wallet persister handle once and share it with
-        // the sub-wallets that need to queue their own changesets
-        // (currently just `AssetLockManager` — see Item 8 sub-step 1a).
-        let wallet_persister = WalletPersister::new(wallet_id, persister);
+        let core = CoreWallet::new(sdk, wallet_manager, wallet_id, broadcaster, generation);
+        Self::from_core(core, lock_notify, persister, sync_fault, durable_cursors)
+    }
 
-        let core = CoreWallet::new(
-            Arc::clone(&sdk),
-            Arc::clone(&wallet_manager),
-            wallet_id,
-            Arc::clone(&broadcaster),
-            Arc::clone(&generation),
+    pub(crate) fn from_core(
+        core: CoreWallet<SpvBroadcaster>,
+        lock_notify: Arc<tokio::sync::Notify>,
+        persister: Arc<dyn PlatformWalletPersistence>,
+        sync_fault: Arc<std::sync::atomic::AtomicBool>,
+        durable_cursors: crate::changeset::DurableCursors,
+    ) -> Self {
+        let persister = WalletPersister::for_registration(
+            core.wallet_id(),
+            persister,
+            Arc::clone(core.generation()),
         );
-
-        // Asset-lock broadcaster is pinned to `SpvBroadcaster`; the
-        // identity wallet's DashPay payment broadcaster uses a clone
-        // of the same Arc since production currently runs one
-        // broadcaster type across the stack.
-        let dashpay_broadcaster = Arc::clone(&broadcaster);
-
-        let mined_height_locator = Arc::new(
-            crate::wallet::asset_lock::sync::locate::DapiSpvLocator::new(
-                Arc::clone(&sdk),
-                Arc::clone(&broadcaster)
-                    as Arc<dyn crate::wallet::asset_lock::sync::locate::BlockHeaderSource>,
-            ),
-        );
+        let headers: Arc<dyn BlockHeaderSource> = core.broadcaster.clone();
+        let locator = Arc::new(DapiSpvLocator::new(Arc::clone(&core.sdk), headers));
+        let core = Arc::new(core);
         let asset_locks = Arc::new(
-            AssetLockManager::new(
-                Arc::clone(&sdk),
-                Arc::clone(&wallet_manager),
-                wallet_id,
-                lock_notify,
-                broadcaster,
-                wallet_persister.clone(),
-            )
-            .with_mined_height_locator(mined_height_locator),
+            AssetLockManager::for_core(core, lock_notify, persister)
+                .with_mined_height_locator(locator),
         );
-
-        let identity: IdentityWallet<SpvBroadcaster> = IdentityWallet {
-            sdk: Arc::clone(&sdk),
-            wallet_manager: Arc::clone(&wallet_manager),
-            wallet_id,
-            asset_locks: Arc::clone(&asset_locks),
-            persister: wallet_persister.clone(),
+        let platform = PlatformAddressWallet::for_locks(Arc::clone(&asset_locks));
+        #[cfg(feature = "shielded")]
+        let shielded = ShieldedSession::default();
+        let identity = IdentityWallet::new(
+            asset_locks,
             sync_fault,
             durable_cursors,
-            broadcaster: dashpay_broadcaster,
-            // DashPay write helper: forwards to the live SDK, erasing its
-            // generic write signatures behind concrete by-value methods.
-            sdk_writer: Arc::new(
-                crate::wallet::identity::network::sdk_writer::SdkWriter::new(Arc::clone(&sdk)),
-            ),
-            dpns_operation_gate: Arc::new(tokio::sync::Mutex::new(())),
-            dpns_sync_progress: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
-        };
-
-        let platform = PlatformAddressWallet::new(
-            Arc::clone(&sdk),
-            Arc::clone(&wallet_manager),
-            wallet_id,
-            Arc::clone(&asset_locks),
-            wallet_persister.clone(),
+            #[cfg(feature = "shielded")]
+            super::shielded::ContactShieldedAddresses::new(Arc::clone(&shielded.keys)),
         );
-
         Self {
-            wallet_id,
-            sdk,
-            wallet_manager,
-            core,
-            identity,
-            platform,
-            asset_locks,
-            persister: wallet_persister,
-            generation,
-            #[cfg(feature = "shielded")]
-            shielded_keys: Arc::new(RwLock::new(None)),
-            #[cfg(feature = "shielded")]
-            shield_guard: Arc::new(tokio::sync::Mutex::new(())),
-            #[cfg(feature = "shielded")]
-            shielded_detached: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            session: Arc::new(WalletSession {
+                identity,
+                platform,
+                #[cfg(feature = "shielded")]
+                shielded,
+            }),
         }
     }
 
-    /// Bind a shielded (Orchard) sub-wallet to this `PlatformWallet`.
+    /// Hold the generation gate from before key access through settlement, so a removal waits.
+    /// Reject a removed or replaced wallet and one not bound on `coordinator`.
     ///
-    /// Derives ZIP-32 Orchard keys for every entry of `accounts`
-    /// from `seed` (a 32-252 byte BIP-39 seed; see
-    /// [`SpendingKey::from_zip32_seed`]) and installs the
-    /// viewing-grade half (FVK / IVK / OVK / default address) on
-    /// this handle and the coordinator's registry. The caller is
-    /// responsible for sourcing the seed (e.g. via the host
-    /// `MnemonicResolverHandle`) and for zeroizing it once this
-    /// call returns. The seed is not retained, and neither is any
-    /// `SpendAuthorizingKey` — spend operations re-derive it from
-    /// a caller-supplied seed per call.
+    /// # Lock ordering
     ///
-    /// The derived per-account viewing keys are queued to the host
-    /// persister (as raw 96-byte FVK encodings) so later launches
-    /// can rebind via [`bind_shielded_from_persisted`] without
-    /// resolving the mnemonic at all.
+    /// A bind or single-flight spend takes funding first. Never wait for funding with the gate
+    /// held: an unbounded proof wait can need removal to take it exclusively. Take the gate, then
+    /// configuration, and release configuration immediately after checking the binding so proofs
+    /// do not serialize transfers and rebinds.
     ///
-    /// Idempotent: a second call replaces the previously-bound
-    /// shielded wallet (e.g. after a network switch).
+    /// # Signers
     ///
-    /// `accounts` must be non-empty; pass `&[0]` for the
-    /// single-account default.
-    ///
-    /// [`bind_shielded_from_persisted`]: Self::bind_shielded_from_persisted
-    /// [`SpendingKey::from_zip32_seed`]: grovedb_commitment_tree::SpendingKey::from_zip32_seed
+    /// Host signers must return in bounded time. They run with the gate held.
     #[cfg(feature = "shielded")]
-    pub async fn bind_shielded(
+    async fn admit_shielded_spend(
         &self,
-        seed: &[u8],
-        accounts: &[u32],
-        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
-    ) -> Result<(), PlatformWalletError> {
-        use super::shielded::{AccountViewingKeys, OrchardKeySet, SubwalletId};
-        let required = crate::changeset::PersistenceCapabilities::SHIELDED_FVK_RESTART;
-        let capabilities = self.persister.persistence_capabilities();
-        if !capabilities.contains(required) {
-            let missing = capabilities.missing(required);
-            return Err(PlatformWalletError::Persistence(format!(
-                "shielded seedless restart requires persistence capabilities {:?} \
-                 (missing mask 0x{:x})",
-                missing.names(),
-                missing.bits(),
-            )));
-        }
-        if accounts.is_empty() {
-            return Err(PlatformWalletError::ShieldedKeyDerivation(
-                "shielded wallet requires at least one account".to_string(),
-            ));
-        }
-        // Before anything is read or written: a wallet the manager has
-        // dropped must not persist viewing keys the host can no longer
-        // delete (see `ensure_shielded_attached`).
-        self.ensure_shielded_attached()?;
-        // Sampled before the load below so the install can tell that the
-        // snapshot predates a Clear.
-        let snapshot_generation = coordinator.clear_generation();
-        let network = self.sdk.network;
-        let mut account_views: std::collections::BTreeMap<u32, AccountViewingKeys> =
-            std::collections::BTreeMap::new();
-        for &account in accounts {
-            // `accounts` may contain duplicates; the BTreeMap
-            // dedups by definition. The full keyset (with its
-            // `SpendAuthorizingKey`) is dropped at the end of
-            // this iteration — only the viewing half survives.
-            let ks = OrchardKeySet::from_seed(seed, network, account)?;
-            account_views.insert(account, ks.viewing_keys());
-        }
-
-        // Refuse to overwrite a persisted viewing key with a different
-        // one. The durable notes, activity and sync watermark this
-        // wallet already has are keyed by `(wallet_id, account_index)`
-        // alone — nothing records which key produced them — so a row
-        // written under the old key is indistinguishable from one
-        // written under the new. Upserting the new key would leave the
-        // old key's notes attributed to it (unspendable, yet counted)
-        // and its watermark in force (hiding the new key's own
-        // history). No legitimate flow re-keys an account in place, so
-        // treat it like the malformed-row case below: surface it rather
-        // than silently mixing two keys' state. The recovery is a
-        // shielded Clear, which drops both sides at once.
-        let start = self.persister.load().map_err(|e| {
-            PlatformWalletError::ShieldedBuildError(format!(
-                "persister load failed while binding shielded viewing keys: {e}"
-            ))
-        })?;
-        for (account, views) in &account_views {
-            let id = SubwalletId::new(self.wallet_id, *account);
-            if let Some(persisted) = start.shielded.viewing_keys.get(&id) {
-                if persisted.as_slice() != views.to_fvk_bytes().as_slice() {
-                    return Err(PlatformWalletError::ShieldedKeyDerivation(format!(
-                        "persisted shielded viewing key for account {account} differs from the \
-                         one derived from this seed; clear shielded state before binding a \
-                         re-keyed account"
-                    )));
-                }
-            }
-        }
-
-        // Persist the viewing keys while the seed is legitimately present, so
-        // every later launch can rebind seedlessly. Do not install the in-memory
-        // keys when persistence rejects the write: that would advertise a
-        // working shielded bind that cannot survive restart.
-        let mut cs = crate::changeset::ShieldedChangeSet::default();
-        for (account, views) in &account_views {
-            cs.record_viewing_key(
-                SubwalletId::new(self.wallet_id, *account),
-                views.to_fvk_bytes(),
-            );
-        }
-        self.persister
-            .store(crate::changeset::PlatformWalletChangeSet {
-                shielded: Some(cs),
-                ..Default::default()
-            })
-            .map_err(|e| {
-                PlatformWalletError::Persistence(format!(
-                    "failed to persist shielded viewing keys before bind: {e}"
-                ))
-            })?;
-
-        // Hand the snapshot loaded above to the install step. It predates
-        // the viewing-key upsert just made, which is safe precisely
-        // because the loop above proved the derived keys equal the
-        // persisted ones: the rows the restore filters on are unchanged
-        // by that write.
-        self.install_shielded_views(account_views, coordinator, start, snapshot_generation)
-            .await
-    }
-
-    /// Bind the shielded sub-wallet from viewing keys persisted by a
-    /// prior seed-backed [`bind_shielded`](Self::bind_shielded),
-    /// without touching the wallet seed.
-    ///
-    /// Reads the persister's start-state snapshot for this wallet's
-    /// per-account FVK rows and installs the reconstructed
-    /// viewing-grade material exactly like a seed bind. Returns
-    /// `Ok(false)` — with no state change — when the persister has no
-    /// viewing key for at least one entry of `accounts` (first bind
-    /// after create/import, or legacy persistence predating viewing-key
-    /// rows); the caller then falls back to the seed path. A persisted
-    /// row that fails to decode is an error, not a fallback — silent
-    /// re-resolution would mask persistence corruption.
-    #[cfg(feature = "shielded")]
-    pub async fn bind_shielded_from_persisted(
-        &self,
-        accounts: &[u32],
-        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
-    ) -> Result<bool, PlatformWalletError> {
-        use super::shielded::{AccountViewingKeys, SubwalletId};
-        let required = crate::changeset::PersistenceCapabilities::SHIELDED_FVK_RESTART;
-        let capabilities = self.persister.persistence_capabilities();
-        if !capabilities.contains(required) {
-            let missing = capabilities.missing(required);
-            return Err(PlatformWalletError::Persistence(format!(
-                "shielded seedless restart requires persistence capabilities {:?} \
-                 (missing mask 0x{:x})",
-                missing.names(),
-                missing.bits(),
-            )));
-        }
-        if accounts.is_empty() {
-            return Err(PlatformWalletError::ShieldedKeyDerivation(
-                "shielded wallet requires at least one account".to_string(),
-            ));
-        }
-        self.ensure_shielded_attached()?;
-        // Sampled before the load so the install can tell that the
-        // snapshot predates a Clear.
-        let snapshot_generation = coordinator.clear_generation();
-        let start = self.persister.load().map_err(|e| {
-            PlatformWalletError::ShieldedBuildError(format!(
-                "persister load failed while rebinding shielded viewing keys: {e}"
-            ))
-        })?;
-        let mut account_views: std::collections::BTreeMap<u32, AccountViewingKeys> =
-            std::collections::BTreeMap::new();
-        for &account in accounts {
-            let id = SubwalletId::new(self.wallet_id, account);
-            let Some(fvk_bytes) = start.shielded.viewing_keys.get(&id) else {
-                return Ok(false);
-            };
-            let fvk_bytes: &[u8; 96] = fvk_bytes.as_slice().try_into().map_err(|_| {
-                PlatformWalletError::ShieldedKeyDerivation(format!(
-                    "persisted viewing key for account {account} is {} bytes, expected 96",
-                    fvk_bytes.len()
-                ))
-            })?;
-            account_views.insert(account, AccountViewingKeys::from_fvk_bytes(fvk_bytes)?);
-        }
-        // Hand the already-loaded snapshot to the install step so the
-        // restore doesn't pay a second full persister load.
-        self.install_shielded_views(account_views, coordinator, start, snapshot_generation)
-            .await?;
-        Ok(true)
-    }
-
-    /// Shared tail of the two bind paths: store the viewing-grade
-    /// map on this handle, replace this wallet's registration on
-    /// the coordinator, and rehydrate persisted notes / watermarks
-    /// from `start` — the snapshot both callers have already loaded
-    /// (one to reconstruct the viewing keys, the other to check them
-    /// against the seed), so the restore never pays a second load.
-    ///
-    /// Runs as one coordinator install transaction, so a concurrent
-    /// bind, wallet removal or Clear either happens entirely before or
-    /// entirely after it — never between the key-slot write and the
-    /// registration (which would leave sync decrypting under one key
-    /// while addresses and spends use another), nor between the
-    /// restore's registration check and its store write.
-    #[cfg(feature = "shielded")]
-    async fn install_shielded_views(
-        &self,
-        account_views: std::collections::BTreeMap<u32, super::shielded::AccountViewingKeys>,
-        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
-        start: crate::changeset::ClientStartState,
-        snapshot_generation: u64,
-    ) -> Result<(), PlatformWalletError> {
-        // Serialize registration with identity-shield proof construction. Otherwise
-        // an account could disappear before that operation arms its durable guard.
-        let _shield_guard = self.shield_guard.lock().await;
-        let install = coordinator.begin_install(self.wallet_id).await;
-
-        // A wallet the manager has already removed must not be able to
-        // re-register itself. Callers reach a bind through an
-        // `Arc<PlatformWallet>` they resolved earlier and keep across
-        // the (possibly seed-resolving, so arbitrarily long) bind, so
-        // the removal can land in between; re-registering here would
-        // resurrect the wallet on the coordinator, and the next sync
-        // pass would re-fetch and re-persist shielded history the host
-        // believes it deleted. Checked inside the transaction, which
-        // `remove_wallet`'s unregister also has to take, so the two
-        // cannot interleave.
-        self.ensure_shielded_attached()?;
-
-        // Refuse to re-key a bound account. Durable per-subwallet state
-        // (notes, activity, watermark) is keyed by
-        // `(wallet_id, account_index)` alone, so it cannot be attributed
-        // to the key that produced it: installing a different key for an
-        // account that already has state would leave notes the new
-        // spend key cannot spend, and a watermark that makes the scan
-        // skip the range where the new key's own notes live. There is no
-        // legitimate flow that changes an account's key in place — see
-        // `ShieldedChangeSet::viewing_keys` — so this is corruption or a
-        // derivation change, and the host has to Clear (which wipes both
-        // sides) before binding the new key.
-        if let Some(account) = install.conflicting_account(&account_views).await {
-            return Err(PlatformWalletError::ShieldedKeyDerivation(format!(
-                "account {account} is already bound to a different shielded viewing key; \
-                 clear shielded state before binding a re-keyed account"
-            )));
-        }
-
-        // Compute idempotence BEFORE registering — after
-        // register_wallet the registration always matches.
-        let identical = install.registration_matches(&account_views).await;
-
-        // (Re-)register on the coordinator. This is non-destructive
-        // by construction: the persister handle is replaced, never
-        // removed (a sync pass finishing mid-bind always finds one),
-        // and per-subwallet store state is purged only for accounts
-        // this registration DROPS or re-keys — accounts that remain
-        // bound with the same viewing key keep their in-memory notes
-        // and watermark. A re-bind racing an in-flight sync pass
-        // therefore cannot wipe the pass's results (an
-        // unregister-then-register cycle here would purge the whole
-        // wallet behind the pass's store lock and then restore a
-        // pre-pass snapshot — the "note discovered by sync is
-        // unspendable until app restart" / "every pass rescans from
-        // 0" failure). Registration also runs BEFORE the restore so
-        // the restore path's "is this account registered?" gate sees
-        // this wallet's subwallets.
-        install
-            .register(account_views.clone(), self.persister.clone())
-            .await?;
-        // Publish wallet keys only after registration accepted the new shape.
-        *self.shielded_keys.write().await = Some(account_views);
-
-        // Idempotent re-bind fast path: hosts re-run bind liberally
-        // (launch fires it twice — a direct call plus the wallet-set
-        // observer — and again on Sync Now / wallet navigation). When
-        // the registration is unchanged AND a prior hydration
-        // succeeded, the coordinator's in-memory state is strictly
-        // fresher than any persister snapshot (the snapshot's rows
-        // were produced FROM it), so re-running the restore could
-        // only re-apply older data — skip it. The hydration flag is
-        // load-bearing: a matching registration alone doesn't prove
-        // the store was ever hydrated (the first bind's load/restore
-        // may have failed transiently), and
-        // skipping on registration match alone would leave notes and
-        // the watermark absent until a full rescan or restart.
-        if identical && install.is_hydrated().await {
-            return Ok(());
-        }
-
-        // Rehydrate per-subwallet notes / sync watermarks from
-        // the persister's start state if any are present for
-        // this wallet. The restore is additive and monotonic
-        // (`restore_for_wallet` never rewinds a watermark or
-        // overwrites a known note), so applying a snapshot on top
-        // of retained live state is safe. Surface restore failures to
-        // the host and leave hydration unset: an empty first-launch
-        // snapshot succeeds, while an unreadable ledger must not look
-        // like a successfully bound zero balance. A subsequent bind
-        // retries rather than fast-pathing over an unhydrated store.
-        // A Clear that completed after `start` was read wiped both the
-        // store and (once it returned) the host's own rows, so this
-        // snapshot describes state the user asked to be deleted.
-        // Restoring it would put the notes back and re-arm the pre-Clear
-        // watermark, which reports caught-up and suppresses the cold
-        // rebuild Clear promises. Register (done above) but restore
-        // nothing, and leave hydration unset so the next bind hydrates
-        // from the host's post-Clear rows.
-        if install.snapshot_predates_clear(snapshot_generation) {
-            install.mark_hydrated(false).await;
-            tracing::info!(
-                wallet_id = %hex::encode(self.wallet_id),
-                "Skipped shielded snapshot restore: shielded state was cleared while binding"
-            );
-            return Ok(());
-        }
-
-        match install.restore(&start.shielded).await {
-            Ok(()) => install.mark_hydrated(true).await,
-            Err(e) => {
-                install.mark_hydrated(false).await;
-                tracing::warn!(
-                    wallet_id = %hex::encode(self.wallet_id),
-                    error = %e,
-                    "Failed to restore shielded snapshot at bind time"
-                );
-                return Err(e);
-            }
-        }
-        Ok(())
-    }
-
-    /// Add another ZIP-32 account to the already-bound shielded
-    /// sub-wallet. Returns `ShieldedNotBound` if `bind_shielded`
-    /// hasn't run yet.
-    ///
-    /// **Caveat**: notes belonging to `account` that already
-    /// landed on-chain before the bind call only become spendable
-    /// after a tree wipe + re-sync. Hosts that need to discover
-    /// historical funds for a freshly-added account should drop
-    /// the commitment-tree DB and call [`bind_shielded`] again
-    /// with the full account list.
-    #[cfg(feature = "shielded")]
-    pub async fn shielded_add_account(
-        &self,
-        seed: &[u8],
-        account: u32,
-    ) -> Result<(), PlatformWalletError> {
-        use super::shielded::{OrchardKeySet, SubwalletId};
-        let required = crate::changeset::PersistenceCapabilities::SHIELDED_FVK_RESTART;
-        let capabilities = self.persister.persistence_capabilities();
-        if !capabilities.contains(required) {
-            let missing = capabilities.missing(required);
-            return Err(PlatformWalletError::Persistence(format!(
-                "shielded account persistence requires capabilities {:?} \
-                 (missing mask 0x{:x})",
-                missing.names(),
-                missing.bits(),
-            )));
-        }
-        self.ensure_shielded_attached()?;
-        // Everything that calls into the host — the snapshot read below
-        // and the viewing-key write further down — stays OUTSIDE the key
-        // slot's lock. A host callback invoked while this write guard is
-        // held would deadlock against a concurrent bind, which takes the
-        // coordinator's lifecycle mutex and then this same slot: the
-        // callback re-enters the FFI, waits on the lifecycle mutex, and
-        // the bind holding it waits on the slot the callback's caller
-        // never released. It also keeps the slot free for the address /
-        // balance reads that run constantly while this does host I/O.
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+    ) -> WalletResult<RwLockReadGuard<'_, ()>> {
+        let admission = self.admit_current_generation().await?;
         {
-            let slot = self.shielded_keys.read().await;
-            let keys = slot.as_ref().ok_or(PlatformWalletError::ShieldedNotBound)?;
-            if keys.contains_key(&account) {
-                return Ok(());
-            }
+            let _config = self.shielded().config.lock().await;
+            self.ensure_shielded_bound_on(coordinator)?;
         }
-        let views = OrchardKeySet::from_seed(seed, self.sdk.network, account)?.viewing_keys();
-        // This is the other writer of a subwallet's viewing-key row, so
-        // it owes the same refusal `bind_shielded` makes: an account
-        // absent from the in-memory map can still have durable rows from
-        // an earlier session, and overwriting its key would leave those
-        // notes and their watermark attributed to a key that did not
-        // produce them, undetectably (a later seedless bind derives its
-        // keys FROM this row, so nothing downstream can see the swap).
-        let start = self.persister.load().map_err(|e| {
-            PlatformWalletError::ShieldedBuildError(format!(
-                "persister load failed while adding shielded account {account}: {e}"
-            ))
-        })?;
-        let id = SubwalletId::new(self.wallet_id, account);
-        if let Some(persisted) = start.shielded.viewing_keys.get(&id) {
-            if persisted.as_slice() != views.to_fvk_bytes().as_slice() {
-                return Err(PlatformWalletError::ShieldedKeyDerivation(format!(
-                    "persisted shielded viewing key for account {account} differs from the one \
-                     derived from this seed; clear shielded state before binding a re-keyed \
-                     account"
-                )));
-            }
-        }
-        // Persist the new account's viewing key alongside the
-        // in-memory insert, mirroring `bind_shielded`, so the
-        // seedless rebind path covers it on the next launch.
-        let mut cs = crate::changeset::ShieldedChangeSet::default();
-        cs.record_viewing_key(
-            SubwalletId::new(self.wallet_id, account),
-            views.to_fvk_bytes(),
-        );
-        self.persister
-            .store(crate::changeset::PlatformWalletChangeSet {
-                shielded: Some(cs),
-                ..Default::default()
-            })
-            .map_err(|e| {
-                PlatformWalletError::Persistence(format!(
-                    "failed to persist shielded viewing key for account {account}: {e}"
-                ))
-            })?;
-        // Re-check detachment before mutating the handle: the host I/O
-        // above can take arbitrarily long, and a removal completing in
-        // that window means this account must not be installed.
-        self.ensure_shielded_attached()?;
-        let mut slot = self.shielded_keys.write().await;
-        let keys = slot.as_mut().ok_or(PlatformWalletError::ShieldedNotBound)?;
-        // Idempotent against a bind that added this account while the
-        // host I/O above was in flight: same seed and index derive the
-        // same key, so re-inserting is a no-op either way.
-        keys.insert(account, views);
-        // NOTE: this only updates the per-wallet keys slot — the
-        // coordinator's `accounts` registry isn't refreshed here.
-        // Hosts that add accounts after bind should re-call
-        // `bind_shielded` with the full account list so the
-        // coordinator's viewing-key registry stays in sync.
-        Ok(())
+        Ok(admission)
     }
 
-    /// Whether the shielded sub-wallet has been bound via
-    /// [`bind_shielded`](Self::bind_shielded).
-    #[cfg(feature = "shielded")]
-    pub async fn is_shielded_bound(&self) -> bool {
-        self.shielded_keys.read().await.is_some()
-    }
-
-    /// `Err` once this wallet has been removed from the manager.
+    /// Admit a token purchase, private request or document payment as in
+    /// [`Self::admit_shielded_spend`], without waiting for configuration or funding.
     ///
-    /// The install transaction performs the authoritative check, but the
-    /// bind paths also write to the HOST persister (viewing-key rows)
-    /// before they get there, and hosts delete their own wallet data
-    /// after `remove_wallet` returns — so a bind that only failed at the
-    /// end would still leave a full viewing key on disk for a wallet the
-    /// user deleted, with the mnemonic already gone. An FVK discloses
-    /// every incoming and outgoing note of its account, so the bind
-    /// paths check here first, before writing anything.
-    #[cfg(feature = "shielded")]
-    fn ensure_shielded_attached(&self) -> Result<(), PlatformWalletError> {
-        if self
-            .shielded_detached
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return Err(PlatformWalletError::WalletNotFound(format!(
-                "{} was removed from the manager; shielded bind refused",
-                hex::encode(self.wallet_id)
-            )));
-        }
-        Ok(())
-    }
-
-    /// Mark this wallet as removed from the manager, so any handle that
-    /// outlives the removal can no longer bind shielded state onto the
-    /// coordinator.
+    /// A concurrent bind may remove a payment's reserved notes before it saves its record. Once
+    /// saved, the install refuses the removal or preserves store state. A first bind may still be
+    /// restoring notes, causing a pre-dispatch shortfall.
     ///
-    /// Must be called **before** the coordinator's
-    /// `unregister_wallet`: that call takes the same install
-    /// transaction a bind holds, so setting the flag first makes every
-    /// bind either commit fully before the unregister purges it, or see
-    /// the flag and refuse. Setting it afterwards would leave the
-    /// window this closes.
-    #[cfg(feature = "shielded")]
-    pub(crate) fn mark_shielded_detached(&self) {
-        self.shielded_detached
-            .store(true, std::sync::atomic::Ordering::Release);
-    }
-
-    /// Bound ZIP-32 account indices on the shielded sub-wallet,
-    /// in ascending order. Empty if not bound.
-    #[cfg(feature = "shielded")]
-    pub async fn shielded_account_indices(&self) -> Vec<u32> {
-        self.shielded_keys
-            .read()
-            .await
-            .as_ref()
-            .map(|keys| keys.keys().copied().collect())
-            .unwrap_or_default()
-    }
-
-    /// The default Orchard payment address for `account` on this
-    /// wallet, as the raw 43-byte representation. Returns `None`
-    /// if the shielded sub-wallet hasn't been bound or `account`
-    /// isn't bound on it. Hosts apply their own bech32m encoding
-    /// (HRP + 0x10 type byte) on top.
-    #[cfg(feature = "shielded")]
-    pub async fn shielded_default_address(&self, account: u32) -> Option<[u8; 43]> {
-        let guard = self.shielded_keys.read().await;
-        guard
-            .as_ref()
-            .and_then(|keys| keys.get(&account))
-            .map(|ks| ks.default_address.to_raw_address_bytes())
-    }
-
-    /// Per-account default Orchard payment addresses (raw 43 bytes).
-    #[cfg(feature = "shielded")]
-    pub async fn shielded_default_addresses(&self) -> std::collections::BTreeMap<u32, [u8; 43]> {
-        let guard = self.shielded_keys.read().await;
-        let Some(keys) = guard.as_ref() else {
-            return std::collections::BTreeMap::new();
-        };
-        keys.iter()
-            .map(|(account, ks)| (*account, ks.default_address.to_raw_address_bytes()))
-            .collect()
-    }
-
-    /// Per-account unspent shielded balance.
+    /// # Lock ordering
     ///
-    /// Reads against the coordinator's shared store (one SQLite
-    /// handle per network); returns an empty map if shielded
-    /// support hasn't been configured or this wallet isn't
-    /// bound. Folds the network-wide
-    /// [`balances_across`](super::shielded::sync::balances_across)
-    /// result down to this wallet's per-account slice.
+    /// Take the generation gate before manager or store. It is not reentrant; do not hold it on
+    /// entry.
     #[cfg(feature = "shielded")]
-    pub async fn shielded_balances(
+    async fn admit_shielded_payment(
         &self,
-        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
-    ) -> Result<std::collections::BTreeMap<u32, u64>, PlatformWalletError> {
-        use super::shielded::{AccountViewingKeys, SubwalletId};
-        let guard = self.shielded_keys.read().await;
-        let Some(keys) = guard.as_ref() else {
-            return Ok(std::collections::BTreeMap::new());
-        };
-        let subwallets: Vec<(SubwalletId, AccountViewingKeys)> = keys
-            .iter()
-            .map(|(account, views)| (SubwalletId::new(self.wallet_id, *account), views.clone()))
-            .collect();
-        let per_sub =
-            super::shielded::sync::balances_across(coordinator.store(), &subwallets).await?;
-        Ok(per_sub
-            .into_iter()
-            .filter(|(id, _)| id.wallet_id == self.wallet_id)
-            .map(|(id, v)| (id.account_index, v))
-            .collect())
-    }
-
-    /// Transiently re-derive `account`'s full `OrchardKeySet` (ASK
-    /// included) from the caller-supplied wallet seed, for the
-    /// duration of one spend operation. The derived spend authority
-    /// is dropped when the returned value goes out of scope — no
-    /// `SpendAuthorizingKey` is ever resident on the wallet.
-    ///
-    /// Guards two invariants before handing the keyset back:
-    /// - `account` must be bound (viewing keys installed), so spend
-    ///   errors match the pre-split `ShieldedNotBound` /
-    ///   "account not bound" contract.
-    /// - the seed-derived FVK must equal the bound viewing key —
-    ///   a wrong seed (or a persisted-key / seed mismatch) fails
-    ///   loudly here instead of burning a ~30 s Halo 2 proof on a
-    ///   spend the chain would reject.
-    #[cfg(feature = "shielded")]
-    async fn derive_spend_keyset(
-        &self,
-        seed: &[u8],
-        account: u32,
-    ) -> Result<super::shielded::OrchardKeySet, PlatformWalletError> {
-        use super::shielded::OrchardKeySet;
-        let bound_fvk = {
-            let guard = self.shielded_keys.read().await;
-            let keys = guard
-                .as_ref()
-                .ok_or(PlatformWalletError::ShieldedNotBound)?;
-            let views = keys.get(&account).ok_or_else(|| {
-                PlatformWalletError::ShieldedKeyDerivation(format!(
-                    "shielded account {account} not bound"
-                ))
-            })?;
-            views.full_viewing_key.to_bytes()
-        };
-        let keyset = OrchardKeySet::from_seed(seed, self.sdk.network, account)?;
-        if keyset.full_viewing_key.to_bytes() != bound_fvk {
-            return Err(PlatformWalletError::ShieldedKeyDerivation(format!(
-                "seed does not derive the bound viewing key for shielded account {account}"
-            )));
-        }
-        Ok(keyset)
-    }
-
-    /// Send a private shielded → shielded transfer from `account`'s
-    /// notes to `recipient_raw_43` (the recipient's Orchard payment
-    /// address as the 43 raw bytes).
-    ///
-    /// `coordinator` supplies the shared, network-scoped
-    /// commitment-tree store; `seed` supplies the spend authority —
-    /// the full `OrchardKeySet` (with the `SpendAuthorizingKey`) is
-    /// re-derived from it for this call only and dropped on return.
-    /// Privilege separation: the ASK never crosses to the
-    /// coordinator — the spend free function takes the keyset by
-    /// reference at call time.
-    ///
-    /// The prover is consumed by value rather than borrowed
-    /// because `OrchardProver` is impl'd on
-    /// `&CachedOrchardProver` (the reference type), not on the
-    /// bare struct. Callers pass `&CachedOrchardProver::new()`
-    /// and we forward it down to the spend free function's
-    /// `&P` parameter.
-    #[cfg(feature = "shielded")]
-    #[allow(clippy::too_many_arguments)]
-    pub async fn shielded_transfer_to<P: dpp::shielded::builder::OrchardProver>(
-        &self,
-        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
-        seed: &[u8],
-        account: u32,
-        recipient_raw_43: &[u8; 43],
-        amount: u64,
-        memo: [u8; 36],
-        prover: P,
-    ) -> Result<(), PlatformWalletError> {
-        let keyset = self.derive_spend_keyset(seed, account).await?;
-        let recipient = Option::<grovedb_commitment_tree::PaymentAddress>::from(
-            grovedb_commitment_tree::PaymentAddress::from_raw_address_bytes(recipient_raw_43),
-        )
-        .ok_or_else(|| {
-            PlatformWalletError::ShieldedBuildError(
-                "invalid Orchard payment address bytes".to_string(),
-            )
-        })?;
-        super::shielded::operations::transfer(
-            &self.sdk,
-            coordinator.store(),
-            Some(&self.persister),
-            self.wallet_id,
-            &keyset,
-            account,
-            &recipient,
-            amount,
-            memo,
-            &prover,
-        )
-        .await
-    }
-
-    /// Unshield from `account`'s notes to a transparent platform
-    /// address (`"dash1…"` / `"tdash1…"`). Parsed via
-    /// `PlatformAddress::from_bech32m_string`; the recipient's HRP is
-    /// verified against the wallet's network HRP class here, since the
-    /// network-agnostic decoder does not enforce it. `seed` supplies
-    /// the transient spend authority (see
-    /// [`shielded_transfer_to`](Self::shielded_transfer_to)).
-    #[cfg(feature = "shielded")]
-    pub async fn shielded_unshield_to<P: dpp::shielded::builder::OrchardProver>(
-        &self,
-        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
-        seed: &[u8],
-        account: u32,
-        to_platform_addr_bech32m: &str,
-        amount: u64,
-        prover: P,
-    ) -> Result<(), PlatformWalletError> {
-        let keyset = self.derive_spend_keyset(seed, account).await?;
-        // The decoder is network-agnostic, so guard the recipient's HRP class
-        // against the wallet's network before decoding.
-        check_recipient_hrp(to_platform_addr_bech32m, self.sdk.network)?;
-        let to = dpp::address_funds::PlatformAddress::from_bech32m_string(to_platform_addr_bech32m)
-            .map_err(|e| {
-                PlatformWalletError::ShieldedBuildError(format!("invalid platform address: {e}"))
-            })?;
-        super::shielded::operations::unshield(
-            &self.sdk,
-            coordinator.store(),
-            Some(&self.persister),
-            self.wallet_id,
-            &keyset,
-            account,
-            &to,
-            amount,
-            &prover,
-        )
-        .await
-    }
-
-    /// Top up an existing Platform identity's balance from `account`'s
-    /// shielded notes (`IdentityTopUpFromShieldedPool`, type 22). The identity
-    /// need not belong to this wallet: it only has to exist on Platform. The
-    /// identity receives `amount`; the flat pool-paid fee comes out of the
-    /// spent notes on top. `seed` supplies the transient spend authority (see
-    /// [`shielded_transfer_to`](Self::shielded_transfer_to)).
-    #[cfg(feature = "shielded")]
-    pub async fn shielded_identity_top_up_from_pool<P: dpp::shielded::builder::OrchardProver>(
-        &self,
-        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
-        seed: &[u8],
-        account: u32,
-        identity_id: &Identifier,
-        amount: u64,
-        prover: P,
-    ) -> Result<Option<Credits>, PlatformWalletError> {
-        // Single-flight with the other shield-class operations. The proof
-        // result carries the identity's absolute post-execution balance, so
-        // two top-ups (or a top-up and a shield-from-identity debit) whose
-        // waits completed out of execution order would let the older balance
-        // overwrite the newer one. Held across build -> broadcast -> wait ->
-        // reconcile.
-        let _shield_guard = self.shield_guard.lock().await;
-
-        let keyset = self.derive_spend_keyset(seed, account).await?;
-        let (mut proven_balance, metadata) =
-            super::shielded::operations::identity_top_up_from_pool_with_metadata(
-                &self.sdk,
-                coordinator.store(),
-                Some(&self.persister),
-                self.wallet_id,
-                &keyset,
-                account,
-                *identity_id,
-                amount,
-                &prover,
-            )
-            .await?;
-
-        // The target may be one of this wallet's identities. Apply the proof-attested
-        // balance rather than adding `amount` locally: the fee is carved from the
-        // gross amount and a negative-credit identity absorbs part of a top-up, so
-        // only the proven value is right. A foreign identity is simply not managed.
-        if let Some(balance) = proven_balance {
-            let mut wm = self.wallet_manager.write().await;
-            let managed = wm
-                .get_wallet_info_mut(&self.wallet_id)
-                .and_then(|info| info.identity_manager.managed_identity_mut(identity_id));
-            if let Some(managed) = managed {
-                proven_balance = Some(managed.persist_confirmed_balance(
-                    balance,
-                    BlockTime::from(metadata),
-                    &self.persister,
-                ));
-            }
-        }
-
-        Ok(proven_balance)
-    }
-
-    /// Withdraw from `account`'s notes to a Core L1 address
-    /// (Base58Check string). `core_fee_per_byte` is the L1 fee
-    /// rate (duffs/byte). `seed` supplies the transient spend
-    /// authority (see
-    /// [`shielded_transfer_to`](Self::shielded_transfer_to)).
-    #[cfg(feature = "shielded")]
-    #[allow(clippy::too_many_arguments)]
-    pub async fn shielded_withdraw_to<P: dpp::shielded::builder::OrchardProver>(
-        &self,
-        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
-        seed: &[u8],
-        account: u32,
-        to_core_address: &str,
-        amount: u64,
-        core_fee_per_byte: u32,
-        prover: P,
-    ) -> Result<(), PlatformWalletError> {
-        let keyset = self.derive_spend_keyset(seed, account).await?;
-        let network = self.sdk.network;
-        let parsed = to_core_address
-            .parse::<dashcore::Address<dashcore::address::NetworkUnchecked>>()
-            .map_err(|e| {
-                PlatformWalletError::ShieldedBuildError(format!("invalid core address: {e}"))
-            })?
-            .require_network(network)
-            .map_err(|e| {
-                PlatformWalletError::ShieldedBuildError(format!(
-                    "core address network mismatch: {e}"
-                ))
-            })?;
-        super::shielded::operations::withdraw(
-            &self.sdk,
-            coordinator.store(),
-            Some(&self.persister),
-            self.wallet_id,
-            &keyset,
-            account,
-            &parsed,
-            amount,
-            core_fee_per_byte,
-            &prover,
-        )
-        .await
-    }
-
-    /// Create a brand-new Platform identity funded directly from `account`'s shielded notes.
-    ///
-    /// Spends notes covering a fixed `denomination` (a member of the versioned exit-denomination
-    /// set); the whole denomination leaves the pool and the metered fee is taken from it, so the
-    /// new identity is created holding `denomination - total_fee`. Any excess re-enters the pool as
-    /// a change note to `account`'s default Orchard address.
-    ///
-    /// `public_keys` is the new identity's key set (each entry pairs the `IdentityPublicKey` with
-    /// its `IdentityPublicKeyInCreation` form); `identity_signer` produces each key's
-    /// proof-of-possession signature. The Orchard spend authority is re-derived from `seed` for
-    /// this call only (the ASK never crosses to the coordinator and is not retained).
-    ///
-    /// `identity_index` is the DIP-9 identity-registration slot the new identity occupies in the
-    /// local `IdentityManager`; on a successful broadcast the proof-verified identity is registered
-    /// there (mirroring `register_from_addresses`) so the host persister emits the
-    /// `IdentityChangeSet` / `IdentityKeysChangeSet` that creates the app's identity row. A failed
-    /// registration after a successful broadcast is logged and swallowed — the identity already
-    /// exists on chain, so the next sync heals the local row. Returns the new identity's id.
-    #[cfg(feature = "shielded")]
-    #[allow(clippy::too_many_arguments)]
-    pub async fn shielded_identity_create_from_pool<P, IS>(
-        &self,
-        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
-        seed: &[u8],
-        account: u32,
-        identity_index: u32,
-        public_keys: Vec<(
-            dpp::identity::IdentityPublicKey,
-            dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation,
-        )>,
-        denomination: u64,
-        send_to_address_on_creation_failure: dpp::address_funds::PlatformAddress,
-        identity_signer: &IS,
-        prover: P,
-    ) -> Result<dpp::prelude::Identifier, PlatformWalletError>
-    where
-        P: dpp::shielded::builder::OrchardProver,
-        IS: dpp::identity::signer::Signer<dpp::identity::IdentityPublicKey> + Send + Sync,
-    {
-        let (identity_id, identity) = {
-            // Scope the transient keyset so its spend authority is dropped before we take the
-            // wallet-manager write lock below — it's only needed for the spend, not for the
-            // registration step.
-            let keyset = self.derive_spend_keyset(seed, account).await?;
-            super::shielded::operations::identity_create_from_shielded_pool(
-                &self.sdk,
-                coordinator.store(),
-                Some(&self.persister),
-                self.wallet_id,
-                &keyset,
-                account,
-                public_keys,
-                denomination,
-                send_to_address_on_creation_failure,
-                identity_signer,
-                &prover,
-            )
-            .await?
-        };
-
-        // Register the proof-verified identity in the local manager at its HD slot, exactly like
-        // `register_from_addresses`' Step 3 — this drives the host persister's
-        // `IdentityChangeSet` / `IdentityKeysChangeSet` emit so the app's identity row is created.
-        // The broadcast already succeeded; a registration failure here (e.g. the slot is already
-        // occupied locally) is logged and swallowed rather than surfaced as an error, since the
-        // identity exists on chain and the next sync heals the local view.
-        {
-            let mut wm = self.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&self.wallet_id) {
-                Some(info) => {
-                    if let Err(e) = info.identity_manager.add_identity(
-                        identity,
-                        identity_index,
-                        self.wallet_id,
-                        &self.persister,
-                    ) {
-                        tracing::warn!(
-                            identity_index,
-                            error = %e,
-                            "IdentityCreateFromShieldedPool broadcast succeeded but registering the \
-                             identity in the local manager failed; the on-chain identity exists and \
-                             the next sync will heal the local row"
-                        );
-                    }
-                }
-                None => {
-                    tracing::warn!(
-                        identity_index,
-                        "IdentityCreateFromShieldedPool broadcast succeeded but the wallet info was \
-                         not found in the manager; skipping local registration (heals on next sync)"
-                    );
-                }
-            }
-        }
-
-        Ok(identity_id)
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+    ) -> WalletResult<RwLockReadGuard<'_, ()>> {
+        let admission = self.admit_current_generation().await?;
+        self.ensure_shielded_bound_on(coordinator)?;
+        Ok(admission)
     }
 
     #[cfg(feature = "shielded")]
-    async fn shielded_shield_plan_for_account(
+    pub(in crate::wallet) async fn admit_current_generation(
         &self,
-        payment_account: u32,
-    ) -> Result<ShieldedShieldInputPlan, PlatformWalletError> {
-        let wallet_manager = self.wallet_manager.read().await;
-        let wallet_info = wallet_manager
-            .get_wallet_info(&self.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
-        let account = wallet_info
-            .core_wallet
-            .platform_payment_managed_account_at_index(payment_account)
-            .ok_or_else(|| {
-                PlatformWalletError::AddressOperation(format!(
-                    "no platform payment account at index {payment_account}"
-                ))
-            })?;
-
-        // Candidate discovery must include both the transient derived pool and
-        // persisted balances hydrated during wallet load. The latter can be
-        // populated before the derived pool after an app relaunch. Sorting
-        // happens in `plan_shield_inputs`, after conversion, because the
-        // resulting PlatformAddress order is what the BTreeMap and network use
-        // to identify input 0.
-        let candidate_addresses = merge_platform_payment_candidate_addresses(
-            account
-                .addresses
-                .addresses
-                .values()
-                .filter_map(|address_info| {
-                    PlatformP2PKHAddress::from_address(&address_info.address).ok()
-                }),
-            account.address_balances.keys().copied(),
-        );
-        let candidates = candidate_addresses
-            .into_iter()
-            .filter_map(|p2pkh| {
-                let balance = account.address_credit_balance(&p2pkh);
-                (balance > 0).then_some((PlatformAddress::P2pkh(p2pkh.to_bytes()), balance))
-            })
-            .collect();
-
-        let platform_version = self.sdk.version();
-        let state_transition_version = &platform_version.dpp.state_transitions;
-        plan_shield_inputs(
-            candidates,
-            shield_fee_reserve_credits(platform_version)?,
-            state_transition_version.address_funds.min_input_amount,
-            usize::from(state_transition_version.max_address_inputs),
-        )
-    }
-
-    /// Return a cached capacity snapshot for shielding from one Platform
-    /// Payment account.
-    ///
-    /// This uses the exact planner later executed by
-    /// [`shielded_shield_from_account`](Self::shielded_shield_from_account):
-    /// Platform addresses are sorted lexicographically, the leading prefix
-    /// through the first address able to retain the shared fee reserve is
-    /// analyzed once, later addresses below the versioned minimum input amount
-    /// are omitted, and the lexicographically earliest usable addresses are
-    /// capped at the versioned maximum input count. The reported maximum is
-    /// therefore executable under the wallet's deterministic ordering policy;
-    /// it is not a balance-optimized subset. It performs no DAPI request,
-    /// signing, proof construction, or broadcast. A normal no-capacity state is returned with
-    /// `can_shield == false`; only missing wallet/account state or arithmetic
-    /// overflow is an error.
-    #[cfg(feature = "shielded")]
-    pub async fn shielded_shield_preflight(
-        &self,
-        payment_account: u32,
-    ) -> Result<ShieldedShieldPreflight, PlatformWalletError> {
-        Ok(self
-            .shielded_shield_plan_for_account(payment_account)
-            .await?
-            .preflight)
-    }
-
-    /// Shield credits from a Platform Payment account into the
-    /// wallet's shielded pool, with the resulting note assigned
-    /// to `shielded_account`'s default Orchard address.
-    ///
-    /// `payment_account` selects the source Platform Payment
-    /// account (different concept from `shielded_account` — this
-    /// is the BIP-44-style funding account on the transparent
-    /// side, not the ZIP-32 Orchard account). Auto-selects input
-    /// addresses from that account in lexicographic Platform-address
-    /// order until the cumulative balance covers `amount` plus the
-    /// versioned fee reserve ([`shield_fee_reserve_credits`]; the
-    /// on-chain fee comes off input 0 via `DeductFromInput(0)`, so
-    /// that much balance stays unclaimed on input 0 for the
-    /// metered fee).
-    ///
-    /// The host supplies a `Signer<PlatformAddress>` — typically
-    /// `&VTableSigner` from `KeychainSigner.handle` — which signs
-    /// each input's pubkey-hash binding to the Orchard bundle.
-    ///
-    /// Returns `ShieldedNotBound` if no shielded sub-wallet is
-    /// bound, `AddressOperation` if the platform-payment account
-    /// at `payment_account` doesn't exist, or
-    /// `PlatformShieldCapacityExceeded` if the selected Platform-address set
-    /// can't cover `amount` plus the fee reserve.
-    #[cfg(feature = "shielded")]
-    pub async fn shielded_shield_from_account<S, P>(
-        &self,
-        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
-        shielded_account: u32,
-        payment_account: u32,
-        amount: u64,
-        signer: &S,
-        prover: P,
-    ) -> Result<(), PlatformWalletError>
-    where
-        S: dpp::identity::signer::Signer<dpp::address_funds::PlatformAddress> + Send + Sync,
-        P: dpp::shielded::builder::OrchardProver,
-    {
-        self.shielded_shield_from_account_impl(
-            coordinator,
-            shielded_account,
-            payment_account,
-            None,
-            amount,
-            [0u8; 36], // empty memo
-            signer,
-            prover,
-        )
-        .await
-    }
-
-    /// Shield credits from a Platform Payment account into a THIRD-PARTY
-    /// shielded pool: the resulting note is assigned to
-    /// `recipient_raw_43` (a raw 43-byte Orchard payment address — the
-    /// same shape [`shielded_transfer_to`](Self::shielded_transfer_to)
-    /// takes) instead of the wallet's own default address. Input
-    /// selection, fees, and error shapes are identical to
-    /// [`shielded_shield_from_account`](Self::shielded_shield_from_account);
-    /// the wallet still needs a bound shielded sub-wallet at
-    /// `shielded_account` because the send is OVK-encrypted to (and its
-    /// activity recorded under) that account — which is how the scan
-    /// later recovers it as outgoing history.
-    ///
-    /// The recipient must actually be a third party: an address this
-    /// account's own IVK recognizes (default or any diversified index)
-    /// is rejected, because its note would be spendable here and the
-    /// live `Sent`/`Out` row would diverge from the self-pay row a
-    /// restore's scan derives. Self-shields go through
-    /// [`shielded_shield_from_account`](Self::shielded_shield_from_account).
-    ///
-    /// `memo` is the 36-byte on-chain `DashMemo` encoding attached to
-    /// the recipient's note (all-zero = no memo).
-    #[cfg(feature = "shielded")]
-    #[allow(clippy::too_many_arguments)]
-    pub async fn shielded_shield_from_account_to_recipient<S, P>(
-        &self,
-        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
-        shielded_account: u32,
-        payment_account: u32,
-        recipient_raw_43: &[u8; 43],
-        amount: u64,
-        memo: [u8; 36],
-        signer: &S,
-        prover: P,
-    ) -> Result<(), PlatformWalletError>
-    where
-        S: dpp::identity::signer::Signer<dpp::address_funds::PlatformAddress> + Send + Sync,
-        P: dpp::shielded::builder::OrchardProver,
-    {
-        let recipient = Option::<grovedb_commitment_tree::PaymentAddress>::from(
-            grovedb_commitment_tree::PaymentAddress::from_raw_address_bytes(recipient_raw_43),
-        )
-        .ok_or_else(|| {
-            PlatformWalletError::ShieldedBuildError(
-                "invalid Orchard payment address bytes".to_string(),
-            )
-        })?;
-        self.shielded_shield_from_account_impl(
-            coordinator,
-            shielded_account,
-            payment_account,
-            Some(recipient),
-            amount,
-            memo,
-            signer,
-            prover,
-        )
-        .await
-    }
-
-    /// Shared body of the two shield entry points above; `recipient`
-    /// `None` = the wallet's own default Orchard address.
-    #[cfg(feature = "shielded")]
-    #[allow(clippy::too_many_arguments)]
-    async fn shielded_shield_from_account_impl<S, P>(
-        &self,
-        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
-        shielded_account: u32,
-        payment_account: u32,
-        recipient: Option<grovedb_commitment_tree::PaymentAddress>,
-        amount: u64,
-        memo: [u8; 36],
-        signer: &S,
-        prover: P,
-    ) -> Result<(), PlatformWalletError>
-    where
-        S: dpp::identity::signer::Signer<dpp::address_funds::PlatformAddress> + Send + Sync,
-        P: dpp::shielded::builder::OrchardProver,
-    {
-        // Preserve the boundary behavior for non-Swift hosts and avoid taking
-        // the single-flight/account locks for a request that can never build.
-        if amount == 0 {
-            return Err(PlatformWalletError::ShieldedBuildError(
-                "amount must be > 0".to_string(),
-            ));
-        }
-
-        // Single-flight: serialize shield-class ops on this wallet so
-        // two concurrent calls can't fetch + build with the same
-        // address nonce (the second would be rejected as a replay after
-        // a ~30 s proof). Held across selection → build → broadcast.
-        let _shield_guard = self.shield_guard.lock().await;
-
-        // Planning and amount selection are shared with the cached preflight.
-        // The helper drops the wallet-manager read lock before the expensive
-        // proof path, while the single-flight guard keeps two shields from
-        // planning and broadcasting against the same address nonce.
-        let inputs = self
-            .shielded_shield_plan_for_account(payment_account)
-            .await?
-            .select_inputs(amount)?;
-
-        // Clone the account's viewing keys and release the slot before
-        // the proof: `shield` runs a Halo 2 proof plus a broadcast, and
-        // holding the read guard across it would block the bind path's
-        // slot write for that whole window — which, because a bind holds
-        // the coordinator's lifecycle mutex while waiting for it, would
-        // stall wallet removal and Clear for every wallet on the network
-        // (tokio's RwLock is write-preferring, so queued readers pile up
-        // behind that write too).
-        let keyset = {
-            let guard = self.shielded_keys.read().await;
-            let keys = guard
-                .as_ref()
-                .ok_or(PlatformWalletError::ShieldedNotBound)?;
-            keys.get(&shielded_account)
-                .ok_or_else(|| {
-                    PlatformWalletError::ShieldedKeyDerivation(format!(
-                        "shielded account {shielded_account} not bound"
-                    ))
-                })?
-                .clone()
-        };
-        super::shielded::operations::shield_to(
-            &self.sdk,
-            coordinator.store(),
-            Some(&self.persister),
-            self.wallet_id,
-            &keyset,
-            shielded_account,
-            recipient.as_ref(),
-            inputs,
-            amount,
-            memo,
-            signer,
-            &prover,
-        )
-        .await
-    }
-
-    /// Stop retrying one selected identity debit while retaining its unknown
-    /// outcome. Requires explicit acknowledgement that it may already have
-    /// executed or may execute later; this does not cancel the signed payment.
-    #[cfg(feature = "shielded")]
-    pub async fn abandon_shielded_identity_debit(
-        &self,
-        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
-        account_index: u32,
-        activity_id: [u8; 32],
-        acknowledge_possible_execution: bool,
-    ) -> Result<(), PlatformWalletError> {
-        let _shield_guard = self.shield_guard.lock().await;
-        coordinator
-            .abandon_identity_debit(
+    ) -> WalletResult<RwLockReadGuard<'_, ()>> {
+        let lifecycle = self.core().generation_payment_guard().await;
+        if !self.core().is_current_generation().await {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
                 self.wallet_id(),
-                account_index,
-                activity_id,
-                acknowledge_possible_execution,
-            )
-            .await
-    }
-
-    /// Shield credits from one of this wallet's Platform identities straight into
-    /// the wallet's shielded pool (`ShieldFromIdentity`, type 21). The note is
-    /// assigned to `shielded_account`'s default Orchard address; `identity_id` must
-    /// be an identity this wallet manages, and `signer` must hold its TRANSFER key
-    /// (typically the same `Signer<IdentityPublicKey>` used for credit transfers).
-    ///
-    /// The identity is debited `amount` plus the metered fee plus the shielded
-    /// compute fee. Returns the proven post-debit balance, which is also applied
-    /// to the managed identity. Persistence of this local balance cache is
-    /// best-effort after broadcast: a storage failure is logged and does not
-    /// turn the payment into a retryable failure. Reloading after such a failure
-    /// can show the prior cached balance until it is refreshed from Platform.
-    /// A result proof that is not this identity's balance proof reports the
-    /// spend as unconfirmed
-    /// ([`PlatformWalletError::ShieldedSpendUnconfirmed`]), as does any failure
-    /// verdict the proven identity nonce cannot rule out (do not rebuild on it).
-    /// The activity row stays pending until the shielded scan observes the note
-    /// on-chain; the balance proof alone does not confirm it.
-    #[cfg(feature = "shielded")]
-    pub async fn shielded_shield_from_identity<S, P>(
-        &self,
-        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
-        shielded_account: u32,
-        identity_id: &Identifier,
-        amount: u64,
-        signer: &S,
-        prover: P,
-    ) -> Result<Credits, PlatformWalletError>
-    where
-        S: dpp::identity::signer::Signer<IdentityPublicKey> + Send + Sync,
-        P: dpp::shielded::builder::OrchardProver,
-    {
-        self.shielded_shield_from_identity_impl(
-            coordinator,
-            shielded_account,
-            None,
-            identity_id,
-            amount,
-            [0u8; 36],
-            signer,
-            prover,
-        )
-        .await
-    }
-
-    /// [`shielded_shield_from_identity`](Self::shielded_shield_from_identity) with
-    /// the note paid to a THIRD-PARTY Orchard address (`recipient_raw_43`, same shape
-    /// as [`shielded_transfer_to`](Self::shielded_transfer_to)) and an optional memo.
-    /// An address this account's own IVK recognizes is rejected; self-shields use the
-    /// entry point without a recipient.
-    #[cfg(feature = "shielded")]
-    #[allow(clippy::too_many_arguments)]
-    pub async fn shielded_shield_from_identity_to_recipient<S, P>(
-        &self,
-        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
-        shielded_account: u32,
-        identity_id: &Identifier,
-        recipient_raw_43: &[u8; 43],
-        amount: u64,
-        memo: [u8; 36],
-        signer: &S,
-        prover: P,
-    ) -> Result<Credits, PlatformWalletError>
-    where
-        S: dpp::identity::signer::Signer<IdentityPublicKey> + Send + Sync,
-        P: dpp::shielded::builder::OrchardProver,
-    {
-        let recipient = Option::<grovedb_commitment_tree::PaymentAddress>::from(
-            grovedb_commitment_tree::PaymentAddress::from_raw_address_bytes(recipient_raw_43),
-        )
-        .ok_or_else(|| {
-            PlatformWalletError::ShieldedBuildError(
-                "invalid Orchard payment address bytes".to_string(),
-            )
-        })?;
-        self.shielded_shield_from_identity_impl(
-            coordinator,
-            shielded_account,
-            Some(recipient),
-            identity_id,
-            amount,
-            memo,
-            signer,
-            prover,
-        )
-        .await
-    }
-
-    #[cfg(feature = "shielded")]
-    #[allow(clippy::too_many_arguments)]
-    async fn shielded_shield_from_identity_impl<S, P>(
-        &self,
-        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
-        shielded_account: u32,
-        recipient: Option<grovedb_commitment_tree::PaymentAddress>,
-        identity_id: &Identifier,
-        amount: u64,
-        memo: [u8; 36],
-        signer: &S,
-        prover: P,
-    ) -> Result<Credits, PlatformWalletError>
-    where
-        S: dpp::identity::signer::Signer<IdentityPublicKey> + Send + Sync,
-        P: dpp::shielded::builder::OrchardProver,
-    {
-        if amount == 0 {
-            return Err(PlatformWalletError::ShieldedBuildError(
-                "amount must be > 0".to_string(),
-            ));
+            )));
         }
+        Ok(lifecycle)
+    }
 
-        // Single-flight with the address-funded shields: the identity nonce is
-        // fetched inside the operation, and two concurrent builds would race it.
-        let _shield_guard = self.shield_guard.lock().await;
-
-        let identity = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
-            info.identity_manager
-                .identity(identity_id)
-                .map(|m| m.identity.clone())
-                .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
-        };
-
-        let keyset = {
-            let guard = self.shielded_keys.read().await;
-            let keys = guard
-                .as_ref()
-                .ok_or(PlatformWalletError::ShieldedNotBound)?;
-            keys.get(&shielded_account)
-                .ok_or_else(|| {
-                    PlatformWalletError::ShieldedKeyDerivation(format!(
-                        "shielded account {shielded_account} not bound"
-                    ))
-                })?
-                .clone()
-        };
-        let (mut new_balance, metadata) = super::shielded::operations::shield_from_identity_to(
-            &self.sdk,
-            coordinator.store(),
-            Some(&self.persister),
-            self.wallet_id,
-            &keyset,
-            shielded_account,
-            recipient.as_ref(),
-            &identity,
-            amount,
-            memo,
-            signer,
-            &prover,
-        )
-        .await?;
-
-        // The operation only received a clone of the identity, so the managed
-        // identity still carries the pre-debit balance. Apply the proven
-        // post-debit balance and persist the snapshot (the pattern
-        // `transfer_credits_to_addresses_with_external_signer` follows).
-        {
-            let mut wm = self.wallet_manager.write().await;
-            let managed = wm
-                .get_wallet_info_mut(&self.wallet_id)
-                .and_then(|info| info.identity_manager.managed_identity_mut(identity_id));
-            if let Some(managed) = managed {
-                new_balance = managed.persist_confirmed_balance(
-                    new_balance,
-                    BlockTime::from(metadata),
-                    &self.persister,
-                );
+    #[cfg(feature = "shielded")]
+    async fn admit_single_flight_shielded_spend(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+    ) -> WalletResult<(RwLockReadGuard<'_, ()>, tokio::sync::MutexGuard<'_, ()>)> {
+        let funding = match self.shielded().funding.try_lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                drop(self.admit_shielded_spend(coordinator).await?);
+                self.shielded().funding.lock().await
             }
-        }
+        };
+        Ok((self.admit_shielded_spend(coordinator).await?, funding))
+    }
 
-        Ok(new_balance)
+    /// Whether this wallet's public contact requests wait for its private payments from an earlier
+    /// process to be restored ([`Self::restore_private_contact_payments`]): it bound a shielded
+    /// account before, or one of its identities was loaded marking a private payment that may be
+    /// unresolved.
+    pub async fn private_payments_held(&self) -> bool {
+        self.persister().private_payments_unrestored()
+            || self
+                .identity()
+                .dashpay()
+                .any_private_payments_unrestored()
+                .await
     }
 }
 
 impl PlatformWallet {
     // TODO: What these methods for? can we remove? Don't deelete this todo
+    // / Queue a changeset for later persistence.
     /// Queue a changeset for later persistence.
     pub fn queue_persist(&self, changeset: PlatformWalletChangeSet) {
-        if let Err(e) = self.persister.store(changeset) {
+        if let Err(e) = self.persister().store(changeset) {
             tracing::error!(
                 error = %e,
-                wallet_id = %hex::encode(self.wallet_id),
+                wallet_id = %hex::encode(self.wallet_id()),
                 "Failed to queue changeset for persistence"
             );
         }
@@ -2151,43 +1492,20 @@ impl PlatformWallet {
 
     /// Flush all queued changesets to the storage backend.
     pub fn flush_persist(&self) -> Result<(), PersistenceError> {
-        self.persister.flush()
+        self.persister().flush()
     }
 
     /// Load persisted state for this wallet.
-    ///
-    /// Calls the backend inline, without the `spawn_blocking` offload that
-    /// [`PlatformWalletManager::load_from_persistor`](crate::manager::PlatformWalletManager::load_from_persistor)
-    /// and wallet registration use. A slow backend blocks the calling thread —
-    /// an async caller's runtime worker included.
     pub fn load_persisted(&self) -> Result<ClientStartState, PersistenceError> {
-        self.persister.load()
+        self.persister().load()
     }
 
     /// Apply a [`PlatformWalletChangeSet`] to this wallet's in-memory
     /// state under the wallet manager write lock.
-    ///
-    /// Delegates to [`PlatformWalletInfo::apply_changeset`], which is
-    /// the canonical restore path. Holds the `WalletManager` write
-    /// lock for the duration so the split borrow of `(&mut Wallet,
-    /// &mut PlatformWalletInfo)` is safe — `&mut Wallet` is needed so
-    /// the core sub-changeset can re-derive HD accounts via
-    /// `Wallet::add_account`.
-    ///
-    /// Returns [`ApplyError::WalletNotFound`](crate::wallet::ApplyError::WalletNotFound)
-    /// if the wallet has been removed from the manager between handle
-    /// acquisition and this call.
-    ///
-    /// Consumes the changeset by value — `apply_changeset` drains
-    /// every map straight into the wallet maps with no clones.
     pub async fn apply(
         &self,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), crate::wallet::ApplyError> {
-        // The platform-address sync watermark lives on the provider,
-        // not on `PlatformWalletInfo`. Pull it out before handing the
-        // changeset to `apply_changeset` (which consumes by value), then
-        // feed it to the providers once apply completes.
         let pa_sync_state = changeset.platform_addresses.as_ref().map(|pa| {
             (
                 pa.sync_height,
@@ -2195,26 +1513,33 @@ impl PlatformWallet {
                 pa.last_known_recent_block,
             )
         });
+        let p2pqkh_addresses = changeset
+            .platform_addresses
+            .as_ref()
+            .map(|pa| pa.p2pqkh_addresses.clone())
+            .unwrap_or_default();
 
         {
-            let mut wm = self.wallet_manager.write().await;
-            let (wallet, info) = wm
-                .get_wallet_mut_and_info_mut(&self.wallet_id)
-                .ok_or(crate::wallet::ApplyError::WalletNotFound(self.wallet_id))?;
+            let mut state = self
+                .ledger()
+                .write()
+                .await
+                .map_err(|_| crate::wallet::ApplyError::WalletNotFound(self.wallet_id()))?;
+            let (wallet, info) = state.wallet_mut_and_info_mut();
             info.apply_changeset(wallet, changeset)?;
         }
 
+        self.platform().apply_p2pqkh_entries(&p2pqkh_addresses);
         if let Some((height, timestamp, recent_block)) = pa_sync_state {
-            self.platform
+            self.platform()
                 .apply_sync_state(height, timestamp, recent_block)
                 .await;
         }
         Ok(())
     }
 
-    /// Load persisted state from the persister and apply it to the
-    /// in-memory wallet. Convenience wrapper for
-    /// `apply(load_persisted()?)`.
+    /// Load persisted state from the persister and apply it to the in-memory wallet. Convenience
+    /// wrapper for `apply(load_persisted()?)`.
     ///
     /// **Idempotent** — safe to call multiple times. The apply path
     /// uses monotonic / OR merges on every field it touches
@@ -2232,19 +1557,40 @@ impl PlatformWallet {
     ///
     /// Inherits [`load_persisted`](Self::load_persisted)'s inline read with no
     /// offload. A host that wants one must wrap this call itself.
+    ///
+    /// # Platform address state
+    ///
+    /// The platform address part is not merged: the stored state replaces what the wallet holds.
+    /// Each stored `P2pkh` balance is written as it is stored and the sync cursor becomes the
+    /// stored one, without comparing heights. The store is read under the lock the state is loaded
+    /// under, so no balance sync can store a newer state between the read and the load. A store
+    /// that is itself older than the wallet (a write that failed, or one not yet flushed) is loaded
+    /// as it is, and can move a balance or the cursor back until the next sync.
+    ///
+    /// # Errors
+    ///
+    /// [`PlatformWalletError::PlatformAddressStateBusy`] (boxed) when the wallet's platform address
+    /// state is in use, by a balance sync pass for instance. This call does not wait for a pass,
+    /// which can take as long as its network requests do: nothing is loaded, and the caller loads
+    /// again later. `PlatformWalletError::is_retryable` is `true` for it.
     pub async fn load_and_apply_persisted(
         &self,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let provider = self
+            .platform()
+            .try_lock_for_reload()
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
         let ClientStartState {
             mut platform_addresses,
             wallets: _,
             #[cfg(feature = "shielded")]
                 shielded: _,
+            retained_private_contact_scan_states: _,
         } = self.load_persisted()?;
 
-        if let Some(persisted) = platform_addresses.remove(&self.wallet_id) {
-            self.platform
-                .initialize_from_persisted(persisted)
+        if let Some(persisted) = platform_addresses.remove(&self.wallet_id()) {
+            self.platform()
+                .take_persisted(provider, persisted)
                 .await
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
         }
@@ -2253,24 +1599,67 @@ impl PlatformWallet {
     }
 }
 
-impl Clone for PlatformWallet {
-    fn clone(&self) -> Self {
-        Self {
-            wallet_id: self.wallet_id,
-            sdk: self.sdk.clone(),
-            wallet_manager: self.wallet_manager.clone(),
-            core: self.core.clone(),
-            identity: self.identity.clone(),
-            platform: self.platform.clone(),
-            asset_locks: self.asset_locks.clone(),
-            persister: self.persister.clone(),
-            generation: self.generation.clone(),
-            #[cfg(feature = "shielded")]
-            shielded_keys: self.shielded_keys.clone(),
-            #[cfg(feature = "shielded")]
-            shield_guard: self.shield_guard.clone(),
-            #[cfg(feature = "shielded")]
-            shielded_detached: self.shielded_detached.clone(),
+impl PlatformWallet {
+    /// Create (`create`) or update `identity_id`'s DashPay profile, and
+    /// return the profile as published.
+    ///
+    /// This is the one way a profile is written, because a profile can
+    /// publish payment addresses and the wallet decides which it may:
+    ///
+    /// - every address set must be a well-formed address of its kind, and
+    ///   the DashPay contract the connected network runs must already have
+    ///   the field. Removing an address needs neither;
+    /// - a shielded address that is one of this wallet's own must be the
+    ///   default address of the identity's dedicated account, prepared in
+    ///   this session with [`Self::prepare_shielded_identity_address`]. Without
+    ///   the `shielded` feature, or before the wallet's shielded accounts
+    ///   are bound, no shielded address can be set at all, since the wallet
+    ///   could not tell whether it is its own.
+    ///
+    /// A removed or replaced wallet publishes nothing, and wallet removal waits for a write in
+    /// flight. A caller must not hold the wallet generation's lifecycle gate.
+    pub async fn write_dashpay_profile<S>(
+        &self,
+        identity_id: &Identifier,
+        input: ProfileUpdate,
+        signer: &S,
+        create: bool,
+    ) -> WalletResult<DashPayProfile>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+    {
+        // Every guard below refuses before anything is signed or sent.
+        let _lifecycle = self.core().generation_payment_guard().await;
+        if !self.core().is_current_generation().await {
+            return Err(
+                PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id()))
+                    .before_dispatch(),
+            );
+        }
+        #[cfg(not(feature = "shielded"))]
+        if matches!(input.shielded_address, PaymentAddressUpdate::Set(_)) {
+            return Err(PlatformWalletError::InvalidIdentityData(
+                "Shielded address publication requires shielded support".to_string(),
+            )
+            .before_dispatch());
+        }
+        #[cfg(feature = "shielded")]
+        if let PaymentAddressUpdate::Set(bytes) = &input.shielded_address {
+            if let Some(address) = validated_shielded_address(bytes) {
+                self.check_shielded_address_publication(identity_id, &address)
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?;
+            }
+        }
+        let dashpay = self.identity().dashpay();
+        if create {
+            dashpay
+                .create_profile_with_external_signer(identity_id, input, signer)
+                .await
+        } else {
+            dashpay
+                .update_profile_with_external_signer(identity_id, input, signer)
+                .await
         }
     }
 }
@@ -2278,14 +1667,10 @@ impl Clone for PlatformWallet {
 impl std::fmt::Debug for PlatformWallet {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PlatformWallet")
-            .field("wallet_id", &hex::encode(self.wallet_id))
+            .field("wallet_id", &hex::encode(self.wallet_id()))
             .finish()
     }
 }
-
-// ---------------------------------------------------------------------------
-// Wallet state guard types — lock WalletManager, deref to PlatformWalletInfo
-// ---------------------------------------------------------------------------
 
 /// Read guard that locks `WalletManager` and derefs to this wallet's
 /// `PlatformWalletInfo`. Also provides `.wallet()` for key material access.
@@ -2300,6 +1685,14 @@ impl<'a> WalletStateReadGuard<'a> {
         self.guard
             .get_wallet(&self.wallet_id)
             .expect("wallet exists in guard")
+    }
+
+    /// Fallible form of [`wallet`](Self::wallet): `None` when the wallet was removed from the
+    /// manager after this guard's `PlatformWallet` handle was resolved. Paths reachable from the
+    /// FFI while the host concurrently deletes the wallet must use this — the panicking accessor
+    /// would abort at the non-unwinding C boundary.
+    pub fn try_wallet(&self) -> Option<&Wallet> {
+        self.guard.get_wallet(&self.wallet_id)
     }
 }
 
@@ -2345,14 +1738,498 @@ impl DerefMut for WalletStateWriteGuard<'_> {
     }
 }
 
-/// Verify a bech32m recipient's network class matches `network` before decoding.
-///
-/// The address decoder is network-agnostic (`tdash` is shared by
-/// Testnet/Devnet/Regtest), so the wrong-network guard lives here. Network
-/// classification (mainnet vs non-mainnet, plus malformed/non-platform input
-/// rejection) is delegated to [`PlatformAddress::is_mainnet_bech32m`]. A
-/// mainnet wallet requires a mainnet (`dash`) address; any non-mainnet wallet
-/// requires a non-mainnet (`tdash`) address.
+#[cfg(feature = "shielded")]
+fn associated_payment_commitments(
+    redrive: &PendingRedrive,
+    dashpay_id: Identifier,
+) -> Result<Vec<PrivatePaymentEntry>, PlatformWalletError> {
+    let corrupted = |reason: String| PlatformWalletError::ShieldedRecoveryCorrupted {
+        account_index: None,
+        reason,
+    };
+    let transition = match StateTransition::deserialize_from_bytes_trusted(&redrive.st_bytes) {
+        Ok(StateTransition::PrivateDocumentCreateFromShieldedPool(transition)) => transition,
+        Ok(_) => {
+            return Err(corrupted(
+                "a saved private contact request payment's transition is not a private \
+                 document create"
+                    .to_string(),
+            ))
+        }
+        Err(error) => {
+            return Err(corrupted(format!(
+                "a saved private contact request payment's transition does not decode: {error}"
+            )))
+        }
+    };
+    // A transition may append to several stores. The private contact requests it pays for are
+    // the entries of DashPay's type, whatever else it appends to: the caller selects a payment
+    // that appends to that type at all, so this reads it the same way. One that appends to no
+    // store of that type is no private contact request payment.
+    let targets = transition.targets();
+    let is_private_contact_request = |target: &PrivateDocumentEntriesTargetRef<'_>| {
+        target.data_contract_id == dashpay_id
+            && target.document_type_name == PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME
+    };
+    if !targets.iter().any(is_private_contact_request) {
+        let named = targets
+            .iter()
+            .map(|target| format!("{} {}", target.data_contract_id, target.document_type_name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(corrupted(format!(
+            "a saved private contact request payment appends to {named}, not DashPay's \
+             {PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME}"
+        )));
+    }
+    let entries: Vec<&BinaryData> = targets
+        .iter()
+        .filter(|target| is_private_contact_request(target))
+        .flat_map(|target| target.entries.iter())
+        .collect();
+    if entries.is_empty() {
+        return Err(corrupted(
+            "a saved private contact request payment carries no entry".to_string(),
+        ));
+    }
+    entries
+        .into_iter()
+        .map(|entry| {
+            let commitment = entry
+                .as_slice()
+                .get(..32)
+                .and_then(|commitment| <[u8; 32]>::try_from(commitment).ok())
+                .ok_or_else(|| {
+                    corrupted(
+                        "a saved private contact request payment's entry is shorter than its \
+                         commitment"
+                            .to_string(),
+                    )
+                })?;
+            Ok(PrivatePaymentEntry {
+                commitment,
+                entry_hash: Sha256::digest(entry.as_slice()).into(),
+            })
+        })
+        .collect()
+}
+
+/// The handles a restoration of a wallet's private contact request payments
+/// from the shielded store's journal runs on, owned, so one the store is
+/// busy for runs on a task ([`PlatformWallet::restore_private_contact_payments`]).
+#[cfg(feature = "shielded")]
+struct PrivatePaymentRestore {
+    coordinator: Arc<NetworkShieldedCoordinator>,
+    ledger: Arc<WalletLedger>,
+    persister: WalletPersister,
+    restores: Arc<std::sync::Mutex<PrivatePaymentRestores>>,
+    wallet_id: WalletId,
+    network: dashcore::Network,
+}
+
+/// A deferred restoration, freeing its queue ([`PrivatePaymentRestore::finish_deferred`]) however
+/// its task ends: run, panicked, or dropped with its runtime or by an abort, polled or not.
+/// Otherwise a task that ended early would leave the queue taken, so no later bind would queue
+/// another and the wallet would stay held until a configure or a restart.
+#[cfg(feature = "shielded")]
+struct DeferredFinish(PrivatePaymentRestore);
+
+#[cfg(feature = "shielded")]
+impl Drop for DeferredFinish {
+    fn drop(&mut self) {
+        self.0.finish_deferred();
+    }
+}
+
+/// A wallet generation's restorations of its private contact request
+/// payments ([`PlatformWallet::restore_private_payments_or_defer`]). Weak, so
+/// a store dropped since is never taken for a new one at the same address.
+#[cfg(feature = "shielded")]
+#[derive(Default)]
+struct PrivatePaymentRestores {
+    restored_from: std::sync::Weak<RwLock<FileBackedShieldedStore>>,
+    restorations: u64,
+    queued_for: std::sync::Weak<RwLock<FileBackedShieldedStore>>,
+    #[cfg(test)]
+    queued: usize,
+}
+
+#[cfg(feature = "shielded")]
+impl PrivatePaymentRestore {
+    async fn restore_and_release(
+        &self,
+        wait: bool,
+    ) -> Result<Option<Vec<(Identifier, Identifier)>>, PlatformWalletError> {
+        let restored = self.restore(wait).await;
+        match &restored {
+            Ok(Some(_)) => {
+                self.persister.note_private_payment_restore(None);
+                let mut restores = self.restores_lock();
+                restores.restored_from = Arc::downgrade(self.coordinator.store());
+                restores.restorations += 1;
+                self.persister.private_payments_restored();
+            }
+            Ok(None) if self.restored_from_this_store() => {}
+            Ok(None) => self.raise_hold().await,
+            Err(error) => {
+                self.persister
+                    .note_private_payment_restore(Some(error.to_string()));
+                self.raise_hold().await;
+            }
+        }
+        restored
+    }
+
+    async fn raise_hold(&self) {
+        let restorations = self.restores_lock().restorations;
+        self.persister
+            .hold_until_private_payments_restored_while(|| {
+                let restores = self.restores_lock();
+                let overtaken = restores.restorations != restorations
+                    && restores
+                        .restored_from
+                        .upgrade()
+                        .is_some_and(|store| Arc::ptr_eq(&store, self.coordinator.store()));
+                (!overtaken).then_some(restores)
+            })
+            .await;
+    }
+
+    fn settled_requests_durable(&self) -> bool {
+        match self.persister.flush_durably() {
+            Ok(()) => true,
+            Err(reason) => {
+                tracing::warn!(
+                    wallet_id = %hex::encode(self.wallet_id),
+                    ?reason,
+                    "the requests settling private payments are not known to be durable; \
+                     their journal records stay for a later restoration"
+                );
+                false
+            }
+        }
+    }
+
+    fn restores_lock(&self) -> std::sync::MutexGuard<'_, PrivatePaymentRestores> {
+        self.restores
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn restored_from_this_store(&self) -> bool {
+        self.restores_lock()
+            .restored_from
+            .upgrade()
+            .is_some_and(|store| Arc::ptr_eq(&store, self.coordinator.store()))
+    }
+
+    fn queue_deferred(&self) -> bool {
+        let mut restores = self.restores_lock();
+        if restores
+            .queued_for
+            .upgrade()
+            .is_some_and(|store| Arc::ptr_eq(&store, self.coordinator.store()))
+        {
+            return false;
+        }
+        restores.queued_for = Arc::downgrade(self.coordinator.store());
+        #[cfg(test)]
+        {
+            restores.queued += 1;
+        }
+        true
+    }
+
+    fn finish_deferred(&self) {
+        let mut restores = self.restores_lock();
+        if restores
+            .queued_for
+            .upgrade()
+            .is_some_and(|store| Arc::ptr_eq(&store, self.coordinator.store()))
+        {
+            restores.queued_for = std::sync::Weak::new();
+        }
+    }
+
+    async fn restore(
+        &self,
+        wait: bool,
+    ) -> Result<Option<Vec<(Identifier, Identifier)>>, PlatformWalletError> {
+        if self.coordinator.network() != self.network {
+            return Err(PlatformWalletError::InvalidParameter(format!(
+                "the shielded coordinator is for {:?}, this wallet for {:?}",
+                self.coordinator.network(),
+                self.network
+            )));
+        }
+        if !self.ledger.is_current().await {
+            return Err(PlatformWalletError::WalletNotFound(hex::encode(
+                self.wallet_id,
+            )));
+        }
+        let dashpay_id = SystemDataContract::Dashpay.id();
+        self.persister
+            .note_read_back_once_durable(std::iter::empty());
+        let (payments, journal_authoritative) = {
+            let mut store = if wait {
+                self.coordinator.store().write().await
+            } else {
+                match self.coordinator.store().try_write() {
+                    Ok(store) => store,
+                    Err(_) => return Ok(None),
+                }
+            };
+            read_private_payment_journal(&mut *store, &self.persister, self.wallet_id, dashpay_id)?
+        };
+        let (restored, settled) = restore_journaled_private_payments(
+            &self.ledger,
+            &self.persister,
+            &payments,
+            journal_authoritative,
+        )
+        .await?;
+        let settled: Vec<[u8; 32]> = settled
+            .into_iter()
+            .filter(|commitment| !self.persister.read_back_awaiting_flush(commitment))
+            .collect();
+        if !settled.is_empty() && self.settled_requests_durable() {
+            let store = if wait {
+                Some(self.coordinator.store().write().await)
+            } else {
+                self.coordinator.store().try_write().ok()
+            };
+            if let Some(mut store) = store {
+                let discharged: Vec<[u8; 32]> = settled
+                    .into_iter()
+                    .filter(|commitment| {
+                        store
+                            .discharge_private_payment(self.wallet_id, commitment)
+                            .inspect_err(|error| {
+                                tracing::warn!(
+                                    wallet_id = %hex::encode(self.wallet_id),
+                                    %error,
+                                    "a settled private payment's journal record was not \
+                                     discharged; the next restoration discharges it"
+                                )
+                            })
+                            .is_ok()
+                    })
+                    .collect();
+                drop(store);
+                self.persister.note_discharged_private_entries(discharged);
+            }
+        }
+        if !journal_authoritative {
+            let opened = if wait {
+                Some(self.coordinator.store().write().await)
+            } else {
+                self.coordinator.store().try_write().ok()
+            }
+            .map(|mut store| store.open_private_payment_journal(self.wallet_id));
+            if let Some(Err(error)) = opened {
+                tracing::warn!(
+                    wallet_id = %hex::encode(self.wallet_id),
+                    %error,
+                    "the private payment journal was not opened; the next restoration opens it"
+                );
+            }
+        }
+        Ok(Some(restored))
+    }
+}
+
+#[cfg(feature = "shielded")]
+fn read_private_payment_journal<S: ShieldedStore>(
+    store: &mut S,
+    persister: &WalletPersister,
+    wallet_id: WalletId,
+    dashpay_id: Identifier,
+) -> Result<(Vec<JournaledPrivatePayment>, bool), PlatformWalletError>
+where
+    PlatformWalletError: From<S::Error>,
+{
+    discharge_read_back_private_payments(store, persister, wallet_id);
+    let journal_authoritative = store.private_payment_journal_open(wallet_id)?;
+    let mut records = store.private_payment_journal(wallet_id)?;
+    let journaled: std::collections::BTreeSet<[u8; 32]> =
+        records.iter().map(|record| record.commitment).collect();
+    let accounted: std::collections::BTreeSet<[u8; 32]> =
+        records.iter().map(|record| record.activity_id).collect();
+    let corrupted =
+        |account_index: u32, reason: &str| PlatformWalletError::ShieldedRecoveryCorrupted {
+            account_index: Some(account_index),
+            reason: reason.to_string(),
+        };
+    let mut unjournaled = Vec::new();
+    let saved_before_the_journal = if journal_authoritative {
+        Vec::new()
+    } else {
+        store.pending_redrives_for_wallet(wallet_id)?
+    };
+    for (id, redrive) in saved_before_the_journal {
+        if redrive.nullifiers.is_empty() || accounted.contains(&redrive.activity_id) {
+            continue;
+        }
+        let transition = match StateTransition::deserialize_from_bytes_trusted(&redrive.st_bytes) {
+            Ok(StateTransition::PrivateDocumentCreateFromShieldedPool(transition)) => transition,
+            Ok(_) => continue,
+            Err(_) => {
+                return Err(corrupted(
+                    id.account_index,
+                    "a saved spend's transition does not decode, and no private payment journal \
+                     record shows it pays for no private contact request",
+                ))
+            }
+        };
+        // A payment that appends to DashPay's type at all may pay for a private contact
+        // request, whatever else it appends to
+        if transition.targets().iter().any(|target| {
+            target.data_contract_id == dashpay_id
+                && target.document_type_name == PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME
+        }) {
+            unjournaled.push((id, redrive));
+        }
+    }
+    let associations: BTreeMap<[u8; 32], PrivateContactPayment> = if journal_authoritative {
+        BTreeMap::new()
+    } else {
+        store
+            .private_contact_redrives_for_wallet(wallet_id)?
+            .into_iter()
+            .map(|(redrive, payment)| (redrive.activity_id, payment))
+            .collect()
+    };
+    let mut migrated = Vec::new();
+    for (id, redrive) in unjournaled {
+        let Some(payment) = associations.get(&redrive.activity_id) else {
+            return Err(corrupted(
+                id.account_index,
+                "a private contact request payment saved before the journal kept them carries \
+                 no request, so its pair cannot be restored",
+            ));
+        };
+        for entry in associated_payment_commitments(&redrive, dashpay_id)? {
+            if !journaled.contains(&entry.commitment) {
+                migrated.push(PrivatePaymentRecord {
+                    account_index: id.account_index,
+                    activity_id: redrive.activity_id,
+                    anchor: redrive.anchor,
+                    anchor_height: redrive.anchor_height,
+                    commitment: entry.commitment,
+                    payment: *payment,
+                    nullifiers: redrive.nullifiers.clone(),
+                    entry_hash: Some(entry.entry_hash),
+                    store_position: None,
+                });
+            }
+        }
+    }
+    if !migrated.is_empty() {
+        store.journal_private_payments(wallet_id, &migrated)?;
+        records.extend(migrated);
+    }
+    Ok((
+        records
+            .into_iter()
+            .map(|record| {
+                (
+                    Identifier::from(record.payment.sender),
+                    Identifier::from(record.payment.recipient),
+                    record.payment.account_reference,
+                    record.commitment,
+                    record.store_position,
+                )
+            })
+            .collect(),
+        journal_authoritative,
+    ))
+}
+
+/// The `keyExchange` entries the saved transitions `redrives` carry, each with
+/// the bucket its transition names; each record comes with the account whose
+/// notes its spend consumes. A record that is not a private document create for
+/// the key exchange contract's `keyExchange` type carries none. One whose
+/// transition does not decode, or names a bucket past the 256 the type has, may
+/// be an exchange nothing here can read: it fails the read
+/// ([`PlatformWalletError::ShieldedRecoveryCorrupted`]) instead of being passed
+/// over.
+#[cfg(feature = "shielded")]
+fn key_exchange_redrive_entries<'a>(
+    redrives: impl IntoIterator<Item = (u32, &'a PendingRedrive)>,
+) -> WalletResult<Vec<(u8, Vec<u8>)>> {
+    let unreadable =
+        |account_index: u32, reason: String| PlatformWalletError::ShieldedRecoveryCorrupted {
+            account_index: Some(account_index),
+            reason,
+        };
+    let mut entries = Vec::new();
+    for (account_index, redrive) in redrives {
+        let transition = match StateTransition::deserialize_from_bytes_trusted(&redrive.st_bytes) {
+            Ok(StateTransition::PrivateDocumentCreateFromShieldedPool(transition)) => transition,
+            Ok(_) => continue,
+            Err(error) => {
+                return Err(unreadable(
+                    account_index,
+                    format!(
+                        "a saved, unconfirmed payment does not decode, and may be a key \
+                         exchange: {error}"
+                    ),
+                ))
+            }
+        };
+        // A transition may append to several stores: every one of the key exchange type's
+        // carries exchanges, and the others carry none
+        for target in transition.targets() {
+            if target.data_contract_id != key_exchange_contract::ID
+                || target.document_type_name != KEY_EXCHANGE_DOCUMENT_TYPE_NAME
+            {
+                continue;
+            }
+            let bucket = u8::try_from(target.bucket).map_err(|_| {
+                unreadable(
+                    account_index,
+                    format!(
+                        "a saved, unconfirmed key exchange names bucket {}, which the type \
+                         does not have",
+                        target.bucket
+                    ),
+                )
+            })?;
+            entries.extend(target.entries.iter().map(|entry| (bucket, entry.to_vec())));
+        }
+    }
+    Ok(entries)
+}
+
+#[cfg(feature = "shielded")]
+fn private_contact_request_redrive_entries<'a>(
+    redrives: impl IntoIterator<Item = &'a PendingRedrive>,
+    dashpay_id: Identifier,
+) -> Vec<BinaryData> {
+    redrives
+        .into_iter()
+        .filter_map(|redrive| {
+            match StateTransition::deserialize_from_bytes_trusted(&redrive.st_bytes) {
+                // The entries of every store of DashPay's type the transition appends to
+                Ok(StateTransition::PrivateDocumentCreateFromShieldedPool(transition)) => Some(
+                    transition
+                        .targets()
+                        .into_iter()
+                        .filter(|target| {
+                            target.data_contract_id == dashpay_id
+                                && target.document_type_name
+                                    == PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME
+                        })
+                        .flat_map(|target| target.entries.to_vec())
+                        .collect::<Vec<BinaryData>>(),
+                ),
+                _ => None,
+            }
+        })
+        .flatten()
+        .collect()
+}
+
 #[cfg(feature = "shielded")]
 fn check_recipient_hrp(
     recipient: &str,
@@ -2376,6 +2253,438 @@ fn check_recipient_hrp(
     Ok(())
 }
 
+#[cfg(test)]
+mod profile_write_tests {
+    use super::*;
+    use crate::events::{EventHandler, PlatformEventHandler};
+    use crate::wallet::persister::NoPlatformPersistence;
+    use crate::PlatformWalletManager;
+    use dashcore::Network;
+    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use simple_signer::signer::SimpleSigner;
+
+    struct NoopEvents;
+    impl EventHandler for NoopEvents {}
+    impl PlatformEventHandler for NoopEvents {}
+
+    async fn testnet_wallet(
+        manager: &PlatformWalletManager<NoPlatformPersistence>,
+    ) -> Arc<PlatformWallet> {
+        manager
+            .create_wallet_from_seed_bytes(
+                Network::Testnet,
+                &[42; 64],
+                WalletAccountCreationOptions::None,
+                Some(0),
+            )
+            .await
+            .unwrap()
+    }
+
+    fn manager() -> PlatformWalletManager<NoPlatformPersistence> {
+        PlatformWalletManager::new(
+            Arc::new(dash_sdk::Sdk::new_mock()),
+            Arc::new(NoPlatformPersistence),
+            Arc::new(NoopEvents),
+        )
+    }
+
+    #[cfg(not(feature = "shielded"))]
+    #[tokio::test]
+    async fn should_reject_shielded_profile_addresses_without_shielded_support() {
+        let manager = manager();
+        let wallet = testnet_wallet(&manager).await;
+        let result = wallet
+            .write_dashpay_profile(
+                &Identifier::from([7; 32]),
+                ProfileUpdate {
+                    shielded_address: PaymentAddressUpdate::Set(vec![0; 43]),
+                    ..Default::default()
+                },
+                &SimpleSigner::default(),
+                false,
+            )
+            .await;
+        std::assert_matches!(
+            result,
+            Err(PlatformWalletError::InvalidIdentityData(message))
+                if message.contains("requires shielded support"));
+    }
+
+    #[cfg(feature = "shielded")]
+    #[tokio::test]
+    async fn should_refuse_a_shielded_profile_address_before_shielded_is_bound() {
+        let manager = manager();
+        let wallet = testnet_wallet(&manager).await;
+        let own = OrchardKeySet::from_seed(&[42; 64], Network::Testnet, 0)
+            .unwrap()
+            .default_address
+            .to_raw_address_bytes();
+        for create in [true, false] {
+            let result = wallet
+                .write_dashpay_profile(
+                    &Identifier::from([7; 32]),
+                    ProfileUpdate {
+                        shielded_address: PaymentAddressUpdate::Set(own.to_vec()),
+                        ..Default::default()
+                    },
+                    &SimpleSigner::default(),
+                    create,
+                )
+                .await;
+            std::assert_matches!(result, Err(PlatformWalletError::ShieldedNotBound));
+        }
+    }
+
+    #[tokio::test]
+    async fn should_refuse_a_profile_write_from_a_removed_or_replaced_wallet() {
+        async fn assert_profile_write_refused(wallet: &PlatformWallet) {
+            for create in [true, false] {
+                let refused = wallet
+                    .write_dashpay_profile(
+                        &Identifier::default(),
+                        ProfileUpdate::default(),
+                        &SimpleSigner::default(),
+                        create,
+                    )
+                    .await
+                    .unwrap_err();
+                assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
+                std::assert_matches!(
+                    refused.dispatched_source(),
+                    PlatformWalletError::WalletNotFound(_)
+                );
+            }
+        }
+
+        let manager = manager();
+        let old = testnet_wallet(&manager).await;
+        let id = old.wallet_id();
+        manager.remove_wallet(&id).await.unwrap();
+        assert_profile_write_refused(&old).await;
+
+        let current = testnet_wallet(&manager).await;
+        assert_eq!(current.wallet_id(), id);
+        assert_profile_write_refused(&old).await;
+    }
+}
+
+#[cfg(all(test, feature = "shielded"))]
+mod private_contact_request_redrive_tests {
+    use super::*;
+    use dpp::serialization::PlatformSerializable;
+    use dpp::shielded::SerializedAction;
+    use dpp::state_transition::private_document_create_from_shielded_pool_transition::methods::PrivateDocumentCreateFromShieldedPoolTransitionMethodsV0;
+    use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentEntriesTarget;
+    use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
+    use dpp::version::PlatformVersion;
+
+    fn private_document_create(
+        data_contract_id: Identifier,
+        document_type_name: &str,
+        entries: Vec<BinaryData>,
+    ) -> StateTransition {
+        let action = SerializedAction {
+            nullifier: [1; 32],
+            rk: [2; 32],
+            cmx: [3; 32],
+            encrypted_note: vec![4; 216],
+            cv_net: [5; 32],
+            spend_auth_sig: [6; 64],
+        };
+        PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
+            data_contract_id,
+            document_type_name.to_string(),
+            entries,
+            vec![action.clone(), action],
+            0,
+            [7; 32],
+            vec![8; 64],
+            [9; 64],
+            PlatformVersion::latest(),
+        )
+        .unwrap()
+    }
+
+    /// The serialized transition appending to every one of `targets`, each a contract, a type,
+    /// a bucket and its entries.
+    fn serialized_create_for_targets(
+        targets: Vec<(Identifier, &str, u16, Vec<BinaryData>)>,
+    ) -> Vec<u8> {
+        let action = SerializedAction {
+            nullifier: [1; 32],
+            rk: [2; 32],
+            cmx: [3; 32],
+            encrypted_note: vec![4; 216],
+            cv_net: [5; 32],
+            spend_auth_sig: [6; 64],
+        };
+        PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle_with_targets(
+            targets
+                .into_iter()
+                .map(|(data_contract_id, document_type_name, bucket, entries)| {
+                    PrivateDocumentEntriesTarget {
+                        data_contract_id,
+                        document_type_name: document_type_name.to_string(),
+                        bucket,
+                        entries,
+                    }
+                })
+                .collect(),
+            vec![action.clone(), action],
+            0,
+            [7; 32],
+            vec![8; 64],
+            [9; 64],
+            PlatformVersion::latest(),
+        )
+        .expect("a version 1 type 29 transition")
+        .serialize_to_bytes()
+        .expect("the transition serializes")
+    }
+
+    fn redrive(st_bytes: Vec<u8>) -> PendingRedrive {
+        PendingRedrive {
+            activity_id: [1; 32],
+            anchor: [7; 32],
+            nullifiers: vec![[1; 32]],
+            st_bytes,
+            attempts: 0,
+            identity_nonce_finalized: false,
+            identity_user_abandoned: false,
+            spend_context: None,
+            anchor_height: None,
+        }
+    }
+
+    #[test]
+    fn should_load_the_bundled_dashpay_contract_under_its_published_id() {
+        assert_eq!(
+            dashpay_contract().expect("bundled DashPay").id(),
+            SystemDataContract::Dashpay.id()
+        );
+    }
+
+    #[test]
+    fn should_read_dashpays_private_contact_requests_from_unconfirmed_spends() {
+        let dashpay_id = dashpay_contract().unwrap().id();
+        let entry = |byte: u8| BinaryData::new(vec![byte; 589]);
+        let serialized = |transition: StateTransition| transition.serialize_to_bytes().unwrap();
+        let redrives = [
+            redrive(serialized(private_document_create(
+                dashpay_id,
+                PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+                vec![entry(1), entry(2)],
+            ))),
+            redrive(serialized(private_document_create(
+                Identifier::new([4; 32]),
+                PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+                vec![entry(3)],
+            ))),
+            redrive(serialized(private_document_create(
+                dashpay_id,
+                "privateNote",
+                vec![entry(4)],
+            ))),
+            redrive(vec![0xFF; 16]),
+            redrive(serialized(private_document_create(
+                dashpay_id,
+                PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+                vec![entry(5)],
+            ))),
+        ];
+        assert_eq!(
+            private_contact_request_redrive_entries(&redrives, dashpay_id),
+            vec![entry(1), entry(2), entry(5)]
+        );
+        assert_eq!(
+            private_contact_request_redrive_entries(&[] as &[PendingRedrive], dashpay_id),
+            Vec::<BinaryData>::new()
+        );
+    }
+
+    /// A transition may append to several stores. Each reader takes the entries of its own type
+    /// wherever its targets stand in the list, those of several buckets included, and none of
+    /// the others'.
+    #[test]
+    fn should_read_each_types_entries_from_a_spend_appending_to_several_stores() {
+        let dashpay_id = dashpay_contract().unwrap().id();
+        let request = |byte: u8| BinaryData::new(vec![byte; 589]);
+        let exchange = |byte: u8| BinaryData::new(vec![byte; 1_371]);
+        let redrives = [
+            // The exchanges stand after another contract's target, and around DashPay's
+            redrive(serialized_create_for_targets(vec![
+                (
+                    Identifier::new([4; 32]),
+                    KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+                    0x11,
+                    vec![exchange(1)],
+                ),
+                (
+                    key_exchange_contract::ID,
+                    KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+                    0x6C,
+                    vec![exchange(2)],
+                ),
+                (
+                    dashpay_id,
+                    PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+                    0,
+                    vec![request(3), request(4)],
+                ),
+                (
+                    key_exchange_contract::ID,
+                    KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+                    0xFF,
+                    vec![exchange(5)],
+                ),
+            ])),
+            redrive(serialized_create_for_targets(vec![
+                (dashpay_id, "privateNote", 0, vec![request(6)]),
+                (
+                    dashpay_id,
+                    PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+                    0,
+                    vec![request(7)],
+                ),
+            ])),
+        ];
+        assert_eq!(
+            key_exchange_redrive_entries(redrives.iter().map(|redrive| (3, redrive)))
+                .expect("every record reads"),
+            vec![(0x6C, vec![2; 1_371]), (0xFF, vec![5; 1_371])]
+        );
+        assert_eq!(
+            private_contact_request_redrive_entries(&redrives, dashpay_id),
+            vec![request(3), request(4), request(7)]
+        );
+
+        // A bucket the type does not have may name an exchange nothing here can read, also
+        // behind a target that reads
+        let past_the_buckets = redrive(serialized_create_for_targets(vec![
+            (
+                key_exchange_contract::ID,
+                KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+                0x6C,
+                vec![exchange(1)],
+            ),
+            (
+                key_exchange_contract::ID,
+                KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+                256,
+                vec![exchange(2)],
+            ),
+        ]));
+        assert!(matches!(
+            key_exchange_redrive_entries([(3, &past_the_buckets)]),
+            Err(PlatformWalletError::ShieldedRecoveryCorrupted {
+                account_index: Some(3),
+                ..
+            })
+        ));
+    }
+
+    /// Only the entries of type 29 transitions to the key exchange contract's
+    /// `keyExchange` type are read, each with the bucket its transition names:
+    /// not another contract's and not another type's. A version 0 transition
+    /// names bucket 0. A saved transition that does not decode may be an
+    /// exchange nothing can read, so it fails the read, with the account its
+    /// spend is from, instead of being passed over.
+    #[test]
+    fn should_read_key_exchanges_with_their_buckets_from_unconfirmed_spends() {
+        let entry = |byte: u8| BinaryData::new(vec![byte; 1_371]);
+        let serialized = |transition: StateTransition| {
+            transition
+                .serialize_to_bytes()
+                .expect("the transition serializes")
+        };
+        let action = SerializedAction {
+            nullifier: [1; 32],
+            rk: [2; 32],
+            cmx: [3; 32],
+            encrypted_note: vec![4; 216],
+            cv_net: [5; 32],
+            spend_auth_sig: [6; 64],
+        };
+        let in_bucket = |contract: Identifier, bucket: u16, entries: Vec<BinaryData>| {
+            PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle_with_targets(
+                vec![PrivateDocumentEntriesTarget {
+                    data_contract_id: contract,
+                    document_type_name: KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
+                    bucket,
+                    entries,
+                }],
+                vec![action.clone(), action.clone()],
+                0,
+                [7; 32],
+                vec![8; 64],
+                [9; 64],
+                PlatformVersion::latest(),
+            )
+            .expect("a version 1 type 29 transition")
+        };
+        let redrives = [
+            redrive(serialized(in_bucket(
+                key_exchange_contract::ID,
+                0x6C,
+                vec![entry(1)],
+            ))),
+            redrive(serialized(in_bucket(
+                Identifier::new([4; 32]),
+                0x6C,
+                vec![entry(2)],
+            ))),
+            redrive(serialized(private_document_create(
+                key_exchange_contract::ID,
+                "privateNote",
+                vec![entry(3)],
+            ))),
+            redrive(serialized(private_document_create(
+                key_exchange_contract::ID,
+                KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+                vec![entry(4)],
+            ))),
+            redrive(serialized(in_bucket(
+                key_exchange_contract::ID,
+                0xFF,
+                vec![entry(5)],
+            ))),
+        ];
+        let saved = |redrives: &'_ [PendingRedrive]| {
+            key_exchange_redrive_entries(redrives.iter().map(|redrive| (3, redrive)))
+        };
+        assert_eq!(
+            saved(&redrives).expect("every record reads"),
+            vec![
+                (0x6C, vec![1; 1_371]),
+                (0, vec![4; 1_371]),
+                (0xFF, vec![5; 1_371])
+            ]
+        );
+        assert_eq!(saved(&[]).expect("no record"), Vec::<(u8, Vec<u8>)>::new());
+
+        // One record does not decode: nothing is read out, and nothing is sent
+        let mut damaged = redrives.to_vec();
+        damaged.insert(1, redrive(vec![0xFF; 16]));
+        let refused = saved(&damaged).expect_err("a record that may be an exchange is unread");
+        assert!(
+            matches!(
+                refused,
+                PlatformWalletError::ShieldedRecoveryCorrupted {
+                    account_index: Some(3),
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
+        assert!(!refused.is_retryable());
+    }
+}
+
+#[cfg(all(test, feature = "shielded"))]
+mod private_contact_request_payment_tests;
+
 #[cfg(all(test, feature = "shielded"))]
 mod check_recipient_hrp_tests {
     use super::*;
@@ -2387,9 +2696,6 @@ mod check_recipient_hrp_tests {
 
     #[test]
     fn devnet_address_into_devnet_wallet_is_accepted() {
-        // A devnet `tdash1…` recipient must be
-        // accepted by a devnet wallet (not mis-rejected as
-        // Testnet).
         let addr = recipient(dashcore::Network::Devnet);
         assert!(addr.starts_with("tdash1"));
         assert!(check_recipient_hrp(&addr, dashcore::Network::Devnet).is_ok());
@@ -2403,8 +2709,6 @@ mod check_recipient_hrp_tests {
 
     #[test]
     fn tdash_address_crosses_the_tdash_shared_networks() {
-        // `tdash` is shared, so a testnet-encoded address is accepted by a
-        // devnet/regtest wallet and vice versa.
         let testnet_addr = recipient(dashcore::Network::Testnet);
         assert!(check_recipient_hrp(&testnet_addr, dashcore::Network::Devnet).is_ok());
         assert!(check_recipient_hrp(&testnet_addr, dashcore::Network::Regtest).is_ok());
@@ -2417,20 +2721,16 @@ mod check_recipient_hrp_tests {
         let addr = recipient(dashcore::Network::Mainnet);
         assert!(addr.starts_with("dash1"));
         let err = check_recipient_hrp(&addr, dashcore::Network::Testnet).unwrap_err();
-        assert!(
-            matches!(&err, PlatformWalletError::ShieldedBuildError(m) if m.contains("network mismatch")),
-            "unexpected error: {err:?}"
-        );
+        std::assert_matches!(&err, PlatformWalletError::ShieldedBuildError(m) if m.contains("network mismatch"),
+            "unexpected error: {err:?}");
     }
 
     #[test]
     fn mainnet_address_into_devnet_wallet_is_rejected() {
         let addr = recipient(dashcore::Network::Mainnet);
         let err = check_recipient_hrp(&addr, dashcore::Network::Devnet).unwrap_err();
-        assert!(
-            matches!(&err, PlatformWalletError::ShieldedBuildError(m) if m.contains("network mismatch")),
-            "unexpected error: {err:?}"
-        );
+        std::assert_matches!(&err, PlatformWalletError::ShieldedBuildError(m) if m.contains("network mismatch"),
+            "unexpected error: {err:?}");
     }
 
     #[test]
@@ -2441,332 +2741,31 @@ mod check_recipient_hrp_tests {
 
     #[test]
     fn non_platform_hrp_reports_not_a_platform_address() {
-        // A valid Bitcoin bech32 SegWit address has HRP "bc", which decodes fine
-        // but is not a platform HRP — so classification rejects it cleanly.
         let err = check_recipient_hrp(
             "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
             dashcore::Network::Testnet,
         )
         .unwrap_err();
-        assert!(
-            matches!(&err, PlatformWalletError::ShieldedBuildError(m) if m.contains("not a platform address")),
-            "unexpected error: {err:?}"
-        );
+        std::assert_matches!(&err, PlatformWalletError::ShieldedBuildError(m) if m.contains("not a platform address"),
+            "unexpected error: {err:?}");
     }
 
     #[test]
     fn missing_separator_errors_without_panic() {
         let err = check_recipient_hrp("nodelimiterhere", dashcore::Network::Testnet).unwrap_err();
-        // bech32::decode emits "parsing failed" for strings without the separator
-        assert!(
-            matches!(&err, PlatformWalletError::ShieldedBuildError(m)
-                if m.contains("invalid platform address")),
-            "unexpected error: {err:?}"
-        );
+        std::assert_matches!(&err, PlatformWalletError::ShieldedBuildError(m)
+                if m.contains("invalid platform address"),
+            "unexpected error: {err:?}");
     }
 
     #[test]
     fn empty_recipient_errors_without_panic() {
         let err = check_recipient_hrp("", dashcore::Network::Testnet).unwrap_err();
-        assert!(
-            matches!(&err, PlatformWalletError::ShieldedBuildError(m)
-                if m.contains("invalid platform address")),
-            "unexpected error: {err:?}"
-        );
+        std::assert_matches!(&err, PlatformWalletError::ShieldedBuildError(m)
+                if m.contains("invalid platform address"),
+            "unexpected error: {err:?}");
     }
 }
 
 #[cfg(all(test, feature = "shielded"))]
-mod shield_input_selection_tests {
-    use super::*;
-    use dpp::address_funds::PlatformAddress;
-    use dpp::version::LATEST_PLATFORM_VERSION;
-
-    fn reserve() -> Credits {
-        shield_fee_reserve_credits(LATEST_PLATFORM_VERSION)
-            .expect("latest shield fee reserve must be computable")
-    }
-
-    fn addr(b: u8) -> PlatformAddress {
-        PlatformAddress::P2pkh([b; 20])
-    }
-
-    fn indexed_addr(index: usize) -> PlatformAddress {
-        let encoded = index.to_be_bytes();
-        let mut hash = [0u8; 20];
-        hash[20 - encoded.len()..].copy_from_slice(&encoded);
-        PlatformAddress::P2pkh(hash)
-    }
-
-    fn min_input_amount() -> Credits {
-        LATEST_PLATFORM_VERSION
-            .dpp
-            .state_transitions
-            .address_funds
-            .min_input_amount
-    }
-
-    fn max_address_inputs() -> usize {
-        usize::from(
-            LATEST_PLATFORM_VERSION
-                .dpp
-                .state_transitions
-                .max_address_inputs,
-        )
-    }
-
-    fn plan(
-        candidates: Vec<(PlatformAddress, Credits)>,
-    ) -> Result<ShieldedShieldInputPlan, PlatformWalletError> {
-        plan_shield_inputs(
-            candidates,
-            reserve(),
-            min_input_amount(),
-            max_address_inputs(),
-        )
-    }
-
-    #[test]
-    fn skips_leading_dust_address_below_reserve() {
-        // addr(1) sorts first but is dust (== reserve, not > reserve);
-        // addr(2) must become input 0.
-        let candidates = vec![(addr(1), reserve()), (addr(2), 5 * reserve())];
-        let plan = plan(candidates).unwrap();
-        let chosen = plan.select_inputs(2 * reserve()).unwrap();
-        assert!(
-            !chosen.contains_key(&addr(1)),
-            "dust leading address must be skipped"
-        );
-        assert_eq!(chosen.get(&addr(2)), Some(&(2 * reserve())));
-    }
-
-    #[test]
-    fn balance_exactly_at_reserve_is_not_viable_input_0() {
-        // Strict `> reserve`: a sole address holding exactly the reserve
-        // cannot be input 0.
-        let candidates = vec![(addr(1), reserve())];
-        let plan = plan(candidates).unwrap();
-        assert_eq!(
-            plan.preflight,
-            ShieldedShieldPreflight {
-                can_shield: false,
-                account_balance_credits: reserve(),
-                usable_balance_credits: 0,
-                fee_reserve_credits: reserve(),
-                max_shieldable_credits: 0,
-                reason: plan.preflight.reason.clone(),
-            }
-        );
-        assert!(plan.preflight.reason.is_some());
-        let err = plan.select_inputs(1).unwrap_err();
-        assert!(matches!(
-            err,
-            PlatformWalletError::PlatformShieldCapacityExceeded { available, required }
-                if available == reserve() && required == 1 + reserve()
-        ));
-    }
-
-    #[test]
-    fn amount_equal_to_total_minus_reserve_claims_exactly_amount() {
-        // Single address holding exactly amount + reserve: claim ==
-        // amount, leaving the full reserve for DeductFromInput(0).
-        let amount = 3 * reserve();
-        let candidates = vec![(addr(1), amount + reserve())];
-        let plan = plan(candidates).unwrap();
-        assert_eq!(plan.preflight.max_shieldable_credits, amount);
-        let chosen = plan.select_inputs(amount).unwrap();
-        assert_eq!(chosen.len(), 1);
-        assert_eq!(chosen.get(&addr(1)), Some(&amount));
-    }
-
-    #[test]
-    fn accumulates_across_inputs_reserving_only_on_input_0() {
-        let amount = 5 * reserve();
-        // input 0 (addr 1) holds 2*reserve → contributes reserve after
-        // its headroom; addr 2 covers the rest.
-        let candidates = vec![(addr(1), 2 * reserve()), (addr(2), 5 * reserve())];
-        let plan = plan(candidates).unwrap();
-        let chosen = plan.select_inputs(amount).unwrap();
-        assert_eq!(chosen.get(&addr(1)), Some(&reserve()));
-        assert_eq!(chosen.get(&addr(2)), Some(&(4 * reserve())));
-        assert_eq!(chosen.values().sum::<u64>(), amount);
-    }
-
-    #[test]
-    fn insufficient_usable_balance_errors() {
-        // Needs amount + reserve = 5*reserve, only 2*reserve available.
-        let candidates = vec![(addr(1), 2 * reserve())];
-        let plan = plan(candidates).unwrap();
-        let err = plan.select_inputs(4 * reserve()).unwrap_err();
-        assert!(matches!(
-            err,
-            PlatformWalletError::PlatformShieldCapacityExceeded { .. }
-        ));
-    }
-
-    #[test]
-    fn regression_reports_max_from_usable_suffix_not_total_account_balance() {
-        // Account snapshot whose leading address cannot pay the fee, so
-        // capacity must come from the usable suffix, not the account total.
-        // The leading balance is derived from the reserve — one credit below
-        // the strict `> reserve` viability threshold, the largest balance that
-        // must still be rejected as input 0 — so the shape holds whatever the
-        // versioned fee schedule does next.
-        let dust = reserve() - 1;
-        let usable = 3_623_849_220;
-        let candidates = vec![
-            (addr(1), dust),
-            (addr(2), 2_000_000_000),
-            (addr(3), 1_623_849_220),
-        ];
-        let plan = plan(candidates).unwrap();
-        let expected_max = usable - reserve();
-
-        assert_eq!(plan.preflight.account_balance_credits, dust + usable);
-        assert_eq!(plan.preflight.usable_balance_credits, usable);
-        assert_eq!(plan.preflight.fee_reserve_credits, reserve());
-        assert_eq!(plan.preflight.max_shieldable_credits, expected_max);
-        assert!(plan.preflight.can_shield);
-        assert_eq!(plan.preflight.reason, None);
-
-        let chosen = plan.select_inputs(expected_max).unwrap();
-        assert!(!chosen.contains_key(&addr(1)));
-        assert_eq!(chosen.values().sum::<u64>(), expected_max);
-
-        // `available` reports the usable suffix, never the account total —
-        // the whole point of the regression.
-        let err = plan.select_inputs(expected_max + 1).unwrap_err();
-        assert!(matches!(
-            err,
-            PlatformWalletError::PlatformShieldCapacityExceeded { available, required }
-                if available == usable && required == usable + 1
-        ));
-    }
-
-    #[test]
-    fn no_viable_address_is_a_normal_zero_capacity_preflight() {
-        // Both addresses are funded but neither strictly exceeds the reserve,
-        // so no address can serve as the fee-paying input 0.
-        let below_reserve = reserve() / 2;
-        let plan = plan(vec![(addr(2), below_reserve), (addr(1), reserve())]).unwrap();
-
-        assert!(!plan.preflight.can_shield);
-        assert_eq!(
-            plan.preflight.account_balance_credits,
-            reserve() + below_reserve
-        );
-        assert_eq!(plan.preflight.usable_balance_credits, 0);
-        assert_eq!(plan.preflight.max_shieldable_credits, 0);
-        assert!(plan
-            .preflight
-            .reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("Platform payment account")));
-    }
-
-    #[test]
-    fn planner_sorts_lexicographically_and_reserves_only_on_input_zero() {
-        let below_reserve = reserve() / 2;
-        let plan = plan(vec![
-            (addr(3), 2 * reserve()),
-            (addr(1), below_reserve),
-            (addr(2), 2 * reserve()),
-        ])
-        .unwrap();
-
-        assert_eq!(
-            plan.preflight.account_balance_credits,
-            4 * reserve() + below_reserve
-        );
-        assert_eq!(plan.preflight.usable_balance_credits, 4 * reserve());
-        assert_eq!(plan.preflight.max_shieldable_credits, 3 * reserve());
-        let chosen = plan.select_inputs(2 * reserve()).unwrap();
-        assert_eq!(chosen.get(&addr(2)), Some(&reserve()));
-        assert_eq!(chosen.get(&addr(3)), Some(&reserve()));
-        assert!(!chosen.contains_key(&addr(1)));
-    }
-
-    #[test]
-    fn planner_rejects_credit_sum_overflow() {
-        let err = plan(vec![(addr(1), u64::MAX), (addr(2), 1)]).unwrap_err();
-        assert!(matches!(err, PlatformWalletError::InputSumOverflow));
-    }
-
-    #[test]
-    fn versioned_input_cap_excludes_max_plus_one_candidate_from_capacity_and_selection() {
-        let max_inputs = max_address_inputs();
-        assert!(max_inputs > 0, "latest protocol must permit shield inputs");
-
-        let candidates = (1..=max_inputs + 1)
-            .map(|index| (indexed_addr(index), 2 * reserve()))
-            .collect();
-        let plan = plan(candidates).unwrap();
-        let expected_account_balance = (max_inputs as u64 + 1) * 2 * reserve();
-        let expected_usable_balance = max_inputs as u64 * 2 * reserve();
-        let expected_max = expected_usable_balance - reserve();
-
-        assert_eq!(
-            plan.preflight.account_balance_credits,
-            expected_account_balance
-        );
-        assert_eq!(
-            plan.preflight.usable_balance_credits,
-            expected_usable_balance
-        );
-        assert_eq!(plan.preflight.max_shieldable_credits, expected_max);
-        assert_eq!(plan.usable_candidates.len(), max_inputs);
-
-        let selected = plan.select_inputs(expected_max).unwrap();
-        assert_eq!(selected.len(), max_inputs);
-        assert!(!selected.contains_key(&indexed_addr(max_inputs + 1)));
-
-        let err = plan.select_inputs(expected_max + 1).unwrap_err();
-        assert!(matches!(
-            err,
-            PlatformWalletError::PlatformShieldCapacityExceeded { available, required }
-                if available == expected_usable_balance
-                    && required == expected_usable_balance + 1
-        ));
-    }
-
-    #[test]
-    fn excludes_later_address_below_versioned_minimum_from_max() {
-        let dust = min_input_amount() - 1;
-        let plan = plan(vec![(addr(1), 2 * reserve()), (addr(2), dust)]).unwrap();
-
-        assert_eq!(plan.preflight.account_balance_credits, 2 * reserve() + dust);
-        assert_eq!(plan.preflight.usable_balance_credits, 2 * reserve());
-        assert_eq!(plan.preflight.max_shieldable_credits, reserve());
-        let chosen = plan.select_inputs(reserve()).unwrap();
-        assert_eq!(chosen.len(), 1);
-        assert_eq!(chosen.get(&addr(1)), Some(&reserve()));
-        assert!(!chosen.contains_key(&addr(2)));
-
-        let err = plan.select_inputs(reserve() + 1).unwrap_err();
-        assert!(matches!(
-            err,
-            PlatformWalletError::PlatformShieldCapacityExceeded { available, required }
-                if available == 2 * reserve() && required == 2 * reserve() + 1
-        ));
-    }
-
-    #[test]
-    fn lifts_non_first_greedy_tail_to_versioned_minimum() {
-        let minimum = min_input_amount();
-        let plan = plan(vec![
-            (addr(1), 2 * reserve()),
-            (addr(2), minimum.saturating_mul(2)),
-        ])
-        .unwrap();
-
-        let amount = reserve() + 1;
-        let chosen = plan.select_inputs(amount).unwrap();
-        assert_eq!(chosen.get(&addr(1)), Some(&reserve()));
-        assert_eq!(chosen.get(&addr(2)), Some(&minimum));
-        assert_eq!(chosen.values().sum::<u64>(), amount + minimum - 1);
-        assert!(chosen
-            .iter()
-            .skip(1)
-            .all(|(_, requested)| *requested >= minimum));
-    }
-}
+mod shield_input_selection_tests;

@@ -5,10 +5,16 @@
 mod common;
 
 use common::ScriptedRequest;
+use dapi_grpc::platform::v0::get_addresses_public_keys_request::{
+    self, GetAddressesPublicKeysRequestV0,
+};
 use dapi_grpc::platform::v0::get_data_contracts_request::{self, GetDataContractsRequestV0};
-use dapi_grpc::platform::v0::GetDataContractsRequest;
+use dapi_grpc::platform::v0::{
+    BroadcastStateTransitionRequest, GetAddressesPublicKeysRequest, GetDataContractsRequest,
+    GetEpochsInfoRequest, GetIdentityKeysRequest, GetStatusRequest,
+};
 use dapi_grpc::tonic::{Code, Status};
-use rs_dapi_client::transport::{TransportError, TransportRequest};
+use rs_dapi_client::transport::{older_query_version_refusal, TransportError, TransportRequest};
 use rs_dapi_client::{
     Address, AddressList, CanRetry, DapiClient, DapiClientError, DapiRequestExecutor,
     RequestSettings,
@@ -60,6 +66,13 @@ async fn assert_refused_by_one_node_without_a_ban(status: Status) {
         !client.address_list().is_banned(&refusing_node),
         "{message}: the refusing node must not be banned"
     );
+    assert!(
+        client
+            .address_list()
+            .get_live_addresses()
+            .contains(&refusing_node),
+        "{message}: the refusing node must stay reachable"
+    );
 }
 
 #[tokio::test]
@@ -90,6 +103,59 @@ async fn should_neither_ban_nor_retry_an_older_node_that_refuses_the_request() {
         ),
     ] {
         assert_refused_by_one_node_without_a_ban(status).await;
+    }
+}
+
+/// A node that has dropped a query version is in step with a network that moved past it,
+/// as a node at protocol 15 is when it refuses history request V0. It must stay reachable,
+/// so the caller can ask it for the network's version and send the newer request.
+#[tokio::test]
+async fn should_neither_ban_nor_retry_a_node_that_refuses_an_older_query_version() {
+    assert_refused_by_one_node_without_a_ban(Status::unknown(
+        "unsupported version for query: document_history, currently supporting versions 1 to \
+         1 on platform protocol 15, given 0",
+    ))
+    .await;
+}
+
+/// A node that does not serve a newer query version yet is behind the network: another
+/// node may serve it.
+#[test]
+fn should_retry_elsewhere_when_a_node_refuses_a_newer_query_version() {
+    assert!(Status::unknown(
+        "unsupported version for query: document_history, currently supporting versions 0 to \
+         0 on platform protocol 14, given 1",
+    )
+    .can_retry());
+}
+
+/// Only the whole message Drive writes is read as that refusal: one that resembles it says
+/// nothing about the network, and the request moves to the next node.
+#[test]
+fn should_retry_elsewhere_for_a_message_that_only_resembles_the_refusal() {
+    let refusal = "unsupported version for query: document_history, currently supporting \
+                   versions 1 to 1 on platform protocol 15, given 0";
+    assert!(older_query_version_refusal(&Status::unknown(refusal)).is_some());
+    for status in [
+        Status::unknown("unsupported version for query: document_history"),
+        Status::unknown(format!("storage: {refusal}")),
+        Status::internal(refusal),
+        Status::unknown(
+            "unsupported version for query: document_history, currently supporting versions 1 \
+             to 1, given 0",
+        ),
+        Status::unknown(
+            "unsupported version for query: document_history, currently supporting versions 2 \
+             to 1 on platform protocol 15, given 0",
+        ),
+        Status::unknown(
+            "unsupported version for query: , currently supporting versions 1 to 1 on platform \
+             protocol 15, given 0",
+        ),
+        Status::unknown(format!("{refusal} or so")),
+    ] {
+        assert!(older_query_version_refusal(&status).is_none(), "{status}");
+        assert!(status.can_retry(), "{status}");
     }
 }
 
@@ -160,6 +226,109 @@ async fn should_refuse_a_request_that_names_nothing_without_sending_it() {
         .all(|info| !info.banned));
 }
 
+/// A request that lacks its version, as a default-constructed one does, is refused without a
+/// node. The node that serves queries cannot tell it from a version newer than its own, and
+/// answers with a status that gets it banned and the request sent to the next node.
+#[tokio::test]
+async fn should_refuse_a_request_without_a_version_without_sending_it() {
+    async fn assert_refused<R>(request: R)
+    where
+        R: TransportRequest,
+    {
+        let method = request.method_name();
+        let client = DapiClient::new(two_nodes(), RequestSettings::default());
+
+        let error = client
+            .execute(request, banning())
+            .await
+            .expect_err("a request without a version is refused");
+
+        assert_eq!(error.retries, 0, "{method}");
+        assert!(error.address.is_none(), "{method}: no node was asked");
+        assert!(!error.can_retry(), "{method}: the refusal is final");
+        match error.inner {
+            DapiClientError::Transport(TransportError::Grpc(status)) => {
+                assert_eq!(status.code(), Code::InvalidArgument, "{method}");
+                assert_eq!(status.message(), "missing request version", "{method}");
+            }
+            other => panic!("{method}: expected an INVALID_ARGUMENT status, got {other:?}"),
+        }
+        assert_eq!(
+            client.address_list().get_live_addresses().len(),
+            2,
+            "{method}: both nodes must stay reachable"
+        );
+        assert!(
+            client
+                .address_list()
+                .ban_info()
+                .iter()
+                .all(|info| !info.banned),
+            "{method}: no node is banned"
+        );
+    }
+
+    assert_refused(GetAddressesPublicKeysRequest::default()).await;
+    assert_refused(GetDataContractsRequest { version: None }).await;
+    assert_refused(GetIdentityKeysRequest::default()).await;
+    assert_refused(GetEpochsInfoRequest::default()).await;
+}
+
+/// What the local refusal replaces: the status the node that serves queries answers a
+/// request without a version with stays retryable, because a request that node cannot decode
+/// may carry a version a newer node serves. A node that answers it is banned, and the request
+/// goes on to the next.
+#[tokio::test]
+async fn should_ban_each_node_that_answers_a_request_it_cannot_decode() {
+    let request = ScriptedRequest::new(|_uri| {
+        Err(TransportError::Grpc(Status::unknown(
+            "could not decode addresses public keys query",
+        )))
+    });
+    let client = DapiClient::new(two_nodes(), RequestSettings::default());
+
+    let error = client
+        .execute(request.clone(), banning())
+        .await
+        .expect_err("no node decodes the request");
+
+    assert_eq!(
+        request.hit_uris.lock().unwrap().len(),
+        2,
+        "the request is sent on to the second node"
+    );
+    assert!(
+        matches!(error.inner, DapiClientError::NoAvailableAddressesToRetry(_)),
+        "expected both nodes used up, got {:?}",
+        error.inner
+    );
+    assert!(client.address_list().get_live_addresses().is_empty());
+    assert!(client
+        .address_list()
+        .ban_info()
+        .iter()
+        .all(|info| info.banned));
+}
+
+/// A request lacks its version only when its message declares one and none is set. A status
+/// request is sent without one: version 0 has no fields, and nodes answer either way. A
+/// broadcast request's message declares no version.
+#[test]
+fn should_lack_a_version_only_when_a_declared_version_is_not_set() {
+    assert!(GetDataContractsRequest { version: None }.lacks_version());
+    assert!(!GetDataContractsRequest {
+        version: Some(get_data_contracts_request::Version::V0(
+            GetDataContractsRequestV0 {
+                ids: vec![],
+                prove: false,
+            },
+        )),
+    }
+    .lacks_version());
+    assert!(!GetStatusRequest::default().lacks_version());
+    assert!(!BroadcastStateTransitionRequest::default().lacks_version());
+}
+
 /// Without a proof, nodes answer an empty list with an empty result, so only a proof of
 /// nothing is refused.
 #[test]
@@ -180,4 +349,30 @@ fn should_name_nothing_only_for_a_proof_of_an_empty_list() {
         GetDataContractsRequest { version: None }.names_nothing(),
         None
     );
+}
+
+/// A request can declare both what makes it name nothing and the protocol version every node
+/// serves it from: a request for stored address public keys names nothing when it asks a proof
+/// of no address, and only nodes from protocol version 16 know its method.
+#[test]
+fn should_declare_both_an_empty_proof_and_the_protocol_version_of_a_public_keys_request() {
+    let public_keys = |addresses: Vec<Vec<u8>>, prove: bool| GetAddressesPublicKeysRequest {
+        version: Some(get_addresses_public_keys_request::Version::V0(
+            GetAddressesPublicKeysRequestV0 { addresses, prove },
+        )),
+    };
+    let address = || vec![vec![2; 33]];
+
+    assert_eq!(
+        public_keys(vec![], true).names_nothing(),
+        Some("addresses must contain at least one address when requesting a proof")
+    );
+    assert_eq!(public_keys(vec![], false).names_nothing(), None);
+    assert_eq!(public_keys(address(), true).names_nothing(), None);
+    for prove in [false, true] {
+        assert_eq!(
+            public_keys(address(), prove).needs_protocol_version(),
+            Some(16)
+        );
+    }
 }

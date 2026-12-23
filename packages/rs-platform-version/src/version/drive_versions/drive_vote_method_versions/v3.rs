@@ -1,7 +1,8 @@
 use crate::version::drive_versions::drive_vote_method_versions::{
     DriveVoteCleanupMethodVersions, DriveVoteContestedResourceInsertMethodVersions,
-    DriveVoteFetchMethodVersions, DriveVoteInsertMethodVersions, DriveVoteMethodVersions,
-    DriveVoteSetupMethodVersions, DriveVoteStorageFormMethodVersions, DriveVoteYesNoMethodVersions,
+    DriveVoteEmergencySwitchMethodVersions, DriveVoteFetchMethodVersions,
+    DriveVoteInsertMethodVersions, DriveVoteMethodVersions, DriveVoteSetupMethodVersions,
+    DriveVoteStorageFormMethodVersions, DriveVoteYesNoMethodVersions,
 };
 
 /// Drive vote methods for protocol v14+.
@@ -44,6 +45,7 @@ pub const DRIVE_VOTE_METHOD_VERSIONS_V3: DriveVoteMethodVersions = DriveVoteMeth
         fetch_contested_document_vote_poll_stored_info: 0,
         fetch_identity_contested_resource_vote: 0,
         fetch_contested_document_vote_poll_contender_count: 0,
+        fetch_contest_opening_protocol_version: None,
     },
     yes_no: DriveVoteYesNoMethodVersions {
         open_yes_no_vote_poll: None,
@@ -56,5 +58,15 @@ pub const DRIVE_VOTE_METHOD_VERSIONS_V3: DriveVoteMethodVersions = DriveVoteMeth
         fetch_yes_no_vote_poll_state: None,
         remove_yes_no_vote_poll_votes_operations: None,
         remove_yes_no_vote_references_given_by_identity: None,
+    },
+    emergency_switch: DriveVoteEmergencySwitchMethodVersions {
+        register_emergency_switch_flip: None,
+        fetch_emergency_switch_flip: None,
+        fetch_emergency_switch_flips: None,
+        prove_emergency_switch_flips: None,
+        fetch_emergency_switch_statuses: None,
+        prove_emergency_switch_statuses: None,
+        store_emergency_switch_status: None,
+        remove_emergency_switch_flips_given_by_identities: None,
     },
 };

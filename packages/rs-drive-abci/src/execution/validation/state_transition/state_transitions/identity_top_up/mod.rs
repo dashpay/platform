@@ -13,12 +13,16 @@ use drive::state_transition_action::StateTransitionAction;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::validation::state_transition::authorization::{
+    AssetLockSignatureAuthorization, AssetLockSigningMessage,
+};
 
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
 
 use crate::execution::validation::state_transition::identity_top_up::structure::v0::IdentityTopUpStateTransitionStructureValidationV0;
 use crate::execution::validation::state_transition::identity_top_up::transform_into_action::v0::IdentityTopUpStateTransitionStateValidationV0;
+use crate::execution::validation::state_transition::identity_top_up::transform_into_action::v1::IdentityTopUpStateTransitionTransformIntoActionV1;
 
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
 
@@ -27,11 +31,13 @@ use crate::platform_types::platform_state::PlatformStateV0Methods;
 
 /// A trait to transform into a top up action
 pub trait StateTransitionIdentityTopUpTransitionActionTransformer {
-    /// Transform into a top up action
+    /// Transform into a top up action. `authorization` verifies the asset lock signature from
+    /// generation 1; generation 0 verifies the signature the transition carries.
     fn transform_into_action_for_identity_top_up_transition<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
-        signable_bytes: Vec<u8>,
+        signable_bytes: impl Into<AssetLockSigningMessage>,
+        authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
         execution_context: &mut StateTransitionExecutionContext,
         tx: TransactionArg,
@@ -42,7 +48,8 @@ impl StateTransitionIdentityTopUpTransitionActionTransformer for IdentityTopUpTr
     fn transform_into_action_for_identity_top_up_transition<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
-        signable_bytes: Vec<u8>,
+        signable_bytes: impl Into<AssetLockSigningMessage>,
+        authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
         execution_context: &mut StateTransitionExecutionContext,
         tx: TransactionArg,
@@ -56,9 +63,20 @@ impl StateTransitionIdentityTopUpTransitionActionTransformer for IdentityTopUpTr
             .identity_top_up_state_transition
             .transform_into_action
         {
+            // Generation 0 receives only legacy messages. Into wraps the original
+            // Vec and legacy_bytes returns it unchanged, without re-encoding.
             0 => self.transform_into_action_v0(
                 platform,
-                signable_bytes,
+                signable_bytes.into().legacy_bytes()?,
+                validation_mode,
+                execution_context,
+                tx,
+                platform_version,
+            ),
+            1 => self.transform_into_action_v1(
+                platform,
+                signable_bytes.into(),
+                authorization,
                 validation_mode,
                 execution_context,
                 tx,
@@ -66,7 +84,7 @@ impl StateTransitionIdentityTopUpTransitionActionTransformer for IdentityTopUpTr
             ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "identity top up transition: transform_top_up_into_action".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }
@@ -261,7 +279,7 @@ mod tests {
             PlatformVersion::latest().protocol_version,
             // PROTOCOL_VERSION_14: 4,960 credits less, see the protocol version 13 twin
             583880,
-            149993611120,
+            149990499370,
         );
     }
 
@@ -414,6 +432,154 @@ mod tests {
             .expect("expected there to be an identity balance for this identity");
 
         assert_eq!(identity_balance, expected_identity_balance); // about 0.5 Dash starting balance + 1 Dash asset lock top up
+    }
+
+    /// The asset lock's one-time key is checked by recovering the public key, which takes any S
+    /// and either header form. A third party can replace a top-up's signature with its
+    /// high-S twin, or with the twin whose header names an uncompressed key, and change the
+    /// transition's hash. Protocol version 14 accepts each twin, for replay; from protocol
+    /// version 15 a block refuses each unpaid, with the error of a signature that does not
+    /// verify, and leaves the asset lock unused. The signature the key made is accepted at both.
+    #[test]
+    fn should_refuse_an_asset_lock_signature_twin_from_protocol_version_15() {
+        use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
+        use assert_matches::assert_matches;
+        use dpp::consensus::signature::SignatureError;
+        use dpp::consensus::ConsensusError;
+        use dpp::tests::utils::{high_s_twin, uncompressed_header_twin};
+
+        let latest = PlatformVersion::latest().protocol_version;
+        let twins: [(&str, fn(&[u8]) -> Vec<u8>); 2] = [
+            ("high-S twin", high_s_twin),
+            ("uncompressed header twin", uncompressed_header_twin),
+        ];
+        // (protocol version, the twins submitted before the signature itself). The asset lock is
+        // consumed by the first transition a block accepts, so at 14 each twin gets its own
+        // platform, as does the signature.
+        for (protocol_version, submitted) in [
+            (14, &twins[..0]),
+            (14, &twins[..1]),
+            (14, &twins[1..]),
+            (latest, &twins[..]),
+        ] {
+            let platform_version = PlatformVersion::get(protocol_version)
+                .expect("expected platform version for the requested protocol_version");
+            let platform = TestPlatformBuilder::new()
+                .with_initial_protocol_version(protocol_version)
+                .with_config(PlatformConfig {
+                    testing_configs: PlatformTestConfig {
+                        disable_instant_lock_signature_verification: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .build_with_mock_rpc()
+                .set_initial_state_structure();
+            let platform_state = platform.state.load();
+            let mut rng = StdRng::seed_from_u64(567);
+
+            let (master_key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key(
+                0,
+                Some(58),
+                platform_version,
+            )
+            .expect("expected to get key pair");
+            let identity: Identity = IdentityV0 {
+                id: Identifier::random_with_rng(&mut rng),
+                public_keys: BTreeMap::from([(0, master_key)]),
+                balance: 50000000000,
+                revision: 0,
+            }
+            .into();
+            platform
+                .drive
+                .add_new_identity(
+                    identity.clone(),
+                    false,
+                    &BlockInfo::default(),
+                    true,
+                    None,
+                    platform_version,
+                )
+                .expect("expected to add a new identity");
+
+            let (_, pk) = ECDSA_SECP256K1
+                .random_public_and_private_key_data(&mut rng, platform_version)
+                .unwrap();
+            let asset_lock_proof = instant_asset_lock_proof_fixture(
+                Some(PrivateKey::from_byte_array(&pk, Network::Testnet).unwrap()),
+                None,
+            );
+            let signed: StateTransition =
+                IdentityTopUpTransition::try_from_identity_with_private_key(
+                    &identity,
+                    asset_lock_proof,
+                    pk.as_slice(),
+                    0,
+                    platform_version,
+                    None,
+                )
+                .expect("expected an identity top up transition");
+            let signature = signed.signature().expect("signed").to_vec();
+
+            let process = |transition: &StateTransition| {
+                let transaction = platform.drive.grove.start_transaction();
+                let result = platform
+                    .platform
+                    .process_raw_state_transitions(
+                        &[transition.serialize_to_bytes().expect("serializes")],
+                        &platform_state,
+                        &BlockInfo::default(),
+                        &transaction,
+                        platform_version,
+                        false,
+                        None,
+                    )
+                    .expect("expected to process state transition");
+                platform
+                    .drive
+                    .grove
+                    .commit_transaction(transaction)
+                    .unwrap()
+                    .expect("expected to commit");
+                result
+            };
+
+            let mut asset_lock_used = false;
+            for (twin_label, twin) in submitted {
+                let mut malleated = signed.clone();
+                malleated.set_signature(twin(&signature).into());
+                let result = process(&malleated);
+                if protocol_version == 14 {
+                    assert_eq!(
+                        result.valid_count(),
+                        1,
+                        "protocol version 14 accepts the {twin_label}: {:?}",
+                        result.execution_results()
+                    );
+                    asset_lock_used = true;
+                } else {
+                    assert_matches!(
+                        result.execution_results().as_slice(),
+                        [StateTransitionExecutionResult::UnpaidConsensusError(
+                            ConsensusError::SignatureError(SignatureError::BasicECDSAError(_))
+                        )],
+                        "protocol version {protocol_version} refuses the {twin_label}"
+                    );
+                }
+            }
+            if !asset_lock_used {
+                // No twin was accepted, so the asset lock is unused and the signature the key
+                // made still tops up.
+                let result = process(&signed);
+                assert_eq!(
+                    result.valid_count(),
+                    1,
+                    "protocol version {protocol_version} accepts the signature: {:?}",
+                    result.execution_results()
+                );
+            }
+        }
     }
 
     /// Regression for the proposer-side mint accounting: a minting transition (an asset-lock

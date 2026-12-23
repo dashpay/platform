@@ -8,6 +8,7 @@ use crate::types::{
     DashSDKPutSettings, DashSDKResultDataType, DashSDKStateTransitionCreationOptions,
     DashSDKTokenPaymentInfo, DocumentHandle, SDKHandle, SignerHandle,
 };
+use crate::wait_result::{with_wait_result, WaitEvidence};
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, FFIError};
 use dash_sdk::dpp::document::document_methods::DocumentMethodsV0;
 use dash_sdk::dpp::document::{Document, DocumentV0Getters};
@@ -15,7 +16,6 @@ use dash_sdk::dpp::platform_value::string_encoding::Encoding;
 use dash_sdk::dpp::prelude::{Identifier, UserFeeIncrease};
 use dash_sdk::platform::documents::transitions::DocumentPurchaseTransitionBuilder;
 use dash_sdk::platform::IdentityPublicKey;
-use drive_proof_verifier::ContextProvider;
 use std::ffi::CStr;
 use std::os::raw::c_char;
 
@@ -99,25 +99,8 @@ pub unsafe extern "C" fn dash_sdk_document_purchase(
             FFIError::InternalError(format!("Failed to increment document revision: {}", e))
         })?;
 
-        // Get contract from trusted context provider
-        let data_contract = if let Some(ref provider) = wrapper.trusted_provider {
-            let platform_version = wrapper.sdk.version();
-            provider
-                .get_data_contract(&contract_id, platform_version)
-                .map_err(|e| {
-                    FFIError::InternalError(format!("Failed to get contract from context: {}", e))
-                })?
-                .ok_or_else(|| {
-                    FFIError::InternalError(format!(
-                        "Contract {} not found in trusted context",
-                        contract_id_str
-                    ))
-                })?
-        } else {
-            return Err(FFIError::InternalError(
-                "No trusted context provider configured".to_string(),
-            ));
-        };
+        // Get contract from the SDK's context provider
+        let data_contract = wrapper.data_contract(&contract_id)?;
         // Convert FFI types to Rust types
         let token_payment_info_converted = convert_token_payment_info(token_payment_info)?;
         let settings = crate::identity::convert_put_settings(put_settings);
@@ -211,6 +194,77 @@ pub unsafe extern "C" fn dash_sdk_document_purchase_and_wait(
     put_settings: *const DashSDKPutSettings,
     state_transition_creation_options: *const DashSDKStateTransitionCreationOptions,
 ) -> DashSDKResult {
+    document_purchase_and_wait(
+        sdk_handle,
+        document_handle,
+        data_contract_id,
+        document_type_name,
+        price,
+        purchaser_id,
+        identity_public_key_handle,
+        signer_handle,
+        token_payment_info,
+        put_settings,
+        state_transition_creation_options,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_document_purchase_and_wait`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// # Safety
+/// - As for [`dash_sdk_document_purchase_and_wait`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_document_purchase_and_wait_with_wait_result(
+    sdk_handle: *mut SDKHandle,
+    document_handle: *const DocumentHandle,
+    data_contract_id: *const c_char,
+    document_type_name: *const c_char,
+    price: u64,
+    purchaser_id: *const c_char,
+    identity_public_key_handle: *const crate::types::IdentityPublicKeyHandle,
+    signer_handle: *const SignerHandle,
+    token_payment_info: *const DashSDKTokenPaymentInfo,
+    put_settings: *const DashSDKPutSettings,
+    state_transition_creation_options: *const DashSDKStateTransitionCreationOptions,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        document_purchase_and_wait(
+            sdk_handle,
+            document_handle,
+            data_contract_id,
+            document_type_name,
+            price,
+            purchaser_id,
+            identity_public_key_handle,
+            signer_handle,
+            token_payment_info,
+            put_settings,
+            state_transition_creation_options,
+            evidence,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn document_purchase_and_wait(
+    sdk_handle: *mut SDKHandle,
+    document_handle: *const DocumentHandle,
+    data_contract_id: *const c_char,
+    document_type_name: *const c_char,
+    price: u64,
+    purchaser_id: *const c_char,
+    identity_public_key_handle: *const crate::types::IdentityPublicKeyHandle,
+    signer_handle: *const SignerHandle,
+    token_payment_info: *const DashSDKTokenPaymentInfo,
+    put_settings: *const DashSDKPutSettings,
+    state_transition_creation_options: *const DashSDKStateTransitionCreationOptions,
+    evidence: &mut WaitEvidence,
+) -> DashSDKResult {
     // Validate parameters
     if sdk_handle.is_null()
         || document_handle.is_null()
@@ -269,25 +323,8 @@ pub unsafe extern "C" fn dash_sdk_document_purchase_and_wait(
             FFIError::InternalError(format!("Failed to increment document revision: {}", e))
         })?;
 
-        // Get contract from trusted context provider
-        let data_contract = if let Some(ref provider) = wrapper.trusted_provider {
-            let platform_version = wrapper.sdk.version();
-            provider
-                .get_data_contract(&contract_id, platform_version)
-                .map_err(|e| {
-                    FFIError::InternalError(format!("Failed to get contract from context: {}", e))
-                })?
-                .ok_or_else(|| {
-                    FFIError::InternalError(format!(
-                        "Contract {} not found in trusted context",
-                        contract_id_str
-                    ))
-                })?
-        } else {
-            return Err(FFIError::InternalError(
-                "No trusted context provider configured".to_string(),
-            ));
-        };
+        // Get contract from the SDK's context provider
+        let data_contract = wrapper.data_contract(&contract_id)?;
         // Convert FFI types to Rust types
         let token_payment_info_converted = convert_token_payment_info(token_payment_info)?;
         let settings = crate::identity::convert_put_settings(put_settings);
@@ -328,9 +365,10 @@ pub unsafe extern "C" fn dash_sdk_document_purchase_and_wait(
 
         let result = wrapper
             .sdk
-            .document_purchase(builder, identity_public_key, signer)
+            .document_purchase_with_wait_result(builder, identity_public_key, signer)
             .await
             .map_err(|e| FFIError::sdk_call_failed("Failed to purchase document and wait", e))?;
+        let result = evidence.keep(result);
 
         let dash_sdk::platform::documents::transitions::DocumentPurchaseResult::Document(
             purchased_document,
@@ -395,6 +433,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         Box::new(document)
@@ -629,15 +668,15 @@ mod tests {
             )
         };
 
-        // Mock SDK doesn't have trusted provider, so it will fail
+        // The mock SDK's provider serves no contracts, so it fails
         assert!(!result.error.is_null());
         unsafe {
             let error = &*result.error;
             assert_eq!(error.code, DashSDKErrorCode::InternalError);
             let error_msg = CStr::from_ptr(error.message).to_str().unwrap();
             assert!(
-                error_msg.contains("trusted context provider"),
-                "Expected trusted provider error, got: '{}'",
+                error_msg.contains("Failed to get contract from context"),
+                "Expected the mock provider's contract lookup error, got: '{}'",
                 error_msg
             );
         }
@@ -685,15 +724,15 @@ mod tests {
             )
         };
 
-        // Mock SDK doesn't have trusted provider, so it will fail
+        // The mock SDK's provider serves no contracts, so it fails
         assert!(!result.error.is_null());
         unsafe {
             let error = &*result.error;
             assert_eq!(error.code, DashSDKErrorCode::InternalError);
             let error_msg = CStr::from_ptr(error.message).to_str().unwrap();
             assert!(
-                error_msg.contains("trusted context provider"),
-                "Expected trusted provider error, got: '{}'",
+                error_msg.contains("Failed to get contract from context"),
+                "Expected the mock provider's contract lookup error, got: '{}'",
                 error_msg
             );
         }

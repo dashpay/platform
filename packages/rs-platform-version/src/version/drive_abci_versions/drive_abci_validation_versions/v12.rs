@@ -1,0 +1,229 @@
+use super::v11::DRIVE_ABCI_VALIDATION_VERSIONS_V11;
+use super::{
+    DriveAbciDocumentsStateTransitionValidationVersions,
+    DriveAbciStateTransitionCommonValidationVersions, DriveAbciStateTransitionValidationVersion,
+    DriveAbciStateTransitionValidationVersions, DriveAbciValidationConstants,
+    DriveAbciValidationVersions,
+};
+
+/// Drive ABCI validation versions 12, introduced in protocol version 16 with the emergency
+/// switches. Differs from v11 in:
+///
+/// - Identity credit withdrawal `transform_into_action` 2 charges for resolving the
+///   destination, including on refusal. Only a valid withdrawal pays for signing.
+/// - `validate_emergency_switches`, `Some(0)` rather than `None`: a state transition that a
+///   paused or switched-off emergency switch gates is refused without a fee, in check tx and
+///   in a block.
+/// - `validate_large_withdrawal_total_credits`, `Some(0)` rather than `None`: an identity, an
+///   address or a shielded withdrawal that reserves more than the floor of the Core-anchored
+///   limit (`core_credit_pool_unlock_limit_floor`) is refused without a fee, in check tx and in
+///   a block, while Platform holds fewer total credits than
+///   `large_withdrawal_min_total_credits`.
+/// - the masternode vote `transform_into_action`, 2 rather than 1: an evonode's flip of an
+///   emergency switch is transformed, and held to the rules of a flip (the voter is an evonode
+///   that is not banned, the switch exists and is not off, the flip changes, the change limit
+///   is not passed, and a flip is not withdrawn during a pause). A vote of either other kind
+///   transforms through version 1, unchanged.
+/// - the identity update `state`, 2 rather than 1: an added key of a type that is not unique
+///   (a hash key, an ML_KEM_768, an ML_KEM_1024 or an ML_KEM_768_ECDH_P384 key) whose data
+///   the identity already holds under another key id is refused with a fee
+///   (`DuplicatedIdentityPublicKeyStateError`, 40206). Drive lists an identity once under such
+///   a key's hash and cannot write it twice.
+/// - `validate_address_witnesses`, 1 rather than 0: a witness of a `P2pqkh` address that leaves
+///   the public key out is verified with the key stored for the address, which is read before
+///   the witnesses are verified. One for an address with no stored key, or naming another key
+///   type than the stored key's, is refused without a fee, as a witness that does not verify
+///   is. The signature schemes of `P2pqkh` witnesses are charged at their own verification
+///   fees, the hashing of a carried public key by its SHA-256 blocks, and each stored key
+///   read at `fetch_address_public_key_processing_cost`.
+/// - `shielded_unshield_address_storage_bytes`, 246 rather than 222: the flat allowance of an
+///   `Unshield` for the balance it writes covers a new `P2pqkh` address, whose key is 33
+///   bytes where the earlier address types have 21.
+/// - `sha256_block_count`, 1 rather than 0: a hash is charged for the whole SHA-256 blocks of
+///   its full length, where version 0 narrowed the length to 16 bits first. The count is the
+///   same for every length up to 65,535 bytes. Past it version 0 counted a fraction of the
+///   blocks, or none: a transition is held within 16 bits, but a stored document a moderator's
+///   deletion or restore hashes is not.
+/// - `validate_state_transition_identity_signed`, 3 rather than 2: generation 2's fetch, key
+///   checks, refusals and charges, with the signature verified through the authorization
+///   argument, which is the transition itself in the legacy form. It also charges for hashing
+///   the bytes the signature is checked over, as a double SHA-256 of their whole blocks
+///   (`sha256_block_count`): the signable bytes of a transition in the legacy form, the whole
+///   transaction of one in the split form. A refusal of the check stays without a fee.
+/// - `data_contract_reference_validation`, 1 rather than 0: contract create and update also
+///   check the leaves of the contract's shared roles (`config.roles`) against state, as they
+///   check the `refersTo` declarations of its document types. For local and foreign
+///   references the unique index must cover every `findBy` key, each a stored value.
+/// - the batch `revision`, 1 rather than 0: check the item cap before reading any nonces
+///   and validate each contract nonce against the window accepted by the Drive merge.
+/// - the batch `document_reference_validation`, 2 rather than 1: a document write is checked
+///   against a reference reading `$actorId` with the identity signing it, which generation 1
+///   is not handed: a `findBy` source, a function param, a `where` equality on the writer and a
+///   `notEqual` or `contains` bound naming the actor read it, while every place naming
+///   `$ownerId` reads the owner as generation 1 reads the writer. It also bills the elements
+///   of a list an `inList` reference or role leaf collects, `where_list_credits_per_element`
+///   each, once per list for a write's references and once for a decision's role leaves,
+///   before the value is checked, which generation 1 does not. A role leaf finding a document
+///   past its `ttl` does not hold, whether or not the block-end cleanup has removed it.
+/// - the batch `transform_into_action`, 3 rather than 2: each document transition is transformed
+///   by the per-document generation 1. On a document type with `permissions` a replace is not
+///   held to the stored owner: it is written in the stored owner's name, carries who holds the
+///   document's storage and what the permission decision reads, and is refused before any
+///   read when no rule could permit it; a create carries its change set; a delete no rule
+///   could permit whoever owns the document is refused before any read; a delete carries the
+///   bar contract moderation let it through under; a transfer and a price update are not held
+///   to the stored owner, a price update carries who holds the document's storage,
+///   and a transfer, a price update and a purchase no rule could permit are refused before
+///   any read and carry the stored document. Every replace names its stored owner. Every
+///   other type is transformed as before.
+/// - the batch `contract_moderation_gate`, `Some(1)` rather than `Some(0)`: a barred signer's
+///   deletion on a document type with permissions carries the bar on.
+/// - the batch create structure validation, 3 rather than 2: a create on a document type with
+///   permissions that no rule could permit is refused before its state is read.
+/// - the batch replace structure validation, 1 rather than 0: its rules and `distinctFrom`
+///   read the stored owner as `$ownerId`.
+/// - the batch create, replace and delete state validations, 4, 3 and 2 rather than 3, 2 and 1,
+///   and the erase state validation, `Some(1)` rather than `Some(0)`: on a document type with
+///   permissions the type's rules decide the action first, reading roles and totals billed
+///   to the transition, a delete and a first erase whoever owns the document; a permitted
+///   replace keeps the document's listing unless the signer may reprice it.
+/// - the batch `permission_reservation`, `Some(0)` rather than `None`: check tx reserves, for a
+///   document action on a type with permissions whose state it does not validate, an
+///   allowance for each role leaf and total the decision may read, and, for each other
+///   contract a leaf reads, the fetch of a stored contract of the most it can take, as Drive
+///   estimates it without reading state.
+/// - the batch transfer, price update and purchase state validations, 1 rather than 0: on a
+///   document type with permissions the type's rules decide the action first, as they decide
+///   a replace. The price update reads its own slot, which every earlier table sets to 0 as
+///   it sets the transfer's.
+///   On every document type the transfer's also refuses a recipient that is no identity.
+/// - the batch `token_claim_to_pool_transition_structure_validation`, 1 rather than 0:
+///   a version 1 claim signs an amount in `1..=i64::MAX`. Version 0 keeps its structure checks.
+/// - `validate_identity_public_keys_limits`, `Some(1)` rather than `Some(0)`: a temporary
+///   classical key, an ECDSA_SECP256K1 or ECDSA_P384 key that may be added only because it has
+///   an expiry, is refused when that expiry is more than
+///   `max_temporary_classical_key_lifetime_ms` after the time of the block that adds it.
+/// - the identity key limits update state validation and transformation, 1 rather than 0: a
+///   temporary classical key, as it will be stored after the update, must have a total budget
+///   of at most `max_temporary_classical_key_budget` and expire at most
+///   `max_temporary_classical_key_lifetime_ms` after the time of its block.
+/// - `validate_minimum_shielded_fee` 1 includes archive storage. The
+///   `transform_into_action` generations for `unshield` 1, `identity_top_up_from_shielded_pool` 1,
+///   `shielded_withdrawal` 2 and `shield_from_asset_lock` 3 reserve the same charge.
+///   `identity_create_from_shielded_pool.state` 2 adds it before capping the fallback penalty.
+///   DPP's `validate_withdrawal_structure` 2 leaves the net bounds to the fee gate when enabled.
+/// - the private document create from shielded pool `transform_into_action`, 1 rather than 0:
+///   an append to a private type that declares `creationRestrictionMode` 2 (nobody creates,
+///   which a private type may declare from this protocol version) is refused without a fee.
+///   DashPay v4 closes `privateContactRequest` this way.
+pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
+    DriveAbciValidationVersions {
+        validate_minimum_shielded_fee: 1,
+        state_transitions: DriveAbciStateTransitionValidationVersions {
+            identity_credit_withdrawal_state_transition:
+                DriveAbciStateTransitionValidationVersion {
+                    transform_into_action: 2, // changed: charge the TRANSFER key read even on refusal
+                    ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                        .state_transitions
+                        .identity_credit_withdrawal_state_transition
+                },
+            unshield_state_transition: DriveAbciStateTransitionValidationVersion {
+                transform_into_action: 1,
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .unshield_state_transition
+            },
+            identity_top_up_from_shielded_pool_state_transition:
+                DriveAbciStateTransitionValidationVersion {
+                    transform_into_action: 1,
+                    ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                        .state_transitions
+                        .identity_top_up_from_shielded_pool_state_transition
+                },
+            private_document_create_from_shielded_pool_state_transition:
+                DriveAbciStateTransitionValidationVersion {
+                    transform_into_action: 1, // refuses an append to a private type closed to new entries
+                    ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                        .state_transitions
+                        .private_document_create_from_shielded_pool_state_transition
+                },
+            shielded_withdrawal_state_transition: DriveAbciStateTransitionValidationVersion {
+                transform_into_action: 2,
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .shielded_withdrawal_state_transition
+            },
+            shield_from_asset_lock_state_transition: DriveAbciStateTransitionValidationVersion {
+                transform_into_action: 3,
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .shield_from_asset_lock_state_transition
+            },
+            identity_create_from_shielded_pool_state_transition:
+                DriveAbciStateTransitionValidationVersion {
+                    state: 2,
+                    ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                        .state_transitions
+                        .identity_create_from_shielded_pool_state_transition
+                },
+            common_validation_methods: DriveAbciStateTransitionCommonValidationVersions {
+                validate_identity_public_keys_limits: Some(1), // a temporary classical key expires at most 14 days after the block that adds it
+                validate_state_transition_identity_signed: 3, // charges the hash of the signed bytes
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .common_validation_methods
+            },
+            identity_update_state_transition: DriveAbciStateTransitionValidationVersion {
+                state: 2,
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .identity_update_state_transition
+            },
+            identity_key_limits_update_state_transition:
+                DriveAbciStateTransitionValidationVersion {
+                    state: 1,                 // holds a temporary classical key to its bounds
+                    transform_into_action: 1, // the same: the state validation is the transformation
+                    ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                        .state_transitions
+                        .identity_key_limits_update_state_transition
+                },
+            masternode_vote_state_transition: DriveAbciStateTransitionValidationVersion {
+                transform_into_action: 2,
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .masternode_vote_state_transition
+            },
+            batch_state_transition: DriveAbciDocumentsStateTransitionValidationVersions {
+                identity_minimum_balance_pre_check: 2, // multi-item refusals are funded by the signer
+                revision: 1, // check the count before reading contract nonces
+                token_claim_to_pool_transition_structure_validation: 1, // bounds the signed amount of a version 1 claim
+                document_reference_validation: 2, // a reference reading `$actorId` reads the signer
+                transform_into_action: 3, // the per-document generation 1 on types with permissions
+                contract_moderation_gate: Some(1), // a barred deletion on a permission type carries the bar
+                document_create_transition_structure_validation: 3, // the read-free create refusal
+                document_replace_transition_structure_validation: 1, // the stored owner as `$ownerId`
+                document_create_transition_state_validation: 4,      // permissions decide a create
+                document_replace_transition_state_validation: 3,     // permissions decide a replace
+                document_delete_transition_state_validation: 2,      // permissions decide a delete
+                document_erase_transition_state_validation: Some(1), // permissions decide a first erase
+                document_transfer_transition_state_validation: 1, // permissions decide a transfer, and its recipient is an identity
+                document_update_price_transition_state_validation: 1, // permissions decide a price update
+                document_purchase_transition_state_validation: 1, // permissions decide a purchase
+                permission_reservation: Some(0), // check tx reserves the permission reads
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .batch_state_transition
+            },
+            data_contract_reference_validation: 1, // shared role leaves and findBy index coverage
+            ..DRIVE_ABCI_VALIDATION_VERSIONS_V11.state_transitions
+        },
+        validate_emergency_switches: Some(0),
+        validate_large_withdrawal_total_credits: Some(0),
+        validate_address_witnesses: 1,
+        event_constants: DriveAbciValidationConstants {
+            shielded_unshield_address_storage_bytes: 246,
+            ..DRIVE_ABCI_VALIDATION_VERSIONS_V11.event_constants
+        },
+        sha256_block_count: 1,
+        ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+    };

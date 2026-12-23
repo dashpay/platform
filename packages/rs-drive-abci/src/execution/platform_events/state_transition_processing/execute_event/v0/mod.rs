@@ -17,7 +17,6 @@ use dpp::address_funds::{AddressFundsFeeStrategy, PlatformAddress};
 use dpp::balances::credits::CreditOperation;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::ConsensusError;
-use dpp::fee::default_costs::CachedEpochIndexFeeVersions;
 use dpp::fee::fee_result::FeeResult;
 use dpp::fee::Credits;
 use dpp::identity::PartialIdentity;
@@ -45,7 +44,6 @@ where
         transaction: &Transaction,
         block_credit_mints: &mut Credits,
         platform_version: &PlatformVersion,
-        previous_fee_versions: &CachedEpochIndexFeeVersions,
     ) -> Result<EventExecutionResult, Error> {
         if fee_validation_result.is_valid_with_data() {
             let credit_mints = DriveOperation::credit_mints(&operations);
@@ -58,7 +56,6 @@ where
                     block_info,
                     Some(transaction),
                     platform_version,
-                    Some(previous_fee_versions),
                 )
                 .map_err(Error::Drive)?;
 
@@ -78,7 +75,8 @@ where
                     .saturating_add(additional_fixed_fee_cost);
             }
 
-            let balance_change = individual_fee_result.into_balance_change(identity.id);
+            // Archive fees are zero in this generation, so conversion is infallible.
+            let balance_change = individual_fee_result.into_balance_change(identity.id)?;
 
             let outcome = self.drive.apply_balance_change_from_fee_to_identity(
                 balance_change,
@@ -122,7 +120,6 @@ where
         mut address_balances_in_update: Option<&mut BTreeMap<PlatformAddress, CreditOperation>>,
         block_credit_mints: &mut Credits,
         platform_version: &PlatformVersion,
-        previous_fee_versions: &CachedEpochIndexFeeVersions,
     ) -> Result<EventExecutionResult, Error> {
         if fee_validation_result.is_valid_with_data() {
             let credit_mints = DriveOperation::credit_mints(&operations);
@@ -135,7 +132,6 @@ where
                     block_info,
                     Some(transaction),
                     platform_version,
-                    Some(previous_fee_versions),
                 )
                 .map_err(Error::Drive)?;
 
@@ -380,7 +376,6 @@ where
         address_balances_in_update: Option<&mut BTreeMap<PlatformAddress, CreditOperation>>,
         block_credit_mints: &mut Credits,
         platform_version: &PlatformVersion,
-        previous_fee_versions: &CachedEpochIndexFeeVersions,
     ) -> Result<EventExecutionResult, Error> {
         let maybe_fee_validation_result = match event {
             ExecutionEvent::PaidFromAssetLock { .. }
@@ -393,7 +388,6 @@ where
                     block_info,
                     Some(transaction),
                     platform_version,
-                    previous_fee_versions,
                 )?)
             }
             ExecutionEvent::PaidFromAssetLockWithoutIdentity { .. }
@@ -424,7 +418,6 @@ where
                     transaction,
                     block_credit_mints,
                     platform_version,
-                    previous_fee_versions,
                 )
             }
             ExecutionEvent::Paid {
@@ -450,7 +443,6 @@ where
                     transaction,
                     block_credit_mints,
                     platform_version,
-                    previous_fee_versions,
                 )?;
 
                 // Track address outputs if provided (e.g., for IdentityCreditTransferToAddresses).
@@ -473,6 +465,7 @@ where
                 execution_operations,
                 additional_fixed_fee_cost,
                 user_fee_increase,
+                ..
             } => {
                 // We can unwrap here because we have the match right above
                 let fee_validation_result = maybe_fee_validation_result.unwrap();
@@ -491,7 +484,6 @@ where
                     address_balances_in_update,
                     block_credit_mints,
                     platform_version,
-                    previous_fee_versions,
                 )
             }
             // This is for Partially used Asset Locks
@@ -499,6 +491,7 @@ where
             ExecutionEvent::PaidFromAssetLockWithoutIdentity {
                 processing_fees,
                 operations,
+                ..
             } => {
                 let credit_mints = DriveOperation::credit_mints(&operations);
                 self.drive
@@ -508,7 +501,6 @@ where
                         block_info,
                         Some(transaction),
                         platform_version,
-                        Some(previous_fee_versions),
                     )
                     .map_err(Error::Drive)?;
 
@@ -540,7 +532,6 @@ where
                             block_info,
                             Some(transaction),
                             platform_version,
-                            Some(previous_fee_versions),
                         )
                         .map_err(Error::Drive)?;
 
@@ -559,6 +550,7 @@ where
                 fees_to_add_to_pool,
                 added_to_balance_outputs,
                 chargeable_failure,
+                ..
             } => {
                 // An error-bearing `PaidFromShieldedPool` is legitimate ONLY for the
                 // `IdentityCreateFromShieldedPool` chargeable fallback (`chargeable_failure == true`):
@@ -594,7 +586,6 @@ where
                         block_info,
                         Some(transaction),
                         platform_version,
-                        Some(previous_fee_versions),
                     )
                     .map_err(Error::Drive)?;
 
@@ -656,7 +647,6 @@ where
                             block_info,
                             Some(transaction),
                             platform_version,
-                            Some(previous_fee_versions),
                         )
                         .map_err(Error::Drive)?;
 
@@ -723,7 +713,6 @@ where
                     transaction,
                     block_credit_mints,
                     platform_version,
-                    previous_fee_versions,
                 )
             }
             ExecutionEvent::Free { operations } => {
@@ -735,7 +724,6 @@ where
                         block_info,
                         Some(transaction),
                         platform_version,
-                        Some(previous_fee_versions),
                     )
                     .map_err(Error::Drive)?;
                 *block_credit_mints = block_credit_mints.saturating_add(credit_mints);
@@ -750,7 +738,6 @@ mod tests {
     use super::*;
     use crate::platform_types::event_execution_result::EventExecutionResult;
     use crate::test::helpers::setup::TestPlatformBuilder;
-    use dpp::fee::default_costs::CachedEpochIndexFeeVersions;
 
     /// Regression for the recent-address-balance-changes gap: a `PaidFromShieldedPool` carrying an
     /// Unshield's output credit must fold that credit into the `address_balances_in_update` map (the
@@ -766,10 +753,10 @@ mod tests {
             .build_with_mock_rpc()
             .set_genesis_state();
         let transaction = platform.drive.grove.start_transaction();
-        let fee_versions = CachedEpochIndexFeeVersions::new();
 
         let output_address = PlatformAddress::P2pkh([0xBB; 20]);
         let event = ExecutionEvent::PaidFromShieldedPool {
+            archive_fee: 0,
             operations: vec![],
             fees_to_add_to_pool: 0,
             added_to_balance_outputs: Some(BTreeMap::from([(output_address, 2500)])),
@@ -787,7 +774,6 @@ mod tests {
                 Some(&mut address_balances),
                 &mut 0,
                 platform_version,
-                &fee_versions,
             )
             .expect("execute_event_v0 should not error");
 
@@ -813,9 +799,9 @@ mod tests {
             .build_with_mock_rpc()
             .set_genesis_state();
         let transaction = platform.drive.grove.start_transaction();
-        let fee_versions = CachedEpochIndexFeeVersions::new();
 
         let event = ExecutionEvent::PaidFromShieldedPool {
+            archive_fee: 0,
             operations: vec![],
             fees_to_add_to_pool: 0,
             added_to_balance_outputs: None,
@@ -833,7 +819,6 @@ mod tests {
                 Some(&mut address_balances),
                 &mut 0,
                 platform_version,
-                &fee_versions,
             )
             .expect("execute_event_v0 should not error");
 
@@ -855,10 +840,10 @@ mod tests {
             .build_with_mock_rpc()
             .set_initial_state_structure();
         let transaction = platform.drive.grove.start_transaction();
-        let fee_versions = CachedEpochIndexFeeVersions::new();
 
         let surplus_address = PlatformAddress::P2pkh([0x42; 20]);
         let event = ExecutionEvent::PaidFromAssetLockToPool {
+            archive_fee: 0,
             fees_to_add_to_pool: 1_000_000,
             added_to_balance_outputs: Some(BTreeMap::from([(surplus_address, 2000)])),
             operations: vec![],
@@ -876,7 +861,6 @@ mod tests {
                 Some(&mut address_balances),
                 &mut 0,
                 platform_version,
-                &fee_versions,
             )
             .expect("execute_event_v0 should not error");
 

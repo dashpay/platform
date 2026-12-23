@@ -12,6 +12,7 @@ use drive::grovedb::Transaction;
 mod v0;
 mod v1;
 mod v2;
+mod v3;
 
 impl<C> Platform<C>
 where
@@ -38,6 +39,7 @@ where
         &self,
         block_info: &BlockInfo,
         last_committed_platform_state: &PlatformState,
+        block_platform_state: &PlatformState,
         transaction: &Transaction,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
@@ -63,9 +65,15 @@ where
                 transaction,
                 platform_version,
             ),
+            3 => self.rebroadcast_expired_withdrawal_documents_v3(
+                block_info,
+                block_platform_state,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "rebroadcast_expired_withdrawal_documents".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
         }

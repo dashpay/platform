@@ -6,11 +6,10 @@ use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::consensus::basic::identity::IdentityAssetLockTransactionOutPointNotEnoughBalanceError;
 
 use dpp::consensus::signature::{BasicECDSAError, SignatureError};
-use dpp::dashcore::hashes::Hash;
-use dpp::dashcore::signer;
 use dpp::dashcore::{ScriptBuf, Txid};
 use dpp::identity::state_transition::AssetLockProved;
 use dpp::identity::KeyType;
+use dpp::util::ecdsa::verify_hash_signature;
 
 use dpp::prelude::ConsensusValidationResult;
 
@@ -24,7 +23,7 @@ use drive::state_transition_action::StateTransitionAction;
 use crate::error::execution::ExecutionError;
 use drive::grovedb::TransactionArg;
 
-use crate::execution::types::execution_operation::{SHA256_BLOCK_SIZE, ValidationOperation};
+use crate::execution::types::execution_operation::{sha256_block_count, ValidationOperation};
 use crate::execution::types::execution_operation::signature_verification_operation::SignatureVerificationOperation;
 use crate::execution::types::state_transition_execution_context::{StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0};
 use crate::execution::validation::state_transition::common::asset_lock::proof::validate::AssetLockProofValidation;
@@ -160,18 +159,24 @@ impl IdentityTopUpStateTransitionStateValidationV0 for IdentityTopUpTransition {
                     ))
                 })?;
 
-            let block_count = signable_bytes_len as u16 / SHA256_BLOCK_SIZE;
+            // Version 0 of the count, which every shipped protocol version selects, is the
+            // `as u16` narrowing this line did itself; version 1 counts lengths past 65,535.
+            let block_count = sha256_block_count(signable_bytes_len, platform_version)?;
 
             execution_context.add_operation(ValidationOperation::DoubleSha256(block_count));
             execution_context.add_operation(ValidationOperation::SignatureVerification(
                 SignatureVerificationOperation::new(KeyType::ECDSA_HASH160),
             ));
 
-            if let Err(e) = signer::verify_hash_signature(
+            // `verify_hash_signature` 0 at protocol versions 14 and earlier is the
+            // `dashcore::signer::verify_hash_signature` call this site made before; 1 also
+            // refuses a high-S signature and a header naming an uncompressed key.
+            if let Err(e) = verify_hash_signature(
                 signable_bytes_hasher.hash_bytes().as_slice(),
                 self.signature().as_slice(),
                 public_key_hash,
-            ) {
+                platform_version,
+            )? {
                 return Ok(ConsensusValidationResult::new_with_error(
                     SignatureError::BasicECDSAError(BasicECDSAError::new(e.to_string())).into(),
                 ));

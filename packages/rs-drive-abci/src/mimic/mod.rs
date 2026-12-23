@@ -15,7 +15,6 @@ use ciborium::Value as CborValue;
 use dpp::block::block_info::BlockInfo;
 
 use dpp::consensus::ConsensusError;
-use dpp::dashcore::hashes::Hash;
 use dpp::platform_value::btreemap_extensions::BTreeValueMapHelper;
 use dpp::platform_value::string_encoding::{decode, Encoding};
 use dpp::platform_value::Value;
@@ -26,6 +25,7 @@ use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
+use tenderdash_abci::proto::abci::response_process_proposal::ProposalStatus;
 use tenderdash_abci::proto::abci::response_verify_vote_extension::VerifyStatus;
 use tenderdash_abci::proto::abci::tx_record::TxAction;
 use tenderdash_abci::proto::abci::{
@@ -34,6 +34,7 @@ use tenderdash_abci::proto::abci::{
     ResponsePrepareProposal, ValidatorSetUpdate,
 };
 use tenderdash_abci::proto::google::protobuf::Timestamp;
+use tenderdash_abci::proto::types::ConsensusParams;
 use tenderdash_abci::proto::types::{
     Block, BlockId, CanonicalVote, Data, EvidenceList, Header, PartSetHeader, SignedMsgType,
     StateId, VoteExtension,
@@ -50,6 +51,10 @@ pub const CHAIN_ID: &str = "strategy_tests";
 
 /// The outcome struct when mimicking block execution
 pub struct MimicExecuteBlockOutcome {
+    /// Sum of the archive fees charged in this proposal.
+    pub archive_fees: u64,
+    /// Consensus parameter update emitted by both proposal handlers.
+    pub consensus_param_updates: Option<ConsensusParams>,
     /// state transaction results
     pub state_transaction_results: Vec<(StateTransition, ExecTxResult)>,
     /// withdrawal transactions
@@ -145,6 +150,8 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
         // PREPARE (also processes internally)
 
         let request_prepare_proposal = RequestPrepareProposal {
+            witnesses: vec![],
+            max_witness_bytes: 0,
             max_tx_bytes: options.max_tx_bytes_per_block as i64,
             txs: serialized_state_transitions.clone(),
             local_last_commit: None,
@@ -171,11 +178,19 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
                     block_info.height, block_info.time_ms, e
                 )
             });
+        let archive_fees = self
+            .block_execution_context
+            .read()
+            .unwrap()
+            .as_ref()
+            .and_then(|context| context.proposer_results())
+            .expect("a prepared proposal has execution results")
+            .archive_fees;
         let ResponsePrepareProposal {
             tx_records,
             app_hash,
             tx_results,
-            consensus_param_updates: _,
+            consensus_param_updates,
             core_chain_lock_update,
             validator_set_update,
             app_version,
@@ -280,6 +295,9 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
             .expect("cannot hash block id");
 
         let request_process_proposal = RequestProcessProposal {
+            witnesses: vec![],
+            witnesses_omitted: false,
+            witness_part_set_header: None,
             txs: state_transactions_to_process.clone(),
             proposed_last_commit: None,
             misbehavior: vec![],
@@ -305,23 +323,54 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
         if !options.independent_process_proposal_verification {
             //we just check as if we were the proposer
             //we must call process proposal so the app hash is set
-            self.process_proposal(request_process_proposal)
+            let process_response = self.process_proposal(request_process_proposal)
                 .unwrap_or_else(|e| {
                     panic!(
                         "should skip processing (because we prepared it) block #{} at time #{} : {:?}",
                         block_info.height, block_info.time_ms, e
                     )
                 });
+            assert_eq!(
+                process_response.status,
+                ProposalStatus::Accept as i32,
+                "proposal must be accepted at height {}",
+                block_info.height
+            );
+            assert_eq!(
+                process_response.consensus_param_updates, consensus_param_updates,
+                "proposal handlers must agree on consensus parameters at height {}",
+                block_info.height
+            );
         } else {
             //we first call process proposal as the proposer
             //we must call process proposal so the app hash is set
-            self.process_proposal(request_process_proposal.clone())
+            let process_response = self.process_proposal(request_process_proposal.clone())
                 .unwrap_or_else(|e| {
                     panic!(
                         "should skip processing (because we prepared it) block #{} at time #{} : {:?}",
                         block_info.height, block_info.time_ms, e
                     )
                 });
+            assert_eq!(
+                process_response.status,
+                ProposalStatus::Accept as i32,
+                "proposal must be accepted at height {}",
+                block_info.height
+            );
+            assert_eq!(
+                process_response.consensus_param_updates, consensus_param_updates,
+                "proposal handlers must agree on consensus parameters at height {}",
+                block_info.height
+            );
+
+            let replayed_response = self
+                .process_proposal(request_process_proposal.clone())
+                .expect("known-hash cached proposal must succeed");
+            assert_eq!(
+                replayed_response, process_response,
+                "known-hash proposer cache must preserve the response at height {}",
+                block_info.height
+            );
 
             let application_hash = self
                 .block_execution_context
@@ -365,13 +414,24 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
             };
 
             //we call process proposal as if we are a processor
-            self.process_proposal(request_process_proposal)
+            let process_response = self.process_proposal(request_process_proposal)
                 .unwrap_or_else(|e| {
                     panic!(
                         "should skip processing (because we prepared it) block #{} at time #{} : {:?}",
                         block_info.height, block_info.time_ms, e
                     )
                 });
+            assert_eq!(
+                process_response.status,
+                ProposalStatus::Accept as i32,
+                "proposal must be accepted at height {}",
+                block_info.height
+            );
+            assert_eq!(
+                process_response.consensus_param_updates, consensus_param_updates,
+                "proposal handlers must agree on consensus parameters at height {}",
+                block_info.height
+            );
 
             let process_proposal_application_hash = self
                 .block_execution_context
@@ -556,6 +616,7 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
             .unwrap_or(current_quorum.quorum_hash.to_byte_array().to_vec());
 
         let block = Block {
+            witness_part_set_header: None,
             header: Some(Header {
                 version: Some(Consensus {
                     block: 0, //todo
@@ -634,6 +695,8 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
         }
 
         Ok(MimicExecuteBlockOutcome {
+            archive_fees,
+            consensus_param_updates,
             state_transaction_results,
             app_version,
             withdrawal_transactions,

@@ -54,7 +54,7 @@ export default function getBaseConfigFactory() {
           port: 3001,
         },
         docker: {
-          image: 'dashpay/dashd:23',
+          image: 'dashpay/dashd:24',
           commandArgs: [],
         },
         p2p: {
@@ -94,7 +94,7 @@ export default function getBaseConfigFactory() {
                 'getbestchainlock', 'getblockchaininfo', 'getrawtransaction', 'submitchainlock',
                 'verifychainlock', 'protxlistdiff', 'quorumlistextended', 'quoruminfo',
                 'getassetunlockstatuses', 'sendrawtransaction', 'mnsyncstatus', 'getblockheader', 'getblockhash',
-                'getspecialtxes', 'getdeploymentinfo',
+                'getspecialtxes', 'getdeploymentinfo', 'protxinfo',
               ],
               lowPriority: false,
             },
@@ -379,12 +379,18 @@ export default function getBaseConfigFactory() {
           tenderdash: {
             mode: 'full',
             docker: {
-              image: 'dashpay/tenderdash:1.8',
+              image: 'dashpay/tenderdash:2.0',
             },
+            storage: {
+              sidecarPruning: false,
+              sidecarRetention: 0,
+            },
+            witnessTrustAnchor: null,
             p2p: {
               host: '0.0.0.0',
               port: 26656,
               persistentPeers: [],
+              witnessArchivePeers: [],
               seeds: [],
               allowlistOnly: false,
               flushThrottleTimeout: '100ms',
@@ -412,7 +418,9 @@ export default function getBaseConfigFactory() {
             mempool: {
               cacheSize: 15000,
               size: 5000,
-              maxTxsBytes: 1073741824,
+              // 100 MiB, the bytes of 50 full blocks. See `max-txs-bytes` in the
+              // Tenderdash config template for what this budget is sized against.
+              maxTxsBytes: 104857600,
               timeoutCheckTx: '1s',
               txEnqueueTimeout: '10ms',
               txSendRateLimit: 10,

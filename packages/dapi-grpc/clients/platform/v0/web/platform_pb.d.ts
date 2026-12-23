@@ -130,6 +130,11 @@ export class BroadcastStateTransitionRequest extends jspb.Message {
   getStateTransition_asB64(): string;
   setStateTransition(value: Uint8Array | string): void;
 
+  getWitness(): Uint8Array | string;
+  getWitness_asU8(): Uint8Array;
+  getWitness_asB64(): string;
+  setWitness(value: Uint8Array | string): void;
+
   serializeBinary(): Uint8Array;
   toObject(includeInstance?: boolean): BroadcastStateTransitionRequest.AsObject;
   static toObject(includeInstance: boolean, msg: BroadcastStateTransitionRequest): BroadcastStateTransitionRequest.AsObject;
@@ -143,6 +148,7 @@ export class BroadcastStateTransitionRequest extends jspb.Message {
 export namespace BroadcastStateTransitionRequest {
   export type AsObject = {
     stateTransition: Uint8Array | string,
+    witness: Uint8Array | string,
   }
 }
 
@@ -162,11 +168,203 @@ export namespace BroadcastStateTransitionResponse {
   }
 }
 
+export class IdentityKeySelection extends jspb.Message {
+  hasAllKeys(): boolean;
+  clearAllKeys(): void;
+  getAllKeys(): IdentityKeySelection.AllKeys | undefined;
+  setAllKeys(value?: IdentityKeySelection.AllKeys): void;
+
+  hasSelectedKeys(): boolean;
+  clearSelectedKeys(): void;
+  getSelectedKeys(): IdentityKeySelection.SelectedKeys | undefined;
+  setSelectedKeys(value?: IdentityKeySelection.SelectedKeys): void;
+
+  getSelectionCase(): IdentityKeySelection.SelectionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): IdentityKeySelection.AsObject;
+  static toObject(includeInstance: boolean, msg: IdentityKeySelection): IdentityKeySelection.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: IdentityKeySelection, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): IdentityKeySelection;
+  static deserializeBinaryFromReader(message: IdentityKeySelection, reader: jspb.BinaryReader): IdentityKeySelection;
+}
+
+export namespace IdentityKeySelection {
+  export type AsObject = {
+    allKeys?: IdentityKeySelection.AllKeys.AsObject,
+    selectedKeys?: IdentityKeySelection.SelectedKeys.AsObject,
+  }
+
+  export class AllKeys extends jspb.Message {
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): AllKeys.AsObject;
+    static toObject(includeInstance: boolean, msg: AllKeys): AllKeys.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: AllKeys, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): AllKeys;
+    static deserializeBinaryFromReader(message: AllKeys, reader: jspb.BinaryReader): AllKeys;
+  }
+
+  export namespace AllKeys {
+    export type AsObject = {
+    }
+  }
+
+  export class LastKeyOfKind extends jspb.Message {
+    getPurpose(): KeyPurposeMap[keyof KeyPurposeMap];
+    setPurpose(value: KeyPurposeMap[keyof KeyPurposeMap]): void;
+
+    hasSecurityLevel(): boolean;
+    clearSecurityLevel(): void;
+    getSecurityLevel(): number;
+    setSecurityLevel(value: number): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): LastKeyOfKind.AsObject;
+    static toObject(includeInstance: boolean, msg: LastKeyOfKind): LastKeyOfKind.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: LastKeyOfKind, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): LastKeyOfKind;
+    static deserializeBinaryFromReader(message: LastKeyOfKind, reader: jspb.BinaryReader): LastKeyOfKind;
+  }
+
+  export namespace LastKeyOfKind {
+    export type AsObject = {
+      purpose: KeyPurposeMap[keyof KeyPurposeMap],
+      securityLevel: number,
+    }
+  }
+
+  export class CurrentContractBoundKey extends jspb.Message {
+    getContractId(): Uint8Array | string;
+    getContractId_asU8(): Uint8Array;
+    getContractId_asB64(): string;
+    setContractId(value: Uint8Array | string): void;
+
+    hasDocumentTypeName(): boolean;
+    clearDocumentTypeName(): void;
+    getDocumentTypeName(): string;
+    setDocumentTypeName(value: string): void;
+
+    getPurpose(): KeyPurposeMap[keyof KeyPurposeMap];
+    setPurpose(value: KeyPurposeMap[keyof KeyPurposeMap]): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): CurrentContractBoundKey.AsObject;
+    static toObject(includeInstance: boolean, msg: CurrentContractBoundKey): CurrentContractBoundKey.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: CurrentContractBoundKey, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): CurrentContractBoundKey;
+    static deserializeBinaryFromReader(message: CurrentContractBoundKey, reader: jspb.BinaryReader): CurrentContractBoundKey;
+  }
+
+  export namespace CurrentContractBoundKey {
+    export type AsObject = {
+      contractId: Uint8Array | string,
+      documentTypeName: string,
+      purpose: KeyPurposeMap[keyof KeyPurposeMap],
+    }
+  }
+
+  export class SelectedKeys extends jspb.Message {
+    clearKeyIdsList(): void;
+    getKeyIdsList(): Array<number>;
+    setKeyIdsList(value: Array<number>): void;
+    addKeyIds(value: number, index?: number): number;
+
+    clearLastOfKindsList(): void;
+    getLastOfKindsList(): Array<IdentityKeySelection.LastKeyOfKind>;
+    setLastOfKindsList(value: Array<IdentityKeySelection.LastKeyOfKind>): void;
+    addLastOfKinds(value?: IdentityKeySelection.LastKeyOfKind, index?: number): IdentityKeySelection.LastKeyOfKind;
+
+    clearCurrentContractBoundList(): void;
+    getCurrentContractBoundList(): Array<IdentityKeySelection.CurrentContractBoundKey>;
+    setCurrentContractBoundList(value: Array<IdentityKeySelection.CurrentContractBoundKey>): void;
+    addCurrentContractBound(value?: IdentityKeySelection.CurrentContractBoundKey, index?: number): IdentityKeySelection.CurrentContractBoundKey;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): SelectedKeys.AsObject;
+    static toObject(includeInstance: boolean, msg: SelectedKeys): SelectedKeys.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: SelectedKeys, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): SelectedKeys;
+    static deserializeBinaryFromReader(message: SelectedKeys, reader: jspb.BinaryReader): SelectedKeys;
+  }
+
+  export namespace SelectedKeys {
+    export type AsObject = {
+      keyIdsList: Array<number>,
+      lastOfKindsList: Array<IdentityKeySelection.LastKeyOfKind.AsObject>,
+      currentContractBoundList: Array<IdentityKeySelection.CurrentContractBoundKey.AsObject>,
+    }
+  }
+
+  export enum SelectionCase {
+    SELECTION_NOT_SET = 0,
+    ALL_KEYS = 1,
+    SELECTED_KEYS = 2,
+  }
+}
+
+export class IdentityWithSelectedKeys extends jspb.Message {
+  getId(): Uint8Array | string;
+  getId_asU8(): Uint8Array;
+  getId_asB64(): string;
+  setId(value: Uint8Array | string): void;
+
+  getBalance(): string;
+  setBalance(value: string): void;
+
+  getRevision(): string;
+  setRevision(value: string): void;
+
+  clearKeysBytesList(): void;
+  getKeysBytesList(): Array<Uint8Array | string>;
+  getKeysBytesList_asU8(): Array<Uint8Array>;
+  getKeysBytesList_asB64(): Array<string>;
+  setKeysBytesList(value: Array<Uint8Array | string>): void;
+  addKeysBytes(value: Uint8Array | string, index?: number): Uint8Array | string;
+
+  hasNextStartAfterKeyId(): boolean;
+  clearNextStartAfterKeyId(): void;
+  getNextStartAfterKeyId(): number;
+  setNextStartAfterKeyId(value: number): void;
+
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): IdentityWithSelectedKeys.AsObject;
+  static toObject(includeInstance: boolean, msg: IdentityWithSelectedKeys): IdentityWithSelectedKeys.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: IdentityWithSelectedKeys, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): IdentityWithSelectedKeys;
+  static deserializeBinaryFromReader(message: IdentityWithSelectedKeys, reader: jspb.BinaryReader): IdentityWithSelectedKeys;
+}
+
+export namespace IdentityWithSelectedKeys {
+  export type AsObject = {
+    id: Uint8Array | string,
+    balance: string,
+    revision: string,
+    keysBytesList: Array<Uint8Array | string>,
+    nextStartAfterKeyId: number,
+  }
+}
+
 export class GetIdentityRequest extends jspb.Message {
   hasV0(): boolean;
   clearV0(): void;
   getV0(): GetIdentityRequest.GetIdentityRequestV0 | undefined;
   setV0(value?: GetIdentityRequest.GetIdentityRequestV0): void;
+
+  hasV1(): boolean;
+  clearV1(): void;
+  getV1(): GetIdentityRequest.GetIdentityRequestV1 | undefined;
+  setV1(value?: GetIdentityRequest.GetIdentityRequestV1): void;
 
   getVersionCase(): GetIdentityRequest.VersionCase;
   serializeBinary(): Uint8Array;
@@ -182,6 +380,7 @@ export class GetIdentityRequest extends jspb.Message {
 export namespace GetIdentityRequest {
   export type AsObject = {
     v0?: GetIdentityRequest.GetIdentityRequestV0.AsObject,
+    v1?: GetIdentityRequest.GetIdentityRequestV1.AsObject,
   }
 
   export class GetIdentityRequestV0 extends jspb.Message {
@@ -210,9 +409,42 @@ export namespace GetIdentityRequest {
     }
   }
 
+  export class GetIdentityRequestV1 extends jspb.Message {
+    getId(): Uint8Array | string;
+    getId_asU8(): Uint8Array;
+    getId_asB64(): string;
+    setId(value: Uint8Array | string): void;
+
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    hasKeys(): boolean;
+    clearKeys(): void;
+    getKeys(): IdentityKeySelection | undefined;
+    setKeys(value?: IdentityKeySelection): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetIdentityRequestV1.AsObject;
+    static toObject(includeInstance: boolean, msg: GetIdentityRequestV1): GetIdentityRequestV1.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetIdentityRequestV1, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetIdentityRequestV1;
+    static deserializeBinaryFromReader(message: GetIdentityRequestV1, reader: jspb.BinaryReader): GetIdentityRequestV1;
+  }
+
+  export namespace GetIdentityRequestV1 {
+    export type AsObject = {
+      id: Uint8Array | string,
+      prove: boolean,
+      keys?: IdentityKeySelection.AsObject,
+    }
+  }
+
   export enum VersionCase {
     VERSION_NOT_SET = 0,
     V0 = 1,
+    V1 = 2,
   }
 }
 
@@ -444,6 +676,11 @@ export class GetIdentityResponse extends jspb.Message {
   getV0(): GetIdentityResponse.GetIdentityResponseV0 | undefined;
   setV0(value?: GetIdentityResponse.GetIdentityResponseV0): void;
 
+  hasV1(): boolean;
+  clearV1(): void;
+  getV1(): GetIdentityResponse.GetIdentityResponseV1 | undefined;
+  setV1(value?: GetIdentityResponse.GetIdentityResponseV1): void;
+
   getVersionCase(): GetIdentityResponse.VersionCase;
   serializeBinary(): Uint8Array;
   toObject(includeInstance?: boolean): GetIdentityResponse.AsObject;
@@ -458,6 +695,7 @@ export class GetIdentityResponse extends jspb.Message {
 export namespace GetIdentityResponse {
   export type AsObject = {
     v0?: GetIdentityResponse.GetIdentityResponseV0.AsObject,
+    v1?: GetIdentityResponse.GetIdentityResponseV1.AsObject,
   }
 
   export class GetIdentityResponseV0 extends jspb.Message {
@@ -503,9 +741,51 @@ export namespace GetIdentityResponse {
     }
   }
 
+  export class GetIdentityResponseV1 extends jspb.Message {
+    hasIdentity(): boolean;
+    clearIdentity(): void;
+    getIdentity(): IdentityWithSelectedKeys | undefined;
+    setIdentity(value?: IdentityWithSelectedKeys): void;
+
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): Proof | undefined;
+    setProof(value?: Proof): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    getResultCase(): GetIdentityResponseV1.ResultCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetIdentityResponseV1.AsObject;
+    static toObject(includeInstance: boolean, msg: GetIdentityResponseV1): GetIdentityResponseV1.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetIdentityResponseV1, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetIdentityResponseV1;
+    static deserializeBinaryFromReader(message: GetIdentityResponseV1, reader: jspb.BinaryReader): GetIdentityResponseV1;
+  }
+
+  export namespace GetIdentityResponseV1 {
+    export type AsObject = {
+      identity?: IdentityWithSelectedKeys.AsObject,
+      proof?: Proof.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+    }
+
+    export enum ResultCase {
+      RESULT_NOT_SET = 0,
+      IDENTITY = 1,
+      PROOF = 2,
+    }
+  }
+
   export enum VersionCase {
     VERSION_NOT_SET = 0,
     V0 = 1,
+    V1 = 2,
   }
 }
 
@@ -1117,6 +1397,11 @@ export class GetIdentityKeysRequest extends jspb.Message {
   getV0(): GetIdentityKeysRequest.GetIdentityKeysRequestV0 | undefined;
   setV0(value?: GetIdentityKeysRequest.GetIdentityKeysRequestV0): void;
 
+  hasV1(): boolean;
+  clearV1(): void;
+  getV1(): GetIdentityKeysRequest.GetIdentityKeysRequestV1 | undefined;
+  setV1(value?: GetIdentityKeysRequest.GetIdentityKeysRequestV1): void;
+
   getVersionCase(): GetIdentityKeysRequest.VersionCase;
   serializeBinary(): Uint8Array;
   toObject(includeInstance?: boolean): GetIdentityKeysRequest.AsObject;
@@ -1131,6 +1416,7 @@ export class GetIdentityKeysRequest extends jspb.Message {
 export namespace GetIdentityKeysRequest {
   export type AsObject = {
     v0?: GetIdentityKeysRequest.GetIdentityKeysRequestV0.AsObject,
+    v1?: GetIdentityKeysRequest.GetIdentityKeysRequestV1.AsObject,
   }
 
   export class GetIdentityKeysRequestV0 extends jspb.Message {
@@ -1177,9 +1463,60 @@ export namespace GetIdentityKeysRequest {
     }
   }
 
+  export class GetIdentityKeysRequestV1 extends jspb.Message {
+    getIdentityId(): Uint8Array | string;
+    getIdentityId_asU8(): Uint8Array;
+    getIdentityId_asB64(): string;
+    setIdentityId(value: Uint8Array | string): void;
+
+    hasRequestType(): boolean;
+    clearRequestType(): void;
+    getRequestType(): KeyRequestType | undefined;
+    setRequestType(value?: KeyRequestType): void;
+
+    hasLimit(): boolean;
+    clearLimit(): void;
+    getLimit(): google_protobuf_wrappers_pb.UInt32Value | undefined;
+    setLimit(value?: google_protobuf_wrappers_pb.UInt32Value): void;
+
+    hasOffset(): boolean;
+    clearOffset(): void;
+    getOffset(): google_protobuf_wrappers_pb.UInt32Value | undefined;
+    setOffset(value?: google_protobuf_wrappers_pb.UInt32Value): void;
+
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    hasStartAfterKeyId(): boolean;
+    clearStartAfterKeyId(): void;
+    getStartAfterKeyId(): number;
+    setStartAfterKeyId(value: number): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetIdentityKeysRequestV1.AsObject;
+    static toObject(includeInstance: boolean, msg: GetIdentityKeysRequestV1): GetIdentityKeysRequestV1.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetIdentityKeysRequestV1, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetIdentityKeysRequestV1;
+    static deserializeBinaryFromReader(message: GetIdentityKeysRequestV1, reader: jspb.BinaryReader): GetIdentityKeysRequestV1;
+  }
+
+  export namespace GetIdentityKeysRequestV1 {
+    export type AsObject = {
+      identityId: Uint8Array | string,
+      requestType?: KeyRequestType.AsObject,
+      limit?: google_protobuf_wrappers_pb.UInt32Value.AsObject,
+      offset?: google_protobuf_wrappers_pb.UInt32Value.AsObject,
+      prove: boolean,
+      startAfterKeyId: number,
+    }
+  }
+
   export enum VersionCase {
     VERSION_NOT_SET = 0,
     V0 = 1,
+    V1 = 2,
   }
 }
 
@@ -1188,6 +1525,11 @@ export class GetIdentityKeysResponse extends jspb.Message {
   clearV0(): void;
   getV0(): GetIdentityKeysResponse.GetIdentityKeysResponseV0 | undefined;
   setV0(value?: GetIdentityKeysResponse.GetIdentityKeysResponseV0): void;
+
+  hasV1(): boolean;
+  clearV1(): void;
+  getV1(): GetIdentityKeysResponse.GetIdentityKeysResponseV1 | undefined;
+  setV1(value?: GetIdentityKeysResponse.GetIdentityKeysResponseV1): void;
 
   getVersionCase(): GetIdentityKeysResponse.VersionCase;
   serializeBinary(): Uint8Array;
@@ -1203,6 +1545,7 @@ export class GetIdentityKeysResponse extends jspb.Message {
 export namespace GetIdentityKeysResponse {
   export type AsObject = {
     v0?: GetIdentityKeysResponse.GetIdentityKeysResponseV0.AsObject,
+    v1?: GetIdentityKeysResponse.GetIdentityKeysResponseV1.AsObject,
   }
 
   export class GetIdentityKeysResponseV0 extends jspb.Message {
@@ -1270,9 +1613,87 @@ export namespace GetIdentityKeysResponse {
     }
   }
 
+  export class GetIdentityKeysResponseV1 extends jspb.Message {
+    hasKeys(): boolean;
+    clearKeys(): void;
+    getKeys(): GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys | undefined;
+    setKeys(value?: GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys): void;
+
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): Proof | undefined;
+    setProof(value?: Proof): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    getResultCase(): GetIdentityKeysResponseV1.ResultCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetIdentityKeysResponseV1.AsObject;
+    static toObject(includeInstance: boolean, msg: GetIdentityKeysResponseV1): GetIdentityKeysResponseV1.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetIdentityKeysResponseV1, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetIdentityKeysResponseV1;
+    static deserializeBinaryFromReader(message: GetIdentityKeysResponseV1, reader: jspb.BinaryReader): GetIdentityKeysResponseV1;
+  }
+
+  export namespace GetIdentityKeysResponseV1 {
+    export type AsObject = {
+      keys?: GetIdentityKeysResponse.GetIdentityKeysResponseV1.Keys.AsObject,
+      proof?: Proof.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+    }
+
+    export class Keys extends jspb.Message {
+      clearKeysBytesList(): void;
+      getKeysBytesList(): Array<Uint8Array | string>;
+      getKeysBytesList_asU8(): Array<Uint8Array>;
+      getKeysBytesList_asB64(): Array<string>;
+      setKeysBytesList(value: Array<Uint8Array | string>): void;
+      addKeysBytes(value: Uint8Array | string, index?: number): Uint8Array | string;
+
+      hasNextStartAfterKeyId(): boolean;
+      clearNextStartAfterKeyId(): void;
+      getNextStartAfterKeyId(): number;
+      setNextStartAfterKeyId(value: number): void;
+
+      hasIdentityRevision(): boolean;
+      clearIdentityRevision(): void;
+      getIdentityRevision(): string;
+      setIdentityRevision(value: string): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Keys.AsObject;
+      static toObject(includeInstance: boolean, msg: Keys): Keys.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Keys, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Keys;
+      static deserializeBinaryFromReader(message: Keys, reader: jspb.BinaryReader): Keys;
+    }
+
+    export namespace Keys {
+      export type AsObject = {
+        keysBytesList: Array<Uint8Array | string>,
+        nextStartAfterKeyId: number,
+        identityRevision: string,
+      }
+    }
+
+    export enum ResultCase {
+      RESULT_NOT_SET = 0,
+      KEYS = 1,
+      PROOF = 2,
+    }
+  }
+
   export enum VersionCase {
     VERSION_NOT_SET = 0,
     V0 = 1,
+    V1 = 2,
   }
 }
 
@@ -6566,6 +6987,11 @@ export class GetDocumentHistoryRequest extends jspb.Message {
   getV0(): GetDocumentHistoryRequest.GetDocumentHistoryRequestV0 | undefined;
   setV0(value?: GetDocumentHistoryRequest.GetDocumentHistoryRequestV0): void;
 
+  hasV1(): boolean;
+  clearV1(): void;
+  getV1(): GetDocumentHistoryRequest.GetDocumentHistoryRequestV1 | undefined;
+  setV1(value?: GetDocumentHistoryRequest.GetDocumentHistoryRequestV1): void;
+
   getVersionCase(): GetDocumentHistoryRequest.VersionCase;
   serializeBinary(): Uint8Array;
   toObject(includeInstance?: boolean): GetDocumentHistoryRequest.AsObject;
@@ -6580,6 +7006,7 @@ export class GetDocumentHistoryRequest extends jspb.Message {
 export namespace GetDocumentHistoryRequest {
   export type AsObject = {
     v0?: GetDocumentHistoryRequest.GetDocumentHistoryRequestV0.AsObject,
+    v1?: GetDocumentHistoryRequest.GetDocumentHistoryRequestV1.AsObject,
   }
 
   export class GetDocumentHistoryRequestV0 extends jspb.Message {
@@ -6634,9 +7061,109 @@ export namespace GetDocumentHistoryRequest {
     }
   }
 
+  export class GetDocumentHistoryRequestV1 extends jspb.Message {
+    getDataContractId(): Uint8Array | string;
+    getDataContractId_asU8(): Uint8Array;
+    getDataContractId_asB64(): string;
+    setDataContractId(value: Uint8Array | string): void;
+
+    getDocumentTypeName(): string;
+    setDocumentTypeName(value: string): void;
+
+    getDocumentId(): Uint8Array | string;
+    getDocumentId_asU8(): Uint8Array;
+    getDocumentId_asB64(): string;
+    setDocumentId(value: Uint8Array | string): void;
+
+    hasLimit(): boolean;
+    clearLimit(): void;
+    getLimit(): google_protobuf_wrappers_pb.UInt32Value | undefined;
+    setLimit(value?: google_protobuf_wrappers_pb.UInt32Value): void;
+
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    hasStartAtMs(): boolean;
+    clearStartAtMs(): void;
+    getStartAtMs(): string;
+    setStartAtMs(value: string): void;
+
+    hasStartAfter(): boolean;
+    clearStartAfter(): void;
+    getStartAfter(): GetDocumentHistoryRequest.GetDocumentHistoryRequestV1.Cursor | undefined;
+    setStartAfter(value?: GetDocumentHistoryRequest.GetDocumentHistoryRequestV1.Cursor): void;
+
+    hasStartAtRevision(): boolean;
+    clearStartAtRevision(): void;
+    getStartAtRevision(): string;
+    setStartAtRevision(value: string): void;
+
+    hasRevision(): boolean;
+    clearRevision(): void;
+    getRevision(): string;
+    setRevision(value: string): void;
+
+    getFilterCase(): GetDocumentHistoryRequestV1.FilterCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetDocumentHistoryRequestV1.AsObject;
+    static toObject(includeInstance: boolean, msg: GetDocumentHistoryRequestV1): GetDocumentHistoryRequestV1.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetDocumentHistoryRequestV1, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetDocumentHistoryRequestV1;
+    static deserializeBinaryFromReader(message: GetDocumentHistoryRequestV1, reader: jspb.BinaryReader): GetDocumentHistoryRequestV1;
+  }
+
+  export namespace GetDocumentHistoryRequestV1 {
+    export type AsObject = {
+      dataContractId: Uint8Array | string,
+      documentTypeName: string,
+      documentId: Uint8Array | string,
+      limit?: google_protobuf_wrappers_pb.UInt32Value.AsObject,
+      prove: boolean,
+      startAtMs: string,
+      startAfter?: GetDocumentHistoryRequest.GetDocumentHistoryRequestV1.Cursor.AsObject,
+      startAtRevision: string,
+      revision: string,
+    }
+
+    export class Cursor extends jspb.Message {
+      getTimeMs(): string;
+      setTimeMs(value: string): void;
+
+      getRevision(): string;
+      setRevision(value: string): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Cursor.AsObject;
+      static toObject(includeInstance: boolean, msg: Cursor): Cursor.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Cursor, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Cursor;
+      static deserializeBinaryFromReader(message: Cursor, reader: jspb.BinaryReader): Cursor;
+    }
+
+    export namespace Cursor {
+      export type AsObject = {
+        timeMs: string,
+        revision: string,
+      }
+    }
+
+    export enum FilterCase {
+      FILTER_NOT_SET = 0,
+      START_AT_MS = 6,
+      START_AFTER = 7,
+      START_AT_REVISION = 8,
+      REVISION = 9,
+    }
+  }
+
   export enum VersionCase {
     VERSION_NOT_SET = 0,
     V0 = 1,
+    V1 = 2,
   }
 }
 
@@ -6645,6 +7172,11 @@ export class GetDocumentHistoryResponse extends jspb.Message {
   clearV0(): void;
   getV0(): GetDocumentHistoryResponse.GetDocumentHistoryResponseV0 | undefined;
   setV0(value?: GetDocumentHistoryResponse.GetDocumentHistoryResponseV0): void;
+
+  hasV1(): boolean;
+  clearV1(): void;
+  getV1(): GetDocumentHistoryResponse.GetDocumentHistoryResponseV1 | undefined;
+  setV1(value?: GetDocumentHistoryResponse.GetDocumentHistoryResponseV1): void;
 
   getVersionCase(): GetDocumentHistoryResponse.VersionCase;
   serializeBinary(): Uint8Array;
@@ -6660,6 +7192,7 @@ export class GetDocumentHistoryResponse extends jspb.Message {
 export namespace GetDocumentHistoryResponse {
   export type AsObject = {
     v0?: GetDocumentHistoryResponse.GetDocumentHistoryResponseV0.AsObject,
+    v1?: GetDocumentHistoryResponse.GetDocumentHistoryResponseV1.AsObject,
   }
 
   export class GetDocumentHistoryResponseV0 extends jspb.Message {
@@ -6751,9 +7284,158 @@ export namespace GetDocumentHistoryResponse {
     }
   }
 
+  export class GetDocumentHistoryResponseV1 extends jspb.Message {
+    hasHistory(): boolean;
+    clearHistory(): void;
+    getHistory(): GetDocumentHistoryResponse.GetDocumentHistoryResponseV1.History | undefined;
+    setHistory(value?: GetDocumentHistoryResponse.GetDocumentHistoryResponseV1.History): void;
+
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): Proof | undefined;
+    setProof(value?: Proof): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    getResultCase(): GetDocumentHistoryResponseV1.ResultCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetDocumentHistoryResponseV1.AsObject;
+    static toObject(includeInstance: boolean, msg: GetDocumentHistoryResponseV1): GetDocumentHistoryResponseV1.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetDocumentHistoryResponseV1, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetDocumentHistoryResponseV1;
+    static deserializeBinaryFromReader(message: GetDocumentHistoryResponseV1, reader: jspb.BinaryReader): GetDocumentHistoryResponseV1;
+  }
+
+  export namespace GetDocumentHistoryResponseV1 {
+    export type AsObject = {
+      history?: GetDocumentHistoryResponse.GetDocumentHistoryResponseV1.History.AsObject,
+      proof?: Proof.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+    }
+
+    export class Entry extends jspb.Message {
+      getTimeMs(): string;
+      setTimeMs(value: string): void;
+
+      getRevision(): string;
+      setRevision(value: string): void;
+
+      getDocument(): Uint8Array | string;
+      getDocument_asU8(): Uint8Array;
+      getDocument_asB64(): string;
+      setDocument(value: Uint8Array | string): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Entry.AsObject;
+      static toObject(includeInstance: boolean, msg: Entry): Entry.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Entry, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Entry;
+      static deserializeBinaryFromReader(message: Entry, reader: jspb.BinaryReader): Entry;
+    }
+
+    export namespace Entry {
+      export type AsObject = {
+        timeMs: string,
+        revision: string,
+        document: Uint8Array | string,
+      }
+    }
+
+    export class Lifecycle extends jspb.Message {
+      getState(): GetDocumentHistoryResponse.GetDocumentHistoryResponseV1.Lifecycle.StateMap[keyof GetDocumentHistoryResponse.GetDocumentHistoryResponseV1.Lifecycle.StateMap];
+      setState(value: GetDocumentHistoryResponse.GetDocumentHistoryResponseV1.Lifecycle.StateMap[keyof GetDocumentHistoryResponse.GetDocumentHistoryResponseV1.Lifecycle.StateMap]): void;
+
+      getRemainingRevisions(): string;
+      setRemainingRevisions(value: string): void;
+
+      getDeletedAtMs(): string;
+      setDeletedAtMs(value: string): void;
+
+      getErasingStartedAtMs(): string;
+      setErasingStartedAtMs(value: string): void;
+
+      getErasingFromTimeMs(): string;
+      setErasingFromTimeMs(value: string): void;
+
+      getErasingFromRevision(): string;
+      setErasingFromRevision(value: string): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Lifecycle.AsObject;
+      static toObject(includeInstance: boolean, msg: Lifecycle): Lifecycle.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Lifecycle, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Lifecycle;
+      static deserializeBinaryFromReader(message: Lifecycle, reader: jspb.BinaryReader): Lifecycle;
+    }
+
+    export namespace Lifecycle {
+      export type AsObject = {
+        state: GetDocumentHistoryResponse.GetDocumentHistoryResponseV1.Lifecycle.StateMap[keyof GetDocumentHistoryResponse.GetDocumentHistoryResponseV1.Lifecycle.StateMap],
+        remainingRevisions: string,
+        deletedAtMs: string,
+        erasingStartedAtMs: string,
+        erasingFromTimeMs: string,
+        erasingFromRevision: string,
+      }
+
+      export interface StateMap {
+        ACTIVE: 0;
+        ABSENT: 1;
+        DELETED: 2;
+        ERASING: 3;
+      }
+
+      export const State: StateMap;
+    }
+
+    export class History extends jspb.Message {
+      clearEntriesList(): void;
+      getEntriesList(): Array<GetDocumentHistoryResponse.GetDocumentHistoryResponseV1.Entry>;
+      setEntriesList(value: Array<GetDocumentHistoryResponse.GetDocumentHistoryResponseV1.Entry>): void;
+      addEntries(value?: GetDocumentHistoryResponse.GetDocumentHistoryResponseV1.Entry, index?: number): GetDocumentHistoryResponse.GetDocumentHistoryResponseV1.Entry;
+
+      hasLifecycle(): boolean;
+      clearLifecycle(): void;
+      getLifecycle(): GetDocumentHistoryResponse.GetDocumentHistoryResponseV1.Lifecycle | undefined;
+      setLifecycle(value?: GetDocumentHistoryResponse.GetDocumentHistoryResponseV1.Lifecycle): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): History.AsObject;
+      static toObject(includeInstance: boolean, msg: History): History.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: History, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): History;
+      static deserializeBinaryFromReader(message: History, reader: jspb.BinaryReader): History;
+    }
+
+    export namespace History {
+      export type AsObject = {
+        entriesList: Array<GetDocumentHistoryResponse.GetDocumentHistoryResponseV1.Entry.AsObject>,
+        lifecycle?: GetDocumentHistoryResponse.GetDocumentHistoryResponseV1.Lifecycle.AsObject,
+      }
+    }
+
+    export enum ResultCase {
+      RESULT_NOT_SET = 0,
+      HISTORY = 1,
+      PROOF = 2,
+    }
+  }
+
   export enum VersionCase {
     VERSION_NOT_SET = 0,
     V0 = 1,
+    V1 = 2,
   }
 }
 
@@ -6762,6 +7444,11 @@ export class GetIdentityByPublicKeyHashRequest extends jspb.Message {
   clearV0(): void;
   getV0(): GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV0 | undefined;
   setV0(value?: GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV0): void;
+
+  hasV1(): boolean;
+  clearV1(): void;
+  getV1(): GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1 | undefined;
+  setV1(value?: GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1): void;
 
   getVersionCase(): GetIdentityByPublicKeyHashRequest.VersionCase;
   serializeBinary(): Uint8Array;
@@ -6777,6 +7464,7 @@ export class GetIdentityByPublicKeyHashRequest extends jspb.Message {
 export namespace GetIdentityByPublicKeyHashRequest {
   export type AsObject = {
     v0?: GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV0.AsObject,
+    v1?: GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1.AsObject,
   }
 
   export class GetIdentityByPublicKeyHashRequestV0 extends jspb.Message {
@@ -6805,9 +7493,42 @@ export namespace GetIdentityByPublicKeyHashRequest {
     }
   }
 
+  export class GetIdentityByPublicKeyHashRequestV1 extends jspb.Message {
+    getPublicKeyHash(): Uint8Array | string;
+    getPublicKeyHash_asU8(): Uint8Array;
+    getPublicKeyHash_asB64(): string;
+    setPublicKeyHash(value: Uint8Array | string): void;
+
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    hasKeys(): boolean;
+    clearKeys(): void;
+    getKeys(): IdentityKeySelection | undefined;
+    setKeys(value?: IdentityKeySelection): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetIdentityByPublicKeyHashRequestV1.AsObject;
+    static toObject(includeInstance: boolean, msg: GetIdentityByPublicKeyHashRequestV1): GetIdentityByPublicKeyHashRequestV1.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetIdentityByPublicKeyHashRequestV1, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetIdentityByPublicKeyHashRequestV1;
+    static deserializeBinaryFromReader(message: GetIdentityByPublicKeyHashRequestV1, reader: jspb.BinaryReader): GetIdentityByPublicKeyHashRequestV1;
+  }
+
+  export namespace GetIdentityByPublicKeyHashRequestV1 {
+    export type AsObject = {
+      publicKeyHash: Uint8Array | string,
+      prove: boolean,
+      keys?: IdentityKeySelection.AsObject,
+    }
+  }
+
   export enum VersionCase {
     VERSION_NOT_SET = 0,
     V0 = 1,
+    V1 = 2,
   }
 }
 
@@ -6816,6 +7537,11 @@ export class GetIdentityByPublicKeyHashResponse extends jspb.Message {
   clearV0(): void;
   getV0(): GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV0 | undefined;
   setV0(value?: GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV0): void;
+
+  hasV1(): boolean;
+  clearV1(): void;
+  getV1(): GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1 | undefined;
+  setV1(value?: GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1): void;
 
   getVersionCase(): GetIdentityByPublicKeyHashResponse.VersionCase;
   serializeBinary(): Uint8Array;
@@ -6831,6 +7557,7 @@ export class GetIdentityByPublicKeyHashResponse extends jspb.Message {
 export namespace GetIdentityByPublicKeyHashResponse {
   export type AsObject = {
     v0?: GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV0.AsObject,
+    v1?: GetIdentityByPublicKeyHashResponse.GetIdentityByPublicKeyHashResponseV1.AsObject,
   }
 
   export class GetIdentityByPublicKeyHashResponseV0 extends jspb.Message {
@@ -6876,9 +7603,51 @@ export namespace GetIdentityByPublicKeyHashResponse {
     }
   }
 
+  export class GetIdentityByPublicKeyHashResponseV1 extends jspb.Message {
+    hasIdentity(): boolean;
+    clearIdentity(): void;
+    getIdentity(): IdentityWithSelectedKeys | undefined;
+    setIdentity(value?: IdentityWithSelectedKeys): void;
+
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): Proof | undefined;
+    setProof(value?: Proof): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    getResultCase(): GetIdentityByPublicKeyHashResponseV1.ResultCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetIdentityByPublicKeyHashResponseV1.AsObject;
+    static toObject(includeInstance: boolean, msg: GetIdentityByPublicKeyHashResponseV1): GetIdentityByPublicKeyHashResponseV1.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetIdentityByPublicKeyHashResponseV1, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetIdentityByPublicKeyHashResponseV1;
+    static deserializeBinaryFromReader(message: GetIdentityByPublicKeyHashResponseV1, reader: jspb.BinaryReader): GetIdentityByPublicKeyHashResponseV1;
+  }
+
+  export namespace GetIdentityByPublicKeyHashResponseV1 {
+    export type AsObject = {
+      identity?: IdentityWithSelectedKeys.AsObject,
+      proof?: Proof.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+    }
+
+    export enum ResultCase {
+      RESULT_NOT_SET = 0,
+      IDENTITY = 1,
+      PROOF = 2,
+    }
+  }
+
   export enum VersionCase {
     VERSION_NOT_SET = 0,
     V0 = 1,
+    V1 = 2,
   }
 }
 
@@ -6892,6 +7661,11 @@ export class GetIdentityByNonUniquePublicKeyHashRequest extends jspb.Message {
   clearV1(): void;
   getV1(): GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV1 | undefined;
   setV1(value?: GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV1): void;
+
+  hasV2(): boolean;
+  clearV2(): void;
+  getV2(): GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2 | undefined;
+  setV2(value?: GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2): void;
 
   getVersionCase(): GetIdentityByNonUniquePublicKeyHashRequest.VersionCase;
   serializeBinary(): Uint8Array;
@@ -6908,6 +7682,7 @@ export namespace GetIdentityByNonUniquePublicKeyHashRequest {
   export type AsObject = {
     v0?: GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV0.AsObject,
     v1?: GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV1.AsObject,
+    v2?: GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2.AsObject,
   }
 
   export class GetIdentityByNonUniquePublicKeyHashRequestV0 extends jspb.Message {
@@ -6978,10 +7753,51 @@ export namespace GetIdentityByNonUniquePublicKeyHashRequest {
     }
   }
 
+  export class GetIdentityByNonUniquePublicKeyHashRequestV2 extends jspb.Message {
+    getPublicKeyHash(): Uint8Array | string;
+    getPublicKeyHash_asU8(): Uint8Array;
+    getPublicKeyHash_asB64(): string;
+    setPublicKeyHash(value: Uint8Array | string): void;
+
+    hasStartAfter(): boolean;
+    clearStartAfter(): void;
+    getStartAfter(): Uint8Array | string;
+    getStartAfter_asU8(): Uint8Array;
+    getStartAfter_asB64(): string;
+    setStartAfter(value: Uint8Array | string): void;
+
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    hasKeys(): boolean;
+    clearKeys(): void;
+    getKeys(): IdentityKeySelection | undefined;
+    setKeys(value?: IdentityKeySelection): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetIdentityByNonUniquePublicKeyHashRequestV2.AsObject;
+    static toObject(includeInstance: boolean, msg: GetIdentityByNonUniquePublicKeyHashRequestV2): GetIdentityByNonUniquePublicKeyHashRequestV2.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetIdentityByNonUniquePublicKeyHashRequestV2, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetIdentityByNonUniquePublicKeyHashRequestV2;
+    static deserializeBinaryFromReader(message: GetIdentityByNonUniquePublicKeyHashRequestV2, reader: jspb.BinaryReader): GetIdentityByNonUniquePublicKeyHashRequestV2;
+  }
+
+  export namespace GetIdentityByNonUniquePublicKeyHashRequestV2 {
+    export type AsObject = {
+      publicKeyHash: Uint8Array | string,
+      startAfter: Uint8Array | string,
+      prove: boolean,
+      keys?: IdentityKeySelection.AsObject,
+    }
+  }
+
   export enum VersionCase {
     VERSION_NOT_SET = 0,
     V0 = 1,
     V1 = 2,
+    V2 = 3,
   }
 }
 
@@ -6995,6 +7811,11 @@ export class GetIdentityByNonUniquePublicKeyHashResponse extends jspb.Message {
   clearV1(): void;
   getV1(): GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV1 | undefined;
   setV1(value?: GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV1): void;
+
+  hasV2(): boolean;
+  clearV2(): void;
+  getV2(): GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2 | undefined;
+  setV2(value?: GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2): void;
 
   getVersionCase(): GetIdentityByNonUniquePublicKeyHashResponse.VersionCase;
   serializeBinary(): Uint8Array;
@@ -7011,6 +7832,7 @@ export namespace GetIdentityByNonUniquePublicKeyHashResponse {
   export type AsObject = {
     v0?: GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV0.AsObject,
     v1?: GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV1.AsObject,
+    v2?: GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.AsObject,
   }
 
   export class GetIdentityByNonUniquePublicKeyHashResponseV0 extends jspb.Message {
@@ -7173,10 +7995,74 @@ export namespace GetIdentityByNonUniquePublicKeyHashResponse {
     }
   }
 
+  export class GetIdentityByNonUniquePublicKeyHashResponseV2 extends jspb.Message {
+    hasIdentity(): boolean;
+    clearIdentity(): void;
+    getIdentity(): GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse | undefined;
+    setIdentity(value?: GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse): void;
+
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): Proof | undefined;
+    setProof(value?: Proof): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    getResultCase(): GetIdentityByNonUniquePublicKeyHashResponseV2.ResultCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetIdentityByNonUniquePublicKeyHashResponseV2.AsObject;
+    static toObject(includeInstance: boolean, msg: GetIdentityByNonUniquePublicKeyHashResponseV2): GetIdentityByNonUniquePublicKeyHashResponseV2.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetIdentityByNonUniquePublicKeyHashResponseV2, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetIdentityByNonUniquePublicKeyHashResponseV2;
+    static deserializeBinaryFromReader(message: GetIdentityByNonUniquePublicKeyHashResponseV2, reader: jspb.BinaryReader): GetIdentityByNonUniquePublicKeyHashResponseV2;
+  }
+
+  export namespace GetIdentityByNonUniquePublicKeyHashResponseV2 {
+    export type AsObject = {
+      identity?: GetIdentityByNonUniquePublicKeyHashResponse.GetIdentityByNonUniquePublicKeyHashResponseV2.IdentityResponse.AsObject,
+      proof?: Proof.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+    }
+
+    export class IdentityResponse extends jspb.Message {
+      hasIdentity(): boolean;
+      clearIdentity(): void;
+      getIdentity(): IdentityWithSelectedKeys | undefined;
+      setIdentity(value?: IdentityWithSelectedKeys): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): IdentityResponse.AsObject;
+      static toObject(includeInstance: boolean, msg: IdentityResponse): IdentityResponse.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: IdentityResponse, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): IdentityResponse;
+      static deserializeBinaryFromReader(message: IdentityResponse, reader: jspb.BinaryReader): IdentityResponse;
+    }
+
+    export namespace IdentityResponse {
+      export type AsObject = {
+        identity?: IdentityWithSelectedKeys.AsObject,
+      }
+    }
+
+    export enum ResultCase {
+      RESULT_NOT_SET = 0,
+      IDENTITY = 1,
+      PROOF = 2,
+    }
+  }
+
   export enum VersionCase {
     VERSION_NOT_SET = 0,
     V0 = 1,
     V1 = 2,
+    V2 = 3,
   }
 }
 
@@ -7185,6 +8071,11 @@ export class WaitForStateTransitionResultRequest extends jspb.Message {
   clearV0(): void;
   getV0(): WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0 | undefined;
   setV0(value?: WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0): void;
+
+  hasV1(): boolean;
+  clearV1(): void;
+  getV1(): WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1 | undefined;
+  setV1(value?: WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1): void;
 
   getVersionCase(): WaitForStateTransitionResultRequest.VersionCase;
   serializeBinary(): Uint8Array;
@@ -7200,6 +8091,7 @@ export class WaitForStateTransitionResultRequest extends jspb.Message {
 export namespace WaitForStateTransitionResultRequest {
   export type AsObject = {
     v0?: WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0.AsObject,
+    v1?: WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1.AsObject,
   }
 
   export class WaitForStateTransitionResultRequestV0 extends jspb.Message {
@@ -7213,6 +8105,9 @@ export namespace WaitForStateTransitionResultRequest {
 
     getRequestUserBalance(): boolean;
     setRequestUserBalance(value: boolean): void;
+
+    getProveStateBeforeBlock(): boolean;
+    setProveStateBeforeBlock(value: boolean): void;
 
     serializeBinary(): Uint8Array;
     toObject(includeInstance?: boolean): WaitForStateTransitionResultRequestV0.AsObject;
@@ -7229,12 +8124,48 @@ export namespace WaitForStateTransitionResultRequest {
       stateTransitionHash: Uint8Array | string,
       prove: boolean,
       requestUserBalance: boolean,
+      proveStateBeforeBlock: boolean,
+    }
+  }
+
+  export class WaitForStateTransitionResultRequestV1 extends jspb.Message {
+    getStateTransitionHash(): Uint8Array | string;
+    getStateTransitionHash_asU8(): Uint8Array;
+    getStateTransitionHash_asB64(): string;
+    setStateTransitionHash(value: Uint8Array | string): void;
+
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    getRequestUserBalance(): boolean;
+    setRequestUserBalance(value: boolean): void;
+
+    getProveStateBeforeBlock(): boolean;
+    setProveStateBeforeBlock(value: boolean): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): WaitForStateTransitionResultRequestV1.AsObject;
+    static toObject(includeInstance: boolean, msg: WaitForStateTransitionResultRequestV1): WaitForStateTransitionResultRequestV1.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: WaitForStateTransitionResultRequestV1, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): WaitForStateTransitionResultRequestV1;
+    static deserializeBinaryFromReader(message: WaitForStateTransitionResultRequestV1, reader: jspb.BinaryReader): WaitForStateTransitionResultRequestV1;
+  }
+
+  export namespace WaitForStateTransitionResultRequestV1 {
+    export type AsObject = {
+      stateTransitionHash: Uint8Array | string,
+      prove: boolean,
+      requestUserBalance: boolean,
+      proveStateBeforeBlock: boolean,
     }
   }
 
   export enum VersionCase {
     VERSION_NOT_SET = 0,
     V0 = 1,
+    V1 = 2,
   }
 }
 
@@ -7243,6 +8174,11 @@ export class WaitForStateTransitionResultResponse extends jspb.Message {
   clearV0(): void;
   getV0(): WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0 | undefined;
   setV0(value?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0): void;
+
+  hasV1(): boolean;
+  clearV1(): void;
+  getV1(): WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1 | undefined;
+  setV1(value?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1): void;
 
   getVersionCase(): WaitForStateTransitionResultResponse.VersionCase;
   serializeBinary(): Uint8Array;
@@ -7258,6 +8194,7 @@ export class WaitForStateTransitionResultResponse extends jspb.Message {
 export namespace WaitForStateTransitionResultResponse {
   export type AsObject = {
     v0?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0.AsObject,
+    v1?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.AsObject,
   }
 
   export class SuccessWithOwnerBalance extends jspb.Message {
@@ -7301,6 +8238,16 @@ export namespace WaitForStateTransitionResultResponse {
     getMetadata(): ResponseMetadata | undefined;
     setMetadata(value?: ResponseMetadata): void;
 
+    hasStateBeforeBlock(): boolean;
+    clearStateBeforeBlock(): void;
+    getStateBeforeBlock(): WaitForStateTransitionResultResponse.StateBeforeBlock | undefined;
+    setStateBeforeBlock(value?: WaitForStateTransitionResultResponse.StateBeforeBlock): void;
+
+    hasTransactionReceipt(): boolean;
+    clearTransactionReceipt(): void;
+    getTransactionReceipt(): WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt | undefined;
+    setTransactionReceipt(value?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt): void;
+
     getResultCase(): WaitForStateTransitionResultResponseV0.ResultCase;
     serializeBinary(): Uint8Array;
     toObject(includeInstance?: boolean): WaitForStateTransitionResultResponseV0.AsObject;
@@ -7318,6 +8265,8 @@ export namespace WaitForStateTransitionResultResponse {
       proof?: Proof.AsObject,
       successWithOwnerBalance?: WaitForStateTransitionResultResponse.SuccessWithOwnerBalance.AsObject,
       metadata?: ResponseMetadata.AsObject,
+      stateBeforeBlock?: WaitForStateTransitionResultResponse.StateBeforeBlock.AsObject,
+      transactionReceipt?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.AsObject,
     }
 
     export enum ResultCase {
@@ -7325,6 +8274,357 @@ export namespace WaitForStateTransitionResultResponse {
       ERROR = 1,
       PROOF = 2,
       SUCCESS_WITH_OWNER_BALANCE = 4,
+    }
+  }
+
+  export class WaitForStateTransitionResultResponseV1 extends jspb.Message {
+    hasError(): boolean;
+    clearError(): void;
+    getError(): WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error | undefined;
+    setError(value?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error): void;
+
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): Proof | undefined;
+    setProof(value?: Proof): void;
+
+    hasSuccessWithOwnerBalance(): boolean;
+    clearSuccessWithOwnerBalance(): void;
+    getSuccessWithOwnerBalance(): WaitForStateTransitionResultResponse.SuccessWithOwnerBalance | undefined;
+    setSuccessWithOwnerBalance(value?: WaitForStateTransitionResultResponse.SuccessWithOwnerBalance): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    hasStateBeforeBlock(): boolean;
+    clearStateBeforeBlock(): void;
+    getStateBeforeBlock(): WaitForStateTransitionResultResponse.StateBeforeBlock | undefined;
+    setStateBeforeBlock(value?: WaitForStateTransitionResultResponse.StateBeforeBlock): void;
+
+    hasTransactionReceipt(): boolean;
+    clearTransactionReceipt(): void;
+    getTransactionReceipt(): WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt | undefined;
+    setTransactionReceipt(value?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt): void;
+
+    getResultCase(): WaitForStateTransitionResultResponseV1.ResultCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): WaitForStateTransitionResultResponseV1.AsObject;
+    static toObject(includeInstance: boolean, msg: WaitForStateTransitionResultResponseV1): WaitForStateTransitionResultResponseV1.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: WaitForStateTransitionResultResponseV1, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): WaitForStateTransitionResultResponseV1;
+    static deserializeBinaryFromReader(message: WaitForStateTransitionResultResponseV1, reader: jspb.BinaryReader): WaitForStateTransitionResultResponseV1;
+  }
+
+  export namespace WaitForStateTransitionResultResponseV1 {
+    export type AsObject = {
+      error?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error.AsObject,
+      proof?: Proof.AsObject,
+      successWithOwnerBalance?: WaitForStateTransitionResultResponse.SuccessWithOwnerBalance.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+      stateBeforeBlock?: WaitForStateTransitionResultResponse.StateBeforeBlock.AsObject,
+      transactionReceipt?: WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.AsObject,
+    }
+
+    export class Error extends jspb.Message {
+      getCode(): number;
+      setCode(value: number): void;
+
+      getMessage(): string;
+      setMessage(value: string): void;
+
+      getData(): Uint8Array | string;
+      getData_asU8(): Uint8Array;
+      getData_asB64(): string;
+      setData(value: Uint8Array | string): void;
+
+      hasItemIndex(): boolean;
+      clearItemIndex(): void;
+      getItemIndex(): number;
+      setItemIndex(value: number): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Error.AsObject;
+      static toObject(includeInstance: boolean, msg: Error): Error.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Error, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Error;
+      static deserializeBinaryFromReader(message: Error, reader: jspb.BinaryReader): Error;
+    }
+
+    export namespace Error {
+      export type AsObject = {
+        code: number,
+        message: string,
+        data: Uint8Array | string,
+        itemIndex: number,
+      }
+    }
+
+    export class TransactionReceipt extends jspb.Message {
+      getCode(): number;
+      setCode(value: number): void;
+
+      getResultData(): Uint8Array | string;
+      getResultData_asU8(): Uint8Array;
+      getResultData_asB64(): string;
+      setResultData(value: Uint8Array | string): void;
+
+      getGasUsed(): string;
+      setGasUsed(value: string): void;
+
+      hasBlockProof(): boolean;
+      clearBlockProof(): void;
+      getBlockProof(): TenderdashBlockProof | undefined;
+      setBlockProof(value?: TenderdashBlockProof): void;
+
+      hasTransactionProof(): boolean;
+      clearTransactionProof(): void;
+      getTransactionProof(): TenderdashTransactionProof | undefined;
+      setTransactionProof(value?: TenderdashTransactionProof): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): TransactionReceipt.AsObject;
+      static toObject(includeInstance: boolean, msg: TransactionReceipt): TransactionReceipt.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: TransactionReceipt, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): TransactionReceipt;
+      static deserializeBinaryFromReader(message: TransactionReceipt, reader: jspb.BinaryReader): TransactionReceipt;
+    }
+
+    export namespace TransactionReceipt {
+      export type AsObject = {
+        code: number,
+        resultData: Uint8Array | string,
+        gasUsed: string,
+        blockProof?: TenderdashBlockProof.AsObject,
+        transactionProof?: TenderdashTransactionProof.AsObject,
+      }
+    }
+
+    export enum ResultCase {
+      RESULT_NOT_SET = 0,
+      ERROR = 1,
+      PROOF = 2,
+      SUCCESS_WITH_OWNER_BALANCE = 4,
+    }
+  }
+
+  export class StateBeforeBlock extends jspb.Message {
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): Proof | undefined;
+    setProof(value?: Proof): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): StateBeforeBlock.AsObject;
+    static toObject(includeInstance: boolean, msg: StateBeforeBlock): StateBeforeBlock.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: StateBeforeBlock, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): StateBeforeBlock;
+    static deserializeBinaryFromReader(message: StateBeforeBlock, reader: jspb.BinaryReader): StateBeforeBlock;
+  }
+
+  export namespace StateBeforeBlock {
+    export type AsObject = {
+      proof?: Proof.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+    V1 = 2,
+  }
+}
+
+export class GetRecentStateTransitionStatusRequest extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetRecentStateTransitionStatusRequest.GetRecentStateTransitionStatusRequestV0 | undefined;
+  setV0(value?: GetRecentStateTransitionStatusRequest.GetRecentStateTransitionStatusRequestV0): void;
+
+  getVersionCase(): GetRecentStateTransitionStatusRequest.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetRecentStateTransitionStatusRequest.AsObject;
+  static toObject(includeInstance: boolean, msg: GetRecentStateTransitionStatusRequest): GetRecentStateTransitionStatusRequest.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetRecentStateTransitionStatusRequest, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetRecentStateTransitionStatusRequest;
+  static deserializeBinaryFromReader(message: GetRecentStateTransitionStatusRequest, reader: jspb.BinaryReader): GetRecentStateTransitionStatusRequest;
+}
+
+export namespace GetRecentStateTransitionStatusRequest {
+  export type AsObject = {
+    v0?: GetRecentStateTransitionStatusRequest.GetRecentStateTransitionStatusRequestV0.AsObject,
+  }
+
+  export class GetRecentStateTransitionStatusRequestV0 extends jspb.Message {
+    getStateTransitionHash(): Uint8Array | string;
+    getStateTransitionHash_asU8(): Uint8Array;
+    getStateTransitionHash_asB64(): string;
+    setStateTransitionHash(value: Uint8Array | string): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetRecentStateTransitionStatusRequestV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetRecentStateTransitionStatusRequestV0): GetRecentStateTransitionStatusRequestV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetRecentStateTransitionStatusRequestV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetRecentStateTransitionStatusRequestV0;
+    static deserializeBinaryFromReader(message: GetRecentStateTransitionStatusRequestV0, reader: jspb.BinaryReader): GetRecentStateTransitionStatusRequestV0;
+  }
+
+  export namespace GetRecentStateTransitionStatusRequestV0 {
+    export type AsObject = {
+      stateTransitionHash: Uint8Array | string,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class GetRecentStateTransitionStatusResponse extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetRecentStateTransitionStatusResponse.GetRecentStateTransitionStatusResponseV0 | undefined;
+  setV0(value?: GetRecentStateTransitionStatusResponse.GetRecentStateTransitionStatusResponseV0): void;
+
+  getVersionCase(): GetRecentStateTransitionStatusResponse.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetRecentStateTransitionStatusResponse.AsObject;
+  static toObject(includeInstance: boolean, msg: GetRecentStateTransitionStatusResponse): GetRecentStateTransitionStatusResponse.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetRecentStateTransitionStatusResponse, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetRecentStateTransitionStatusResponse;
+  static deserializeBinaryFromReader(message: GetRecentStateTransitionStatusResponse, reader: jspb.BinaryReader): GetRecentStateTransitionStatusResponse;
+}
+
+export namespace GetRecentStateTransitionStatusResponse {
+  export type AsObject = {
+    v0?: GetRecentStateTransitionStatusResponse.GetRecentStateTransitionStatusResponseV0.AsObject,
+  }
+
+  export class GetRecentStateTransitionStatusResponseV0 extends jspb.Message {
+    hasCommitted(): boolean;
+    clearCommitted(): void;
+    getCommitted(): GetRecentStateTransitionStatusResponse.GetRecentStateTransitionStatusResponseV0.Committed | undefined;
+    setCommitted(value?: GetRecentStateTransitionStatusResponse.GetRecentStateTransitionStatusResponseV0.Committed): void;
+
+    hasPending(): boolean;
+    clearPending(): void;
+    getPending(): GetRecentStateTransitionStatusResponse.GetRecentStateTransitionStatusResponseV0.Pending | undefined;
+    setPending(value?: GetRecentStateTransitionStatusResponse.GetRecentStateTransitionStatusResponseV0.Pending): void;
+
+    hasUnknown(): boolean;
+    clearUnknown(): void;
+    getUnknown(): GetRecentStateTransitionStatusResponse.GetRecentStateTransitionStatusResponseV0.Unknown | undefined;
+    setUnknown(value?: GetRecentStateTransitionStatusResponse.GetRecentStateTransitionStatusResponseV0.Unknown): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    getStatusCase(): GetRecentStateTransitionStatusResponseV0.StatusCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetRecentStateTransitionStatusResponseV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetRecentStateTransitionStatusResponseV0): GetRecentStateTransitionStatusResponseV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetRecentStateTransitionStatusResponseV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetRecentStateTransitionStatusResponseV0;
+    static deserializeBinaryFromReader(message: GetRecentStateTransitionStatusResponseV0, reader: jspb.BinaryReader): GetRecentStateTransitionStatusResponseV0;
+  }
+
+  export namespace GetRecentStateTransitionStatusResponseV0 {
+    export type AsObject = {
+      committed?: GetRecentStateTransitionStatusResponse.GetRecentStateTransitionStatusResponseV0.Committed.AsObject,
+      pending?: GetRecentStateTransitionStatusResponse.GetRecentStateTransitionStatusResponseV0.Pending.AsObject,
+      unknown?: GetRecentStateTransitionStatusResponse.GetRecentStateTransitionStatusResponseV0.Unknown.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+    }
+
+    export class Committed extends jspb.Message {
+      getHeight(): string;
+      setHeight(value: string): void;
+
+      hasError(): boolean;
+      clearError(): void;
+      getError(): StateTransitionBroadcastError | undefined;
+      setError(value?: StateTransitionBroadcastError): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Committed.AsObject;
+      static toObject(includeInstance: boolean, msg: Committed): Committed.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Committed, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Committed;
+      static deserializeBinaryFromReader(message: Committed, reader: jspb.BinaryReader): Committed;
+    }
+
+    export namespace Committed {
+      export type AsObject = {
+        height: string,
+        error?: StateTransitionBroadcastError.AsObject,
+      }
+    }
+
+    export class Pending extends jspb.Message {
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Pending.AsObject;
+      static toObject(includeInstance: boolean, msg: Pending): Pending.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Pending, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Pending;
+      static deserializeBinaryFromReader(message: Pending, reader: jspb.BinaryReader): Pending;
+    }
+
+    export namespace Pending {
+      export type AsObject = {
+      }
+    }
+
+    export class Unknown extends jspb.Message {
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Unknown.AsObject;
+      static toObject(includeInstance: boolean, msg: Unknown): Unknown.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Unknown, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Unknown;
+      static deserializeBinaryFromReader(message: Unknown, reader: jspb.BinaryReader): Unknown;
+    }
+
+    export namespace Unknown {
+      export type AsObject = {
+      }
+    }
+
+    export enum StatusCase {
+      STATUS_NOT_SET = 0,
+      COMMITTED = 1,
+      PENDING = 2,
+      UNKNOWN = 3,
     }
   }
 
@@ -8213,6 +9513,16 @@ export namespace GetFinalizedEpochInfosResponse {
       setBlockProposersList(value: Array<GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.BlockProposer>): void;
       addBlockProposers(value?: GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.BlockProposer, index?: number): GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.BlockProposer;
 
+      hasTotalDistributedArchiveFees(): boolean;
+      clearTotalDistributedArchiveFees(): void;
+      getTotalDistributedArchiveFees(): string;
+      setTotalDistributedArchiveFees(value: string): void;
+
+      hasTotalCreatedArchiveFees(): boolean;
+      clearTotalCreatedArchiveFees(): void;
+      getTotalCreatedArchiveFees(): string;
+      setTotalCreatedArchiveFees(value: string): void;
+
       serializeBinary(): Uint8Array;
       toObject(includeInstance?: boolean): FinalizedEpochInfo.AsObject;
       static toObject(includeInstance: boolean, msg: FinalizedEpochInfo): FinalizedEpochInfo.AsObject;
@@ -8238,6 +9548,8 @@ export namespace GetFinalizedEpochInfosResponse {
         totalCreatedStorageFees: string,
         coreBlockRewards: string,
         blockProposersList: Array<GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.BlockProposer.AsObject>,
+        totalDistributedArchiveFees: string,
+        totalCreatedArchiveFees: string,
       }
     }
 
@@ -8930,6 +10242,120 @@ export namespace GetYesNoVotePollStateResponse {
       }
     }
 
+    export class YesNoVotePoll extends jspb.Message {
+      hasDecisionProposal(): boolean;
+      clearDecisionProposal(): void;
+      getDecisionProposal(): GetYesNoVotePollStateResponse.GetYesNoVotePollStateResponseV0.YesNoVotePoll.DecisionProposal | undefined;
+      setDecisionProposal(value?: GetYesNoVotePollStateResponse.GetYesNoVotePollStateResponseV0.YesNoVotePoll.DecisionProposal): void;
+
+      getSupermajorityNumerator(): number;
+      setSupermajorityNumerator(value: number): void;
+
+      getSupermajorityDenominator(): number;
+      setSupermajorityDenominator(value: number): void;
+
+      hasAbsolute(): boolean;
+      clearAbsolute(): void;
+      getAbsolute(): number;
+      setAbsolute(value: number): void;
+
+      hasFractionOfTotal(): boolean;
+      clearFractionOfTotal(): void;
+      getFractionOfTotal(): GetYesNoVotePollStateResponse.GetYesNoVotePollStateResponseV0.YesNoVotePoll.FractionOfTotal | undefined;
+      setFractionOfTotal(value?: GetYesNoVotePollStateResponse.GetYesNoVotePollStateResponseV0.YesNoVotePoll.FractionOfTotal): void;
+
+      getPurposeCase(): YesNoVotePoll.PurposeCase;
+      getMinimumVotingPowerCase(): YesNoVotePoll.MinimumVotingPowerCase;
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): YesNoVotePoll.AsObject;
+      static toObject(includeInstance: boolean, msg: YesNoVotePoll): YesNoVotePoll.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: YesNoVotePoll, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): YesNoVotePoll;
+      static deserializeBinaryFromReader(message: YesNoVotePoll, reader: jspb.BinaryReader): YesNoVotePoll;
+    }
+
+    export namespace YesNoVotePoll {
+      export type AsObject = {
+        decisionProposal?: GetYesNoVotePollStateResponse.GetYesNoVotePollStateResponseV0.YesNoVotePoll.DecisionProposal.AsObject,
+        supermajorityNumerator: number,
+        supermajorityDenominator: number,
+        absolute: number,
+        fractionOfTotal?: GetYesNoVotePollStateResponse.GetYesNoVotePollStateResponseV0.YesNoVotePoll.FractionOfTotal.AsObject,
+      }
+
+      export class DecisionProposal extends jspb.Message {
+        getDocumentId(): Uint8Array | string;
+        getDocumentId_asU8(): Uint8Array;
+        getDocumentId_asB64(): string;
+        setDocumentId(value: Uint8Array | string): void;
+
+        serializeBinary(): Uint8Array;
+        toObject(includeInstance?: boolean): DecisionProposal.AsObject;
+        static toObject(includeInstance: boolean, msg: DecisionProposal): DecisionProposal.AsObject;
+        static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+        static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+        static serializeBinaryToWriter(message: DecisionProposal, writer: jspb.BinaryWriter): void;
+        static deserializeBinary(bytes: Uint8Array): DecisionProposal;
+        static deserializeBinaryFromReader(message: DecisionProposal, reader: jspb.BinaryReader): DecisionProposal;
+      }
+
+      export namespace DecisionProposal {
+        export type AsObject = {
+          documentId: Uint8Array | string,
+        }
+      }
+
+      export class FractionOfTotal extends jspb.Message {
+        getNumerator(): number;
+        setNumerator(value: number): void;
+
+        getDenominator(): number;
+        setDenominator(value: number): void;
+
+        getRounding(): GetYesNoVotePollStateResponse.GetYesNoVotePollStateResponseV0.YesNoVotePoll.VotingPowerRoundingMap[keyof GetYesNoVotePollStateResponse.GetYesNoVotePollStateResponseV0.YesNoVotePoll.VotingPowerRoundingMap];
+        setRounding(value: GetYesNoVotePollStateResponse.GetYesNoVotePollStateResponseV0.YesNoVotePoll.VotingPowerRoundingMap[keyof GetYesNoVotePollStateResponse.GetYesNoVotePollStateResponseV0.YesNoVotePoll.VotingPowerRoundingMap]): void;
+
+        serializeBinary(): Uint8Array;
+        toObject(includeInstance?: boolean): FractionOfTotal.AsObject;
+        static toObject(includeInstance: boolean, msg: FractionOfTotal): FractionOfTotal.AsObject;
+        static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+        static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+        static serializeBinaryToWriter(message: FractionOfTotal, writer: jspb.BinaryWriter): void;
+        static deserializeBinary(bytes: Uint8Array): FractionOfTotal;
+        static deserializeBinaryFromReader(message: FractionOfTotal, reader: jspb.BinaryReader): FractionOfTotal;
+      }
+
+      export namespace FractionOfTotal {
+        export type AsObject = {
+          numerator: number,
+          denominator: number,
+          rounding: GetYesNoVotePollStateResponse.GetYesNoVotePollStateResponseV0.YesNoVotePoll.VotingPowerRoundingMap[keyof GetYesNoVotePollStateResponse.GetYesNoVotePollStateResponseV0.YesNoVotePoll.VotingPowerRoundingMap],
+        }
+      }
+
+      export interface VotingPowerRoundingMap {
+        DOWN: 0;
+        UP: 1;
+        DOWN_PLUS_ONE: 2;
+        UP_MINUS_ONE: 3;
+      }
+
+      export const VotingPowerRounding: VotingPowerRoundingMap;
+
+      export enum PurposeCase {
+        PURPOSE_NOT_SET = 0,
+        DECISION_PROPOSAL = 1,
+      }
+
+      export enum MinimumVotingPowerCase {
+        MINIMUM_VOTING_POWER_NOT_SET = 0,
+        ABSOLUTE = 4,
+        FRACTION_OF_TOTAL = 5,
+      }
+    }
+
     export class YesNoVotePollState extends jspb.Message {
       hasStarted(): boolean;
       clearStarted(): void;
@@ -8950,6 +10376,11 @@ export namespace GetYesNoVotePollStateResponse {
       getAbstainVotingPower(): number;
       setAbstainVotingPower(value: number): void;
 
+      hasVotePoll(): boolean;
+      clearVotePoll(): void;
+      getVotePoll(): GetYesNoVotePollStateResponse.GetYesNoVotePollStateResponseV0.YesNoVotePoll | undefined;
+      setVotePoll(value?: GetYesNoVotePollStateResponse.GetYesNoVotePollStateResponseV0.YesNoVotePoll): void;
+
       getStatusCase(): YesNoVotePollState.StatusCase;
       serializeBinary(): Uint8Array;
       toObject(includeInstance?: boolean): YesNoVotePollState.AsObject;
@@ -8968,6 +10399,7 @@ export namespace GetYesNoVotePollStateResponse {
         yesVotingPower: number,
         noVotingPower: number,
         abstainVotingPower: number,
+        votePoll?: GetYesNoVotePollStateResponse.GetYesNoVotePollStateResponseV0.YesNoVotePoll.AsObject,
       }
 
       export enum StatusCase {
@@ -9163,6 +10595,380 @@ export namespace GetMasternodeYesNoVoteResponse {
     export enum ResultCase {
       RESULT_NOT_SET = 0,
       ENTRY = 1,
+      PROOF = 2,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class GetEmergencySwitchesRequest extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0 | undefined;
+  setV0(value?: GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0): void;
+
+  getVersionCase(): GetEmergencySwitchesRequest.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetEmergencySwitchesRequest.AsObject;
+  static toObject(includeInstance: boolean, msg: GetEmergencySwitchesRequest): GetEmergencySwitchesRequest.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetEmergencySwitchesRequest, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetEmergencySwitchesRequest;
+  static deserializeBinaryFromReader(message: GetEmergencySwitchesRequest, reader: jspb.BinaryReader): GetEmergencySwitchesRequest;
+}
+
+export namespace GetEmergencySwitchesRequest {
+  export type AsObject = {
+    v0?: GetEmergencySwitchesRequest.GetEmergencySwitchesRequestV0.AsObject,
+  }
+
+  export class GetEmergencySwitchesRequestV0 extends jspb.Message {
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetEmergencySwitchesRequestV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetEmergencySwitchesRequestV0): GetEmergencySwitchesRequestV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetEmergencySwitchesRequestV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetEmergencySwitchesRequestV0;
+    static deserializeBinaryFromReader(message: GetEmergencySwitchesRequestV0, reader: jspb.BinaryReader): GetEmergencySwitchesRequestV0;
+  }
+
+  export namespace GetEmergencySwitchesRequestV0 {
+    export type AsObject = {
+      prove: boolean,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class GetEmergencySwitchesResponse extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0 | undefined;
+  setV0(value?: GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0): void;
+
+  getVersionCase(): GetEmergencySwitchesResponse.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetEmergencySwitchesResponse.AsObject;
+  static toObject(includeInstance: boolean, msg: GetEmergencySwitchesResponse): GetEmergencySwitchesResponse.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetEmergencySwitchesResponse, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetEmergencySwitchesResponse;
+  static deserializeBinaryFromReader(message: GetEmergencySwitchesResponse, reader: jspb.BinaryReader): GetEmergencySwitchesResponse;
+}
+
+export namespace GetEmergencySwitchesResponse {
+  export type AsObject = {
+    v0?: GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.AsObject,
+  }
+
+  export class GetEmergencySwitchesResponseV0 extends jspb.Message {
+    hasStatuses(): boolean;
+    clearStatuses(): void;
+    getStatuses(): GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses | undefined;
+    setStatuses(value?: GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses): void;
+
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): Proof | undefined;
+    setProof(value?: Proof): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    getResultCase(): GetEmergencySwitchesResponseV0.ResultCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetEmergencySwitchesResponseV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetEmergencySwitchesResponseV0): GetEmergencySwitchesResponseV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetEmergencySwitchesResponseV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetEmergencySwitchesResponseV0;
+    static deserializeBinaryFromReader(message: GetEmergencySwitchesResponseV0, reader: jspb.BinaryReader): GetEmergencySwitchesResponseV0;
+  }
+
+  export namespace GetEmergencySwitchesResponseV0 {
+    export type AsObject = {
+      statuses?: GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatuses.AsObject,
+      proof?: Proof.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+    }
+
+    export class EmergencySwitchStatus extends jspb.Message {
+      getSwitchId(): number;
+      setSwitchId(value: number): void;
+
+      getFlippedEvonodes(): number;
+      setFlippedEvonodes(value: number): void;
+
+      getTotalEvonodes(): number;
+      setTotalEvonodes(value: number): void;
+
+      getPauseTiersFired(): number;
+      setPauseTiersFired(value: number): void;
+
+      hasPausedUntilMs(): boolean;
+      clearPausedUntilMs(): void;
+      getPausedUntilMs(): string;
+      setPausedUntilMs(value: string): void;
+
+      hasOffSinceMs(): boolean;
+      clearOffSinceMs(): void;
+      getOffSinceMs(): string;
+      setOffSinceMs(value: string): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): EmergencySwitchStatus.AsObject;
+      static toObject(includeInstance: boolean, msg: EmergencySwitchStatus): EmergencySwitchStatus.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: EmergencySwitchStatus, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): EmergencySwitchStatus;
+      static deserializeBinaryFromReader(message: EmergencySwitchStatus, reader: jspb.BinaryReader): EmergencySwitchStatus;
+    }
+
+    export namespace EmergencySwitchStatus {
+      export type AsObject = {
+        switchId: number,
+        flippedEvonodes: number,
+        totalEvonodes: number,
+        pauseTiersFired: number,
+        pausedUntilMs: string,
+        offSinceMs: string,
+      }
+    }
+
+    export class EmergencySwitchStatuses extends jspb.Message {
+      clearStatusesList(): void;
+      getStatusesList(): Array<GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus>;
+      setStatusesList(value: Array<GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus>): void;
+      addStatuses(value?: GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus, index?: number): GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): EmergencySwitchStatuses.AsObject;
+      static toObject(includeInstance: boolean, msg: EmergencySwitchStatuses): EmergencySwitchStatuses.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: EmergencySwitchStatuses, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): EmergencySwitchStatuses;
+      static deserializeBinaryFromReader(message: EmergencySwitchStatuses, reader: jspb.BinaryReader): EmergencySwitchStatuses;
+    }
+
+    export namespace EmergencySwitchStatuses {
+      export type AsObject = {
+        statusesList: Array<GetEmergencySwitchesResponse.GetEmergencySwitchesResponseV0.EmergencySwitchStatus.AsObject>,
+      }
+    }
+
+    export enum ResultCase {
+      RESULT_NOT_SET = 0,
+      STATUSES = 1,
+      PROOF = 2,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class GetEmergencySwitchFlipsRequest extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0 | undefined;
+  setV0(value?: GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0): void;
+
+  getVersionCase(): GetEmergencySwitchFlipsRequest.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetEmergencySwitchFlipsRequest.AsObject;
+  static toObject(includeInstance: boolean, msg: GetEmergencySwitchFlipsRequest): GetEmergencySwitchFlipsRequest.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetEmergencySwitchFlipsRequest, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetEmergencySwitchFlipsRequest;
+  static deserializeBinaryFromReader(message: GetEmergencySwitchFlipsRequest, reader: jspb.BinaryReader): GetEmergencySwitchFlipsRequest;
+}
+
+export namespace GetEmergencySwitchFlipsRequest {
+  export type AsObject = {
+    v0?: GetEmergencySwitchFlipsRequest.GetEmergencySwitchFlipsRequestV0.AsObject,
+  }
+
+  export class GetEmergencySwitchFlipsRequestV0 extends jspb.Message {
+    getSwitchId(): number;
+    setSwitchId(value: number): void;
+
+    hasStartAtProTxHash(): boolean;
+    clearStartAtProTxHash(): void;
+    getStartAtProTxHash(): Uint8Array | string;
+    getStartAtProTxHash_asU8(): Uint8Array;
+    getStartAtProTxHash_asB64(): string;
+    setStartAtProTxHash(value: Uint8Array | string): void;
+
+    getStartAtIncluded(): boolean;
+    setStartAtIncluded(value: boolean): void;
+
+    hasLimit(): boolean;
+    clearLimit(): void;
+    getLimit(): number;
+    setLimit(value: number): void;
+
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetEmergencySwitchFlipsRequestV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetEmergencySwitchFlipsRequestV0): GetEmergencySwitchFlipsRequestV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetEmergencySwitchFlipsRequestV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetEmergencySwitchFlipsRequestV0;
+    static deserializeBinaryFromReader(message: GetEmergencySwitchFlipsRequestV0, reader: jspb.BinaryReader): GetEmergencySwitchFlipsRequestV0;
+  }
+
+  export namespace GetEmergencySwitchFlipsRequestV0 {
+    export type AsObject = {
+      switchId: number,
+      startAtProTxHash: Uint8Array | string,
+      startAtIncluded: boolean,
+      limit: number,
+      prove: boolean,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class GetEmergencySwitchFlipsResponse extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0 | undefined;
+  setV0(value?: GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0): void;
+
+  getVersionCase(): GetEmergencySwitchFlipsResponse.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetEmergencySwitchFlipsResponse.AsObject;
+  static toObject(includeInstance: boolean, msg: GetEmergencySwitchFlipsResponse): GetEmergencySwitchFlipsResponse.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetEmergencySwitchFlipsResponse, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetEmergencySwitchFlipsResponse;
+  static deserializeBinaryFromReader(message: GetEmergencySwitchFlipsResponse, reader: jspb.BinaryReader): GetEmergencySwitchFlipsResponse;
+}
+
+export namespace GetEmergencySwitchFlipsResponse {
+  export type AsObject = {
+    v0?: GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.AsObject,
+  }
+
+  export class GetEmergencySwitchFlipsResponseV0 extends jspb.Message {
+    hasFlips(): boolean;
+    clearFlips(): void;
+    getFlips(): GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips | undefined;
+    setFlips(value?: GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips): void;
+
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): Proof | undefined;
+    setProof(value?: Proof): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    getResultCase(): GetEmergencySwitchFlipsResponseV0.ResultCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetEmergencySwitchFlipsResponseV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetEmergencySwitchFlipsResponseV0): GetEmergencySwitchFlipsResponseV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetEmergencySwitchFlipsResponseV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetEmergencySwitchFlipsResponseV0;
+    static deserializeBinaryFromReader(message: GetEmergencySwitchFlipsResponseV0, reader: jspb.BinaryReader): GetEmergencySwitchFlipsResponseV0;
+  }
+
+  export namespace GetEmergencySwitchFlipsResponseV0 {
+    export type AsObject = {
+      flips?: GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlips.AsObject,
+      proof?: Proof.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+    }
+
+    export class EmergencySwitchFlip extends jspb.Message {
+      getProTxHash(): Uint8Array | string;
+      getProTxHash_asU8(): Uint8Array;
+      getProTxHash_asB64(): string;
+      setProTxHash(value: Uint8Array | string): void;
+
+      getFlipped(): boolean;
+      setFlipped(value: boolean): void;
+
+      getChanges(): number;
+      setChanges(value: number): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): EmergencySwitchFlip.AsObject;
+      static toObject(includeInstance: boolean, msg: EmergencySwitchFlip): EmergencySwitchFlip.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: EmergencySwitchFlip, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): EmergencySwitchFlip;
+      static deserializeBinaryFromReader(message: EmergencySwitchFlip, reader: jspb.BinaryReader): EmergencySwitchFlip;
+    }
+
+    export namespace EmergencySwitchFlip {
+      export type AsObject = {
+        proTxHash: Uint8Array | string,
+        flipped: boolean,
+        changes: number,
+      }
+    }
+
+    export class EmergencySwitchFlips extends jspb.Message {
+      clearFlipsList(): void;
+      getFlipsList(): Array<GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip>;
+      setFlipsList(value: Array<GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip>): void;
+      addFlips(value?: GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip, index?: number): GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): EmergencySwitchFlips.AsObject;
+      static toObject(includeInstance: boolean, msg: EmergencySwitchFlips): EmergencySwitchFlips.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: EmergencySwitchFlips, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): EmergencySwitchFlips;
+      static deserializeBinaryFromReader(message: EmergencySwitchFlips, reader: jspb.BinaryReader): EmergencySwitchFlips;
+    }
+
+    export namespace EmergencySwitchFlips {
+      export type AsObject = {
+        flipsList: Array<GetEmergencySwitchFlipsResponse.GetEmergencySwitchFlipsResponseV0.EmergencySwitchFlip.AsObject>,
+      }
+    }
+
+    export enum ResultCase {
+      RESULT_NOT_SET = 0,
+      FLIPS = 1,
       PROOF = 2,
     }
   }
@@ -14891,6 +16697,207 @@ export namespace GetAddressesInfosResponse {
   }
 }
 
+export class GetAddressesPublicKeysRequest extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0 | undefined;
+  setV0(value?: GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0): void;
+
+  getVersionCase(): GetAddressesPublicKeysRequest.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetAddressesPublicKeysRequest.AsObject;
+  static toObject(includeInstance: boolean, msg: GetAddressesPublicKeysRequest): GetAddressesPublicKeysRequest.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetAddressesPublicKeysRequest, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetAddressesPublicKeysRequest;
+  static deserializeBinaryFromReader(message: GetAddressesPublicKeysRequest, reader: jspb.BinaryReader): GetAddressesPublicKeysRequest;
+}
+
+export namespace GetAddressesPublicKeysRequest {
+  export type AsObject = {
+    v0?: GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0.AsObject,
+  }
+
+  export class GetAddressesPublicKeysRequestV0 extends jspb.Message {
+    clearAddressesList(): void;
+    getAddressesList(): Array<Uint8Array | string>;
+    getAddressesList_asU8(): Array<Uint8Array>;
+    getAddressesList_asB64(): Array<string>;
+    setAddressesList(value: Array<Uint8Array | string>): void;
+    addAddresses(value: Uint8Array | string, index?: number): Uint8Array | string;
+
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetAddressesPublicKeysRequestV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetAddressesPublicKeysRequestV0): GetAddressesPublicKeysRequestV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetAddressesPublicKeysRequestV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetAddressesPublicKeysRequestV0;
+    static deserializeBinaryFromReader(message: GetAddressesPublicKeysRequestV0, reader: jspb.BinaryReader): GetAddressesPublicKeysRequestV0;
+  }
+
+  export namespace GetAddressesPublicKeysRequestV0 {
+    export type AsObject = {
+      addressesList: Array<Uint8Array | string>,
+      prove: boolean,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class GetAddressesPublicKeysResponse extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0 | undefined;
+  setV0(value?: GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0): void;
+
+  getVersionCase(): GetAddressesPublicKeysResponse.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetAddressesPublicKeysResponse.AsObject;
+  static toObject(includeInstance: boolean, msg: GetAddressesPublicKeysResponse): GetAddressesPublicKeysResponse.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetAddressesPublicKeysResponse, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetAddressesPublicKeysResponse;
+  static deserializeBinaryFromReader(message: GetAddressesPublicKeysResponse, reader: jspb.BinaryReader): GetAddressesPublicKeysResponse;
+}
+
+export namespace GetAddressesPublicKeysResponse {
+  export type AsObject = {
+    v0?: GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AsObject,
+  }
+
+  export class GetAddressesPublicKeysResponseV0 extends jspb.Message {
+    hasAddressPublicKeyEntries(): boolean;
+    clearAddressPublicKeyEntries(): void;
+    getAddressPublicKeyEntries(): GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries | undefined;
+    setAddressPublicKeyEntries(value?: GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries): void;
+
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): Proof | undefined;
+    setProof(value?: Proof): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    getResultCase(): GetAddressesPublicKeysResponseV0.ResultCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetAddressesPublicKeysResponseV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetAddressesPublicKeysResponseV0): GetAddressesPublicKeysResponseV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetAddressesPublicKeysResponseV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetAddressesPublicKeysResponseV0;
+    static deserializeBinaryFromReader(message: GetAddressesPublicKeysResponseV0, reader: jspb.BinaryReader): GetAddressesPublicKeysResponseV0;
+  }
+
+  export namespace GetAddressesPublicKeysResponseV0 {
+    export type AsObject = {
+      addressPublicKeyEntries?: GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries.AsObject,
+      proof?: Proof.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+    }
+
+    export class AddressPublicKey extends jspb.Message {
+      getKeyType(): number;
+      setKeyType(value: number): void;
+
+      getData(): Uint8Array | string;
+      getData_asU8(): Uint8Array;
+      getData_asB64(): string;
+      setData(value: Uint8Array | string): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): AddressPublicKey.AsObject;
+      static toObject(includeInstance: boolean, msg: AddressPublicKey): AddressPublicKey.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: AddressPublicKey, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): AddressPublicKey;
+      static deserializeBinaryFromReader(message: AddressPublicKey, reader: jspb.BinaryReader): AddressPublicKey;
+    }
+
+    export namespace AddressPublicKey {
+      export type AsObject = {
+        keyType: number,
+        data: Uint8Array | string,
+      }
+    }
+
+    export class AddressPublicKeyEntry extends jspb.Message {
+      getAddress(): Uint8Array | string;
+      getAddress_asU8(): Uint8Array;
+      getAddress_asB64(): string;
+      setAddress(value: Uint8Array | string): void;
+
+      hasPublicKey(): boolean;
+      clearPublicKey(): void;
+      getPublicKey(): GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey | undefined;
+      setPublicKey(value?: GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): AddressPublicKeyEntry.AsObject;
+      static toObject(includeInstance: boolean, msg: AddressPublicKeyEntry): AddressPublicKeyEntry.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: AddressPublicKeyEntry, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): AddressPublicKeyEntry;
+      static deserializeBinaryFromReader(message: AddressPublicKeyEntry, reader: jspb.BinaryReader): AddressPublicKeyEntry;
+    }
+
+    export namespace AddressPublicKeyEntry {
+      export type AsObject = {
+        address: Uint8Array | string,
+        publicKey?: GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey.AsObject,
+      }
+    }
+
+    export class AddressPublicKeyEntries extends jspb.Message {
+      clearEntriesList(): void;
+      getEntriesList(): Array<GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry>;
+      setEntriesList(value: Array<GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry>): void;
+      addEntries(value?: GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry, index?: number): GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): AddressPublicKeyEntries.AsObject;
+      static toObject(includeInstance: boolean, msg: AddressPublicKeyEntries): AddressPublicKeyEntries.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: AddressPublicKeyEntries, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): AddressPublicKeyEntries;
+      static deserializeBinaryFromReader(message: AddressPublicKeyEntries, reader: jspb.BinaryReader): AddressPublicKeyEntries;
+    }
+
+    export namespace AddressPublicKeyEntries {
+      export type AsObject = {
+        entriesList: Array<GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry.AsObject>,
+      }
+    }
+
+    export enum ResultCase {
+      RESULT_NOT_SET = 0,
+      ADDRESS_PUBLIC_KEY_ENTRIES = 1,
+      PROOF = 2,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
 export class GetAddressesTrunkStateRequest extends jspb.Message {
   hasV0(): boolean;
   clearV0(): void;
@@ -16377,6 +18384,1302 @@ export namespace GetShieldedNullifiersResponse {
       RESULT_NOT_SET = 0,
       NULLIFIER_STATUSES = 1,
       PROOF = 2,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class GetPrivateDocumentEntriesRequest extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV0 | undefined;
+  setV0(value?: GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV0): void;
+
+  hasV1(): boolean;
+  clearV1(): void;
+  getV1(): GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1 | undefined;
+  setV1(value?: GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1): void;
+
+  getVersionCase(): GetPrivateDocumentEntriesRequest.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetPrivateDocumentEntriesRequest.AsObject;
+  static toObject(includeInstance: boolean, msg: GetPrivateDocumentEntriesRequest): GetPrivateDocumentEntriesRequest.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetPrivateDocumentEntriesRequest, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetPrivateDocumentEntriesRequest;
+  static deserializeBinaryFromReader(message: GetPrivateDocumentEntriesRequest, reader: jspb.BinaryReader): GetPrivateDocumentEntriesRequest;
+}
+
+export namespace GetPrivateDocumentEntriesRequest {
+  export type AsObject = {
+    v0?: GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV0.AsObject,
+    v1?: GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1.AsObject,
+  }
+
+  export class GetPrivateDocumentEntriesRequestV0 extends jspb.Message {
+    getDataContractId(): Uint8Array | string;
+    getDataContractId_asU8(): Uint8Array;
+    getDataContractId_asB64(): string;
+    setDataContractId(value: Uint8Array | string): void;
+
+    getDocumentTypeName(): string;
+    setDocumentTypeName(value: string): void;
+
+    getStartPosition(): string;
+    setStartPosition(value: string): void;
+
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetPrivateDocumentEntriesRequestV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetPrivateDocumentEntriesRequestV0): GetPrivateDocumentEntriesRequestV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetPrivateDocumentEntriesRequestV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetPrivateDocumentEntriesRequestV0;
+    static deserializeBinaryFromReader(message: GetPrivateDocumentEntriesRequestV0, reader: jspb.BinaryReader): GetPrivateDocumentEntriesRequestV0;
+  }
+
+  export namespace GetPrivateDocumentEntriesRequestV0 {
+    export type AsObject = {
+      dataContractId: Uint8Array | string,
+      documentTypeName: string,
+      startPosition: string,
+      prove: boolean,
+    }
+  }
+
+  export class GetPrivateDocumentEntriesRequestV1 extends jspb.Message {
+    getDataContractId(): Uint8Array | string;
+    getDataContractId_asU8(): Uint8Array;
+    getDataContractId_asB64(): string;
+    setDataContractId(value: Uint8Array | string): void;
+
+    getDocumentTypeName(): string;
+    setDocumentTypeName(value: string): void;
+
+    getBucket(): number;
+    setBucket(value: number): void;
+
+    getStartPosition(): string;
+    setStartPosition(value: string): void;
+
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetPrivateDocumentEntriesRequestV1.AsObject;
+    static toObject(includeInstance: boolean, msg: GetPrivateDocumentEntriesRequestV1): GetPrivateDocumentEntriesRequestV1.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetPrivateDocumentEntriesRequestV1, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetPrivateDocumentEntriesRequestV1;
+    static deserializeBinaryFromReader(message: GetPrivateDocumentEntriesRequestV1, reader: jspb.BinaryReader): GetPrivateDocumentEntriesRequestV1;
+  }
+
+  export namespace GetPrivateDocumentEntriesRequestV1 {
+    export type AsObject = {
+      dataContractId: Uint8Array | string,
+      documentTypeName: string,
+      bucket: number,
+      startPosition: string,
+      prove: boolean,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+    V1 = 2,
+  }
+}
+
+export class GetPrivateDocumentEntriesResponse extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetPrivateDocumentEntriesResponse.GetPrivateDocumentEntriesResponseV0 | undefined;
+  setV0(value?: GetPrivateDocumentEntriesResponse.GetPrivateDocumentEntriesResponseV0): void;
+
+  getVersionCase(): GetPrivateDocumentEntriesResponse.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetPrivateDocumentEntriesResponse.AsObject;
+  static toObject(includeInstance: boolean, msg: GetPrivateDocumentEntriesResponse): GetPrivateDocumentEntriesResponse.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetPrivateDocumentEntriesResponse, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetPrivateDocumentEntriesResponse;
+  static deserializeBinaryFromReader(message: GetPrivateDocumentEntriesResponse, reader: jspb.BinaryReader): GetPrivateDocumentEntriesResponse;
+}
+
+export namespace GetPrivateDocumentEntriesResponse {
+  export type AsObject = {
+    v0?: GetPrivateDocumentEntriesResponse.GetPrivateDocumentEntriesResponseV0.AsObject,
+  }
+
+  export class GetPrivateDocumentEntriesResponseV0 extends jspb.Message {
+    hasEntries(): boolean;
+    clearEntries(): void;
+    getEntries(): GetPrivateDocumentEntriesResponse.GetPrivateDocumentEntriesResponseV0.PrivateDocumentEntries | undefined;
+    setEntries(value?: GetPrivateDocumentEntriesResponse.GetPrivateDocumentEntriesResponseV0.PrivateDocumentEntries): void;
+
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): Proof | undefined;
+    setProof(value?: Proof): void;
+
+    hasMetadata(): boolean;
+    clearMetadata(): void;
+    getMetadata(): ResponseMetadata | undefined;
+    setMetadata(value?: ResponseMetadata): void;
+
+    getResultCase(): GetPrivateDocumentEntriesResponseV0.ResultCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetPrivateDocumentEntriesResponseV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetPrivateDocumentEntriesResponseV0): GetPrivateDocumentEntriesResponseV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetPrivateDocumentEntriesResponseV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetPrivateDocumentEntriesResponseV0;
+    static deserializeBinaryFromReader(message: GetPrivateDocumentEntriesResponseV0, reader: jspb.BinaryReader): GetPrivateDocumentEntriesResponseV0;
+  }
+
+  export namespace GetPrivateDocumentEntriesResponseV0 {
+    export type AsObject = {
+      entries?: GetPrivateDocumentEntriesResponse.GetPrivateDocumentEntriesResponseV0.PrivateDocumentEntries.AsObject,
+      proof?: Proof.AsObject,
+      metadata?: ResponseMetadata.AsObject,
+    }
+
+    export class PrivateDocumentEntry extends jspb.Message {
+      getPosition(): string;
+      setPosition(value: string): void;
+
+      getBlockHeight(): string;
+      setBlockHeight(value: string): void;
+
+      getBlockTimeMs(): string;
+      setBlockTimeMs(value: string): void;
+
+      getData(): Uint8Array | string;
+      getData_asU8(): Uint8Array;
+      getData_asB64(): string;
+      setData(value: Uint8Array | string): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): PrivateDocumentEntry.AsObject;
+      static toObject(includeInstance: boolean, msg: PrivateDocumentEntry): PrivateDocumentEntry.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: PrivateDocumentEntry, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): PrivateDocumentEntry;
+      static deserializeBinaryFromReader(message: PrivateDocumentEntry, reader: jspb.BinaryReader): PrivateDocumentEntry;
+    }
+
+    export namespace PrivateDocumentEntry {
+      export type AsObject = {
+        position: string,
+        blockHeight: string,
+        blockTimeMs: string,
+        data: Uint8Array | string,
+      }
+    }
+
+    export class PrivateDocumentEntries extends jspb.Message {
+      clearEntriesList(): void;
+      getEntriesList(): Array<GetPrivateDocumentEntriesResponse.GetPrivateDocumentEntriesResponseV0.PrivateDocumentEntry>;
+      setEntriesList(value: Array<GetPrivateDocumentEntriesResponse.GetPrivateDocumentEntriesResponseV0.PrivateDocumentEntry>): void;
+      addEntries(value?: GetPrivateDocumentEntriesResponse.GetPrivateDocumentEntriesResponseV0.PrivateDocumentEntry, index?: number): GetPrivateDocumentEntriesResponse.GetPrivateDocumentEntriesResponseV0.PrivateDocumentEntry;
+
+      getTotalCount(): string;
+      setTotalCount(value: string): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): PrivateDocumentEntries.AsObject;
+      static toObject(includeInstance: boolean, msg: PrivateDocumentEntries): PrivateDocumentEntries.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: PrivateDocumentEntries, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): PrivateDocumentEntries;
+      static deserializeBinaryFromReader(message: PrivateDocumentEntries, reader: jspb.BinaryReader): PrivateDocumentEntries;
+    }
+
+    export namespace PrivateDocumentEntries {
+      export type AsObject = {
+        entriesList: Array<GetPrivateDocumentEntriesResponse.GetPrivateDocumentEntriesResponseV0.PrivateDocumentEntry.AsObject>,
+        totalCount: string,
+      }
+    }
+
+    export enum ResultCase {
+      RESULT_NOT_SET = 0,
+      ENTRIES = 1,
+      PROOF = 2,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class TenderdashBlockProof extends jspb.Message {
+  hasHeader(): boolean;
+  clearHeader(): void;
+  getHeader(): TenderdashBlockProof.Header | undefined;
+  setHeader(value?: TenderdashBlockProof.Header): void;
+
+  hasBlockId(): boolean;
+  clearBlockId(): void;
+  getBlockId(): TenderdashBlockProof.BlockId | undefined;
+  setBlockId(value?: TenderdashBlockProof.BlockId): void;
+
+  getRound(): number;
+  setRound(value: number): void;
+
+  getQuorumHash(): Uint8Array | string;
+  getQuorumHash_asU8(): Uint8Array;
+  getQuorumHash_asB64(): string;
+  setQuorumHash(value: Uint8Array | string): void;
+
+  getQuorumType(): number;
+  setQuorumType(value: number): void;
+
+  getSignature(): Uint8Array | string;
+  getSignature_asU8(): Uint8Array;
+  getSignature_asB64(): string;
+  setSignature(value: Uint8Array | string): void;
+
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): TenderdashBlockProof.AsObject;
+  static toObject(includeInstance: boolean, msg: TenderdashBlockProof): TenderdashBlockProof.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: TenderdashBlockProof, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): TenderdashBlockProof;
+  static deserializeBinaryFromReader(message: TenderdashBlockProof, reader: jspb.BinaryReader): TenderdashBlockProof;
+}
+
+export namespace TenderdashBlockProof {
+  export type AsObject = {
+    header?: TenderdashBlockProof.Header.AsObject,
+    blockId?: TenderdashBlockProof.BlockId.AsObject,
+    round: number,
+    quorumHash: Uint8Array | string,
+    quorumType: number,
+    signature: Uint8Array | string,
+  }
+
+  export class BlockId extends jspb.Message {
+    getHash(): Uint8Array | string;
+    getHash_asU8(): Uint8Array;
+    getHash_asB64(): string;
+    setHash(value: Uint8Array | string): void;
+
+    getPartSetTotal(): number;
+    setPartSetTotal(value: number): void;
+
+    getPartSetHash(): Uint8Array | string;
+    getPartSetHash_asU8(): Uint8Array;
+    getPartSetHash_asB64(): string;
+    setPartSetHash(value: Uint8Array | string): void;
+
+    getStateId(): Uint8Array | string;
+    getStateId_asU8(): Uint8Array;
+    getStateId_asB64(): string;
+    setStateId(value: Uint8Array | string): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): BlockId.AsObject;
+    static toObject(includeInstance: boolean, msg: BlockId): BlockId.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: BlockId, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): BlockId;
+    static deserializeBinaryFromReader(message: BlockId, reader: jspb.BinaryReader): BlockId;
+  }
+
+  export namespace BlockId {
+    export type AsObject = {
+      hash: Uint8Array | string,
+      partSetTotal: number,
+      partSetHash: Uint8Array | string,
+      stateId: Uint8Array | string,
+    }
+  }
+
+  export class Header extends jspb.Message {
+    getBlockVersion(): string;
+    setBlockVersion(value: string): void;
+
+    getAppVersion(): string;
+    setAppVersion(value: string): void;
+
+    getChainId(): string;
+    setChainId(value: string): void;
+
+    getHeight(): string;
+    setHeight(value: string): void;
+
+    getCoreChainLockedHeight(): number;
+    setCoreChainLockedHeight(value: number): void;
+
+    getTimeSeconds(): string;
+    setTimeSeconds(value: string): void;
+
+    getTimeNanos(): number;
+    setTimeNanos(value: number): void;
+
+    hasLastBlockId(): boolean;
+    clearLastBlockId(): void;
+    getLastBlockId(): TenderdashBlockProof.BlockId | undefined;
+    setLastBlockId(value?: TenderdashBlockProof.BlockId): void;
+
+    getLastCommitHash(): Uint8Array | string;
+    getLastCommitHash_asU8(): Uint8Array;
+    getLastCommitHash_asB64(): string;
+    setLastCommitHash(value: Uint8Array | string): void;
+
+    getDataHash(): Uint8Array | string;
+    getDataHash_asU8(): Uint8Array;
+    getDataHash_asB64(): string;
+    setDataHash(value: Uint8Array | string): void;
+
+    getValidatorsHash(): Uint8Array | string;
+    getValidatorsHash_asU8(): Uint8Array;
+    getValidatorsHash_asB64(): string;
+    setValidatorsHash(value: Uint8Array | string): void;
+
+    getNextValidatorsHash(): Uint8Array | string;
+    getNextValidatorsHash_asU8(): Uint8Array;
+    getNextValidatorsHash_asB64(): string;
+    setNextValidatorsHash(value: Uint8Array | string): void;
+
+    getConsensusHash(): Uint8Array | string;
+    getConsensusHash_asU8(): Uint8Array;
+    getConsensusHash_asB64(): string;
+    setConsensusHash(value: Uint8Array | string): void;
+
+    getNextConsensusHash(): Uint8Array | string;
+    getNextConsensusHash_asU8(): Uint8Array;
+    getNextConsensusHash_asB64(): string;
+    setNextConsensusHash(value: Uint8Array | string): void;
+
+    getAppHash(): Uint8Array | string;
+    getAppHash_asU8(): Uint8Array;
+    getAppHash_asB64(): string;
+    setAppHash(value: Uint8Array | string): void;
+
+    getResultsHash(): Uint8Array | string;
+    getResultsHash_asU8(): Uint8Array;
+    getResultsHash_asB64(): string;
+    setResultsHash(value: Uint8Array | string): void;
+
+    getEvidenceHash(): Uint8Array | string;
+    getEvidenceHash_asU8(): Uint8Array;
+    getEvidenceHash_asB64(): string;
+    setEvidenceHash(value: Uint8Array | string): void;
+
+    getProposerProTxHash(): Uint8Array | string;
+    getProposerProTxHash_asU8(): Uint8Array;
+    getProposerProTxHash_asB64(): string;
+    setProposerProTxHash(value: Uint8Array | string): void;
+
+    getProposedAppVersion(): string;
+    setProposedAppVersion(value: string): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): Header.AsObject;
+    static toObject(includeInstance: boolean, msg: Header): Header.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: Header, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): Header;
+    static deserializeBinaryFromReader(message: Header, reader: jspb.BinaryReader): Header;
+  }
+
+  export namespace Header {
+    export type AsObject = {
+      blockVersion: string,
+      appVersion: string,
+      chainId: string,
+      height: string,
+      coreChainLockedHeight: number,
+      timeSeconds: string,
+      timeNanos: number,
+      lastBlockId?: TenderdashBlockProof.BlockId.AsObject,
+      lastCommitHash: Uint8Array | string,
+      dataHash: Uint8Array | string,
+      validatorsHash: Uint8Array | string,
+      nextValidatorsHash: Uint8Array | string,
+      consensusHash: Uint8Array | string,
+      nextConsensusHash: Uint8Array | string,
+      appHash: Uint8Array | string,
+      resultsHash: Uint8Array | string,
+      evidenceHash: Uint8Array | string,
+      proposerProTxHash: Uint8Array | string,
+      proposedAppVersion: string,
+    }
+  }
+}
+
+export class TenderdashTransactionProof extends jspb.Message {
+  getIndex(): number;
+  setIndex(value: number): void;
+
+  getTotal(): number;
+  setTotal(value: number): void;
+
+  clearTransactionPathList(): void;
+  getTransactionPathList(): Array<Uint8Array | string>;
+  getTransactionPathList_asU8(): Array<Uint8Array>;
+  getTransactionPathList_asB64(): Array<string>;
+  setTransactionPathList(value: Array<Uint8Array | string>): void;
+  addTransactionPath(value: Uint8Array | string, index?: number): Uint8Array | string;
+
+  clearResultPathList(): void;
+  getResultPathList(): Array<Uint8Array | string>;
+  getResultPathList_asU8(): Array<Uint8Array>;
+  getResultPathList_asB64(): Array<string>;
+  setResultPathList(value: Array<Uint8Array | string>): void;
+  addResultPath(value: Uint8Array | string, index?: number): Uint8Array | string;
+
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): TenderdashTransactionProof.AsObject;
+  static toObject(includeInstance: boolean, msg: TenderdashTransactionProof): TenderdashTransactionProof.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: TenderdashTransactionProof, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): TenderdashTransactionProof;
+  static deserializeBinaryFromReader(message: TenderdashTransactionProof, reader: jspb.BinaryReader): TenderdashTransactionProof;
+}
+
+export namespace TenderdashTransactionProof {
+  export type AsObject = {
+    index: number,
+    total: number,
+    transactionPathList: Array<Uint8Array | string>,
+    resultPathList: Array<Uint8Array | string>,
+  }
+}
+
+export class GetOwnerTransactionsInBlockRequest extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetOwnerTransactionsInBlockRequest.GetOwnerTransactionsInBlockRequestV0 | undefined;
+  setV0(value?: GetOwnerTransactionsInBlockRequest.GetOwnerTransactionsInBlockRequestV0): void;
+
+  getVersionCase(): GetOwnerTransactionsInBlockRequest.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetOwnerTransactionsInBlockRequest.AsObject;
+  static toObject(includeInstance: boolean, msg: GetOwnerTransactionsInBlockRequest): GetOwnerTransactionsInBlockRequest.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetOwnerTransactionsInBlockRequest, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetOwnerTransactionsInBlockRequest;
+  static deserializeBinaryFromReader(message: GetOwnerTransactionsInBlockRequest, reader: jspb.BinaryReader): GetOwnerTransactionsInBlockRequest;
+}
+
+export namespace GetOwnerTransactionsInBlockRequest {
+  export type AsObject = {
+    v0?: GetOwnerTransactionsInBlockRequest.GetOwnerTransactionsInBlockRequestV0.AsObject,
+  }
+
+  export class GetOwnerTransactionsInBlockRequestV0 extends jspb.Message {
+    getHeight(): string;
+    setHeight(value: string): void;
+
+    getOwnerId(): Uint8Array | string;
+    getOwnerId_asU8(): Uint8Array;
+    getOwnerId_asB64(): string;
+    setOwnerId(value: Uint8Array | string): void;
+
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetOwnerTransactionsInBlockRequestV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetOwnerTransactionsInBlockRequestV0): GetOwnerTransactionsInBlockRequestV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetOwnerTransactionsInBlockRequestV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetOwnerTransactionsInBlockRequestV0;
+    static deserializeBinaryFromReader(message: GetOwnerTransactionsInBlockRequestV0, reader: jspb.BinaryReader): GetOwnerTransactionsInBlockRequestV0;
+  }
+
+  export namespace GetOwnerTransactionsInBlockRequestV0 {
+    export type AsObject = {
+      height: string,
+      ownerId: Uint8Array | string,
+      prove: boolean,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class GetOwnerTransactionsInBlockResponse extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetOwnerTransactionsInBlockResponse.GetOwnerTransactionsInBlockResponseV0 | undefined;
+  setV0(value?: GetOwnerTransactionsInBlockResponse.GetOwnerTransactionsInBlockResponseV0): void;
+
+  getVersionCase(): GetOwnerTransactionsInBlockResponse.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetOwnerTransactionsInBlockResponse.AsObject;
+  static toObject(includeInstance: boolean, msg: GetOwnerTransactionsInBlockResponse): GetOwnerTransactionsInBlockResponse.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetOwnerTransactionsInBlockResponse, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetOwnerTransactionsInBlockResponse;
+  static deserializeBinaryFromReader(message: GetOwnerTransactionsInBlockResponse, reader: jspb.BinaryReader): GetOwnerTransactionsInBlockResponse;
+}
+
+export namespace GetOwnerTransactionsInBlockResponse {
+  export type AsObject = {
+    v0?: GetOwnerTransactionsInBlockResponse.GetOwnerTransactionsInBlockResponseV0.AsObject,
+  }
+
+  export class GetOwnerTransactionsInBlockResponseV0 extends jspb.Message {
+    clearTransactionsList(): void;
+    getTransactionsList(): Array<GetOwnerTransactionsInBlockResponse.GetOwnerTransactionsInBlockResponseV0.OwnerTransaction>;
+    setTransactionsList(value: Array<GetOwnerTransactionsInBlockResponse.GetOwnerTransactionsInBlockResponseV0.OwnerTransaction>): void;
+    addTransactions(value?: GetOwnerTransactionsInBlockResponse.GetOwnerTransactionsInBlockResponseV0.OwnerTransaction, index?: number): GetOwnerTransactionsInBlockResponse.GetOwnerTransactionsInBlockResponseV0.OwnerTransaction;
+
+    hasProof(): boolean;
+    clearProof(): void;
+    getProof(): TenderdashBlockProof | undefined;
+    setProof(value?: TenderdashBlockProof): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetOwnerTransactionsInBlockResponseV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetOwnerTransactionsInBlockResponseV0): GetOwnerTransactionsInBlockResponseV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetOwnerTransactionsInBlockResponseV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetOwnerTransactionsInBlockResponseV0;
+    static deserializeBinaryFromReader(message: GetOwnerTransactionsInBlockResponseV0, reader: jspb.BinaryReader): GetOwnerTransactionsInBlockResponseV0;
+  }
+
+  export namespace GetOwnerTransactionsInBlockResponseV0 {
+    export type AsObject = {
+      transactionsList: Array<GetOwnerTransactionsInBlockResponse.GetOwnerTransactionsInBlockResponseV0.OwnerTransaction.AsObject>,
+      proof?: TenderdashBlockProof.AsObject,
+    }
+
+    export class OwnerTransaction extends jspb.Message {
+      getStateTransition(): Uint8Array | string;
+      getStateTransition_asU8(): Uint8Array;
+      getStateTransition_asB64(): string;
+      setStateTransition(value: Uint8Array | string): void;
+
+      getHash(): Uint8Array | string;
+      getHash_asU8(): Uint8Array;
+      getHash_asB64(): string;
+      setHash(value: Uint8Array | string): void;
+
+      getCode(): number;
+      setCode(value: number): void;
+
+      getResultData(): Uint8Array | string;
+      getResultData_asU8(): Uint8Array;
+      getResultData_asB64(): string;
+      setResultData(value: Uint8Array | string): void;
+
+      getGasUsed(): string;
+      setGasUsed(value: string): void;
+
+      hasProof(): boolean;
+      clearProof(): void;
+      getProof(): TenderdashTransactionProof | undefined;
+      setProof(value?: TenderdashTransactionProof): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): OwnerTransaction.AsObject;
+      static toObject(includeInstance: boolean, msg: OwnerTransaction): OwnerTransaction.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: OwnerTransaction, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): OwnerTransaction;
+      static deserializeBinaryFromReader(message: OwnerTransaction, reader: jspb.BinaryReader): OwnerTransaction;
+    }
+
+    export namespace OwnerTransaction {
+      export type AsObject = {
+        stateTransition: Uint8Array | string,
+        hash: Uint8Array | string,
+        code: number,
+        resultData: Uint8Array | string,
+        gasUsed: string,
+        proof?: TenderdashTransactionProof.AsObject,
+      }
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class GetBlocksRequest extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetBlocksRequest.GetBlocksRequestV0 | undefined;
+  setV0(value?: GetBlocksRequest.GetBlocksRequestV0): void;
+
+  getVersionCase(): GetBlocksRequest.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetBlocksRequest.AsObject;
+  static toObject(includeInstance: boolean, msg: GetBlocksRequest): GetBlocksRequest.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetBlocksRequest, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetBlocksRequest;
+  static deserializeBinaryFromReader(message: GetBlocksRequest, reader: jspb.BinaryReader): GetBlocksRequest;
+}
+
+export namespace GetBlocksRequest {
+  export type AsObject = {
+    v0?: GetBlocksRequest.GetBlocksRequestV0.AsObject,
+  }
+
+  export class GetBlocksRequestV0 extends jspb.Message {
+    getStartHeight(): string;
+    setStartHeight(value: string): void;
+
+    getCount(): number;
+    setCount(value: number): void;
+
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetBlocksRequestV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetBlocksRequestV0): GetBlocksRequestV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetBlocksRequestV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetBlocksRequestV0;
+    static deserializeBinaryFromReader(message: GetBlocksRequestV0, reader: jspb.BinaryReader): GetBlocksRequestV0;
+  }
+
+  export namespace GetBlocksRequestV0 {
+    export type AsObject = {
+      startHeight: string,
+      count: number,
+      prove: boolean,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class GetBlocksResponse extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetBlocksResponse.GetBlocksResponseV0 | undefined;
+  setV0(value?: GetBlocksResponse.GetBlocksResponseV0): void;
+
+  getVersionCase(): GetBlocksResponse.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetBlocksResponse.AsObject;
+  static toObject(includeInstance: boolean, msg: GetBlocksResponse): GetBlocksResponse.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetBlocksResponse, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetBlocksResponse;
+  static deserializeBinaryFromReader(message: GetBlocksResponse, reader: jspb.BinaryReader): GetBlocksResponse;
+}
+
+export namespace GetBlocksResponse {
+  export type AsObject = {
+    v0?: GetBlocksResponse.GetBlocksResponseV0.AsObject,
+  }
+
+  export class GetBlocksResponseV0 extends jspb.Message {
+    clearBlocksList(): void;
+    getBlocksList(): Array<GetBlocksResponse.GetBlocksResponseV0.Block>;
+    setBlocksList(value: Array<GetBlocksResponse.GetBlocksResponseV0.Block>): void;
+    addBlocks(value?: GetBlocksResponse.GetBlocksResponseV0.Block, index?: number): GetBlocksResponse.GetBlocksResponseV0.Block;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetBlocksResponseV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetBlocksResponseV0): GetBlocksResponseV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetBlocksResponseV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetBlocksResponseV0;
+    static deserializeBinaryFromReader(message: GetBlocksResponseV0, reader: jspb.BinaryReader): GetBlocksResponseV0;
+  }
+
+  export namespace GetBlocksResponseV0 {
+    export type AsObject = {
+      blocksList: Array<GetBlocksResponse.GetBlocksResponseV0.Block.AsObject>,
+    }
+
+    export class Transaction extends jspb.Message {
+      getStateTransition(): Uint8Array | string;
+      getStateTransition_asU8(): Uint8Array;
+      getStateTransition_asB64(): string;
+      setStateTransition(value: Uint8Array | string): void;
+
+      getHash(): Uint8Array | string;
+      getHash_asU8(): Uint8Array;
+      getHash_asB64(): string;
+      setHash(value: Uint8Array | string): void;
+
+      getCode(): number;
+      setCode(value: number): void;
+
+      getResultData(): Uint8Array | string;
+      getResultData_asU8(): Uint8Array;
+      getResultData_asB64(): string;
+      setResultData(value: Uint8Array | string): void;
+
+      getGasUsed(): string;
+      setGasUsed(value: string): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Transaction.AsObject;
+      static toObject(includeInstance: boolean, msg: Transaction): Transaction.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Transaction, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Transaction;
+      static deserializeBinaryFromReader(message: Transaction, reader: jspb.BinaryReader): Transaction;
+    }
+
+    export namespace Transaction {
+      export type AsObject = {
+        stateTransition: Uint8Array | string,
+        hash: Uint8Array | string,
+        code: number,
+        resultData: Uint8Array | string,
+        gasUsed: string,
+      }
+    }
+
+    export class Block extends jspb.Message {
+      getHeight(): string;
+      setHeight(value: string): void;
+
+      getHash(): Uint8Array | string;
+      getHash_asU8(): Uint8Array;
+      getHash_asB64(): string;
+      setHash(value: Uint8Array | string): void;
+
+      getTimeMs(): string;
+      setTimeMs(value: string): void;
+
+      getCoreChainLockedHeight(): number;
+      setCoreChainLockedHeight(value: number): void;
+
+      getAppHash(): Uint8Array | string;
+      getAppHash_asU8(): Uint8Array;
+      getAppHash_asB64(): string;
+      setAppHash(value: Uint8Array | string): void;
+
+      getProposerProTxHash(): Uint8Array | string;
+      getProposerProTxHash_asU8(): Uint8Array;
+      getProposerProTxHash_asB64(): string;
+      setProposerProTxHash(value: Uint8Array | string): void;
+
+      clearTransactionsList(): void;
+      getTransactionsList(): Array<GetBlocksResponse.GetBlocksResponseV0.Transaction>;
+      setTransactionsList(value: Array<GetBlocksResponse.GetBlocksResponseV0.Transaction>): void;
+      addTransactions(value?: GetBlocksResponse.GetBlocksResponseV0.Transaction, index?: number): GetBlocksResponse.GetBlocksResponseV0.Transaction;
+
+      hasProof(): boolean;
+      clearProof(): void;
+      getProof(): TenderdashBlockProof | undefined;
+      setProof(value?: TenderdashBlockProof): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Block.AsObject;
+      static toObject(includeInstance: boolean, msg: Block): Block.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Block, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Block;
+      static deserializeBinaryFromReader(message: Block, reader: jspb.BinaryReader): Block;
+    }
+
+    export namespace Block {
+      export type AsObject = {
+        height: string,
+        hash: Uint8Array | string,
+        timeMs: string,
+        coreChainLockedHeight: number,
+        appHash: Uint8Array | string,
+        proposerProTxHash: Uint8Array | string,
+        transactionsList: Array<GetBlocksResponse.GetBlocksResponseV0.Transaction.AsObject>,
+        proof?: TenderdashBlockProof.AsObject,
+      }
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class SubscribeToEventsRequest extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): SubscribeToEventsRequest.SubscribeToEventsRequestV0 | undefined;
+  setV0(value?: SubscribeToEventsRequest.SubscribeToEventsRequestV0): void;
+
+  getVersionCase(): SubscribeToEventsRequest.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): SubscribeToEventsRequest.AsObject;
+  static toObject(includeInstance: boolean, msg: SubscribeToEventsRequest): SubscribeToEventsRequest.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: SubscribeToEventsRequest, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): SubscribeToEventsRequest;
+  static deserializeBinaryFromReader(message: SubscribeToEventsRequest, reader: jspb.BinaryReader): SubscribeToEventsRequest;
+}
+
+export namespace SubscribeToEventsRequest {
+  export type AsObject = {
+    v0?: SubscribeToEventsRequest.SubscribeToEventsRequestV0.AsObject,
+  }
+
+  export class DocumentFilter extends jspb.Message {
+    getDataContractId(): Uint8Array | string;
+    getDataContractId_asU8(): Uint8Array;
+    getDataContractId_asB64(): string;
+    setDataContractId(value: Uint8Array | string): void;
+
+    hasDocumentTypeName(): boolean;
+    clearDocumentTypeName(): void;
+    getDocumentTypeName(): string;
+    setDocumentTypeName(value: string): void;
+
+    clearActionsList(): void;
+    getActionsList(): Array<SubscribeToEventsRequest.DocumentFilter.ActionMatch>;
+    setActionsList(value: Array<SubscribeToEventsRequest.DocumentFilter.ActionMatch>): void;
+    addActions(value?: SubscribeToEventsRequest.DocumentFilter.ActionMatch, index?: number): SubscribeToEventsRequest.DocumentFilter.ActionMatch;
+
+    hasBatchOwnerId(): boolean;
+    clearBatchOwnerId(): void;
+    getBatchOwnerId(): Uint8Array | string;
+    getBatchOwnerId_asU8(): Uint8Array;
+    getBatchOwnerId_asB64(): string;
+    setBatchOwnerId(value: Uint8Array | string): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): DocumentFilter.AsObject;
+    static toObject(includeInstance: boolean, msg: DocumentFilter): DocumentFilter.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: DocumentFilter, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): DocumentFilter;
+    static deserializeBinaryFromReader(message: DocumentFilter, reader: jspb.BinaryReader): DocumentFilter;
+  }
+
+  export namespace DocumentFilter {
+    export type AsObject = {
+      dataContractId: Uint8Array | string,
+      documentTypeName: string,
+      actionsList: Array<SubscribeToEventsRequest.DocumentFilter.ActionMatch.AsObject>,
+      batchOwnerId: Uint8Array | string,
+    }
+
+    export class PriceClause extends jspb.Message {
+      getOperator(): GetDocumentsRequest.WhereOperatorMap[keyof GetDocumentsRequest.WhereOperatorMap];
+      setOperator(value: GetDocumentsRequest.WhereOperatorMap[keyof GetDocumentsRequest.WhereOperatorMap]): void;
+
+      hasValue(): boolean;
+      clearValue(): void;
+      getValue(): GetDocumentsRequest.DocumentFieldValue | undefined;
+      setValue(value?: GetDocumentsRequest.DocumentFieldValue): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): PriceClause.AsObject;
+      static toObject(includeInstance: boolean, msg: PriceClause): PriceClause.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: PriceClause, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): PriceClause;
+      static deserializeBinaryFromReader(message: PriceClause, reader: jspb.BinaryReader): PriceClause;
+    }
+
+    export namespace PriceClause {
+      export type AsObject = {
+        operator: GetDocumentsRequest.WhereOperatorMap[keyof GetDocumentsRequest.WhereOperatorMap],
+        value?: GetDocumentsRequest.DocumentFieldValue.AsObject,
+      }
+    }
+
+    export class ActionMatch extends jspb.Message {
+      hasAction(): boolean;
+      clearAction(): void;
+      getAction(): SubscribeToEventsRequest.DocumentFilter.ActionMap[keyof SubscribeToEventsRequest.DocumentFilter.ActionMap];
+      setAction(value: SubscribeToEventsRequest.DocumentFilter.ActionMap[keyof SubscribeToEventsRequest.DocumentFilter.ActionMap]): void;
+
+      clearNewDocumentWhereList(): void;
+      getNewDocumentWhereList(): Array<GetDocumentsRequest.WhereClause>;
+      setNewDocumentWhereList(value: Array<GetDocumentsRequest.WhereClause>): void;
+      addNewDocumentWhere(value?: GetDocumentsRequest.WhereClause, index?: number): GetDocumentsRequest.WhereClause;
+
+      clearOriginalDocumentWhereList(): void;
+      getOriginalDocumentWhereList(): Array<GetDocumentsRequest.WhereClause>;
+      setOriginalDocumentWhereList(value: Array<GetDocumentsRequest.WhereClause>): void;
+      addOriginalDocumentWhere(value?: GetDocumentsRequest.WhereClause, index?: number): GetDocumentsRequest.WhereClause;
+
+      clearOwnerIdsList(): void;
+      getOwnerIdsList(): Array<Uint8Array | string>;
+      getOwnerIdsList_asU8(): Array<Uint8Array>;
+      getOwnerIdsList_asB64(): Array<string>;
+      setOwnerIdsList(value: Array<Uint8Array | string>): void;
+      addOwnerIds(value: Uint8Array | string, index?: number): Uint8Array | string;
+
+      hasPrice(): boolean;
+      clearPrice(): void;
+      getPrice(): SubscribeToEventsRequest.DocumentFilter.PriceClause | undefined;
+      setPrice(value?: SubscribeToEventsRequest.DocumentFilter.PriceClause): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): ActionMatch.AsObject;
+      static toObject(includeInstance: boolean, msg: ActionMatch): ActionMatch.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: ActionMatch, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): ActionMatch;
+      static deserializeBinaryFromReader(message: ActionMatch, reader: jspb.BinaryReader): ActionMatch;
+    }
+
+    export namespace ActionMatch {
+      export type AsObject = {
+        action: SubscribeToEventsRequest.DocumentFilter.ActionMap[keyof SubscribeToEventsRequest.DocumentFilter.ActionMap],
+        newDocumentWhereList: Array<GetDocumentsRequest.WhereClause.AsObject>,
+        originalDocumentWhereList: Array<GetDocumentsRequest.WhereClause.AsObject>,
+        ownerIdsList: Array<Uint8Array | string>,
+        price?: SubscribeToEventsRequest.DocumentFilter.PriceClause.AsObject,
+      }
+    }
+
+    export interface ActionMap {
+      CREATE: 0;
+      REPLACE: 1;
+      DELETE: 2;
+      TRANSFER: 3;
+      UPDATE_PRICE: 4;
+      PURCHASE: 5;
+    }
+
+    export const Action: ActionMap;
+  }
+
+  export class AddressFilter extends jspb.Message {
+    clearAddressesList(): void;
+    getAddressesList(): Array<Uint8Array | string>;
+    getAddressesList_asU8(): Array<Uint8Array>;
+    getAddressesList_asB64(): Array<string>;
+    setAddressesList(value: Array<Uint8Array | string>): void;
+    addAddresses(value: Uint8Array | string, index?: number): Uint8Array | string;
+
+    getRole(): SubscribeToEventsRequest.RoleMap[keyof SubscribeToEventsRequest.RoleMap];
+    setRole(value: SubscribeToEventsRequest.RoleMap[keyof SubscribeToEventsRequest.RoleMap]): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): AddressFilter.AsObject;
+    static toObject(includeInstance: boolean, msg: AddressFilter): AddressFilter.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: AddressFilter, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): AddressFilter;
+    static deserializeBinaryFromReader(message: AddressFilter, reader: jspb.BinaryReader): AddressFilter;
+  }
+
+  export namespace AddressFilter {
+    export type AsObject = {
+      addressesList: Array<Uint8Array | string>,
+      role: SubscribeToEventsRequest.RoleMap[keyof SubscribeToEventsRequest.RoleMap],
+    }
+  }
+
+  export class IdentityFilter extends jspb.Message {
+    clearIdentityIdsList(): void;
+    getIdentityIdsList(): Array<Uint8Array | string>;
+    getIdentityIdsList_asU8(): Array<Uint8Array>;
+    getIdentityIdsList_asB64(): Array<string>;
+    setIdentityIdsList(value: Array<Uint8Array | string>): void;
+    addIdentityIds(value: Uint8Array | string, index?: number): Uint8Array | string;
+
+    getRole(): SubscribeToEventsRequest.RoleMap[keyof SubscribeToEventsRequest.RoleMap];
+    setRole(value: SubscribeToEventsRequest.RoleMap[keyof SubscribeToEventsRequest.RoleMap]): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): IdentityFilter.AsObject;
+    static toObject(includeInstance: boolean, msg: IdentityFilter): IdentityFilter.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: IdentityFilter, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): IdentityFilter;
+    static deserializeBinaryFromReader(message: IdentityFilter, reader: jspb.BinaryReader): IdentityFilter;
+  }
+
+  export namespace IdentityFilter {
+    export type AsObject = {
+      identityIdsList: Array<Uint8Array | string>,
+      role: SubscribeToEventsRequest.RoleMap[keyof SubscribeToEventsRequest.RoleMap],
+    }
+  }
+
+  export class StateTransitionFilter extends jspb.Message {
+    hasDocuments(): boolean;
+    clearDocuments(): void;
+    getDocuments(): SubscribeToEventsRequest.DocumentFilter | undefined;
+    setDocuments(value?: SubscribeToEventsRequest.DocumentFilter): void;
+
+    hasAddresses(): boolean;
+    clearAddresses(): void;
+    getAddresses(): SubscribeToEventsRequest.AddressFilter | undefined;
+    setAddresses(value?: SubscribeToEventsRequest.AddressFilter): void;
+
+    hasIdentities(): boolean;
+    clearIdentities(): void;
+    getIdentities(): SubscribeToEventsRequest.IdentityFilter | undefined;
+    setIdentities(value?: SubscribeToEventsRequest.IdentityFilter): void;
+
+    getFilterCase(): StateTransitionFilter.FilterCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): StateTransitionFilter.AsObject;
+    static toObject(includeInstance: boolean, msg: StateTransitionFilter): StateTransitionFilter.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: StateTransitionFilter, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): StateTransitionFilter;
+    static deserializeBinaryFromReader(message: StateTransitionFilter, reader: jspb.BinaryReader): StateTransitionFilter;
+  }
+
+  export namespace StateTransitionFilter {
+    export type AsObject = {
+      documents?: SubscribeToEventsRequest.DocumentFilter.AsObject,
+      addresses?: SubscribeToEventsRequest.AddressFilter.AsObject,
+      identities?: SubscribeToEventsRequest.IdentityFilter.AsObject,
+    }
+
+    export enum FilterCase {
+      FILTER_NOT_SET = 0,
+      DOCUMENTS = 1,
+      ADDRESSES = 2,
+      IDENTITIES = 3,
+    }
+  }
+
+  export class SubscribeToEventsRequestV0 extends jspb.Message {
+    clearFiltersList(): void;
+    getFiltersList(): Array<SubscribeToEventsRequest.StateTransitionFilter>;
+    setFiltersList(value: Array<SubscribeToEventsRequest.StateTransitionFilter>): void;
+    addFilters(value?: SubscribeToEventsRequest.StateTransitionFilter, index?: number): SubscribeToEventsRequest.StateTransitionFilter;
+
+    hasFromBlockHeight(): boolean;
+    clearFromBlockHeight(): void;
+    getFromBlockHeight(): string;
+    setFromBlockHeight(value: string): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): SubscribeToEventsRequestV0.AsObject;
+    static toObject(includeInstance: boolean, msg: SubscribeToEventsRequestV0): SubscribeToEventsRequestV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: SubscribeToEventsRequestV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): SubscribeToEventsRequestV0;
+    static deserializeBinaryFromReader(message: SubscribeToEventsRequestV0, reader: jspb.BinaryReader): SubscribeToEventsRequestV0;
+  }
+
+  export namespace SubscribeToEventsRequestV0 {
+    export type AsObject = {
+      filtersList: Array<SubscribeToEventsRequest.StateTransitionFilter.AsObject>,
+      fromBlockHeight: string,
+    }
+  }
+
+  export interface RoleMap {
+    ANY: 0;
+    SENDER: 1;
+    RECIPIENT: 2;
+  }
+
+  export const Role: RoleMap;
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class SubscribeToEventsResponse extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): SubscribeToEventsResponse.SubscribeToEventsResponseV0 | undefined;
+  setV0(value?: SubscribeToEventsResponse.SubscribeToEventsResponseV0): void;
+
+  getVersionCase(): SubscribeToEventsResponse.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): SubscribeToEventsResponse.AsObject;
+  static toObject(includeInstance: boolean, msg: SubscribeToEventsResponse): SubscribeToEventsResponse.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: SubscribeToEventsResponse, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): SubscribeToEventsResponse;
+  static deserializeBinaryFromReader(message: SubscribeToEventsResponse, reader: jspb.BinaryReader): SubscribeToEventsResponse;
+}
+
+export namespace SubscribeToEventsResponse {
+  export type AsObject = {
+    v0?: SubscribeToEventsResponse.SubscribeToEventsResponseV0.AsObject,
+  }
+
+  export class SubscribeToEventsResponseV0 extends jspb.Message {
+    hasStateTransition(): boolean;
+    clearStateTransition(): void;
+    getStateTransition(): SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch | undefined;
+    setStateTransition(value?: SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch): void;
+
+    hasCheckpoint(): boolean;
+    clearCheckpoint(): void;
+    getCheckpoint(): SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint | undefined;
+    setCheckpoint(value?: SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint): void;
+
+    getResponsesCase(): SubscribeToEventsResponseV0.ResponsesCase;
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): SubscribeToEventsResponseV0.AsObject;
+    static toObject(includeInstance: boolean, msg: SubscribeToEventsResponseV0): SubscribeToEventsResponseV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: SubscribeToEventsResponseV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): SubscribeToEventsResponseV0;
+    static deserializeBinaryFromReader(message: SubscribeToEventsResponseV0, reader: jspb.BinaryReader): SubscribeToEventsResponseV0;
+  }
+
+  export namespace SubscribeToEventsResponseV0 {
+    export type AsObject = {
+      stateTransition?: SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.AsObject,
+      checkpoint?: SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.AsObject,
+    }
+
+    export class StateTransitionMatch extends jspb.Message {
+      getBlockHeight(): string;
+      setBlockHeight(value: string): void;
+
+      getBlockTimeMs(): string;
+      setBlockTimeMs(value: string): void;
+
+      getProtocolVersion(): number;
+      setProtocolVersion(value: number): void;
+
+      getStateTransitionHash(): Uint8Array | string;
+      getStateTransitionHash_asU8(): Uint8Array;
+      getStateTransitionHash_asB64(): string;
+      setStateTransitionHash(value: Uint8Array | string): void;
+
+      getStateTransition(): Uint8Array | string;
+      getStateTransition_asU8(): Uint8Array;
+      getStateTransition_asB64(): string;
+      setStateTransition(value: Uint8Array | string): void;
+
+      clearMatchedFiltersList(): void;
+      getMatchedFiltersList(): Array<number>;
+      setMatchedFiltersList(value: Array<number>): void;
+      addMatchedFilters(value: number, index?: number): number;
+
+      clearMatchedBatchPositionsList(): void;
+      getMatchedBatchPositionsList(): Array<number>;
+      setMatchedBatchPositionsList(value: Array<number>): void;
+      addMatchedBatchPositions(value: number, index?: number): number;
+
+      getResultData(): Uint8Array | string;
+      getResultData_asU8(): Uint8Array;
+      getResultData_asB64(): string;
+      setResultData(value: Uint8Array | string): void;
+
+      getGasUsed(): string;
+      setGasUsed(value: string): void;
+
+      hasBlockProof(): boolean;
+      clearBlockProof(): void;
+      getBlockProof(): TenderdashBlockProof | undefined;
+      setBlockProof(value?: TenderdashBlockProof): void;
+
+      hasTransactionProof(): boolean;
+      clearTransactionProof(): void;
+      getTransactionProof(): TenderdashTransactionProof | undefined;
+      setTransactionProof(value?: TenderdashTransactionProof): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): StateTransitionMatch.AsObject;
+      static toObject(includeInstance: boolean, msg: StateTransitionMatch): StateTransitionMatch.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: StateTransitionMatch, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): StateTransitionMatch;
+      static deserializeBinaryFromReader(message: StateTransitionMatch, reader: jspb.BinaryReader): StateTransitionMatch;
+    }
+
+    export namespace StateTransitionMatch {
+      export type AsObject = {
+        blockHeight: string,
+        blockTimeMs: string,
+        protocolVersion: number,
+        stateTransitionHash: Uint8Array | string,
+        stateTransition: Uint8Array | string,
+        matchedFiltersList: Array<number>,
+        matchedBatchPositionsList: Array<number>,
+        resultData: Uint8Array | string,
+        gasUsed: string,
+        blockProof?: TenderdashBlockProof.AsObject,
+        transactionProof?: TenderdashTransactionProof.AsObject,
+      }
+    }
+
+    export class Checkpoint extends jspb.Message {
+      getBlockHeight(): string;
+      setBlockHeight(value: string): void;
+
+      hasBlockProof(): boolean;
+      clearBlockProof(): void;
+      getBlockProof(): TenderdashBlockProof | undefined;
+      setBlockProof(value?: TenderdashBlockProof): void;
+
+      serializeBinary(): Uint8Array;
+      toObject(includeInstance?: boolean): Checkpoint.AsObject;
+      static toObject(includeInstance: boolean, msg: Checkpoint): Checkpoint.AsObject;
+      static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+      static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+      static serializeBinaryToWriter(message: Checkpoint, writer: jspb.BinaryWriter): void;
+      static deserializeBinary(bytes: Uint8Array): Checkpoint;
+      static deserializeBinaryFromReader(message: Checkpoint, reader: jspb.BinaryReader): Checkpoint;
+    }
+
+    export namespace Checkpoint {
+      export type AsObject = {
+        blockHeight: string,
+        blockProof?: TenderdashBlockProof.AsObject,
+      }
+    }
+
+    export enum ResponsesCase {
+      RESPONSES_NOT_SET = 0,
+      STATE_TRANSITION = 1,
+      CHECKPOINT = 2,
     }
   }
 

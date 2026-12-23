@@ -20,12 +20,14 @@ use dpp::validation::ConsensusValidationResult;
 use dpp::version::PlatformVersion;
 use drive::drive::document::query::query_contested_documents_storage::QueryContestedDocumentsOutcomeV0Methods;
 use drive::drive::document::query::QueryDocumentsOutcomeV0Methods;
+use drive::drive::document::query::QueryDocumentsWithFlagsOutcomeV0Methods;
 use drive::drive::Drive;
 use drive::grovedb::TransactionArg;
 use drive::query::drive_contested_document_query::{
     DriveContestedDocumentQuery, PrimaryContestedInternalClauses,
 };
 use drive::query::{DriveDocumentQuery, InternalClauses, OrderClause, WhereClause, WhereOperator};
+use drive::util::storage_flags::StorageFlags;
 use std::collections::BTreeMap;
 
 // ============================================================================
@@ -208,6 +210,7 @@ fn fetch_documents_for_transitions_knowing_contract_and_document_type_v1(
         fee_refunds: Default::default(),
         removed_bytes_from_system: 0,
         lifetime_storage_fees: Default::default(),
+        archive_fee: 0,
     }));
 
     Ok(ConsensusValidationResult::new_with_data(
@@ -337,6 +340,7 @@ fn fetch_document_with_id_v0(
         fee_refunds: Default::default(),
         removed_bytes_from_system: 0,
         lifetime_storage_fees: Default::default(),
+        archive_fee: 0,
     };
     let mut documents = documents_outcome.documents_owned();
 
@@ -401,6 +405,7 @@ fn fetch_document_with_id_v1(
         fee_refunds: Default::default(),
         removed_bytes_from_system: 0,
         lifetime_storage_fees: Default::default(),
+        archive_fee: 0,
     }));
 
     let mut documents = documents_outcome.documents_owned();
@@ -410,6 +415,72 @@ fn fetch_document_with_id_v1(
     } else {
         Ok(Some(documents.remove(0)))
     }
+}
+
+// ============================================================================
+// fetch_document_with_id_and_storage_flags
+// ============================================================================
+
+/// `fetch_document_with_id` for a caller that also needs the storage flags of the document's
+/// stored element, which name who holds its storage: the same query by `$id`, read through
+/// `query_documents_with_flags` and billed the same way.
+///
+/// Called by a moderator's field change (protocol version 15), which is written in the name of
+/// whoever holds the document, and by the batch transformer of protocol version 16 for the
+/// replaced documents of a type with permissions, which a grantee writes in the owner's name.
+/// It reads what `fetch_document_with_id` reads, so it has one generation.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fetch_document_with_id_and_storage_flags(
+    drive: &Drive,
+    contract: &DataContract,
+    document_type: DocumentTypeRef,
+    id: Identifier,
+    epoch: &Epoch,
+    execution_context: &mut StateTransitionExecutionContext,
+    transaction: TransactionArg,
+    platform_version: &PlatformVersion,
+) -> Result<Option<(Document, Option<StorageFlags>)>, Error> {
+    let drive_query = DriveDocumentQuery {
+        contract,
+        document_type,
+        internal_clauses: InternalClauses {
+            primary_key_in_clause: None,
+            primary_key_equal_clause: Some(WhereClause {
+                field: "$id".to_string(),
+                operator: WhereOperator::Equal,
+                value: Value::Identifier(id.to_buffer()),
+            }),
+            in_clauses: Vec::new(),
+            range_clause: None,
+            equal_clauses: Default::default(),
+        },
+        offset: None,
+        limit: Some(1),
+        order_by: Default::default(),
+        start_at: None,
+        start_at_included: false,
+        block_time_ms: None,
+        resolved_time_ranges: vec![],
+        sub_queries: vec![],
+    };
+
+    let documents_outcome = drive.query_documents_with_flags(
+        drive_query,
+        Some(epoch),
+        false,
+        transaction,
+        Some(platform_version.protocol_version),
+    )?;
+    execution_context.add_operation(ValidationOperation::PrecalculatedOperation(FeeResult {
+        storage_fee: 0,
+        processing_fee: documents_outcome.cost(),
+        fee_refunds: Default::default(),
+        removed_bytes_from_system: 0,
+        lifetime_storage_fees: Default::default(),
+        archive_fee: 0,
+    }));
+
+    Ok(documents_outcome.documents_owned().into_iter().next())
 }
 
 // ============================================================================
@@ -432,36 +503,44 @@ impl BilledLookupKey {
 /// Hashes `key` for a create by `writer_id` of a document of
 /// `declaring_document_type` carrying `document_data`, `"."` reading
 /// `reference_id` (an element's, the writer's or the creator's id; `None` for a
-/// property carrying the reference, which the key names by its path) and
-/// `"$ownerId"` the writer, and bills it as the double SHA-256 it is
+/// property carrying the reference, which the key names by its path),
+/// `"$ownerId"` the writer and `"$actorId"` `actor_id`, the identity signing the
+/// transition, and bills it as the double SHA-256 it is
 /// (`ValidationOperation::DoubleSha256`, by the blocks it hashes). `None`, with
-/// nothing hashed or billed, when the preimage cannot be assembled.
+/// nothing hashed or billed, when the preimage cannot be assembled. A key the
+/// caller cannot evaluate, one reading the actor without one handed, is an
+/// internal error ([`LookupHashKey::ensure_evaluable`]), not a key that finds
+/// nothing.
 pub(crate) fn hash_lookup_key(
     key: &LookupHashKey,
     declaring_document_type: DocumentTypeRef,
     reference_id: Option<Identifier>,
     writer_id: Identifier,
+    actor_id: Option<Identifier>,
     document_data: &BTreeMap<String, Value>,
     execution_context: &mut StateTransitionExecutionContext,
-) -> Option<BilledLookupKey> {
-    let (digest, blocks) = key
-        .key_value(
-            declaring_document_type,
-            reference_id,
-            writer_id,
-            document_data,
-        )
-        .ok()?;
+) -> Result<Option<BilledLookupKey>, Error> {
+    key.ensure_evaluable(actor_id).map_err(Error::Protocol)?;
+    let Ok((digest, blocks)) = key.key_value(
+        declaring_document_type,
+        reference_id,
+        writer_id,
+        actor_id,
+        document_data,
+    ) else {
+        return Ok(None);
+    };
     execution_context.add_operation(ValidationOperation::DoubleSha256(blocks));
-    Some(BilledLookupKey(digest))
+    Ok(Some(BilledLookupKey(digest)))
 }
 
 /// The document a `refersTo` lookup resolves to for one value: the one the
 /// declared unique index of `document_type` finds for the key assembled from
 /// `reference_value` (the identifier property's value, one array element, the
 /// writer or the creator, or the value of a string or byte array property
-/// carrying the reference), the writer `owner_id` and the sources in
-/// `document_data`, a document of `declaring_document_type`. `None` when no
+/// carrying the reference), the writer `owner_id`, the actor `actor_id` (the
+/// identity signing the transition, `None` for a generation not handed it) and
+/// the sources in `document_data`, a document of `declaring_document_type`. `None` when no
 /// document matches (the document the index finds must hold each string or
 /// byte array part of the key exactly, see [`holds_key_part`]), when a key part
 /// is one no index entry can hold, found without a read (a string or byte
@@ -491,6 +570,7 @@ pub(crate) fn fetch_document_through_lookup(
     reference_value: &Value,
     document_data: &BTreeMap<String, Value>,
     owner_id: Identifier,
+    actor_id: Option<Identifier>,
     billed_key: Option<BilledLookupKey>,
     epoch: &Epoch,
     execution_context: &mut StateTransitionExecutionContext,
@@ -512,25 +592,30 @@ pub(crate) fn fetch_document_through_lookup(
         Value::Identifier(id) => Some(Identifier::from(*id)),
         _ => None,
     };
-    let billed_key = billed_key.or_else(|| {
-        lookup.hash_key().and_then(|(_, key)| {
-            hash_lookup_key(
-                key,
-                declaring_document_type,
-                reference_id,
-                owner_id,
-                document_data,
-                execution_context,
-            )
-        })
-    });
+    let billed_key = match (billed_key, lookup.hash_key()) {
+        (Some(billed_key), _) => Some(billed_key),
+        (None, Some((_, key))) => hash_lookup_key(
+            key,
+            declaring_document_type,
+            reference_id,
+            owner_id,
+            actor_id,
+            document_data,
+            execution_context,
+        )?,
+        (None, None) => None,
+    };
     let computed_key = billed_key.map(|key| Value::Bytes32(key.digest()));
-    let Some(key_values) = lookup.key_values(
-        reference_value,
-        document_data,
-        owner_id,
-        computed_key.as_ref(),
-    ) else {
+    let Some(key_values) = lookup
+        .key_values(
+            reference_value,
+            document_data,
+            owner_id,
+            actor_id,
+            computed_key.as_ref(),
+        )
+        .map_err(Error::Protocol)?
+    else {
         return Ok(None);
     };
     // A key part no index entry can hold finds no document. Serializing it is
@@ -591,6 +676,7 @@ pub(crate) fn fetch_document_through_lookup(
         fee_refunds: Default::default(),
         removed_bytes_from_system: 0,
         lifetime_storage_fees: Default::default(),
+        archive_fee: 0,
     }));
 
     Ok(documents_outcome
@@ -751,6 +837,7 @@ pub(crate) fn has_contested_document_with_document_id<'a>(
         fee_refunds: Default::default(),
         removed_bytes_from_system: 0,
         lifetime_storage_fees: Default::default(),
+        archive_fee: 0,
     };
     let documents = documents_outcome.documents_owned();
 

@@ -4,20 +4,27 @@
 //! columns (heights, hashes, outpoints, flags); `_blob` columns carry the
 //! full sub-changeset entry via [`blob::encode`] / [`blob::decode`]. Schema
 //! evolution is gated by the refinery migration version — blobs carry no
-//! inline revision tag.
+//! inline revision tag. The two exceptions are the identity and DashPay
+//! profile blobs, whose rows carry an encoding stamp column (V021) because
+//! the positional `DashPayProfile` record grew payment addresses; see
+//! [`identity_profile_encoding`].
 
 pub mod accounts;
 pub mod asset_locks;
 pub mod blob;
 pub mod contacts;
+pub(crate) mod core_history;
 pub mod core_pool;
 pub mod core_state;
 pub mod dashpay;
+pub mod dashpay_backfill;
 pub mod dpns_name_states;
 pub mod identities;
 pub mod identity_keys;
+pub mod identity_profile_encoding;
 pub mod identity_scan_states;
 pub mod invitations;
+pub mod key_exchanges;
 pub mod pending_contact_crypto;
 pub mod platform_addrs;
 #[cfg(feature = "shielded")]

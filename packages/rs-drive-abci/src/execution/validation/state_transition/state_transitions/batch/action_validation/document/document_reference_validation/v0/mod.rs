@@ -61,12 +61,7 @@ use drive::drive::identity::key::fetch::{
 use drive::query::{TransactionArg, WhereClause, WhereOperator};
 use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionAction;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionActionAccessorsV0;
-use drive::state_transition_action::batch::batched_transition::document_transition::document_create_transition_action::{
-    ConsumedDocument, DocumentCreateTransitionActionAccessorsV0,
-};
-use drive::state_transition_action::batch::batched_transition::document_transition::DocumentTransitionAction;
-use drive::state_transition_action::batch::batched_transition::BatchedTransitionAction;
-use drive::state_transition_action::StateTransitionAction;
+use drive::state_transition_action::batch::batched_transition::document_transition::document_create_transition_action::ConsumedDocument;
 use dpp::fee::fee_result::FeeResult;
 use dpp::fee::Credits;
 use std::slice;
@@ -428,9 +423,12 @@ fn validate_document_type_references_v0(
                             document_type,
                             None,
                             owner_id,
+                            // No actor: no protocol version selecting this generation parses a key reading it
+                            None,
                             document_data,
                             execution_context,
-                        ) else {
+                        )?
+                        else {
                             return preimage_invalid();
                         };
                         (billed_key.digest(), Some(billed_key))
@@ -902,6 +900,11 @@ fn binds_a_changed_property(
             .operands()
             .iter()
             .any(|operand| binds_a_changed_property(operand, changed_fields, writer_can_change)),
+        // Only protocol version 15 parses a reference naming its target through the
+        // referring document, and it selects generation 1: none reaches this generation.
+        // One that did would be checked, and refused there as one this generation cannot
+        // resolve
+        DocumentPropertyReferenceTarget::DynamicDocument(_) => true,
     }
 }
 
@@ -968,10 +971,10 @@ struct RevealedValue<'a> {
 /// The recursion is as deep as the expression, which registration keeps
 /// within `SystemLimits::max_reference_expression_depth`.
 ///
-/// In place in generation 0, which every table selects: its callers, the
-/// document create and replace state validations, reach it from protocol
-/// version 14 only, and only that version's parser produces an expression, so
-/// every earlier write goes straight to the leaf check it always ran.
+/// In place in generation 0: its callers, the document create and replace
+/// state validations, reach it from protocol version 14 only, and only that
+/// version's parser produces an expression, so every earlier write goes
+/// straight to the leaf check it always ran.
 #[allow(clippy::too_many_arguments)]
 fn validate_reference_v0(
     contract: &DataContract,
@@ -1390,6 +1393,8 @@ fn validate_reference_target_v0(
                         reference_value,
                         document_data,
                         owner_id,
+                        // No actor: no protocol version selecting this generation parses a key reading it
+                        None,
                         revealed.and_then(|revealed| revealed.billed_key),
                         &block_info.epoch,
                         execution_context,
@@ -1572,10 +1577,10 @@ fn validate_reference_target_v0(
                             // differing value would be.
                             (Some(_), None) | (None, Some(_)) => return Ok(mismatch()),
                         };
-                    // In place in generation 0, which every table selects: a
-                    // `where` only parses from protocol version
-                    // 14 (`apply_property_reference` 0), so before it no
-                    // document type carries a pair to reach this comparison
+                    // In place in generation 0: a `where` only parses from
+                    // protocol version 14 (`apply_property_reference` 0), so
+                    // before it no document type carries a pair to reach this
+                    // comparison
                     if !referring_value.same_scalar_data(&referenced_value) {
                         return Ok(mismatch());
                     }
@@ -1596,7 +1601,7 @@ fn validate_reference_target_v0(
                         referenced_property,
                     );
                     let Ok(bound) =
-                        where_bound_value(condition, document_data, owner_id, referring_system)
+                        where_bound_value(condition, document_data, owner_id, referring_system)?
                     else {
                         return Ok(condition_mismatch(path, condition, referenced_property));
                     };
@@ -1756,6 +1761,13 @@ fn validate_reference_target_v0(
                 "a reference expression reached the leaf check, which only its evaluator calls",
             )))
         }
+        // Only protocol version 15 parses one, and it selects generation 1
+        DocumentPropertyReferenceTarget::DynamicDocument(_) => {
+            return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                "a reference naming its target through the referring document reached \
+                 generation 0 of the reference check, which no version parsing one selects",
+            )))
+        }
     };
 
     if !exists {
@@ -1776,11 +1788,13 @@ fn validate_reference_target_v0(
     Ok(SimpleConsensusValidationResult::new())
 }
 
-/// The most a create's `chooseFirst` competitor scan bills: the credits per competitor of the
-/// fee schedule (`FeeDocumentReferenceVersion::choose_first_credits_per_candidate`) times the
-/// competitors it may read (`SystemLimits::max_choose_first_candidates`). Check tx reserves it
-/// for every such create whose state it does not validate ([`choose_first_reservation`]), so
-/// the scan never costs more in a block than the signer was admitted with.
+/// The scan's budget: the credits per competitor of the fee schedule
+/// (`FeeDocumentReferenceVersion::choose_first_credits_per_candidate`) times the competitors a
+/// create's `chooseFirst` may read (`SystemLimits::max_choose_first_candidates`), the most this
+/// generation's scan bills, and the most generation 1's competitors query bills. Check tx
+/// reserves it for every such create whose state it does not validate
+/// (`choose_first_reservation`), so the scan never costs more in a block than the signer was
+/// admitted with.
 pub(crate) fn choose_first_scan_budget(platform_version: &PlatformVersion) -> Credits {
     platform_version
         .fee_version
@@ -1789,76 +1803,6 @@ pub(crate) fn choose_first_scan_budget(platform_version: &PlatformVersion) -> Cr
         .saturating_mul(u64::from(
             platform_version.system_limits.max_choose_first_candidates,
         ))
-}
-
-/// What check tx reserves, on top of the estimated fee of `action`, for the `chooseFirst`
-/// checks of its creates when it does not validate their state: for every create of a
-/// document type declaring `chooseFirst` (registration admits at most one per type), the
-/// double SHA-256s of its `findBy` and `validWhen` preimages, priced by the blocks the
-/// create's own values make them (a transient param counts, though no stored document keeps
-/// it), and [`choose_first_scan_budget`] for the competitor scan. Nothing for anything else,
-/// nor for a create whose preimage cannot be assembled, which structure validation refuses
-/// before any read. Without it, a signer covering the create's estimated fee but not these
-/// would be admitted, then refused unpaid in a block, its nonce left to replay the work.
-pub(crate) fn choose_first_reservation(
-    action: &StateTransitionAction,
-    platform_version: &PlatformVersion,
-) -> Vec<ValidationOperation> {
-    let StateTransitionAction::BatchAction(batch) = action else {
-        return Vec::new();
-    };
-    let writer_id = batch.owner_id();
-    let mut reservation = Vec::new();
-    for transition in batch.transitions() {
-        let BatchedTransitionAction::DocumentAction(DocumentTransitionAction::CreateAction(create)) =
-            transition
-        else {
-            continue;
-        };
-        let base = create.base();
-        let Ok(document_type) = base
-            .data_contract_fetch_info_ref()
-            .contract
-            .document_type_for_name(base.document_type_name())
-        else {
-            continue;
-        };
-        let Some(lookup) = choose_first_lookup(document_type) else {
-            continue;
-        };
-        // Neither function reads `"."` beside `chooseFirst`, which registration refuses
-        for key in lookup.hash_key().map(|(_, key)| key).into_iter().chain(
-            lookup
-                .choose_first
-                .as_ref()
-                .map(|choose_first| &choose_first.valid_when),
-        ) {
-            if let Ok(preimage) = key.preimage(document_type, None, writer_id, create.data()) {
-                reservation.push(ValidationOperation::DoubleSha256(
-                    key.function.block_count(preimage.len()),
-                ));
-            }
-        }
-        reservation.push(ValidationOperation::PrecalculatedOperation(
-            FeeResult::new_from_processing_fee(choose_first_scan_budget(platform_version)),
-        ));
-    }
-    reservation
-}
-
-/// The lookup through which `document_type` chooses the first of the commitments to a
-/// create's values (`chooseFirst`), if it declares one.
-fn choose_first_lookup(document_type: DocumentTypeRef<'_>) -> Option<&DocumentReferenceLookup> {
-    document_type
-        .reference_declarations()
-        .filter_map(|(_, reference)| reference.target())
-        .flat_map(|target| target.leaves())
-        .filter_map(|leaf| leaf.as_any_document_reference())
-        .find_map(|declaration| {
-            declaration
-                .lookup
-                .filter(|lookup| lookup.choose_first.is_some())
-        })
 }
 
 /// What a `chooseFirst` competitor scan has billed, against its budget: each operation is
@@ -1986,7 +1930,7 @@ fn found_order_bound(found: &Document, property: &str) -> Result<Value, Error> {
 ///   another identity's hash is owned by an identity the hash does not name. The first valid
 ///   competitor refuses the create (`ReferencedDocumentPrecededError`, 40149).
 /// * The query and the competitors' hashes are billed as they run, up to the scan's budget
-///   ([`choose_first_scan_budget`]), which check tx reserves ([`choose_first_reservation`]).
+///   ([`choose_first_scan_budget`]), which check tx reserves (`choose_first_reservation`).
 ///
 /// `findBy` finds `found` through the referenced type's unique index over `$ownerId` and
 /// `among`, so each competitor is another identity's: the writer's only document holding the
@@ -2035,7 +1979,14 @@ fn validate_choose_first_v0(
     // owner in the `"$ownerId"` slots. The function reads no `"."`, which registration refuses
     let mut valid_when_preimage = choose_first
         .valid_when
-        .writer_preimage(declaring_document_type, None, owner_id, document_data)
+        .writer_preimage(
+            declaring_document_type,
+            None,
+            owner_id,
+            // No actor: no protocol version selecting this generation parses a key reading it
+            None,
+            document_data,
+        )
         .map_err(|_| {
             Error::Execution(ExecutionError::CorruptedCodeExecution(
                 "structure validation refuses a create whose validWhen preimage it cannot \
@@ -2224,24 +2175,35 @@ fn bill_where_list_elements(
 /// is no object, which the caller refuses as a mismatch, as an equality's
 /// unreadable side is, never as absence: a `containsAll` would read an absent
 /// list as empty and hold.
+/// An internal error, outside that inner result, where the bound reads the
+/// actor, which this generation is never handed.
 fn where_bound_value<'a>(
     condition: &WhereCondition,
     document_data: &'a BTreeMap<String, Value>,
     owner_id: Identifier,
     referring_system: &DocumentSystemValues,
-) -> Result<Option<Cow<'a, Value>>, ValueError> {
+) -> Result<Result<Option<Cow<'a, Value>>, ValueError>, Error> {
     let Some(bound_read) = condition.bound_read() else {
-        return Ok(None);
+        return Ok(Ok(None));
     };
-    Ok(match bound_read {
-        WhereBoundRead::Property(path) => {
-            document_data.get_optional_at_path(path)?.map(Cow::Borrowed)
-        }
+    Ok(Ok(match bound_read {
+        WhereBoundRead::Property(path) => match document_data.get_optional_at_path(path) {
+            Ok(value) => value.map(Cow::Borrowed),
+            Err(error) => return Ok(Err(error)),
+        },
         WhereBoundRead::Writer => Some(Cow::Owned(Value::Identifier(owner_id.to_buffer()))),
+        // Only `apply_property_reference` 2 parses the actor, and this generation is handed
+        // the writer alone: it never reads the actor as the writer
+        WhereBoundRead::Actor => {
+            return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                "the actor is read only by `apply_property_reference` 2, and this generation is \
+                 handed the writer alone",
+            )))
+        }
         WhereBoundRead::System(property) => referring_system
             .value(property)
             .map(|value| Cow::Owned(Value::I128(value))),
-    })
+    }))
 }
 
 /// What a removal record holds of the document a moderator removed, read field
@@ -2426,7 +2388,7 @@ fn validate_pairs_against_removal(
             return Ok(removed(referenced_property));
         };
         let kind = WhereLiteralKind::of_referenced(referenced_document_type, referenced_property);
-        let Ok(bound) = where_bound_value(condition, document_data, owner_id, referring_system)
+        let Ok(bound) = where_bound_value(condition, document_data, owner_id, referring_system)?
         else {
             return Ok(condition_mismatch(path, condition, referenced_property));
         };
@@ -2515,10 +2477,10 @@ fn validate_key_id_reference_v0(
         // may add a property carrying this reference to such a type, so a
         // replace setting the key id of an old document names no identity,
         // and is refused as a key id set while its identity property is not.
-        // In place in generation 0, which every table selects: its callers,
-        // the document create and replace state validations, reach it from
-        // protocol version 14 only, the only version whose parser produces a
-        // key reference, so no earlier write gets here
+        // In place in generation 0: its callers, the document create and
+        // replace state validations, reach it from protocol version 14 only,
+        // the only version whose parser produces a key reference, so no
+        // earlier write gets here
         KeyReferenceIdentityProperty::CreatorId => match creator_id {
             Some(creator_id) => creator_id,
             None => {

@@ -17,37 +17,45 @@ mod costs;
 mod index;
 mod nested;
 mod property;
-mod rules;
+pub(super) mod rules;
+mod storage;
 mod validation_schema;
 
 use crate::data_contract::config::moderation::SettledDeletionRule;
+use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use crate::data_contract::document_type::class_methods::shared_validation::SharedValidation;
+use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use crate::data_contract::document_type::property::{DocumentProperty, GeneratedFrom};
 use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::{
-    DocumentPropertyReferenceTarget, DocumentType, DocumentTypeRef, Index, IndexLevel,
+    ContractSchemaDefinitions, DocumentPropertyReferenceTarget, DocumentType, DocumentTypeRef,
+    Index, IndexLevel,
 };
 use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
-use crate::data_contract::DefinitionName;
 use crate::identity::SecurityLevel;
 use crate::ProtocolError;
+use bincode::enc::write::SizeWriter;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use costs::{StoredActionFees, StoredTokenCosts, StoredTradeMode, StoredTransferable};
 use index::{StoredDerivedIndexProperty, StoredIndex};
 use indexmap::IndexMap;
 use platform_value::{Identifier, Value};
 use platform_version::version::PlatformVersion;
-use property::{properties_from_stored, stored_properties, StoredProperties};
+use property::{
+    measure_stored_properties, properties_from_stored, stored_properties, StoredProperties,
+};
 use rules::StoredRule;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use storage::StoredDocumentStorage;
 use validation_schema::StoredValidation;
 
 #[cfg(feature = "validation")]
 pub(crate) use validation_schema::EncodedValidationSchema;
 
 #[cfg(feature = "validation")]
-use crate::data_contract::document_type::schema::validation_schema::native_validator_of;
+use crate::data_contract::document_type::schema::validation_schema::native_validator_with_shared_validation;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::validator::{
     LoadedValidationSchema, StatelessJsonSchemaLazyValidator,
@@ -58,6 +66,36 @@ use crate::data_contract::errors::DataContractError;
 /// The error of a stored document type that does not read back.
 fn stored_error(message: String) -> ProtocolError {
     ProtocolError::CorruptedSerialization(format!("stored document type: {message}"))
+}
+
+/// Deletion policy encoded where earlier compiled types stored a boolean. The first two
+/// variants preserve the boolean's bytes; only erasable history uses the third variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
+enum StoredDeletion {
+    NotDeletable,
+    Deletable,
+    DeletableAndErasable,
+}
+
+impl StoredDeletion {
+    fn of(deletable: bool, erasable: bool) -> Result<Self, ProtocolError> {
+        match (deletable, erasable) {
+            (false, false) => Ok(Self::NotDeletable),
+            (true, false) => Ok(Self::Deletable),
+            (true, true) => Ok(Self::DeletableAndErasable),
+            (false, true) => Err(stored_error("erasable type cannot be deleted".to_string())),
+        }
+    }
+    fn into_parts(self, keeps_history: bool) -> Result<(bool, bool), ProtocolError> {
+        match self {
+            Self::NotDeletable => Ok((false, false)),
+            Self::Deletable => Ok((true, false)),
+            Self::DeletableAndErasable if keeps_history => Ok((true, true)),
+            Self::DeletableAndErasable => {
+                Err(stored_error("erasable type keeps no history".to_string()))
+            }
+        }
+    }
 }
 
 /// A document type compiled, generation 0.
@@ -83,7 +121,7 @@ pub struct DocumentTypeInSerializationFormatV0 {
     documents_keep_purchase_history: bool,
     documents_keep_pricing_history: bool,
     documents_mutable: bool,
-    documents_can_be_deleted: bool,
+    documents_can_be_deleted: StoredDeletion,
     documents_deleted_only_when_consumed: bool,
     documents_transferable: StoredTransferable,
     trade_mode: StoredTradeMode,
@@ -96,7 +134,11 @@ pub struct DocumentTypeInSerializationFormatV0 {
     range_countable: bool,
     documents_summable: Option<String>,
     range_summable: bool,
-    index_only: bool,
+    /// Whether the type keeps its sums in 128 bits, as the parse decided from the summed
+    /// property's bounds when the type was stored: stored decided, so reading back gives the
+    /// same trees whatever limit a later protocol version holds.
+    big_sums: bool,
+    storage: StoredDocumentStorage,
     action_fees: Option<StoredActionFees>,
     documents_can_be_deleted_by_moderators: bool,
     documents_can_be_deleted_by_moderators_for: Option<u32>,
@@ -115,14 +157,25 @@ pub struct DocumentTypeInSerializationFormatV0 {
 }
 
 impl DocumentTypeInSerializationFormatV0 {
-    /// `document_type`, of a contract whose `$defs` are `schema_defs`, compiled. A type parsed
-    /// by an earlier generation into an earlier structure is compiled as the latest structure
-    /// holds it. Refuses a protocol version whose index structure builder
+    /// This compiled type with each name of an integer type in what its documents are
+    /// checked against read as `integer` (`StoredValidation::with_integer_type_names_as_integer`).
+    #[cfg(feature = "validation")]
+    pub(in crate::data_contract::document_type::serialized_version) fn with_integer_type_names_as_integer(
+        mut self,
+    ) -> Result<Self, ProtocolError> {
+        self.validation = self.validation.with_integer_type_names_as_integer()?;
+        Ok(self)
+    }
+
+    /// `document_type`, of a contract whose `$defs` are `contract_definitions`, compiled. A
+    /// type parsed by an earlier generation into an earlier structure is compiled as the latest
+    /// structure holds it. Refuses a protocol version whose index structure builder
     /// (`index_levels_from_indices`) is not generation 0, the one this generation's loader
     /// rebuilds index structures with.
     pub(super) fn try_from_document_type(
         document_type: DocumentTypeRef,
-        schema_defs: Option<&BTreeMap<DefinitionName, Value>>,
+        contract_definitions: ContractSchemaDefinitions,
+        shared: Option<&mut SharedValidation<'_>>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
         let index_builder = platform_version
@@ -145,7 +198,12 @@ impl DocumentTypeInSerializationFormatV0 {
             DocumentTypeRef::V1(v1) => Cow::Owned(v1.clone().into()),
             DocumentTypeRef::V2(v2) => Cow::Borrowed(v2),
         };
-        let validation = stored_validation(&document_type, schema_defs, platform_version)?;
+        let validation = stored_validation(
+            &document_type,
+            contract_definitions,
+            shared,
+            platform_version,
+        )?;
         let rules = |rules: &BTreeMap<String, _>| {
             rules
                 .iter()
@@ -155,6 +213,7 @@ impl DocumentTypeInSerializationFormatV0 {
         let DocumentTypeV2 {
             name: _,
             schema: _,
+            definition: _,
             indices,
             index_structure,
             flattened_properties,
@@ -175,6 +234,7 @@ impl DocumentTypeInSerializationFormatV0 {
             documents_keep_pricing_history,
             documents_mutable,
             documents_can_be_deleted,
+            documents_can_be_erased,
             documents_deleted_only_when_consumed,
             documents_transferable,
             trade_mode,
@@ -190,6 +250,7 @@ impl DocumentTypeInSerializationFormatV0 {
             range_countable,
             documents_summable,
             range_summable,
+            big_sums,
             index_only,
             action_fees,
             documents_can_be_deleted_by_moderators,
@@ -205,6 +266,8 @@ impl DocumentTypeInSerializationFormatV0 {
             delete_constraints,
             documents_ttl_seconds,
             derived_index_properties,
+            private_document,
+            permissions: _,
         } = document_type.as_ref();
         Ok(DocumentTypeInSerializationFormatV0 {
             properties: stored_properties(properties),
@@ -227,7 +290,10 @@ impl DocumentTypeInSerializationFormatV0 {
             documents_keep_purchase_history: *documents_keep_purchase_history,
             documents_keep_pricing_history: *documents_keep_pricing_history,
             documents_mutable: *documents_mutable,
-            documents_can_be_deleted: *documents_can_be_deleted,
+            documents_can_be_deleted: StoredDeletion::of(
+                *documents_can_be_deleted,
+                *documents_can_be_erased,
+            )?,
             documents_deleted_only_when_consumed: *documents_deleted_only_when_consumed,
             documents_transferable: (*documents_transferable).into(),
             trade_mode: (*trade_mode).into(),
@@ -240,7 +306,8 @@ impl DocumentTypeInSerializationFormatV0 {
             range_countable: *range_countable,
             documents_summable: documents_summable.clone(),
             range_summable: *range_summable,
-            index_only: *index_only,
+            big_sums: *big_sums,
+            storage: StoredDocumentStorage::of(*index_only, *private_document)?,
             action_fees: action_fees.as_ref().map(StoredActionFees::from),
             documents_can_be_deleted_by_moderators: *documents_can_be_deleted_by_moderators,
             documents_can_be_deleted_by_moderators_for: *documents_can_be_deleted_by_moderators_for,
@@ -262,31 +329,108 @@ impl DocumentTypeInSerializationFormatV0 {
         })
     }
 
+    /// A lower bound of the bytes `document_type` compiles to in this generation, computed
+    /// from the type as built, without compiling it and in every build of this crate: the
+    /// bytes its nested properties and its flattened ones encode to in their stored form
+    /// ([`stored_properties`]), measured one property at a time
+    /// ([`measure_stored_properties`]), so no second copy of a property map is held.
+    ///
+    /// It never exceeds the compiled size: those two property maps are the first two fields
+    /// this generation writes ([`DocumentTypeInSerializationFormatV0`]), in these bytes, and
+    /// everything else a compiled type holds, its indexes, rules and validation schema among
+    /// it, is counted as nothing. It counts everything a property holds, whatever its size:
+    /// its names, the values a typed array allows, the contract a reference names. A
+    /// definition shared through `$defs` is copied into the properties of every document type
+    /// that refers to it, so what those copies hold is what a bound on a build has to count.
+    pub(super) fn compiled_size_floor(
+        document_type: DocumentTypeRef,
+    ) -> Result<u64, ProtocolError> {
+        let mut size = SizeWriter::default();
+        for properties in [
+            document_type.properties(),
+            document_type.flattened_properties(),
+        ] {
+            measure_stored_properties(properties, &mut size).map_err(|error| {
+                ProtocolError::PlatformSerializationError(format!(
+                    "unable to measure the stored properties of a document type: {error}"
+                ))
+            })?;
+        }
+        Ok(size.bytes_written as u64)
+    }
+
     /// Whether this stored form is what `document_type`, of a contract whose `$defs` are
-    /// `schema_defs`, compiles to at `platform_version`: the same stored form, what its
-    /// documents are checked against included. A build without `validation`, which cannot
+    /// `contract_definitions`, compiles to at `platform_version`: the same stored form, what
+    /// its documents are checked against included. A build without `validation`, which cannot
     /// compile a type, compares the type this form reads back as with `document_type`.
+    ///
+    /// This form holds no permissions, so it is the stored form of no type declaring some,
+    /// whatever the rest compiles to. Only a parse of protocol version 16 or later gives a type
+    /// permissions, so at every earlier version the comparison is the one it was.
     pub(super) fn is_compiled_from(
         &self,
         document_type: DocumentTypeRef,
-        schema_defs: Option<&BTreeMap<DefinitionName, Value>>,
+        contract_definitions: ContractSchemaDefinitions,
         platform_version: &PlatformVersion,
     ) -> Result<bool, ProtocolError> {
+        if document_type.permissions().is_some() {
+            return Ok(false);
+        }
         #[cfg(feature = "validation")]
         {
-            Ok(
-                *self
-                    == Self::try_from_document_type(document_type, schema_defs, platform_version)?,
-            )
+            Ok(*self
+                == Self::try_from_document_type(
+                    document_type,
+                    contract_definitions,
+                    None,
+                    platform_version,
+                )?)
         }
         #[cfg(not(feature = "validation"))]
         {
-            let _ = (schema_defs, platform_version);
+            let _ = (contract_definitions, platform_version);
             let parsed: DocumentTypeV2 = match document_type {
                 DocumentTypeRef::V0(v0) => v0.clone().into(),
                 DocumentTypeRef::V1(v1) => v1.clone().into(),
                 DocumentTypeRef::V2(v2) => v2.clone(),
             };
+            let read_back = self.clone().into_document_type(
+                &parsed.name,
+                parsed.data_contract_id,
+                parsed.schema.clone(),
+            )?;
+            Ok(read_back == DocumentType::V2(parsed))
+        }
+    }
+
+    /// Whether this stored form is what `document_type` compiles to in this generation's form
+    /// ([`Self::try_from_document_type`], which leaves its permissions out), what generation 1
+    /// stores beside them.
+    pub(super) fn is_compiled_from_ignoring_permissions(
+        &self,
+        document_type: DocumentTypeRef,
+        contract_definitions: ContractSchemaDefinitions,
+        platform_version: &PlatformVersion,
+    ) -> Result<bool, ProtocolError> {
+        #[cfg(feature = "validation")]
+        {
+            Ok(*self
+                == Self::try_from_document_type(
+                    document_type,
+                    contract_definitions,
+                    None,
+                    platform_version,
+                )?)
+        }
+        #[cfg(not(feature = "validation"))]
+        {
+            let _ = (contract_definitions, platform_version);
+            let mut parsed: DocumentTypeV2 = match document_type {
+                DocumentTypeRef::V0(v0) => v0.clone().into(),
+                DocumentTypeRef::V1(v1) => v1.clone().into(),
+                DocumentTypeRef::V2(v2) => v2.clone(),
+            };
+            parsed.permissions = None;
             let read_back = self.clone().into_document_type(
                 &parsed.name,
                 parsed.data_contract_id,
@@ -342,7 +486,8 @@ impl DocumentTypeInSerializationFormatV0 {
             range_countable,
             documents_summable,
             range_summable,
-            index_only,
+            big_sums,
+            storage,
             action_fees,
             documents_can_be_deleted_by_moderators,
             documents_can_be_deleted_by_moderators_for,
@@ -360,6 +505,10 @@ impl DocumentTypeInSerializationFormatV0 {
             validation,
         } = self;
 
+        let (index_only, private_document) = storage.into_parts()?;
+        let (documents_can_be_deleted, documents_can_be_erased) =
+            documents_can_be_deleted.into_parts(documents_keep_history)?;
+
         let properties = properties_from_stored(properties)?;
         let flattened_properties = properties_from_stored(flattened_properties)?;
         let indices: BTreeMap<String, Index> = indices
@@ -371,6 +520,11 @@ impl DocumentTypeInSerializationFormatV0 {
         // parse stamped them when the type was stored
         if !indexed_arrays.is_empty() {
             stamp_stored_indexed_arrays(&mut index_structure, &indexed_arrays);
+        }
+        // The levels of the summing indexes carry the width of the type's sums, as the parse
+        // stamped them when the type was stored
+        if big_sums {
+            index_structure.mark_big_sums();
         }
 
         let distinct_from_fields = stored_distinct_from_fields(&flattened_properties);
@@ -411,6 +565,8 @@ impl DocumentTypeInSerializationFormatV0 {
         Ok(DocumentType::V2(DocumentTypeV2 {
             name: name.to_string(),
             schema,
+            // A stored form is read back beside the schema it was compiled from
+            definition: None,
             indices,
             index_structure,
             flattened_properties,
@@ -431,6 +587,7 @@ impl DocumentTypeInSerializationFormatV0 {
             documents_keep_pricing_history,
             documents_mutable,
             documents_can_be_deleted,
+            documents_can_be_erased,
             documents_deleted_only_when_consumed,
             documents_transferable: documents_transferable.into(),
             trade_mode: trade_mode.into(),
@@ -446,6 +603,7 @@ impl DocumentTypeInSerializationFormatV0 {
             range_countable,
             documents_summable,
             range_summable,
+            big_sums,
             index_only,
             action_fees: action_fees.map(Into::into),
             documents_can_be_deleted_by_moderators,
@@ -464,6 +622,8 @@ impl DocumentTypeInSerializationFormatV0 {
                 .into_iter()
                 .map(|(name, derived)| Ok((name, derived.try_into()?)))
                 .collect::<Result<_, ProtocolError>>()?,
+            private_document,
+            permissions: None,
         }))
     }
 }
@@ -522,12 +682,13 @@ fn stored_generated_from_fields(
 
 /// What `document_type`'s documents are checked against, to store: what it was read back with
 /// from a stored form, as stored; otherwise what the builder `platform_version` selects makes of
-/// its schema, the build registration kept when there is one ([`native_validator_of`]), or none
-/// when that version selects no builder.
+/// its schema, or of its typed definition where it holds one, the build registration kept when
+/// there is one ([`native_validator_with_shared_validation`]), or none when that version selects no builder.
 #[cfg(feature = "validation")]
 fn stored_validation(
     document_type: &DocumentTypeV2,
-    schema_defs: Option<&BTreeMap<DefinitionName, Value>>,
+    contract_definitions: ContractSchemaDefinitions,
+    shared: Option<&mut SharedValidation<'_>>,
     platform_version: &PlatformVersion,
 ) -> Result<StoredValidation, ProtocolError> {
     let validators = &document_type.json_schema_validator;
@@ -561,10 +722,10 @@ fn stored_validation(
         return Ok(StoredValidation::NoBuilder);
     };
     Ok(
-        match native_validator_of(
+        match native_validator_with_shared_validation(
             validators,
-            &document_type.schema,
-            schema_defs,
+            DocumentTypeRef::V2(document_type).declared_in(contract_definitions),
+            shared,
             platform_version,
         )? {
             Ok(validator) => StoredValidation::Built {
@@ -584,7 +745,8 @@ fn stored_validation(
 #[cfg(not(feature = "validation"))]
 fn stored_validation(
     _document_type: &DocumentTypeV2,
-    _schema_defs: Option<&BTreeMap<DefinitionName, Value>>,
+    _contract_definitions: ContractSchemaDefinitions,
+    _shared: Option<&mut SharedValidation<'_>>,
     _platform_version: &PlatformVersion,
 ) -> Result<StoredValidation, ProtocolError> {
     Err(ProtocolError::NotSupported(

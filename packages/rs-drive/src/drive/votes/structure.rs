@@ -1,3 +1,7 @@
+use crate::drive::votes::emergency_switch::paths::{
+    EMERGENCY_SWITCHES_TREE_KEY, EMERGENCY_SWITCH_FLIPS_TREE_KEY, EMERGENCY_SWITCH_FLIP_KEY_LEN,
+    EMERGENCY_SWITCH_STATUSES_TREE_KEY,
+};
 use crate::drive::votes::paths::{
     ACTIVE_POLLS_TREE_KEY, CONTESTED_DOCUMENT_INDEXES_TREE_KEY,
     CONTESTED_DOCUMENT_STORAGE_TREE_KEY, CONTESTED_RESOURCE_TREE_KEY, END_DATE_QUERIES_TREE_KEY,
@@ -11,11 +15,13 @@ use crate::drive::RootTree;
 use crate::structure::{ElementKind, FlagsKind, KeyEncoding, KeyMatcher, StructureNode};
 
 const SOURCE: &str = "packages/rs-drive/src/drive/votes/paths.rs";
+const EMERGENCY_SWITCH_SOURCE: &str = "packages/rs-drive/src/drive/votes/emergency_switch/paths.rs";
 const CONTENDER_FLAGS: &str =
     "The owner is the contender whose document created the level, who is \
      refunded when the poll is cleaned up. Written without storage flags, it carries none.";
 const POLL_FLAGS: &str = "The owner is the identity whose contested document started the \
-                          poll. A yes/no poll is opened by the system and carries none.";
+                          poll. A yes/no poll is opened by the system and carries none, and \
+                          so does a contest the system lists under the left open end date.";
 const OWNED: [FlagsKind; 2] = [FlagsKind::EpochOwned, FlagsKind::None];
 const CONTESTED_DOCUMENT: &str =
     "votes.contested_resource.active_polls.contract.document_type.storage.document";
@@ -97,6 +103,7 @@ pub(crate) fn structure() -> StructureNode {
              cast.",
         )
         .children(vec![decision_identity_votes(), decision_active_polls()]),
+        emergency_switches(),
         StructureNode::fixed(
             "end_date_queries",
             &[END_DATE_QUERIES_TREE_KEY as u8],
@@ -121,7 +128,14 @@ pub(crate) fn structure() -> StructureNode {
             )
             .kind(ElementKind::Tree)
             .flags(&OWNED, POLL_FLAGS)
-            .describe("The polls ending at this time.")
+            .describe(
+                "The polls ending at this time. The last key, \
+                 VOTE_POLLS_LEFT_OPEN_END_DATE (i64::MAX), is a time no block \
+                 reaches: it lists the contests whose end left them open because \
+                 the winner could not be awarded its document (protocol version \
+                 15). Such a contest keeps its contenders, documents, votes, \
+                 record and prefunded balance.",
+            )
             .child(
                 StructureNode::dynamic(
                     "poll",
@@ -130,7 +144,7 @@ pub(crate) fn structure() -> StructureNode {
                     KeyEncoding::Hash32,
                     "The poll's unique id: for a contest the double sha256 of the \
                      serialized poll, for a yes/no poll that of the yes/no \
-                     domain tag followed by the serialized vote poll",
+                     domain tag followed by the serialized poll purpose",
                 )
                 .kind(ElementKind::Item)
                 .flags(&OWNED, POLL_FLAGS)
@@ -301,23 +315,30 @@ fn index_value() -> StructureNode {
         .lazy()
         .describe("Votes to lock the value so nobody gets it.")
         .child(voting_storage()),
-        StructureNode::identifier("contender", "identity_id", "The contending identity's id")
-            .kind(ElementKind::Tree)
-            .flags(&OWNED, CONTENDER_FLAGS)
-            .describe(
-                "One contender, below the last value of the \
+        StructureNode::identifier(
+            "contender",
+            "contender_id",
+            "The contending identity's id, or the contending document's id in a vote \
+             among documents (contested index resolution 2, protocol version 15)",
+        )
+        .kind(ElementKind::Tree)
+        .flags(&OWNED, CONTENDER_FLAGS)
+        .describe(
+            "One contender, below the last value of the \
                  index. A 32 byte key is an index value at the \
                  levels before that, so what is below the key \
-                 tells the two apart.",
-            )
-            .children(vec![
-                StructureNode::fixed("document", &[0], "Document", "")
-                    .kind(ElementKind::Reference)
-                    .flags(&OWNED, CONTENDER_FLAGS)
-                    .reference(CONTESTED_DOCUMENT)
-                    .describe("The contender's document."),
-                voting_storage(),
-            ]),
+                 tells the two apart. A contest keeps one contender \
+                 for each identity, except a vote among documents, \
+                 which keeps one for each document entered.",
+        )
+        .children(vec![
+            StructureNode::fixed("document", &[0], "Document", "")
+                .kind(ElementKind::Reference)
+                .flags(&OWNED, CONTENDER_FLAGS)
+                .reference(CONTESTED_DOCUMENT)
+                .describe("The contender's document."),
+            voting_storage(),
+        ]),
         StructureNode::dynamic(
             "next_value",
             "index_value",
@@ -378,7 +399,7 @@ fn decision_active_polls() -> StructureNode {
             KeyMatcher::Len(32),
             KeyEncoding::Hash32,
             "The double sha256 of the domain tag `dash platform yes/no vote \
-             poll id` followed by the serialized vote poll",
+             poll id` followed by the serialized poll purpose",
         )
         .kind(ElementKind::Tree)
         .describe(
@@ -396,7 +417,10 @@ fn decision_active_polls() -> StructureNode {
             )
             .kind(ElementKind::Item)
             .value("serialized YesNoVotePollStoredInfo")
-            .describe("The poll's status and, once it ends, its result."),
+            .describe(
+                "The poll as it was opened (its purpose and rule), its \
+                 status and, once it ends, its result.",
+            ),
             decision_vote_choice(
                 "yes",
                 YES_NO_VOTE_POLL_YES_VOTES_TREE_KEY,
@@ -420,6 +444,82 @@ fn decision_active_polls() -> StructureNode {
             ),
         ]),
     )
+}
+
+fn emergency_switches() -> StructureNode {
+    StructureNode::fixed(
+        "emergency_switches",
+        &[EMERGENCY_SWITCHES_TREE_KEY as u8],
+        "EmergencySwitches",
+        "EMERGENCY_SWITCHES_TREE_KEY",
+    )
+    .ascii()
+    .kind(ElementKind::Tree)
+    .since(16)
+    .source(EMERGENCY_SWITCH_SOURCE)
+    .describe(
+        "Emergency switches: off switches for single features, defined in code \
+         and flipped by the evonodes. A share of the evonodes pauses the feature \
+         a switch gates, and a larger share turns it off.",
+    )
+    .children(vec![
+        StructureNode::fixed(
+            "statuses",
+            &[EMERGENCY_SWITCH_STATUSES_TREE_KEY],
+            "EmergencySwitchStatuses",
+            "EMERGENCY_SWITCH_STATUSES_TREE_KEY",
+        )
+        .kind(ElementKind::Tree)
+        .source(EMERGENCY_SWITCH_SOURCE)
+        .describe(
+            "Where each switch stands. A switch nobody has voted on has no \
+             entry: its status is the default one.",
+        )
+        .child(
+            StructureNode::dynamic(
+                "status",
+                "switch_id",
+                KeyMatcher::Len(2),
+                KeyEncoding::U16Be,
+                "The switch's id: its position in the EmergencySwitch enum, u16 big endian",
+            )
+            .kind(ElementKind::Item)
+            .value("serialized EmergencySwitchStatus")
+            .describe(
+                "How many evonodes had the switch flipped when a block last \
+                 advanced it, which of its pauses have fired, until when the \
+                 feature is paused, and since when it is off.",
+            ),
+        ),
+        StructureNode::fixed(
+            "flips",
+            &[EMERGENCY_SWITCH_FLIPS_TREE_KEY],
+            "EmergencySwitchFlips",
+            "EMERGENCY_SWITCH_FLIPS_TREE_KEY",
+        )
+        .kind(ElementKind::Tree)
+        .source(EMERGENCY_SWITCH_SOURCE)
+        .describe(
+            "Each evonode's flip of each switch. The flips of one switch are \
+             the keys that start with its id.",
+        )
+        .child(
+            StructureNode::dynamic(
+                "flip",
+                "switch_id_and_pro_tx_hash",
+                KeyMatcher::Len(EMERGENCY_SWITCH_FLIP_KEY_LEN),
+                KeyEncoding::Raw,
+                "The switch's id, u16 big endian, followed by the evonode's pro tx hash",
+            )
+            .kind(ElementKind::Item)
+            .value("serialized EmergencySwitchFlip")
+            .describe(
+                "Whether the evonode has the switch flipped, and how many times \
+                 it changed that. Stays when the flip is withdrawn, and is \
+                 dropped when the masternode leaves the list.",
+            ),
+        ),
+    ])
 }
 
 fn decision_identity_votes() -> StructureNode {
@@ -455,7 +555,7 @@ fn decision_identity_votes() -> StructureNode {
                 KeyMatcher::Len(32),
                 KeyEncoding::Hash32,
                 "The double sha256 of the domain tag `dash platform yes/no vote \
-                 poll id` followed by the serialized vote poll",
+                 poll id` followed by the serialized poll purpose",
             )
             .kind(ElementKind::Item)
             .value(

@@ -10,8 +10,9 @@ pub use fee_strategy::{
     fee_strategy_from_steps, fee_strategy_from_steps_or_default,
 };
 pub use input_output::{
-    PlatformAddressInputWasm, PlatformAddressOutputWasm, inputs_from_js_options,
-    inputs_to_btree_map, outputs_from_js_options, outputs_to_btree_map,
+    PlatformAddressInputWasm, PlatformAddressOutputWasm, address_amount_from_js,
+    address_amounts_from_js_options, inputs_from_js_options, inputs_to_btree_map,
+    optional_address_amount_from_js_options, outputs_from_js_options, outputs_to_btree_map,
     outputs_to_optional_btree_map,
 };
 pub use signer::PlatformAddressSignerWasm;

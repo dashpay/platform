@@ -1,5 +1,7 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::payout_hash;
+use crate::platform_types::masternode::payout_address::MasternodePayout;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::rpc::core::CoreRPCLike;
@@ -22,9 +24,6 @@ use drive::util::batch::IdentityOperationType::{
     AddNewIdentity, AddNewKeysToMasternodeIdentity, DisableIdentityKeys, ReEnableIdentityKeys,
 };
 
-use crate::platform_types::platform_state::PlatformStateV0Methods;
-
-use dpp::dashcore::hashes::Hash;
 use drive::grovedb::Transaction;
 use std::collections::BTreeMap;
 use tracing::Level;
@@ -131,7 +130,12 @@ where
             // masternode identities.
             for update in updated_mns.iter() {
                 let (pro_tx_hash, state_diff) = update;
-                if let Some(new_withdrawal_address) = state_diff.payout_address {
+                // Inert for every protocol version selecting this generation: the 20 bytes of
+                // a payout address are what Core's RPC client gave here before it gave the
+                // address.
+                if let Some(new_withdrawal_address) =
+                    payout_hash(state_diff.payout_address.as_ref())
+                {
                     let owner_identifier: [u8; 32] = pro_tx_hash.to_byte_array();
                     self.update_owner_withdrawal_address(
                         owner_identifier,
@@ -166,7 +170,15 @@ where
                     self.update_operator_identity(
                         pro_tx_hash,
                         state_diff.pub_key_operator.as_ref(),
-                        state_diff.operator_payout_address,
+                        state_diff
+                            .operator_payout_address
+                            .as_ref()
+                            // Inert for every protocol version selecting this generation: arms 0
+                            // and 1 of the update_operator_identity dispatcher take the 20 bytes
+                            // back out.
+                            .map(|payout| {
+                                payout_hash(payout.as_ref()).map(MasternodePayout::P2pkh)
+                            }),
                         state_diff.platform_node_id,
                         platform_state,
                         transaction,
@@ -187,14 +199,12 @@ where
             }
         }
 
-        let previous_fee_versions = platform_state.map(|state| state.previous_fee_versions());
         self.drive.apply_drive_operations(
             drive_operations,
             true,
             block_info,
             Some(transaction),
             platform_version,
-            previous_fee_versions,
         )?;
 
         let height = block_info.height;
@@ -213,13 +223,14 @@ where
         drive_operations: &mut Vec<DriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
+        // Inert for every protocol version selecting this generation: it reads the 20 bytes of
+        // the address, which are what Core's RPC client gave here before it gave the address,
+        // and Core prints an address with every entry of a payout list. An entry without one
+        // has no TRANSFER authority.
         let authorized_address = match payouts {
-            [payout]
-                if payout.script
-                    == ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(payout.address)) =>
-            {
-                Some(payout.address)
-            }
+            [payout] => payout_hash(payout.address.as_ref()).filter(|address| {
+                payout.script == ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(*address))
+            }),
             _ => None,
         };
         let keys = self
@@ -256,7 +267,9 @@ where
                     "masternode owner identity key id exhausted",
                 ))?;
                 Some(Self::get_owner_identity_withdrawal_key(
-                    address,
+                    // Inert for every protocol version selecting this generation: generation 0 of
+                    // the key builder takes the 20 bytes back out.
+                    MasternodePayout::P2pkh(address),
                     key_id,
                     platform_version,
                 )?)
@@ -373,7 +386,7 @@ mod tests {
     #[test]
     fn should_add_the_voter_and_operator_identities_but_no_owner_identity_for_a_shared_masternode()
     {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).expect("PV15");
         let platform = TestPlatformBuilder::new()
             .build_with_mock_rpc()
             .set_genesis_state();
@@ -427,7 +440,7 @@ mod tests {
     /// of an owner identity.
     #[test]
     fn should_update_and_remove_a_shared_masternode_without_an_owner_identity() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).expect("PV15");
         let platform = TestPlatformBuilder::new()
             .build_with_mock_rpc()
             .set_genesis_state();

@@ -12,10 +12,6 @@ struct CoreContentView: View {
     @EnvironmentObject var appUIState: AppUIState
     @EnvironmentObject var platformBalanceSyncService: PlatformBalanceSyncService
     @EnvironmentObject var shieldedService: ShieldedService
-    /// Threaded into `ShieldedService.clearLocalState(modelContext:)`
-    /// so the Clear button can scope its delete-by-predicate to
-    /// the bound wallet's persisted rows.
-    @Environment(\.modelContext) private var modelContext
     @State private var showProofDetail = false
     @State private var masternodesEnabled: Bool = true
     @State private var platformSyncExpanded: Bool = false
@@ -29,6 +25,8 @@ struct CoreContentView: View {
     /// custom-height alert + its numeric field. The arm outcome is
     /// logged to the console, matching Start/Clear — no UI surface.
     @State private var showRescanDialog = false
+    @State private var isResyncing = false
+    @State private var resyncOutcome: String?
     @State private var showCustomHeightAlert = false
     @State private var customHeightText = ""
 
@@ -120,6 +118,37 @@ struct CoreContentView: View {
 
 var body: some View {
     List {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Reads the chain again for every wallet on this network, for when "
+                        + "balances or history look wrong. Nothing is deleted.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    if let resyncOutcome {
+                        Text(resyncOutcome)
+                            .font(.caption)
+                            .accessibilityIdentifier("sync.resyncState")
+                    }
+                    HStack {
+                        Spacer()
+                        Button {
+                            Task { await resyncWallets() }
+                        } label: {
+                            Text(isResyncing ? "Restarting…" : "Resync Wallets")
+                                .font(.caption)
+                                .fontWeight(.medium)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                        .disabled(isResyncing || walletManager.wallets.isEmpty)
+                        .accessibilityIdentifier("sync.resync")
+                    }
+                }
+                .padding(.vertical, 4)
+            } header: {
+                Text("Resync")
+            }
+
             // Section 1: Core Sync Status (compact)
             Section {
                 VStack(spacing: 8) {
@@ -427,42 +456,18 @@ var body: some View {
                         .buttonStyle(.borderedProminent)
                         .tint(.blue)
                         .controlSize(.mini)
-                        // Also block Sync Now while a Clear is running so
-                        // it can't interleave with the Rust reset +
-                        // SwiftData wipe.
-                        .disabled(
-                            platformBalanceSyncService.isSyncing
-                                || platformBalanceSyncService.isClearing
-                        )
-
-                        Button {
-                            Task {
-                                await platformBalanceSyncService.clearLocalState(
-                                    modelContext: modelContext,
-                                    network: platformState.currentNetwork,
-                                    walletIdsOnNetwork: walletIdsOnNetwork
-                                )
-                            }
-                        } label: {
-                            Text("Clear")
-                                .font(.caption)
-                                .fontWeight(.medium)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
-                        .controlSize(.mini)
-                        // Clear is fire-and-forget; gate it against a
-                        // concurrent sync and against a second Clear.
-                        .disabled(
-                            platformBalanceSyncService.isSyncing
-                                || platformBalanceSyncService.isClearing
-                        )
+                        .disabled(platformBalanceSyncService.isSyncing)
                     }
                 }
                 .padding(.vertical, 4)
             } header: {
                 Text("Platform Sync Status")
             }
+
+            // Section 2b: whether the state transition watch streams the
+            // wallets' platform addresses (the app's preference), and what
+            // the watch reports.
+            PlatformAddressStreamingSection()
 
             // Section 3: DashPay Sync Status — the recurring
             // contact-request/profile/payment-reconcile loop
@@ -720,47 +725,8 @@ var body: some View {
                         .controlSize(.mini)
                         // Disabled while a sync is in flight, and
                         // pre-first-bind when there are no stashed
-                        // credentials to resume from. Post-Clear
-                        // is *not* disabled — `manualSync` rebinds
-                        // on demand from the credentials kept by
-                        // `clearLocalState`, so the user has a
-                        // path back to a synced state without
-                        // having to navigate away.
+                        // credentials to bind from.
                         .disabled(shieldedService.isSyncing || !shieldedService.canResume)
-
-                        Button {
-                            // Stop the manager-wide shielded sync
-                            // loop, then wipe every wallet's
-                            // persisted shielded rows (notes +
-                            // sync state). The Swift mirror zeros
-                            // out and the service goes unbound,
-                            // but the bind credentials are kept
-                            // so the user can tap Sync Now to
-                            // self-rebind from this screen — no
-                            // navigation detour required. The
-                            // on-disk SQLite tree is intentionally
-                            // NOT deleted (Rust still holds its
-                            // handle open via FileBackedShieldedStore;
-                            // see clearLocalState's doc).
-                            Task {
-                                await shieldedService.clearLocalState(
-                                    modelContext: modelContext
-                                )
-                            }
-                        } label: {
-                            Text("Clear")
-                                .font(.caption)
-                                .fontWeight(.medium)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
-                        .controlSize(.mini)
-                        // Gated on `isSyncing` to avoid starting a
-                        // redundant Clear while a pass is active.
-                        // `clearLocalState` asks Rust to quiesce and
-                        // reset first, then wipes SwiftData only if
-                        // that reset succeeds.
-                        .disabled(shieldedService.isSyncing)
                     }
                 }
                 .padding(.vertical, 4)
@@ -863,6 +829,28 @@ var body: some View {
         } catch {
             print("❌ Failed to clear SPV storage: \(error)")
         }
+    }
+
+    /// Restart sync for every wallet of the network. One tap reports one
+    /// outcome; a wallet that failed can be tried again with the rest.
+    private func resyncWallets() async {
+        isResyncing = true
+        defer { isResyncing = false }
+        resyncOutcome = nil
+        let walletIds = Array(walletManager.wallets.keys)
+        var failures: [String] = []
+        for walletId in walletIds {
+            do {
+                try await walletManager.resyncWallet(walletId: walletId)
+            } catch {
+                failures.append(error.localizedDescription)
+            }
+        }
+        resyncOutcome = failures.isEmpty
+            ? "Wallets restarted: \(walletIds.count). Running syncs start "
+                + "over on their next pass; Core sync starts over once it runs."
+            : "Could not restart \(failures.count) of \(walletIds.count) wallets: "
+                + failures.joined(separator: "; ")
     }
 
     // MARK: - Rescan
@@ -1072,13 +1060,9 @@ struct WalletRowView: View {
     /// addresses (no identities) showed "Empty".
     @Query private var addressBalances: [PersistentPlatformAddress]
 
-    /// Per-wallet unspent shielded notes. Same persisted-truth
-    /// source as the Sync Status diagnostic — sum of `value` over
-    /// unspent rows for this wallet, in credits. Without this the
-    /// wallet row's combined DASH total under-reported the wallet's
-    /// real value by every shielded note: a wallet with funds in
-    /// the shielded pool would show Core + Platform on the list but
-    /// silently exclude Shielded.
+    /// Per-wallet unspent shielded note rows, every account. They only
+    /// mark the wallet as not empty (identity-account notes are not in the
+    /// shielded balance); the balance itself is Rust's pushed number.
     @Query private var shieldedNotes: [PersistentShieldedNote]
 
     init(wallet: PersistentWallet) {
@@ -1149,20 +1133,40 @@ struct WalletRowView: View {
         totals.confirmed + totals.unconfirmed + totals.immature + totals.locked
     }
 
-    /// Sum of unspent shielded note values in credits. Same scale
-    /// as `platformBalance` (1e11 credits/DASH), so it folds into
-    /// the same divisor in [`combinedDashAmount(coreTotal:)`].
-    private var shieldedBalance: UInt64 {
-        shieldedNotes.reduce(UInt64(0)) { $0 + $1.value }
+    /// The wallet's shielded balance in credits as Rust pushes it
+    /// (ordinary accounts; identity accounts left out), or `nil` while it
+    /// is not a known balance. Same scale as `platformBalance` (1e11
+    /// credits/DASH), so it folds into the same divisor in
+    /// [`combinedDashAmount(coreTotal:)`].
+    private var shieldedBalance: UInt64? {
+        walletManager.ordinaryShieldedBalance(walletId: wallet.walletId)
     }
 
     /// Combined wallet balance expressed in DASH for a precomputed
     /// totals tuple. Core uses 1e8 duffs/DASH; Platform and Shielded
-    /// both use 1e11 credits/DASH.
+    /// both use 1e11 credits/DASH. A shielded balance that is not known
+    /// adds nothing, so the result is then a subtotal.
     private func combinedDashAmount(coreTotal: UInt64) -> Double {
         Double(coreTotal) / 100_000_000.0
             + Double(platformBalance) / 100_000_000_000.0
-            + Double(shieldedBalance) / 100_000_000_000.0
+            + Double(shieldedBalance ?? 0) / 100_000_000_000.0
+    }
+
+    /// The header total. A plain amount only when the shielded balance is
+    /// known; otherwise "At least ..." over the known parts, or "Not known
+    /// yet" when no part holds anything. "Empty" only when every part is a
+    /// known zero and no shielded note row is held.
+    private func headerTotalText(coreTotal: UInt64) -> (text: String, isAmount: Bool) {
+        let knownPartsHoldSomething = coreTotal > 0 || platformBalance > 0
+        guard let shielded = shieldedBalance else {
+            return knownPartsHoldSomething
+                ? (LowerBoundDashText.atLeast(duffs: coreTotal, credits: platformBalance), true)
+                : ("Not known yet", false)
+        }
+        if knownPartsHoldSomething || shielded > 0 || !shieldedNotes.isEmpty {
+            return (formatDash(combinedDashAmount(coreTotal: coreTotal)), true)
+        }
+        return ("Empty", false)
     }
 
     private var walletIdShort: String {
@@ -1238,11 +1242,11 @@ struct WalletRowView: View {
     var body: some View {
         // Single FFI snapshot per render — `coreBalanceTotals()` calls
         // `walletManager.accountBalances(for:)` once; everything below
-        // reads from `core` / `coreTotal` / `hasAny` instead of
+        // reads from `core` / `coreTotal` / `total` instead of
         // re-invoking the accessor.
         let core = coreBalanceTotals()
         let coreTotal = Self.sumCoreBalance(core)
-        let hasAny = coreTotal > 0 || platformBalance > 0 || shieldedBalance > 0
+        let total = headerTotalText(coreTotal: coreTotal)
         return VStack(alignment: .leading, spacing: 6) {
             // Header: label (+ status badges) and total Core balance.
             HStack(alignment: .firstTextBaseline) {
@@ -1257,10 +1261,10 @@ struct WalletRowView: View {
                     }
                 }
                 Spacer()
-                Text(hasAny ? formatDash(combinedDashAmount(coreTotal: coreTotal)) : "Empty")
+                Text(total.text)
                     .font(.subheadline)
                     .fontWeight(.medium)
-                    .foregroundColor(hasAny ? .primary : .secondary)
+                    .foregroundColor(total.isAmount ? .primary : .secondary)
             }
 
             // Row 1: network + created date.
@@ -1505,16 +1509,20 @@ extension CoreContentView {
 /// notes-synced watermark across every wallet/account **on the active
 /// network**.
 ///
-/// Both figures are read **directly from SwiftData** (scoped to the
-/// active network via `walletIds`) rather than from the
-/// `ShieldedService.shieldedBalance` mirror that's updated
-/// per-bound-wallet from sync events, so they survive restart and
-/// reflect the whole on-network pool:
+/// Both figures are scoped to the active network via `walletIds`
+/// rather than taken from the `ShieldedService.shieldedBalance` mirror
+/// that tracks only the mirror wallet:
 ///
-///   * **Total Shielded Balance** — sum of `value` over every unspent
-///     `PersistentShieldedNote` whose wallet is on this network.
+///   * **Total Shielded Balance**: the sum of the shielded balances Rust
+///     pushed for each wallet on this network (each one's ordinary
+///     accounts; identity accounts left out), from
+///     `PlatformWalletManager.shieldedBalances`. The total is a plain
+///     number only when every wallet on the network has an established
+///     balance; a wallet that is unbound, not established yet, or has no
+///     update yet makes it partial ("At least ..." or "Not known yet").
+///     "Too large to show" means the sum does not fit in `UInt64`.
 ///
-///   * **Notes Synced** — the highest `lastSyncedIndex` across this
+///   * **Notes Synced**: read from SwiftData, the highest `lastSyncedIndex` across this
 ///     network's `PersistentShieldedSyncState` rows. The Orchard
 ///     commitment tree is chain-wide and shared by every wallet/account
 ///     **on a given network**, so each subwallet advances toward the
@@ -1522,21 +1530,35 @@ extension CoreContentView {
 ///     sync progresses. Scoping matters: trees are per-chain, so a
 ///     `max()` across networks would blend unrelated tip positions.
 private struct ShieldedNetworkSummaryRows: View {
-    /// Wallet ids on the active network. Both queries are filtered
-    /// against this so a multi-network install (e.g. regtest + testnet)
+    /// Wallet ids on the active network. Both figures are scoped to
+    /// this so a multi-network install (e.g. regtest + testnet)
     /// doesn't blend balances or take a watermark `max()` across
     /// unrelated per-chain commitment trees — matching the Platform
     /// Sync Status section's `walletIdsOnNetwork` scoping.
     let walletIds: Set<Data>
 
-    @Query private var allNotes: [PersistentShieldedNote]
+    @EnvironmentObject var walletManager: PlatformWalletManager
+
     @Query private var syncStates: [PersistentShieldedSyncState]
 
-    /// Sum of `value` over this network's unspent notes, in credits.
-    private var totalUnspentCredits: UInt64 {
-        allNotes.lazy
-            .filter { !$0.isSpent && walletIds.contains($0.walletId) }
-            .reduce(UInt64(0)) { $0 &+ $1.value }
+    /// Sum of this network's wallets' Rust-computed shielded balances, in
+    /// credits, marked partial while any wallet's balance is not known.
+    private var totalShielded: NetworkShieldedTotal {
+        walletManager.networkShieldedTotal(walletIds: walletIds)
+    }
+
+    /// Text for the total, and whether it is a complete non-zero amount.
+    private var totalShieldedText: (text: String, isAmount: Bool) {
+        switch totalShielded {
+        case .complete(let credits):
+            return credits > 0 ? (formatCredits(credits), true) : ("0", false)
+        case .partial(let credits):
+            return credits > 0
+                ? (LowerBoundDashText.atLeast(credits: Decimal(credits)), false)
+                : ("Not known yet", false)
+        case .overflow:
+            return ("Too large to show", false)
+        }
     }
 
     /// Furthest-scanned commitment-tree index across this network's subwallets.
@@ -1570,12 +1592,13 @@ private struct ShieldedNetworkSummaryRows: View {
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                 Spacer()
-                if totalUnspentCredits > 0 {
-                    Text(formatCredits(totalUnspentCredits))
+                let total = totalShieldedText
+                if total.isAmount {
+                    Text(total.text)
                         .font(.subheadline)
                         .fontWeight(.medium)
                 } else {
-                    Text("0")
+                    Text(total.text)
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                 }

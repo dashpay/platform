@@ -1,3 +1,7 @@
+/// The public keys platform addresses have stored, or that they have none
+pub mod address_public_keys;
+/// Blocks and the transactions in them, verified against Tenderdash block proofs
+pub mod blocks;
 /// Verified chained-document (provable semi-join) result: two grovedb
 /// proofs — the inner indexOnly page and the outer by-ids fetch derived
 /// from its proven values — bound to one quorum-signed root.
@@ -39,9 +43,13 @@ pub mod document_split_sum;
 /// Single-value aggregate sum recovered from a sum-tree proof.
 /// Lights up alongside grovedb PR 670; see the file's docs.
 pub mod document_sum;
+pub mod emergency_switches;
 pub mod groups;
 pub mod identity_keys_remaining_budgets;
 pub mod identity_token_balance;
+pub mod identity_with_keys;
+pub mod private_document_entries;
+pub mod state_before_block;
 pub mod token_contract_info;
 pub mod token_direct_purchase;
 pub mod token_info;
@@ -49,13 +57,22 @@ pub mod token_perpetual_distribution_last_claim;
 pub mod token_pre_programmed_distributions;
 pub mod token_status;
 pub mod token_total_supply;
+pub mod wait_receipt;
 pub mod yes_no_vote_polls;
 
+use self::wait_receipt::verify_wait_transaction_receipt;
 use crate::from_request::TryFromRequest;
-use crate::verify::{
-    document_query_proof_bytes, supported_grovedb_proof_bytes, require_supported_grovedb_proof_bytes, verify_page_drive_proves, verify_tenderdash_proof, verify_tenderdash_signature,
+use crate::proof::identity_with_keys::{
+    identity_response_matches_request, keys_response_matches_request, non_unique_v2_proof,
+    require_request_version_served,
+    unique_public_key_hash_response_matches_request, IdentityWithKeysQuery,
 };
-use crate::{types::*, ContextProvider, DataContractProvider, Error};
+use crate::verify::{
+    document_query_proof_bytes, require_supported_grovedb_proof_bytes,
+    supported_grovedb_proof_bytes, verify_page_drive_proves, verify_tenderdash_proof,
+    verify_tenderdash_signature, MapProvedBudgetError,
+};
+use crate::{types::*, ContextProvider, ContextProviderError, Error};
 use dapi_grpc::platform::v0::get_evonodes_proposed_epoch_blocks_by_range_request::get_evonodes_proposed_epoch_blocks_by_range_request_v0::Start;
 use dapi_grpc::platform::v0::get_identities_contract_keys_request::GetIdentitiesContractKeysRequestV0;
 use dapi_grpc::platform::v0::get_identity_by_non_unique_public_key_hash_response::{
@@ -68,6 +85,7 @@ use dapi_grpc::platform::v0::get_protocol_version_upgrade_vote_status_request::{
     self, GetProtocolVersionUpgradeVoteStatusRequestV0,
 };
 use dapi_grpc::platform::v0::security_level_map::KeyKindRequestType as GrpcKeyKind;
+use dapi_grpc::platform::v0::wait_for_state_transition_result_response::Version as WaitResponseVersion;
 use dapi_grpc::platform::v0::{
     get_address_info_request, get_addresses_infos_request,
     get_contested_resource_identity_votes_request, get_data_contract_history_request, get_data_contract_request, get_data_contracts_request, get_document_history_request, get_epochs_info_request, get_evonodes_proposed_epoch_blocks_by_ids_request, get_evonodes_proposed_epoch_blocks_by_range_request, get_finalized_epoch_infos_request, get_identities_balances_request, get_identities_contract_keys_request, get_identity_balance_and_revision_request, get_identity_balance_request, get_identity_by_non_unique_public_key_hash_request,
@@ -83,7 +101,6 @@ use dpp::block::epoch::EpochIndex;
 use dpp::block::extended_epoch_info::ExtendedEpochInfo;
 use dpp::core_subsidy::NetworkCoreSubsidy;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::dashcore::hashes::Hash;
 use dpp::dashcore::{Network, ProTxHash};
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::fee::Credits;
@@ -91,7 +108,6 @@ use dpp::identity::identities_contract_keys::IdentitiesContractKeys;
 use dpp::identity::Purpose;
 use dpp::platform_value::{self};
 use dpp::prelude::{AddressNonce, DataContract, Identifier, Identity};
-use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::state_transition::StateTransition;
 use dpp::version::{PlatformVersion, LATEST_VERSION};
@@ -113,9 +129,10 @@ use drive::query::vote_poll_vote_state_query::{
 use drive::query::vote_polls_by_document_type_query::{
     ResolvedVotePollsByDocumentTypeQuery, VotePollsByDocumentTypeQuery,
 };
-use drive::query::{DriveDocumentQuery, VotePollsByEndDateDriveQuery};
+use drive::query::{ContractLookupFn, DriveDocumentQuery, VotePollsByEndDateDriveQuery};
 use indexmap::IndexMap;
 use std::array::TryFromSliceError;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::num::TryFromIntError;
 use crate::error::MapGroveDbError;
@@ -368,11 +385,29 @@ impl FromProof<platform::GetIdentityRequest> for Identity {
         let proof = response.proof().or(Err(Error::NoProofInResult))?;
         let mtd = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
 
+        identity_response_matches_request(&request, &response)?;
+        // A V1 request selects keys. Its answer is an identity only when it holds every key.
+        if let Some(query) =
+            IdentityWithKeysQuery::from_identity_request(&request, platform_version)?
+        {
+            require_request_version_served(mtd, 1, |queries| &queries.identity)?;
+            let identity = query
+                .verify(proof, mtd, platform_version, provider)?
+                .map(|answer| query.whole_identity(answer))
+                .transpose()?;
+            return Ok((identity, mtd.clone(), proof.clone()));
+        }
+
         let id = match request.version.ok_or(Error::EmptyVersion)? {
             get_identity_request::Version::V0(v0) => {
                 Identifier::from_bytes(&v0.id).map_err(|e| Error::ProtocolError {
                     error: e.to_string(),
                 })?
+            }
+            get_identity_request::Version::V1(_) => {
+                return Err(Error::RequestError {
+                    error: "a V1 identity request selects keys".to_string(),
+                })
             }
         };
 
@@ -413,6 +448,21 @@ impl FromProof<platform::GetIdentityByPublicKeyHashRequest> for Identity {
 
         let mtd = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
 
+        unique_public_key_hash_response_matches_request(&request, &response)?;
+        // A V1 request selects keys. Its answer is an identity only when it holds every key.
+        if let Some(query) =
+            IdentityWithKeysQuery::from_unique_public_key_hash_request(&request, platform_version)?
+        {
+            require_request_version_served(mtd, 1, |queries| {
+                &queries.identity_by_unique_public_key_hash
+            })?;
+            let identity = query
+                .verify(proof, mtd, platform_version, provider)?
+                .map(|answer| query.whole_identity(answer))
+                .transpose()?;
+            return Ok((identity, mtd.clone(), proof.clone()));
+        }
+
         let public_key_hash = match request.version.ok_or(Error::EmptyVersion)? {
             get_identity_by_public_key_hash_request::Version::V0(v0) => {
                 let public_key_hash: [u8; 20] =
@@ -422,6 +472,11 @@ impl FromProof<platform::GetIdentityByPublicKeyHashRequest> for Identity {
                             error: "Invalid public key hash length".to_string(),
                         })?;
                 public_key_hash
+            }
+            get_identity_by_public_key_hash_request::Version::V1(_) => {
+                return Err(Error::RequestError {
+                    error: "a V1 identity request selects keys".to_string(),
+                })
             }
         };
 
@@ -439,12 +494,13 @@ impl FromProof<platform::GetIdentityByPublicKeyHashRequest> for Identity {
     }
 }
 
-// The producer's signed version selects how the producer laid out its proof, while
-// security checks keep the caller's verifier version. For the non-unique identity
-// lookup it selects the GroveDB version its merged queries are built with and, for a
-// two-proof answer, the tables that decode the identity after the strict checks. For a
-// state transition outcome it selects only whether the proof carries the owner balance:
-// every key and query is rebuilt with the caller's rules. Metadata is untrusted until
+// The producer's signed version selects its proof layout. History verifiers also use
+// the producer's signed tables; other security checks keep the caller's version.
+// For the non-unique identity lookup it selects the GroveDB version for merged queries
+// and the tables that decode the identity in a two-proof answer after strict checks.
+// For a state transition outcome it selects whether the proof carries the owner balance
+// and the document history layout its document queries read; every other key and query
+// is rebuilt with the caller's rules. Metadata is untrusted until
 // the signature binds it to the root. A producer newer than this build is read with the
 // newest known tables, the same fallback the SDK uses for verifier tables. A wrong guess
 // cannot authenticate data the signed root does not hold, and a changed layout is
@@ -452,18 +508,90 @@ impl FromProof<platform::GetIdentityByPublicKeyHashRequest> for Identity {
 // still verify at a location a newer protocol no longer uses, so relocating such an
 // index needs an SDK update. Reserved mock versions also sit above the newest one, so
 // their tables are never looked up.
+fn lookup_known_proof_query_platform_version(
+    protocol_version: u32,
+) -> Result<&'static PlatformVersion, Error> {
+    PlatformVersion::get(protocol_version).map_err(|_| Error::ResponseDecodeError {
+        error: format!("unsupported proof query protocol version {protocol_version}"),
+    })
+}
+
 fn proof_query_platform_version(
     metadata: &ResponseMetadata,
 ) -> Result<&'static PlatformVersion, Error> {
     if metadata.protocol_version > LATEST_VERSION {
         return Ok(PlatformVersion::latest());
     }
-    PlatformVersion::get(metadata.protocol_version).map_err(|_| Error::ResponseDecodeError {
-        error: format!(
-            "unsupported proof query protocol version {}",
-            metadata.protocol_version
-        ),
-    })
+    lookup_known_proof_query_platform_version(metadata.protocol_version)
+}
+
+// Multi-item batch proofs report explicit absence, which cannot safely fall back to
+// the newest known tables when the producer runs a newer protocol version that may
+// have relocated keys. Refuse unknown versions (including reserved mock versions
+// above `LATEST_VERSION`) before any fallback or root read.
+fn strict_proof_query_platform_version(
+    metadata: &ResponseMetadata,
+) -> Result<&'static PlatformVersion, Error> {
+    if metadata.protocol_version > LATEST_VERSION {
+        return Err(Error::ResponseDecodeError {
+            error: format!(
+                "unsupported multi-item batch proof producer protocol version {}",
+                metadata.protocol_version
+            ),
+        });
+    }
+    lookup_known_proof_query_platform_version(metadata.protocol_version)
+}
+
+/// A context provider's configuration error, kept aside while Drive, whose errors cannot
+/// carry it, verifies a proof with what the provider answers.
+///
+/// The provider is set up so that it cannot serve what Drive asked for, whichever node's
+/// answer is verified with it, so the error replaces the verification failure it caused.
+#[derive(Default)]
+struct ProviderMisconfiguration(RefCell<Option<ContextProviderError>>);
+
+impl ProviderMisconfiguration {
+    /// The text Drive is given of the provider's `error`; a configuration error is kept.
+    fn describe(&self, error: ContextProviderError) -> String {
+        let reason = error.to_string();
+        if matches!(error, ContextProviderError::Config(_)) {
+            *self.0.borrow_mut() = Some(error);
+        }
+        reason
+    }
+
+    /// `result`, or the kept configuration error in place of the failure it caused.
+    fn in_place_of_failure<T>(self, result: Result<T, Error>) -> Result<T, Error> {
+        match (result, self.0.into_inner()) {
+            (Err(_), Some(error)) => Err(Error::ContextProviderError(error)),
+            (result, _) => result,
+        }
+    }
+}
+
+/// Runs `verify` with a lookup of the data contracts it needs in `provider`.
+///
+/// The lookup gives Drive a failed lookup as text, as
+/// [`crate::DataContractProvider::as_contract_lookup_fn`] does, and a configuration error
+/// is reported in place of the failure it caused ([`ProviderMisconfiguration`]).
+fn with_contract_lookup<T>(
+    provider: &dyn ContextProvider,
+    platform_version: &PlatformVersion,
+    verify: impl FnOnce(&ContractLookupFn) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let misconfiguration = ProviderMisconfiguration::default();
+    let lookup = |id: &Identifier| {
+        provider
+            .get_data_contract(id, platform_version)
+            .map_err(|error| {
+                drive::error::Error::Proof(ProofError::ErrorRetrievingContract(
+                    misconfiguration.describe(error),
+                ))
+            })
+    };
+    let result = verify(&lookup);
+    misconfiguration.in_place_of_failure(result)
 }
 
 impl FromProof<platform::GetIdentityByNonUniquePublicKeyHashRequest> for Identity {
@@ -481,6 +609,23 @@ impl FromProof<platform::GetIdentityByNonUniquePublicKeyHashRequest> for Identit
     {
         let request = request.into();
         let response = response.into();
+        // A V2 request selects keys, and is answered with one proof of the index selection
+        // and of the identity with those keys. Its answer is an identity only when it holds
+        // every key.
+        if let Some(query) = IdentityWithKeysQuery::from_non_unique_public_key_hash_request(
+            &request,
+            platform_version,
+        )? {
+            let (proof, mtd) = non_unique_v2_proof(&response)?;
+            require_request_version_served(mtd, 2, |queries| {
+                &queries.identity_by_non_unique_public_key_hash
+            })?;
+            let identity = query
+                .verify(proof, mtd, platform_version, provider)?
+                .map(|answer| query.whole_identity(answer))
+                .transpose()?;
+            return Ok((identity, mtd.clone(), proof.clone()));
+        }
         // A V0 answer carries separate index and identity proofs, a V1 answer one proof.
         // The index proof of a V0 answer is the one carrying the quorum signature.
         let (proof, identity_proof, mtd, answered_with_two_proofs) = match &response.version {
@@ -504,6 +649,13 @@ impl FromProof<platform::GetIdentityByNonUniquePublicKeyHashRequest> for Identit
                 };
                 (proof, None, v1.metadata.as_ref(), false)
             }
+            // The request version chooses the proof shape, and the answer must come in it.
+            Some(NonUniqueLookupVersion::V2(_)) => {
+                return Err(Error::ResponseDecodeError {
+                    error: "non-unique identity response version does not match request version"
+                        .to_string(),
+                })
+            }
             None => return Err(Error::NoProofInResult),
         };
         let mtd = mtd.ok_or(Error::EmptyResponseMetadata)?;
@@ -514,6 +666,11 @@ impl FromProof<platform::GetIdentityByNonUniquePublicKeyHashRequest> for Identit
                 }
                 get_identity_by_non_unique_public_key_hash_request::Version::V1(v1) => {
                     (v1.public_key_hash, v1.start_after, false)
+                }
+                get_identity_by_non_unique_public_key_hash_request::Version::V2(_) => {
+                    return Err(Error::RequestError {
+                        error: "a V2 identity request selects keys".to_string(),
+                    })
                 }
             };
         let public_key_hash = public_key_hash
@@ -587,6 +744,37 @@ impl FromProof<platform::GetIdentityKeysRequest> for IdentityPublicKeys {
 
         let mtd = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
 
+        // The answer must come in the request's version, signed at a protocol version that
+        // serves it: a node below protocol version 16 does not serve V1, so what it proves is
+        // not an answer to a V1 request.
+        keys_response_matches_request(&request, &response)?;
+        if matches!(
+            request.version,
+            Some(get_identity_keys_request::Version::V1(_))
+        ) {
+            require_request_version_served(mtd, 1, |queries| &queries.keys)?;
+        }
+        // A V1 request for all keys is answered with one page of them. The page is every key
+        // the request asked for only when it is not full: a full one names the key the next
+        // page starts after, which this type cannot carry.
+        if let Some(query) = IdentityWithKeysQuery::from_keys_request(&request)? {
+            let keys = match query.verify(proof, mtd, platform_version, provider)? {
+                Some(page) if page.next_start_after.is_some() => {
+                    return Err(Error::UnusableVerifiedResult {
+                        reason: "the answer holds one page of the identity's keys: read it as an identity with keys, and the next pages after it".to_string(),
+                    })
+                }
+                Some(page) if !page.public_keys.is_empty() => Some(
+                    page.public_keys
+                        .into_iter()
+                        .map(|(id, key)| (id, Some(key)))
+                        .collect::<IdentityPublicKeys>(),
+                ),
+                _ => None,
+            };
+            return Ok((keys, mtd.clone(), proof.clone()));
+        }
+
         let (request_type, identity_id, limit, offset) =
             match request.version.ok_or(Error::EmptyVersion)? {
                 get_identity_keys_request::Version::V0(v0) => {
@@ -598,6 +786,18 @@ impl FromProof<platform::GetIdentityKeysRequest> for IdentityPublicKeys {
                         .into_buffer();
                     let limit = v0.limit.map(try_u32_to_u16).transpose()?;
                     let offset = v0.offset.map(try_u32_to_u16).transpose()?;
+                    (request_type, identity_id, limit, offset)
+                }
+                // Any V1 request but one for all keys is answered as V0 answers it.
+                get_identity_keys_request::Version::V1(v1) => {
+                    let request_type = v1.request_type;
+                    let identity_id = Identifier::from_bytes(&v1.identity_id)
+                        .map_err(|e| Error::ProtocolError {
+                            error: e.to_string(),
+                        })?
+                        .into_buffer();
+                    let limit = v1.limit.map(try_u32_to_u16).transpose()?;
+                    let offset = v1.offset.map(try_u32_to_u16).transpose()?;
                     (request_type, identity_id, limit, offset)
                 }
             };
@@ -1092,7 +1292,16 @@ impl FromProof<platform::GetRecentAddressBalanceChangesRequest> for RecentAddres
                 }
             };
 
-        let limit = Some(100u16); // Same limit as in query handler
+        // The same version-table value the query handler limits its answer
+        // to: 100, the literal used here before, in every shipped protocol
+        // version.
+        let limit = Some(
+            platform_version
+                .drive_abci
+                .query
+                .address_funds_queries
+                .recent_address_balance_changes_max_blocks,
+        );
 
         let (root_hash, verified_changes) = if start_height_exclusive {
             Drive::verify_recent_address_balance_changes_after(
@@ -1160,9 +1369,16 @@ impl FromProof<platform::GetRecentCompactedAddressBalanceChangesRequest>
             }
         };
 
-        // Ensure it is the same limit as in query handler; see
-        // packages/rs-drive-abci/src/query/address_funds/recent_compacted_address_balance_changes/v0/mod.rs
-        let limit = Some(25u16);
+        // The same version-table value the query handler limits its answer
+        // to: 25, the literal used here before, in every shipped protocol
+        // version.
+        let limit = Some(
+            platform_version
+                .drive_abci
+                .query
+                .address_funds_queries
+                .recent_compacted_address_balance_changes_max_ranges,
+        );
 
         if platform_version
             .drive
@@ -1287,8 +1503,8 @@ impl FromProof<platform::GetDataContractRequest> for DataContract {
             }
         }?;
 
-        // Extract content from proof and verify Drive/GroveDB proofs
-        let (root_hash, maybe_contract) = Drive::verify_contract(
+        // Verify the Drive/GroveDB proof, which gives the contract's bytes, not read
+        let (root_hash, maybe_contract_bytes) = Drive::verify_contract_bytes(
             supported_grovedb_proof_bytes(proof)?,
             None,
             false,
@@ -1299,6 +1515,12 @@ impl FromProof<platform::GetDataContractRequest> for DataContract {
         .map_drive_error(proof, mtd)?;
 
         verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+
+        // The root is the signed one: the contract is built from bytes a node stored
+        let maybe_contract = maybe_contract_bytes
+            .map(|bytes| bytes.into_contract(platform_version))
+            .transpose()
+            .map_drive_error(proof, mtd)?;
 
         Ok((maybe_contract, mtd.clone(), proof.clone()))
     }
@@ -1334,8 +1556,8 @@ impl FromProof<platform::GetDataContractRequest> for (DataContract, Vec<u8>) {
             }
         }?;
 
-        // Extract content from proof and verify Drive/GroveDB proofs
-        let (root_hash, maybe_contract) = Drive::verify_contract_return_serialization(
+        // Verify the Drive/GroveDB proof, which gives the contract's bytes, not read
+        let (root_hash, maybe_contract_bytes) = Drive::verify_contract_return_serialization_bytes(
             supported_grovedb_proof_bytes(proof)?,
             None,
             false,
@@ -1346,6 +1568,12 @@ impl FromProof<platform::GetDataContractRequest> for (DataContract, Vec<u8>) {
         .map_drive_error(proof, mtd)?;
 
         verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+
+        // The root is the signed one: the contract is built from bytes a node stored
+        let maybe_contract = maybe_contract_bytes
+            .map(|bytes| bytes.into_contract_with_bytes(platform_version))
+            .transpose()
+            .map_drive_error(proof, mtd)?;
 
         Ok((maybe_contract, mtd.clone(), proof.clone()))
     }
@@ -1386,24 +1614,28 @@ impl FromProof<platform::GetDataContractsRequest> for DataContracts {
             })
             .collect::<Result<Vec<[u8; 32]>, Error>>()?;
 
-        // Extract content from proof and verify Drive/GroveDB proofs
-        let (root_hash, contracts) = Drive::verify_contracts(
+        // Verify the Drive/GroveDB proof, which gives each contract's bytes, not read
+        let (root_hash, contracts_bytes) = Drive::verify_contracts_bytes(
             supported_grovedb_proof_bytes(proof)?,
-            false,
             ids.as_slice(),
             platform_version,
         )
         .map_drive_error(proof, mtd)?;
 
         verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
-        let contracts = contracts
+
+        // The root is the signed one: each contract is built from bytes a node stored
+        let contracts = contracts_bytes
             .into_iter()
-            .map(|(k, v)| {
-                Identifier::from_bytes(&k).map(|id| (id, v)).map_err(|e| {
-                    Error::ResultEncodingError {
-                        error: e.to_string(),
-                    }
-                })
+            .map(|(k, maybe_bytes)| {
+                let id = Identifier::from_bytes(&k).map_err(|e| Error::ResultEncodingError {
+                    error: e.to_string(),
+                })?;
+                let maybe_contract = maybe_bytes
+                    .map(|bytes| bytes.into_contract(platform_version))
+                    .transpose()
+                    .map_drive_error(proof, mtd)?;
+                Ok((id, maybe_contract))
             })
             .collect::<Result<DataContracts, Error>>()?;
 
@@ -1451,8 +1683,8 @@ impl FromProof<platform::GetDataContractHistoryRequest> for DataContractHistory 
             }
         };
 
-        // Extract content from proof and verify Drive/GroveDB proofs
-        let (root_hash, maybe_history) = Drive::verify_contract_history(
+        // Verify the Drive/GroveDB proof, which gives each revision's bytes, not read
+        let (root_hash, maybe_history_bytes) = Drive::verify_contract_history_bytes(
             supported_grovedb_proof_bytes(proof)?,
             id.into_buffer(),
             start_at_ms,
@@ -1464,17 +1696,245 @@ impl FromProof<platform::GetDataContractHistoryRequest> for DataContractHistory 
 
         verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
 
+        // The root is the signed one: each revision is built from bytes a node stored
+        let maybe_history = maybe_history_bytes
+            .map(|revisions| {
+                revisions
+                    .into_iter()
+                    .map(|(date, bytes)| Ok((date, bytes.into_contract(platform_version)?)))
+                    .collect::<Result<DataContractHistory, drive::error::Error>>()
+            })
+            .transpose()
+            .map_drive_error(proof, mtd)?;
+
+        Ok((maybe_history, mtd.clone(), proof.clone()))
+    }
+}
+
+fn verify_document_history_response_v0(
+    request: platform::get_document_history_request::GetDocumentHistoryRequestV0,
+    response: &platform::GetDocumentHistoryResponse,
+    platform_version: &PlatformVersion,
+    provider: &dyn ContextProvider,
+) -> Result<(Option<DocumentHistory>, ResponseMetadata, Proof), Error> {
+    let proof = response.proof().or(Err(Error::NoProofInResult))?;
+    let metadata = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
+    let contract_id = Identifier::from_bytes(&request.data_contract_id).map_err(|error| {
+        Error::ProtocolError {
+            error: error.to_string(),
+        }
+    })?;
+    let document_id =
+        Identifier::from_bytes(&request.document_id).map_err(|error| Error::ProtocolError {
+            error: error.to_string(),
+        })?;
+    let limit = u32_to_u16_opt(request.limit.unwrap_or_default())?;
+    let offset = u32_to_u16_opt(request.offset.unwrap_or_default())?;
+    let contract = provider
+        .get_data_contract(&contract_id, platform_version)?
+        .ok_or(Error::NotFound)?;
+    let document_type = contract
+        .document_type_for_name(&request.document_type_name)
+        .map_err(|error| Error::ProtocolError {
+            error: error.to_string(),
+        })?;
+    let query_version = proof_query_platform_version(metadata)?;
+    let (root, history) = Drive::verify_document_history_after_time(
+        supported_grovedb_proof_bytes(proof)?,
+        contract_id.to_buffer(),
+        &request.document_type_name,
+        document_type,
+        document_id.to_buffer(),
+        request.start_at_ms,
+        limit,
+        offset,
+        query_version,
+    )
+    .map_proved_budget_error(proof, metadata, provider)?;
+    verify_tenderdash_proof(proof, metadata, &root, provider)?;
+    Ok((
+        history.map(|history| DocumentHistory {
+            entries: history
+                .into_iter()
+                .map(|(time_ms, document)| DocumentHistoryEntry {
+                    time_ms,
+                    revision: document.revision().unwrap_or(1),
+                    document,
+                })
+                .collect(),
+            lifecycle: None,
+        }),
+        metadata.clone(),
+        proof.clone(),
+    ))
+}
+
+fn verify_document_history_response_v1(
+    request: platform::get_document_history_request::GetDocumentHistoryRequestV1,
+    response: &platform::GetDocumentHistoryResponse,
+    platform_version: &PlatformVersion,
+    provider: &dyn ContextProvider,
+) -> Result<(Option<DocumentHistory>, ResponseMetadata, Proof), Error> {
+    use drive::query::document_history_drive_query::{
+        DocumentHistoryDriveQuery, DocumentHistoryFilter,
+    };
+    use platform::get_document_history_request::get_document_history_request_v1::Filter;
+    let proof = response.proof().or(Err(Error::NoProofInResult))?;
+    let metadata = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
+    let contract_id = Identifier::from_bytes(&request.data_contract_id).map_err(|error| {
+        Error::ProtocolError {
+            error: error.to_string(),
+        }
+    })?;
+    let document_id =
+        Identifier::from_bytes(&request.document_id).map_err(|error| Error::ProtocolError {
+            error: error.to_string(),
+        })?;
+    let filter = match request.filter.ok_or_else(|| Error::RequestError {
+        error: "history filter is required".to_owned(),
+    })? {
+        Filter::StartAtMs(time) => DocumentHistoryFilter::StartAtTime(time),
+        Filter::StartAfter(cursor) => DocumentHistoryFilter::StartAfter {
+            time_ms: cursor.time_ms,
+            revision: cursor.revision,
+        },
+        Filter::StartAtRevision(revision) => DocumentHistoryFilter::StartAtRevision(revision),
+        Filter::Revision(revision) => DocumentHistoryFilter::Revision(revision),
+    };
+    let query =
+        DocumentHistoryDriveQuery {
+            contract_id: contract_id.to_buffer(),
+            document_type_name: request.document_type_name,
+            document_id: document_id.to_buffer(),
+            filter,
+            limit: request.limit.map(u16::try_from).transpose().map_err(|_| {
+                Error::RequestError {
+                    error: "history limit out of bounds".to_owned(),
+                }
+            })?,
+        };
+    query.validate()?;
+    let contract = provider
+        .get_data_contract(&contract_id, platform_version)?
+        .ok_or(Error::NotFound)?;
+    let document_type = contract
+        .document_type_for_name(&query.document_type_name)
+        .map_err(|error| Error::ProtocolError {
+            error: error.to_string(),
+        })?;
+    let query_version = proof_query_platform_version(metadata)?;
+    let (root, serialized_history) = Drive::verify_document_history_serialized(
+        &query,
+        supported_grovedb_proof_bytes(proof)?,
+        document_type,
+        query_version,
+    )
+    .map_drive_error(proof, metadata)?;
+    verify_tenderdash_proof(proof, metadata, &root, provider)?;
+    let history = serialized_history
+        .into_documents(&query.document_id, document_type, query_version)
+        .map_err(|error| Error::UnusableVerifiedResult {
+            reason: format!("verified document history revision could not be decoded: {error}"),
+        })?;
+    Ok((
+        Some(DocumentHistory {
+            entries: history.entries,
+            lifecycle: history.lifecycle,
+        }),
+        metadata.clone(),
+        proof.clone(),
+    ))
+}
+
+impl FromProof<platform::GetDocumentHistoryRequest> for DocumentHistoryProofInfo {
+    type Request = platform::GetDocumentHistoryRequest;
+    type Response = platform::GetDocumentHistoryResponse;
+
+    fn check_request(
+        request: &Self::Request,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        DocumentHistory::check_request(request, platform_version)
+    }
+
+    fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
+        request: I,
+        response: O,
+        network: Network,
+        platform_version: &PlatformVersion,
+        provider: &'a dyn ContextProvider,
+    ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
+    where
+        Self: Sized + 'a,
+    {
+        let request: platform::GetDocumentHistoryRequest = request.into();
+        let response: platform::GetDocumentHistoryResponse = response.into();
+        let (sent, wire) = (request.clone(), response.clone());
+        let (history, metadata, proof) = DocumentHistory::maybe_from_proof_with_metadata(
+            request,
+            response,
+            network,
+            platform_version,
+            provider,
+        )?;
         Ok((
-            maybe_history.map(IndexMap::from_iter),
-            mtd.clone(),
-            proof.clone(),
+            history.map(|history| Self {
+                history,
+                request: sent,
+                response: wire,
+            }),
+            metadata,
+            proof,
         ))
+    }
+}
+
+impl DocumentHistoryProofInfo {
+    /// Independently authenticate the retained response against `request`, the request the
+    /// caller expects it to answer. A bundle this SDK fetched answers its own `request`, so
+    /// pass `self.request.clone()` to check it again. A caller checking a bundle it did not
+    /// fetch passes the request it built itself instead (below protocol 15,
+    /// `dash_platform_queries::documents::document_history_query::history_request_below_protocol_15`
+    /// gives the V0 form of a V1 request): a genuine
+    /// proof of another page verifies against the bundle's own request too.
+    pub fn verify(
+        &self,
+        request: platform::GetDocumentHistoryRequest,
+        network: Network,
+        platform_version: &PlatformVersion,
+        provider: &dyn ContextProvider,
+    ) -> Result<Option<DocumentHistory>, Error> {
+        DocumentHistory::maybe_from_proof(
+            request,
+            self.response.clone(),
+            network,
+            platform_version,
+            provider,
+        )
     }
 }
 
 impl FromProof<platform::GetDocumentHistoryRequest> for DocumentHistory {
     type Request = platform::GetDocumentHistoryRequest;
     type Response = platform::GetDocumentHistoryResponse;
+
+    /// History is read with proofs only: an unproved request would be answered with a page
+    /// no proof covers, which then fails verification on every node.
+    fn check_request(
+        request: &Self::Request,
+        _platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        let prove = match request.version.as_ref().ok_or(Error::EmptyVersion)? {
+            get_document_history_request::Version::V0(request) => request.prove,
+            get_document_history_request::Version::V1(request) => request.prove,
+        };
+        if !prove {
+            return Err(Error::RequestError {
+                error: "document history is read with proofs only; set prove".to_owned(),
+            });
+        }
+        Ok(())
+    }
 
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
@@ -1488,70 +1948,30 @@ impl FromProof<platform::GetDocumentHistoryRequest> for DocumentHistory {
     {
         let request: Self::Request = request.into();
         let response: Self::Response = response.into();
-
-        let proof = response.proof().or(Err(Error::NoProofInResult))?;
-        let mtd = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
-
-        let (contract_id, document_type_name, document_id, limit, offset, start_at_ms) =
-            match request.version.ok_or(Error::EmptyVersion)? {
-                get_document_history_request::Version::V0(v0) => {
-                    let contract_id =
-                        Identifier::from_bytes(&v0.data_contract_id).map_err(|e| {
-                            Error::ProtocolError {
-                                error: e.to_string(),
-                            }
-                        })?;
-                    let document_id = Identifier::from_bytes(&v0.document_id).map_err(|e| {
-                        Error::ProtocolError {
-                            error: e.to_string(),
-                        }
-                    })?;
-                    let limit = u32_to_u16_opt(v0.limit.unwrap_or_default())?;
-                    let offset = u32_to_u16_opt(v0.offset.unwrap_or_default())?;
-                    (
-                        contract_id,
-                        v0.document_type_name,
-                        document_id,
-                        limit,
-                        offset,
-                        v0.start_at_ms,
-                    )
-                }
-            };
-
-        let data_contract = provider
-            .get_data_contract(&contract_id, platform_version)?
-            .ok_or(Error::NotFound)?;
-        let document_type = data_contract
-            .document_type_for_name(&document_type_name)
-            .map_err(|e| Error::ProtocolError {
-                error: e.to_string(),
-            })?;
-
-        let (root_hash, maybe_history) = Drive::verify_document_history(
-            supported_grovedb_proof_bytes(proof)?,
-            contract_id.into_buffer(),
-            &document_type_name,
-            document_type,
-            document_id.into_buffer(),
-            start_at_ms,
-            limit,
-            offset,
-            platform_version,
-        )
-        .map_drive_error(proof, mtd)?;
-
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
-
-        // Preserve the distinction between a verified-but-empty history page
-        // (e.g. an offset/start_at_ms past the last revision) and an absent
-        // result: DocumentHistory carries retrieved values, not proof-of-absence,
-        // so a proven empty page is a legitimate `Some(empty)` rather than `None`.
-        Ok((
-            maybe_history.map(IndexMap::from_iter),
-            mtd.clone(),
-            proof.clone(),
-        ))
+        // A response without a proof or metadata is refused before the request
+        // is even looked at, as for every other proved query.
+        response.proof().or(Err(Error::NoProofInResult))?;
+        response.metadata().or(Err(Error::EmptyResponseMetadata))?;
+        match (
+            request.version.ok_or(Error::EmptyVersion)?,
+            &response.version,
+        ) {
+            (
+                get_document_history_request::Version::V0(request),
+                Some(platform::get_document_history_response::Version::V0(_)),
+            ) => {
+                verify_document_history_response_v0(request, &response, platform_version, provider)
+            }
+            (
+                get_document_history_request::Version::V1(request),
+                Some(platform::get_document_history_response::Version::V1(_)),
+            ) => {
+                verify_document_history_response_v1(request, &response, platform_version, provider)
+            }
+            _ => Err(Error::ResponseDecodeError {
+                error: "document history response version must match its request".to_owned(),
+            }),
+        }
     }
 }
 
@@ -1572,55 +1992,152 @@ impl FromProof<platform::BroadcastStateTransitionRequest> for StateTransitionPro
         let request: Self::Request = request.into();
         let response: Self::Response = response.into();
 
-        // Parse response to read proof and metadata
-        let proof = response.proof().or(Err(Error::NoProofInResult))?;
+        // A response without a proof is refused before the transition is decoded
+        response.proof().or(Err(Error::NoProofInResult))?;
 
-        let state_transition = StateTransition::deserialize_from_bytes_untrusted(
+        let state_transition = StateTransition::deserialize_committed_for_proof(
             &request.state_transition,
+            platform_version,
         )
         .map_err(|e| Error::ProtocolError {
             error: e.to_string(),
         })?;
 
-        let mtd = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
+        verify_wait_transaction_receipt(&request.state_transition, &response, provider)?;
+        let (outcome, metadata, proof) = verify_state_transition_proof_outcome(
+            &state_transition,
+            &response,
+            provider,
+            platform_version,
+        )?;
+        Ok((Some(outcome), metadata.clone(), proof.clone()))
+    }
+}
 
-        let block_info = BlockInfo {
-            time_ms: mtd.time_ms,
-            height: mtd.height,
-            core_height: mtd.core_chain_locked_height,
-            // Response metadata is not part of the authenticated state ID.
-            // Current proof consumers do not require an epoch, so do not
-            // propagate an unsigned selector into the verification context.
-            epoch: Default::default(),
-        };
+/// Extract the proof and response metadata from a V0 or V1 wait response.
+fn extract_wait_response_proof(
+    response: &platform::WaitForStateTransitionResultResponse,
+) -> Result<(&Proof, &ResponseMetadata), Error> {
+    let proof = response.proof().or(Err(Error::NoProofInResult))?;
+    let metadata = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
+    Ok((proof, metadata))
+}
 
-        let query_platform_version = proof_query_platform_version(mtd)?;
+/// Verifies the proof of a wait's response for a state transition the caller has decoded, as
+/// [`FromProof`] does for [`StateTransitionProofOutcome`]. The proof and its metadata are lent
+/// from `response`, so a caller that does not keep them copies nothing.
+fn verify_state_transition_proof_outcome<'r>(
+    state_transition: &StateTransition,
+    response: &'r platform::WaitForStateTransitionResultResponse,
+    provider: &dyn ContextProvider,
+    platform_version: &PlatformVersion,
+) -> Result<(StateTransitionProofOutcome, &'r ResponseMetadata, &'r Proof), Error> {
+    let (_proof, mtd) = extract_wait_response_proof(response)?;
 
-        let contracts_provider_fn = provider.as_contract_lookup_fn(platform_version);
+    let query_platform_version = if Drive::state_transition_may_have_merged_proof(state_transition)
+    {
+        strict_proof_query_platform_version(mtd)?
+    } else {
+        proof_query_platform_version(mtd)?
+    };
 
-        // Transition families whose proof cannot be bound to execution
-        // (balance top-ups, credit transfers/withdrawals, address funds
-        // movements, shields, no-history token operations) yield a verified
-        // snapshot of the affected keys at the proof's block, tagged
-        // `AffectedState` on the `StateTransitionProofOutcome`. The tag is
-        // preserved here so SDK callers can enforce their required
-        // guarantee: strict waits reject snapshots, snapshot waits treat
-        // them as height-pinned state, never as execution evidence.
-        let (root_hash, outcome) =
+    verify_state_transition_proof_outcome_for_query_version(
+        state_transition,
+        response,
+        provider,
+        query_platform_version,
+        platform_version,
+    )
+}
+
+/// The block a wait's proof is of, as the readers of a state transition's proof are given it:
+/// the reader of the response's own proof, and the reader of the state before the block,
+/// which is given the block that executed the transition.
+fn proof_block_info(metadata: &ResponseMetadata) -> BlockInfo {
+    BlockInfo {
+        time_ms: metadata.time_ms,
+        height: metadata.height,
+        core_height: metadata.core_chain_locked_height,
+        // Response metadata is not part of the authenticated state ID.
+        // Current proof consumers do not require an epoch, so do not
+        // propagate an unsigned selector into the verification context.
+        epoch: Default::default(),
+    }
+}
+
+/// Verifies a wait response proof against an already-resolved producer version.
+fn verify_state_transition_proof_outcome_for_query_version<'r>(
+    state_transition: &StateTransition,
+    response: &'r platform::WaitForStateTransitionResultResponse,
+    provider: &dyn ContextProvider,
+    query_platform_version: &PlatformVersion,
+    platform_version: &PlatformVersion,
+) -> Result<(StateTransitionProofOutcome, &'r ResponseMetadata, &'r Proof), Error> {
+    let (proof, mtd) = extract_wait_response_proof(response)?;
+
+    // A `state_before_block` beside the proof is not read here, for a batch of several items
+    // as for any other kind: `verify_state_transition_result_around_block` reads the pair.
+    let is_v0_response = matches!(response.version, Some(WaitResponseVersion::V0(_)));
+    let expected_merged = Drive::state_transition_expects_merged_proof(
+        state_transition,
+        query_platform_version,
+        platform_version,
+    )
+    .map_drive_error(proof, mtd)?;
+    if expected_merged && is_v0_response {
+        return Err(Error::ResponseDecodeError {
+            error: "multi-item batch proof requires waitForStateTransitionResult v1".to_owned(),
+        });
+    }
+
+    let block_info = proof_block_info(mtd);
+
+    // The proof of a contract create, update, or merged multi-item batch carries
+    // state that full verification parses before returning. Its preliminary root
+    // is read first and checked against the quorum signature before contract
+    // construction or full batch verification.
+    let signed_root_hash = match Drive::verify_state_transition_proof_root_before_contract_build(
+        state_transition,
+        supported_grovedb_proof_bytes(proof)?,
+        query_platform_version,
+        platform_version,
+    )
+    .map_drive_error(proof, mtd)?
+    {
+        Some(root_hash) => {
+            verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+            Some(root_hash)
+        }
+        None => None,
+    };
+
+    // Transition families whose proof cannot be bound to execution
+    // (balance top-ups, credit transfers/withdrawals, address funds
+    // movements, shields, no-history token operations, multi-item batches)
+    // yield a verified snapshot of the affected keys at the proof's block,
+    // tagged `AffectedState` on the `StateTransitionProofOutcome`. The tag is
+    // preserved here so SDK callers can enforce their required guarantee:
+    // strict waits reject snapshots, snapshot waits treat them as
+    // height-pinned state, never as execution evidence.
+    let (root_hash, outcome) =
+        with_contract_lookup(provider, platform_version, |contracts_provider_fn| {
             Drive::verify_state_transition_was_executed_with_proof_for_query_version(
-                &state_transition,
+                state_transition,
                 &block_info,
                 supported_grovedb_proof_bytes(proof)?,
-                &contracts_provider_fn,
+                contracts_provider_fn,
                 query_platform_version,
                 platform_version,
             )
-            .map_drive_error(proof, mtd)?;
+            .map_proved_budget_error(proof, mtd, provider)
+        })?;
 
+    // A root checked above is not checked again; any other is checked here.
+    if signed_root_hash != Some(root_hash) {
         verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
-
-        Ok((Some(outcome), mtd.clone(), proof.clone()))
     }
+
+    Ok((outcome, mtd, proof))
 }
 
 impl FromProof<platform::GetEpochsInfoRequest> for ExtendedEpochInfo {
@@ -1731,6 +2248,20 @@ impl FromProof<platform::GetEpochsInfoRequest> for ExtendedEpochInfos {
 impl FromProof<platform::GetFinalizedEpochInfosRequest> for FinalizedEpochInfos {
     type Request = platform::GetFinalizedEpochInfosRequest;
     type Response = platform::GetFinalizedEpochInfosResponse;
+
+    fn check_request(
+        request: &Self::Request,
+        _platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        let get_finalized_epoch_infos_request::Version::V0(request) =
+            request.version.as_ref().ok_or(Error::EmptyVersion)?;
+        if !request.prove {
+            return Err(Error::RequestError {
+                error: "a finalized epoch proof requires prove=true".to_string(),
+            });
+        }
+        Ok(())
+    }
 
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
@@ -1949,6 +2480,42 @@ where
     type Request = Q;
     type Response = platform::GetDocumentsResponse;
 
+    /// The verifier refuses a query carrying composite sub-queries, which it would otherwise
+    /// ignore, and rebuilds Drive's path query from the request alone before it reads the
+    /// proof: the where-clause shape, the route (by id, through an index, indexOnly) and the
+    /// index it reads. It does so without the cursor document on every page, so a request whose
+    /// path query cannot be built that way, such as one no index covers, can never verify; every
+    /// node refuses it too. The path query is built at `platform_version`, the version the
+    /// request is encoded with: a shape only a later version serves carries a protocol feature,
+    /// and the SDK's protocol gate encodes such a request at the network's version before this
+    /// check runs, so the check never refuses what that later version serves.
+    fn check_request(
+        request: &Self::Request,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error>
+    where
+        Self: Sized,
+    {
+        let request: DriveDocumentQuery<'dq> =
+            request
+                .clone()
+                .try_into()
+                .map_err(|e: Q::Error| Error::RequestError {
+                    error: e.to_string(),
+                })?;
+        request
+            .ensure_no_sub_queries("verify_proof")
+            .map_err(|e| Error::RequestError {
+                error: format!("no answer to this documents query can be verified: {e}"),
+            })?;
+        request
+            .construct_path_query(None, platform_version)
+            .map(drop)
+            .map_err(|e| Error::RequestError {
+                error: format!("no answer to this documents query can be verified: {e}"),
+            })
+    }
+
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
@@ -1980,7 +2547,7 @@ where
                 document_query_proof_bytes(proof, mtd, platform_version)?,
                 platform_version,
             )
-            .map_drive_error(proof, mtd)?;
+            .map_proved_budget_error(proof, mtd, provider)?;
 
         let documents = documents
             .into_iter()
@@ -2093,9 +2660,9 @@ impl FromProof<platform::GetContestedResourcesRequest> for ContestedResources {
 
         // Decode request to get drive query
         let drive_query = VotePollsByDocumentTypeQuery::try_from_request(request)?;
-        let resolved_request = drive_query.resolve_with_known_contracts_provider(
-            &provider.as_contract_lookup_fn(platform_version),
-        )?;
+        let resolved_request = with_contract_lookup(provider, platform_version, |lookup| {
+            Ok(drive_query.resolve_with_known_contracts_provider(lookup)?)
+        })?;
 
         // Parse response to read proof and metadata
         let proof = response.proof().or(Err(Error::NoProofInResult))?;
@@ -2141,9 +2708,9 @@ impl FromProof<platform::GetContestedResourceVoteStateRequest> for Contenders {
         let drive_query = ContestedDocumentVotePollDriveQuery::try_from_request(request)?;
 
         // Resolve request to get verify_*_proof
-        let contracts_provider = provider.as_contract_lookup_fn(platform_version);
-        let resolved_request =
-            drive_query.resolve_with_known_contracts_provider(&contracts_provider)?;
+        let resolved_request = with_contract_lookup(provider, platform_version, |lookup| {
+            Ok(drive_query.resolve_with_known_contracts_provider(lookup)?)
+        })?;
 
         // Parse response to read proof and metadata
         let proof = response.proof().or(Err(Error::NoProofInResult))?;
@@ -2199,10 +2766,9 @@ impl FromProof<GetContestedResourceVotersForIdentityRequest> for Voters {
         let drive_query = ContestedDocumentVotePollVotesDriveQuery::try_from_request(request)?;
 
         // Parse request to get resolved contract that implements verify_*_proof
-        let contracts_provider = provider.as_contract_lookup_fn(platform_version);
-
-        let resolved_request =
-            drive_query.resolve_with_known_contracts_provider(&contracts_provider)?;
+        let resolved_request = with_contract_lookup(provider, platform_version, |lookup| {
+            Ok(drive_query.resolve_with_known_contracts_provider(lookup)?)
+        })?;
 
         // Parse response to read proof and metadata
         let proof = response.proof().or(Err(Error::NoProofInResult))?;
@@ -2255,19 +2821,21 @@ impl FromProof<platform::GetContestedResourceIdentityVotesRequest> for ResourceV
 
         let grovedb_proof = supported_grovedb_proof_bytes(proof)?;
 
-        let contract_provider_fn = provider.as_contract_lookup_fn(platform_version);
-        let (root_hash, voters) = verify_page_drive_proves(drive_query.limit, |limit| {
-            ContestedResourceVotesGivenByIdentityQuery {
-                limit,
-                ..drive_query.clone()
-            }
-            .verify_identity_votes_given_proof::<Vec<_>>(
-                grovedb_proof,
-                &contract_provider_fn,
-                platform_version,
-            )
-        })
-        .map_drive_error(proof, mtd)?;
+        let (root_hash, voters) =
+            with_contract_lookup(provider, platform_version, |contract_provider_fn| {
+                verify_page_drive_proves(drive_query.limit, |limit| {
+                    ContestedResourceVotesGivenByIdentityQuery {
+                        limit,
+                        ..drive_query.clone()
+                    }
+                    .verify_identity_votes_given_proof::<Vec<_>>(
+                        grovedb_proof,
+                        contract_provider_fn,
+                        platform_version,
+                    )
+                })
+                .map_drive_error(proof, mtd)
+            })?;
 
         verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
 
@@ -2374,9 +2942,42 @@ impl FromProof<platform::GetPrefundedSpecializedBalanceRequest> for PrefundedSpe
     }
 }
 
+/// The vote poll of the vote a single-vote request asks for.
+///
+/// A vote is the identity's vote on one vote poll, so the request has to start at that poll,
+/// including it.
+fn requested_vote_poll_id(
+    request: &platform::GetContestedResourceIdentityVotesRequest,
+) -> Result<Identifier, Error> {
+    match request.version.as_ref().ok_or(Error::EmptyVersion)? {
+        get_contested_resource_identity_votes_request::Version::V0(v0) => {
+            match &v0.start_at_vote_poll_id_info {
+                Some(start) if start.start_poll_identifier_included => {
+                    Identifier::from_bytes(&start.start_at_poll_identifier).map_err(|e| {
+                        Error::RequestError {
+                            error: e.to_string(),
+                        }
+                    })
+                }
+                _ => Err(Error::RequestError {
+                    error: "a vote request must start at the vote poll of the vote, including it"
+                        .to_string(),
+                }),
+            }
+        }
+    }
+}
+
 impl FromProof<platform::GetContestedResourceIdentityVotesRequest> for Vote {
     type Request = platform::GetContestedResourceIdentityVotesRequest;
     type Response = platform::GetContestedResourceIdentityVotesResponse;
+
+    fn check_request(
+        request: &Self::Request,
+        _platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        requested_vote_poll_id(request).map(|_| ())
+    }
 
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
@@ -2389,13 +2990,7 @@ impl FromProof<platform::GetContestedResourceIdentityVotesRequest> for Vote {
         Self: Sized + 'a,
     {
         let request = request.into();
-        let id_in_request = match request.version.as_ref().ok_or(Error::EmptyVersion)? {
-            get_contested_resource_identity_votes_request::Version::V0(v0) => {
-                Identifier::from_bytes(&v0.identity_id).map_err(|e| Error::RequestError {
-                    error: e.to_string(),
-                })?
-            }
-        };
+        let vote_poll_id = requested_vote_poll_id(&request)?;
 
         let (maybe_votes, mtd, proof) = ResourceVotesByIdentity::maybe_from_proof_with_metadata(
             request,
@@ -2405,34 +3000,15 @@ impl FromProof<platform::GetContestedResourceIdentityVotesRequest> for Vote {
             provider,
         )?;
 
-        let (id, vote) = match maybe_votes {
-            Some(v) if v.len() > 1 => {
-                return Err(Error::ResponseDecodeError {
-                    error: format!("expected 1 vote, got {}", v.len()),
-                })
-            }
-            Some(v) if v.is_empty() => return Ok((None, mtd, proof)),
-            Some(v) => v
-                .into_iter()
-                .next()
-                .expect("is_empty() must detect empty map"),
-            None => return Ok((None, mtd, proof)),
-        };
+        // The proved votes are keyed by vote poll id. When the identity has not voted on the
+        // requested poll, the proof carries its votes on the polls that follow it in the
+        // requested order instead, up to the limit, and none of them is the requested vote.
+        let vote = maybe_votes
+            .and_then(|mut votes| votes.shift_remove(&vote_poll_id))
+            .flatten()
+            .map(|vote| Vote::ResourceVote(vote.resource_vote));
 
-        if id != id_in_request {
-            return Err(Error::ResponseDecodeError {
-                error: format!(
-                    "expected vote for identity {}, got vote for identity {}",
-                    id_in_request, id
-                ),
-            });
-        }
-
-        Ok((
-            vote.map(|vote| Vote::ResourceVote(vote.resource_vote)),
-            mtd,
-            proof,
-        ))
+        Ok((vote, mtd, proof))
     }
 }
 
@@ -2457,18 +3033,23 @@ impl FromProof<platform::GetTotalCreditsInPlatformRequest> for TotalCreditsInPla
 
         let core_subsidy_halving_interval = network.core_subsidy_halving_interval();
 
-        let (root_hash, credits) = Drive::verify_total_credits_in_system(
+        // Drive asks for the activation height only when the unpaid epoch is the first one.
+        let misconfiguration = ProviderMisconfiguration::default();
+        let verified = Drive::verify_total_credits_in_system(
             supported_grovedb_proof_bytes(proof)?,
             core_subsidy_halving_interval,
             || {
                 provider.get_platform_activation_height().map_err(|e| {
-                    drive::error::Error::Proof(ProofError::MissingContextRequirement(e.to_string()))
+                    drive::error::Error::Proof(ProofError::MissingContextRequirement(
+                        misconfiguration.describe(e),
+                    ))
                 })
             },
             mtd.core_chain_locked_height,
             platform_version,
         )
-        .map_drive_error(proof, mtd)?;
+        .map_drive_error(proof, mtd);
+        let (root_hash, credits) = misconfiguration.in_place_of_failure(verified)?;
 
         verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
 
@@ -3084,7 +3665,11 @@ macro_rules! define_length {
 
 define_length!(DataContract);
 define_length!(DataContractHistory, |d: &DataContractHistory| d.len());
-define_length!(DocumentHistory, |d: &DocumentHistory| d.len());
+define_length!(DocumentHistoryProofInfo, |d: &DocumentHistoryProofInfo| d
+    .history
+    .entries
+    .len());
+define_length!(DocumentHistory, |d: &DocumentHistory| d.entries.len());
 define_length!(Document);
 define_length!(Identity);
 define_length!(IdentityBalance);
@@ -3130,9 +3715,63 @@ impl<L: Length> IntoOption for L {
 }
 
 #[cfg(test)]
+mod multi_item_batch_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use platform_serialization::PLATFORM_BINCODE_CONFIG;
+
+    /// A plain documents page cannot verify the sub-queries a composite request carries: its
+    /// verifier refuses them rather than report them verified, so its check refuses them before
+    /// sending, and sends the page alone.
+    #[test]
+    fn should_refuse_sub_queries_before_sending_a_documents_page() {
+        use dpp::data_contract::accessors::v0::DataContractV0Getters;
+        use drive::query::{DriveSubQuery, SubQueryKind};
+
+        let platform_version = PlatformVersion::latest();
+        let contract = dpp::tests::fixtures::get_data_contract_fixture(
+            None,
+            0,
+            platform_version.protocol_version,
+        )
+        .data_contract_owned();
+        let document_type = contract
+            .document_type_for_name("niceDocument")
+            .expect("the fixture has this document type");
+        let mut page = DriveDocumentQuery {
+            contract: &contract,
+            document_type,
+            internal_clauses: Default::default(),
+            offset: None,
+            limit: Some(10),
+            order_by: Default::default(),
+            start_at: None,
+            start_at_included: false,
+            block_time_ms: None,
+            resolved_time_ranges: vec![],
+            sub_queries: vec![],
+        };
+        <Documents as FromProof<DriveDocumentQuery>>::check_request(&page, platform_version)
+            .expect("a plain page is sent");
+
+        page.sub_queries.push(DriveSubQuery {
+            contract: &contract,
+            document_type,
+            kind: SubQueryKind::Documents,
+            where_clauses: vec![],
+            order_by: vec![],
+            limit: Some(10),
+            binding: None,
+        });
+        match <Documents as FromProof<DriveDocumentQuery>>::check_request(&page, platform_version) {
+            Err(Error::RequestError { error }) => {
+                assert!(error.contains("sub-queries"), "{error}")
+            }
+            other => panic!("a page with sub-queries must be refused, got {other:?}"),
+        }
+    }
 
     #[test]
     fn try_u32_to_u16_succeeds_for_valid_values() {
@@ -3542,6 +4181,93 @@ mod tests {
         }
     }
 
+    /// Answers every data contract lookup with the error its function makes.
+    struct FailingContractProvider(fn() -> ContextProviderError);
+
+    impl dash_context_provider::ContextProvider for FailingContractProvider {
+        fn get_data_contract(
+            &self,
+            _id: &dpp::prelude::Identifier,
+            _platform_version: &PlatformVersion,
+        ) -> Result<Option<std::sync::Arc<DataContract>>, ContextProviderError> {
+            Err((self.0)())
+        }
+
+        fn get_token_configuration(
+            &self,
+            _token_id: &dpp::prelude::Identifier,
+        ) -> Result<Option<dpp::data_contract::TokenConfiguration>, ContextProviderError> {
+            panic!("token configuration should not be requested")
+        }
+
+        fn get_quorum_public_key(
+            &self,
+            _quorum_type: u32,
+            _quorum_hash: [u8; 32],
+            _core_chain_locked_height: u32,
+        ) -> Result<[u8; 48], ContextProviderError> {
+            panic!("quorum public key should not be requested")
+        }
+
+        fn get_platform_activation_height(
+            &self,
+        ) -> Result<dpp::prelude::CoreBlockHeight, ContextProviderError> {
+            panic!("platform activation height should not be requested")
+        }
+    }
+
+    fn no_contract_source() -> ContextProviderError {
+        ContextProviderError::Config("no contract source".to_string())
+    }
+
+    /// Drive verifies some proofs without the contract a failed lookup could not give, such
+    /// as a deletion a removal record proves. A configuration error then changes nothing:
+    /// the verification's own result is kept.
+    #[test]
+    fn should_keep_a_verification_that_succeeds_after_a_failed_contract_lookup() {
+        let provider = FailingContractProvider(no_contract_source);
+        let result = with_contract_lookup(&provider, PlatformVersion::latest(), |lookup| {
+            assert!(lookup(&Identifier::new([1; 32])).is_err());
+            Ok(7)
+        });
+        assert!(matches!(result, Ok(7)), "{result:?}");
+    }
+
+    /// A verification that fails after the provider refused a lookup with a configuration
+    /// error fails with that error, which the SDK attributes to its own setup. Any other
+    /// provider failure stays the Drive error it was.
+    #[test]
+    fn should_report_only_a_configuration_error_in_place_of_the_failure_it_caused() {
+        let verify = |provider: &dyn ContextProvider| {
+            with_contract_lookup(provider, PlatformVersion::latest(), |lookup| {
+                lookup(&Identifier::new([1; 32]))?;
+                Ok(())
+            })
+        };
+
+        let misconfigured = verify(&FailingContractProvider(no_contract_source));
+        assert!(
+            matches!(
+                &misconfigured,
+                Err(Error::ContextProviderError(ContextProviderError::Config(reason)))
+                    if reason == "no contract source"
+            ),
+            "{misconfigured:?}"
+        );
+
+        let unavailable = verify(&FailingContractProvider(|| {
+            ContextProviderError::Generic("timed out".to_string())
+        }));
+        assert!(
+            matches!(
+                &unavailable,
+                Err(Error::DriveError { error })
+                    if error.contains("could not be retrieved") && error.contains("timed out")
+            ),
+            "{unavailable:?}"
+        );
+    }
+
     /// Build a fully-populated `GetIdentityResponse` shell so that
     /// `response.proof()` and `response.metadata()` both succeed. The
     /// enclosed proof is empty, so any real verification would fail — but
@@ -3560,12 +4286,13 @@ mod tests {
 
     fn document_history_response_with_proof_and_metadata() -> platform::GetDocumentHistoryResponse {
         use platform::get_document_history_response::{
-            get_document_history_response_v0::Result as V0Result, GetDocumentHistoryResponseV0,
-            Version,
+            get_document_history_response_v1, GetDocumentHistoryResponseV1, Version,
         };
         platform::GetDocumentHistoryResponse {
-            version: Some(Version::V0(GetDocumentHistoryResponseV0 {
-                result: Some(V0Result::Proof(Proof::default())),
+            version: Some(Version::V1(GetDocumentHistoryResponseV1 {
+                result: Some(get_document_history_response_v1::Result::Proof(
+                    Proof::default(),
+                )),
                 metadata: Some(ResponseMetadata::default()),
             })),
         }
@@ -3576,17 +4303,17 @@ mod tests {
         document_type_name: &str,
         document_id: Vec<u8>,
         limit: Option<u32>,
-        offset: Option<u32>,
     ) -> platform::GetDocumentHistoryRequest {
-        use dapi_grpc::platform::v0::get_document_history_request::GetDocumentHistoryRequestV0;
-        GetDocumentHistoryRequestV0 {
+        use dapi_grpc::platform::v0::get_document_history_request::{
+            get_document_history_request_v1::Filter, GetDocumentHistoryRequestV1,
+        };
+        GetDocumentHistoryRequestV1 {
             data_contract_id,
             document_type_name: document_type_name.to_string(),
             document_id,
             limit,
-            offset,
-            start_at_ms: 0,
             prove: true,
+            filter: Some(Filter::StartAtMs(0)),
         }
         .into()
     }
@@ -4024,7 +4751,7 @@ mod tests {
             match &mut response.version {
                 Some(NonUniqueLookupVersion::V0(v0)) => v0.metadata = None,
                 Some(NonUniqueLookupVersion::V1(v1)) => v1.metadata = None,
-                None => panic!("version"),
+                Some(NonUniqueLookupVersion::V2(_)) | None => panic!("version"),
             }
             let err =
                 non_unique_lookup_error(non_unique_request(version, vec![0u8; 20], None), response);
@@ -4291,6 +5018,7 @@ mod tests {
         // Cannot deserialize random bytes into a StateTransition, so we hit
         // the ProtocolError branch before any proof work happens.
         let request = platform::BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: vec![0xFFu8; 16], // nonsense bytes
         };
         // Response structure only needs to have a valid proof field since
@@ -4303,6 +5031,8 @@ mod tests {
             version: Some(Version::V0(WaitForStateTransitionResultResponseV0 {
                 result: Some(V0Result::Proof(Proof::default())),
                 metadata: Some(ResponseMetadata::default()),
+                state_before_block: None,
+                transaction_receipt: None,
             })),
         };
         let provider = unreachable_provider();
@@ -5166,13 +5896,14 @@ mod tests {
     #[test]
     fn document_history_empty_response_metadata() {
         use platform::get_document_history_response::{
-            get_document_history_response_v0::Result as V0Result, GetDocumentHistoryResponseV0,
-            Version,
+            get_document_history_response_v1, GetDocumentHistoryResponseV1, Version,
         };
         let request = platform::GetDocumentHistoryRequest::default();
         let response = platform::GetDocumentHistoryResponse {
-            version: Some(Version::V0(GetDocumentHistoryResponseV0 {
-                result: Some(V0Result::Proof(Proof::default())),
+            version: Some(Version::V1(GetDocumentHistoryResponseV1 {
+                result: Some(get_document_history_response_v1::Result::Proof(
+                    Proof::default(),
+                )),
                 metadata: None,
             })),
         };
@@ -5195,9 +5926,33 @@ mod tests {
     }
 
     #[test]
+    fn should_refuse_document_history_response_version_mismatches() {
+        use platform::get_document_history_request::GetDocumentHistoryRequestV0;
+        use platform::get_document_history_response::{
+            get_document_history_response_v0, GetDocumentHistoryResponseV0,
+        };
+        let provider = unreachable_provider();
+        let v0_request: platform::GetDocumentHistoryRequest =
+            GetDocumentHistoryRequestV0::default().into();
+        let v1_request = document_history_request(vec![0; 32], "note", vec![1; 32], None);
+        let v0_response: platform::GetDocumentHistoryResponse = GetDocumentHistoryResponseV0 {
+            result: Some(get_document_history_response_v0::Result::Proof(
+                Proof::default(),
+            )),
+            metadata: Some(ResponseMetadata::default()),
+        }
+        .into();
+        let v1_response = document_history_response_with_proof_and_metadata();
+        for (request, response) in [(v0_request, v1_response), (v1_request, v0_response)] {
+            let error = document_history_error(request, response, &provider);
+            assert!(matches!(error, Error::ResponseDecodeError { error }
+                if error == "document history response version must match its request"));
+        }
+    }
+
+    #[test]
     fn document_history_rejects_bad_contract_id_length() {
-        let request =
-            document_history_request(vec![0u8; 5], "niceDocument", vec![1u8; 32], None, None);
+        let request = document_history_request(vec![0u8; 5], "niceDocument", vec![1u8; 32], None);
         let response = document_history_response_with_proof_and_metadata();
         let provider = unreachable_provider();
 
@@ -5208,8 +5963,7 @@ mod tests {
 
     #[test]
     fn document_history_rejects_bad_document_id_length() {
-        let request =
-            document_history_request(vec![0u8; 32], "niceDocument", vec![1u8; 5], None, None);
+        let request = document_history_request(vec![0u8; 32], "niceDocument", vec![1u8; 5], None);
         let response = document_history_response_with_proof_and_metadata();
         let provider = unreachable_provider();
 
@@ -5220,13 +5974,8 @@ mod tests {
 
     #[test]
     fn document_history_rejects_overflowing_limit() {
-        let request = document_history_request(
-            vec![0u8; 32],
-            "niceDocument",
-            vec![1u8; 32],
-            Some(100_000),
-            None,
-        );
+        let request =
+            document_history_request(vec![0u8; 32], "niceDocument", vec![1u8; 32], Some(100_000));
         let response = document_history_response_with_proof_and_metadata();
         let provider = unreachable_provider();
 
@@ -5237,8 +5986,7 @@ mod tests {
 
     #[test]
     fn document_history_returns_not_found_when_contract_provider_misses() {
-        let request =
-            document_history_request(vec![0u8; 32], "niceDocument", vec![1u8; 32], None, None);
+        let request = document_history_request(vec![0u8; 32], "niceDocument", vec![1u8; 32], None);
         let response = document_history_response_with_proof_and_metadata();
         let provider = NoDataContractProvider;
 
@@ -5259,8 +6007,7 @@ mod tests {
         let provider = StaticDataContractProvider {
             data_contract: std::sync::Arc::new(data_contract),
         };
-        let request =
-            document_history_request(contract_id, "missingDocument", vec![1u8; 32], None, None);
+        let request = document_history_request(contract_id, "missingDocument", vec![1u8; 32], None);
         let response = document_history_response_with_proof_and_metadata();
 
         let err = document_history_error(request, response, &provider);
@@ -6362,15 +7109,19 @@ mod tests {
 
     #[test]
     fn vote_identity_vote_rejects_bad_identity_id_length() {
-        // The Vote impl validates id_in_request length before delegating.
+        // The request is validated before the proof is read.
+        use dapi_grpc::platform::v0::get_contested_resource_identity_votes_request::get_contested_resource_identity_votes_request_v0::StartAtVotePollIdInfo;
         use dapi_grpc::platform::v0::get_contested_resource_identity_votes_request::GetContestedResourceIdentityVotesRequestV0;
         let request: platform::GetContestedResourceIdentityVotesRequest =
             GetContestedResourceIdentityVotesRequestV0 {
                 identity_id: vec![0u8; 5], // bad
-                limit: None,
+                limit: Some(1),
                 offset: None,
                 order_ascending: true,
-                start_at_vote_poll_id_info: None,
+                start_at_vote_poll_id_info: Some(StartAtVotePollIdInfo {
+                    start_at_poll_identifier: vec![1u8; 32],
+                    start_poll_identifier_included: true,
+                }),
                 prove: true,
             }
             .into();
@@ -6387,6 +7138,71 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, Error::RequestError { .. }), "got: {err:?}");
+    }
+
+    #[test]
+    fn should_refuse_a_vote_request_that_does_not_start_at_its_vote_poll() {
+        // The proved votes are keyed by vote poll id, so without the poll the request starts
+        // at, including it, there is no vote to pick from them. Such a request is refused
+        // before it is sent: refused only once a node answered, it would count against that
+        // node although the node answered it correctly.
+        use dapi_grpc::platform::v0::get_contested_resource_identity_votes_request::get_contested_resource_identity_votes_request_v0::StartAtVotePollIdInfo;
+        use dapi_grpc::platform::v0::get_contested_resource_identity_votes_request::GetContestedResourceIdentityVotesRequestV0;
+        let request =
+            |start_at_vote_poll_id_info| -> platform::GetContestedResourceIdentityVotesRequest {
+                GetContestedResourceIdentityVotesRequestV0 {
+                    identity_id: vec![7u8; 32],
+                    limit: Some(1),
+                    offset: None,
+                    order_ascending: true,
+                    start_at_vote_poll_id_info,
+                    prove: true,
+                }
+                .into()
+            };
+
+        let starting_at_its_vote_poll = request(Some(StartAtVotePollIdInfo {
+            start_at_poll_identifier: vec![1u8; 32],
+            start_poll_identifier_included: true,
+        }));
+        <Vote as FromProof<platform::GetContestedResourceIdentityVotesRequest>>::check_request(
+            &starting_at_its_vote_poll,
+            default_platform_version(),
+        )
+        .expect("a request starting at its vote poll is sent");
+
+        for start_at_vote_poll_id_info in [
+            None,
+            Some(StartAtVotePollIdInfo {
+                start_at_poll_identifier: vec![1u8; 32],
+                start_poll_identifier_included: false,
+            }),
+            // Not a vote poll id: 5 bytes instead of 32.
+            Some(StartAtVotePollIdInfo {
+                start_at_poll_identifier: vec![1u8; 5],
+                start_poll_identifier_included: true,
+            }),
+        ] {
+            let request = request(start_at_vote_poll_id_info);
+            let err = <Vote as FromProof<
+                platform::GetContestedResourceIdentityVotesRequest,
+            >>::check_request(&request, default_platform_version())
+            .unwrap_err();
+            assert!(matches!(err, Error::RequestError { .. }), "got: {err:?}");
+
+            let provider = unreachable_provider();
+            let err = <Vote as FromProof<
+                platform::GetContestedResourceIdentityVotesRequest,
+            >>::maybe_from_proof(
+                request,
+                platform::GetContestedResourceIdentityVotesResponse::default(),
+                Network::Testnet,
+                default_platform_version(),
+                &provider,
+            )
+            .unwrap_err();
+            assert!(matches!(err, Error::RequestError { .. }), "got: {err:?}");
+        }
     }
 
     #[test]
@@ -6484,6 +7300,7 @@ mod tests {
     #[test]
     fn broadcast_state_transition_no_proof_when_response_empty() {
         let request = platform::BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: vec![],
         };
         let response = platform::WaitForStateTransitionResultResponse::default();
@@ -6520,12 +7337,15 @@ mod tests {
             WaitForStateTransitionResultResponseV0,
         };
         let request = platform::BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: vec![0xFFu8; 4],
         };
         let response = platform::WaitForStateTransitionResultResponse {
             version: Some(Version::V0(WaitForStateTransitionResultResponseV0 {
                 result: Some(V0Result::Proof(Proof::default())),
-                metadata: None, // missing — would trigger EmptyResponseMetadata if reached
+                metadata: None, // missing — would trigger EmptyResponseMetadata if reached,
+                state_before_block: None,
+                transaction_receipt: None,
             })),
         };
         let provider = unreachable_provider();
@@ -6886,6 +7706,21 @@ mod tests {
                     get_addresses_infos_response_v0,
                     GetAddressesInfosResponseV0,
                     GetAddressesInfosResponse
+                )
+            );
+            assert_rejects_legacy_envelope!(
+                AddressPublicKeys,
+                platform::GetAddressesPublicKeysRequest,
+                request!(
+                    get_addresses_public_keys_request,
+                    GetAddressesPublicKeysRequestV0,
+                    GetAddressesPublicKeysRequest { prove: true }
+                ),
+                legacy_response!(
+                    get_addresses_public_keys_response,
+                    get_addresses_public_keys_response_v0,
+                    GetAddressesPublicKeysResponseV0,
+                    GetAddressesPublicKeysResponse
                 )
             );
             assert_rejects_legacy_envelope!(

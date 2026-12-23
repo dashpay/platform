@@ -197,9 +197,9 @@ pub struct AccountSpecFFI {
 /// DashPay keys (registered with `SingleContractDocumentType`) come
 /// back as unbounded on cold restart.
 ///
-/// Disabled-at and other non-essential fields remain omitted —
-/// they're either always `None` for newly derived identity-auth
-/// keys or get re-populated by the next identity sync round.
+/// `disabled_at` rides along too: without it a key disabled on
+/// Platform comes back as active on every cold restart, until the
+/// next identity key refresh.
 #[repr(C)]
 pub struct IdentityKeyRestoreFFI {
     pub key_id: u32,
@@ -234,6 +234,12 @@ pub struct IdentityKeyRestoreFFI {
     pub total_budget: u64,
     pub expires_at_is_some: bool,
     pub expires_at: u64,
+    /// When the key was disabled (block time in milliseconds), mirroring
+    /// [`crate::identity_persistence::IdentityKeyEntryFFI`]. Read only when
+    /// `disabled_at_is_some`; an explicit flag, because `0` is not a
+    /// reserved "never disabled" value.
+    pub disabled_at_is_some: bool,
+    pub disabled_at: u64,
 }
 
 /// Per-identity entry attached to a [`WalletRestoreEntryFFI`].
@@ -388,7 +394,7 @@ pub struct PaymentRestoreEntryFFI {
 /// the managed identity's contact-profile cache (keyed by the contact's identity
 /// id) at load. Mirrors the persist-side
 /// [`crate::identity_persistence::ContactProfileRowFFI`] field-for-field
-/// (the leading `contact_id` key, the five public profile fields with
+/// (the leading `contact_id` key, the public profile fields with
 /// their `_present` byte-array flags, and the trailing `checked_at_ms`
 /// self-heal timestamp).
 ///
@@ -420,6 +426,25 @@ pub struct ContactProfileRestoreEntryFFI {
     pub avatar_fingerprint: [u8; 8],
     /// `true` iff the source `avatar_fingerprint` was `Some(_)`.
     pub avatar_fingerprint_present: bool,
+    /// `corePaymentAddress` in storage form: a 0x00 (P2PKH) or 0x01 (P2SH)
+    /// type byte, then the 20-byte HASH160. Zeroed when absent.
+    pub core_payment_address: [u8; 21],
+    /// `true` iff the row carries a `corePaymentAddress`.
+    pub core_payment_address_present: bool,
+    /// The Platform address the profile publishes, in storage form: the
+    /// first [`Self::platform_payment_address_len`] bytes, 21 for a P2PKH or
+    /// P2SH address and 33 for a post-quantum one. Zeroed when absent.
+    pub platform_payment_address: [u8; 33],
+    /// `true` iff the row carries a Platform address.
+    pub platform_payment_address_present: bool,
+    /// How many bytes of [`Self::platform_payment_address`] are the address;
+    /// 0 when it is absent.
+    pub platform_payment_address_len: u8,
+    /// `shieldedAddress`: the raw 43-byte Orchard address. Zeroed when
+    /// absent.
+    pub shielded_address: [u8; 43],
+    /// `true` iff the row carries a `shieldedAddress`.
+    pub shielded_address_present: bool,
     /// NUL-terminated `publicMessage`, or null when `None`.
     pub public_message: *const std::os::raw::c_char,
     /// Wall-clock ms of the last fetch attempt — the
@@ -462,6 +487,15 @@ pub struct UtxoRestoreEntryFFI {
     pub is_confirmed: bool,
     pub is_instantlocked: bool,
     pub is_locked: bool,
+    /// The store's context for the coin's creating transaction, in the
+    /// `TransactionRecordFFI.context` encoding (`0` mempool, `1`
+    /// InstantSend, `2` in a block, `3` in a chain-locked block). `0` when
+    /// the store has no row for it. Hosts copy the row's value as-is; the
+    /// loader decides what it means for the coin.
+    pub parent_context: u32,
+    /// The store's block height for the coin's creating transaction; `0`
+    /// when it has none.
+    pub parent_block_height: u32,
 }
 
 /// One persisted transaction record carried back at load time so the
@@ -623,8 +657,9 @@ pub struct WalletRestoreEntryFFI {
     /// Swift-owned and valid only for the duration of the callback.
     pub platform_address_balances: *const AddressBalanceEntryFFI,
     pub platform_address_balances_count: usize,
-    /// Network-scoped incremental BLAST sync watermark, repeated on
-    /// each wallet entry for that network during restore.
+    /// The wallet's own platform-address sync position, exactly as its
+    /// sync state callback last delivered it, zeros included. Zero in all
+    /// three makes the next pass a full scan.
     pub platform_sync_height: u64,
     pub platform_sync_timestamp: u64,
     pub platform_last_known_recent_block: u64,

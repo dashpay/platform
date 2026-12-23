@@ -21,7 +21,7 @@ use dpp::identity::{
 use dpp::state_transition::identity_key_limits_update_transition::methods::IdentityKeyLimitsUpdateTransitionMethodsV0;
 use dpp::state_transition::identity_key_limits_update_transition::IdentityKeyLimitsUpdateTransition;
 
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::validation::ensure_valid_state_transition_structure;
 use crate::{Error, Sdk};
@@ -94,42 +94,17 @@ impl UpdateIdentityKeyLimits for Identity {
         signer: S,
         settings: Option<PutSettings>,
     ) -> Result<IdentityPublicKey, Error> {
-        let signing_key_id = match signing_key_to_use {
-            Some(key) => key.id(),
-            None => signing_key_for_key_limits_update(self, &signer)?,
-        };
-        let new_identity_nonce = sdk.get_identity_nonce(self.id(), true, settings).await?;
-        let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
-        let state_transition = IdentityKeyLimitsUpdateTransition::try_from_identity_with_signer(
-            self,
-            &signing_key_id,
+        self.update_key_limits_with_wait_result(
+            sdk,
             key_id,
             total_budget,
             expires_at,
-            new_identity_nonce,
-            user_fee_increase.unwrap_or_default(),
-            &signer,
-            sdk.version(),
-            None,
+            signing_key_to_use,
+            signer,
+            settings,
         )
-        .await?;
-        ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
-
-        // The proof shows the rewritten key, not this exact transition (the nonce is not
-        // stored), so it is waited for as affected state.
-        let identity: PartialIdentity = state_transition
-            .broadcast_and_wait_for_affected_state(sdk, settings)
-            .await?;
-
-        identity
-            .loaded_public_keys
-            .get(&key_id)
-            .cloned()
-            .ok_or_else(|| {
-                Error::Generic(format!(
-                    "expected key {key_id} in the proved identity after the key limits update"
-                ))
-            })
+        .await
+        .map(|waited| waited.value)
     }
 
     async fn top_up_key_budget<S: Signer<IdentityPublicKey> + Send>(
@@ -141,17 +116,16 @@ impl UpdateIdentityKeyLimits for Identity {
         signer: S,
         settings: Option<PutSettings>,
     ) -> Result<IdentityPublicKey, Error> {
-        let (total_budget, expires_at) = raised_key_limits(self, key_id, Some(amount), None)?;
-        self.update_key_limits(
+        self.top_up_key_budget_with_wait_result(
             sdk,
             key_id,
-            total_budget,
-            expires_at,
+            amount,
             signing_key_to_use,
             signer,
             settings,
         )
         .await
+        .map(|waited| waited.value)
     }
 
     async fn extend_key_expiry<S: Signer<IdentityPublicKey> + Send>(
@@ -163,8 +137,149 @@ impl UpdateIdentityKeyLimits for Identity {
         signer: S,
         settings: Option<PutSettings>,
     ) -> Result<IdentityPublicKey, Error> {
+        self.extend_key_expiry_with_wait_result(
+            sdk,
+            key_id,
+            expires_at,
+            signing_key_to_use,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+}
+
+/// The [`UpdateIdentityKeyLimits`] writes that return the rewritten key with what their wait
+/// established.
+#[async_trait::async_trait]
+pub trait UpdateIdentityKeyLimitsWithWaitResult: UpdateIdentityKeyLimits {
+    /// [`UpdateIdentityKeyLimits::update_key_limits`] that returns the rewritten key with the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    #[allow(clippy::too_many_arguments)]
+    async fn update_key_limits_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        key_id: KeyID,
+        total_budget: Option<Credits>,
+        expires_at: Option<TimestampMillis>,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<IdentityPublicKey>, Error>;
+
+    /// [`UpdateIdentityKeyLimits::top_up_key_budget`] that returns the rewritten key with what
+    /// the wait established.
+    async fn top_up_key_budget_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        key_id: KeyID,
+        amount: Credits,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<IdentityPublicKey>, Error>;
+
+    /// [`UpdateIdentityKeyLimits::extend_key_expiry`] that returns the rewritten key with what
+    /// the wait established.
+    async fn extend_key_expiry_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        key_id: KeyID,
+        expires_at: TimestampMillis,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<IdentityPublicKey>, Error>;
+}
+
+#[async_trait::async_trait]
+impl UpdateIdentityKeyLimitsWithWaitResult for Identity {
+    #[allow(clippy::too_many_arguments)]
+    async fn update_key_limits_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        key_id: KeyID,
+        total_budget: Option<Credits>,
+        expires_at: Option<TimestampMillis>,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<IdentityPublicKey>, Error> {
+        let signing_key_id = match signing_key_to_use {
+            Some(key) => key.id(),
+            None => signing_key_for_key_limits_update(self, &signer)?,
+        };
+        let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
+        let state_transition = sdk
+            .sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
+                let state_transition =
+                    IdentityKeyLimitsUpdateTransition::try_from_identity_with_signer(
+                        self,
+                        &signing_key_id,
+                        key_id,
+                        total_budget,
+                        expires_at,
+                        new_identity_nonce,
+                        user_fee_increase.unwrap_or_default(),
+                        &signer,
+                        sdk.version(),
+                        None,
+                    )
+                    .await?;
+                ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+                Ok(state_transition)
+            })
+            .await?;
+
+        // The proof shows the rewritten key, not this exact transition (the nonce is not
+        // stored), so it is waited for as affected state.
+        state_transition
+            .broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
+            .await?
+            .try_map(|mut identity: PartialIdentity| {
+                identity.loaded_public_keys.remove(&key_id).ok_or_else(|| {
+                    Error::Generic(format!(
+                        "expected key {key_id} in the proved identity after the key limits update"
+                    ))
+                })
+            })
+    }
+
+    async fn top_up_key_budget_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        key_id: KeyID,
+        amount: Credits,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<IdentityPublicKey>, Error> {
+        let (total_budget, expires_at) = raised_key_limits(self, key_id, Some(amount), None)?;
+        self.update_key_limits_with_wait_result(
+            sdk,
+            key_id,
+            total_budget,
+            expires_at,
+            signing_key_to_use,
+            signer,
+            settings,
+        )
+        .await
+    }
+
+    async fn extend_key_expiry_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        key_id: KeyID,
+        expires_at: TimestampMillis,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<IdentityPublicKey>, Error> {
         let (total_budget, expires_at) = raised_key_limits(self, key_id, None, Some(expires_at))?;
-        self.update_key_limits(
+        self.update_key_limits_with_wait_result(
             sdk,
             key_id,
             total_budget,
@@ -180,7 +295,9 @@ impl UpdateIdentityKeyLimits for Identity {
 /// The absolute limits to send for adding `add_budget` credits to the budget of the key
 /// `key_id` of `identity` and moving its expiry to `expires_at`, computed from the key as the
 /// identity holds it. What consensus would refuse and charge for is refused here for free: a
-/// limit the key does not have (40220), and a value that does not raise it (40221).
+/// disabled key (40208), a limit the key does not have (40220), and a value that does not
+/// raise it (40221). A key cannot be enabled again, so a copy of the identity that shows it
+/// disabled is never too old to refuse on.
 pub fn raised_key_limits(
     identity: &Identity,
     key_id: KeyID,
@@ -191,6 +308,11 @@ pub fn raised_key_limits(
         .public_keys()
         .get(&key_id)
         .ok_or_else(|| Error::Generic(format!("identity has no key {key_id}")))?;
+    if key.is_disabled() {
+        return Err(Error::Generic(format!(
+            "key {key_id} is disabled: the limits of a disabled key cannot be raised"
+        )));
+    }
 
     let total_budget = add_budget
         .map(|amount| {
@@ -231,10 +353,10 @@ pub fn raised_key_limits(
     Ok((total_budget, expires_at))
 }
 
-/// The first MASTER key, else the first CRITICAL authentication key without limits and without
-/// contract bounds (a bound key may only sign batches), that is enabled and that the signer can
-/// sign with.
-fn signing_key_for_key_limits_update<S: Signer<IdentityPublicKey>>(
+/// The key that signs a key limits update when the caller names none: the first MASTER key,
+/// else the first CRITICAL authentication key without limits and without contract bounds (a
+/// bound key may only sign batches), that is enabled and that the signer can sign with.
+pub fn signing_key_for_key_limits_update<S: Signer<IdentityPublicKey>>(
     identity: &Identity,
     signer: &S,
 ) -> Result<KeyID, Error> {
@@ -264,6 +386,7 @@ mod tests {
     use super::*;
     use dpp::address_funds::AddressWitness;
     use dpp::identity::contract_bounds::ContractBounds;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::v0::IdentityV0;
     use dpp::identity::KeyType;
@@ -384,6 +507,27 @@ mod tests {
             raised_key_limits(&identity, 2, Some(10), None),
             Err(Error::Generic(_))
         ));
+    }
+
+    #[test]
+    fn should_refuse_to_raise_the_limits_of_a_disabled_key() {
+        let mut identity = identity();
+        assert!(matches!(
+            raised_key_limits(&identity, 3, Some(10), None),
+            Ok((Some(1_010), None))
+        ));
+        identity
+            .public_keys_mut()
+            .get_mut(&3)
+            .expect("expected key 3")
+            .set_disabled_at(1);
+        for add_budget in [Some(10), None] {
+            let result = raised_key_limits(&identity, 3, add_budget, None);
+            assert!(
+                matches!(&result, Err(Error::Generic(message)) if message.contains("disabled")),
+                "a disabled key must be refused locally: {result:?}"
+            );
+        }
     }
 
     #[test]

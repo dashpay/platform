@@ -100,6 +100,11 @@ fn process_proposal_request(
         .ok_or_else(|| AbciError::BadRequest("finalize block is missing commit".to_string()))?;
 
     Ok(proto::RequestProcessProposal {
+        witnesses: vec![],
+        // A finalized block never comes with a sidecar. Legacy signatures are
+        // in the transaction itself and still go through the legacy processor.
+        witnesses_omitted: true,
+        witness_part_set_header: block.witness_part_set_header.clone(),
         txs: block
             .data
             .as_ref()
@@ -168,6 +173,24 @@ where
 
     #[cfg(debug_assertions)]
     phases.end_phase("setup");
+
+    // The proofs of the state before this block, for the state transitions in it that a
+    // client registered to have proved. This has to come before `finalize_block_proposal`,
+    // which makes the platform state this block's, and before the commit: until then the
+    // committed state and the platform state are both the previous block's.
+    let state_transition_proofs_before_block = app
+        .platform()
+        .prove_registered_state_transitions_before_block(&request_finalize_block.block.data.txs);
+
+    // Sampled on the blocks that had something to prove only, as is the proving after the
+    // commit below
+    #[cfg(debug_assertions)]
+    let proves_registered_state_transitions = !state_transition_proofs_before_block.is_empty();
+    #[cfg(debug_assertions)]
+    phases.end_phase_if(
+        proves_registered_state_transitions,
+        "prove_registered_state_transitions_before_block",
+    );
 
     let block_finalization_outcome = app.platform().finalize_block_proposal(
         request_finalize_block,
@@ -260,6 +283,20 @@ where
         .committed_block_height_guard
         .store(block_height, Ordering::Relaxed);
 
+    // The proofs of the state after this block, for the same state transitions. Outside
+    // consensus: it reads committed state, and a transition that cannot be proved is skipped.
+    app.platform()
+        .prove_registered_state_transitions_after_block(
+            state_transition_proofs_before_block,
+            block_height,
+        );
+
+    #[cfg(debug_assertions)]
+    phases.end_phase_if(
+        proves_registered_state_transitions,
+        "prove_registered_state_transitions_after_block",
+    );
+
     // Reclaim the storage of any TTL'd time-range buckets the block's
     // transaction flat-dropped (grovedb#848 / PR #849): the drops' redo
     // records became visible at the commit above, and the flush turns them
@@ -279,6 +316,16 @@ where
                     reclaimed_records = report.reclaimed_records,
                     skipped_live = report.skipped_live,
                     "flushed pending prefix drops"
+                );
+            }
+            // A record whose liveness check failed stays queued and is
+            // retried on the next flush; a count that keeps coming back
+            // points at a storage fault or undecodable bytes.
+            if report.unresolved_records > 0 {
+                tracing::warn!(
+                    unresolved_records = report.unresolved_records,
+                    first_unresolved_error = report.first_unresolved_error.as_deref(),
+                    "pending prefix drops left unresolved; records persist and will be retried"
                 );
             }
         }
@@ -352,7 +399,10 @@ mod tests {
     use super::*;
     use crate::abci::app::{FullAbciApplication, TransactionalApplication};
     use crate::config::{CheckpointStep, PlatformConfig};
-    use crate::execution::types::block_execution_context::v0::BlockExecutionContextV0;
+    use crate::execution::engine::consensus_params_update::activation_consensus_params;
+    use crate::execution::types::block_execution_context::v0::{
+        BlockExecutionContextV0, BlockExecutionContextV0Setters,
+    };
     use crate::execution::types::block_execution_context::BlockExecutionContext;
     use crate::execution::types::block_state_info::v0::BlockStateInfoV0;
     use crate::platform_types::epoch_info::v0::EpochInfoV0;
@@ -364,7 +414,10 @@ mod tests {
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
     use dpp::block::block_info::BlockInfo;
+    use dpp::version::mocks::v8_test::TEST_PLATFORM_V8;
     use dpp::version::PlatformVersion;
+    use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchStatus};
+    use drive::error::{drive::DriveError, Error as StorageError};
     use drive::grovedb::Transaction;
     use std::sync::{Arc, Mutex, RwLock};
     use tenderdash_abci::proto::abci::CommitInfo;
@@ -456,6 +509,7 @@ mod tests {
             block_address_balance_changes: Default::default(),
             block_platform_state: platform_state,
             proposer_results: None,
+            consensus_params_record: None,
         }
         .into()
     }
@@ -479,6 +533,7 @@ mod tests {
             height: height as i64,
             round: 0,
             block: Some(Block {
+                witness_part_set_header: None,
                 header: Some(Header {
                     version: Some(Consensus { block: 0, app: 1 }),
                     chain_id,
@@ -574,6 +629,20 @@ mod tests {
         finalize_block::<_, MockCoreRPCLike>(&app, request)
     }
 
+    #[test]
+    fn should_forward_the_sidecar_header_but_omit_witnesses_on_reexecution() {
+        let mut request = finalize_block_request("chain".into(), [1; 32], 2, 1000);
+        let header = PartSetHeader {
+            total: 1,
+            hash: vec![42; 32],
+        };
+        request.block.as_mut().unwrap().witness_part_set_header = Some(header.clone());
+        let replay = process_proposal_request(&request).unwrap();
+        assert!(replay.witnesses_omitted);
+        assert!(replay.witnesses.is_empty());
+        assert_eq!(replay.witness_part_set_header, Some(header));
+    }
+
     /// Runs a block through `finalize_block` on `app`, committing it into `platform` for real.
     fn finalize_real_block<'a>(
         platform: &'a TempPlatform<MockCoreRPCLike>,
@@ -605,6 +674,115 @@ mod tests {
         );
 
         finalize_block::<_, MockCoreRPCLike>(app, request)
+    }
+
+    #[test]
+    fn should_leave_votes_uncommitted_when_storing_consensus_params_fails() {
+        let mut config = PlatformConfig::default_testnet();
+        config.testing_configs.block_commit_signature_verification = false;
+        let platform = TestPlatformBuilder::new()
+            .with_config(config)
+            .with_latest_protocol_version()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let app = FullAbciApplication::new(&platform.platform);
+        let state = platform.state.load_full();
+        let quorum_hash = state.current_validator_set_quorum_hash().into();
+        let time = 1_700_000_000_000;
+        let mut proposal = block_execution_context((*state).clone(), 1, time, None);
+        // A record on a legacy block forces the storage operation to fail.
+        proposal.set_consensus_params_record(Default::default());
+        app.start_transaction();
+        app.block_execution_context
+            .write()
+            .unwrap()
+            .replace(proposal);
+        let votes = &platform.drive.cache.protocol_versions_counter;
+        let next_version = TEST_PLATFORM_V8.protocol_version;
+        votes.write().set_block_cache_version_count(next_version, 1);
+
+        let request =
+            finalize_block_request(platform.config.abci.chain_id.clone(), quorum_hash, 1, time);
+        let error = finalize_block(&app, request).unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Drive(StorageError::Drive(DriveError::VersionNotActive { method, .. }))
+                if method == "store_consensus_params_bytes"
+        ));
+        assert!(!votes.read().global_cache.contains_key(&next_version));
+    }
+
+    #[test]
+    fn should_persist_only_the_finalized_consensus_params_record_across_restart() {
+        let version = &TEST_PLATFORM_V8;
+        let mut config = PlatformConfig::default_testnet();
+        config.testing_configs.block_commit_signature_verification = false;
+        let platform = TestPlatformBuilder::new()
+            .with_config(config.clone())
+            .with_latest_protocol_version()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let params = activation_consensus_params(config.network, version).unwrap();
+        {
+            let app = FullAbciApplication::new(&platform.platform);
+            let state = platform.state.load_full();
+            let quorum_hash = state.current_validator_set_quorum_hash().into();
+            let time = 1_700_000_000_000;
+            // The chain starts on the previous protocol and the selected block activates.
+            assert!(!state.split_form_active_at_height(1).unwrap());
+            let mut block_state = (*state).clone();
+            block_state.set_current_protocol_version_in_consensus(version.protocol_version);
+            block_state.set_next_epoch_protocol_version(version.protocol_version);
+            let mut proposal = block_execution_context(block_state, 1, time, None);
+            let mut discarded = proposal.clone();
+            discarded.set_consensus_params_record(Default::default());
+            app.start_transaction();
+            app.block_execution_context
+                .write()
+                .unwrap()
+                .replace(discarded);
+            let update = platform
+                .consensus_params_update(
+                    state.current_platform_version().unwrap(),
+                    &mut proposal,
+                    app.transaction().read().unwrap().as_ref().unwrap(),
+                    version,
+                )
+                .unwrap();
+            assert_eq!(update.as_ref(), Some(&params));
+            assert_eq!(proposal.consensus_params_record(), Some(&params));
+            app.block_execution_context
+                .write()
+                .unwrap()
+                .replace(proposal);
+            assert_eq!(
+                platform.fetch_consensus_params(None, version).unwrap(),
+                None
+            );
+            let request =
+                finalize_block_request(config.abci.chain_id.clone(), quorum_hash, 1, time);
+            finalize_block(&app, request).unwrap();
+            assert_eq!(
+                platform.fetch_consensus_params(None, version).unwrap(),
+                Some(params.clone())
+            );
+        }
+        drop(platform.platform);
+        let reopened = TempPlatform::open_with_tempdir(platform.tempdir, config);
+        assert!(!reopened
+            .state
+            .load()
+            .split_form_active_at_height(1)
+            .unwrap());
+        assert!(reopened
+            .state
+            .load()
+            .split_form_active_at_height(2)
+            .unwrap());
+        assert_eq!(
+            reopened.fetch_consensus_params(None, version).unwrap(),
+            Some(params)
+        );
     }
 
     /// The data contract block cache is promoted to the global cache by this handler, after
@@ -949,7 +1127,6 @@ mod tests {
                 &BlockInfo::default(),
                 Some(&transaction),
                 platform_version,
-                None,
             )
             .expect("expected to apply the enqueue operations");
         platform
@@ -960,6 +1137,41 @@ mod tests {
         let response =
             finalize_real_block(&platform, &app, 2, first_time + 1_000, Some(first_time))
                 .expect("finalize block");
+        assert!(response.propose_next_block_immediately);
+
+        // The emergency switch that stops transfers to Core is off: the next block signs
+        // nothing, so the transaction that still waits is no reason to hurry.
+        let running = PlatformState::clone(&platform.state.load());
+        let mut stopped = running.clone();
+        stopped.set_emergency_switch_status(
+            EmergencySwitch::StopTransfersToCore,
+            EmergencySwitchStatus::default()
+                .advance(3, 4, first_time + 1_000, platform_version)
+                .expect("advances"),
+        );
+        platform.state.store(Arc::new(stopped));
+        let response = finalize_real_block(
+            &platform,
+            &app,
+            3,
+            first_time + 2_000,
+            Some(first_time + 1_000),
+        )
+        .expect("finalize block");
+        assert!(!response.propose_next_block_immediately);
+
+        // Without the switch the same queue asks for the next block again.
+        let mut resumed = PlatformState::clone(&platform.state.load());
+        resumed.set_emergency_switch_statuses(Default::default());
+        platform.state.store(Arc::new(resumed));
+        let response = finalize_real_block(
+            &platform,
+            &app,
+            4,
+            first_time + 3_000,
+            Some(first_time + 2_000),
+        )
+        .expect("finalize block");
         assert!(response.propose_next_block_immediately);
     }
 
@@ -1268,5 +1480,1071 @@ mod tests {
         finalize_real_block(&platform, &app, 3, next_interval_time, Some(second_time))
             .expect("third block after the restart");
         assert_eq!(registered_checkpoint_heights(&platform), vec![3]);
+    }
+
+    mod state_transition_execution_proofs {
+        use super::*;
+        use crate::platform_types::platform_state::PlatformStateV0Methods;
+        use crate::platform_types::state_transition_execution_proofs::{
+            BlockProvingBudget, MAX_PROVED_BYTES_PER_BLOCK,
+        };
+        use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
+        use dapi_grpc::platform::v0::tenderdash_block_proof::BlockId as ProofBlockId;
+        use dpp::address_funds::PlatformAddress;
+        use dpp::dash_to_credits;
+        use dpp::data_contract::accessors::v0::DataContractV0Getters;
+        use dpp::data_contracts::SystemDataContract;
+        use dpp::identity::accessors::IdentityGettersV0;
+        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+        use dpp::identity::signer::Signer;
+        use dpp::identity::{
+            Identity, IdentityPublicKey, IdentityV0, KeyType, Purpose, SecurityLevel,
+        };
+        use dpp::platform_value::Value;
+        use dpp::prelude::Identifier;
+        use dpp::serialization::{PlatformDeserializableUntrusted, PlatformSerializable, Signable};
+        use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
+        use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
+        use dpp::state_transition::batch_transition::batched_transition::{
+            BatchedTransition, DocumentTransition,
+        };
+        use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
+        use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
+        use dpp::state_transition::batch_transition::document_create_transition::{
+            DocumentCreateTransition, DocumentCreateTransitionV0,
+        };
+        use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
+        use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
+        use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
+        use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
+        use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
+        use dpp::state_transition::proof_result::EntryState;
+        use dpp::state_transition::proof_result::StateTransitionProofResult;
+        use dpp::state_transition::proof_result::{StateEntry, StateKey};
+        use dpp::state_transition::split_form::RawStateTransition;
+        use dpp::state_transition::StateTransition;
+        use dpp::system_data_contracts::load_system_data_contract;
+        use dpp::util::hash::hash_single;
+        use dpp::version::mocks::v8_test::TEST_PLATFORM_V8;
+        use drive::drive::Drive;
+        use drive::verify::grovedb_proof_envelope::require_supported_grovedb_proof_envelope;
+        use drive_proof_verifier::block_proof::block_id_hash;
+        use rand::rngs::StdRng;
+        use rand::SeedableRng;
+        use simple_signer::signer::SimpleSigner;
+        use std::collections::BTreeMap;
+        use std::time::{Duration, Instant};
+
+        const FIRST_BLOCK_TIME_MS: u64 = 1_700_000_000_000;
+        const SECOND_BLOCK_TIME_MS: u64 = 1_700_000_003_000;
+        const TRANSFER_AMOUNT: u64 = 500_000;
+
+        /// The registration lease of a test's waiting client.
+        const LEASE: [u8; 16] = [7; 16];
+
+        fn lease_of(index: u64) -> [u8; 16] {
+            let mut lease = [0; 16];
+            lease[..8].copy_from_slice(&index.to_be_bytes());
+            lease
+        }
+
+        struct Sender {
+            identity: Identity,
+            signer: SimpleSigner,
+            transfer_key: IdentityPublicKey,
+        }
+
+        fn platform() -> TempPlatform<MockCoreRPCLike> {
+            let mut config = PlatformConfig::default_testnet();
+            config.testing_configs.block_commit_signature_verification = false;
+            TestPlatformBuilder::new()
+                .with_config(config)
+                .with_latest_protocol_version()
+                .build_with_mock_rpc()
+                .set_genesis_state()
+        }
+
+        /// An identity with a transfer key and a balance of one Dash, added to committed state.
+        fn sender(platform: &mut TempPlatform<MockCoreRPCLike>, seed: u64) -> Sender {
+            let platform_version = PlatformVersion::latest();
+            let credits = dash_to_credits!(1.0);
+            let mut rng = StdRng::seed_from_u64(seed);
+            let mut signer = SimpleSigner::default();
+
+            let (master_key, master_private_key) =
+                IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+                    0,
+                    &mut rng,
+                    platform_version,
+                )
+                .expect("expected a master key");
+            signer.add_identity_public_key(master_key.clone(), master_private_key);
+
+            let (transfer_key, transfer_private_key) =
+                IdentityPublicKey::random_key_with_known_attributes(
+                    1,
+                    &mut rng,
+                    Purpose::TRANSFER,
+                    SecurityLevel::CRITICAL,
+                    KeyType::ECDSA_SECP256K1,
+                    None,
+                    platform_version,
+                )
+                .expect("expected a transfer key");
+            signer.add_identity_public_key(transfer_key.clone(), transfer_private_key);
+
+            let identity: Identity = IdentityV0 {
+                id: Identifier::random_with_rng(&mut rng),
+                public_keys: BTreeMap::from([(0, master_key), (1, transfer_key.clone())]),
+                balance: credits,
+                revision: 0,
+            }
+            .into();
+
+            platform
+                .drive
+                .add_to_system_credits(credits, None, platform_version)
+                .expect("expected to add to system credits");
+            platform
+                .drive
+                .add_new_identity(
+                    identity.clone(),
+                    false,
+                    &BlockInfo::default(),
+                    true,
+                    None,
+                    platform_version,
+                )
+                .expect("expected to add the identity");
+
+            Sender {
+                identity,
+                signer,
+                transfer_key,
+            }
+        }
+
+        async fn transfer(sender: &Sender, recipient_id: Identifier, nonce: u64) -> Vec<u8> {
+            let transfer: IdentityCreditTransferTransition = IdentityCreditTransferTransitionV0 {
+                identity_id: sender.identity.id(),
+                recipient_id,
+                amount: TRANSFER_AMOUNT,
+                nonce,
+                user_fee_increase: 0,
+                signature_public_key_id: sender.transfer_key.id(),
+                signature: Default::default(),
+            }
+            .into();
+
+            let mut state_transition: StateTransition = transfer.into();
+            let data = state_transition
+                .signable_bytes()
+                .expect("expected signable bytes");
+            state_transition.set_signature(
+                sender
+                    .signer
+                    .sign(&sender.transfer_key, data.as_slice())
+                    .await
+                    .expect("expected to sign"),
+            );
+            state_transition
+                .serialize_to_bytes()
+                .expect("expected to serialize")
+        }
+
+        /// Runs a block that holds `raw_state_transitions` through `finalize_block` on `app`,
+        /// committing it into `platform` for real. The transitions are applied to the block's
+        /// transaction first, as processing the block's proposal would have.
+        fn finalize_real_block_with_state_transitions<'a>(
+            platform: &'a TempPlatform<MockCoreRPCLike>,
+            app: &FullAbciApplication<'a, MockCoreRPCLike>,
+            height: u64,
+            block_time_ms: u64,
+            previous_block_time_ms: Option<u64>,
+            raw_state_transitions: Vec<Vec<u8>>,
+        ) -> Vec<StateTransitionExecutionResult> {
+            app.start_transaction();
+
+            let platform_state = (**platform.state.load()).clone();
+            let platform_version = platform_state
+                .current_platform_version()
+                .expect("expected a platform version");
+            let quorum_hash: [u8; 32] = platform_state.current_validator_set_quorum_hash().into();
+
+            let results = {
+                let transaction_guard = app.transaction().read().unwrap();
+                let transaction = transaction_guard
+                    .as_ref()
+                    .expect("expected the block's transaction");
+                platform
+                    .platform
+                    .process_raw_state_transitions(
+                        &raw_state_transitions,
+                        &platform_state,
+                        &BlockInfo::default(),
+                        transaction,
+                        platform_version,
+                        false,
+                        None,
+                    )
+                    .expect("expected to process the state transitions")
+                    .into_execution_results()
+            };
+
+            app.block_execution_context
+                .write()
+                .unwrap()
+                .replace(block_execution_context(
+                    platform_state,
+                    height,
+                    block_time_ms,
+                    previous_block_time_ms,
+                ));
+
+            let mut request = finalize_block_request(
+                platform.config.abci.chain_id.clone(),
+                quorum_hash,
+                height,
+                block_time_ms,
+            );
+            request
+                .block
+                .as_mut()
+                .expect("expected the request to hold a block")
+                .data = Some(Data {
+                txs: raw_state_transitions,
+            });
+
+            finalize_block::<_, MockCoreRPCLike>(app, request).expect("the block must finalize");
+
+            results
+        }
+
+        fn committed_root(platform: &TempPlatform<MockCoreRPCLike>) -> [u8; 32] {
+            platform
+                .drive
+                .grove
+                .root_hash(None, &PlatformVersion::latest().drive.grove_version)
+                .unwrap()
+                .expect("expected a root hash")
+        }
+
+        /// The balances of the sender and the recipient of a credit transfer that `proof`
+        /// holds, and the root hash `proof` verifies against.
+        fn transfer_balances_in(raw_state_transition: &[u8], proof: &[u8]) -> ([u8; 32], u64, u64) {
+            let state_transition =
+                StateTransition::deserialize_from_bytes_untrusted(raw_state_transition)
+                    .expect("expected to deserialize the transfer");
+
+            let (root_hash, outcome) = Drive::verify_state_transition_was_executed_with_proof(
+                &state_transition,
+                &BlockInfo::default(),
+                proof,
+                &|_| Ok(None),
+                PlatformVersion::latest(),
+            )
+            .expect("expected the proof to verify");
+
+            let StateTransitionProofResult::VerifiedBalanceTransfer(sender, recipient) =
+                outcome.into_result()
+            else {
+                panic!("expected the balances of a credit transfer");
+            };
+
+            (
+                root_hash,
+                sender.balance.expect("expected the sender's balance"),
+                recipient.balance.expect("expected the recipient's balance"),
+            )
+        }
+
+        #[tokio::test]
+        async fn should_prove_the_state_before_and_after_the_block_of_a_registered_state_transition(
+        ) {
+            let mut platform = platform();
+            let alice = sender(&mut platform, 200);
+            let bob = sender(&mut platform, 201);
+            let carol = sender(&mut platform, 202);
+            let app = FullAbciApplication::new(&platform.platform);
+            let proofs = &platform.state_transition_execution_proofs;
+
+            // A first block, so that the block under test has a committed block before it
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            let registered = transfer(&alice, bob.identity.id(), 1).await;
+            let not_registered = transfer(&carol, bob.identity.id(), 1).await;
+            let registered_hash = hash_single(&registered);
+            let never_in_a_block = [9u8; 32];
+            proofs
+                .register(registered_hash, LEASE)
+                .expect("expected to register");
+            proofs
+                .register(never_in_a_block, LEASE)
+                .expect("expected to register");
+
+            let root_before_block = committed_root(&platform);
+
+            let results = finalize_real_block_with_state_transitions(
+                &platform,
+                &app,
+                2,
+                SECOND_BLOCK_TIME_MS,
+                Some(FIRST_BLOCK_TIME_MS),
+                vec![registered.clone(), not_registered.clone()],
+            );
+
+            let root_after_block = committed_root(&platform);
+            let StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } =
+                &results[0]
+            else {
+                panic!("expected the registered transfer to succeed");
+            };
+
+            let proof = proofs
+                .get(&registered_hash)
+                .expect("expected the registered transition to be proved");
+
+            // Each side names the block it is of
+            assert_eq!(proof.before.metadata.height, 1);
+            assert_eq!(proof.before.metadata.time_ms, FIRST_BLOCK_TIME_MS);
+            assert_eq!(proof.after.metadata.height, 2);
+            assert_eq!(proof.after.metadata.time_ms, SECOND_BLOCK_TIME_MS);
+
+            // Each side names its block by the hash a client derives from the id of that
+            // block: the hash it compares with a wait's transaction receipt, whose block
+            // proof carries the id as Tenderdash serves it. Every block here is finalized
+            // with the same id.
+            let finalized = finalize_block_request(String::new(), [0; 32], 2, 0)
+                .block_id
+                .expect("the finalize request names its block");
+            let parts = finalized
+                .part_set_header
+                .expect("the block id has its part set header");
+            let named_by_a_client = block_id_hash(&ProofBlockId {
+                hash: finalized.hash,
+                part_set_total: parts.total,
+                part_set_hash: parts.hash,
+                state_id: finalized.state_id,
+            })
+            .expect("the block id is hashed");
+            assert_eq!(proof.after.proof.block_id_hash, named_by_a_client);
+            assert_eq!(proof.before.proof.block_id_hash, named_by_a_client);
+
+            // And verifies against the state that block left
+            let (root_before, sender_before, recipient_before) =
+                transfer_balances_in(&registered, &proof.before.proof.grovedb_proof);
+            let (root_after, sender_after, recipient_after) =
+                transfer_balances_in(&registered, &proof.after.proof.grovedb_proof);
+            assert_eq!(root_before, root_before_block);
+            assert_eq!(root_after, root_after_block);
+
+            assert_eq!(
+                sender_after,
+                sender_before - TRANSFER_AMOUNT - fee_result.total_base_fee()
+            );
+            // The two proofs show what the block changed, not what one transition did: the
+            // recipient was also paid by the other transfer of the block
+            assert_eq!(recipient_after, recipient_before + 2 * TRANSFER_AMOUNT);
+
+            // A proved transition is no longer waiting, one that was not registered has no
+            // proof, and one that no block held is still waiting
+            assert!(!proofs.is_registered(&registered_hash));
+            assert_eq!(proofs.get(&hash_single(&not_registered)), None);
+            assert!(proofs.is_registered(&never_in_a_block));
+        }
+
+        /// A clock that starts at `start` and is `step` later every time it is read after.
+        fn stepping_clock(start: Instant, step: Duration) -> impl FnMut() -> Instant {
+            let mut reads = 0u32;
+            move || {
+                let now = start + step * reads;
+                reads += 1;
+                now
+            }
+        }
+
+        /// `count` transfers from `sender`, each registered, in the order of their nonces.
+        async fn registered_transfers(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            sender: &Sender,
+            recipient_id: Identifier,
+            count: u64,
+        ) -> Vec<Vec<u8>> {
+            let mut transfers = Vec::new();
+            for nonce in 1..=count {
+                let raw = transfer(sender, recipient_id, nonce).await;
+                platform
+                    .state_transition_execution_proofs
+                    .register(hash_single(&raw), lease_of(nonce))
+                    .expect("expected to register");
+                transfers.push(raw);
+            }
+            transfers
+        }
+
+        #[tokio::test]
+        async fn should_prove_every_registered_state_transition_of_a_block_while_its_budget_lasts()
+        {
+            let mut platform = platform();
+            let alice = sender(&mut platform, 220);
+            let bob = sender(&mut platform, 221);
+            let app = FullAbciApplication::new(&platform.platform);
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            let transfers = registered_transfers(&platform, &alice, bob.identity.id(), 40).await;
+
+            // The node's own budget, on a clock that stands still, so that the machine the
+            // test runs on does not decide how many are proved
+            let started = Instant::now();
+            let pending = platform.prove_registered_state_transitions_before_block_within(
+                &transfers,
+                BlockProvingBudget::NODE,
+                || started,
+            );
+            assert_eq!(pending.len(), transfers.len());
+
+            // Each proof counts twice against the block's bytes, and they all fit many times
+            let counted: usize = pending
+                .iter()
+                .map(|pending| 2 * pending.before_bytes())
+                .sum();
+            assert!(counted * 8 < MAX_PROVED_BYTES_PER_BLOCK, "{counted}");
+        }
+
+        #[tokio::test]
+        async fn should_stop_proving_the_registered_state_transitions_of_a_block_when_its_time_is_spent(
+        ) {
+            let mut platform = platform();
+            let alice = sender(&mut platform, 224);
+            let bob = sender(&mut platform, 225);
+            let app = FullAbciApplication::new(&platform.platform);
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            let transfers = registered_transfers(&platform, &alice, bob.identity.id(), 5).await;
+            let budget = BlockProvingBudget {
+                before: Duration::from_millis(3),
+                ..BlockProvingBudget::NODE
+            };
+
+            // The clock is read when the pass starts and before each transaction, a
+            // millisecond later each time: the third transaction is reached with the time
+            // spent, so the first two are proved, in block order
+            let pending = platform.prove_registered_state_transitions_before_block_within(
+                &transfers,
+                budget,
+                stepping_clock(Instant::now(), Duration::from_millis(1)),
+            );
+
+            assert_eq!(
+                pending
+                    .iter()
+                    .map(|pending| pending.hash())
+                    .collect::<Vec<_>>(),
+                transfers[..2].iter().map(hash_single).collect::<Vec<_>>()
+            );
+        }
+
+        #[tokio::test]
+        async fn should_spend_the_time_of_a_block_on_transactions_nobody_registered_too() {
+            let mut platform = platform();
+            let alice = sender(&mut platform, 226);
+            let bob = sender(&mut platform, 227);
+            let carol = sender(&mut platform, 228);
+            let app = FullAbciApplication::new(&platform.platform);
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            // Three transactions nobody waits for come before the registered one
+            let mut block = Vec::new();
+            for nonce in 1..=3 {
+                block.push(transfer(&carol, bob.identity.id(), nonce).await);
+            }
+            let registered = registered_transfers(&platform, &alice, bob.identity.id(), 1).await;
+            block.extend(registered);
+            let budget = |milliseconds| BlockProvingBudget {
+                before: Duration::from_millis(milliseconds),
+                ..BlockProvingBudget::NODE
+            };
+            let clock = || stepping_clock(Instant::now(), Duration::from_millis(1));
+
+            // Passing over each of them took the time there was: it is spent when the
+            // registered one is reached
+            assert!(platform
+                .prove_registered_state_transitions_before_block_within(&block, budget(4), clock())
+                .is_empty());
+            // With time left when it is reached, the registered one is proved
+            assert_eq!(
+                platform
+                    .prove_registered_state_transitions_before_block_within(
+                        &block,
+                        budget(5),
+                        clock()
+                    )
+                    .len(),
+                1
+            );
+        }
+
+        #[tokio::test]
+        async fn should_not_keep_the_proofs_of_a_block_past_its_bytes() {
+            let mut platform = platform();
+            let alice = sender(&mut platform, 232);
+            let bob = sender(&mut platform, 233);
+            let app = FullAbciApplication::new(&platform.platform);
+            let proofs = &platform.state_transition_execution_proofs;
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            let transfers = registered_transfers(&platform, &alice, bob.identity.id(), 3).await;
+            let started = Instant::now();
+            let prove_within = |bytes| {
+                platform.prove_registered_state_transitions_before_block_within(
+                    &transfers,
+                    BlockProvingBudget {
+                        bytes,
+                        ..BlockProvingBudget::NODE
+                    },
+                    || started,
+                )
+            };
+
+            // The transfers have the same sender and recipient, so their proofs are alike
+            let side = prove_within(usize::MAX)[0].before_bytes();
+
+            // Each counts as a pair, twice its bytes: two fit and the third does not
+            let two_pairs = 4 * side;
+            assert_eq!(prove_within(two_pairs).len(), 2);
+            assert_eq!(prove_within(two_pairs + 2 * side - 1).len(), 2);
+            assert_eq!(prove_within(two_pairs + 2 * side).len(), 3);
+
+            // Once the block is committed each pair is counted as it is, and one that does not
+            // fit in what is left is not kept: its transition stays registered for its client
+            let pending = prove_within(usize::MAX);
+            finalize_real_block(
+                &platform,
+                &app,
+                2,
+                SECOND_BLOCK_TIME_MS,
+                Some(FIRST_BLOCK_TIME_MS),
+            )
+            .expect("the second block must finalize");
+            platform.prove_registered_state_transitions_after_block_within(
+                pending,
+                2,
+                BlockProvingBudget {
+                    bytes: two_pairs + side,
+                    ..BlockProvingBudget::NODE
+                },
+                || started,
+            );
+
+            assert!(proofs.get(&hash_single(&transfers[0])).is_some());
+            assert!(proofs.get(&hash_single(&transfers[1])).is_some());
+            let not_kept = hash_single(&transfers[2]);
+            assert_eq!(proofs.get(&not_kept), None);
+            assert!(proofs.is_registered(&not_kept));
+        }
+
+        #[tokio::test]
+        async fn should_stop_proving_the_state_after_a_block_when_its_time_is_spent() {
+            let mut platform = platform();
+            let alice = sender(&mut platform, 234);
+            let bob = sender(&mut platform, 235);
+            let app = FullAbciApplication::new(&platform.platform);
+            let proofs = &platform.state_transition_execution_proofs;
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            let transfers = registered_transfers(&platform, &alice, bob.identity.id(), 3).await;
+            let started = Instant::now();
+            let pending = platform.prove_registered_state_transitions_before_block_within(
+                &transfers,
+                BlockProvingBudget::NODE,
+                || started,
+            );
+            assert_eq!(pending.len(), 3);
+            finalize_real_block(
+                &platform,
+                &app,
+                2,
+                SECOND_BLOCK_TIME_MS,
+                Some(FIRST_BLOCK_TIME_MS),
+            )
+            .expect("the second block must finalize");
+
+            // The clock is read when the pass starts and before each transition, a millisecond
+            // later each time: the second one is reached with the time spent
+            platform.prove_registered_state_transitions_after_block_within(
+                pending,
+                2,
+                BlockProvingBudget {
+                    after: Duration::from_millis(2),
+                    ..BlockProvingBudget::NODE
+                },
+                stepping_clock(Instant::now(), Duration::from_millis(1)),
+            );
+
+            // The first has its pair. The ones not reached have none, though the state before
+            // the block was proved for them, and stay registered for their clients
+            assert!(proofs.get(&hash_single(&transfers[0])).is_some());
+            for raw in &transfers[1..] {
+                let hash = hash_single(raw);
+                assert_eq!(proofs.get(&hash), None);
+                assert!(proofs.is_registered(&hash));
+            }
+        }
+
+        /// A registered batch of two items, which is decoded and not proved: the network's
+        /// version takes one item per batch, so no proof is made of a batch of several.
+        fn registered_batch_of_two_items(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            n: u8,
+        ) -> Vec<u8> {
+            let transitions = [n, n + 100]
+                .into_iter()
+                .map(|id| {
+                    BatchedTransition::Document(DocumentTransition::Create(
+                        DocumentCreateTransition::V0(DocumentCreateTransitionV0 {
+                            base: DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
+                                id: Identifier::from([id; 32]),
+                                identity_contract_nonce: u64::from(id),
+                                document_type_name: "preorder".to_string(),
+                                data_contract_id: SystemDataContract::DPNS.id(),
+                            }),
+                            entropy: [id; 32],
+                            data: BTreeMap::from([(
+                                "saltedDomainHash".to_string(),
+                                Value::Bytes32([id; 32]),
+                            )]),
+                            prefunded_voting_balance: None,
+                        }),
+                    ))
+                })
+                .collect();
+            let batch = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+                owner_id: Identifier::from([5; 32]),
+                transitions,
+                ..Default::default()
+            }));
+            let raw = batch.serialize_to_bytes().expect("expected to serialize");
+            platform
+                .state_transition_execution_proofs
+                .register(hash_single(&raw), lease_of(1_000 + u64::from(n)))
+                .expect("expected to register");
+            raw
+        }
+
+        #[tokio::test]
+        async fn should_spend_the_time_of_a_block_on_registered_state_transitions_of_other_kinds() {
+            let mut platform = platform();
+            let alice = sender(&mut platform, 240);
+            let bob = sender(&mut platform, 241);
+            let app = FullAbciApplication::new(&platform.platform);
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            let transfer = transfer(&alice, bob.identity.id(), 1).await;
+            platform
+                .state_transition_execution_proofs
+                .register(hash_single(&transfer), LEASE)
+                .expect("expected to register");
+
+            // Three registered batches of two items, each decoded to learn that it is not
+            // proved, come before the transfer
+            let mut block = (1..=3)
+                .map(|n| registered_batch_of_two_items(&platform, n))
+                .collect::<Vec<_>>();
+            block.push(transfer);
+            let budget = |milliseconds| BlockProvingBudget {
+                before: Duration::from_millis(milliseconds),
+                ..BlockProvingBudget::NODE
+            };
+            let clock = || stepping_clock(Instant::now(), Duration::from_millis(1));
+
+            // With time left after them, the transfer is proved
+            assert_eq!(
+                platform
+                    .prove_registered_state_transitions_before_block_within(
+                        &block,
+                        budget(5),
+                        clock()
+                    )
+                    .len(),
+                1
+            );
+            // Without, it is not even decoded
+            assert!(platform
+                .prove_registered_state_transitions_before_block_within(&block, budget(4), clock())
+                .is_empty());
+        }
+
+        #[tokio::test]
+        async fn should_not_prove_a_registered_state_transition_whose_proof_clients_cannot_read() {
+            let mut platform = platform();
+            let alice = sender(&mut platform, 230);
+            let bob = sender(&mut platform, 231);
+            let app = FullAbciApplication::new(&platform.platform);
+            let proofs = &platform.state_transition_execution_proofs;
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            let registered = transfer(&alice, bob.identity.id(), 1).await;
+            proofs
+                .register(hash_single(&registered), LEASE)
+                .expect("expected to register");
+
+            // The block before ran at protocol version 11, whose GroveDB proofs have an envelope
+            // clients refuse, and the network upgrades in the next block
+            let old_version = PlatformVersion::get(11).expect("expected protocol version 11");
+            let state_transition = StateTransition::deserialize_from_bytes_untrusted(&registered)
+                .expect("expected to deserialize the transfer");
+            let old_proof = platform
+                .drive
+                .prove_state_transition(&state_transition, None, old_version)
+                .expect("expected to prove")
+                .into_data()
+                .expect("expected a proof");
+            assert!(require_supported_grovedb_proof_envelope(&old_proof, "proof").is_err());
+
+            let mut platform_state = (**platform.state.load()).clone();
+            platform_state.set_current_protocol_version_in_consensus(11);
+            platform.state.store(Arc::new(platform_state));
+
+            let pending = platform.prove_registered_state_transitions_before_block(&[registered]);
+
+            // No side a client would refuse is made, so no pair is kept for it
+            assert!(pending.is_empty());
+        }
+
+        /// An unsigned batch of `creates` creates of DPNS preorders, registered: its proof
+        /// needs no signature, only the contract its items name.
+        fn registered_preorder_creates(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            creates: u8,
+        ) -> (StateTransition, Vec<u8>) {
+            let transitions = (1..=creates)
+                .map(|n| {
+                    BatchedTransition::Document(DocumentTransition::Create(
+                        DocumentCreateTransition::V0(DocumentCreateTransitionV0 {
+                            base: DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
+                                id: Identifier::from([n; 32]),
+                                identity_contract_nonce: u64::from(n),
+                                document_type_name: "preorder".to_string(),
+                                data_contract_id: SystemDataContract::DPNS.id(),
+                            }),
+                            entropy: [n; 32],
+                            data: BTreeMap::from([(
+                                "saltedDomainHash".to_string(),
+                                Value::Bytes32([n; 32]),
+                            )]),
+                            prefunded_voting_balance: None,
+                        }),
+                    ))
+                })
+                .collect();
+            let batch = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+                owner_id: Identifier::from([6; 32]),
+                transitions,
+                ..Default::default()
+            }));
+            let raw = batch.serialize_to_bytes().expect("expected to serialize");
+            platform
+                .state_transition_execution_proofs
+                .register(hash_single(&raw), lease_of(2_000 + u64::from(creates)))
+                .expect("expected to register");
+            (batch, raw)
+        }
+
+        #[tokio::test]
+        async fn should_prove_the_state_before_a_registered_state_transition_read_as_entries() {
+            let platform = platform();
+            let app = FullAbciApplication::new(&platform.platform);
+            let platform_version = PlatformVersion::latest();
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            let sender = PlatformAddress::P2pkh([7; 20]);
+            let recipient = PlatformAddress::P2pkh([8; 20]);
+            let transfer: StateTransition =
+                AddressFundsTransferTransition::V0(AddressFundsTransferTransitionV0 {
+                    inputs: BTreeMap::from([(sender, (1, 500))]),
+                    outputs: BTreeMap::from([(recipient, 500)]),
+                    ..Default::default()
+                })
+                .into();
+            let raw = transfer
+                .serialize_to_bytes()
+                .expect("expected to serialize");
+            platform
+                .state_transition_execution_proofs
+                .register(hash_single(&raw), lease_of(3_000))
+                .expect("expected to register");
+            let root_before_block = committed_root(&platform);
+
+            let pending = platform.prove_registered_state_transitions_before_block(&[raw]);
+            assert_eq!(pending.len(), 1);
+
+            // A client reads it as the state before the transfer: neither address holds
+            // anything yet
+            let (root_hash, outcome) = Drive::verify_state_transition_prior_state_with_proof(
+                &transfer,
+                &BlockInfo::default(),
+                pending[0].before_grovedb_proof(),
+                &|_| panic!("an address transfer names no contract"),
+                platform_version,
+                platform_version,
+            )
+            .expect("expected the proof to verify")
+            .expect("expected the transfer to be read");
+
+            assert_eq!(root_hash, root_before_block);
+            let StateTransitionProofResult::VerifiedStateEntries(entries) = outcome.into_result()
+            else {
+                panic!("expected entries");
+            };
+            assert_eq!(
+                entries,
+                vec![
+                    StateEntry {
+                        key: StateKey::AddressBalance { address: sender },
+                        state: EntryState::Absent,
+                    },
+                    StateEntry {
+                        key: StateKey::AddressBalance { address: recipient },
+                        state: EntryState::Absent,
+                    },
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn should_prove_the_state_before_a_registered_identity_update() {
+            let mut platform = platform();
+            let alice = sender(&mut platform, 238);
+            let app = FullAbciApplication::new(&platform.platform);
+            let platform_version = PlatformVersion::latest();
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            // An update that disables one of the identity's keys: its proof names that key
+            // and the revision, however many keys the identity holds
+            let update: StateTransition =
+                IdentityUpdateTransition::V0(IdentityUpdateTransitionV0 {
+                    identity_id: alice.identity.id(),
+                    revision: 1,
+                    disable_public_keys: vec![0],
+                    ..Default::default()
+                })
+                .into();
+            let raw = update.serialize_to_bytes().expect("expected to serialize");
+            platform
+                .state_transition_execution_proofs
+                .register(hash_single(&raw), lease_of(4_000))
+                .expect("expected to register");
+
+            let pending = platform.prove_registered_state_transitions_before_block(&[raw]);
+            assert_eq!(pending.len(), 1);
+
+            let (_, outcome) = Drive::verify_state_transition_prior_state_with_proof(
+                &update,
+                &BlockInfo::default(),
+                pending[0].before_grovedb_proof(),
+                &|_| panic!("an identity update names no contract"),
+                platform_version,
+                platform_version,
+            )
+            .expect("expected the proof to verify")
+            .expect("expected the update to be read");
+
+            // The owner's balance beside the entries: the revision and the key it disables
+            assert!(outcome.owner_balance().is_some());
+            let StateTransitionProofResult::VerifiedStateEntries(entries) = outcome.into_result()
+            else {
+                panic!("expected entries");
+            };
+            assert_eq!(entries.len(), 2);
+            assert!(entries
+                .iter()
+                .all(|entry| matches!(entry.state, EntryState::Value(_))));
+        }
+
+        #[test]
+        fn should_prove_the_state_before_a_registered_committed_split_update() {
+            let mut platform = platform();
+            let alice = sender(&mut platform, 238);
+            let app = FullAbciApplication::new(&platform.platform);
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None).unwrap();
+            let mut state = (**platform.state.load()).clone();
+            state.set_current_protocol_version_in_consensus(TEST_PLATFORM_V8.protocol_version);
+            platform.state.store(Arc::new(state));
+
+            let update = StateTransition::IdentityUpdate(
+                IdentityUpdateTransitionV0 {
+                    identity_id: alice.identity.id(),
+                    revision: 1,
+                    disable_public_keys: vec![0],
+                    signature: vec![7; 65].into(),
+                    ..Default::default()
+                }
+                .into(),
+            );
+            let raw = RawStateTransition::split(&update, None, &TEST_PLATFORM_V8).unwrap();
+            let hash = raw.id();
+            platform
+                .state_transition_execution_proofs
+                .register(hash, LEASE)
+                .unwrap();
+            let pending =
+                platform.prove_registered_state_transitions_before_block(&[raw.transaction]);
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].hash(), hash);
+            assert!(!pending[0].before_grovedb_proof().is_empty());
+        }
+
+        #[tokio::test]
+        async fn should_prove_the_state_before_a_registered_batch_of_one_item() {
+            let platform = platform();
+            let app = FullAbciApplication::new(&platform.platform);
+            let platform_version = PlatformVersion::latest();
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            let (batch, raw) = registered_preorder_creates(&platform, 1);
+            let root_before_block = committed_root(&platform);
+
+            let pending = platform.prove_registered_state_transitions_before_block(&[raw]);
+            assert_eq!(pending.len(), 1);
+
+            // A client reads it as the state before the create: no preorder yet, and an owner
+            // that does not exist yet has no balance
+            let dpns = Arc::new(
+                load_system_data_contract(SystemDataContract::DPNS, platform_version)
+                    .expect("expected the DPNS contract"),
+            );
+            let (root_hash, outcome) = Drive::verify_state_transition_prior_state_with_proof(
+                &batch,
+                &BlockInfo::default(),
+                pending[0].before_grovedb_proof(),
+                &|id| Ok((*id == dpns.id()).then(|| dpns.clone())),
+                platform_version,
+                platform_version,
+            )
+            .expect("expected the proof to verify")
+            .expect("expected the batch to be read");
+
+            assert_eq!(root_hash, root_before_block);
+            assert_eq!(outcome.owner_balance(), None);
+            let StateTransitionProofResult::VerifiedBatchFinalState(state) = outcome.into_result()
+            else {
+                panic!("expected the keys of a batch");
+            };
+            assert_eq!(state.items.len(), 1);
+            assert_eq!(state.items[0].entries.len(), 1);
+            assert_eq!(state.items[0].entries[0].state, EntryState::Absent);
+        }
+
+        #[tokio::test]
+        async fn should_not_prove_a_registered_batch_of_several_items_while_a_batch_takes_one() {
+            let platform = platform();
+            let app = FullAbciApplication::new(&platform.platform);
+            let platform_version = PlatformVersion::latest();
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            // The network's version takes one item per batch: a batch of several does not
+            // execute, and the prover makes no proof of one. The pair of such a batch is
+            // proved at a version that takes it, which
+            // `tests/atomic_batch_replay.rs` runs a block at
+            assert_eq!(
+                platform_version
+                    .system_limits
+                    .max_transitions_in_documents_batch,
+                1
+            );
+            let (batch, raw) = registered_preorder_creates(&platform, 2);
+            assert!(
+                !Drive::state_transition_proof_has_fixed_keys(&batch, platform_version)
+                    .expect("expected the prover to answer")
+            );
+
+            assert!(platform
+                .prove_registered_state_transitions_before_block(&[raw])
+                .is_empty());
+        }
+
+        #[tokio::test]
+        async fn should_not_prove_the_state_before_a_block_before_protocol_version_16() {
+            let mut platform = platform();
+            let alice = sender(&mut platform, 236);
+            let bob = sender(&mut platform, 237);
+            let app = FullAbciApplication::new(&platform.platform);
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            let (_, batch) = registered_preorder_creates(&platform, 1);
+            let mut block = registered_transfers(&platform, &alice, bob.identity.id(), 1).await;
+            block.push(batch);
+
+            // The node proves both kinds at the protocol version that introduces the proof
+            assert_eq!(
+                platform
+                    .prove_registered_state_transitions_before_block(&block)
+                    .len(),
+                2
+            );
+
+            let mut platform_state = (**platform.state.load()).clone();
+            platform_state.set_current_protocol_version_in_consensus(15);
+            platform.state.store(Arc::new(platform_state));
+
+            // And none of any kind before it
+            assert!(platform
+                .prove_registered_state_transitions_before_block(&block)
+                .is_empty());
+        }
+
+        #[tokio::test]
+        async fn should_not_prove_a_registered_state_transition_of_the_first_block() {
+            let mut platform = platform();
+            let alice = sender(&mut platform, 210);
+            let bob = sender(&mut platform, 211);
+            let app = FullAbciApplication::new(&platform.platform);
+            let proofs = &platform.state_transition_execution_proofs;
+
+            let registered = transfer(&alice, bob.identity.id(), 1).await;
+            let registered_hash = hash_single(&registered);
+            proofs
+                .register(registered_hash, LEASE)
+                .expect("expected to register");
+
+            // No block is committed before the first one, so no signed state exists to prove
+            // the state before it against
+            finalize_real_block_with_state_transitions(
+                &platform,
+                &app,
+                1,
+                FIRST_BLOCK_TIME_MS,
+                None,
+                vec![registered],
+            );
+
+            assert_eq!(proofs.get(&registered_hash), None);
+            assert!(proofs.is_registered(&registered_hash));
+        }
     }
 }

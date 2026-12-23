@@ -5,6 +5,7 @@
 use crate::common;
 
 use common::fresh_persister;
+use key_wallet::bip32::ChildIndex;
 use platform_wallet_storage::sqlite::migrations as mig;
 
 /// every embedded migration corresponds to a file in `migrations/`.
@@ -608,7 +609,11 @@ fn tc047_v013_drops_orphans_instead_of_aborting_the_rebuild() {
         .expect("re-enable foreign keys");
 
     // 4. The rebuild must complete rather than abort on the orphans.
-    mig::run(&mut conn).expect("migrate to latest despite the orphan rows");
+    // This fixture deliberately uses opaque record bytes; V014 preserves them.
+    mig::runner()
+        .set_target(refinery::Target::Version(14))
+        .run(&mut conn)
+        .expect("V014 must migrate despite the orphan rows");
 
     // 5. Both orphans are gone — the same outcome the declared cascade would
     //    have produced had enforcement been on when the wallet was deleted.
@@ -748,7 +753,7 @@ fn tc049_legacy_standard_row_with_bip32_blob_still_loads() {
     // The blob says BIP32; the column will say the pre-split `standard`.
     let entry = AccountRegistrationEntry {
         account_type: AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP32Account,
         },
         account_xpub: xpub,
@@ -833,7 +838,7 @@ fn tc050_legacy_standard_row_is_reconciled_by_the_reader_not_the_writer() {
     ).unwrap()).unwrap();
     let entry = AccountRegistrationEntry {
         account_type: AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         account_xpub: xpub,

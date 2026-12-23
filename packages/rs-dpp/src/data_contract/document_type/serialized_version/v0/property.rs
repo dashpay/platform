@@ -12,10 +12,14 @@ use crate::data_contract::document_type::{
     DocumentPropertyType, EncryptedFor, EncryptedForRecipient, EncryptionScheme, GeneratedFrom,
     GenerationParam, HashFunction, IdentityKeyReferenceRequirements, KeyIdReference,
     KeyReferenceIdentityProperty, StringPropertySizes, StringTransformation, SystemFunction,
+    TokenFunction,
 };
 use crate::ProtocolError;
+use bincode::enc::write::SizeWriter;
+use bincode::error::EncodeError;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use indexmap::IndexMap;
+use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use platform_value::Value;
 
 /// A property map, in order.
@@ -144,6 +148,13 @@ pub(super) struct StoredGeneratedFrom {
 pub(super) enum StoredSystemFunction {
     StringTransformation(StoredStringTransformation),
     Hash(HashFunction),
+    Token(StoredTokenFunction),
+}
+
+/// [`TokenFunction`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
+pub(super) enum StoredTokenFunction {
+    Decimals,
 }
 
 /// [`StringTransformation`].
@@ -155,6 +166,27 @@ pub(super) enum StoredStringTransformation {
     Lowercase,
     SnakeCase,
     Uppercase,
+}
+
+/// Adds to `size` the bytes `properties` encode to as a stored property map
+/// ([`stored_properties`]), without building the map: its length, then each name as the map
+/// holds it and each property in its stored form, converted, measured and dropped in turn. A
+/// stored property map is written as that length and those entries in that order, so the
+/// bytes counted are the bytes the map encodes to, with one property converted at a time.
+pub(super) fn measure_stored_properties(
+    properties: &IndexMap<String, DocumentProperty>,
+    size: &mut SizeWriter,
+) -> Result<(), EncodeError> {
+    bincode::encode_into_writer(properties.len() as u64, &mut *size, PLATFORM_BINCODE_CONFIG)?;
+    for (name, property) in properties {
+        bincode::encode_into_writer(name, &mut *size, PLATFORM_BINCODE_CONFIG)?;
+        bincode::encode_into_writer(
+            StoredProperty::from(property),
+            &mut *size,
+            PLATFORM_BINCODE_CONFIG,
+        )?;
+    }
+    Ok(())
 }
 
 /// `properties` in order.
@@ -527,6 +559,9 @@ impl From<&GeneratedFrom> for StoredGeneratedFrom {
                     })
                 }
                 SystemFunction::Hash(hash) => StoredSystemFunction::Hash(*hash),
+                SystemFunction::Token(token) => StoredSystemFunction::Token(match token {
+                    TokenFunction::Decimals => StoredTokenFunction::Decimals,
+                }),
             },
             params: params
                 .iter()
@@ -556,6 +591,9 @@ impl From<StoredGeneratedFrom> for GeneratedFrom {
                     })
                 }
                 StoredSystemFunction::Hash(hash) => SystemFunction::Hash(hash),
+                StoredSystemFunction::Token(token) => SystemFunction::Token(match token {
+                    StoredTokenFunction::Decimals => TokenFunction::Decimals,
+                }),
             },
             params: params.into_iter().map(GenerationParam::Property).collect(),
         }

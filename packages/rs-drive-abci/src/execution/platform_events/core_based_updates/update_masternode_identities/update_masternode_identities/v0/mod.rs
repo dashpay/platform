@@ -1,5 +1,7 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::payout_hash;
+use crate::platform_types::masternode::payout_address::MasternodePayout;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::rpc::core::CoreRPCLike;
@@ -14,9 +16,6 @@ use dpp::version::PlatformVersion;
 use drive::util::batch::DriveOperation::IdentityOperation;
 use drive::util::batch::IdentityOperationType::AddNewIdentity;
 
-use crate::platform_types::platform_state::PlatformStateV0Methods;
-
-use dpp::dashcore::hashes::Hash;
 use drive::grovedb::Transaction;
 use std::collections::BTreeMap;
 use tracing::Level;
@@ -109,7 +108,12 @@ where
             // masternode identities.
             for update in updated_mns.iter() {
                 let (pro_tx_hash, state_diff) = update;
-                if let Some(new_withdrawal_address) = state_diff.payout_address {
+                // Inert for every protocol version selecting this generation: the 20 bytes of
+                // a payout address are what Core's RPC client gave here before it gave the
+                // address.
+                if let Some(new_withdrawal_address) =
+                    payout_hash(state_diff.payout_address.as_ref())
+                {
                     let owner_identifier: [u8; 32] = pro_tx_hash.to_byte_array();
                     self.update_owner_withdrawal_address(
                         owner_identifier,
@@ -136,7 +140,14 @@ where
                     self.update_operator_identity(
                         pro_tx_hash,
                         state_diff.pub_key_operator.as_ref(),
-                        state_diff.operator_payout_address,
+                        state_diff
+                            .operator_payout_address
+                            .as_ref()
+                            // Inert for every protocol version selecting this generation: arm 0 of
+                            // the update_operator_identity dispatcher takes the 20 bytes back out.
+                            .map(|payout| {
+                                payout_hash(payout.as_ref()).map(MasternodePayout::P2pkh)
+                            }),
                         state_diff.platform_node_id,
                         platform_state,
                         transaction,
@@ -157,14 +168,12 @@ where
             }
         }
 
-        let previous_fee_versions = platform_state.map(|state| state.previous_fee_versions());
         self.drive.apply_drive_operations(
             drive_operations,
             true,
             block_info,
             Some(transaction),
             platform_version,
-            previous_fee_versions,
         )?;
 
         let height = block_info.height;

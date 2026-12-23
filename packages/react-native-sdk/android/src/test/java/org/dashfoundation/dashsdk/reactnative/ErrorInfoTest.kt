@@ -1,0 +1,322 @@
+package org.dashfoundation.dashsdk.reactnative
+
+import java.security.GeneralSecurityException
+import java.security.InvalidKeyException
+import org.dashfoundation.dashsdk.batch.BatchError
+import org.dashfoundation.dashsdk.batch.BatchException
+import org.dashfoundation.dashsdk.batch.BatchIntent
+import org.dashfoundation.dashsdk.batch.BatchRefusal
+import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.ffi.DashSDKException
+import org.dashfoundation.dashsdk.security.DeviceLockState
+import org.dashfoundation.dashsdk.security.KeySecurityPolicyUnavailableException
+import org.dashfoundation.dashsdk.security.KeystoreDeviceLockedException
+import org.dashfoundation.dashsdk.wallet.WalletCreateRollbackException
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ErrorInfoTest {
+
+    /**
+     * A wallet code crosses as Rust numbers it, with Rust's delivery class
+     * and retry, and the SDK's text for people (which for code 18 adds its
+     * own warning to Rust's message).
+     */
+    @Test
+    fun shouldPassAWalletErrorOnAsRustReportedIt() {
+        val maybeSent = wallet(18, "spend unconfirmed", delivery = MAYBE_SENT, retryable = false)
+        assertEquals(
+            ErrorInfo("wallet", 18, null, null, "maybeSent", false, maybeSent.userMessage),
+            ErrorInfo.of(maybeSent),
+        )
+        assertTrue(maybeSent.userMessage.startsWith("spend unconfirmed"))
+
+        val notSent = wallet(85, "tip pending", delivery = NOT_SENT, retryable = true)
+        assertEquals(ErrorInfo("wallet", 85, null, null, "notSent", true, "tip pending"), ErrorInfo.of(notSent))
+
+        val lockHeld = wallet(20, "lock held", delivery = LOCK_HELD, retryable = false)
+        assertEquals("lockHeld", ErrorInfo.of(lockHeld).delivery)
+
+        val unclassified = wallet(6, "operation failed", delivery = UNKNOWN, retryable = false)
+        assertEquals(
+            ErrorInfo("wallet", 6, null, null, null, false, "operation failed"),
+            ErrorInfo.of(unclassified),
+        )
+
+        // Wallet codes 7 and 8 map to the SDK's top-level NotFound; the code
+        // still crosses as the wallet's.
+        assertEquals("wallet" to 7, ErrorInfo.of(wallet(7, "no identity", UNKNOWN, false)).let { it.domain to it.code })
+    }
+
+    /**
+     * A `lockHeld` failure crosses with the outpoint of the lock it holds, as
+     * the SDK error names it, its txid in the display order of `outPointHex`.
+     */
+    @Test
+    fun shouldPassTheHeldAssetLockOnWithALockHeldDelivery() {
+        val txid = ByteArray(32) { it.toByte() }
+        val raw = txid + byteArrayOf(1, 0, 0, 0)
+        val held = DashSdkError.fromNative(
+            DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 20, "lock held", 0, 0, LOCK_HELD, false, raw),
+        )
+
+        val info = ErrorInfo.of(held)
+
+        assertEquals("lockHeld", info.delivery)
+        assertEquals(
+            mapOf(
+                "txid" to Marshal.hex(txid.reversedArray()),
+                "vout" to 1.0,
+                "outPointHex" to "${Marshal.hex(txid.reversedArray())}:1",
+            ),
+            info.heldAssetLock,
+        )
+        assertEquals(info.heldAssetLock, info.toMap()["heldAssetLock"])
+        val maybeSent = ErrorInfo.of(wallet(18, "spend unconfirmed", MAYBE_SENT, false))
+        assertNull(maybeSent.heldAssetLock)
+        assertTrue(maybeSent.toMap().containsKey("heldAssetLock"))
+    }
+
+    /** An rs-sdk-ffi code crosses as it is, with the retry the SDK states for its type. */
+    @Test
+    fun shouldPassAnSdkErrorOnAsTheSdkReportedIt() {
+        val network = DashSdkError.fromNative(DashSDKException(3, "unreachable"))
+        assertEquals(
+            ErrorInfo("sdk", 3, null, null, null, network.isRetryable, "unreachable"),
+            ErrorInfo.of(network),
+        )
+        val internal = DashSdkError.fromNative(DashSDKException(99, "internal"))
+        assertEquals(ErrorInfo("sdk", 99, null, null, null, false, "internal"), ErrorInfo.of(internal))
+    }
+
+    /** A consensus rejection crosses with its code and family, from either Rust enum. */
+    @Test
+    fun shouldPassTheConsensusRejectionOn() {
+        val families = mapOf(1 to "basic", 2 to "signature", 3 to "fee", 4 to "state", 9 to "unknown")
+        for ((kind, name) in families) {
+            val sdk = DashSdkError.fromNative(DashSDKException(5, "refused", 40722, kind))
+            val info = ErrorInfo.of(sdk)
+            assertEquals(40722, info.consensusCode)
+            assertEquals(name, info.consensusKind)
+        }
+        val walletRefusal = DashSdkError.fromNative(
+            DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 6, "refused", 10411, 2, NOT_SENT, false),
+        )
+        assertEquals(
+            ErrorInfo("wallet", 6, 10411, "signature", "notSent", false, "refused"),
+            ErrorInfo.of(walletRefusal),
+        )
+    }
+
+    /**
+     * A native exception the SDK did not map (the manager's constructor
+     * throws a native refusal as it is) goes through the SDK's own mapping
+     * first.
+     */
+    @Test
+    fun shouldMapANativeExceptionThroughTheSdk() {
+        val refusal = "another SPV client already serves this SDK's quorum keys"
+        val raw = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 2, refusal)
+        assertEquals(ErrorInfo("wallet", 2, null, null, null, false, refusal), ErrorInfo.of(raw))
+    }
+
+    /** An error the Kotlin SDK raised itself keeps its family's domain and has no code. */
+    @Test
+    fun shouldReportAnErrorTheKotlinSdkRaisedWithoutACode() {
+        assertEquals(
+            ErrorInfo("sdk", null, null, null, null, false, "Unknown shielded tip recipient change 9"),
+            ErrorInfo.of(DashSdkError.SerializationError("Unknown shielded tip recipient change 9")),
+        )
+        val walletRaised = DashSdkError.PlatformWallet.WalletOperation("decoded nothing")
+        assertEquals(
+            ErrorInfo("wallet", null, null, null, null, false, "decoded nothing"),
+            ErrorInfo.of(walletRaised),
+        )
+    }
+
+    @Test
+    fun shouldReportKeystoreErrorsInTheKeystoreDomain() {
+        val locked = KeystoreDeviceLockedException("master", "createWallet", DeviceLockState(true, true))
+        assertEquals(
+            ErrorInfo("keystore", null, null, null, null, false, locked.message.orEmpty()),
+            ErrorInfo.of(locked),
+        )
+        val unavailable = KeySecurityPolicyUnavailableException("no secure lock screen")
+        assertEquals(
+            ErrorInfo("keystore", null, null, null, null, false, "no secure lock screen"),
+            ErrorInfo.of(unavailable),
+        )
+        // Any other failure of the secret store, as the SDK rethrows a
+        // mnemonic store failure as it is (the Keystore's own exceptions,
+        // UserNotAuthenticatedException among them, are InvalidKeyExceptions).
+        assertEquals(
+            ErrorInfo("keystore", null, null, null, null, false, "key not authenticated"),
+            ErrorInfo.of(InvalidKeyException("key not authenticated")),
+        )
+        assertEquals("keystore", ErrorInfo.of(GeneralSecurityException("AEADBadTagException")).domain)
+    }
+
+    /**
+     * A create whose rollback also failed crosses with the fields of the
+     * failure it wraps and its own message, which says what was left behind.
+     */
+    @Test
+    fun shouldReportAFailedRollbackWithTheFailureItWraps() {
+        val storeFailed = KeystoreDeviceLockedException("master", "encrypt", DeviceLockState(true, true))
+        val rollback = WalletCreateRollbackException(
+            walletId = ByteArray(32),
+            mnemonicStored = true,
+            mnemonic = null,
+            message = "createWallet failed and its rollback could not delete the persisted rows for wallet 00",
+            cause = storeFailed,
+        )
+        assertEquals(
+            ErrorInfo("keystore", null, null, null, null, false, rollback.message.orEmpty()),
+            ErrorInfo.of(rollback),
+        )
+
+        val walletFailed = wallet(98, "not found", UNKNOWN, false)
+        val nativeRollback = WalletCreateRollbackException(ByteArray(32), true, null, "rows survive", walletFailed)
+        assertEquals(ErrorInfo("wallet", 98, null, null, null, false, "rows survive"), ErrorInfo.of(nativeRollback))
+    }
+
+    /** An SDK precondition and the glue's own refusals are bridge errors, never retryable. */
+    @Test
+    fun shouldReportPreconditionsAndTheGluesRefusalsInTheBridgeDomain() {
+        assertEquals(
+            ErrorInfo("bridge", null, null, null, null, false, "amount must be positive, got 0"),
+            ErrorInfo.of(IllegalArgumentException("amount must be positive, got 0")),
+        )
+        assertEquals(
+            ErrorInfo("bridge", null, null, null, null, false, "Unknown manager id 'x'"),
+            ErrorInfo.of(BridgeException("Unknown manager id 'x'")),
+        )
+        assertEquals("java.lang.IllegalStateException", ErrorInfo.of(IllegalStateException()).message)
+    }
+
+    /** Only an exception's message crosses: a failed create's rollback can hold the mnemonic in a field. */
+    @Test
+    fun shouldNeverPassAnExceptionsFieldsOn() {
+        val mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+        val rollback = WalletCreateRollbackException(
+            walletId = ByteArray(32),
+            mnemonicStored = false,
+            mnemonic = mnemonic,
+            message = "createWallet failed and its rollback could not delete the persisted rows",
+            cause = IllegalStateException("room"),
+        )
+        val map = ErrorInfo.of(rollback).toMap()
+        assertEquals(
+            setOf(
+                "domain", "code", "consensusCode", "consensusKind", "delivery", "heldAssetLock", "retryable", "message",
+                "batchIntent", "batchMayStillExecute",
+            ),
+            map.keys,
+        )
+        assertFalse(map.values.any { it.toString().contains("abandon") })
+        assertEquals("bridge", map["domain"])
+        assertEquals(rollback.message, map["message"])
+    }
+
+    // ── Batch errors ───────────────────────────────────────────────────
+
+    private val intentId = "ab".repeat(32)
+    private val unresolved = BatchIntent(
+        intentId = intentId,
+        attempts = listOf(BatchIntent.Attempt(intentId, "split")),
+        state = BatchIntent.State.Unresolved,
+    )
+
+    /** `BatchException`'s constructor is internal to the Kotlin SDK; the module only ever receives one. */
+    private fun batchException(error: BatchError, underlying: DashSdkError): BatchException =
+        BatchException::class.java
+            .getDeclaredConstructor(BatchError::class.java, DashSdkError::class.java, String::class.java)
+            .newInstance(error, underlying, null)
+
+    /**
+     * A batch that may still execute crosses with its signed record and the
+     * SDK's verdict beside the fields of the error it wraps, so a host never
+     * signs it again.
+     */
+    @Test
+    fun shouldPassAFailedBatchOnWithItsSignedRecordAndWhetherItMayStillExecute() {
+        val underlying = wallet(6, "timeout", delivery = UNKNOWN, retryable = false)
+        val failure = batchException(BatchError.FailedAfterSigning("timeout", unresolved), underlying)
+
+        val info = ErrorInfo.of(failure)
+
+        assertEquals(
+            ErrorInfo(
+                "wallet", 6, null, null, null, false, "timeout",
+                batchIntent = BatchMarshal.intent(unresolved),
+                batchMayStillExecute = true,
+            ),
+            info,
+        )
+        assertEquals(true, info.toMap()["batchMayStillExecute"])
+        assertEquals(intentId, (info.toMap()["batchIntent"] as Map<*, *>)["intentId"])
+    }
+
+    /**
+     * Without a record the verdict still crosses: an outcome the SDK could
+     * not read, and a wrapped `maybeSent` error, may still execute.
+     */
+    @Test
+    fun shouldSayABatchWithoutARecordMayStillExecuteWhenTheSdkSaysSo() {
+        val unreadable = ErrorInfo.of(
+            batchException(BatchError.UnreadableOutcome("bad"), wallet(6, "bad", UNKNOWN, false)),
+        )
+        assertNull(unreadable.batchIntent)
+        assertEquals(true, unreadable.batchMayStillExecute)
+
+        val maybeSent = ErrorInfo.of(
+            batchException(BatchError.SdkError("lost"), wallet(6, "lost", MAYBE_SENT, false)),
+        )
+        assertEquals("maybeSent", maybeSent.delivery)
+        assertEquals(true, maybeSent.batchMayStillExecute)
+    }
+
+    /** A refusal a receipt settled cannot execute again; the record says so and the verdict is `false`. */
+    @Test
+    fun shouldSayASettledRefusalCannotExecute() {
+        val receipt = VerifiedTransactionReceipt(42uL, 40722u, 1200)
+        val settled = unresolved.copy(state = BatchIntent.State.Included(intentId, receipt))
+        val refusal = BatchRefusal(receipt, true, BatchRefusal.Hints(40722u, "state", "refused", 1u))
+        val underlying = DashSdkError.fromNative(
+            DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 6, "refused", 40722, 4, NOT_SENT, false),
+        )
+
+        val info = ErrorInfo.of(batchException(BatchError.Refused(refusal, settled), underlying))
+
+        assertEquals(false, info.batchMayStillExecute)
+        assertEquals(false, info.batchIntent?.get("mayStillExecute"))
+        assertEquals(40722, info.consensusCode)
+    }
+
+    /** Every other error says nothing about a batch. */
+    @Test
+    fun shouldLeaveTheBatchFieldsNullForAnyOtherError() {
+        val info = ErrorInfo.of(wallet(18, "spend unconfirmed", MAYBE_SENT, false))
+        assertNull(info.batchIntent)
+        assertNull(info.batchMayStillExecute)
+        assertTrue(info.toMap().containsKey("batchIntent"))
+        assertTrue(info.toMap().containsKey("batchMayStillExecute"))
+    }
+
+    private fun wallet(code: Int, message: String, delivery: Int, retryable: Boolean): DashSdkError =
+        DashSdkError.fromNative(
+            DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + code, message, 0, 0, delivery, retryable),
+        )
+
+    private companion object {
+        // `PlatformWalletFFIPaymentDelivery` discriminants.
+        const val NOT_SENT = 1
+        const val MAYBE_SENT = 2
+        const val LOCK_HELD = 3
+        const val UNKNOWN = 4
+    }
+}

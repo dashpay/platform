@@ -13,6 +13,7 @@ mod tests {
     use dpp::consensus::state::state_error::StateError;
     use dpp::consensus::ConsensusError;
     use dpp::identity::core_script::CoreScript;
+    use dpp::serialization::PlatformSerializable;
     use dpp::shielded::SerializedAction;
     use dpp::state_transition::shielded_withdrawal_transition::v0::ShieldedWithdrawalTransitionV0;
     use dpp::state_transition::shielded_withdrawal_transition::ShieldedWithdrawalTransition;
@@ -33,9 +34,21 @@ mod tests {
     /// cost), sourced from the canonical `dpp::shielded::compute_shielded_withdrawal_fee` (against
     /// `PlatformVersion::latest()`, which is what every test in this module uses) so the test
     /// fixtures track the fee constants and can never go stale relative to the consensus fee gate.
-    fn withdrawal_fee(num_actions: usize) -> u64 {
-        dpp::shielded::compute_shielded_withdrawal_fee(num_actions, PlatformVersion::latest())
-            .expect("withdrawal fee computation")
+    fn withdrawal_fee(num_actions: usize, reserve: u64) -> u64 {
+        let pv = PlatformVersion::latest();
+        let flat = dpp::shielded::compute_shielded_withdrawal_fee(num_actions, pv).unwrap();
+        let st = create_shielded_withdrawal_transition(
+            vec![create_dummy_serialized_action(); num_actions],
+            reserve + flat,
+            [42; 32],
+            vec![0; 100],
+            [0; 64],
+            1,
+            Pooling::Never,
+            create_output_script(),
+        );
+        flat + st.serialize_to_bytes().unwrap().len() as u64
+            * pv.fee_version.archive.transaction_credit_per_byte
     }
 
     /// Builds a `ShieldedWithdrawalTransition` state transition.
@@ -74,11 +87,9 @@ mod tests {
         // (anchor/nullifier/proof) reach the stage they intend to exercise instead of short-circuiting
         // on InsufficientShieldedFeeError, and stays correct if the fee constants change.
         let platform_version = PlatformVersion::latest();
-        let fee = dpp::shielded::compute_shielded_withdrawal_fee(1, platform_version)
-            .expect("fee computation should not overflow");
         let core_fee = dpp::withdrawal::core_fee_in_credits(1).expect("core fee");
-        let unshielding_amount =
-            fee + platform_version.system_limits.min_withdrawal_amount + core_fee;
+        let reserve = platform_version.system_limits.min_withdrawal_amount + core_fee;
+        let unshielding_amount = reserve + withdrawal_fee(1, reserve);
         create_shielded_withdrawal_transition(
             vec![create_dummy_serialized_action()],
             unshielding_amount,
@@ -142,7 +153,7 @@ mod tests {
                 // Any valid positive amount: this test asserts a structure-validation error
                 // (ShieldedTooManyActionsError) that fires before the fee gate. Sourced from the
                 // canonical fee fn so it carries no stale literal.
-                unshielding_amount: withdrawal_fee(1),
+                unshielding_amount: withdrawal_fee(1, 0),
                 anchor: [42u8; 32],
                 proof: vec![0u8; 100],
                 binding_signature: [0u8; 64],
@@ -360,6 +371,87 @@ mod tests {
                 [StateTransitionExecutionResult::UnpaidConsensusError(
                     ConsensusError::StateError(StateError::InvalidShieldedProofError(_))
                 )]
+            );
+        }
+    }
+
+    // ==========================================
+    // LARGE WITHDRAWAL TOTAL CREDITS (LargeWithdrawalTotalCreditsTooLowError)
+    // ==========================================
+
+    mod large_withdrawal_total_credits {
+        use super::*;
+        use crate::execution::validation::state_transition::state_transitions::test_helpers::raise_total_credits_to_large_withdrawal_minimum;
+        use crate::test::helpers::state_mutation_guard::check_tx_at_all_levels;
+        use dpp::dash_to_credits;
+        use dpp::serialization::PlatformSerializable;
+
+        /// A shielded withdrawal that reserves `amount` for Core, with a dummy proof: check tx
+        /// builds its action before it verifies the proof.
+        fn withdrawal_reserving(amount: u64) -> Vec<u8> {
+            create_shielded_withdrawal_transition(
+                vec![create_dummy_serialized_action()],
+                amount + withdrawal_fee(1, amount),
+                [42u8; 32],
+                vec![0u8; 100],
+                [0u8; 64],
+                1,
+                Pooling::Never,
+                create_output_script(),
+            )
+            .serialize_to_bytes()
+            .expect("should serialize transition")
+        }
+
+        /// The first error check tx gives `withdrawal` on arrival.
+        fn first_time_check_error(
+            platform: &crate::test::helpers::setup::TempPlatform<crate::rpc::core::MockCoreRPCLike>,
+            withdrawal: &[u8],
+        ) -> ConsensusError {
+            let (_, result) = check_tx_at_all_levels(platform, withdrawal)
+                .into_iter()
+                .next()
+                .expect("expected the first time check");
+            result
+                .expect("expected check tx to run")
+                .errors
+                .into_iter()
+                .next()
+                .expect("expected an error")
+        }
+
+        /// A shielded withdrawal above the floor of the Core-anchored limit (1500 Dash) is
+        /// refused while Platform holds less than 50,000 Dash of credits. At 50,000 Dash, and
+        /// at 1500 Dash whatever Platform holds, check tx goes on to the proof.
+        #[test]
+        fn should_refuse_a_shielded_withdrawal_above_1500_dash_until_platform_holds_50000_dash() {
+            let platform = setup_platform();
+            insert_dummy_encrypted_notes(&platform, 250);
+            insert_anchor_into_state(&platform, &[42u8; 32]);
+            set_pool_total_balance(&platform, dash_to_credits!(5000));
+
+            let amount = dash_to_credits!(1500) + 1;
+            let withdrawal = withdrawal_reserving(amount);
+
+            raise_total_credits_to_large_withdrawal_minimum(&platform, 1);
+            assert_matches!(
+                first_time_check_error(&platform, &withdrawal),
+                ConsensusError::StateError(
+                    StateError::LargeWithdrawalTotalCreditsTooLowError(error)
+                ) if error.amount() == amount
+                    && error.largest_unconditional_amount() == dash_to_credits!(1500)
+                    && error.total_credits() == dash_to_credits!(50000) - 1
+                    && error.min_total_credits() == dash_to_credits!(50000)
+            );
+            assert_matches!(
+                first_time_check_error(&platform, &withdrawal_reserving(dash_to_credits!(1500))),
+                ConsensusError::StateError(StateError::InvalidShieldedProofError(_))
+            );
+
+            raise_total_credits_to_large_withdrawal_minimum(&platform, 0);
+            assert_matches!(
+                first_time_check_error(&platform, &withdrawal),
+                ConsensusError::StateError(StateError::InvalidShieldedProofError(_))
             );
         }
     }
@@ -764,7 +856,7 @@ mod tests {
                 // unshielding_amount is not load-bearing here: the bad 100-byte encrypted note fails
                 // basic structure validation, which runs before the fee gate. Sourced from the
                 // canonical fee fn so it carries no stale literal.
-                withdrawal_fee(1),
+                withdrawal_fee(1, 0),
                 anchor,
                 vec![0u8; 100],
                 [0u8; 64],
@@ -1128,11 +1220,9 @@ mod tests {
             // withdrawal-document storage cost) + the min_withdrawal_amount floor for the net, so the
             // gross clears the fee gate and the flow reaches the (earlier) proof-verification stage
             // this test exercises rather than short-circuiting on InsufficientShieldedFeeError.
-            let fee = dpp::shielded::compute_shielded_withdrawal_fee(2, platform_version)
-                .expect("fee computation should not overflow");
             let core_fee = dpp::withdrawal::core_fee_in_credits(1).expect("core fee");
-            let unshielding_amount =
-                fee + platform_version.system_limits.min_withdrawal_amount + core_fee;
+            let reserve = platform_version.system_limits.min_withdrawal_amount + core_fee;
+            let unshielding_amount = reserve + withdrawal_fee(2, reserve);
 
             let transition = create_shielded_withdrawal_transition(
                 vec![action1, action2], // Both have nullifier [1u8; 32]
@@ -1843,7 +1933,7 @@ mod tests {
                 .expect("fee computation should not overflow");
             assert_eq!(
                 credits_before.total_credits_in_platform - credits_after.total_credits_in_platform,
-                unshielding_amount - fee,
+                unshielding_amount - fee - fee_results[0].archive_fee,
                 "system credits must drop by exactly the net withdrawn to Core (amount - fee)"
             );
         }

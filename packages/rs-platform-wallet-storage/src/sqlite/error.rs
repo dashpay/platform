@@ -97,20 +97,6 @@ pub enum WalletStorageError {
         source: std::io::Error,
     },
 
-    /// A database ancestor is writable without the sticky bit or is owned by
-    /// neither the current user nor root, allowing replacement despite `0600`.
-    ///
-    /// Names the offending ancestor rather than the database's own parent: the
-    /// walk runs to `/`, and a nine-component path leaves the user nothing to
-    /// act on otherwise.
-    #[error("{}", crate::parent_permissions::insecure_ancestor_message("database", .ancestor, .reason))]
-    InsecureParentDir {
-        /// The ancestor that was refused, not the database's parent.
-        ancestor: PathBuf,
-        /// Which of the two conditions fired; they need different remediations.
-        reason: crate::parent_permissions::InsecureAncestor,
-    },
-
     /// `delete_wallet` (or another wallet-id-keyed operation) was
     /// called with an id that has no matching `wallets` row.
     #[error("wallet not found: {}", hex::encode(wallet_id))]
@@ -177,10 +163,30 @@ pub enum WalletStorageError {
         source: bincode::error::DecodeError,
     },
 
+    /// A changeset names, for a `P2pqkh` address slot the store already
+    /// holds, another address than the stored one. A slot's address is
+    /// derived from the wallet's seed and never changes, so the entry was
+    /// derived from another seed or the row is corrupt; nothing of the
+    /// changeset is written.
+    #[error(
+        "the P2PQKH address stored at index {address_index} of platform payment account \
+         {account_index} is not the one the changeset names"
+    )]
+    P2pqkhAddressConflict {
+        account_index: u32,
+        address_index: u32,
+    },
+
     /// A typed-column decode failed (e.g. outpoint had the wrong
     /// length, or a column held a value the schema doesn't recognise).
     #[error("blob/column decode failed: {reason}")]
     BlobDecode { reason: &'static str },
+
+    /// A row's encoding stamp names a shape this build has no decoder for:
+    /// a corrupt stamp, or one a later build wrote. `column` is the stamp
+    /// column, `format` the value it held.
+    #[error("{column} holds encoding {format}, which this build cannot decode")]
+    UnknownBlobFormat { column: &'static str, format: i64 },
 
     /// A typed-column decode failed because an underlying
     /// `dashcore::hashes` deserialisation rejected the bytes.
@@ -418,6 +424,38 @@ pub enum WalletStorageError {
         blob_height: Option<u32>,
     },
 
+    /// An incoming transaction record reuses a stored txid with a body whose
+    /// txid-committed content differs (witness-only differences are not a
+    /// conflict); neither copy is trusted to replace the other.
+    #[error(
+        "transaction {txid} in wallet {} arrived with a body whose txid differs from the stored one",
+        hex::encode(wallet_id)
+    )]
+    TransactionBodyConflict {
+        wallet_id: [u8; 32],
+        txid: dashcore::Txid,
+    },
+
+    /// The `wallets.network` label is not one this build knows, so stored
+    /// scripts cannot be turned back into addresses.
+    #[error(
+        "wallet {} has unknown network label {label:?}",
+        hex::encode(wallet_id)
+    )]
+    UnknownWalletNetwork { wallet_id: [u8; 32], label: String },
+
+    /// A transaction's net amount (owned outputs minus owned inputs) does not
+    /// fit the `i64` the record stores.
+    #[error(
+        "net amount {value} of transaction {txid} in wallet {} does not fit i64",
+        hex::encode(wallet_id)
+    )]
+    NetAmountOverflow {
+        wallet_id: [u8; 32],
+        txid: dashcore::Txid,
+        value: i128,
+    },
+
     /// A blob exceeded the decode allocation cap (default 16 MiB).
     /// Separate from [`Self::BlobDecode`] so operators can distinguish an
     /// oversize blob from a structural decode failure.
@@ -604,10 +642,12 @@ pub enum WalletStorageError {
     /// `core_address_pool` says one, `core_utxos` another. The store cannot
     /// tell which account may re-issue the address, so it fails closed
     /// rather than letting one source silently win.
+    ///
+    /// The message names neither the address nor the accounts, since it is
+    /// logged; the fields carry them for a caller that has to repair the row.
     #[error(
-        "used address {address} resolves to different owning accounts \
-         (core_address_pool={pool_owner}, core_utxos={utxo_owner}) — neither is trusted, so \
-         repair whichever row is wrong before loading again"
+        "a used address resolves to different owning accounts in core_address_pool and \
+         core_utxos — neither is trusted, so repair whichever row is wrong before loading again"
     )]
     UsedAddressOwnerConflict {
         address: String,
@@ -715,7 +755,6 @@ impl WalletStorageError {
             | Self::SchemaVersionUnsupported { .. }
             | Self::AutoBackupDisabled { .. }
             | Self::AutoBackupDirUnwritable { .. }
-            | Self::InsecureParentDir { .. }
             | Self::WalletNotFound { .. }
             | Self::WalletIdMismatch { .. }
             | Self::LockPoisoned
@@ -726,6 +765,7 @@ impl WalletStorageError {
             | Self::BincodeEncode { .. }
             | Self::BincodeDecode { .. }
             | Self::BlobDecode { .. }
+            | Self::UnknownBlobFormat { .. }
             | Self::HashDecode { .. }
             | Self::ConsensusCodec { .. }
             | Self::AddressDecode { .. }
@@ -748,12 +788,16 @@ impl WalletStorageError {
             | Self::ProviderKeyAccountEntryMismatch
             | Self::ProviderKeyAccountConflict { .. }
             | Self::TypedPoolKeyConflict { .. }
+            | Self::P2pqkhAddressConflict { .. }
             | Self::AccountRecordInvalid { .. }
             | Self::MissingAccount { .. }
             | Self::AccountRejected { .. }
             | Self::AssetLockEntryMismatch { .. }
             | Self::AssetLockStatusMismatch { .. }
             | Self::CoreTransactionEntryMismatch { .. }
+            | Self::TransactionBodyConflict { .. }
+            | Self::UnknownWalletNetwork { .. }
+            | Self::NetAmountOverflow { .. }
             | Self::BlobTooLarge { .. }
             | Self::IntegerOverflow { .. }
             | Self::RehydrationPoolMismatch { .. }
@@ -799,6 +843,11 @@ impl WalletStorageError {
             // Typed re-mapping of an FK violation — same class as the raw
             // `ConstraintViolation` above, so it reports the same kind.
             Self::IdentityKeyWalletMismatch { .. } => PersistenceErrorKind::Constraint,
+            // History invariants checked in Rust on the write path: the incoming
+            // record contradicts stored history, so the data is wrong, not the engine.
+            Self::TransactionBodyConflict { .. } | Self::NetAmountOverflow { .. } => {
+                PersistenceErrorKind::Constraint
+            }
             // Refinery surfaces FK / constraint problems through rusqlite;
             // if that path leaks through here the typed variant lives in
             // `Self::Migration`, which we leave as `Fatal` since a
@@ -822,7 +871,6 @@ impl WalletStorageError {
             | Self::SchemaVersionUnsupported { .. }
             | Self::AutoBackupDisabled { .. }
             | Self::AutoBackupDirUnwritable { .. }
-            | Self::InsecureParentDir { .. }
             | Self::WalletNotFound { .. }
             | Self::WalletIdMismatch { .. }
             | Self::LockPoisoned
@@ -833,6 +881,7 @@ impl WalletStorageError {
             | Self::BincodeEncode { .. }
             | Self::BincodeDecode { .. }
             | Self::BlobDecode { .. }
+            | Self::UnknownBlobFormat { .. }
             | Self::HashDecode { .. }
             | Self::ConsensusCodec { .. }
             | Self::AddressDecode { .. }
@@ -852,12 +901,14 @@ impl WalletStorageError {
             | Self::ProviderKeyAccountEntryMismatch
             | Self::ProviderKeyAccountConflict { .. }
             | Self::TypedPoolKeyConflict { .. }
+            | Self::P2pqkhAddressConflict { .. }
             | Self::AccountRecordInvalid { .. }
             | Self::MissingAccount { .. }
             | Self::AccountRejected { .. }
             | Self::AssetLockEntryMismatch { .. }
             | Self::AssetLockStatusMismatch { .. }
             | Self::CoreTransactionEntryMismatch { .. }
+            | Self::UnknownWalletNetwork { .. }
             | Self::BlobTooLarge { .. }
             | Self::IntegerOverflow { .. }
             | Self::RehydrationPoolMismatch { .. }
@@ -900,7 +951,6 @@ impl WalletStorageError {
             Self::SchemaVersionUnsupported { .. } => "schema_version_unsupported",
             Self::AutoBackupDisabled { .. } => "auto_backup_disabled",
             Self::AutoBackupDirUnwritable { .. } => "auto_backup_dir_unwritable",
-            Self::InsecureParentDir { .. } => "insecure_parent_dir",
             Self::WalletNotFound { .. } => "wallet_not_found",
             Self::WalletIdMismatch { .. } => "wallet_id_mismatch",
             Self::LockPoisoned => "lock_poisoned",
@@ -911,6 +961,7 @@ impl WalletStorageError {
             Self::BincodeEncode { .. } => "bincode_encode",
             Self::BincodeDecode { .. } => "bincode_decode",
             Self::BlobDecode { .. } => "blob_decode",
+            Self::UnknownBlobFormat { .. } => "unknown_blob_format",
             Self::HashDecode { .. } => "hash_decode",
             Self::ConsensusCodec { .. } => "consensus_codec",
             Self::AddressDecode { .. } => "address_decode",
@@ -936,9 +987,13 @@ impl WalletStorageError {
             Self::ProviderKeyAccountEntryMismatch => "provider_key_account_entry_mismatch",
             Self::ProviderKeyAccountConflict { .. } => "provider_key_account_conflict",
             Self::TypedPoolKeyConflict { .. } => "typed_pool_key_conflict",
+            Self::P2pqkhAddressConflict { .. } => "p2pqkh_address_conflict",
             Self::AssetLockEntryMismatch { .. } => "asset_lock_entry_mismatch",
             Self::AssetLockStatusMismatch { .. } => "asset_lock_status_mismatch",
             Self::CoreTransactionEntryMismatch { .. } => "core_transaction_entry_mismatch",
+            Self::TransactionBodyConflict { .. } => "transaction_body_conflict",
+            Self::UnknownWalletNetwork { .. } => "unknown_wallet_network",
+            Self::NetAmountOverflow { .. } => "net_amount_overflow",
             Self::BlobTooLarge { .. } => "blob_too_large",
             Self::IntegerOverflow { .. } => "integer_overflow",
             Self::RehydrationPoolMismatch { .. } => "rehydration_pool_mismatch",

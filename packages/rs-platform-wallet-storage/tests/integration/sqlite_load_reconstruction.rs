@@ -7,14 +7,22 @@
 
 use crate::common;
 
+use std::sync::{Arc, Mutex};
+
 use common::{ensure_wallet_meta, fresh_persister, wid};
 use dash_sdk::platform::address_sync::AddressFunds;
+use dpp::identity::KeyType;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::PlatformP2PKHAddress;
 use platform_wallet::changeset::{
-    PlatformAddressBalanceEntry, PlatformAddressChangeSet, PlatformWalletChangeSet,
-    PlatformWalletPersistence,
+    AccountRegistrationEntry, CoreChangeSet, PersistenceError, PlatformAddressBalanceEntry,
+    PlatformAddressChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
-use platform_wallet_storage::WalletStorageError;
+use platform_wallet::wallet::{P2pqkhAddressBranch, P2pqkhAddressEntry};
+use platform_wallet_storage::{
+    LoadPolicy, SqlitePersister, SqlitePersisterConfig, WalletStorageError,
+};
+use rusqlite::hooks::{AuthAction, Authorization};
 
 fn entry(
     wallet_id: [u8; 32],
@@ -78,6 +86,304 @@ fn test_xpub() -> key_wallet::bip32::ExtendedPubKey {
     ).unwrap()).unwrap()
 }
 
+fn replace_snapshot_dataset(
+    conn: &rusqlite::Connection,
+    wallet: &[u8; 32],
+) -> rusqlite::Result<()> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let registration = AccountRegistrationEntry {
+        account_type: key_wallet::account::AccountType::PlatformPayment {
+            account: ChildIndex::new_const(8),
+            key_class: ChildIndex::ZERO,
+        },
+        account_xpub: test_xpub(),
+    };
+    let payload =
+        bincode::serde::encode_to_vec(&registration, bincode::config::standard()).unwrap();
+    tx.execute("UPDATE platform_address_sync SET sync_height = 200, sync_timestamp = 200, last_known_recent_block = 200 WHERE wallet_id = ?1", [wallet.as_slice()])?;
+    tx.execute("UPDATE platform_addresses SET account_index = 8, balance = 200, nonce = 2, as_of_height = 200 WHERE wallet_id = ?1", [wallet.as_slice()])?;
+    tx.execute("UPDATE account_registrations SET account_index = 8, account_xpub_bytes = ?2 WHERE wallet_id = ?1 AND account_type = 'platform_payment'", rusqlite::params![wallet.as_slice(), payload])?;
+    tx.execute(
+        "UPDATE core_sync_state SET synced_height = 200 WHERE wallet_id = ?1",
+        [wallet.as_slice()],
+    )?;
+    tx.commit()
+}
+
+fn platform_snapshot_with_external_writer(policy: LoadPolicy) {
+    let (persister, _tmp, path) = fresh_persister();
+    let wallet = wid(0x63);
+    ensure_wallet_meta(&persister, &wallet);
+    persister
+        .store(
+            wallet,
+            PlatformWalletChangeSet {
+                account_registrations: vec![AccountRegistrationEntry {
+                    account_type: key_wallet::account::AccountType::PlatformPayment {
+                        account: ChildIndex::new_const(7),
+                        key_class: ChildIndex::ZERO,
+                    },
+                    account_xpub: test_xpub(),
+                }],
+                platform_addresses: Some(PlatformAddressChangeSet {
+                    addresses: vec![PlatformAddressBalanceEntry {
+                        wallet_id: wallet,
+                        account_index: 7,
+                        address_index: 0,
+                        address: PlatformP2PKHAddress::new([0x63; 20]),
+                        funds: AddressFunds {
+                            balance: 100,
+                            nonce: 1,
+                            as_of_height: 100,
+                        },
+                    }],
+                    sync_height: Some(100),
+                    sync_timestamp: Some(100),
+                    last_known_recent_block: Some(100),
+                    ..Default::default()
+                }),
+                core: Some(CoreChangeSet {
+                    synced_height: Some(100),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    drop(persister);
+    let persister =
+        SqlitePersister::open(SqlitePersisterConfig::new(&path).with_load_policy(policy)).unwrap();
+    let writer = rusqlite::Connection::open(&path).unwrap();
+    writer.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let attempt = Arc::new(Mutex::new(None));
+    let callback_attempt = Arc::clone(&attempt);
+    // This exact read follows the checkpoint read. No timing or production seam is needed.
+    persister
+        .lock_conn_for_test()
+        .authorizer(Some(move |ctx: rusqlite::hooks::AuthContext<'_>| {
+            if matches!(
+                ctx.action,
+                AuthAction::Read {
+                    table_name: "platform_addresses",
+                    column_name: "balance"
+                }
+            ) {
+                let mut attempted = callback_attempt.lock().unwrap();
+                if attempted.is_none() {
+                    *attempted = Some(replace_snapshot_dataset(&writer, &wallet));
+                }
+            }
+            Authorization::Allow
+        }))
+        .unwrap();
+    let state = persister.load().unwrap();
+    let platform = &state.platform_addresses[&wallet];
+    let account_indices: Vec<_> = platform.per_account.keys().copied().collect();
+    let balances: Vec<_> = platform
+        .per_account
+        .values()
+        .flat_map(|a| {
+            a.found()
+                .values()
+                .map(|f| (f.balance, f.nonce, f.as_of_height))
+        })
+        .collect();
+    assert_eq!(
+        (
+            platform.sync_height,
+            platform.sync_timestamp,
+            platform.last_known_recent_block,
+            account_indices,
+            balances,
+            state.wallets[&wallet].wallet_info.metadata.synced_height
+        ),
+        (100, 100, 100, vec![7], vec![(100, 1, 100)], 100),
+        "Platform and Core must come from the same wallet snapshot"
+    );
+    assert!(
+        attempt
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("Platform read must trigger writer")
+            .is_ok(),
+        "the WAL writer must commit while the reader retains its snapshot"
+    );
+    persister
+        .lock_conn_for_test()
+        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> Authorization>)
+        .unwrap();
+    let state = persister.load().unwrap();
+    let platform = &state.platform_addresses[&wallet];
+    assert_eq!(
+        (
+            platform.sync_height,
+            platform.sync_timestamp,
+            platform.last_known_recent_block
+        ),
+        (200, 200, 200)
+    );
+    assert_eq!(
+        platform.per_account.keys().copied().collect::<Vec<_>>(),
+        vec![8]
+    );
+    assert_eq!(
+        platform.per_account[&8].found()[&PlatformP2PKHAddress::new([0x63; 20])],
+        AddressFunds {
+            balance: 200,
+            nonce: 2,
+            as_of_height: 200
+        }
+    );
+    assert_eq!(
+        state.wallets[&wallet].wallet_info.metadata.synced_height,
+        200
+    );
+}
+
+#[test]
+fn should_load_platform_and_core_from_one_snapshot_in_strict_mode() {
+    platform_snapshot_with_external_writer(LoadPolicy::Strict);
+}
+
+#[test]
+fn should_load_platform_and_core_from_one_snapshot_in_recovery_mode() {
+    platform_snapshot_with_external_writer(LoadPolicy::Recovery);
+}
+
+#[test]
+fn should_omit_platform_state_when_core_wallet_reconstruction_fails() {
+    let (persister, _tmp, path) = fresh_persister();
+    let healthy = wid(0x61);
+    let sick = wid(0x62);
+    for wallet in [healthy, sick] {
+        ensure_wallet_meta(&persister, &wallet);
+        persister
+            .store(
+                wallet,
+                PlatformWalletChangeSet {
+                    platform_addresses: Some(PlatformAddressChangeSet {
+                        sync_height: Some(100),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+    drop(persister);
+    let persister = SqlitePersister::open(
+        SqlitePersisterConfig::new(&path).with_load_policy(LoadPolicy::Recovery),
+    )
+    .unwrap();
+    {
+        let conn = persister.lock_conn_for_test();
+        // Simulate persisted corruption without bypassing the production loader.
+        conn.execute_batch("PRAGMA ignore_check_constraints = ON")
+            .unwrap();
+        conn.execute(
+            "UPDATE wallets SET network = 'unknown' WHERE wallet_id = ?1",
+            [sick.as_slice()],
+        )
+        .unwrap();
+        conn.execute_batch("PRAGMA ignore_check_constraints = OFF")
+            .unwrap();
+    }
+    let state = persister.load().unwrap();
+    assert!(state.wallets.contains_key(&healthy));
+    assert!(state.platform_addresses.contains_key(&healthy));
+    assert!(!state.wallets.contains_key(&sick));
+    assert!(
+        !state.platform_addresses.contains_key(&sick),
+        "a failed wallet must not publish its other half"
+    );
+    assert!(persister
+        .last_load_degradation()
+        .wallets_degraded
+        .contains_key(&sick));
+}
+
+#[test]
+fn should_reject_unattributable_platform_wallet_ids_in_both_load_policies() {
+    for policy in [LoadPolicy::Strict, LoadPolicy::Recovery] {
+        for table in [
+            "platform_address_sync",
+            "platform_addresses",
+            "platform_p2pqkh_addresses",
+            "account_registrations",
+        ] {
+            let (persister, _tmp, path) = fresh_persister();
+            let wallet = wid(0x64);
+            ensure_wallet_meta(&persister, &wallet);
+            persister
+                .store(
+                    wallet,
+                    PlatformWalletChangeSet {
+                        account_registrations: vec![AccountRegistrationEntry {
+                            account_type: key_wallet::account::AccountType::PlatformPayment {
+                                account: ChildIndex::new_const(7),
+                                key_class: ChildIndex::ZERO,
+                            },
+                            account_xpub: test_xpub(),
+                        }],
+                        platform_addresses: Some(PlatformAddressChangeSet {
+                            addresses: vec![entry(wallet, 7, 0, 0x64)],
+                            p2pqkh_addresses: vec![P2pqkhAddressEntry {
+                                wallet_id: wallet,
+                                slot: P2pqkhAddressBranch::new(7, KeyType::ML_DSA_65).slot(0),
+                                hash: [0x64; 32],
+                                funds: None,
+                                used: false,
+                            }],
+                            sync_height: Some(100),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            drop(persister);
+            let persister =
+                SqlitePersister::open(SqlitePersisterConfig::new(&path).with_load_policy(policy))
+                    .unwrap();
+            {
+                let conn = persister.lock_conn_for_test();
+                conn.execute_batch(
+                    "PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON",
+                )
+                .unwrap();
+                conn.execute(
+                    &format!("UPDATE {table} SET wallet_id = ?1"),
+                    [[0x64; 31].as_slice()],
+                )
+                .unwrap();
+                conn.execute_batch(
+                    "PRAGMA foreign_keys = ON; PRAGMA ignore_check_constraints = OFF",
+                )
+                .unwrap();
+            }
+            let PersistenceError::Backend { source, .. } = persister.load().unwrap_err() else {
+                panic!("typed storage error expected")
+            };
+            let error = source.downcast_ref::<WalletStorageError>().unwrap();
+            if table == "account_registrations" {
+                assert!(
+                    matches!(error, WalletStorageError::BlobDecode { .. }),
+                    "{error:?}"
+                );
+            } else {
+                assert!(
+                    matches!(
+                        error,
+                        WalletStorageError::InvalidWalletIdLength { actual: 31, .. }
+                    ),
+                    "{error:?}"
+                );
+            }
+        }
+    }
+}
+
 /// A `platform_payment` registration + platform_addresses for an account
 /// reconstruct into `load_state().per_account` keyed by the account
 /// index. Addresses for the account seed the per-account state.
@@ -92,8 +398,8 @@ fn load_state_reconstructs_per_account_from_registration_and_addresses() {
     let account_index = 7u32;
     let reg = AccountRegistrationEntry {
         account_type: key_wallet::account::AccountType::PlatformPayment {
-            account: account_index,
-            key_class: 0,
+            account: ChildIndex::new(account_index).expect("valid account index"),
+            key_class: ChildIndex::ZERO,
         },
         account_xpub: test_xpub(),
     };
@@ -176,8 +482,8 @@ fn registration_without_addresses_still_surfaces_in_load() {
 
     let reg = AccountRegistrationEntry {
         account_type: key_wallet::account::AccountType::PlatformPayment {
-            account: 3,
-            key_class: 0,
+            account: ChildIndex::new_const(3),
+            key_class: ChildIndex::ZERO,
         },
         account_xpub: test_xpub(),
     };
@@ -237,8 +543,8 @@ fn load_all_reconstructs_only_registered_accounts() {
     let mut cs_a = PlatformWalletChangeSet::default();
     cs_a.account_registrations = vec![AccountRegistrationEntry {
         account_type: key_wallet::account::AccountType::PlatformPayment {
-            account: registered,
-            key_class: 0,
+            account: ChildIndex::new(registered).expect("valid account index"),
+            key_class: ChildIndex::ZERO,
         },
         account_xpub: test_xpub(),
     }];
@@ -369,6 +675,7 @@ fn tc043_non_wired_up_persisted_but_not_returned() {
                 auto_accept_proof: None,
                 core_height_created_at: 0,
                 created_at: 0,
+                encrypted_shielded_address: None,
             },
         },
     );
@@ -487,6 +794,7 @@ fn contact_request_entry(sender: u8, recipient: u8) -> ContactRequestEntry {
             auto_accept_proof: None,
             core_height_created_at: 100,
             created_at: 0,
+            encrypted_shielded_address: None,
         },
     }
 }
@@ -683,6 +991,7 @@ fn established_contact(owner: u8, contact: u8) -> EstablishedContact {
         // the read path always reconstructs it as `None`; keep the fixture
         // `None` to match through the round-trip.
         external_account_reference: None,
+        contact_shielded_address: None,
     }
 }
 
@@ -1064,7 +1373,6 @@ fn received_then_matching_sent_promotes_to_established() {
 /// asset locks bucketed by (wallet, account, outpoint).
 #[test]
 fn tc_p4_005_load_asset_locks_bucketed() {
-    use dashcore::hashes::Hash;
     use dashcore::{OutPoint, Transaction, Txid};
     use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
     use platform_wallet::changeset::{AssetLockChangeSet, AssetLockEntry};
@@ -1088,6 +1396,9 @@ fn tc_p4_005_load_asset_locks_bucketed() {
         funding_type: AssetLockFundingType::IdentityTopUp,
         identity_index: 0,
         operation_id: None,
+        shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
         amount_duffs: 1000,
         status: AssetLockStatus::Built,
         proof: None,
@@ -1250,8 +1561,8 @@ fn tc_p4_008_corruption_is_hard_error() {
     assert_eq!(b_state.wallet_identities.get(&b).map(|m| m.len()), Some(1));
 }
 
-/// `contacts::load_state` is fail-hard. A garbage `outgoing_request`
-/// blob yields a typed `BincodeDecode`; a non-32-byte id column yields a
+/// `contacts::load_state` is fail-hard. An outgoing request with only some
+/// of its columns set yields a typed `BlobDecode`; a non-32-byte id column yields a
 /// typed `InvalidWalletIdLength`. Neither is silently skipped, and an intact
 /// wallet still decodes cleanly.
 #[test]
@@ -1266,16 +1577,18 @@ fn tc_p4_008b_contacts_corruption_is_hard_error() {
     ensure_wallet_meta(&persister, &good);
     {
         let conn = persister.lock_conn_for_test();
-        // bad_blob: well-formed 32-byte ids, undecodable request blob.
+        // bad_blob: well-formed 32-byte ids, a request missing required columns.
         conn.execute(
-            "INSERT INTO contacts (wallet_id, owner_id, contact_id, state, outgoing_request) \
+            "INSERT INTO contacts \
+                 (wallet_id, owner_id, contact_id, state, outgoing_encrypted_public_key) \
              VALUES (?1, ?2, ?3, 'sent', X'00')",
             rusqlite::params![bad_blob.as_slice(), &[0x11u8; 32][..], &[0x12u8; 32][..]],
         )
         .unwrap();
         // bad_id: owner_id is only 10 bytes — fails the 32-byte check.
         conn.execute(
-            "INSERT INTO contacts (wallet_id, owner_id, contact_id, state, outgoing_request) \
+            "INSERT INTO contacts \
+                 (wallet_id, owner_id, contact_id, state, outgoing_encrypted_public_key) \
              VALUES (?1, ?2, ?3, 'sent', X'00')",
             rusqlite::params![bad_id.as_slice(), &[0xAAu8; 10][..], &[0x12u8; 32][..]],
         )
@@ -1318,8 +1631,8 @@ fn tc_p4_008b_contacts_corruption_is_hard_error() {
     drop(conn);
 
     assert!(
-        matches!(blob_result, Err(WalletStorageError::BincodeDecode { .. })),
-        "garbage contacts entry_blob must be a typed BincodeDecode; got {blob_result:?}"
+        matches!(blob_result, Err(WalletStorageError::BlobDecode { .. })),
+        "a malformed contacts request must be a typed BlobDecode; got {blob_result:?}"
     );
     assert!(
         matches!(
@@ -1340,7 +1653,6 @@ fn tc_p4_008b_contacts_corruption_is_hard_error() {
 /// typed decode error. An intact wallet still decodes cleanly.
 #[test]
 fn tc_p4_008c_asset_locks_corruption_is_hard_error() {
-    use dashcore::hashes::Hash;
     use dashcore::{OutPoint, Transaction, Txid};
     use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
     use platform_wallet::changeset::{AssetLockChangeSet, AssetLockEntry};
@@ -1394,6 +1706,9 @@ fn tc_p4_008c_asset_locks_corruption_is_hard_error() {
             funding_type: AssetLockFundingType::IdentityTopUp,
             identity_index: 0,
             operation_id: None,
+            shielded_recipient: None,
+            identity_recipient: None,
+            minimum_recipient_credits: None,
             amount_duffs: 1000,
             status: AssetLockStatus::Built,
             proof: None,
@@ -1490,19 +1805,24 @@ fn tc_p4_012_load_query_count_bounded() {
         // Hold the conn briefly to install the trace, then drop the
         // guard before calling load() (load takes its own lock).
         {
-            let conn = persister.lock_conn_for_test();
+            let mut conn = persister.lock_conn_for_test();
             conn.trace_v2(
                 rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
                 Some(cb),
-            );
+            )
+            .expect("install trace");
         }
         COUNTER.store(0, Ordering::Relaxed);
         persister.load().expect("load");
         let n = COUNTER.load(Ordering::Relaxed);
         // Disable trace so other tests don't accidentally inherit it.
         {
-            let conn = persister.lock_conn_for_test();
-            conn.trace_v2(rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT, None);
+            let mut conn = persister.lock_conn_for_test();
+            conn.trace_v2(
+                rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
+                None::<fn(rusqlite::trace::TraceEvent<'_>)>,
+            )
+            .expect("remove trace");
         }
         n
     }
@@ -1542,12 +1862,17 @@ fn tc_p4_012_load_query_count_bounded() {
          (N=1 → {count_one}, N=10 → {count_ten}, delta → {delta})"
     );
     let per_wallet = delta / 9;
+    // Four Platform readers share the wallet transaction with the Core readers,
+    // and the identities' key exchange books add their seven (V026): the
+    // cursors, the exchanges, and the five tables of what was read under them.
+    // The DashPay backfill record's extent is one more (V031); its cover-set
+    // read runs only when an extent exists.
     assert!(
-        (1..=20).contains(&per_wallet),
+        (1..=32).contains(&per_wallet),
         "per-wallet statement count must be small + bounded, got {per_wallet}"
     );
     // Shared (wallet-count-independent) overhead: the `list_ids` +
-    // `platform_addrs::load_all` scans. `count_one = shared + per_wallet`
+    // Platform wallet-ID validation. `count_one = shared + per_wallet`
     // ⇒ shared must itself be a small constant, not growing with N.
     let shared = count_one - per_wallet;
     assert!(
@@ -1821,5 +2146,61 @@ fn tc_p4_020_unignore_survives_restart_table_is_authoritative() {
     assert!(
         managed.is_sender_ignored(&sender),
         "an ignore recorded in the table restores even when the blob snapshot predates it"
+    );
+}
+
+#[test]
+fn should_load_wallet_from_one_snapshot_during_an_external_commit() {
+    use key_wallet::account::{AccountType, StandardAccountType};
+    use platform_wallet::changeset::{AccountRegistrationEntry, CoreChangeSet};
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let (persister, _tmp, path) = fresh_persister();
+    let wallet_id = wid(0xC4);
+    ensure_wallet_meta(&persister, &wallet_id);
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                account_registrations: vec![AccountRegistrationEntry {
+                    account_type: AccountType::Standard {
+                        index: ChildIndex::ZERO,
+                        standard_account_type: StandardAccountType::BIP44Account,
+                    },
+                    account_xpub: test_xpub(),
+                }],
+                core: Some(CoreChangeSet {
+                    synced_height: Some(100),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let writer = rusqlite::Connection::open(path).unwrap();
+    let changed = Arc::new(AtomicBool::new(false));
+    let changed_hook = Arc::clone(&changed);
+    persister.lock_conn_for_test().authorizer(Some(move |ctx: AuthContext<'_>| {
+        if matches!(ctx.action, AuthAction::Read { table_name: "core_sync_state", .. })
+            && !changed_hook.swap(true, Ordering::SeqCst)
+        {
+            writer.execute_batch("BEGIN IMMEDIATE; UPDATE wallets SET birth_height = 10; UPDATE core_sync_state SET synced_height = 200; COMMIT;").unwrap();
+        }
+        Authorization::Allow
+    })).unwrap();
+
+    let state = persister.load().unwrap();
+
+    assert!(
+        changed.load(Ordering::SeqCst),
+        "external commit must occur during load"
+    );
+    let metadata = &state.wallets[&wallet_id].wallet_info.metadata;
+    assert_eq!(metadata.birth_height, 0);
+    assert_eq!(
+        metadata.synced_height, 100,
+        "wallet metadata and checkpoint share one snapshot"
     );
 }

@@ -14,7 +14,8 @@ use crate::{identity::SecurityLevel, state_transition::StateTransitionFieldTypes
 pub use self::batched_transition::{
     document_base_transition, document_create_transition,
     document_create_transition::DocumentCreateTransition, document_delete_transition,
-    document_delete_transition::DocumentDeleteTransition, document_index_only_delete_transition,
+    document_delete_transition::DocumentDeleteTransition, document_erase_transition,
+    document_erase_transition::DocumentEraseTransition, document_index_only_delete_transition,
     document_index_only_delete_transition::DocumentIndexOnlyDeleteTransition,
     document_replace_transition, document_replace_transition::DocumentReplaceTransition,
     token_base_transition, token_burn_from_pool_transition,
@@ -45,6 +46,7 @@ pub use self::batched_transition::{
 
 use platform_serialization_derive::{
     PlatformDeserializeTrusted, PlatformDeserializeUntrusted, PlatformSerialize, PlatformSignable,
+    PlatformSplitContent,
 };
 use platform_versioning::PlatformVersioned;
 
@@ -86,6 +88,7 @@ pub use v1::*;
     PlatformDeserializeUntrusted,
     PlatformSerialize,
     PlatformSignable,
+    PlatformSplitContent,
     PlatformVersioned,
     From,
     DecodeUntrusted,
@@ -101,8 +104,10 @@ pub use v1::*;
 )]
 pub enum BatchTransition {
     #[cfg_attr(feature = "serde-conversion", serde(rename = "0"))]
+    #[platform_split(fields)]
     V0(BatchTransitionV0),
     #[cfg_attr(feature = "serde-conversion", serde(rename = "1"))]
+    #[platform_split(fields)]
     V1(BatchTransitionV1),
 }
 

@@ -17,7 +17,7 @@ The keys:
 | `delete` | The moderators delete documents of the type. By default each deletion leaves a removal record and can be restored within a week; with `deleteKeepsRecord: false` it leaves none and is final. | [Deletion](deletion.md#moderatorabilitiesdelete) |
 | `deleteWithin` | Limits `delete` to so many seconds after a document's last change. | [Deletion](deletion.md#moderatorabilitiesdeletewithin) |
 | `deleteKeepsRecord` | Whether a deletion leaves a removal record, and so can be restored. Default `true`. | [Deletion](deletion.md#moderatorabilitiesdeletekeepsrecord) |
-| `deleteRefundsOwner` | Whether the deleted document's owner is refunded its storage. Default `false`. | [Deletion](deletion.md#moderatorabilitiesdeleterefundsowner) |
+| `deleteRefundsOwner` | Whether the deleted document's storage is refunded to whoever it names: its owner, or the contract owner for storage they paid for as its gas sponsor. Default `false`. | [Deletion](deletion.md#moderatorabilitiesdeleterefundsowner) |
 | `deleteSettled` | Past `deleteWithin`, the seated team of an elected contract deletes a document together: one member proposes, and so many approve, the leader among them only when the rule says so (`leader: true`), and a member the leader added only for documents created after its addition unless the rule says otherwise (`approversPredateDocument: false`). | [Deletion](deletion.md#moderatorabilitiesdeletesettled) |
 | `deleteKeepsFields` | The fields of a deleted document whose values stay public in its removal record, such as a post's hashtag. | [Deletion](deletion.md#moderatorabilitiesdeletekeepsfields) |
 | `changeFields` | The listed properties are written only by the moderators. | [below](#changefields) |
@@ -34,7 +34,7 @@ The top-level properties of the type that only the contract's moderators write. 
 | **Value** | array of top-level property names, at least one, none twice |
 | **Default** | absent: nobody but a document's owner writes its properties |
 | **Since** | protocol version 14 |
-| **On update** | Fixed (`DocumentTypeUpdateError`, 40212) |
+| **On update** | Fixed (`DocumentTypeUpdateError`, 40212). Declaring `changeFields` permanently rules out adding [required members of existing objects](required-since.md#members-of-an-object) from protocol version 15 and required top-level properties from protocol version 16 (10276). |
 | **Errors** | `DocumentFieldNotChangeableByModeratorsError` (41123), `DocumentModeratorFieldNotWritableError` (41124), `InvalidContractModerationDocumentFieldsError` (10905), `IdentityNotContractModeratorError` (41101), `ContractModerationAbilityNotGrantedError` (41201), `ModerationReasonNotListedError` (41203) |
 
 ### Example
@@ -53,8 +53,8 @@ The top-level properties of the type that only the contract's moderators write. 
       "position": 0,
       "refersTo": { "type": "deletableDocument", "documentType": "post" }
     },
-    "reason": { "type": "integer", "minimum": 0, "maximum": 8, "position": 1 },
-    "status": { "type": "integer", "minimum": 1, "maximum": 3, "position": 2 },
+    "reason": { "type": "u8", "minimum": 0, "maximum": 8, "position": 1 },
+    "status": { "type": "u8", "minimum": 1, "maximum": 3, "position": 2 },
     "resolution": { "type": "string", "maxLength": 200, "position": 3 }
   },
   "required": ["$createdAt", "postId", "reason"],
@@ -72,7 +72,7 @@ A user files a report and can never edit it. A report starts with no `status`: t
 - The document records who wrote the fields last, and when: [`$moderatedAt` and `$moderatedBy`](system-properties.md#moderatedat-and-moderatedby), which an index of the type may name to find what the moderators handled.
 - The document is updated in place. Every other property stays as it was, `$updatedAt` among them, so a change never opens a [`deleteWithin`](deletion.md#moderatorabilitiesdeletewithin) window again. `$revision` goes up by one, so a replace its owner built on the earlier revision is refused (`InvalidDocumentRevisionError`, 40106) rather than writing over the change.
 - References are not checked again: no field a moderator writes holds one or is read by one (see the rules below). A report whose post a moderator has already deleted can still be marked handled. Nor is a `propertyConstraints` rule reading a referenced document judged: registration keeps such a rule from reading anything the change can break.
-- The moderator pays for the transition and the bytes it adds. Storage the change frees, or index entries it moves, are refunded to the document's owner, who paid for them. Nothing the type prices is charged: a moderator's change is no action of the owner's.
+- The moderator pays for the transition and the bytes it adds. Storage the change frees, or index entries it moves, are refunded to whoever holds the document's storage: the document's owner, or the contract owner for a document whose storage they hold as its [gas sponsor](token-cost.md#who-pays-the-gas-gasfeespaidby). From protocol version 15 the change leaves the storage with that holder: a later refund of a sponsored document, the bytes the moderator paid for included, goes to the contract owner. Nothing the type prices is charged: a moderator's change is no action of the owner's.
 - A change that changes nothing, every field already holding the value named, is refused (10905): it would bump `$revision` for nothing.
 - A change needs a listed reason from a seated team, but does not count toward the team's action share: changes of one document have no bound, as deletions of the content that exists do, so counting them would let a member farm the share.
 - The proof of the change is the document as it now stands, holding the values the change set.

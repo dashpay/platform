@@ -1,0 +1,508 @@
+# The example app's testnet smoke test: one Maestro flow for Android and iOS.
+#
+# Run it with e2e/run-smoke.sh (`npm run e2e:smoke -- <android|ios>`), which
+# installs the app, passes DASH_SMOKE_MNEMONIC and keeps the reports. It
+# drives a Release build, whose JavaScript is bundled into the app, so no
+# Metro runs. See the README's "Smoke test" section.
+#
+# Every element is found by its testID, which React Native gives Android as
+# the resource id and iOS as the accessibility identifier. Every id here is a
+# literal: __tests__/SmokeFlow.test.tsx replays this flow's taps on the app
+# and fails when an id is not shown at the step that uses it, so a renamed
+# testID or a moved screen cannot leave this flow behind.
+#
+# The app has five bottom tabs (`tab-<tab>`); a tab's home lists its screens
+# (`open-<screen>`; each area adds rows there, so the flow scrolls to a row
+# before tapping it: up for the tab's first row, which a return from a lower
+# row leaves above the view, and down for the others), a pushed screen has a back control (`back-button`), and
+# each tab keeps its pushed screens while another tab is shown.
+#
+# Each call's button is pressed once. Its `<call>-status` reads `running`
+# while the call is in flight, then `ok` or `error`: a wait for `ok|error`
+# ends as soon as the call does, and the assertion after it says which. On a
+# failure Maestro's screenshot shows the call's output under its status.
+#
+# Every scroll has its own timeout, far above Maestro's default of 20 s. A
+# scroll reads the whole screen after each swipe, which has taken 8 s on the
+# iOS runner, and gives up when its time is over without looking at what the
+# last swipe brought in: two swipes were enough to fail a step whose element
+# was on screen. A scroll ends as soon as its element is in place, so the
+# timeout costs nothing when the flow passes.
+#
+# Every scroll down is followed by the same scroll up. Maestro counts an
+# element behind the app's bars as visible, and a tap on it lands on the bar.
+# `centerElement` avoids the tab bar, but on the way down it only checks that
+# the element is not too low: one swipe moves the list by more than half the
+# screen, which can carry a button that was in view behind the session bar.
+# The scroll up checks that the element is not too high and brings it back.
+# When the element is in place already, it does nothing.
+appId: org.dashfoundation.dashsdk.example
+name: Example app testnet smoke
+---
+# 1. Launch the Release build with no data of an earlier run: app data is
+#    cleared, and on iOS the simulator's whole Keychain too (every app's),
+#    where the Swift SDK keeps the mnemonic. Use a simulator of its own.
+- launchApp:
+    clearState: true
+    clearKeychain: true
+    stopApp: true
+- extendedWaitUntil:
+    label: Wait for the app's first screen, the Sync tab's home
+    visible:
+      id: 'tab-sync'
+    timeout: 120000
+
+# 2. Events. The app does not call addListener at launch: the event log's
+#    subscribe button (on the Sync tab's home) calls it once. Subscribed
+#    before openManager, it receives every event of this run.
+- scrollUntilVisible:
+    element:
+      id: 'events-subscribe-button'
+    direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'events-subscribe-button'
+    direction: UP
+    timeout: 180000
+    centerElement: true
+- tapOn:
+    id: 'events-subscribe-button'
+- assertVisible:
+    id: 'events-status'
+    text: 'subscriptions: 1'
+
+# 3. openManager on testnet, on Wallets > Manager and wallets. deviceBound
+#    wraps Android's identity keys under a Keystore key with no
+#    authentication gate, so nothing waits for a biometric prompt on a
+#    headless emulator. iOS ignores the option.
+- tapOn:
+    id: 'tab-wallets'
+- scrollUntilVisible:
+    element:
+      id: 'open-wallet'
+    direction: UP
+    timeout: 180000
+    centerElement: true
+- tapOn:
+    id: 'open-wallet'
+- scrollUntilVisible:
+    element:
+      id: 'openManager-network-testnet'
+    direction: UP
+    timeout: 180000
+    centerElement: true
+- tapOn:
+    id: 'openManager-network-testnet'
+- tapOn:
+    id: 'openManager-androidKeySecurityPolicy-deviceBound'
+- scrollUntilVisible:
+    element:
+      id: 'openManager-button'
+    direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'openManager-button'
+    direction: UP
+    timeout: 180000
+    centerElement: true
+- tapOn:
+    id: 'openManager-button'
+- extendedWaitUntil:
+    label: Wait for openManager to end
+    visible:
+      id: 'openManager-status'
+      text: 'ok|error'
+    timeout: 180000
+- assertVisible:
+    id: 'openManager-status'
+    text: 'ok'
+
+# 4. configureShielded with the suggested path: the app's files folder,
+#    passed by the native side at launch, and shielded-testnet.db.
+- scrollUntilVisible:
+    element:
+      id: 'configureShielded-button'
+    direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'configureShielded-button'
+    direction: UP
+    timeout: 180000
+    centerElement: true
+- assertVisible:
+    id: 'configureShielded-dbPath-input'
+    text: '.+/shielded-testnet[.]db'
+- tapOn:
+    id: 'configureShielded-button'
+- extendedWaitUntil:
+    label: Wait for configureShielded to end
+    visible:
+      id: 'configureShielded-status'
+      text: 'ok|error'
+    timeout: 120000
+- assertVisible:
+    id: 'configureShielded-status'
+    text: 'ok'
+
+# 5. createWallet from DASH_SMOKE_MNEMONIC, a disposable test phrase that
+#    run-smoke.sh passes. birthHeight is left out: the SDK's default.
+- scrollUntilVisible:
+    element:
+      id: 'createWallet-mnemonic-input'
+    direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'createWallet-mnemonic-input'
+    direction: UP
+    timeout: 180000
+    centerElement: true
+- tapOn:
+    id: 'createWallet-mnemonic-input'
+- inputText:
+    label: Type the test mnemonic (DASH_SMOKE_MNEMONIC)
+    text: '${DASH_SMOKE_MNEMONIC}'
+- runFlow: subflows/end-typing.yaml
+- scrollUntilVisible:
+    element:
+      id: 'createWallet-button'
+    direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'createWallet-button'
+    direction: UP
+    timeout: 180000
+    centerElement: true
+- tapOn:
+    id: 'createWallet-button'
+- extendedWaitUntil:
+    label: Wait for createWallet to end
+    visible:
+      id: 'createWallet-status'
+      text: 'ok|error'
+    timeout: 180000
+- assertVisible:
+    id: 'createWallet-status'
+    text: 'ok'
+# createWallet filled the session's walletId, which the calls below use.
+- assertVisible:
+    id: 'session-walletId-input'
+    text: '[0-9a-f]{64}'
+
+# 6. Names, on Identities > DPNS names: list registered names that start
+#    with "a", then resolve the first one, with proof, and check it points at
+#    the identity the list gave. No testnet name is written into this flow.
+- tapOn:
+    id: 'tab-identities'
+- scrollUntilVisible:
+    element:
+      id: 'open-names'
+    direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'open-names'
+    direction: UP
+    timeout: 180000
+    centerElement: true
+- tapOn:
+    id: 'open-names'
+- tapOn:
+    id: 'searchNames-prefix-input'
+- inputText: 'a'
+- runFlow: subflows/end-typing.yaml
+- tapOn:
+    id: 'searchNames-limit-input'
+- inputText: '3'
+- runFlow: subflows/end-typing.yaml
+- scrollUntilVisible:
+    element:
+      id: 'searchNames-button'
+    direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'searchNames-button'
+    direction: UP
+    timeout: 180000
+    centerElement: true
+- tapOn:
+    id: 'searchNames-button'
+- extendedWaitUntil:
+    label: Wait for searchNames to end
+    visible:
+      id: 'searchNames-status'
+      text: 'ok|error'
+    timeout: 120000
+- assertVisible:
+    id: 'searchNames-status'
+    text: 'ok'
+- copyTextFrom:
+    id: 'searchNames-output'
+- runScript:
+    label: Keep the first name searchNames returned
+    file: scripts/pick-name.js
+- scrollUntilVisible:
+    element:
+      id: 'resolveName-name-input'
+    direction: UP
+    timeout: 180000
+    centerElement: true
+- tapOn:
+    id: 'resolveName-name-input'
+- inputText: '${output.searchedName}'
+- runFlow: subflows/end-typing.yaml
+- scrollUntilVisible:
+    element:
+      id: 'resolveName-button'
+    direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'resolveName-button'
+    direction: UP
+    timeout: 180000
+    centerElement: true
+- tapOn:
+    id: 'resolveName-button'
+- extendedWaitUntil:
+    label: Wait for resolveName to end
+    visible:
+      id: 'resolveName-status'
+      text: 'ok|error'
+    timeout: 120000
+- assertVisible:
+    id: 'resolveName-status'
+    text: 'ok'
+- copyTextFrom:
+    id: 'resolveName-output'
+- runScript:
+    label: Check resolveName returned the identity searchNames listed
+    file: scripts/check-resolved.js
+
+# 7. Shielded, on Wallets > Shielded pool: bind account 0, run one sync
+#    pass, and see its events reach the event log on the Sync tab.
+#    syncShieldedNow resolves when the pass ends; the flow waits for that
+#    before step 8, since a pass still running would race the wallet's
+#    deletion. The Wallets tab still shows Manager and wallets: back to its
+#    home first. The session bar keeps the manager and wallet ids.
+- tapOn:
+    id: 'tab-wallets'
+- tapOn:
+    id: 'back-button'
+- scrollUntilVisible:
+    element:
+      id: 'open-shielded'
+    direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'open-shielded'
+    direction: UP
+    timeout: 180000
+    centerElement: true
+- tapOn:
+    id: 'open-shielded'
+- scrollUntilVisible:
+    element:
+      id: 'bindShielded-accounts-input'
+    direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'bindShielded-accounts-input'
+    direction: UP
+    timeout: 180000
+    centerElement: true
+- tapOn:
+    id: 'bindShielded-accounts-input'
+- inputText: '0'
+- runFlow: subflows/end-typing.yaml
+- scrollUntilVisible:
+    element:
+      id: 'bindShielded-button'
+    direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'bindShielded-button'
+    direction: UP
+    timeout: 180000
+    centerElement: true
+- tapOn:
+    id: 'bindShielded-button'
+- extendedWaitUntil:
+    label: Wait for bindShielded to end
+    visible:
+      id: 'bindShielded-status'
+      text: 'ok|error'
+    timeout: 300000
+- assertVisible:
+    id: 'bindShielded-status'
+    text: 'ok'
+- scrollUntilVisible:
+    element:
+      id: 'syncShieldedNow-button'
+    direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'syncShieldedNow-button'
+    direction: UP
+    timeout: 180000
+    centerElement: true
+- tapOn:
+    id: 'syncShieldedNow-button'
+# The wait for the pass to end is long: fail here if the tap started nothing.
+- assertVisible:
+    id: 'syncShieldedNow-status'
+    text: 'running|ok|error'
+- tapOn:
+    id: 'tab-sync'
+- scrollUntilVisible:
+    element:
+      id: 'events-count'
+    direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'events-count'
+    direction: UP
+    timeout: 180000
+    centerElement: true
+- extendedWaitUntil:
+    label: Wait for the first event
+    visible:
+      id: 'events-count'
+      text: 'received: [1-9][0-9]*'
+    timeout: 900000
+# From the short list of types, not from the log itself: Maestro leaves out an
+# element with less than a tenth of its height on screen, and the log grows to
+# many screens.
+- extendedWaitUntil:
+    label: Wait for a shielded event
+    visible:
+      id: 'events-types'
+      text: 'types: .*shielded(Balance|SyncProgress|TreeProgress|SyncCompleted) .*'
+    timeout: 900000
+- tapOn:
+    id: 'tab-wallets'
+- scrollUntilVisible:
+    element:
+      id: 'syncShieldedNow-status'
+    direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'syncShieldedNow-status'
+    direction: UP
+    timeout: 180000
+    centerElement: true
+- extendedWaitUntil:
+    label: Wait for the sync pass to end
+    visible:
+      id: 'syncShieldedNow-status'
+      text: 'ok|error'
+    timeout: 1200000
+- assertVisible:
+    id: 'syncShieldedNow-status'
+    text: 'ok'
+- scrollUntilVisible:
+    element:
+      id: 'shieldedBalance-button'
+    direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'shieldedBalance-button'
+    direction: UP
+    timeout: 180000
+    centerElement: true
+- tapOn:
+    id: 'shieldedBalance-button'
+- extendedWaitUntil:
+    label: Wait for shieldedBalance to end
+    visible:
+      id: 'shieldedBalance-status'
+      text: 'ok|error'
+    timeout: 60000
+- assertVisible:
+    id: 'shieldedBalance-status'
+    text: 'ok'
+
+# 8. Clean up, on Wallets > Manager and wallets: deleteWallet removes the
+#    wallet and its stored mnemonic, closeManager shuts the manager down. On
+#    iOS closeManager waits for the native calls already admitted, which can
+#    take tens of seconds.
+- tapOn:
+    id: 'back-button'
+- scrollUntilVisible:
+    element:
+      id: 'open-wallet'
+    direction: UP
+    timeout: 180000
+    centerElement: true
+- tapOn:
+    id: 'open-wallet'
+- scrollUntilVisible:
+    element:
+      id: 'deleteWallet-button'
+    direction: DOWN
+    timeout: 180000
+    centerElement: true
+- scrollUntilVisible:
+    element:
+      id: 'deleteWallet-button'
+    direction: UP
+    timeout: 180000
+    centerElement: true
+- tapOn:
+    id: 'deleteWallet-button'
+- extendedWaitUntil:
+    label: Wait for deleteWallet to end
+    visible:
+      id: 'deleteWallet-status'
+      text: 'ok|error'
+    timeout: 120000
+- assertVisible:
+    id: 'deleteWallet-status'
+    text: 'ok'
+- scrollUntilVisible:
+    element:
+      id: 'closeManager-button'
+    direction: UP
+    timeout: 180000
+    centerElement: true
+- tapOn:
+    id: 'closeManager-button'
+- extendedWaitUntil:
+    label: Wait for closeManager to end
+    visible:
+      id: 'closeManager-status'
+      text: 'ok|error'
+    timeout: 300000
+- assertVisible:
+    id: 'closeManager-status'
+    text: 'ok'
+- assertVisible:
+    id: 'inflight-status'
+    text: 'in flight: 0'

@@ -7,6 +7,7 @@ use crate::common;
 
 use common::{ensure_wallet_meta, fresh_persister, wid};
 
+use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
@@ -49,14 +50,20 @@ fn wallet_and_gap_limit_edge_address(seed_byte: u8) -> (Wallet, AddressInfo) {
 
     for managed in info.all_managed_accounts() {
         let account_type = managed.managed_account_type().to_account_type();
-        if !matches!(account_type, AccountType::Standard { index: 0, .. }) {
+        if !matches!(
+            account_type,
+            AccountType::Standard {
+                index: ChildIndex::ZERO,
+                ..
+            }
+        ) {
             continue;
         }
         for pool in managed.managed_account_type().address_pools() {
-            if pool.pool_type != AddressPoolType::External || pool.addresses.is_empty() {
+            if pool.pool_type() != AddressPoolType::External || pool.addresses().is_empty() {
                 continue;
             }
-            let mut infos: Vec<AddressInfo> = pool.addresses.values().cloned().collect();
+            let mut infos: Vec<AddressInfo> = pool.addresses().values().cloned().collect();
             infos.sort_by_key(|address| address.index);
             return (wallet, infos.pop().unwrap());
         }
@@ -65,7 +72,6 @@ fn wallet_and_gap_limit_edge_address(seed_byte: u8) -> (Wallet, AddressInfo) {
 }
 
 fn utxo_at(addr: &dashcore::Address, vout: u32, value: u64) -> key_wallet::Utxo {
-    use dashcore::hashes::Hash;
     key_wallet::Utxo {
         outpoint: dashcore::OutPoint {
             txid: dashcore::Txid::from_byte_array([0x7E; 32]),

@@ -10,16 +10,20 @@ use crate::settings::PutSettingsInput;
 use dash_sdk::dpp::identity::accessors::IdentityGettersV0;
 use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dash_sdk::dpp::identity::signer::Signer;
-use dash_sdk::dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+use dash_sdk::dpp::identity::{Identity, IdentityPublicKey, KeyID};
 use dash_sdk::dpp::platform_value::Identifier;
 use dash_sdk::dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
+use dash_sdk::dpp::voting::vote_choices::yes_no_abstain_vote_choice::YesNoAbstainVoteChoice;
 use dash_sdk::dpp::voting::vote_polls::VotePoll;
 use dash_sdk::dpp::voting::votes::resource_vote::v0::ResourceVoteV0;
 use dash_sdk::dpp::voting::votes::resource_vote::ResourceVote;
 use dash_sdk::dpp::voting::votes::Vote;
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
-use dash_sdk::platform::transition::put_identity::PutIdentity;
+use dash_sdk::platform::transition::checked_identity_create::CheckedIdentityCreate;
+use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::top_up_identity::TopUpIdentity;
+use dash_sdk::platform::transition::update_identity::{update_signing_key, UpdateSigningKey};
 use dash_sdk::platform::transition::update_identity_key_limits::{
     raised_key_limits, UpdateIdentityKeyLimits,
 };
@@ -32,7 +36,7 @@ use wasm_dpp2::identifier::IdentifierWasm;
 use wasm_dpp2::identity::IdentityPublicKeyWasm;
 use wasm_dpp2::utils::{
     try_from_options_optional, try_from_options_optional_with, try_from_options_with, try_to_array,
-    try_to_u64, IntoWasm,
+    try_to_string, try_to_u64, IntoWasm,
 };
 use wasm_dpp2::voting::resource_vote_choice::ResourceVoteChoiceWasm;
 use wasm_dpp2::voting::vote::VoteWasm;
@@ -94,10 +98,12 @@ impl WasmSdk {
     /// Create a new identity on Dash Platform.
     ///
     /// This method handles the complete identity creation flow:
-    /// 1. Validates the asset lock proof
-    /// 2. Signs each public key with the corresponding private key
-    /// 3. Builds and signs the identity create transition
-    /// 4. Broadcasts and waits for confirmation
+    /// 1. Checks the identity's keys at the protocol version the network runs now
+    ///    (`checkIdentityCreateKeys`), refusing keys Platform would refuse before sending
+    /// 2. Validates the asset lock proof
+    /// 3. Signs each public key with the corresponding private key
+    /// 4. Builds and signs the identity create transition
+    /// 5. Broadcasts and waits for confirmation
     ///
     /// @param options - Creation options including identity, asset lock, and signer
     /// @returns Promise that resolves when the identity is created
@@ -124,10 +130,12 @@ impl WasmSdk {
         let settings =
             try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
 
+        // Platform charges a refused key set to the asset lock, so refuse it unsent.
+        let checked = CheckedIdentityCreate::check_now(self.inner_sdk(), &identity).await?;
+
         // Put identity to platform and wait
-        identity
+        checked
             .put_to_platform_and_wait_for_response_with_private_key(
-                self.inner_sdk(),
                 asset_lock_proof,
                 &asset_lock_private_key,
                 &signer,
@@ -388,9 +396,11 @@ export interface IdentityCreditWithdrawalOptions {
   toAddress?: string;
 
   /**
-   * Core (L1) fee per byte for the withdrawal transaction.
-   * This determines the mining fee for the Core blockchain transaction.
-   * @default 1
+   * Core (L1) fee per byte for the withdrawal transaction, a non-zero
+   * Fibonacci number. This determines the mining fee for the Core blockchain
+   * transaction; from protocol version 14 it is taken out of the amount.
+   * When omitted, the Rust SDK's `DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE` (144).
+   * @default 144
    */
   coreFeePerByte?: number;
 
@@ -641,35 +651,8 @@ impl WasmSdk {
         let original_revision = identity.revision();
         identity.set_revision(original_revision + 1);
 
-        // Find all valid master keys (AUTHENTICATION + MASTER + supported key type)
-        let master_keys: Vec<_> = identity
-            .public_keys()
-            .iter()
-            .filter(|(_, key)| {
-                key.purpose() == Purpose::AUTHENTICATION
-                    && key.security_level() == SecurityLevel::MASTER
-                    && (key.key_type() == KeyType::ECDSA_HASH160
-                        || key.key_type() == KeyType::ECDSA_SECP256K1)
-            })
-            .collect();
-
-        // Check if identity has any master keys
-        if master_keys.is_empty() {
-            return Err(WasmSdkError::invalid_argument(
-                "Identity does not have any master key with supported key type (ECDSA_HASH160 or ECDSA_SECP256K1)",
-            ));
-        }
-
-        // Find a master key that the signer can sign with
-        let master_key_id = master_keys
-            .iter()
-            .find(|(_, key)| signer.can_sign_with(key))
-            .map(|(id, _)| **id)
-            .ok_or_else(|| {
-                WasmSdkError::invalid_argument(
-                    "Signer does not have a private key for any of the identity's master keys",
-                )
-            })?;
+        let master_key_id =
+            update_master_key_id(&identity, &signer, &self.inner_sdk().stopped_key_types())?;
 
         // Get keys to disable
         let keys_to_disable = parsed.disable_public_keys.unwrap_or_default();
@@ -719,7 +702,8 @@ impl WasmSdk {
 #[wasm_bindgen(typescript_custom_section)]
 const MASTERNODE_VOTE_OPTIONS_TS: &'static str = r#"
 /**
- * Options for submitting a masternode vote for a contested resource.
+ * Options for submitting a masternode vote: on a contested resource, or on a yes/no poll such
+ * as a decision proposal's (protocol version 15).
  */
 export interface MasternodeVoteOptions {
   /**
@@ -729,16 +713,18 @@ export interface MasternodeVoteOptions {
   masternodeProTxHash: IdentifierLike;
 
   /**
-   * The vote poll to vote on.
-   * Use VotePoll.createContestedDocumentResourceVotePoll() to create.
+   * The vote poll to vote on: a contested resource poll
+   * (VotePoll.createContestedDocumentResourceVotePoll() creates one), or a yes/no poll as
+   * getVotePollsByEndDate returns it.
    */
   votePoll: VotePoll;
 
   /**
-   * The vote choice.
-   * Use ResourceVoteChoice.towardsIdentity(), ResourceVoteChoice.abstain(), or ResourceVoteChoice.lock().
+   * The vote choice. On a contested resource, a ResourceVoteChoice:
+   * ResourceVoteChoice.towardsIdentity(), ResourceVoteChoice.abstain(), or
+   * ResourceVoteChoice.lock(). On a yes/no poll, 'yes', 'no' or 'abstain'.
    */
-  voteChoice: ResourceVoteChoice;
+  voteChoice: ResourceVoteChoice | YesNoAbstainVoteChoiceName;
 
   /**
    * The masternode's voting public key.
@@ -768,7 +754,9 @@ extern "C" {
 
 #[wasm_bindgen]
 impl WasmSdk {
-    /// Submit a masternode vote for a contested resource.
+    /// Submit a masternode vote on a contested resource, or on a yes/no poll such as a
+    /// decision proposal's. A yes/no vote names the poll by its id, which the SDK derives from
+    /// the poll's purpose.
     ///
     /// This method handles the complete voting flow:
     /// 1. Builds and signs the vote transition with the voting key
@@ -785,30 +773,87 @@ impl WasmSdk {
         let pro_tx_hash: Identifier =
             IdentifierWasm::try_from_options(&options, "masternodeProTxHash")?.into();
         let vote_poll: VotePoll = VotePollWasm::try_from_options(&options, "votePoll")?.into();
-        let resource_vote_choice: ResourceVoteChoice =
-            ResourceVoteChoiceWasm::try_from_options(&options, "voteChoice")?.into();
-        let voting_public_key: IdentityPublicKey =
-            IdentityPublicKeyWasm::try_from_options(&options, "votingKey")?.into();
-        let signer = IdentitySignerWasm::try_from_options(&options, "signer")?;
-        let settings =
-            try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
+        match vote_poll {
+            VotePoll::ContestedDocumentResourceVotePoll(_) => {
+                let resource_vote_choice: ResourceVoteChoice =
+                    ResourceVoteChoiceWasm::try_from_options(&options, "voteChoice")?.into();
+                let signing = MasternodeVoteSigning::from_options(&options)?;
+                let vote = Vote::ResourceVote(ResourceVote::V0(ResourceVoteV0::try_new(
+                    vote_poll,
+                    resource_vote_choice,
+                )?));
+                self.put_masternode_vote(pro_tx_hash, vote, signing).await
+            }
+            VotePoll::YesNoVotePoll(vote_poll) => {
+                let vote_choice = yes_no_vote_choice_from_options(&options, "voteChoice")?;
+                let signing = MasternodeVoteSigning::from_options(&options)?;
+                let vote = self
+                    .inner_sdk()
+                    .yes_no_vote(&vote_poll.purpose, vote_choice)
+                    .await?;
+                self.put_masternode_vote(pro_tx_hash, vote, signing).await
+            }
+        }
+    }
+}
 
-        let vote = Vote::ResourceVote(ResourceVote::V0(ResourceVoteV0::try_new(
-            vote_poll,
-            resource_vote_choice,
-        )?));
+/// How a masternode vote is signed and broadcast: the `votingKey`, `signer` and `settings` of
+/// a vote's options, read before anything reaches the network.
+pub(crate) struct MasternodeVoteSigning {
+    voting_public_key: IdentityPublicKey,
+    signer: IdentitySignerWasm,
+    settings: Option<PutSettings>,
+}
 
+impl MasternodeVoteSigning {
+    /// Reads `votingKey`, `signer` and `settings` from `options`.
+    pub(crate) fn from_options(options: &JsValue) -> Result<Self, WasmSdkError> {
+        Ok(Self {
+            voting_public_key: IdentityPublicKeyWasm::try_from_options(options, "votingKey")?
+                .into(),
+            signer: IdentitySignerWasm::try_from_options(options, "signer")?,
+            settings: try_from_options_optional::<PutSettingsInput>(options, "settings")?
+                .map(Into::into),
+        })
+    }
+}
+
+impl WasmSdk {
+    /// Signs `vote` for the masternode `pro_tx_hash` as `signing` says, broadcasts it, and
+    /// returns the vote as Platform recorded it.
+    pub(crate) async fn put_masternode_vote(
+        &self,
+        pro_tx_hash: Identifier,
+        vote: Vote,
+        signing: MasternodeVoteSigning,
+    ) -> Result<VoteWasm, WasmSdkError> {
         let recorded_vote = vote
             .put_to_platform_and_wait_for_response(
                 pro_tx_hash,
-                &voting_public_key,
+                &signing.voting_public_key,
                 self.inner_sdk(),
-                &signer,
-                settings,
+                &signing.signer,
+                signing.settings,
             )
             .await?;
 
         Ok(recorded_vote.into())
+    }
+}
+
+/// The answer `property` of `options` gives on a yes/no poll: `'yes'`, `'no'` or `'abstain'`.
+pub(crate) fn yes_no_vote_choice_from_options(
+    options: &JsValue,
+    property: &str,
+) -> Result<YesNoAbstainVoteChoice, WasmSdkError> {
+    let choice = try_from_options_with(options, property, |value| try_to_string(value, property))?;
+    match choice.as_str() {
+        "yes" => Ok(YesNoAbstainVoteChoice::Yes),
+        "no" => Ok(YesNoAbstainVoteChoice::No),
+        "abstain" => Ok(YesNoAbstainVoteChoice::Abstain),
+        other => Err(WasmSdkError::invalid_argument(format!(
+            "{property} on a yes/no poll is 'yes', 'no' or 'abstain', got '{other}'"
+        ))),
     }
 }
 
@@ -858,9 +903,9 @@ struct IdentityKeyLimitsUpdateOptionsInput {
 impl WasmSdk {
     /// Raises the limits of one of the identity's authentication keys: adds credits to its
     /// total budget (and to what is left of it), or moves its expiry later. An update only
-    /// ever loosens limits, and what consensus would refuse and charge for (a limit the key
-    /// does not have, a value that does not raise it) is refused here before anything is
-    /// signed. Signed by a MASTER key, or a CRITICAL authentication key without limits and
+    /// ever loosens limits, and what consensus would refuse and charge for (a disabled key, a
+    /// limit the key does not have, a value that does not raise it) is refused here before
+    /// anything is signed. Signed by a MASTER key, or a CRITICAL authentication key without limits and
     /// without contract bounds, that the signer holds.
     ///
     /// @param options - The identity, the key, what to raise, and the signer
@@ -907,5 +952,104 @@ impl WasmSdk {
             .await?;
 
         Ok(updated_key.into())
+    }
+}
+
+/// The id of the MASTER key an identity update of `identity` is signed with: the SDK's rule
+/// every client follows (`update_signing_key`), so this SDK and the wallet sign the same update
+/// with the same key. A key of a type in `stopped`, the key types the SDK knows an emergency
+/// switch stops, is taken only when no other can sign.
+fn update_master_key_id(
+    identity: &Identity,
+    signer: &impl Signer<IdentityPublicKey>,
+    stopped: &StoppedKeyTypes,
+) -> Result<KeyID, WasmSdkError> {
+    match update_signing_key(identity, signer, stopped) {
+        UpdateSigningKey::Signable(key) => Ok(key.id()),
+        UpdateSigningKey::NotSignable(_) => Err(WasmSdkError::invalid_argument(
+            "Signer does not have a private key for any of the identity's master keys",
+        )),
+        UpdateSigningKey::NoEligibleKey => Err(WasmSdkError::invalid_argument(
+            "Identity does not have an enabled master key of a type a private key signs for",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod update_master_key_tests {
+    use super::*;
+    use dash_sdk::dpp::dashcore::Network;
+    use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+    use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dash_sdk::dpp::identity::v0::IdentityV0;
+    use dash_sdk::dpp::identity::{KeyType, Purpose, SecurityLevel};
+    use wasm_dpp2::IdentitySignerWasm;
+
+    fn master(id: KeyID, key_type: KeyType, data: Vec<u8>) -> IdentityPublicKey {
+        IdentityPublicKeyV0 {
+            id,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::MASTER,
+            contract_bounds: None,
+            key_type,
+            read_only: false,
+            data: data.into(),
+            disabled_at: None,
+        }
+        .into()
+    }
+
+    /// An identity that replaced its ECDSA master key with an ML_DSA_65 one, disabling the old
+    /// key, signs its update with the new key once its seed is loaded, though the signer still
+    /// holds the old one.
+    #[test]
+    fn should_sign_an_update_with_a_loaded_post_quantum_master_key() {
+        let ecdsa_private_key = [3u8; 32];
+        let seed = [0x44u8; 32];
+        let mut old_master = master(
+            0,
+            KeyType::ECDSA_SECP256K1,
+            KeyType::ECDSA_SECP256K1
+                .public_key_data_from_private_key_data(&ecdsa_private_key, Network::Testnet)
+                .expect("expected the key data"),
+        );
+        old_master.set_disabled_at(1);
+        let new_master = master(
+            4,
+            KeyType::ML_DSA_65,
+            KeyType::ML_DSA_65
+                .public_key_data_from_private_key_data(&seed, Network::Testnet)
+                .expect("expected the key data"),
+        );
+        let identity: Identity = IdentityV0 {
+            id: Identifier::from([1; 32]),
+            public_keys: [old_master, new_master.clone()]
+                .into_iter()
+                .map(|key| (key.id(), key))
+                .collect(),
+            balance: 0,
+            revision: 1,
+        }
+        .into();
+
+        let mut signer = IdentitySignerWasm::constructor();
+        signer
+            .add_key(
+                &dash_sdk::dpp::dashcore::PrivateKey::from_byte_array(
+                    &ecdsa_private_key,
+                    Network::Testnet,
+                )
+                .expect("expected a valid key")
+                .into(),
+            )
+            .expect("expected the ECDSA key to be added");
+        assert!(update_master_key_id(&identity, &signer, &StoppedKeyTypes::none()).is_err());
+        signer
+            .add_identity_key(&new_master.into(), seed.to_vec())
+            .expect("expected the seed to be added");
+        assert_eq!(
+            update_master_key_id(&identity, &signer, &StoppedKeyTypes::none()).ok(),
+            Some(4)
+        );
     }
 }

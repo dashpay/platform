@@ -51,6 +51,19 @@ final class WalletManagerStore: ObservableObject {
     /// gated behind `isInitialized` until that happens (same
     /// gating the pre-refactor single-manager flow used).
     @Published private(set) var activeManager: PlatformWalletManager
+    /// The network whose active manager was lost: shut down for a
+    /// replacement that failed to configure, with no manager put back on
+    /// the SDK the app keeps. Until an activation that asks to be active
+    /// succeeds, `activeManager` names a manager that no longer works and
+    /// the SDK the app publishes has no SPV quorum source, so the failure
+    /// stays published: a manager built in the background runs on an SDK
+    /// of its own and mends neither.
+    private var networkWithLostActiveManager: Network?
+    /// Bumped when a manager was put back on the kept SDK after a failed
+    /// replacement. The caller of `activate` got the replacement's error,
+    /// so nothing else tells the app that the active manager is a new
+    /// object its wallet-scoped services must bind to.
+    @Published private(set) var restoredManagerTick = 0
 
     /// Monotonic token bumped whenever a network switch / SDK rebuild
     /// supersedes any in-flight `CoreSpvLauncher.start`.
@@ -59,12 +72,11 @@ final class WalletManagerStore: ObservableObject {
     /// re-checks it (alongside manager identity) after its off-main
     /// peer resolution; a mismatch means the start is stale and must
     /// not revive a stopped or replaced manager. Identity alone is not
-    /// enough because of the stop→activate gap: OptionsView's picker
-    /// stops the old manager synchronously but the store only swaps
-    /// `activeManager` later (from the app-level `onChange`), and the
-    /// devnet rebuild widens that gap with an `await` on the SDK
-    /// rebuild. This token is invalidated at the *earliest* synchronous
-    /// point of each such path, closing the window. See the guard in
+    /// enough because of the stop→activate gap: an SDK rebuild stops the
+    /// old manager, then awaits the SDK build, and the store swaps
+    /// `activeManager` only after that. Each such path invalidates this
+    /// token before it stops SPV (`stopSpvForReconfiguration`), so a start
+    /// resuming after the stop bails. See the guard in
     /// `CoreSpvLauncher.start`.
     ///
     /// Not `@Published` — nothing renders off it; it's read
@@ -76,15 +88,24 @@ final class WalletManagerStore: ObservableObject {
     ///
     /// Invariant: **every user-visible or programmatic stop / replace of
     /// the active manager's SPV must bump the generation first.** Call
-    /// this at the earliest synchronous point of any such path (network
-    /// switch, devnet/SDK rebuild, peer-config change, a Stop/Pause
-    /// button) so a start suspended in the stop→activate gap bails
-    /// instead of reviving the superseded manager. User-facing stop
-    /// buttons should route through `stopSpvCancellingPendingStarts(_:)`
-    /// so they can't forget; supersession flows (see `OptionsView`)
-    /// invalidate explicitly at their flow's earliest sync point.
+    /// this before any such path stops SPV (network switch, devnet/SDK
+    /// rebuild, peer-config change, a Stop/Pause button) so a start
+    /// suspended in the stop→activate gap bails instead of reviving the
+    /// superseded manager. User-facing stop buttons route through
+    /// `stopSpvCancellingPendingStarts(_:)` and reconfigurations through
+    /// `stopSpvForReconfiguration()`, so they can't forget.
     func invalidatePendingSpvStarts() {
         spvStartGeneration &+= 1
+    }
+
+    /// Stop the active manager's SPV before an SDK rebuild or a peer change
+    /// reconfigures it, after cancelling any in-flight
+    /// `CoreSpvLauncher.start`, and wait for the stop. It goes through the
+    /// SDK's async `stopSpv()`, which queues behind a start the SDK already
+    /// admitted and stops the client that start brings up.
+    func stopSpvForReconfiguration() async throws {
+        invalidatePendingSpvStarts()
+        try await activeManager.stopSpv()
     }
 
     /// Stop `manager`'s SPV client after cancelling any in-flight
@@ -152,7 +173,7 @@ final class WalletManagerStore: ObservableObject {
     /// of each network; lookup is O(1).
     private var managers: [Network: PlatformWalletManager] = [:]
 
-    /// SDK handle pointer the cached manager was configured against.
+    /// SDK the cached manager was configured against.
     /// Used in `activate()` to detect a stale cache when `AppState`
     /// rebuilds the SDK (network switch / `platformDAPIAddresses` or
     /// `platformQuorumURL` change in Options). On mismatch we tear
@@ -160,7 +181,30 @@ final class WalletManagerStore: ObservableObject {
     /// otherwise the cached manager keeps using its own Sdk clone
     /// with stale DAPI / quorum endpoints, and proof verification
     /// fails forever ("no available addresses to use").
-    private var managerSdkHandles: [Network: OpaquePointer] = [:]
+    ///
+    /// Held strongly and compared by identity: comparing raw handles
+    /// would let a new SDK allocated at a freed SDK's address pass as
+    /// the cached one.
+    private var managerSdks: [Network: SDK] = [:]
+
+    /// Networks with an `activate` call still running. The store keeps its
+    /// own invariant, one activation per network at a time, instead of
+    /// relying on every caller being serialized: `AppState.rebuildSdk` runs
+    /// one SDK rebuild at a time, which is the rebuild's invariant, not the
+    /// store's. A replacement suspends while the manager it replaces shuts
+    /// down, and a second call in that window would replace the same cached
+    /// manager and publish over the first one's without shutting it down.
+    private var activatingNetworks: Set<Network> = []
+
+    /// Thrown by `activate` while another activation for the same network is
+    /// still running. The refused call configured and published nothing.
+    struct ActivationInProgress: LocalizedError {
+        let network: Network
+
+        var errorDescription: String? {
+            "The \(network.displayName) wallet manager is already being replaced, so this change was not applied."
+        }
+    }
 
     /// SwiftData container shared across every manager. Each
     /// manager's persistence handler narrows its `loadWalletList`
@@ -168,8 +212,52 @@ final class WalletManagerStore: ObservableObject {
     /// cross-network bleed at restore time.
     private let modelContainer: ModelContainer
 
-    init(modelContainer: ModelContainer) {
+    /// The app's SDK builder (`AppState.makeSdk`), which applies the user's
+    /// quorum mode. `backgroundManager(for:)` builds its SDKs with it.
+    private let makeSdk: @MainActor (Network) throws -> SDK
+
+    /// Why opening each network's shielded store failed, until a later
+    /// attempt succeeds. The DashPay views show it while the wallet's
+    /// private payments wait for that store, and retry it
+    /// (`configureShieldedAgain(_:)`).
+    @Published private(set) var shieldedStoreFailures: [Network: String] = [:]
+
+    /// Why the last activation of a network left it without a working
+    /// manager: `configure` failed after the manager it replaced was shut
+    /// down, and a manager could not be put back on the SDK the app keeps
+    /// either. Cleared when a manager is configured for the network; the
+    /// next activation always tries again.
+    @Published private(set) var activationFailures: [Network: String] = [:]
+
+    /// A network left without a working wallet manager: the replacement
+    /// failed to configure, and so did the manager meant to take the
+    /// replaced one's place on the SDK the app keeps (`restore` is nil when
+    /// there was no manager to replace).
+    struct ManagerLost: LocalizedError {
+        let network: Network
+        let replacement: Error
+        let restore: Error?
+
+        var errorDescription: String? {
+            guard let restore else { return replacement.localizedDescription }
+            return "\(replacement.localizedDescription) The previous wallet manager could not be "
+                + "restored either (\(restore.localizedDescription)). \(network.displayName) has no "
+                + "working wallet manager until the SDK is rebuilt from Options or the app restarts."
+        }
+    }
+
+    /// Configures a new manager. A seam for tests, which make it fail.
+    var configureManager: @MainActor (PlatformWalletManager, SDK, ModelContainer) throws -> Void = {
+        manager, sdk, modelContainer in
+        // The SDK stores the wallets' own post-quantum Platform addresses
+        // only when asked: `PostQuantumAddressesView` shows them.
+        try manager.configure(
+            sdk: sdk, modelContainer: modelContainer, storesP2pqkhAddresses: true)
+    }
+
+    init(modelContainer: ModelContainer, makeSdk: @escaping @MainActor (Network) throws -> SDK) {
         self.modelContainer = modelContainer
+        self.makeSdk = makeSdk
         // Placeholder. Held until the first `activate(...)` call
         // replaces it with a configured manager. Views gate against
         // bootstrap via `isInitialized` so they never see this
@@ -181,27 +269,63 @@ final class WalletManagerStore: ObservableObject {
     /// one configured against `sdk` if it's not already warm.
     ///
     /// Idempotent: re-activating the current network is a no-op.
-    /// Failures during a fresh manager's `configure` /
-    /// `loadFromPersistor` propagate to the caller — the cache
-    /// stays untouched in that case so a later retry can succeed.
+    ///
+    /// Replacing a cached manager (another SDK) awaits that manager's
+    /// `shutdown()` BEFORE the fresh one is configured: both keep this
+    /// network's pending operations in the same model container, and Rust
+    /// needs one manager at a time on them. A fresh manager drops, at its
+    /// first use of the store, the operations that were recorded and never
+    /// sent, which a manager still running beside it may be about to send.
+    /// That can take as long as the old manager's workers need to stop.
+    ///
+    /// The cost is that a failure in the fresh manager's `configure` finds
+    /// the replaced manager already gone, and with it the SPV quorum source
+    /// it served on its SDK. The store then configures a manager on that
+    /// SDK again, the one the app keeps, and throws the replacement's
+    /// failure: the app is where it was before the call. Only if that
+    /// fails too is the network left without a manager: `ManagerLost` is
+    /// thrown and published in `activationFailures` for the app to show,
+    /// the cache entry is dropped so the next activation builds a manager,
+    /// and the replaced manager, if it was the active one, stays
+    /// `activeManager` with its handle revoked (calls on it fail with
+    /// `invalidHandle`) until an activation that asks to be active
+    /// succeeds. A manager built for the network in the background in the
+    /// meantime does not take the active place and does not clear the
+    /// report: it runs on an SDK of its own, not the one the app publishes.
+    ///
+    /// A call for a network whose activation is still running throws
+    /// `ActivationInProgress` before it configures anything or suspends:
+    /// both would replace the same cached manager, and the later one would
+    /// publish over the earlier one without shutting it down. The store
+    /// refuses it whatever its callers do; SDK rebuilds, serialized by
+    /// `AppState.rebuildSdk`, do not reach the refusal.
     ///
     /// `makeActive == false` materializes the manager into the cache
-    /// without swapping `activeManager`. Used by background flows
-    /// (e.g. orphan recovery routing wallets to their original
-    /// network) that need a manager for a non-active network without
-    /// triggering a user-visible network switch.
-    func activate(network: Network, sdk: SDK, makeActive: Bool = true) throws {
+    /// without swapping `activeManager`, unless the manager it replaces is
+    /// the active one. Used by background flows (e.g. orphan recovery
+    /// routing wallets to their original network) that need a manager for
+    /// a non-active network without triggering a user-visible network
+    /// switch.
+    func activate(network: Network, sdk: SDK, makeActive: Bool = true) async throws {
+        guard activatingNetworks.insert(network).inserted else {
+            throw ActivationInProgress(network: network)
+        }
+        defer { activatingNetworks.remove(network) }
         // Stale-cache check: the cached manager's Sdk clone is locked
         // in at `configure` time (the FFI is single-shot — see
         // `PlatformWalletManager.configure`'s `precondition(!isConfigured)`).
         // If `AppState` has rebuilt the SDK since (network switch or
         // UserDefaults endpoint override change), the cached manager
         // is still pointing at the old endpoints and would keep
-        // failing proof verification. Drop it so the rebuild below
-        // picks up the fresh SDK.
+        // failing proof verification. The manager built below against
+        // the fresh SDK replaces it once `configure` succeeds.
         if let existing = managers[network] {
-            let cachedHandle = managerSdkHandles[network]
-            if cachedHandle == sdk.handle {
+            if managerSdks[network] === sdk {
+                // A shielded store that did not open last time is tried
+                // again: until it opens, contact requests stay held (72).
+                if shieldedStoreFailures[network] != nil {
+                    configureShieldedStore(existing, network: network)
+                }
                 if makeActive && existing !== activeManager {
                     // Swapping to a different warm manager supersedes any
                     // in-flight SPV start against the outgoing one.
@@ -210,6 +334,7 @@ final class WalletManagerStore: ObservableObject {
                     // invalidate at its own supersession point.
                     invalidatePendingSpvStarts()
                     activeManager = existing
+                    forgetLostActiveManager()
                 }
                 return
             }
@@ -221,23 +346,153 @@ final class WalletManagerStore: ObservableObject {
                     "reason": .publicText("sdk_changed"),
                 ]
             )
-            // No `activeManager = nil` — the field isn't optional. The
-            // rebuild below will overwrite it via `if makeActive {
-            // activeManager = manager }`. Until that line runs, the
-            // old `activeManager` reference still points at the
-            // now-stale cached manager, but it'll be replaced before
-            // any caller observes it (this method is synchronous).
-            managers[network] = nil
-            managerSdkHandles[network] = nil
         }
+        // The active manager, when this activation shuts it down, and the
+        // SDK the replaced manager ran on: the one the app keeps if the
+        // replacement fails.
+        var replacedActive: PlatformWalletManager?
+        var keptSdk: SDK?
+        if let stale = managers[network] {
+            // The stale manager goes first: it uses this network's pending
+            // operations until its native teardown ends, and its sync workers
+            // keep writing this network's wallets until then. `deinit` only
+            // schedules that teardown for whenever the last reference is
+            // released.
+            keptSdk = managerSdks[network]
+            if stale === activeManager {
+                // Shutting it down stops the active manager's SPV, so a
+                // start suspended in peer resolution must bail instead of
+                // resuming against the torn-down manager.
+                invalidatePendingSpvStarts()
+                replacedActive = stale
+            }
+            await stale.shutdown()
+        }
+        // Read after the shutdown: another network may have been activated
+        // while it was awaited, and then the manager shut down above is no
+        // longer the active one.
+        let replacesActive = replacedActive.map { $0 === activeManager } ?? false
+        let replacementFailure: Error
+        do {
+            // A replaced active manager was shut down above, so its
+            // replacement becomes active even if the caller did not ask.
+            install(
+                try configuredManager(on: sdk), network: network, sdk: sdk,
+                becomesActive: makeActive || replacesActive)
+            return
+        } catch {
+            replacementFailure = error
+        }
+        SDKLogger.event(
+            "manager_activation_failed",
+            category: .lifecycle,
+            severity: .error,
+            fields: ["network": .publicText(network.displayName)],
+            error: replacementFailure
+        )
+        // The replaced manager is gone, and with it the SPV quorum source
+        // it served on the SDK the app keeps. Put a manager back on that
+        // SDK, so the app is where it was before this activation; it takes
+        // the active place only if the manager shut down above held it.
+        var restoreFailure: Error?
+        if let keptSdk {
+            do {
+                let restored = try configuredManager(on: keptSdk)
+                install(restored, network: network, sdk: keptSdk, becomesActive: replacesActive)
+                if replacesActive { restoredManagerTick &+= 1 }
+            } catch {
+                restoreFailure = error
+            }
+            if restoreFailure == nil { throw replacementFailure }
+        }
+        // No working manager is left for this network. Drop the cache entry
+        // so the next activation builds one, and say why.
+        managers[network] = nil
+        managerSdks[network] = nil
+        let failure = ManagerLost(
+            network: network, replacement: replacementFailure, restore: restoreFailure)
+        activationFailures[network] = failure.localizedDescription
+        if replacesActive {
+            // `activeManager` still names the manager shut down above. A
+            // failed switch to a network that was not active loses nothing:
+            // the manager that was active still is, and still works.
+            networkWithLostActiveManager = network
+        }
+        throw restoreFailure == nil ? replacementFailure : failure
+    }
+
+    /// Another manager took the active place, so no network's active
+    /// manager is lost any more. The lost one's report goes too, unless a
+    /// manager for that network still fails to exist.
+    private func forgetLostActiveManager() {
+        guard let lost = networkWithLostActiveManager else { return }
+        networkWithLostActiveManager = nil
+        if managers[lost] != nil { activationFailures[lost] = nil }
+    }
+
+    /// A manager configured on `sdk`, with the app's preferences applied.
+    private func configuredManager(on sdk: SDK) throws -> PlatformWalletManager {
         let manager = PlatformWalletManager()
-        try manager.configure(sdk: sdk, modelContainer: modelContainer)
-        // Best-effort: a fresh manager comes up with no wallets in
-        // memory; restore from the network-scoped persistence
-        // handler so reopening the app on this network resurfaces
-        // the wallets the user already created here. Failures here
-        // are non-fatal — the user can still create / import
-        // wallets, the in-memory set just starts empty.
+        try configureManager(manager, sdk, modelContainer)
+        // Rust starts every manager with platform address streaming off; the app's choice
+        // applies before any sync coordinator starts the watch.
+        PlatformAddressStreamingPreference.apply(to: manager)
+        return manager
+    }
+
+    /// Make a configured manager the one this store holds for `network`.
+    private func install(
+        _ manager: PlatformWalletManager, network: Network, sdk: SDK, becomesActive: Bool
+    ) {
+        // Open the shielded store before any wallet is loaded or created:
+        // this app's persister keeps the private contact request scan state,
+        // so Rust holds every wallet published while no store is configured
+        // (code 72) until its private payment journal is read, and a later
+        // bind may never come (no mnemonic, shielded off). With the store
+        // open first, each wallet's journal is read as it is published, and
+        // the binds' own calls on the same path are no-ops. A failure is
+        // recorded and retried; the wallets stay held meanwhile. It opens
+        // after the replaced manager's shutdown, which releases the same
+        // store path.
+        configureShieldedStore(manager, network: network)
+        restoreWallets(into: manager, network: network)
+        managers[network] = manager
+        managerSdks[network] = sdk
+        if becomesActive || networkWithLostActiveManager != network {
+            activationFailures[network] = nil
+        }
+        if becomesActive {
+            // A freshly (re)built active manager supersedes any in-flight
+            // SPV start against the previous one (defensive backstop; a
+            // rebuild also invalidates before it stops SPV, in
+            // `stopSpvForReconfiguration`).
+            invalidatePendingSpvStarts()
+            activeManager = manager
+            forgetLostActiveManager()
+        }
+        SDKLogger.event(
+            "manager_materialized",
+            category: .lifecycle,
+            fields: [
+                "active": .boolean(becomesActive),
+                "network": .publicText(network.displayName),
+                "wallet_count": .integer(Int64(manager.wallets.count)),
+            ]
+        )
+    }
+
+    /// Best-effort: a fresh manager comes up with no wallets in
+    /// memory; restore from the network-scoped persistence
+    /// handler so reopening the app on this network resurfaces
+    /// the wallets the user already created here. Failures here
+    /// are non-fatal — the user can still create / import
+    /// wallets, the in-memory set just starts empty.
+    ///
+    /// Synchronous so the restore runs on the calling thread right before
+    /// `activate` caches and swaps the manager: called from `activate`'s
+    /// async body, `loadFromPersistor()` would resolve to its off-main
+    /// overload and add a suspension there.
+    private func restoreWallets(into manager: PlatformWalletManager, network: Network) {
         do {
             _ = try manager.loadFromPersistor()
         } catch {
@@ -249,25 +504,53 @@ final class WalletManagerStore: ObservableObject {
                 error: error
             )
         }
-        managers[network] = manager
-        managerSdkHandles[network] = sdk.handle
-        if makeActive {
-            // A freshly (re)built active manager supersedes any in-flight
-            // SPV start against the previous one (defensive backstop; the
-            // supersession call sites also invalidate at their earliest
-            // synchronous point).
-            invalidatePendingSpvStarts()
-            activeManager = manager
+    }
+
+    /// Open `network`'s shielded store on `manager`, recording why it failed
+    /// for the DashPay views, or clearing that once it opens. A repeat on the
+    /// same path does not wait on the store, so it is safe on the main
+    /// thread.
+    private func configureShieldedStore(_ manager: PlatformWalletManager, network: Network) {
+        do {
+            try manager.configureShielded(dbPath: ShieldedService.dbPath(for: network))
+            shieldedStoreFailures[network] = nil
+        } catch {
+            shieldedStoreFailures[network] = error.localizedDescription
+            SDKLogger.event(
+                "manager_shielded_configure_failed",
+                category: .lifecycle,
+                severity: .error,
+                fields: ["network": .publicText(network.displayName)],
+                error: error
+            )
         }
-        SDKLogger.event(
-            "manager_materialized",
-            category: .lifecycle,
-            fields: [
-                "active": .boolean(makeActive),
-                "network": .publicText(network.displayName),
-                "wallet_count": .integer(Int64(manager.wallets.count)),
-            ]
-        )
+    }
+
+    /// Why opening the shielded store of `manager`'s network failed last, or
+    /// nil when it opened (or `manager` is not one of this store's).
+    func shieldedStoreFailure(of manager: PlatformWalletManager) -> String? {
+        guard let network = managers.first(where: { $0.value === manager })?.key else { return nil }
+        return shieldedStoreFailures[network]
+    }
+
+    /// Open `manager`'s shielded store again and return why it failed, or
+    /// nil once it is open. On a store already open this asks the wallet to
+    /// retry restoring every wallet whose private payments are still held,
+    /// a restoration that failed after the store opened included; it never
+    /// waits on a busy store (a busy store defers the restoration to a
+    /// task), so it is safe on the main thread.
+    func configureShieldedAgain(_ manager: PlatformWalletManager) -> String? {
+        guard let network = managers.first(where: { $0.value === manager })?.key else { return nil }
+        configureShieldedStore(manager, network: network)
+        return shieldedStoreFailures[network]
+    }
+
+    /// Set the stream-platform-addresses preference on every manager this store holds, after
+    /// the Sync tab's toggle changed it. A manager created later reads it in `activate`.
+    func applyStreamPlatformAddressesPreference() {
+        for manager in managers.values {
+            PlatformAddressStreamingPreference.apply(to: manager)
+        }
     }
 
     /// Manager for `network` if one has been activated this session;
@@ -279,8 +562,11 @@ final class WalletManagerStore: ObservableObject {
     }
 
     /// Get-or-build the manager for `network` without changing the
-    /// currently active one. Builds a fresh `SDK` for that network
-    /// on demand the first time it's requested.
+    /// currently active one. Builds an `SDK` for that network with the
+    /// app's builder the first time it's requested, so it verifies proofs
+    /// with the quorum mode the user picked. In SPV mode its proven queries
+    /// fail closed, with no trusted keys and no node banned, unless that
+    /// network's manager runs SPV.
     ///
     /// Used by orphan-mnemonic recovery, which needs to route each
     /// rebuilt wallet to the manager bound to the network the
@@ -290,12 +576,12 @@ final class WalletManagerStore: ObservableObject {
     /// manager stamps `wallet.network = self.sdk.network` at
     /// registration time, so a regtest mnemonic recovered through
     /// the testnet manager lands as a testnet row).
-    func backgroundManager(for network: Network) throws -> PlatformWalletManager {
+    func backgroundManager(for network: Network) async throws -> PlatformWalletManager {
         if let existing = managers[network] {
             return existing
         }
-        let sdk = try SDK(network: network)
-        try activate(network: network, sdk: sdk, makeActive: false)
+        let sdk = try makeSdk(network)
+        try await activate(network: network, sdk: sdk, makeActive: false)
         guard let manager = managers[network] else {
             throw PlatformWalletError.invalidParameter(
                 "Failed to materialize manager for \(network.displayName)"

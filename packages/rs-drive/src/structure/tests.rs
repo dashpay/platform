@@ -1,5 +1,5 @@
 use crate::config::DriveConfig;
-use crate::drive::RootTree;
+use crate::drive::{Drive, RootTree};
 use crate::structure::conformance::{check_conformance, Violation};
 use crate::structure::export::{StructureDocument, STRUCTURE_JSON_PATH};
 use crate::structure::lint::lint;
@@ -7,8 +7,15 @@ use crate::structure::shape::layer_shapes;
 use crate::structure::{drive_structure, ElementKind, FlagsKind, StructureNode};
 use crate::util::test_helpers::setup::{setup_drive, setup_drive_with_initial_state_structure};
 use dpp::block::block_info::BlockInfo;
+use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+use dpp::data_contract::document_type::definition::DocumentTypeDefinition;
+use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+use dpp::data_contract::DataContract;
 use dpp::identity::Identity;
-use dpp::version::PlatformVersion;
+use dpp::platform_value::string_encoding::Encoding;
+use dpp::platform_value::Identifier;
+use dpp::version::{PlatformVersion, TryFromPlatformVersioned};
+use platform_version::version::mocks::v6_test::TEST_PLATFORM_V6;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -136,8 +143,100 @@ fn should_record_a_contract_layer_with_its_documents_on_top() {
     assert_eq!(other["hex"], "80");
 }
 
+/// Registers, in `drive`, a contract whose private type `secret` spreads its entries over
+/// `buckets` buckets (protocol version 16): the stores at the keys `[0]` to `[buckets - 1]` of
+/// the type.
+fn register_bucketed_private_contract(
+    drive: &Drive,
+    buckets: u16,
+    platform_version: &PlatformVersion,
+) {
+    let contract = DataContract::from_value(
+        dpp::platform_value::to_value(serde_json::json!({
+            "$formatVersion": "1",
+            "id": Identifier::from([9; 32]).to_string(Encoding::Base58),
+            "ownerId": Identifier::from([8; 32]).to_string(Encoding::Base58),
+            "version": 1,
+            "documentSchemas": {
+                "secret": {
+                    "type": "object",
+                    "private": { "entrySize": 585 },
+                    "documentsMutable": false,
+                    "canBeDeleted": false,
+                    "properties": { "note": { "type": "string", "maxLength": 63, "position": 0 } },
+                    "additionalProperties": false
+                }
+            }
+        }))
+        .expect("the contract converts"),
+        true,
+        platform_version,
+    )
+    .expect("the contract registers");
+    let mut definitions =
+        DataContractInSerializationFormat::try_from_platform_versioned(contract, platform_version)
+            .expect("the contract serializes")
+            .try_as_definitions(platform_version)
+            .expect("the schemas read as definitions");
+    match definitions.document_definitions.get_mut("secret") {
+        Some(DocumentTypeDefinition::V0(secret)) => {
+            secret.private.as_mut().expect("private").buckets = Some(buckets)
+        }
+        other => panic!("expected the secret type's definition, got {other:?}"),
+    }
+    let contract = DataContract::try_from_platform_versioned(
+        DataContractInSerializationFormat::V3(definitions),
+        true,
+        &mut vec![],
+        platform_version,
+    )
+    .expect("the contract registers");
+    drive
+        .apply_contract(
+            &contract,
+            BlockInfo::default(),
+            true,
+            None,
+            None,
+            platform_version,
+        )
+        .expect("expected to register the contract");
+}
+
 mod walker {
     use super::*;
+
+    /// A drive at the latest protocol version holding a contract whose private type spreads
+    /// its entries over 256 buckets: stores at the keys `[0]` to `[255]` of the type, among them
+    /// `[1]` and `[2]`, where a type that keeps history has its lifecycle and history trees.
+    /// The stores from `[3]` match the one-byte bucket template, never the index property's,
+    /// whose UTF-8 names cannot hold a lone byte from `0x80`.
+    #[test]
+    fn should_describe_every_bucket_store_of_a_private_type() {
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        register_bucketed_private_contract(&drive, 256, platform_version);
+
+        let report = check_conformance(&drive, &drive_structure(), None, platform_version)
+            .expect("expected to walk the state");
+        assert!(
+            report.violations.is_empty(),
+            "the description rejects a bucketed private type: {:?}",
+            report.violations
+        );
+        assert!(
+            report
+                .visited
+                .contains("contracts.contract.documents.document_type.private_bucket"),
+            "the bucket stores should match the bucket template"
+        );
+        assert!(
+            !report
+                .visited
+                .contains("contracts.contract.documents.document_type.index_property"),
+            "no bucket store should match the index property template"
+        );
+    }
 
     #[test]
     fn should_report_an_element_the_description_lacks() {
@@ -278,8 +377,13 @@ mod walker {
 mod fixtures {
     use super::*;
     use crate::drive::credit_pools::epochs::operations_factory::EpochOperations;
-    use crate::drive::credit_pools::operations::update_lifetime_storage_fee_pool_operation;
+    use crate::drive::credit_pools::operations::{
+        add_update_archive_fee_distribution_pool_operation, update_lifetime_storage_fee_pool_operation,
+    };
+    use crate::drive::document::lifecycle::DocumentLifecycleState;
+    use crate::drive::system::core_fork_activations::CoreFork;
     use crate::drive::votes::resolved::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePollWithContractInfo;
+    use crate::drive::votes::resolved::votes::resolved_emergency_switch_vote::ResolvedEmergencySwitchVote;
     use crate::drive::Drive;
     use crate::fees::op::LowLevelDriveOperation;
     use crate::structure::export::{LayerShape, ShapeNode, StateShape};
@@ -300,10 +404,11 @@ mod fixtures {
     use crate::util::test_helpers::setup::setup_document;
     use crate::util::test_helpers::setup_contract;
     use crate::util::test_helpers::{open_yes_no_vote_poll_with_votes, test_yes_no_vote_poll};
-    use dpp::address_funds::PlatformAddress;
+    use dpp::address_funds::{AddressPublicKey, PlatformAddress};
     use dpp::block::block_info::BlockInfo;
     use crate::drive::credit_pools::epochs::paths::EpochProposers;
     use dpp::block::epoch::Epoch;
+    use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchStatus};
     use dpp::block::finalized_epoch_info::v0::FinalizedEpochInfoV0;
     use dpp::contract_group::{
         generate_contract_group_id, ContractGroupMember, ContractGroupMembership,
@@ -531,7 +636,15 @@ mod fixtures {
     /// Checks the state against the description, and records the shape of
     /// every layer below a template that is fuller here than seen so far
     fn conformance_of(drive: &Drive, fixture: &str, run: &mut FixtureRun) {
-        let platform_version = PlatformVersion::latest();
+        conformance_of_at_version(drive, fixture, run, PlatformVersion::latest());
+    }
+
+    fn conformance_of_at_version(
+        drive: &Drive,
+        fixture: &str,
+        run: &mut FixtureRun,
+        platform_version: &PlatformVersion,
+    ) {
         let structure = drive_structure();
         let report = check_conformance(drive, &structure, None, platform_version)
             .expect("expected to walk the state");
@@ -675,6 +788,167 @@ mod fixtures {
         conformance_of(&drive, "contracts_with_documents", run);
     }
 
+    fn legacy_document_histories(run: &mut FixtureRun) {
+        let version = PlatformVersion::get(14).expect("protocol 14");
+        let drive = setup_drive_with_initial_state_structure(Some(version));
+        let contract = setup_contract(
+            &drive,
+            "tests/supporting_files/contract/family/family-contract-with-history.json",
+            Some([77; 32]),
+            None,
+            Some(|contract: &mut DataContract| {
+                contract.config_mut().set_can_be_deleted(true);
+            }),
+            None,
+            Some(version),
+        );
+        let person = contract.document_type_for_name("person").expect("person");
+        for seed in 1..4 {
+            let document = person
+                .random_document(Some(seed), version)
+                .expect("fixture document");
+            let flags = (seed == 2).then(|| {
+                Cow::Owned(StorageFlags::new_single_epoch(
+                    0,
+                    Some(document.owner_id().to_buffer()),
+                ))
+            });
+            drive
+                .add_document_for_contract(
+                    DocumentAndContractInfo {
+                        owned_document_info: OwnedDocumentInfo {
+                            document_info: DocumentRefInfo((&document, flags)),
+                            owner_id: None,
+                        },
+                        contract: &contract,
+                        document_type: person,
+                    },
+                    false,
+                    BlockInfo::default(),
+                    true,
+                    None,
+                    version,
+                )
+                .expect("insert legacy document");
+        }
+        conformance_of_at_version(&drive, "legacy_document_histories", run, version);
+    }
+
+    fn deleted_and_erasing_histories(run: &mut FixtureRun) {
+        let mut version = PlatformVersion::latest().clone();
+        version
+            .system_limits
+            .max_document_revisions_erased_per_transition = Some(1);
+        let drive = setup_drive_with_initial_state_structure(Some(&version));
+        let contract = setup_contract(
+            &drive,
+            "tests/supporting_files/contract/family/family-contract-with-history.json",
+            Some([78; 32]),
+            None,
+            Some(|contract: &mut DataContract| {
+                contract
+                    .set_document_schema(
+                        "person",
+                        platform_value!({
+                            "type": "object",
+                            "documentsKeepHistory": true,
+                            "canBeDeleted": true,
+                            "canBeErased": true,
+                            "properties": {
+                                "name": { "type": "string", "maxLength": 50, "position": 0 },
+                            },
+                            "additionalProperties": false,
+                        }),
+                        true,
+                        &mut vec![],
+                        PlatformVersion::latest(),
+                    )
+                    .expect("expected an erasable history type");
+            }),
+            None,
+            Some(&version),
+        );
+        let person = contract.document_type_for_name("person").expect("person");
+        for seed in 1..=2 {
+            let mut document = person
+                .random_document(Some(seed), &version)
+                .expect("fixture document");
+            let flags = Some(Cow::Owned(StorageFlags::new_single_epoch(
+                0,
+                Some(document.owner_id().to_buffer()),
+            )));
+            for revision in 1..=seed {
+                document.set_revision(Some(revision));
+                drive
+                    .add_document_for_contract(
+                        DocumentAndContractInfo {
+                            owned_document_info: OwnedDocumentInfo {
+                                document_info: DocumentRefInfo((&document, flags.clone())),
+                                owner_id: None,
+                            },
+                            contract: &contract,
+                            document_type: person,
+                        },
+                        revision > 1,
+                        BlockInfo::default_with_time(1_000 + revision),
+                        true,
+                        None,
+                        &version,
+                    )
+                    .expect("expected to retain a revision");
+            }
+            drive
+                .delete_document_for_contract_apply_and_add_to_operations(
+                    document.id(),
+                    &contract,
+                    "person",
+                    &BlockInfo::default_with_time(2_000),
+                    (seed == 2).then(|| document.owner_id()),
+                    None,
+                    None,
+                    &mut vec![],
+                    &version,
+                )
+                .expect("expected to delete the document");
+            if seed == 2 {
+                let batch = drive
+                    .erase_document_for_contract_operations(
+                        document.id(),
+                        &contract,
+                        person,
+                        &BlockInfo::default_with_time(3_000),
+                        &mut None,
+                        None,
+                        &version,
+                    )
+                    .expect("expected to start erasure");
+                drive
+                    .apply_batch_low_level_drive_operations(
+                        None,
+                        None,
+                        batch,
+                        &mut vec![],
+                        &version.drive,
+                    )
+                    .expect("expected to apply the first erase chunk");
+            }
+            let state = drive
+                .fetch_document_lifecycle(&contract, person, document.id(), None, None, &version)
+                .expect("expected to read the lifecycle")
+                .0;
+            assert!(match seed {
+                1 => matches!(state, DocumentLifecycleState::Deleted(_)),
+                _ => matches!(state, DocumentLifecycleState::Erasing),
+            });
+        }
+        conformance_of_at_version(&drive, "deleted_and_erasing_histories", run, &version);
+    }
+
+    #[test]
+    fn should_describe_deleted_and_erasing_history_records() {
+        deleted_and_erasing_histories(&mut FixtureRun::default());
+    }
+
     /// A contract whose moderators only delete documents: no list, one document type they can
     /// delete from, one removal record. Kept apart from the contract with both lists, whose
     /// other tree is the fullest one and the one whose shape is recorded.
@@ -741,7 +1015,6 @@ mod fixtures {
                 &BlockInfo::default(),
                 None,
                 platform_version,
-                None,
             )
             .expect("expected to record a document removal");
         conformance_of(&drive, "contract_with_document_removals", run);
@@ -826,7 +1099,6 @@ mod fixtures {
                 &BlockInfo::default(),
                 None,
                 platform_version,
-                None,
             )
             .expect("expected to fill and claim the fee pots");
         conformance_of(&drive, "moderated_contract", run);
@@ -880,7 +1152,6 @@ mod fixtures {
                 &BlockInfo::default(),
                 None,
                 platform_version,
-                None,
             )
             .expect("expected to count a moderation action");
         conformance_of(&drive, "elected_contract", run);
@@ -992,7 +1263,6 @@ mod fixtures {
                 &BlockInfo::default(),
                 None,
                 platform_version,
-                None,
             )
             .expect("expected to record the proposals of two team actions");
         drive
@@ -1008,7 +1278,6 @@ mod fixtures {
                 &BlockInfo::default(),
                 None,
                 platform_version,
-                None,
             )
             .expect("expected to record an approval of a team action");
         conformance_of(&drive, "contract_with_team_actions", run);
@@ -1206,6 +1475,8 @@ mod fixtures {
     fn address_balances(run: &mut FixtureRun) {
         let platform_version = PlatformVersion::latest();
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        let p2pqkh_public_key = AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &[12; 32])
+            .expect("expected a public key");
         let operations = vec![
             DriveOperation::AddressFundsOperation(AddressFundsOperationType::SetBalanceToAddress {
                 address: PlatformAddress::P2pkh([10; 20]),
@@ -1217,6 +1488,18 @@ mod fixtures {
                 nonce: 7,
                 balance: 2_000_000,
             }),
+            // A post-quantum address, and its public key stored beside the balances.
+            DriveOperation::AddressFundsOperation(AddressFundsOperationType::SetBalanceToAddress {
+                address: p2pqkh_public_key.address(),
+                nonce: 1,
+                balance: 3_000_000,
+            }),
+            DriveOperation::AddressFundsOperation(
+                AddressFundsOperationType::StoreAddressPublicKey {
+                    address: p2pqkh_public_key.address(),
+                    public_key: p2pqkh_public_key,
+                },
+            ),
         ];
         drive
             .apply_drive_operations(
@@ -1225,7 +1508,6 @@ mod fixtures {
                 &BlockInfo::default(),
                 None,
                 platform_version,
-                None,
             )
             .expect("expected to set address balances");
         conformance_of(&drive, "address_balances", run);
@@ -1241,9 +1523,19 @@ mod fixtures {
         conformance_of(&drive, "core_anchored_withdrawal_accounting", run);
     }
 
+    /// A Core fork Platform has seen active.
+    fn core_fork_activations(run: &mut FixtureRun) {
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        drive
+            .store_core_fork_activation_height(CoreFork::V24, 1_000, None, platform_version)
+            .expect("expected to record V24");
+        conformance_of(&drive, "core_fork_activations", run);
+    }
+
     /// An epoch while it runs, then after it was paid out: payout deletes the
-    /// proposers and both fee items and keeps the epoch tree. The finished
-    /// epoch info is written at payout, so no epoch ever holds all nine keys.
+    /// proposers and fee items and keeps the epoch tree. Only a paid epoch
+    /// holds the finished epoch info.
     fn current_then_paid_epoch(run: &mut FixtureRun) {
         let platform_version = PlatformVersion::latest();
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));
@@ -1259,6 +1551,18 @@ mod fixtures {
             &mut batch,
         );
         batch.push(epoch.update_proposer_block_count_operation(&[7; 32], 3));
+        batch.push(
+            add_update_archive_fee_distribution_pool_operation(100)
+                .expect("expected the archive pool operation"),
+        );
+        drive
+            .add_update_epoch_archive_fee_pools_operations(
+                &mut batch,
+                [(epoch.index, 50)].into_iter().collect(),
+                None,
+                platform_version,
+            )
+            .expect("expected to spread archive fees");
         // The first block of an epoch starts it and pays its fees into the
         // pools in one batch, so a running epoch holds its processing fees
         // from the start. The shape of the layer depends on that.
@@ -1291,6 +1595,7 @@ mod fixtures {
         // Payout deletes and writes in one batch
         let mut batch = GroveDbOpBatch::new();
         epoch.add_mark_as_paid_operations(&mut batch);
+        batch.push(epoch.delete_archive_credits_for_distribution_operation());
         batch.push(
             drive
                 .add_epoch_final_info_operation(
@@ -1417,6 +1722,35 @@ mod fixtures {
             platform_version,
         );
         conformance_of(&drive, "yes_no_vote_polls", run);
+    }
+
+    /// A flip of an emergency switch and a stored status, so every node of the emergency
+    /// switches branch is reached.
+    fn emergency_switches(run: &mut FixtureRun) {
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        drive
+            .register_emergency_switch_flip(
+                [1; 32],
+                ResolvedEmergencySwitchVote {
+                    switch: EmergencySwitch::StopTransfersToCore,
+                    flipped: true,
+                    previous_changes: 0,
+                },
+                &BlockInfo::default(),
+                None,
+                platform_version,
+            )
+            .expect("expected to register the flip");
+        drive
+            .store_emergency_switch_status(
+                EmergencySwitch::StopTransfersToCore,
+                &EmergencySwitchStatus::default(),
+                None,
+                platform_version,
+            )
+            .expect("expected to store the status");
+        conformance_of(&drive, "emergency_switches", run);
     }
 
     fn apply_operations(drive: &Drive, operations: Vec<LowLevelDriveOperation>) {
@@ -1770,6 +2104,44 @@ mod fixtures {
             .expect("expected to commit the token anchor");
         conformance_of(&drive, "token_shielded_pool", run);
     }
+    /// The token marketplace escrow: two listings of one token holding tokens, and two offers
+    /// holding credits. No protocol version of this release starts the marketplace: the mock
+    /// version with it does.
+    fn token_order_escrow(run: &mut FixtureRun) {
+        let platform_version = &TEST_PLATFORM_V6;
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        let token_id = [7; 32];
+        for (order_id, amount) in [([1; 32], 500), ([2; 32], 30)] {
+            apply_operations(
+                &drive,
+                drive
+                    .add_to_token_order_escrow_operations(
+                        token_id,
+                        order_id,
+                        amount,
+                        &mut None,
+                        None,
+                        &mut None,
+                        platform_version,
+                    )
+                    .expect("expected the listing escrow operations"),
+            );
+        }
+        for (order_id, credits) in [([3; 32], 70_000), ([4; 32], 1_000)] {
+            apply_operations(
+                &drive,
+                drive
+                    .add_to_credit_order_escrow_operations(
+                        order_id,
+                        credits,
+                        &mut None,
+                        platform_version,
+                    )
+                    .expect("expected the offer escrow operations"),
+            );
+        }
+        conformance_of_at_version(&drive, "token_order_escrow", run, platform_version);
+    }
     /// Documents of a type declaring a `ttl`: stored without storage flags, each with an entry
     /// in the documents expirations tree under the time it expires, and a lifetime storage fee
     /// pool. Two of them expire together, created in the same block.
@@ -1846,7 +2218,6 @@ mod fixtures {
                     true,
                     None,
                     platform_version,
-                    None,
                 )
                 .expect("expected to add the document");
         }
@@ -1863,11 +2234,22 @@ mod fixtures {
         conformance_of(&drive, "expiring_documents", run);
     }
 
+    /// A private type of four buckets, whose store of bucket 3 is the first a bucket template
+    /// describes: buckets 0 to 2 sit at the primary key, lifecycle and history keys.
+    fn private_document_buckets(run: &mut FixtureRun) {
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        register_bucketed_private_contract(&drive, 4, platform_version);
+        conformance_of(&drive, "private_document_buckets", run);
+    }
+
     /// Runs every fixture
     pub(super) fn run_all() -> FixtureRun {
         let mut run = FixtureRun::default();
         identities(&mut run);
         contracts_with_documents(&mut run);
+        legacy_document_histories(&mut run);
+        deleted_and_erasing_histories(&mut run);
         expiring_documents(&mut run);
         moderated_contract(&mut run);
         warned_contract(&mut run);
@@ -1877,13 +2259,17 @@ mod fixtures {
         tokens_and_group_actions(&mut run);
         address_balances(&mut run);
         core_anchored_withdrawal_accounting(&mut run);
+        core_fork_activations(&mut run);
         current_then_paid_epoch(&mut run);
         contested_documents(&mut run);
         yes_no_vote_polls(&mut run);
+        emergency_switches(&mut run);
         token_distributions(&mut run);
         contract_groups_and_bound_keys(&mut run);
         spent_nullifiers(&mut run);
         token_shielded_pool(&mut run);
+        token_order_escrow(&mut run);
+        private_document_buckets(&mut run);
         run
     }
 

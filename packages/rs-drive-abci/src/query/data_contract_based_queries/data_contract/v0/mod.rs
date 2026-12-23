@@ -42,16 +42,14 @@ impl<C> Platform<C> {
                 metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
             }
         } else {
-            let maybe_data_contract_fetch_info = self
-                .drive
-                .fetch_contract(
-                    contract_id.into_buffer(),
-                    None,
-                    None,
-                    None,
-                    platform_version,
-                )
-                .unwrap()?;
+            // Through the contract cache, as `getDataContracts` reads: a contract stored as its
+            // schemas is parsed, every pattern it holds compiled, each time it is read from state
+            let maybe_data_contract_fetch_info = self.drive.get_contract_with_fetch_info(
+                contract_id.into_buffer(),
+                true,
+                None,
+                platform_version,
+            )?;
 
             let data_contract_fetch_info =
                 check_validation_result_with_data!(maybe_data_contract_fetch_info.ok_or_else(
@@ -83,6 +81,7 @@ mod tests {
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted;
     use dpp::tests::fixtures::get_data_contract_fixture;
+    use std::sync::Arc;
 
     #[test]
     fn test_invalid_data_contract_id() {
@@ -241,6 +240,83 @@ mod tests {
         assert!(data.metadata.is_some(), "expected metadata present");
     }
 
+    /// From protocol version 16 a contract stored as its typed definitions is answered,
+    /// without a proof, with the bytes it is stored in, which a proof of it carries: a client
+    /// reads both as the same contract, held as definitions. A contract stored with its
+    /// schemas is answered in the format that holds schemas, as before.
+    #[test]
+    fn should_answer_with_the_definitions_a_contract_is_stored_as() {
+        use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+        use dpp::data_contract::DataContract;
+        use dpp::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted;
+        use drive::drive::Drive;
+
+        let (platform, state, version) = setup_platform(None, Network::Testnet, None);
+        let answer_of = |contract: &DataContract| {
+            let request = GetDataContractRequestV0 {
+                id: contract.id().to_vec(),
+                prove: false,
+            };
+            let result = platform
+                .query_data_contract_v0(request, &state, version)
+                .expect("expected query to succeed");
+            assert!(result.errors.is_empty(), "{:?}", result.errors);
+            match result.data.expect("expected data").result {
+                Some(get_data_contract_response_v0::Result::DataContract(bytes)) => bytes,
+                other => panic!("expected DataContract result, got {:?}", other),
+            }
+        };
+
+        let held_as_schemas =
+            get_data_contract_fixture(None, 0, version.protocol_version).data_contract_owned();
+        assert!(!held_as_schemas.is_held_as_definitions());
+        let held_as_definitions = DataContract::try_from_platform_versioned(
+            DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+                &get_data_contract_fixture(None, 0, version.protocol_version).data_contract_owned(),
+                version,
+            )
+            .expect("expected the fixture's schemas to read as definitions"),
+            false,
+            &mut vec![],
+            version,
+        )
+        .expect("expected the contract to build from its definitions");
+        assert!(held_as_definitions.is_held_as_definitions());
+        store_data_contract(&platform, &held_as_schemas, version);
+        store_data_contract(&platform, &held_as_definitions, version);
+
+        let answer = answer_of(&held_as_definitions);
+        assert_eq!(answer[0], 3);
+        let proof = platform
+            .drive
+            .prove_contract(held_as_definitions.id().to_buffer(), None, version)
+            .expect("expected to prove the contract");
+        let (_, proved) = Drive::verify_contract_return_serialization(
+            &proof,
+            Some(false),
+            false,
+            false,
+            held_as_definitions.id().to_buffer(),
+            version,
+        )
+        .expect("expected the proof to verify");
+        let (proved_contract, stored_bytes) =
+            proved.expect("expected the proof to hold the contract");
+        assert_eq!(answer, stored_bytes);
+        let read = DataContract::versioned_deserialize_untrusted(&answer, false, version)
+            .expect("expected a client to read the answer");
+        assert!(read.is_held_as_definitions());
+        assert_eq!(read, proved_contract);
+        assert_eq!(read, held_as_definitions);
+
+        let answer = answer_of(&held_as_schemas);
+        assert_eq!(answer[0], 1);
+        let read = DataContract::versioned_deserialize_untrusted(&answer, false, version)
+            .expect("expected a client to read the answer");
+        assert!(!read.is_held_as_definitions());
+        assert_eq!(read, held_as_schemas);
+    }
+
     #[test]
     fn test_data_contract_found_with_proof() {
         // Prove path with an actually-stored contract should return a Proof
@@ -294,5 +370,38 @@ mod tests {
             data.result,
             Some(get_data_contract_response_v0::Result::Proof(_))
         ));
+    }
+
+    /// A contract stored as its schemas is parsed each time it is read from state, every
+    /// pattern it holds compiled, so a query reads it through the contract cache.
+    #[test]
+    fn should_answer_through_the_contract_cache() {
+        let (platform, state, version) = setup_platform(None, Network::Testnet, None);
+        let contract =
+            get_data_contract_fixture(None, 0, version.protocol_version).data_contract_owned();
+        store_data_contract(&platform, &contract, version);
+        let id = contract.id().to_buffer();
+        // What stored the contract cached it
+        let cache = &platform.drive.cache.data_contracts;
+        cache.clear();
+
+        let query = || {
+            let request = GetDataContractRequestV0 {
+                id: id.to_vec(),
+                prove: false,
+            };
+            let result = platform
+                .query_data_contract_v0(request, &state, version)
+                .expect("expected query to succeed");
+            assert!(result.errors.is_empty(), "{:?}", result.errors);
+            cache.get(id, false).expect("the query caches the contract")
+        };
+
+        let read_from_state = query();
+        let read_again = query();
+        assert!(
+            Arc::ptr_eq(&read_from_state, &read_again),
+            "the second query is answered with the cached contract"
+        );
     }
 }

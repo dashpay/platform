@@ -4,6 +4,7 @@ import lodash from 'lodash';
 import path from 'path';
 
 import {
+  NETWORK_DEVNET,
   NETWORK_LOCAL,
   NETWORK_MAINNET,
   NETWORK_TESTNET,
@@ -15,6 +16,36 @@ import {
   historicalStockImagePattern,
 } from '../src/config/stockImages.js';
 import generateRandomString from '../src/util/generateRandomString.js';
+
+// The hostnames of Docker Hub. An image named with one of them is pulled from
+// the same Docker Hub repository as the name without it.
+const DOCKER_HUB_HOST = /^(?:docker\.io|index\.docker\.io|registry-1\.docker\.io)\//;
+
+/**
+ * Split a Core image reference into its repository, the Core major version its
+ * tag names, and whether a digest pins it.
+ *
+ * `dashpay/dashd:23.1.8-nightly.2026.09.22@sha256:…` gives `dashpay/dashd`, 23
+ * and a digest pin. A Docker Hub hostname is dropped, so `docker.io/dashpay/dashd`
+ * is `dashpay/dashd` too. The major is null when the tag names no version
+ * (`latest`, `patched`) or the image is pinned by digest alone. A registry port
+ * is not read as a tag: a tag holds no `/`, so `registry.example.org:5000/dashd`
+ * has none.
+ *
+ * @param {string} image
+ * @return {{repository: string, coreMajor: number|null, pinnedByDigest: boolean}}
+ */
+function parseCoreImage(image) {
+  const { repository, tag, digest } = image
+    .match(/^(?<repository>[^@]+?)(?::(?<tag>[\w][\w.-]*))?(?<digest>@.*)?$/)?.groups ?? {};
+  const major = tag?.match(/^(\d+)(?:\.\d+){0,2}(?:-[\w.-]+)?$/)?.[1];
+
+  return {
+    repository: (repository ?? image).replace(DOCKER_HUB_HOST, ''),
+    coreMajor: major === undefined ? null : Number(major),
+    pinnedByDigest: digest !== undefined,
+  };
+}
 
 /**
  * @param {HomeDir} homeDir
@@ -336,6 +367,13 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
                 if (fs.existsSync(oldFilePath)) {
                   fs.mkdirSync(path.dirname(newFilePath), { recursive: true });
                   fs.copyFileSync(oldFilePath, newFilePath);
+
+                  // A copy keeps the permissions of the source, and the private key
+                  // must not be readable by other users on the host
+                  if (filename === 'private.key') {
+                    fs.chmodSync(newFilePath, 0o600);
+                  }
+
                   fs.rmSync(oldFilePath, { recursive: true });
                 }
               }
@@ -717,6 +755,13 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
                 if (fs.existsSync(oldFilePath)) {
                   fs.mkdirSync(path.dirname(newFilePath), { recursive: true });
                   fs.copyFileSync(oldFilePath, newFilePath);
+
+                  // A copy keeps the permissions of the source, and the private key
+                  // must not be readable by other users on the host
+                  if (filename === 'private.key') {
+                    fs.chmodSync(newFilePath, 0o600);
+                  }
+
                   fs.rmSync(oldFilePath, { recursive: true });
                 }
               }
@@ -1865,6 +1910,179 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
               rsDapiDocker.image = null;
             }
           });
+
+        return configFile;
+      },
+      '5.1.0-dev.1': (configFile) => {
+        Object.entries(configFile.configs)
+          .forEach(([, options]) => {
+            // From protocol version 15 Drive reads, with protx info, the operator payout of a
+            // masternode whose operator key changed. Core refuses the method to the consensus
+            // user until its whitelist names it, and loads the whitelist only when Core itself
+            // restarts. Added to the operator's list rather than replacing it; a user without a
+            // whitelist may already call every method.
+            const whitelist = options.core?.rpc?.users?.drive_consensus?.whitelist;
+            if (Array.isArray(whitelist) && !whitelist.includes('protxinfo')) {
+              whitelist.push('protxinfo');
+            }
+          });
+
+        return configFile;
+      },
+      // Runs for formats before 5.1.0-dev.2, including configs stamped 5.1.0-dev.1.
+      '5.1.0-dev.2': (configFile) => {
+        Object.entries(configFile.configs)
+          .forEach(([, options]) => {
+            const tenderdash = options.platform?.drive?.tenderdash;
+
+            if (tenderdash?.docker) {
+              tenderdash.docker.image = base.get('platform.drive.tenderdash.docker.image');
+            }
+
+            // Tenderdash 2.0 validates the P2P section on start and refuses to run
+            // with an empty packet payload or more outgoing than total connections.
+            const p2p = tenderdash?.p2p;
+            if (p2p?.maxPacketMsgPayloadSize === 0) {
+              p2p.maxPacketMsgPayloadSize = getDefaultConfigByNetwork(options.network)
+                .get('platform.drive.tenderdash.p2p.maxPacketMsgPayloadSize');
+            }
+            if (p2p?.maxOutgoingConnections > p2p?.maxConnections) {
+              p2p.maxOutgoingConnections = p2p.maxConnections;
+            }
+          });
+
+        return configFile;
+      },
+      // Runs for formats before 5.1.0-rc.2, including configs every earlier 5.1
+      // prerelease stamped, up to 5.1.0-rc.1.
+      '5.1.0-rc.2': (configFile) => {
+        // Platform 5.1 needs Dash Core 24. Move nodes on any Core 23 image of
+        // dashpay/dashd to the Core image this release ships: the `23` tag earlier
+        // releases stored, and any Core 23 release or build an operator pinned
+        // (`23.1`, `23.0.2`, `23.1.8-nightly`), with or without a digest.
+        //
+        // Only public networks, and the preset new local networks are set up
+        // from, move. Core 24 discards the sporks Core 23 stored, and on a local
+        // network or devnet whose nodes all move at once no peer has them
+        // anymore; dashmate signs local sporks only while setting the network up.
+        //
+        // Any other image is kept: one from another repository is the operator's
+        // own build, and a Core 24 or later tag is the operator's choice. It is
+        // warned about when its tag names a Core before 24 or no version, and
+        // when a digest pins it, because Docker runs the image the digest names
+        // whatever the tag says.
+        const core24Image = base.getStored('core.docker.image');
+
+        Object.entries(configFile.configs)
+          .forEach(([name, options]) => {
+            const isPublicNetwork = [NETWORK_MAINNET, NETWORK_TESTNET].includes(options.network);
+            const coreDocker = options.core?.docker;
+            if (!(isPublicNetwork || name === 'local') || typeof coreDocker?.image !== 'string') {
+              return;
+            }
+
+            const { repository, coreMajor, pinnedByDigest } = parseCoreImage(coreDocker.image);
+
+            if (repository === 'dashpay/dashd' && coreMajor === 23) {
+              coreDocker.image = core24Image;
+
+              return;
+            }
+
+            const tagNamesCore24 = coreMajor !== null && coreMajor >= 24;
+            if (tagNamesCore24 && !pinnedByDigest) {
+              return;
+            }
+
+            let looksLike = `which looks like Core ${coreMajor}`;
+            if (coreMajor === null) {
+              looksLike = 'whose tag names no Core version';
+            } else if (tagNamesCore24) {
+              looksLike = 'which is pinned by a digest: Docker runs the image the digest '
+                + 'names, whatever its tag says';
+            }
+
+            // eslint-disable-next-line no-console
+            console.warn(
+              `Platform 5.1 needs Dash Core 24, but the '${name}' config runs Core from `
+              + `'${coreDocker.image}', ${looksLike}. Dashmate keeps a Core image it did not `
+              + 'store itself. Make sure the image is Core 24, or switch to the one this '
+              + `release ships: dashmate config set core.docker.image ${core24Image} --config=${name}`,
+            );
+          });
+
+        return configFile;
+      },
+      '5.1.0-rc.3': (configFile) => {
+        Object.entries(configFile.configs)
+          .forEach(([, options]) => {
+            const tenderdash = options.platform?.drive?.tenderdash;
+
+            if (tenderdash?.docker) {
+              tenderdash.docker.image = 'dashpay/tenderdash:2.0';
+            }
+          });
+
+        return configFile;
+      },
+      // Re-render bootstrap peers even for configurations with current stock seeds.
+      '5.1.1': (configFile) => configFile,
+      // Re-render the Tenderdash config for the larger transactions of protocol version 16.
+      '5.2.0-dev.1': (configFile) => configFile,
+      // The bytes all pending transactions may take together (`maxTxsBytes`) go
+      // from 1 GiB to 100 MiB. 1 GiB was never reached: 5000 transactions of 20480
+      // bytes are 102.4 MB, so the transaction count was the mempool's byte budget
+      // too. With larger transactions the byte budget keeps pending bytes near
+      // the previous maximum. Only the previous default is replaced so any value
+      // an operator chose stays.
+      //
+      // An entry of its own, after the one above: a config a development build
+      // already stamped `5.2.0-dev.1` has run that entry and would never run it
+      // again.
+      '5.2.0-dev.2': (configFile) => {
+        const previousDefaultMaxTxsBytes = 1073741824;
+        const maxTxsBytes = 104857600;
+
+        Object.entries(configFile.configs)
+          .forEach(([, options]) => {
+            const mempool = options.platform?.drive?.tenderdash?.mempool;
+
+            if (mempool?.maxTxsBytes === previousDefaultMaxTxsBytes) {
+              mempool.maxTxsBytes = maxTxsBytes;
+            }
+          });
+
+        return configFile;
+      },
+      // Re-render max-tx-bytes at 113024 even on nodes already using the new mempool budget.
+      '5.2.0-dev.3': (configFile) => configFile,
+      // Pin the genesis version when upgrading private networks so a later
+      // change to the default cannot silently change their starting state.
+      '5.2.0-dev.4': (configFile) => {
+        for (const options of Object.values(configFile.configs)) {
+          const tenderdash = options.platform?.drive?.tenderdash;
+          if (tenderdash && [NETWORK_LOCAL, NETWORK_DEVNET].includes(options.network)) {
+            const legacy = Number(tenderdash.genesis?.consensus_params?.version?.app_version);
+            const legacyVersion = Number.isSafeInteger(legacy) && legacy > 0 ? legacy : undefined;
+            tenderdash.initialProtocolVersion ??= legacyVersion ?? 16;
+          }
+        }
+
+        return configFile;
+      },
+      '5.2.0-dev.5': (configFile) => {
+        for (const options of Object.values(configFile.configs)) {
+          const tenderdash = options.platform?.drive?.tenderdash;
+          if (!tenderdash?.p2p) {
+            continue;
+          }
+
+          tenderdash.storage ??= {};
+          tenderdash.storage.sidecarPruning ??= false;
+          tenderdash.storage.sidecarRetention ??= 0;
+          tenderdash.witnessTrustAnchor ??= null;
+          tenderdash.p2p.witnessArchivePeers ??= [];
+        }
 
         return configFile;
       },

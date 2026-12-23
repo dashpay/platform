@@ -3,19 +3,27 @@ use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
+use crate::data_contract::document_type::class_methods::compile_role::RoleCompilations;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::class_methods::try_from_schema::{
-    resolve_derived_index_properties, validate_preallocated_indexes_kept_on_removal,
-    validate_property_constraint_aggregates, validate_property_constraint_referenced_reads,
-    validate_summable_off_count_indexes_lossless,
+    own_aggregate_rules, resolve_derived_index_properties,
+    validate_preallocated_indexes_kept_on_removal, validate_property_constraint_aggregates,
+    validate_property_constraint_referenced_reads, validate_summable_off_count_indexes_lossless,
+    ContractDefinitions,
 };
+use crate::data_contract::document_type::class_methods::validate_permissions::{
+    validate_contract_permissions, validate_declared_roles,
+};
+use crate::data_contract::document_type::serialized_version::CompiledSizeFloorBudget;
 use crate::data_contract::document_type::{
-    DocumentPropertyReferenceTarget, DocumentPropertyType, DocumentReferenceDeclaration,
-    DocumentType, ReferenceHolder,
+    ensure_private_document_stores_within_limit, DocumentPropertyReferenceTarget,
+    DocumentPropertyType, DocumentReferenceDeclaration, DocumentType, ReferenceHolder,
 };
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::{DocumentName, TokenConfiguration, TokenContractPosition};
 use crate::identity::Purpose;
+#[cfg(feature = "validation")]
+use crate::prelude::DataContract;
 use crate::validation::operations::ProtocolValidationOperation;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
@@ -34,6 +42,7 @@ impl DocumentType {
         data_contact_config: &DataContractConfig,
         full_validation: bool,
         has_tokens: bool,
+        mut compiled_size_budget: Option<&mut CompiledSizeFloorBudget>,
         validation_operations: &mut Vec<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<BTreeMap<String, DocumentType>, ProtocolError> {
@@ -45,6 +54,31 @@ impl DocumentType {
             ));
         }
 
+        // Before any schema is parsed, so that nothing compiles a pattern this refuses. In
+        // place in this generation, which protocol versions before 15 select too: the
+        // method's own gate, `validate_schema_patterns`, is `None` there, so it refuses nothing
+        #[cfg(feature = "validation")]
+        if full_validation {
+            let result = DataContract::validate_schema_patterns(
+                &document_schemas,
+                schema_defs,
+                platform_version,
+            )?;
+            if let Some(error) = result.errors.into_iter().next() {
+                return Err(ProtocolError::ConsensusError(Box::new(error)));
+            }
+        }
+
+        // The contract's shared roles: their number and the shape of each expression judged
+        // before any is compiled, then each compiled once for the build, by the first document
+        // type naming it. In place in this generation, which earlier protocol versions select
+        // too: the method's own gate, `validate_permissions`, is `None` wherever no parser
+        // reads permissions, and no parser before generation 5 reads a role
+        if full_validation {
+            validate_declared_roles(data_contact_config, platform_version)?;
+        }
+        let mut roles = RoleCompilations::default();
+
         for (name, schema) in document_schemas.into_iter() {
             let document_type = match platform_version
                 .dpp
@@ -52,7 +86,7 @@ impl DocumentType {
                 .document_type_versions
                 .structure_version
             {
-                0 => DocumentType::try_from_schema(
+                0 => DocumentType::try_from_schema_in_contract(
                     data_contract_id,
                     data_contract_system_version,
                     contract_config_version,
@@ -61,6 +95,7 @@ impl DocumentType {
                     schema_defs,
                     token_configurations,
                     data_contact_config,
+                    &mut roles,
                     full_validation,
                     validation_operations,
                     platform_version,
@@ -75,9 +110,55 @@ impl DocumentType {
                 }
             };
 
+            // Built from bytes nothing has validated yet, the document types may not compile to
+            // more than a registered contract does: counted as each is built, so the build
+            // stops at most one document type past the cap. Edited in place: every build a
+            // block runs passes no budget, and counts nothing
+            if let Some(budget) = compiled_size_budget.as_deref_mut() {
+                budget.charge(document_type.as_ref(), platform_version)?;
+            }
+
             contract_document_types.insert(name.to_string(), document_type);
         }
 
+        // Every document type is parsed: what holds across them follows
+        DocumentType::finish_contract_document_types_v1(
+            contract_document_types,
+            data_contract_id,
+            data_contract_system_version,
+            contract_config_version,
+            data_contact_config,
+            roles,
+            schema_defs,
+            None,
+            full_validation,
+            platform_version,
+        )
+    }
+
+    /// What `create_document_types_from_document_schemas_v1` does once every document type of
+    /// the contract is parsed, in its order: the derived index properties that read another
+    /// type resolved, and under full validation every check that needs more than one type.
+    /// It takes parsed document types, so the document types built from typed definitions
+    /// (`create_document_types_from_definitions`) are finished by it too. `schema_defs` are the
+    /// contract's `$defs` as schemas. `definitions` are the definitions the document types and
+    /// the contract's `$defs` were built from, where they were: the checks across the types then
+    /// read a type's property from them, and read neither its schema nor `schema_defs`. `None`
+    /// for a contract built from schemas. `roles` holds the shared roles the parse of the
+    /// document types compiled, which the checks across them read.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::data_contract::document_type::class_methods) fn finish_contract_document_types_v1(
+        mut contract_document_types: BTreeMap<String, DocumentType>,
+        data_contract_id: Identifier,
+        data_contract_system_version: u16,
+        contract_config_version: u16,
+        data_contact_config: &DataContractConfig,
+        roles: RoleCompilations,
+        schema_defs: Option<&BTreeMap<String, Value>>,
+        definitions: Option<ContractDefinitions<'_>>,
+        full_validation: bool,
+        platform_version: &PlatformVersion,
+    ) -> Result<BTreeMap<String, DocumentType>, ProtocolError> {
         // Protocol version 14 and later: an `identityPublicKey` reference's
         // `keyRequirements.boundTo` must name a document type of this contract, and one a
         // key of the required purpose can be bound to. A document type's parse sees only its
@@ -108,6 +189,17 @@ impl DocumentType {
         if !full_validation {
             return Ok(contract_document_types);
         }
+
+        // Every bucket of a private type is a store the contract's registration creates, so
+        // the private types together are held to the stores a contract's private types may
+        // hold, whether built from schemas or from definitions. Inert before protocol version
+        // 16, which also selects this generation: no earlier version sets the limit. A parse
+        // without full validation, as check tx's, leaves it to the contract's
+        // `ensure_private_document_limits`.
+        ensure_private_document_stores_within_limit(
+            contract_document_types.values(),
+            platform_version,
+        )?;
 
         // Protocol version 14 and later: a preallocated index bound only through a
         // moderatedDocument reference needs every key of its path kept by the removal record
@@ -238,9 +330,14 @@ impl DocumentType {
                     // ReferencedDocumentTypeModeratedError), so the lookup is not judged
                     // against a type it could never reference. A deletableDocument lookup
                     // exists from the same protocol version 14 as every other lookup, so
-                    // this stays inert before it
+                    // this stays inert before it.
+                    // A private type is judged whatever the kind: `referenced_side_error`
+                    // refuses every lookup into one, so the contract parse reports each the
+                    // same way. In place: no type is private before protocol version 15, the
+                    // first to parse one (`parse_private_document`), so the filter is
+                    // unchanged there
                     let referenced = referenced_document_type.as_ref();
-                    if kind != referenced.document_reference_kind() {
+                    if kind != referenced.document_reference_kind() && !referenced.is_private() {
                         continue;
                     }
                     let reference_property = match holder {
@@ -329,6 +426,8 @@ impl DocumentType {
         validate_property_constraint_aggregates(
             &contract_document_types,
             schema_defs,
+            definitions,
+            &own_aggregate_rules,
             platform_version,
         )
         .map_err(consensus_or_protocol_data_contract_error)?;
@@ -343,6 +442,22 @@ impl DocumentType {
             data_contract_system_version,
             contract_config_version,
             schema_defs,
+            definitions,
+            platform_version,
+        )?;
+
+        // What a document type's permission rules and the contract's shared roles say about
+        // the contract's other document types. In place in this generation, which earlier
+        // protocol versions select too: the method's own gate, `validate_permissions`, is
+        // `None` wherever no parser reads permissions, so it refuses nothing there.
+        validate_contract_permissions(
+            &contract_document_types,
+            data_contact_config,
+            roles,
+            data_contract_id,
+            data_contract_system_version,
+            schema_defs,
+            definitions,
             platform_version,
         )?;
 

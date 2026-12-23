@@ -67,6 +67,21 @@ impl Drive {
                 )
                 .map(|(root_hash, proved_vote)| (root_hash, proved_vote.map(Vote::YesNoVote)));
             }
+            // A vote on an emergency switch is stored under the emergency switches branch and
+            // goes to its own verifier in the same way. No valid transition carries one before
+            // protocol version 16, where that verifier is not active.
+            Vote::EmergencySwitchVote(emergency_switch_vote) => {
+                return Self::verify_masternode_emergency_switch_vote(
+                    proof,
+                    masternode_pro_tx_hash,
+                    emergency_switch_vote,
+                    verify_subset_of_proof,
+                    platform_version,
+                )
+                .map(|(root_hash, proved_vote)| {
+                    (root_hash, proved_vote.map(Vote::EmergencySwitchVote))
+                });
+            }
             Vote::ResourceVote(resource_vote) => {
                 if let VotePoll::YesNoVotePoll(_) = resource_vote.vote_poll() {
                     return Err(Error::Proof(ProofError::InvalidTransition(

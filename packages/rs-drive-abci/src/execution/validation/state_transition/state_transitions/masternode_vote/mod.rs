@@ -1,5 +1,7 @@
 mod advanced_structure;
 mod balance;
+#[cfg(test)]
+mod emergency_switch_tests;
 mod nonce;
 mod state;
 mod transform_into_action;
@@ -25,8 +27,10 @@ use crate::rpc::core::CoreRPCLike;
 
 use crate::execution::validation::state_transition::masternode_vote::state::v0::MasternodeVoteStateTransitionStateValidationV0;
 use crate::execution::validation::state_transition::masternode_vote::state::v1::MasternodeVoteStateTransitionStateValidationV1;
+use crate::execution::validation::state_transition::masternode_vote::state::v2::MasternodeVoteStateTransitionStateValidationV2;
 use crate::execution::validation::state_transition::masternode_vote::transform_into_action::v0::MasternodeVoteStateTransitionTransformIntoActionValidationV0;
 use crate::execution::validation::state_transition::masternode_vote::transform_into_action::v1::MasternodeVoteStateTransitionTransformIntoActionValidationV1;
+use crate::execution::validation::state_transition::masternode_vote::transform_into_action::v2::MasternodeVoteStateTransitionTransformIntoActionValidationV2;
 use crate::execution::validation::state_transition::processor::state::StateTransitionStateValidation;
 use crate::execution::validation::state_transition::transformer::StateTransitionActionTransformer;
 use crate::execution::validation::state_transition::ValidationMode;
@@ -36,7 +40,7 @@ impl StateTransitionActionTransformer for MasternodeVoteTransition {
     fn transform_into_action<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
-        _block_info: &BlockInfo,
+        block_info: &BlockInfo,
         _remaining_address_input_balances: &Option<
             BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
         >,
@@ -58,9 +62,20 @@ impl StateTransitionActionTransformer for MasternodeVoteTransition {
             1 => self
                 .transform_into_action_v1(platform, validation_mode, tx, platform_version)
                 .map(|result| result.map(|action| action.into())),
+            // The block gives a vote on an emergency switch the time a withdrawn flip is
+            // held to; the earlier versions never needed it.
+            2 => self
+                .transform_into_action_v2(
+                    platform,
+                    block_info,
+                    validation_mode,
+                    tx,
+                    platform_version,
+                )
+                .map(|result| result.map(|action| action.into())),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "masternode votes state transition: transform_into_action".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -87,9 +102,10 @@ impl StateTransitionStateValidation for MasternodeVoteTransition {
         {
             0 => self.validate_state_v0(action, platform, tx, platform_version),
             1 => self.validate_state_v1(action, platform, tx, platform_version),
+            2 => self.validate_state_v2(action, platform, tx, platform_version),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "masternode votes state transition: validate_state".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -104,10 +120,19 @@ impl StateTransitionStateValidation for MasternodeVoteTransition {
 mod no_locking_contest_tests;
 
 #[cfg(test)]
+mod contest_index_value_forms_tests;
+
+#[cfg(test)]
 mod charter_election_tests;
 
 #[cfg(test)]
+mod multiple_choice_proposal_tests;
+
+#[cfg(test)]
 mod end_date_cleanup_tests;
+
+#[cfg(test)]
+mod contest_resolution_tests;
 
 #[cfg(test)]
 mod tests {

@@ -24,29 +24,100 @@ credits, and must be signed with a private key.
 
 ### Create an identity
 
-```typescript
-// Generate keys for the new identity
-const keyPair = await wallet.generateKeyPair('testnet');
+A new identity registers keys derived from the wallet's seed (see
+[Post-quantum identity keys](wallet-utilities.md#post-quantum-identity-keys)), and is funded
+either by an asset lock from Dash Core or from Platform addresses.
 
-const identity = await sdk.identities.create({
-  privateKeyWif: fundingKeyWif,     // key with Dash balance for the asset lock
-  identityPublicKeys: [{
-    type: 0,                         // ECDSA_SECP256K1
-    purpose: 0,                      // AUTHENTICATION
-    securityLevel: 0,                // MASTER
-    publicKeyHex: keyPair.publicKeyHex,
-  }],
-});
+```typescript
+import { EvoSDK, Identity, wallet } from '@dashevo/evo-sdk';
+
+const { publicKeys, signer } = await wallet.newIdentityKeys({ seed, network: 'testnet', identityIndex: 0 });
+
+// Check the keys at the protocol version the network runs before funding anything: a network
+// before protocol version 16 refuses ML_DSA_65 keys, and from 16 a classical master key.
+await sdk.identities.checkCreateKeys(publicKeys);
+
+// Fund an asset lock in Dash Core, then:
+const identity = new Identity(assetLockProof.createIdentityId());
+publicKeys.forEach((key) => identity.addPublicKey(key));
+
+await sdk.identities.create({ identity, assetLockProof, assetLockPrivateKey, signer });
+```
+
+`identities.create` and `addresses.createIdentity` check the keys again before they broadcast,
+and reject with the reason when Platform would refuse them.
+
+What the check covers, and what it does not:
+
+- It reads the keys alone, at the protocol version the network proves now: key types and
+  formats the network does not admit yet, classical keys a new identity may no longer register
+  (from protocol version 16), and Platform's key structure rules. A refusal carries the code of
+  the consensus error Platform would give.
+- It does not tell whether a key is registered already. Use an identity index this wallet has
+  not registered before (`findFromSeed` lists the ones it has): the keys of a used index belong
+  to its identity, and Platform refuses them again, charging the asset lock or the input
+  addresses for it.
+- It needs a proved answer. When the network's protocol version cannot be proved (proofs off,
+  or no quorum keys), `checkCreateKeys`, `create` and `createIdentity` refuse without sending
+  anything. An SDK older than the network's protocol version refuses too, with a `Config`
+  error that asks for an update.
+
+### Find a wallet's identities again
+
+An identity registered with `newIdentityKeys` is found from the seed alone: the SDK looks up the
+identity holding the MASTER key of each identity index in turn, by the key's unique hash, and
+stops after `gapLimit` (default 5) indices in a row hold none. An index is looked up by:
+
+- the `ML_DSA_65_ECDSA_P384` MASTER key `newIdentityKeys` registers;
+- the secp256k1 key of a wallet's BIP32 identity path, which every identity a wallet registered
+  before protocol version 16 carries;
+- a MASTER key of each other post-quantum signature type the seed derives and Platform indexes
+  by its hash (`ML_DSA_65`, `SLH_DSA_SHA2_128S`, `ML_DSA_44`).
+
+The Rust wallet finds identities by the same rule, so both agree on which identity indices a
+seed has used. An identity found is one that carries the key as its MASTER key. Identities
+registered at the same index with MASTER keys of different types are all returned, under that
+index.
+
+Finding an identity is not having its keys. `identitySignerFromSeed` signs with the keys of the
+seed's own trees; for an identity registered with the BIP32 secp256k1 keys it holds none, and the
+wallet that derives those keys signs for it. Such an identity is still returned, so that its
+index is known to be used: do not register a new identity at it.
+
+Each index costs a key pair and a proved query for each of those key types, the queries sent
+together. The search looks up every index from `startIndex` to the end of the first run of
+`gapLimit` empty indices, the empty indices between identities included.
+
+The proofs authenticate the answers, not the questions: the nodes answering learn the hash of
+each MASTER key asked for, the empty indices included, so they can link the identities found in
+one search and recognise an identity registered later at an index they were asked about. An app
+that needs its identities kept apart asks a node it trusts with that.
+
+```typescript
+const found = await sdk.identities.findFromSeed({ seed });
+for (const { identityIndex, identity } of found) {
+  // A signer for the identity's keys the seed reproduces
+  const signer = await wallet.identitySignerFromSeed({
+    seed,
+    network: 'testnet',
+    identityIndex,
+    publicKeys: identity.publicKeys,
+  });
+}
 ```
 
 ### Top up an identity
 
+A top up is funded by an asset lock, like a new identity: the lock's value is credited to the
+identity at 1,000 credits per duff.
+
 ```typescript
-await sdk.identities.topUp({
-  identityId: 'BxPVr5...',
-  amount: 100000,                   // credits (1 credit = 1000 duffs)
-  privateKeyWif: fundingKeyWif,
-});
+// Fund an asset lock in Dash Core, then:
+const identity = await sdk.identities.fetch(identityId);
+if (identity === undefined) throw new Error('no such identity');
+
+const balance = await sdk.identities.topUp({ identity, assetLockProof, assetLockPrivateKey });
+// balance: the identity's new balance, in credits
 ```
 
 ### Transfer credits between identities
@@ -116,12 +187,30 @@ await sdk.documents.create({
 });
 ```
 
-### Replace, delete, transfer
+### Replace, delete, transfer, erase
 
 The `sdk.documents` facade also provides `replace()`, `delete()`,
-`transfer()`, `purchase()`, and `setPrice()` methods. See the
+`transfer()`, `purchase()`, `setPrice()` and, from protocol version 15,
+`erase()` for purging the retained revisions of a deleted keep-history
+document, with `history()` to read what is left. See the
 [API reference](https://dashpay.github.io/evo-sdk-website/docs.html) for
-parameters.
+parameters and the [Keep-History Documents](../drive/keep-history-documents.md)
+chapter for the lifecycle those calls drive.
+
+`replace()`, `transfer()`, `purchase()` and `setPrice()` each write a new
+revision of the document, and the SDK sends the document's `revision` as
+given. Pass the stored revision + 1: a document from `sdk.documents.get()`
+carries the stored revision, so increase it first. `delete()` carries no
+revision. A `replace()` of a document still at revision 1 is sent as a
+create with a new document ID instead, so it can succeed without changing the
+original.
+
+```typescript
+const document = await sdk.documents.get(contractId, 'card', documentId);
+if (document?.revision === undefined) throw new Error('no stored revision');
+document.revision += 1n;
+await sdk.documents.setPrice({ document, price: 5000000n, identityKey, signer });
+```
 
 ## Token operations
 
@@ -151,15 +240,33 @@ await sdk.tokens.transfer({
 
 ## DPNS name registration
 
+`registerName` submits the preorder, waits for it, then submits the `domain`.
+
 ```typescript
-await sdk.dpns.register({
-  name: 'alice',
-  identityId,
-  privateKeyWif: authKeyWif,
-  signingKeyIndex: 0,
-  nonce: await sdk.identities.contractNonce(identityId, dpnsContractId),
-});
+import { EvoSDK, IdentityPublicKey, IdentitySigner } from '@dashevo/evo-sdk';
+
+async function registerUsername(
+  sdk: EvoSDK,
+  identityId: string,
+  label: string, // without .dash
+  identityKey: IdentityPublicKey, // see below
+  signer: IdentitySigner, // holds the private key of identityKey
+) {
+  const identity = await sdk.identities.fetch(identityId);
+  if (identity === undefined) throw new Error('no such identity');
+
+  return sdk.dpns.registerName({ label, identity, identityKey, signer });
+}
 ```
+
+`identityKey` is one of the identity's public keys that can sign a document: purpose
+`AUTHENTICATION`, level `HIGH` or `CRITICAL` (never the `MASTER` key), enabled, not bound to
+another contract, and, for a key with a budget or an expiry, with budget left and not
+expired. Pick it from the keys whose private keys the wallet's signer holds; the wallet that
+created the identity knows which those are.
+
+For a contested name, pass `contestFund`: the most, in credits, the registration may pay into
+the contest (see [Giving Your Users a Username](../dashpay/receiving.md#contested-names)).
 
 ## Waiting for results
 
@@ -168,30 +275,67 @@ The `sdk.stateTransitions` facade provides low-level control over a full signed
 strict combined call:
 
 ```typescript
-const result = await sdk.stateTransitions.broadcastAndWait(stateTransition);
+const wait = await sdk.stateTransitions.broadcastAndWait(stateTransition);
+console.log(wait.result, wait.metadata.height, wait.ownerBalance);
 ```
 
 For a transition already submitted with `broadcastStateTransition`, the strict
-wait is `waitForResponse(stateTransition)`. Both strict waits deliberately reject
-an authenticated affected-state snapshot with `ExecutionNotProved`: a snapshot
-establishes neither execution nor failure of that transition.
+wait is `waitForResponse(stateTransition)`. For a multi-item batch, both strict
+waits require a verified success receipt alongside the snapshot. A snapshot
+alone or a V1 error without a receipt returns `ExecutionNotProved`. A verified
+nonzero receipt proves a paid refusal.
 
 If a snapshot is the intended result, choose the affected-state workflow instead:
 
 ```typescript
 const snapshot = await sdk.stateTransitions.broadcastAndWaitForAffectedState(stateTransition);
+console.log(snapshot.result, snapshot.guarantee, snapshot.executionProved);
 ```
 
 For an already submitted transition, including after a strict combined call
 returns `ExecutionNotProved`, use `waitForAffectedState(stateTransition)` without
 broadcasting it again. These affected-state waits retain GroveDB and trusted
 quorum verification and also accept execution-proved outcomes. Snapshot-only
-families include contract moderation and fee claims, contract updates, and
-creates and deletes of indexOnly documents; the corresponding typed moderation,
-fee-claim and indexOnly document helpers already select this policy. A snapshot
-authenticates state at the proof's block, not execution of the submitted
-transition. The generic JavaScript result does not include proof metadata or
-a height field.
+families include contract moderation and fee claims, contract updates, creates
+and deletes of indexOnly documents, and from protocol version 16 deletes of any
+document; the corresponding typed moderation, fee-claim and document helpers
+already select this policy.
+
+All four methods return a `StateTransitionWaitResult`, as does `BatchIntent.wait()`.
+Read the typed payload from `.result` and the state proof's guarantee from
+`.guarantee`. The verified state and optional `.ownerBalance` are snapshots at
+`.metadata.height`. An optional receipt authenticates inclusion and the result
+code at `.receipt.blockHeight`, which can differ from the snapshot height.
+Check `.executionProved` to see whether the proof or a success receipt establishes
+execution of the submitted transition.
+
+### The state before the block
+
+From protocol version 16 a wait also asks the node for a proof of the same keys
+at the block before the one that executed the transition. Together with
+`.result` it shows what that block changed. The result carries it as
+`.stateBeforeBlock`:
+
+```typescript
+const wait = await sdk.stateTransitions.broadcastAndWait(stateTransition);
+const before = wait.stateBeforeBlock.verified;
+if (before) {
+  console.log(before.metadata.height); // wait.metadata.height - 1
+  console.log(before.result, before.ownerBalance);
+}
+```
+
+`.stateBeforeBlock.type` is `verified`, `notInResponse` or `notReadable`. The
+state before the block is often missing (`notInResponse`), and that is an
+ordinary result: a node proves it only when the wait reached it before the block
+was finalized, and within its limits. It comes only beside the transition's
+receipt in that block, so `.receipt` is set whenever `.stateBeforeBlock.type` is
+not `notInResponse`. `notReadable` means the SDK cannot read
+the one the node sent. One that the node sent and that does not verify fails the
+wait as a whole, so `.result` is never returned beside a bad one. The pair
+shows the change of the whole block, so another transition of the same block
+that touched the same keys is part of it. Pass `{ proveStateBeforeBlock: false }`
+in the settings of a wait to not ask for it.
 
 `waitForStateTransitionResult(stateTransitionHash)` is a separate status lookup.
 It does not authenticate a returned proof, so use a full-transition wait when

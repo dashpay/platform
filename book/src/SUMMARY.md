@@ -11,10 +11,15 @@
 
 - [Monorepo Overview](architecture/overview.md)
 - [Component Pipeline](architecture/component-pipeline.md)
+- [Core Fork Activations](architecture/core-fork-activations.md)
+- [Masternode Identities](architecture/masternode-identities.md)
+- [Emergency Switches](architecture/emergency-switches.md)
 
 # Contributing
 
 - [Coding Conventions](contributing/coding-conventions.md)
+- [AI Skills](contributing/ai-skills.md)
+- [CI Tiers](contributing/ci-tiers.md)
 
 # Versioning
 
@@ -28,6 +33,13 @@
 - [Validation Pipeline](state-transitions/validation-pipeline.md)
 - [Transform Into Action](state-transitions/transform-into-action.md)
 - [Drive Operations](state-transitions/drive-operations.md)
+- [Atomic Multi-Item Batches (PV16)](state-transitions/atomic-batches.md)
+
+# Event Subscriptions
+
+- [How Event Subscriptions Work](subscriptions/overview.md)
+- [Subscribing from Each SDK](subscriptions/sdks.md)
+- [The Wallet's Stream Watch](subscriptions/wallet-watch.md)
 
 # Fees
 
@@ -80,12 +92,15 @@
 - [Moderator Abilities](contract-keywords/moderator-abilities.md)
 - [Time To Live (ttl)](contract-keywords/ttl.md)
 - [Creation, Transfers and Trading](contract-keywords/ownership-and-trading.md)
+- [Permissions](contract-keywords/permissions.md)
+  - [Permissions by Example](contract-keywords/permissions-by-example.md)
 - [History](contract-keywords/history.md)
 - [Signing and Keys](contract-keywords/signing-keys.md)
 - [References (refersTo)](contract-keywords/refers-to.md)
   - [Finding by Properties (findBy)](contract-keywords/refers-to-lookup.md)
   - [Expressions](contract-keywords/refers-to-expressions.md)
   - [List Elements (inList)](contract-keywords/refers-to-list-element.md)
+  - [A Target the Document Names](contract-keywords/refers-to-dynamic.md)
   - [Writer and Creator References](contract-keywords/owner-refers-to.md)
 - [distinctFrom](contract-keywords/distinct-from.md)
 - [maxBytes](contract-keywords/max-bytes.md)
@@ -122,6 +137,7 @@
 - [Ranked Index Examples](drive/ranked-index-examples.md)
 - [Time-Range Index TTL](drive/time-range-ttl.md)
 - [Index-Only Document Types](drive/index-only-document-types.md)
+- [Keep-History Documents](drive/keep-history-documents.md)
 
 # Testing
 
@@ -129,11 +145,21 @@
 - [Strategy Tests](testing/strategy-tests.md)
 - [Test Configuration](testing/test-configuration.md)
 
+# DashPay
+
+- [Integrating DashPay into a Wallet](dashpay/overview.md)
+- [Usernames and Profiles](dashpay/usernames-and-profiles.md)
+- [Public Payments](dashpay/public-payments.md)
+- [Shielded Payments](dashpay/shielded-payments.md)
+- [Contacts](dashpay/contacts.md)
+- [Giving Your Users a Username](dashpay/receiving.md)
+- [React Native](dashpay/react-native.md)
+
 # Evo SDK (JavaScript/TypeScript)
 
 - [Overview](evo-sdk/overview.md)
 - [Getting Started](evo-sdk/getting-started.md)
-- [Trusted Mode and Proofs](evo-sdk/trusted-mode.md)
+- [Trusted and Verified Mode](evo-sdk/trusted-mode.md)
 - [State Transitions](evo-sdk/state-transitions.md)
 - [Wallet Utilities](evo-sdk/wallet-utilities.md)
 - [DashPay Contact Requests](evo-sdk/dashpay-contact-requests.md)
@@ -148,7 +174,9 @@
 
 - [Builder Pattern](sdk/builder-pattern.md)
 - [Fetch Traits](sdk/fetch-traits.md)
+- [Protocol Versions in the SDK](sdk/protocol-versions.md)
 - [Features from Protocol Version 14](sdk/protocol-version-gate.md)
+- [Updating Apps for Protocol Version 15](sdk/protocol-version-15-upgrade.md)
 - [Put Operations](sdk/put-operations.md)
 - [Identity Keys Deep Dive](sdk/identity-keys.md)
 - [BLAST Sync](sdk/blast-sync.md)

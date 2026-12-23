@@ -14,7 +14,6 @@ use dpp::data_contract::document_type::{
     PropertyReference, ReferenceHolder, WhereCondition, WhereContainsBound, WhereLiteralKind,
     WhereNotEqualBound, WhereOrderingBound, MAX_INDEX_SIZE,
 };
-use dpp::data_contract::schema::DataContractSchemaMethodsV0;
 use dpp::data_contract::DataContract;
 use dpp::document::property_names::{CREATOR_ID, ID, OWNER_ID};
 use dpp::errors::consensus::state::document::referenced_document_list_invalid_error::ReferencedDocumentListInvalidError;
@@ -23,6 +22,7 @@ use dpp::errors::consensus::state::document::referenced_document_property_agreem
 use dpp::errors::consensus::state::document::referenced_document_rule_read_invalid_error::ReferencedDocumentRuleReadInvalidError;
 use dpp::errors::consensus::state::document::referenced_document_type_index_only_error::ReferencedDocumentTypeIndexOnlyError;
 use dpp::errors::consensus::state::document::referenced_document_type_not_found_error::ReferencedDocumentTypeNotFoundError;
+use dpp::errors::consensus::state::document::referenced_document_type_private_error::ReferencedDocumentTypePrivateError;
 use dpp::errors::consensus::state::document::referenced_key_id_property_invalid_error::ReferencedKeyIdPropertyInvalidError;
 use dpp::identifier::Identifier;
 use dpp::validation::SimpleConsensusValidationResult;
@@ -777,6 +777,23 @@ fn validate_reference_target_declaration_v0(
         ));
     };
 
+    // A private document type keeps encrypted entries an anonymous transition appends, which the
+    // chain never reads: no write could resolve a reference of any kind to one, by id, by
+    // `findBy` or through a list. So this comes first, before the indexOnly and kind checks. In
+    // place in generation 0, which every table selects: only protocol version 15 parses a
+    // private document type (`parse_private_document`), so no earlier version reaches this
+    // refusal.
+    if referenced_document_type.is_private() {
+        return Ok(SimpleConsensusValidationResult::new_with_error(
+            ReferencedDocumentTypePrivateError::new(
+                effective_contract_id,
+                document_type_name.to_string(),
+                declaration_path,
+            )
+            .into(),
+        ));
+    }
+
     // An indexOnly document type keeps its documents only as index entries: Drive refuses to
     // fetch one by its id, so a write could never resolve a reference that names its document
     // by id (one without `findBy`, or a list element, whose list's document is read by the id
@@ -879,7 +896,10 @@ fn validate_reference_target_declaration_v0(
                     reference_property,
                     kind,
                     referenced_document_type,
-                    referenced_contract.schema_defs(),
+                    // The referenced contract's `$defs` as it holds them: schemas for a
+                    // contract stored before protocol version 16, read as before, and typed
+                    // definitions for one stored from it, read with no schema written back
+                    referenced_contract.contract_definitions(),
                     records_creator_id,
                 )
                 .map_err(|error| Error::Protocol(error.into()))?;
@@ -1170,7 +1190,8 @@ fn validate_reference_target_declaration_v0(
         };
         if let Some(reason) = where_condition_literal_error(
             referenced_document_type,
-            referenced_contract.schema_defs(),
+            // As it holds them, as for the rules' reads above
+            referenced_contract.contract_definitions(),
             referenced_property,
             literal_kind,
             condition,
@@ -1183,6 +1204,14 @@ fn validate_reference_target_declaration_v0(
             WhereCondition::Constant(_)
             | WhereCondition::In(_)
             | WhereCondition::NotEqual(WhereNotEqualBound::Constant(_)) => {}
+            // Only `apply_property_reference` 2 parses the actor, which no table selecting this
+            // generation selects: it is never checked as the writer
+            WhereCondition::NotEqual(WhereNotEqualBound::Actor) => {
+                return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "the actor is read only by `apply_property_reference` 2, which no table \
+                     selecting this generation selects",
+                )));
+            }
             WhereCondition::NotEqual(WhereNotEqualBound::Writer) => {
                 if literal_kind != WhereLiteralKind::Identifier {
                     return Ok(invalid(
