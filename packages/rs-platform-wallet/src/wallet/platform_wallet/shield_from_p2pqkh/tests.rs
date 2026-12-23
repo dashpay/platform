@@ -496,7 +496,8 @@ async fn should_refuse_the_seed_of_another_wallet_before_anything_is_planned() {
                 UnreachableProver,
             )
             .await,
-        Err(PlatformWalletError::ShieldedBuildError(_))
+        Err(PlatformWalletError::RefusedBeforeDispatch { source })
+            if matches!(*source, PlatformWalletError::ShieldedBuildError(_))
     );
     assert_eq!(host.asked.load(Ordering::SeqCst), 0);
     let _ = std::fs::remove_dir_all(directory);

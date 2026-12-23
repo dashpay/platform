@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.wallet
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.security.MessageDigest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -11,8 +12,12 @@ import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.config.SdkConfig
 import org.dashfoundation.dashsdk.ffi.VerdictRoundTestHook
 import org.dashfoundation.dashsdk.persistence.DashDatabase
+import org.dashfoundation.dashsdk.persistence.WalletTransaction
 import org.dashfoundation.dashsdk.persistence.encodeOutPointHex
 import org.dashfoundation.dashsdk.persistence.entities.AssetLockEntity
+import org.dashfoundation.dashsdk.persistence.entities.CoreAddressEntity
+import org.dashfoundation.dashsdk.persistence.entities.TransactionEntity
+import org.dashfoundation.dashsdk.persistence.entities.TxoEntity
 import org.dashfoundation.dashsdk.persistence.makeOutpoint
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
 import org.dashfoundation.dashsdk.security.WalletStorage
@@ -737,6 +742,150 @@ class WalletManagerRoundTripTest {
         } finally {
             storeDir.deleteRecursively()
         }
+    }
+
+    /**
+     * The per-wallet accounting slots through the REAL native load path
+     * (dashpay/platform#7352). The store is what an app that kept only the
+     * shared row left behind: wallet A paid wallet B 0.01 DASH, and the
+     * shared row holds B's values. At the next load Rust reads each wallet's
+     * history through `onLoadCoreHistoryForAccounting`, computes that
+     * wallet's side and writes it through `onPersistTransactionAccounting`
+     * and `onPersistCoreHistoryAccounted`. A dropped slot, a drifted
+     * descriptor or a mis-packed column leaves a side unknown or wrong here.
+     */
+    @Test
+    fun theLoadBackfillGivesEachWalletItsOwnSideOfAPayment() = runBlocking {
+        val walletA: ByteArray
+        val walletB: ByteArray
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { manager ->
+            walletA = manager.createWallet(testMnemonic, name = "payer", createDefaultAccounts = true).walletId
+            walletB = manager.createWallet(otherTestMnemonic, name = "payee", createDefaultAccounts = true).walletId
+        }
+        val payer = receiveAddresses(walletA, 2)
+        val payee = receiveAddresses(walletB, 1).single()
+
+        // Someone else funds A; A pays B from that coin, with change.
+        val funding = transaction(makeOutpoint(ByteArray(32) { 0x11 }, 0), listOf(payer[0] to 1_100_000L))
+        val fundingTxid = txidOf(funding)
+        val payment = transaction(
+            makeOutpoint(fundingTxid, 0),
+            listOf(payee to 1_000_000L, payer[1] to 77_400L),
+        )
+        val paymentTxid = txidOf(payment)
+        for ((txid, body) in listOf(fundingTxid to funding, paymentTxid to payment)) {
+            db.transactionDao().upsert(
+                TransactionEntity(
+                    txid = txid,
+                    transactionData = body,
+                    context = 2,
+                    blockHeight = BLOCK_HEIGHT,
+                    blockHash = ByteArray(32) { 0x22 },
+                    transactionTypeKind = 0,
+                    netAmount = 1_000_000,
+                    direction = 0,
+                    firstSeen = 1,
+                ),
+            )
+        }
+        seedCoin(walletA, fundingTxid, 0, 1_100_000, payer[0], spentBy = paymentTxid)
+        seedCoin(walletB, paymentTxid, 0, 1_000_000, payee)
+        seedCoin(walletA, paymentTxid, 1, 77_400, payer[1])
+        suspend fun side(walletId: ByteArray): WalletTransaction =
+            requireNotNull(db.transactionDao().observeWalletTransaction(walletId, paymentTxid).first())
+        assertNull("no side is known before the load", side(walletA).netAmount)
+        assertNull(side(walletB).netAmount)
+
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { it.loadPersistedWallets() }
+
+        val sent = side(walletA)
+        assertEquals(-1_022_600L, sent.netAmount)
+        assertEquals(WalletTransaction.DIRECTION_OUTGOING, sent.direction)
+        assertEquals(22_600L, sent.fee)
+        val received = side(walletB)
+        assertEquals(1_000_000L, received.netAmount)
+        assertEquals(WalletTransaction.DIRECTION_INCOMING, received.direction)
+        assertNull("B did not fund it, so B cannot know the fee", received.fee)
+        for (walletId in listOf(walletA, walletB)) {
+            assertTrue(db.walletDao().getByWalletId(walletId)!!.transactionAccountingBackfilled)
+        }
+    }
+
+    /** The first [count] BIP44 receive addresses stored for [walletId]. */
+    private suspend fun receiveAddresses(walletId: ByteArray, count: Int): List<CoreAddressEntity> {
+        val bip44 = db.accountDao().observeByWallet(walletId).first().single {
+            it.accountType == 0 && it.standardTag == 0 && it.accountIndex == 0
+        }
+        return db.coreAddressDao().observeByAccount(bip44.id).first()
+            .filter { it.poolTypeTag == 0 }
+            .sortedBy { it.addressIndex }
+            .take(count)
+            .also { assertEquals(count, it.size) }
+    }
+
+    /** A confirmed coin row as the changeset callbacks leave it. */
+    @Suppress("LongParameterList")
+    private suspend fun seedCoin(
+        walletId: ByteArray,
+        txid: ByteArray,
+        vout: Int,
+        amount: Long,
+        address: CoreAddressEntity,
+        spentBy: ByteArray? = null,
+    ) = db.txoDao().upsert(
+        TxoEntity(
+            outpoint = makeOutpoint(txid, vout),
+            vout = vout,
+            amount = amount,
+            address = address.address,
+            scriptPubKey = p2pkhScript(address.address),
+            height = BLOCK_HEIGHT,
+            isConfirmed = true,
+            isSpent = spentBy != null,
+            walletId = walletId,
+            txid = txid,
+            spendingTxid = spentBy,
+            spendingInputIndex = spentBy?.let { 0 },
+            accountId = address.accountId,
+            coreAddressId = address.address,
+        ),
+    )
+
+    /** A version 1 transaction, consensus encoded: one unsigned input, P2PKH outputs. */
+    private fun transaction(input: ByteArray, outputs: List<Pair<CoreAddressEntity, Long>>): ByteArray =
+        java.io.ByteArrayOutputStream().apply {
+            write(byteArrayOf(1, 0, 0, 0)) // version, type
+            write(1) // input count
+            write(input) // previous txid and output index
+            write(0) // script length
+            write(ByteArray(4) { 0xFF.toByte() }) // sequence
+            write(outputs.size)
+            for ((address, amount) in outputs) {
+                write(ByteArray(8) { i -> (amount ushr (8 * i)).toByte() })
+                val script = p2pkhScript(address.address)
+                write(script.size)
+                write(script)
+            }
+            write(ByteArray(4)) // lock time
+        }.toByteArray()
+
+    /** Wire-order txid: the double SHA-256 of a classic transaction's bytes. */
+    private fun txidOf(transaction: ByteArray): ByteArray {
+        val sha = MessageDigest.getInstance("SHA-256")
+        return sha.digest(sha.digest(transaction))
+    }
+
+    /** OP_DUP OP_HASH160 <hash of a base58check P2PKH address> OP_EQUALVERIFY OP_CHECKSIG. */
+    private fun p2pkhScript(address: String): ByteArray {
+        val alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+        val value = address.fold(java.math.BigInteger.ZERO) { sum, c ->
+            sum.multiply(java.math.BigInteger.valueOf(58))
+                .add(java.math.BigInteger.valueOf(alphabet.indexOf(c).toLong()))
+        }
+        // Version byte (140 on testnet), 20-byte hash, 4-byte checksum.
+        val bytes = value.toByteArray().takeLast(25).toByteArray()
+        return byteArrayOf(0x76, 0xA9.toByte(), 0x14) + bytes.copyOfRange(1, 21) +
+            byteArrayOf(0x88.toByte(), 0xAC.toByte())
     }
 
     /**

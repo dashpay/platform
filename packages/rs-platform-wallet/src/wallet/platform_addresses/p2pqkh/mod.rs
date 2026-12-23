@@ -18,3 +18,4 @@ pub use derivation::{
     P2pqkhAddressHash, P2pqkhAddressSlot, DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_KEY_CLASS,
 };
 pub use signer::{P2pqkhSeedSigner, WithP2pqkhSigner};
+pub(crate) use wallet::p2pqkh_addresses_since;

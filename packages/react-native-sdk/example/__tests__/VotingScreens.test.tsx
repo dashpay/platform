@@ -10,6 +10,7 @@
 
 import {
   open,
+  output,
   press,
   renderApp,
   shownTestIds,
@@ -335,6 +336,68 @@ test('should vote on a contest at ["dash", <encoded label>], for a contender tap
           voter: { identityId: IDENTITY, proTxHash: PRO_TX },
         },
       ],
+    ],
+  });
+});
+
+test('should cast each vote with its wait evidence from the same fields, and show the evidence as it came', async () => {
+  const evidence = {
+    guarantee: { type: 'affectedState' },
+    executionProved: true,
+    ownerBalance: null,
+    metadata: { height: '120' },
+    receipt: { blockHeight: '120', code: 0, gasUsed: '1000' },
+    stateBeforeBlock: { type: 'notInResponse' },
+  };
+  const calls = [
+    'castContestedResourceVoteWithWaitResult',
+    'castDecisionProposalVoteWithWaitResult',
+    'castMultipleChoiceProposalVoteWithWaitResult',
+  ];
+  for (const call of calls) {
+    nativeModule[call].mockResolvedValue(evidence);
+  }
+  const voter = { identityId: IDENTITY, proTxHash: PRO_TX };
+
+  await open('contestDetail', { label: 'a11ce' });
+  await press('contestDetail-choice-lock');
+  await type('castContestedResourceVote-voterIdentityId-input', IDENTITY);
+  await type('castContestedResourceVote-voterProTxHash-input', PRO_TX);
+  await press('castContestedResourceVoteWithWaitResult-button');
+  expect(output(calls[0])).toMatchObject({ ok: true, value: evidence });
+
+  await open('decisionProposal', { proposalId: PROPOSAL });
+  await type('castDecisionProposalVote-voterIdentityId-input', IDENTITY);
+  await type('castDecisionProposalVote-voterProTxHash-input', PRO_TX);
+  await press('castDecisionProposalVote-choice-no');
+  await press('castDecisionProposalVoteWithWaitResult-button');
+  expect(output(calls[1])).toMatchObject({ ok: true, value: evidence });
+
+  await open('multipleChoiceProposal', { proposalId: PROPOSAL });
+  await type('castMultipleChoiceProposalVote-voterIdentityId-input', IDENTITY);
+  await type('castMultipleChoiceProposalVote-voterProTxHash-input', PRO_TX);
+  await press('castMultipleChoiceProposalVote-answer-choice');
+  await type('castMultipleChoiceProposalVote-choiceId-input', PROPOSAL);
+  await press('castMultipleChoiceProposalVoteWithWaitResult-button');
+  expect(output(calls[2])).toMatchObject({ ok: true, value: evidence });
+
+  expect(nativeCalls()).toStrictEqual({
+    castContestedResourceVoteWithWaitResult: [
+      [
+        'm',
+        {
+          dataContractId: 'GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec',
+          documentTypeName: 'domain',
+          indexName: 'parentNameAndLabel',
+          indexValues: ['dash', 'a11ce'],
+          choice: { kind: 'lock' },
+          voter,
+        },
+      ],
+    ],
+    castDecisionProposalVoteWithWaitResult: [['m', PROPOSAL, 'no', voter]],
+    castMultipleChoiceProposalVoteWithWaitResult: [
+      ['m', PROPOSAL, { kind: 'choice', choiceId: PROPOSAL }, voter],
     ],
   });
 });

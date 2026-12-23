@@ -402,6 +402,13 @@ description = "The ML_KEM_768_ECDH_P384 key type name: an exact public identifie
 regexTarget = "secret"
 regexes = ['''^ML_KEM_768_ECDH_P384$''']
 
+[[rules.allowlists]]
+description = "Public testnet token id the example apps' diagnostics query"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^packages/react-native-sdk/example/src/screens/platform/diagnosticQueries\.ts$''']
+regexes = ['''^tokenId:[ \t]*'Hqyu8WcRwXCTwbNxdga4CN5gsVEGc67wng4TFzceyLUv'$''']
+
 [[rules]]
 id = "private-key"
 

@@ -108,15 +108,8 @@ jobs:
       - name: Verify self-hosted Swift runner policy
         run: python3 .github/scripts/check-swift-self-hosted-runner.py
 
-      - name: Set up Node for release signature tests
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '24.14.1'
-
-      - name: Verify candidate-image routing and manifest inputs
-        run: |
-          python3 .github/scripts/runner-image.py env
-          python3 -m unittest discover -s .github/scripts/tests -v
+      - name: Verify the candidate-image manifest inputs
+        run: python3 .github/scripts/runner-image.py env
 
       - uses: dorny/paths-filter@v4
         id: filter-js
@@ -480,6 +473,33 @@ jobs:
           echo 'swift-sdk-changed=true' >> "$GITHUB_OUTPUT"
           echo 'version-changed=true' >> "$GITHUB_OUTPUT"
           echo 'e2e-tests-changed=true' >> "$GITHUB_OUTPUT"
+
+  # Apart from the job above, because these take minutes and every Rust, JS and
+  # E2E job waits for that one. Same trigger and runner policy as that job.
+  ci-script-tests:
+    name: CI script tests
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+      || !github.event.pull_request.draft
+      || (github.event.pull_request.head.repo.full_name == github.repository
+          && startsWith(github.head_ref, 'codex/freeze-swift-schema-v')) }}
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository
+      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw')
+      && vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Set up Node for release signature tests
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.14.1'
+
+      - name: Test the CI and release scripts
+        run: python3 -m unittest discover -s .github/scripts/tests -v
 
   build-js:
     name: Build JS packages

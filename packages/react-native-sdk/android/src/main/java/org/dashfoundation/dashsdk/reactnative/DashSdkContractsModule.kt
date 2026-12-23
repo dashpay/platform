@@ -5,6 +5,7 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
 import org.dashfoundation.dashsdk.identity.DataContractUpdateSource
+import org.dashfoundation.dashsdk.persistence.saveDataContract
 import org.dashfoundation.dashsdk.wallet.approveContractTeamAction
 import org.dashfoundation.dashsdk.wallet.changeContractDocumentFields
 import org.dashfoundation.dashsdk.wallet.claimContractFees
@@ -95,6 +96,18 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
             val known = ContractsArgs.objects(contracts, "contracts").map { it.string("contractId") to it.bytes("serialization") }
             entry(managerId).sdk.contracts.loadKnownContracts(known)
             null
+        }
+
+    /** `Sdk.saveDataContract(database, contractId, name, minimumVersion)` into the manager's database. */
+    override fun saveDataContract(managerId: String?, contractId: String?, options: ReadableMap?, promise: Promise) =
+        calls.run(promise) {
+            val id = Marshal.present(contractId, "contractId")
+            val given = ContractArgs.optional(options, "options")
+            val name = given?.optString("name")
+            // Left out: the SDK's own default, 0.
+            val minimumVersion = given?.optUInt("minimumVersion") ?: 0u
+            val entry = entry(managerId)
+            map(ContractsResults.saved(entry.sdk.saveDataContract(entry.database, id, name, minimumVersion)))
         }
 
     /** `Sdk.contracts.fetchHistory(contractId, limit, offset, startAtMs)`: the JSON text of the entries array. */

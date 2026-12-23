@@ -136,6 +136,12 @@ pub enum InsertOutcome {
 ///   [`insert`](Self::insert). While its dispatch is claimed and it is not
 ///   closed, only [`purge_wallet`](Self::purge_wallet) removes it: its
 ///   bytes may be on the network, and a build that reads it resolves it.
+///   A store that keeps a record as one opaque value (the adapter over a
+///   host's rows) can meet one it cannot decode at all, written by a later
+///   build or damaged. That one does not stop the wallet's other
+///   operations: it holds its own intent key and gates, it is listed as
+///   open and unreadable, and [`abandon`](Self::abandon) removes it. The
+///   adapter's module states the details.
 /// - **A store that outlives the process cleans up when it is opened**: it
 ///   drops every record whose dispatch was never claimed (stored state
 ///   [`STATE_RECORDED`](super::record::STATE_RECORDED): nothing of it left the wallet) and every closed
@@ -193,7 +199,9 @@ pub trait OutboxStore: Send + Sync + 'static {
     /// as [`OutboxStoreError::NotFound`]. An open record this build cannot
     /// read is closed the same way on its plain values: another build wrote
     /// it, so no send of this process holds it. One that is already closed
-    /// is answered as [`OutboxStoreError::Unreadable`].
+    /// is answered as [`OutboxStoreError::Unreadable`]. An open record the
+    /// store cannot decode at all has no form to be closed in, so it is
+    /// removed instead.
     fn abandon(
         &self,
         wallet_id: WalletId,
@@ -204,7 +212,11 @@ pub trait OutboxStore: Send + Sync + 'static {
     /// Every operation of the wallet the store holds, open or closed, oldest
     /// first (by `created_at`, then by id), including those this build
     /// cannot read: those are listed by their plain values, with
-    /// [`OperationSummary::readable`] false.
+    /// [`OperationSummary::readable`] false. An open record the store cannot
+    /// decode at all is listed first, with its id and its wallet's id as
+    /// its only values: no kind, no state, and zero for its times. A store
+    /// that cannot tell even the id of an open record fails the call rather
+    /// than leave the record out.
     fn summaries(&self, wallet_id: WalletId) -> Result<Vec<OperationSummary>, OutboxStoreError>;
 
     /// The operation with this id, open or closed.
@@ -218,7 +230,10 @@ pub trait OutboxStore: Send + Sync + 'static {
     ) -> Result<Vec<PendingOperation>, OutboxStoreError>;
 
     /// The first of `gates` an open operation of the wallet holds, and that
-    /// operation.
+    /// operation. While the wallet has an open record whose gates the store
+    /// cannot tell, and no readable operation holds one of `gates`, the
+    /// answer is [`OutboxStoreError::Unreadable`] with that record's id: the
+    /// gates are neither free nor known to be held.
     fn gate_holder(
         &self,
         wallet_id: WalletId,
