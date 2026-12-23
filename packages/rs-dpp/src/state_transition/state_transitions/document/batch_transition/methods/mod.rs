@@ -4,6 +4,8 @@ use crate::balances::credits::TokenAmount;
 use crate::data_contract::associated_token::token_configuration_item::TokenConfigurationChangeItem;
 #[cfg(feature = "state-transition-signing")]
 use crate::data_contract::associated_token::token_distribution_key::TokenDistributionType;
+#[cfg(feature = "state-transition-signing")]
+use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use crate::data_contract::document_type::action_fees::agreement::DocumentActionFeeAgreement;
 use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
@@ -337,6 +339,14 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransition {
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
         let resolved_options = options.unwrap_or_default();
+        if let Some(payment) = &token_payment_info {
+            payment.verify_signing_key(
+                document_type.data_contract_id(),
+                identity_public_key,
+                resolved_options.signing_options,
+                platform_version,
+            )?;
+        }
         match resolved_options.batch_feature_version.unwrap_or(
             platform_version
                 .dpp
@@ -395,6 +405,14 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransition {
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
         let resolved_options = options.unwrap_or_default();
+        if let Some(payment) = &token_payment_info {
+            payment.verify_signing_key(
+                document_type.data_contract_id(),
+                identity_public_key,
+                resolved_options.signing_options,
+                platform_version,
+            )?;
+        }
         match resolved_options.batch_feature_version.unwrap_or(
             platform_version
                 .dpp
@@ -510,6 +528,14 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransition {
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
         let resolved_options = options.unwrap_or_default();
+        if let Some(payment) = &token_payment_info {
+            payment.verify_signing_key(
+                document_type.data_contract_id(),
+                identity_public_key,
+                resolved_options.signing_options,
+                platform_version,
+            )?;
+        }
         match resolved_options.batch_feature_version.unwrap_or(
             platform_version
                 .dpp
@@ -570,6 +596,14 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransition {
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
         let resolved_options = options.unwrap_or_default();
+        if let Some(payment) = &token_payment_info {
+            payment.verify_signing_key(
+                document_type.data_contract_id(),
+                identity_public_key,
+                resolved_options.signing_options,
+                platform_version,
+            )?;
+        }
         match resolved_options.batch_feature_version.unwrap_or(
             platform_version
                 .dpp
@@ -628,6 +662,14 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransition {
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
         let resolved_options = options.unwrap_or_default();
+        if let Some(payment) = &token_payment_info {
+            payment.verify_signing_key(
+                document_type.data_contract_id(),
+                identity_public_key,
+                resolved_options.signing_options,
+                platform_version,
+            )?;
+        }
         match resolved_options.batch_feature_version.unwrap_or(
             platform_version
                 .dpp
@@ -690,6 +732,14 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransition {
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
         let resolved_options = options.unwrap_or_default();
+        if let Some(payment) = &token_payment_info {
+            payment.verify_signing_key(
+                document_type.data_contract_id(),
+                identity_public_key,
+                resolved_options.signing_options,
+                platform_version,
+            )?;
+        }
         match resolved_options.batch_feature_version.unwrap_or(
             platform_version
                 .dpp

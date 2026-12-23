@@ -1,5 +1,6 @@
 use advanced_structure::v1::DocumentsBatchStateTransitionStructureValidationV1;
 use advanced_structure::v2::DocumentsBatchStateTransitionStructureValidationV2;
+use advanced_structure::v3::DocumentsBatchStateTransitionStructureValidationV3;
 pub(in crate::execution::validation::state_transition::state_transitions) mod action_validation;
 pub(in crate::execution::validation::state_transition) use action_validation::token::token_shielded_pool_common::{
     validate_token_pool_anchor_exists, verify_token_pool_bundle,
@@ -380,7 +381,7 @@ impl StateTransitionStructureKnownInStateValidationV0 for BatchTransition {
             .batch_state_transition
             .advanced_structure
         {
-            version @ 0..=2 => {
+            version @ 0..=3 => {
                 let identity =
                     identity.ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
                         "The identity must be known on advanced structure validation",
@@ -392,6 +393,14 @@ impl StateTransitionStructureKnownInStateValidationV0 for BatchTransition {
                     )));
                 };
                 match version {
+                    3 => self.validate_advanced_structure_from_state_v3(
+                        block_info,
+                        network,
+                        documents_batch_transition_action,
+                        identity,
+                        execution_context,
+                        platform_version,
+                    ),
                     2 => self.validate_advanced_structure_from_state_v2(
                         block_info,
                         network,
@@ -420,7 +429,7 @@ impl StateTransitionStructureKnownInStateValidationV0 for BatchTransition {
             }
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "documents batch transition: advanced structure from state".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
         }

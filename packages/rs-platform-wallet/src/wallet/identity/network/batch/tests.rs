@@ -1,3 +1,4 @@
+use super::super::key_selection::SigningScope;
 use super::super::test_versions::batch_version;
 use super::super::signing_key::tests::wallet_with_identity_on;
 use super::submit::BatchKeyRequirement;
@@ -55,6 +56,7 @@ use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::factory::DataContractFactory;
 use dpp::data_contract::DataContract;
 use dpp::group::GroupStateTransitionInfo;
+use dpp::identity::contract_bounds::ContractBounds;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::signer::Signer;
@@ -76,6 +78,7 @@ use dpp::state_transition::batch_transition::token_unshield_transition::TokenUns
 use dpp::state_transition::batch_transition::BatchTransitionV1;
 use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
 use dpp::tokens::calculate_token_id;
+use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive_proof_verifier::block_proof::fixtures::{block_answer, owner_answer, TestQuorum};
@@ -1008,6 +1011,87 @@ fn should_take_the_highest_level_any_item_demands() {
     let mixed = [document_item(medium_type), mint(OTHER)];
     let requirement = BatchKeyRequirement::of(&mixed);
     assert_eq!(requirement.levels, vec![SecurityLevel::CRITICAL]);
+}
+
+/// `document_item` paying its token cost in the token at position 1 of `token_contract_id`
+fn paying_item(
+    document_type: DocumentTypeRef<'_>,
+    token_contract_id: Option<Identifier>,
+) -> BatchItem<'_> {
+    let mut item = document_item(document_type);
+    if let BatchItem::Document { payment, .. } = &mut item {
+        *payment = Some(
+            TokenPaymentInfoV0 {
+                payment_token_contract_id: token_contract_id,
+                token_contract_position: 1,
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    item
+}
+
+#[test]
+fn should_ask_for_a_key_that_could_transfer_another_contracts_token_an_item_pays_in() {
+    let medium = contract_requiring(SecurityLevel::MEDIUM);
+    let note = medium.document_type_for_name("note").unwrap();
+
+    let external = [document_item(note), paying_item(note, Some(OTHER))];
+    let requirement = BatchKeyRequirement::of(&external);
+    assert_eq!(requirement.levels, vec![SecurityLevel::CRITICAL]);
+    assert_eq!(requirement.scopes.len(), 3);
+    assert_eq!(
+        requirement.scopes[2],
+        SigningScope::Token {
+            contract_id: OTHER,
+            position: 1
+        }
+    );
+
+    for own_contract in [None, Some(medium.id())] {
+        let own = [document_item(note), paying_item(note, own_contract)];
+        let requirement = BatchKeyRequirement::of(&own);
+        assert_eq!(
+            requirement.levels,
+            SecurityLevel::MEDIUM.document_signing_levels()
+        );
+        assert_eq!(requirement.scopes.len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn should_pass_over_a_key_bound_to_the_documents_contract_when_an_item_pays_in_another_token()
+{
+    let medium = contract_requiring(SecurityLevel::MEDIUM);
+    let note = medium.document_type_for_name("note").unwrap();
+    let mut bound = key(2, Purpose::AUTHENTICATION, SecurityLevel::CRITICAL);
+    let IdentityPublicKey::V0(ref mut bound_key) = bound else {
+        panic!("expected a version 0 key")
+    };
+    bound_key.contract_bounds = Some(ContractBounds::SingleContract { id: medium.id() });
+    let identity = owner(vec![
+        key(1, Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+        bound.clone(),
+        key(3, Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+    ]);
+    let wallet = wallet_with_identity_on(Sdk::new_mock(), identity).await;
+    let external = [document_item(note), paying_item(note, Some(OTHER))];
+    assert_eq!(selected(&wallet, &external).await.unwrap(), 3);
+    // A cost in a token of the documents' own contract leaves the choice to the documents.
+    let own = [document_item(note), paying_item(note, None)];
+    assert_eq!(
+        selected(&wallet, &own).await.unwrap(),
+        selected(&wallet, &[document_item(note), document_item(note)])
+            .await
+            .unwrap()
+    );
+
+    let only_bound = wallet_with_identity_on(Sdk::new_mock(), owner(vec![bound])).await;
+    assert!(matches!(
+        selected(&only_bound, &external).await,
+        Err(PlatformWalletError::NoUsableSigningKey { .. })
+    ));
 }
 
 async fn selected(

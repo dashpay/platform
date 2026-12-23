@@ -66,6 +66,9 @@ mod batch_transition_tests {
     use crate::data_contract::associated_token::token_distribution_key::TokenDistributionType;
     use async_trait::async_trait;
     use platform_value::{BinaryData, Identifier};
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::document::Document;
+    use crate::tests::fixtures::get_dashpay_contract_fixture;
     use platform_version::version::PlatformVersion;
     use rand::SeedableRng;
     use std::collections::BTreeMap;
@@ -1875,6 +1878,155 @@ mod batch_transition_tests {
             assert_eq!(batch.signature_public_key_id, 17);
             assert_eq!(batch.user_fee_increase, 7);
             assert_eq!(batch.owner_id, owner);
+        }
+    }
+
+    /// Every way to build a signed document action asks the payment about the key.
+    #[tokio::test]
+    async fn should_not_build_a_payment_in_another_contracts_token_signed_below_critical() {
+        let version = PlatformVersion::latest();
+        let key = high_authentication_key(version);
+        let contract =
+            get_dashpay_contract_fixture(None, 0, version.protocol_version).data_contract_owned();
+        let profile = contract.document_type_for_name("profile").expect("profile");
+        let document = || Document::V0(Default::default());
+        let external: TokenPaymentInfo = TokenPaymentInfoV0 {
+            payment_token_contract_id: Some(Identifier::new([9; 32])),
+            ..Default::default()
+        }
+        .into();
+        let payment = || Some(external.clone());
+        let base = DocumentBaseTransition::V1(DocumentBaseTransitionV1 {
+            id: Identifier::new([1; 32]),
+            identity_contract_nonce: 1,
+            document_type_name: "profile".to_string(),
+            data_contract_id: contract.id(),
+            token_payment_info: payment(),
+        });
+        let items: Vec<BatchedTransition> =
+            vec![DocumentTransition::Delete(DocumentDeleteTransitionV0 { base }.into()).into()];
+
+        let recipient = Identifier::new([8; 32]);
+        let signer = &TestSigner;
+        let results = [
+            (
+                "create",
+                BatchTransition::new_document_creation_transition_from_document(
+                    document(),
+                    profile,
+                    [0; 32],
+                    &key,
+                    1,
+                    0,
+                    payment(),
+                    signer,
+                    version,
+                    None,
+                )
+                .await,
+            ),
+            (
+                "replace",
+                BatchTransition::new_document_replacement_transition_from_document(
+                    document(),
+                    profile,
+                    &key,
+                    1,
+                    0,
+                    payment(),
+                    signer,
+                    version,
+                    None,
+                )
+                .await,
+            ),
+            (
+                "delete",
+                BatchTransition::new_document_deletion_transition_from_document(
+                    document(),
+                    profile,
+                    &key,
+                    1,
+                    0,
+                    payment(),
+                    signer,
+                    version,
+                    None,
+                )
+                .await,
+            ),
+            (
+                "transfer",
+                BatchTransition::new_document_transfer_transition_from_document(
+                    document(),
+                    profile,
+                    recipient,
+                    &key,
+                    1,
+                    0,
+                    payment(),
+                    signer,
+                    version,
+                    None,
+                )
+                .await,
+            ),
+            (
+                "update price",
+                BatchTransition::new_document_update_price_transition_from_document(
+                    document(),
+                    profile,
+                    1,
+                    &key,
+                    1,
+                    0,
+                    payment(),
+                    signer,
+                    version,
+                    None,
+                )
+                .await,
+            ),
+            (
+                "purchase",
+                BatchTransition::new_document_purchase_transition_from_document(
+                    document(),
+                    profile,
+                    recipient,
+                    1,
+                    &key,
+                    1,
+                    0,
+                    payment(),
+                    signer,
+                    version,
+                    None,
+                )
+                .await,
+            ),
+            (
+                "from transitions",
+                BatchTransition::new_from_transitions(
+                    items,
+                    recipient,
+                    0,
+                    signer,
+                    &key,
+                    Some(|_, _: String| Ok(SecurityLevel::HIGH)),
+                    version,
+                )
+                .await,
+            ),
+        ];
+        for (built_by, result) in results {
+            assert!(
+                matches!(
+                    &result,
+                    Err(ProtocolError::InvalidSignaturePublicKeySecurityLevelError(error))
+                        if error.allowed_key_security_levels() == vec![SecurityLevel::CRITICAL]
+                ),
+                "{built_by}: {result:?}"
+            );
         }
     }
 
