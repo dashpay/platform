@@ -80,6 +80,32 @@ which transition consumed the nonce. `Unresolved` keeps the reservation.
 On failure inspect `BatchException.mayStillExecute` and `underlying`. An
 unreadable report or missing recovery record cannot rule out execution.
 
+## Reading Core transaction history
+
+In a store shared by several wallets, one transaction can be outgoing for one
+wallet and incoming for another. Read amounts, directions and fees through
+`WalletTransaction`, which takes the wallet id. The shared values on
+`TransactionEntity` are internal.
+
+```kotlin
+database.transactionDao().observeWalletTransactions(walletId).collect { history ->
+    for (entry in history) {
+        println("${entry.record.context} ${entry.direction} ${entry.netAmount} ${entry.fee}")
+    }
+}
+```
+
+`observeWalletTransaction(walletId, txid)` reads one transaction and
+`getWalletTransactions(walletId, txids)` a list of any length; both leave out a
+transaction the wallet has no part in.
+
+`netAmount` and `direction` are null while Rust has not worked out this
+wallet's side: after an upgrade from a store without per-wallet accounting,
+until the next `loadPersistedWallets()`, or while a funding transaction is
+missing. Keep the transaction visible and show null as unavailable. A known
+zero is `0`. `fee` is also null for a payment the wallet received or did not
+fund alone.
+
 ## Event subscriptions
 
 `Sdk.subscribeToEvents(filters, fromBlockHeight, config)` subscribes to

@@ -247,7 +247,9 @@ export interface ShieldedTipRecipient {
  * - `new`: none was confirmed before, and no earlier tip to it may have been paid.
  * - `unchanged`: the same identity and address.
  * - `changed`: the name now resolves to another identity, or its profile
- *   publishes another address. `previous` is the one confirmed before.
+ *   publishes another address. `previous` is the one confirmed before, or the
+ *   one an earlier tip may have been paid to when the wallet cannot tell
+ *   whether it was; do not call it confirmed.
  * - `maybePaid`: an earlier tip from this payer may have been paid to
  *   `recipient`, the one the name pays now, and the wallet can no longer tell
  *   whether it was. Show that it may have gone, and send again only on the

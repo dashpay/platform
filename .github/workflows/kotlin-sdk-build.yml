@@ -180,9 +180,11 @@ jobs:
         working-directory: packages/kotlin-sdk
         run: ./gradlew :app:assembleDebug :app:testDebugUnitTest --stacktrace
 
+      # The app's instrumented tests (KotlinExampleApp androidTest) run on a
+      # device only, so compiling them here is what keeps them building.
       - name: Compile instrumented test sources (incl. testnet-tagged)
         working-directory: packages/kotlin-sdk
-        run: ./gradlew :sdk:compileDebugAndroidTestKotlin --stacktrace
+        run: ./gradlew :sdk:compileDebugAndroidTestKotlin :app:compileDebugAndroidTestKotlin --stacktrace
 
       - name: Run instrumented FFI smoke test (prebaked emulator)
         working-directory: packages/kotlin-sdk

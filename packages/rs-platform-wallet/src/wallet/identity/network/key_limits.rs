@@ -79,7 +79,7 @@ where
                 new_expires_at.or(key.expires_at()),
             );
             if resulting.is_expired_at(proved_time) {
-                return Err(PlatformWalletError::InvalidIdentityData(format!(
+                return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
                     "key {key_id} would still be expired after this update: its expiry is not \
                      later than the block time {proved_time} the wallet already proved; \
                      extend it past that"
@@ -126,7 +126,12 @@ where
 /// identity moves it. This device's clock is not used, as it may run ahead of the chain.
 /// With no proved time the update is refused, whichever limit it raises: the network holds
 /// the stored expiry of a budget-only update to the bound as well.
-fn refuse_outside_temporary_classical_key_bounds(
+///
+/// An identity update holds each key it adds to the same bounds
+/// (`IdentityWallet::update_identity_with_external_signer`), with the key's own budget and
+/// expiry. A refusal is [`PlatformWalletError::IdentityKeysUpdateRefused`]: nothing was signed
+/// or sent.
+pub(super) fn refuse_outside_temporary_classical_key_bounds(
     key: &IdentityPublicKey,
     total_budget: Option<Credits>,
     new_expires_at: Option<TimestampMillis>,
@@ -150,13 +155,13 @@ fn refuse_outside_temporary_classical_key_bounds(
         match total_budget {
             Some(total_budget) if total_budget <= most => {}
             Some(total_budget) => {
-                return Err(PlatformWalletError::InvalidIdentityData(format!(
+                return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
                     "key {key_id} is a temporary key, whose total budget may be at most {most} \
                      credits: this update would leave it at {total_budget}"
                 )));
             }
             None => {
-                return Err(PlatformWalletError::InvalidIdentityData(format!(
+                return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
                     "key {key_id} is a temporary key without a budget: the network no longer \
                      raises the limits of such a key"
                 )));
@@ -169,7 +174,7 @@ fn refuse_outside_temporary_classical_key_bounds(
             Some(proved_time) => {
                 let latest = proved_time.saturating_add(longest);
                 if !expires_at.is_some_and(|expires_at| expires_at <= latest) {
-                    return Err(PlatformWalletError::InvalidIdentityData(format!(
+                    return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
                         "key {key_id} is a temporary key, whose expiry may be at most {longest} \
                          ms after the block that takes the update: this update would leave it \
                          at {expires_at:?}, later than {latest}, which is that long after the \
@@ -179,7 +184,7 @@ fn refuse_outside_temporary_classical_key_bounds(
                 }
             }
             None => {
-                return Err(PlatformWalletError::InvalidIdentityData(format!(
+                return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
                     "key {key_id} is a temporary key, whose expiry may be at most {longest} ms \
                      after the block that takes the update, and the wallet has proved no \
                      block time for this identity to count from; refresh the identity first"
@@ -264,7 +269,9 @@ impl IdentityWallet {
     /// signed is judged by, since the network judges it by them whatever version the SDK
     /// builds at, and the SDK's own version may still be an older one before its first
     /// answer. A failure is marked as made before anything was dispatched.
-    async fn network_platform_version_now(&self) -> WalletResult<&'static PlatformVersion> {
+    pub(super) async fn network_platform_version_now(
+        &self,
+    ) -> WalletResult<&'static PlatformVersion> {
         let network = network_protocol_version_now(&self.core.sdk).await?;
         PlatformVersion::get(network).map_err(|_| {
             PlatformWalletError::NetworkProtocolVersionUnsupported {
@@ -275,7 +282,7 @@ impl IdentityWallet {
         })
     }
 
-    async fn held_identity(
+    pub(super) async fn held_identity(
         &self,
         identity_id: &Identifier,
     ) -> WalletResult<(Identity, Option<TimestampMillis>)> {

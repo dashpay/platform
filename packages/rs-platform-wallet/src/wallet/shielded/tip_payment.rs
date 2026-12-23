@@ -75,7 +75,8 @@ pub enum ShieldedTipRecipientChange {
     /// The name now resolves to another identity, or its profile publishes
     /// another address.
     Changed {
-        /// The recipient last confirmed for the name.
+        /// The recipient last confirmed for the name, or the one an earlier tip may have paid
+        /// ([`MaybePaid`](Self::MaybePaid)), which was never confirmed.
         previous: ShieldedTipRecipient,
     },
     /// An earlier tip to the name from this payer may have been paid to

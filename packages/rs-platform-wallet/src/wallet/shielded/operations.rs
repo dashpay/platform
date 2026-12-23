@@ -412,11 +412,12 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
         counterparty: external_counterparty,
         kind,
         direction,
-    } = resolve_shield_recipient(keys, recipient)?;
+    } = resolve_shield_recipient(keys, recipient).map_err(PlatformWalletError::before_dispatch)?;
     let id = SubwalletId::new(wallet_id, account);
 
     let version = sdk.version();
-    ensure_plan_version_matches_network(sdk, version)?;
+    ensure_plan_version_matches_network(sdk, version)
+        .map_err(PlatformWalletError::before_dispatch)?;
     let base = compute_minimum_shielded_fee(SHIELD_NUM_ACTIONS, version)
         .map_err(PlatformWalletError::shielded_build)?;
     // For caller-supplied script or PQ addresses only the signer knows
@@ -438,7 +439,7 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
         .await
         .map_err(|error| map_shield_input_fetch_error(&error))?;
 
-    ensure_version_unchanged(sdk, version, None)?;
+    ensure_version_unchanged(sdk, version, None).map_err(PlatformWalletError::before_dispatch)?;
     let mut inputs_with_nonce: BTreeMap<PlatformAddress, (u32, Credits)> = BTreeMap::new();
     for (addr, (nonce, credits)) in fetched {
         let next_nonce = nonce.checked_add(1).ok_or_else(|| {
@@ -806,7 +807,7 @@ pub(in crate::wallet) async fn shield_from_identity_to<
         counterparty: external_counterparty,
         kind,
         direction,
-    } = resolve_shield_recipient(keys, recipient)?;
+    } = resolve_shield_recipient(keys, recipient).map_err(PlatformWalletError::before_dispatch)?;
     let id = SubwalletId::new(wallet_id, account);
     let identity_id = identity.id();
 
@@ -1263,7 +1264,7 @@ pub(in crate::wallet) async fn identity_top_up_from_pool_with_metadata<
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
 ) -> WalletResult<(Option<Credits>, ResponseMetadata)> {
-    ensure_positive_amount(amount)?;
+    ensure_positive_amount(amount).map_err(PlatformWalletError::before_dispatch)?;
     sdk.ensure_protocol_requirement(identity_top_up_from_shielded_pool_requirement())
         .await?;
     let ProvedSpend {
@@ -1482,7 +1483,8 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
             max_notes,
             platform_version,
         )
-        .await?;
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
 
     info!(account, token = %token_id, "TokenPurchaseFromShieldedPool: notes reserved, building");
 
@@ -2011,7 +2013,7 @@ where
 {
     let kind = target.kind();
     let operation = target.operation();
-    ensure_positive_amount(amount)?;
+    ensure_positive_amount(amount).map_err(PlatformWalletError::before_dispatch)?;
     if kind == TokenPoolSpendKind::Unshield {
         ensure_token_unshield_amount(amount)?;
     }
@@ -2037,7 +2039,8 @@ where
     let id = SubwalletId::new(wallet_id, account);
 
     let (token_notes, mut token_reservation) =
-        reserve_token_notes(&*store.read().await, id, token_id, amount, max_token_notes)?;
+        reserve_token_notes(&*store.read().await, id, token_id, amount, max_token_notes)
+            .map_err(PlatformWalletError::before_dispatch)?;
     let token_actions = token_pool_spend_token_actions(token_notes.len());
     let max_fee_notes = kind
         .max_fee_notes(token_actions, platform_version)
@@ -2061,7 +2064,7 @@ where
         Ok(reserved) => reserved,
         Err(e) => {
             token_reservation.release(&*store.read().await);
-            return Err(e);
+            return Err(e.before_dispatch());
         }
     };
 
@@ -2608,7 +2611,8 @@ where
     if public_keys.is_empty() {
         return Err(PlatformWalletError::ShieldedBuildError(
             "identity-create-from-shielded-pool requires at least one public key".to_string(),
-        ));
+        )
+        .before_dispatch());
     }
     let submitted_public_keys = submitted_identity_create_keys(&public_keys)?;
     let views = keys.viewing_keys();
@@ -2630,7 +2634,8 @@ where
             send_to_address_on_creation_failure,
             platform_version,
         )
-        .await?;
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
 
     info!(
         account,

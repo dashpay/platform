@@ -363,7 +363,7 @@ final class DataContractParserPropertyTypeShorthandTests: XCTestCase {
     /// Run the real parser over `contract` and hand back the context and the
     /// persisted document type row. `parseDocumentTypes` needs the
     /// `PersistentDataContract` row to exist first; it keeps `contract` as its
-    /// stored JSON, as `ContractDownloader` does.
+    /// stored JSON, as `DataContractStore` does.
     private func parse(
         contract: [String: Any]
     ) throws -> (ModelContext, PersistentDocumentType) {

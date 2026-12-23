@@ -29,7 +29,9 @@ public enum ShieldedTipRecipientChange: Sendable, Equatable {
     /// The same identity and address as last confirmed.
     case unchanged
     /// The name now resolves to another identity, or its profile publishes
-    /// another address. `previous` is the recipient last confirmed.
+    /// another address. `previous` is the recipient last confirmed, or the
+    /// one an earlier tip may have paid when the wallet cannot tell whether
+    /// it did; do not call it confirmed.
     case changed(previous: ShieldedTipRecipient)
     /// An earlier tip to the name from this payer may have been paid to
     /// `recipient`, the recipient the name pays now, and the wallet can no

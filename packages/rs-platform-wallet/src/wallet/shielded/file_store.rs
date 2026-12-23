@@ -480,6 +480,27 @@ impl FileBackedShieldedStore {
             .collect()
     }
 
+    /// The spends of `wallet_id` whose staged tip recipient is undecided with no
+    /// saved record left ([`Self::staged_tip_recipients`]). One whose own
+    /// outputs are seen on chain executed: [`ShieldedStore::clear_redrive`]
+    /// confirms its tip without the record. A row whose activity id does not
+    /// read back names no spend and stays undecided.
+    pub(crate) fn undecided_tip_spends(
+        &self,
+        wallet_id: WalletId,
+    ) -> Result<Vec<(SubwalletId, [u8; 32])>, FileShieldedStoreError> {
+        let conn = Self::lock_recovery(&self.pending_conn)?;
+        let spends = tip_recipients::undecided(&conn, wallet_id)
+            .map_err(|e| FileShieldedStoreError::Storage(format!("read undecided tips: {e}")))?;
+        Ok(spends
+            .into_iter()
+            .filter_map(|(account, activity_id)| {
+                let activity_id = activity_id.try_into().ok()?;
+                Some((SubwalletId::new(wallet_id, account), activity_id))
+            })
+            .collect())
+    }
+
     /// Keep `recipient` as the one `payer` confirmed for the normalized DPNS
     /// `label` from `wallet_id`, replacing an earlier one
     /// ([`Self::confirmed_tip_recipient`]), and drop the name's staged

@@ -10,7 +10,8 @@
 //! keyed by that record's spend (its account and activity id). The send seeing
 //! its transfer execute, a chain confirmation of the transfer's outputs, or a
 //! scan reading the transfer's own action spending its note confirms the
-//! recipient and drops the name's staged rows; the spend proven unable to
+//! recipient and drops the name's staged rows up to its own, also when the
+//! record is already gone; the spend proven unable to
 //! execute (never delivered, its anchor pruned while its notes are unspent,
 //! its note spent by another transition) drops its staged row and leaves the
 //! confirmed one as it was. A note merely seen spent (a scan, a restored
@@ -193,9 +194,28 @@ pub(super) fn stage(
     Ok(())
 }
 
+/// The spends of `wallet_id` with a staged recipient that is undecided and no
+/// saved record left ([`StagedRow::record_on_file`]), by account and activity id.
+pub(super) fn undecided(
+    conn: &Connection,
+    wallet_id: WalletId,
+) -> rusqlite::Result<Vec<(u32, Vec<u8>)>> {
+    conn.prepare(
+        "SELECT s.account_index, s.activity_id FROM shielded_tip_staged_recipients s \
+         WHERE s.wallet_id = ?1 AND NOT EXISTS (SELECT 1 FROM shielded_pending_spends p \
+           WHERE p.wallet_id = s.wallet_id AND p.account_index = s.account_index \
+           AND p.activity_id = s.activity_id) ORDER BY s.rowid",
+    )?
+    .query_map(params![wallet_id.as_slice()], |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?
+    .collect()
+}
+
 /// Decide the recipient staged for the spend `activity_id` of `id`, inside the
 /// transaction that deletes the spend's record: an executed spend confirms it
-/// and drops every staged row of its name and payer; a spend that cannot
+/// and drops the staged rows of its name and payer up to its own (a tip staged
+/// after it is another payment, decided by itself); a spend that cannot
 /// execute drops its own staged row. A spend with no staged row is no tip.
 pub(super) fn settle_spend(
     tx: &Transaction<'_>,
@@ -221,6 +241,8 @@ pub(super) fn settle_spend(
             "DELETE FROM shielded_tip_staged_recipients \
              WHERE (wallet_id, payer, label) IN (SELECT wallet_id, payer, label \
                FROM shielded_tip_staged_recipients \
+               WHERE wallet_id = ?1 AND account_index = ?2 AND activity_id = ?3) \
+             AND rowid <= (SELECT rowid FROM shielded_tip_staged_recipients \
                WHERE wallet_id = ?1 AND account_index = ?2 AND activity_id = ?3)",
             spend,
         )?;

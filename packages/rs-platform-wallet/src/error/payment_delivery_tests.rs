@@ -20,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 180;
+const VARIANT_COUNT: usize = 181;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -205,6 +205,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::InvitationVoucherTooSmall { .. } => 177,
         E::NewIdentityKeysRefused(_) => 178,
         E::DocumentTypeClosedToNewDocuments { .. } => 179,
+        E::IdentityKeysUpdateRefused(_) => 180,
     }
 }
 
@@ -261,6 +262,7 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             NotSent,
         ),
         (E::NewIdentityKeysRefused(s()), NotSent),
+        (E::IdentityKeysUpdateRefused(s()), NotSent),
         (
             E::DocumentTypeClosedToNewDocuments {
                 contract_id: id(),

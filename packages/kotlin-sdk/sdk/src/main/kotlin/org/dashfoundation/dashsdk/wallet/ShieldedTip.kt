@@ -70,7 +70,9 @@ sealed interface ShieldedTipRecipientChange {
      * The name now resolves to another identity, or its profile publishes
      * another address.
      *
-     * @param previous the recipient last confirmed for the name.
+     * @param previous the recipient last confirmed for the name, or the one
+     *   an earlier tip may have paid when the wallet cannot tell whether it
+     *   did; do not call it confirmed.
      */
     data class Changed(val previous: ShieldedTipRecipient) : ShieldedTipRecipientChange
 
