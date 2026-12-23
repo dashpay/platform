@@ -460,6 +460,17 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// Return all notes (spent and unspent) for `id`.
     fn get_all_notes(&self, id: SubwalletId) -> Result<Vec<ShieldedNote>, Self::Error>;
 
+    /// One past the highest position of any note `id` holds, spent or not (0 when it holds none).
+    /// Sync reads it every pass, so an implementation that can should not clone the notes.
+    fn held_notes_end(&self, id: SubwalletId) -> Result<u64, Self::Error> {
+        Ok(self
+            .get_all_notes(id)?
+            .iter()
+            .map(|note| note.position.saturating_add(1))
+            .max()
+            .unwrap_or(0))
+    }
+
     /// Whether `id` holds a note with `nullifier` that is already marked
     /// spent.
     fn is_note_spent(&self, id: SubwalletId, nullifier: &[u8; 32]) -> Result<bool, Self::Error> {
@@ -915,6 +926,15 @@ impl SubwalletState {
         self.notes.clone()
     }
 
+    /// One past the highest position of any held note (0 when none), without cloning the notes.
+    pub(super) fn held_notes_end(&self) -> u64 {
+        self.notes
+            .iter()
+            .map(|note| note.position.saturating_add(1))
+            .max()
+            .unwrap_or(0)
+    }
+
     pub(super) fn note(&self, nullifier: &[u8; 32]) -> Option<&ShieldedNote> {
         self.nullifier_index
             .get(nullifier)
@@ -1219,6 +1239,13 @@ impl ShieldedStore for InMemoryShieldedStore {
             .get(&id)
             .map(SubwalletState::all_notes)
             .unwrap_or_default())
+    }
+
+    fn held_notes_end(&self, id: SubwalletId) -> Result<u64, Self::Error> {
+        Ok(self
+            .subwallets
+            .get(&id)
+            .map_or(0, SubwalletState::held_notes_end))
     }
 
     fn is_note_spent(&self, id: SubwalletId, nullifier: &[u8; 32]) -> Result<bool, Self::Error> {

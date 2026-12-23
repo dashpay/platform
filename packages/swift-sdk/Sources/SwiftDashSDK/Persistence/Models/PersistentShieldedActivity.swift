@@ -81,7 +81,8 @@ public final class PersistentShieldedActivity {
     /// sync found and dated, it is the batch's observed upper bound, not
     /// the inclusion height: use it to order rows, not to display.
     /// Absent while pending
-    /// — and **permanently absent on scan-derived (restored) entries**:
+    /// — and **permanently absent on undated scan-derived entries (a first
+    /// scan or a restore)**:
     /// the note-fetch proof carries no per-note inclusion height, so
     /// the SDK models the height as unknown rather than stamping the
     /// scan-tip height (which differed between devices restoring the

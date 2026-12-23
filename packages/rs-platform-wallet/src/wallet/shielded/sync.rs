@@ -440,12 +440,8 @@ where
             // holds. A restart rewinds the watermark to 0 and the pass reads the held notes
             // again, so the watermark alone would call them new.
             let held_end = store
-                .get_all_notes(*id)
-                .map_err(PlatformWalletError::shielded_store)?
-                .iter()
-                .map(|note| note.position.saturating_add(1))
-                .max()
-                .unwrap_or(0);
+                .held_notes_end(*id)
+                .map_err(PlatformWalletError::shielded_store)?;
             sighting_starts.insert(*id, idx.max(held_end));
             min_idx = Some(min_idx.map_or(idx, |m| m.min(idx)));
         }

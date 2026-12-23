@@ -35,6 +35,32 @@ fn should_borrow_spendable_notes_and_preserve_the_selection_filter() {
 }
 
 #[test]
+fn should_report_the_end_of_the_held_notes_the_way_the_note_list_does() {
+    let mut store = InMemoryShieldedStore::new();
+    let id = test_id(0);
+    let end_of_list = |store: &InMemoryShieldedStore| {
+        store
+            .get_all_notes(id)
+            .unwrap()
+            .iter()
+            .map(|note| note.position + 1)
+            .max()
+            .unwrap_or(0)
+    };
+    assert_eq!(store.held_notes_end(id).unwrap(), 0);
+    for (tag, position) in [(1u8, 7u64), (2, 3), (3, 12)] {
+        let mut note = note_with_nullifier([tag; 32]);
+        note.position = position;
+        store.save_note(id, &note).unwrap();
+    }
+    assert_eq!(store.held_notes_end(id).unwrap(), 13);
+    // A spent note still counts: it was found, so it is not new to a later pass.
+    store.mark_spent(id, &[3; 32]).unwrap();
+    assert_eq!(store.held_notes_end(id).unwrap(), end_of_list(&store));
+    assert_eq!(store.held_notes_end(test_id(1)).unwrap(), 0);
+}
+
+#[test]
 fn should_report_spent_state_by_nullifier() {
     let mut store = InMemoryShieldedStore::new();
     let id = test_id(0);
