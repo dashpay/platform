@@ -11,7 +11,7 @@ use drive::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
 use drive::util::batch::GroveDbOpBatch;
 use std::borrow::Cow;
 
-const UNREGISTERED: Identifier = Identifier::new([42; 32]);
+pub(super) const UNREGISTERED: Identifier = Identifier::new([42; 32]);
 
 fn change_note(document_id: Identifier, note: String) -> ContractUserModerationAction {
     ContractUserModerationAction::ChangeDocumentFields {
@@ -121,16 +121,20 @@ fn upgrade(setup: &Setup) -> PlatformState {
 }
 
 fn apply_block(setup: &Setup, write: StateTransition, state: &PlatformState) -> FeeResult {
+    apply_block_at(setup, write, state, BLOCK_TIME_MS)
+}
+
+pub(super) fn apply_block_at(
+    setup: &Setup,
+    write: StateTransition,
+    state: &PlatformState,
+    time_ms: TimestampMillis,
+) -> FeeResult {
     let version = state.current_platform_version().unwrap();
-    // Account for the fixture balances once, before the block that settles the refunds.
-    let balances: u64 = [&setup.owner, &setup.moderator, &setup.user, &setup.stranger]
-        .iter()
-        .map(|actor| setup.balance(actor.id(), None))
-        .sum();
     let platform = &setup.platform;
     let drive = &platform.drive;
     let block = BlockInfo {
-        time_ms: BLOCK_TIME_MS,
+        time_ms,
         ..Default::default()
     };
     let storage_pool = 100_000_000;
@@ -143,9 +147,12 @@ fn apply_block(setup: &Setup, write: StateTransition, state: &PlatformState) -> 
             &version.drive,
         )
         .unwrap();
-    drive
-        .add_to_system_credits(balances + storage_pool, None, version)
+    // Include all fixture identities and any pool credits from the team election.
+    let opening = drive
+        .calculate_total_credits_balance(None, &version.drive)
         .unwrap();
+    let credits = u64::try_from(opening.total_identity_balances + opening.total_in_pools).unwrap();
+    drive.add_to_system_credits(credits, None, version).unwrap();
     let (mut results, _) = process_state_transitions_with_results(platform, &[write], block, state);
     assert_eq!(results.len(), 1);
     assert!(drive
@@ -172,14 +179,19 @@ async fn apply_write(setup: &Setup, action: ContractUserModerationAction) -> Fee
 }
 
 /// Drive's refund before fee settlement, in a transaction dropped without committing.
-fn preview_delete(setup: &Setup, id: Identifier, platform_version: &PlatformVersion) -> FeeResult {
+pub(super) fn preview_delete(
+    setup: &Setup,
+    document_type: &str,
+    id: Identifier,
+    platform_version: &PlatformVersion,
+) -> FeeResult {
     let drive = &setup.platform.drive;
     let preview = drive.grove.start_transaction();
     drive
         .delete_document_for_contract(
             id,
             &setup.contract,
-            POST,
+            document_type,
             BlockInfo::default(),
             true,
             Some(&preview),
@@ -319,7 +331,7 @@ async fn should_check_the_index_subtree_recipient_when_an_owner_deletes_the_last
         .unwrap();
     setup.commit(transaction);
     let state = upgrade(&setup);
-    let raw = preview_delete(&setup, second.id(), PlatformVersion::latest());
+    let raw = preview_delete(&setup, POST, second.id(), PlatformVersion::latest());
     assert!(
         raw.fee_refunds
             .calculate_refunds_amount_for_identity(UNREGISTERED)
@@ -356,7 +368,7 @@ async fn should_preserve_the_registered_refund_at_protocol_version_15() {
         .await;
     let holder = setup.stranger.id();
     let before = setup.balance(holder, None);
-    let raw = preview_delete(&setup, id, PlatformVersion::get(15).unwrap());
+    let raw = preview_delete(&setup, POST, id, PlatformVersion::get(15).unwrap());
     let fee = apply_block(&setup, delete, &setup.platform.state.load());
     assert_eq!(fee.fee_refunds, raw.fee_refunds);
     let refund = fee
