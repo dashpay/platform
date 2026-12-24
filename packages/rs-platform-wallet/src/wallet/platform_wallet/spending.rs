@@ -1018,8 +1018,50 @@ impl PlatformWallet {
     /// gate itself and holds it until it returns, and takes the wallet's shielded configuration
     /// lock for its binding check, so a caller must hold neither: a removal queued in between would
     /// deadlock it.
+    ///
+    /// A failure with nothing sent ends the hold a provisioning keeps on `identity_index`
+    /// ([`IdentityWallet::provision_new_identity_keys`]), so the slot can be provisioned again.
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_identity_create_from_pool<P, IS>(
+        &self,
+        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
+        seed: &[u8],
+        account: u32,
+        identity_index: u32,
+        public_keys: Vec<(
+            dpp::identity::IdentityPublicKey,
+            dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation,
+        )>,
+        denomination: u64,
+        send_to_address_on_creation_failure: dpp::address_funds::PlatformAddress,
+        identity_signer: &IS,
+        prover: P,
+    ) -> WalletResult<dpp::prelude::Identifier>
+    where
+        P: dpp::shielded::builder::OrchardProver,
+        IS: dpp::identity::signer::Signer<dpp::identity::IdentityPublicKey> + Send + Sync,
+    {
+        let created = self
+            .shielded_identity_create_from_pool_at_slot(
+                coordinator,
+                seed,
+                account,
+                identity_index,
+                public_keys,
+                denomination,
+                send_to_address_on_creation_failure,
+                identity_signer,
+                prover,
+            )
+            .await;
+        self.identity()
+            .settle_identity_slot(identity_index, &created)
+            .await;
+        created
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn shielded_identity_create_from_pool_at_slot<P, IS>(
         &self,
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
         seed: &[u8],

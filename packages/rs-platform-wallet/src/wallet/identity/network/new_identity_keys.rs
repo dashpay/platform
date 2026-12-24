@@ -552,42 +552,80 @@ fn funding_minimum_with_dashpay_keys(
     network: Network,
     include_dashpay_keys: bool,
 ) -> WalletResult<Credits> {
-    if !include_dashpay_keys || network_has_key_exchanges_at(keys.network_version)? {
+    if !include_dashpay_keys {
         return Ok(keys.funding_minimum_credits);
     }
-    let first_key_id = keys
-        .keys
+    let (keys, _) = append_classical_dashpay_keys(&FUNDING_MINIMUM_SEED, network, 0, keys)?;
+    Ok(keys.funding_minimum_credits)
+}
+
+/// `keys`, the keys [`new_identity_keys`] decided for the identity at `identity_index` of the
+/// wallet whose BIP39 seed is `seed`, followed by the classical DashPay pair where the network
+/// takes it at the version they were decided at ([`new_identity_takes_classical_dashpay_keys`]),
+/// with the funding minimum worked out again for the whole set; `keys` unchanged where it does
+/// not. The second value says whether the pair was added.
+///
+/// The pair is an ENCRYPTION and a DECRYPTION secp256k1 key of MEDIUM security level, bound to
+/// the DashPay contract's `contactRequest` documents, at the two key ids after the highest of
+/// `keys`, each derived at DIP-9's ECDSA identity path
+/// `m/9'/coin'/5'/0'/0'/identity_index'/key_id'`. The whole set is checked against the network's
+/// rule before the minimum is worked out. Every error is marked as made before anything was
+/// dispatched.
+pub(crate) fn append_classical_dashpay_keys(
+    seed: &[u8; 64],
+    network: Network,
+    identity_index: u32,
+    keys: NewIdentityKeys,
+) -> WalletResult<(NewIdentityKeys, bool)> {
+    if !keys
+        .takes_classical_dashpay_keys()
+        .map_err(PlatformWalletError::before_dispatch)?
+    {
+        return Ok((keys, false));
+    }
+    let NewIdentityKeys {
+        keys: mut all,
+        network_version,
+        ..
+    } = keys;
+    let first_key_id = all
         .iter()
         .map(|key| key.key.id())
         .max()
         .map_or(0, |last| last.saturating_add(1));
-    let master =
-        master_key_from_seed(network, &FUNDING_MINIMUM_SEED).map_err(|e| e.before_dispatch())?;
+    let master = master_key_from_seed(network, seed).map_err(|e| e.before_dispatch())?;
     let bounds = ContractBounds::SingleContractDocumentType {
         id: SystemDataContract::Dashpay.id(),
         document_type_name: DASHPAY_KEYS_DOCUMENT_TYPE.to_string(),
     };
-    let mut public_keys: Vec<IdentityPublicKey> =
-        keys.keys.into_iter().map(|key| key.key).collect();
     for (purpose, key_id) in [Purpose::ENCRYPTION, Purpose::DECRYPTION]
         .into_iter()
         .zip(first_key_id..)
     {
-        let key = ecdsa_new_identity_key(
-            &master,
-            network,
-            0,
-            key_id,
-            purpose,
-            SecurityLevel::MEDIUM,
-            Some(bounds.clone()),
-        )
-        .map_err(|e| e.before_dispatch())?;
-        public_keys.push(key.key);
+        all.push(
+            ecdsa_new_identity_key(
+                &master,
+                network,
+                identity_index,
+                key_id,
+                purpose,
+                SecurityLevel::MEDIUM,
+                Some(bounds.clone()),
+            )
+            .map_err(|e| e.before_dispatch())?,
+        );
     }
-    check_identity_create_keys(keys.network_version, &public_keys)
-        .map_err(identity_create_keys_refusal)?;
-    identity_funding_minimum(&public_keys, keys.network_version, 0)
+    check_identity_create_keys(network_version, all.iter().map(|key| &key.key))
+        .map_err(|e| identity_create_keys_refusal(e).before_dispatch())?;
+    let funding_minimum_credits = funding_minimum_for(&all, network_version)?;
+    Ok((
+        NewIdentityKeys {
+            keys: all,
+            network_version,
+            funding_minimum_credits,
+        },
+        true,
+    ))
 }
 
 pub(crate) async fn network_protocol_version_now(sdk: &Sdk) -> WalletResult<u32> {

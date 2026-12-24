@@ -384,8 +384,40 @@ impl IdentityWallet {
     ///   whatever — the wallet struct carries no key material.
     /// * `input_address_signer` — produces ECDSA signatures for the
     ///   input [`PlatformAddress`]es. Same rationale as above.
+    ///
+    /// A failure with nothing sent ends the hold a provisioning keeps on `identity_index`
+    /// ([`Self::provision_new_identity_keys`]), so the slot can be provisioned again.
     #[allow(clippy::too_many_arguments)]
     pub async fn register_from_addresses<
+        IS: Signer<IdentityPublicKey>,
+        AS: Signer<PlatformAddress> + Send + Sync,
+    >(
+        &self,
+        identity: &Identity,
+        inputs: BTreeMap<PlatformAddress, Credits>,
+        output: Option<(PlatformAddress, Credits)>,
+        identity_index: u32,
+        identity_signer: &IS,
+        input_address_signer: &AS,
+        settings: Option<PutSettings>,
+    ) -> WalletResult<(Identity, dash_sdk::query_types::AddressInfos, u64)> {
+        let registered = self
+            .register_from_addresses_at_slot(
+                identity,
+                inputs,
+                output,
+                identity_index,
+                identity_signer,
+                input_address_signer,
+                settings,
+            )
+            .await;
+        self.settle_identity_slot(identity_index, &registered).await;
+        registered
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn register_from_addresses_at_slot<
         IS: Signer<IdentityPublicKey>,
         AS: Signer<PlatformAddress> + Send + Sync,
     >(

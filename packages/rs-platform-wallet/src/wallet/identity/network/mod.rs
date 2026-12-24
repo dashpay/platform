@@ -56,6 +56,8 @@ mod dpns;
 mod dpns_marketplace;
 mod gated_signer;
 mod identity_handle;
+mod identity_provisioning;
+pub use identity_provisioning::{ProvisionedIdentity, ProvisionedIdentityKeys};
 mod key_admission;
 pub(crate) use key_admission::refuse_keys_the_network_refuses_now;
 mod key_limits;

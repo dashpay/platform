@@ -456,7 +456,34 @@ impl IdentityWallet {
     /// A voucher that does not pay for the identity is Platform's to refuse, as
     /// [`PlatformWalletError::InvitationVoucherTooSmall`]; the claim does not check its amount
     /// first.
+    ///
+    /// A failure with nothing sent ends the hold a provisioning keeps on `identity_index`
+    /// ([`Self::provision_new_identity_keys`]), so the slot can be provisioned again.
     pub async fn claim_invitation<S>(
+        &self,
+        invitation: ParsedInvitation,
+        identity_index: u32,
+        keys_map: BTreeMap<u32, IdentityPublicKey>,
+        identity_signer: &S,
+        settings: Option<PutSettings>,
+    ) -> WalletResult<Identity>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+    {
+        let claimed = self
+            .claim_invitation_at_slot(
+                invitation,
+                identity_index,
+                keys_map,
+                identity_signer,
+                settings,
+            )
+            .await;
+        self.settle_identity_slot(identity_index, &claimed).await;
+        claimed
+    }
+
+    async fn claim_invitation_at_slot<S>(
         &self,
         invitation: ParsedInvitation,
         identity_index: u32,

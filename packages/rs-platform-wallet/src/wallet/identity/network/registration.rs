@@ -114,8 +114,43 @@ impl IdentityWallet {
     /// failed). If the CL retry itself fails, the asset-lock stays tracked (cleanup only runs on
     /// Platform success), carrying the ChainLock proof, so subsequent registration attempts can
     /// resume via `FromExistingAssetLock`.
+    ///
+    /// # The slot's hold
+    ///
+    /// A failure with nothing sent ends the hold a provisioning keeps on `identity_index`
+    /// ([`Self::provision_new_identity_keys`]), so the slot can be provisioned again.
     #[allow(clippy::too_many_arguments)]
     pub async fn register_identity_with_funding<S, AS>(
+        &self,
+        funding: AssetLockFunding,
+        identity_index: u32,
+        keys_map: BTreeMap<u32, IdentityPublicKey>,
+        identity_signer: &S,
+        asset_lock_signer: &AS,
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
+        settings: Option<PutSettings>,
+    ) -> WalletResult<Identity>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
+    {
+        let registered = self
+            .register_identity_with_funding_at_slot(
+                funding,
+                identity_index,
+                keys_map,
+                identity_signer,
+                asset_lock_signer,
+                key_seed,
+                settings,
+            )
+            .await;
+        self.settle_identity_slot(identity_index, &registered).await;
+        registered
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn register_identity_with_funding_at_slot<S, AS>(
         &self,
         mut funding: AssetLockFunding,
         identity_index: u32,
