@@ -470,10 +470,10 @@ class IdentityRegistration internal constructor(
      * `platform_wallet_provision_new_identity_with_private_keys`); the wallet
      * decides everything, reading its seed through [mnemonicResolverHandle]:
      *
-     * - The slot ([NewIdentityKeySet.identityIndex]): one past the highest
-     *   identity index of an identity the wallet stores, of a registration
-     *   asset lock it tracks and has not consumed, and of a slot an earlier
-     *   provisioning of this process still holds; 0 when there is none.
+     * - The slot ([NewIdentityKeySet.identityIndex]): the lowest identity
+     *   index that no identity the wallet stores, no registration asset lock
+     *   it tracks and has not consumed, and no other provisioning of this
+     *   process takes, so a slot given back is taken again by the next call.
      *   Picked and held at once, so two calls never get the same slot. Before
      *   its keys are derived the slot is looked up on Platform the way
      *   identity discovery looks an index up (one proved lookup per MASTER

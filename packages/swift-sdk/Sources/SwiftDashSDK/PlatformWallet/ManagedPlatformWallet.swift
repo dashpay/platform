@@ -2469,10 +2469,10 @@ extension ManagedPlatformWallet {
     ///
     /// Rust decides everything (`IdentityWallet::provision_new_identity_keys`):
     ///
-    /// - The slot: one past the highest identity index of an identity the
-    ///   wallet stores, of a registration asset lock it tracks and has not
-    ///   consumed, and of a slot an earlier provisioning in this process still
-    ///   holds; `0` when there is none. Before its keys are derived the slot
+    /// - The slot: the lowest identity index that no identity the wallet
+    ///   stores, no registration asset lock it tracks and has not consumed,
+    ///   and no other provisioning in this process takes, so a slot given
+    ///   back is taken again by the next call. Before its keys are derived the slot
     ///   is looked up on Platform the way identity discovery looks an index
     ///   up, and a slot an identity is registered at (by another device of
     ///   the same seed, or by an attempt of an earlier run whose outcome the
@@ -7077,11 +7077,13 @@ extension ManagedPlatformWallet {
     /// hex before passing in.
     ///
     /// Caller MUST derive `identityPubkeys` and store their private keys
-    /// in the Keychain with
-    /// `prePersistIdentityKeysForRegistration(identityIndex:)` (at the
-    /// lock's slot) or `provisionNewIdentity(withClassicalDashPayKeys:)`
-    /// BEFORE calling this, the same precondition as
-    /// `registerIdentityWithFunding`.
+    /// in the Keychain BEFORE calling this, the same precondition as
+    /// `registerIdentityWithFunding`: for an ordinary registration lock with
+    /// `prePersistIdentityKeysForRegistration(identityIndex:)` at the lock's
+    /// recorded slot, which is the only slot it pays for (provisioning picks
+    /// another slot, which the lock refuses). Only an invitation reclaimed
+    /// with `consumeInvitationVoucher: true` registers at a new slot, and
+    /// takes `provisionNewIdentity(withClassicalDashPayKeys: false)`.
     ///
     /// Returns `(identityId, ManagedIdentity)` for the freshly
     /// registered identity.
