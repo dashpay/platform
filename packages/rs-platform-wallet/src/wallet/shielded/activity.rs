@@ -22,6 +22,11 @@ pub enum ShieldedDirection {
 }
 
 /// Confirmation status of a recorded activity entry.
+///
+/// Statuses are only ever appended, as kinds are ([`ShieldedActivityKind`]). A build that
+/// predates a status loads a row of it from the FFI's numeric tag as [`Self::Unknown`], never as
+/// `Pending`, so nothing fails it; the next time that build re-emits the row (a status or kind
+/// change) the host stores the tag of the status the build gave it over the original one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ShieldedActivityStatus {
@@ -32,8 +37,10 @@ pub enum ShieldedActivityStatus {
     Confirmed,
     /// The operation definitively failed (broadcast rejected on merits).
     Failed,
-    /// The user stopped automatic recovery without proof of success or failure.
-    /// A later scan may still confirm the original payment.
+    /// The user stopped automatic recovery without proof of success or failure, or the row holds a
+    /// status this build does not know. A later scan that sees the payment's outputs still confirms
+    /// it, unless the row has a height: only a row seen on chain has one, and its status then came
+    /// from a build that knew more.
     Unknown,
 }
 
@@ -198,7 +205,9 @@ pub struct ShieldedActivityEntry {
     pub counterparty: Option<Vec<u8>>,
     /// 36-byte `DashMemo` when present and non-zero; `None` otherwise.
     pub memo: Option<Vec<u8>>,
-    /// Block height the operation confirmed at.
+    /// Block height the operation confirmed at. For a scan-derived row dated by a sync's sighting
+    /// it is the batch's observed at-or-before bound, the same value the confirmation path stores
+    /// for a live row, not the inclusion height. Undated scan history stays `None`.
     pub block_height: Option<u64>,
     /// Confirmation status.
     pub status: ShieldedActivityStatus,
@@ -207,7 +216,9 @@ pub struct ShieldedActivityEntry {
     /// per-note block time — so they carry the honest sentinel instead of the scan moment (which
     /// dated weeks-old restored history "today" and differed between devices). Display-only and a
     /// sort tiebreak; never the primary sort key. Hosts must render `0` as an unknown date, never
-    /// as the epoch.
+    /// as the epoch. A scan-derived entry a pass found after a completed scan carries the time
+    /// that pass first saw it instead (see [`FirstSeen`]); after a long time offline that is the time of
+    /// the next sync, not of the payment, and the SDK applies no age limit.
     pub created_at_ms: u64,
     /// Chain-order key for scan-derived (restored) entries whose date and height are unknowable:
     /// the smallest commitment-tree position among the entry's own received notes.
@@ -271,6 +282,31 @@ pub struct ScanDeriveInput {
     pub received_memos: BTreeMap<[u8; 32], Vec<u8>>,
 }
 
+/// The notes a sync pass found that an earlier completed pass had not:
+/// every note at a tree position at or after `from_position`, the
+/// subwallet's watermark when the pass started. The coordinator records one
+/// only for a subwallet that had completed a scan when the pass started, so
+/// these notes landed on chain after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FirstSeen {
+    /// The subwallet's watermark when the pass started.
+    pub from_position: u64,
+    /// When the pass committed the notes it found (ms since the Unix
+    /// epoch).
+    pub at_ms: u64,
+}
+
+/// When a note at `position` was first seen: the latest of `sightings`
+/// (ascending by `from_position`) that starts at or below it. `None` for
+/// a note below every sighting: restored history.
+fn seen_at(sightings: &[FirstSeen], position: u64) -> Option<u64> {
+    sightings
+        .iter()
+        .rev()
+        .find(|seen| seen.from_position <= position)
+        .map(|seen| seen.at_ms)
+}
+
 /// Output of [`derive_activity_from_scan_data`].
 #[derive(Debug, Clone, Default)]
 pub struct DerivedActivity {
@@ -282,8 +318,8 @@ pub struct DerivedActivity {
     /// doesn't carry). The caller upgrades a still-`Pending` (or height-less) stored row to
     /// `Confirmed` at the height — preserving the live entry's richer fields — and ignores
     /// sightings for rows that are already confirmed. For the live flows this band serves, the pass
-    /// runs near-tip so the bound is within a few blocks of inclusion; scan-derived NEW entries
-    /// never carry it (see [`derive_activity_from_scan_data`]).
+    /// runs near-tip so the bound is within a few blocks of inclusion; a scan-derived NEW entry
+    /// carries it only when a sighting dates it (see [`FirstSeen`]).
     pub confirmations: Vec<([u8; 32], u64)>,
 }
 
@@ -389,6 +425,9 @@ fn cluster_events(input: &ScanDeriveInput) -> BTreeMap<ClusterKey, Cluster> {
 /// its own cluster, so an owned op at the same height does not hide it. A receipt that an older
 /// version folded into a stored aggregate row overlaps that row and stays folded.
 ///
+/// Every entry it derives is undated; [`derive_activity_with_sightings`] is the coordinator's
+/// variant that dates what a sync found after a completed scan.
+///
 /// [`Sent`]: ShieldedActivityKind::Sent
 /// [`Received`]: ShieldedActivityKind::Received
 /// [`ShieldedSpend`]: ShieldedActivityKind::ShieldedSpend
@@ -396,8 +435,24 @@ pub fn derive_activity_from_scan_data(
     input: &ScanDeriveInput,
     existing_cmxs: &std::collections::BTreeMap<[u8; 32], [u8; 32]>,
 ) -> DerivedActivity {
+    derive_activity_with_sightings(input, existing_cmxs, &[])
+}
+
+/// [`derive_activity_from_scan_data`] that dates a cluster found after a completed scan by
+/// `first_seen`: the sightings of the passes that resumed a completed scan and whose notes have no
+/// derived rows yet, ascending by `from_position` (empty on a first scan, whose history stays
+/// undated). A cluster whose received notes all have a sighting is dated by the sighting of its
+/// earliest note; an independent receipt is already its own cluster (see [`cluster_events`]).
+pub(crate) fn derive_activity_with_sightings(
+    input: &ScanDeriveInput,
+    existing_cmxs: &std::collections::BTreeMap<[u8; 32], [u8; 32]>,
+    first_seen: &[FirstSeen],
+) -> DerivedActivity {
     let clusters = cluster_events(input);
     let mut out = DerivedActivity::default();
+    // Scan-derived entries carry no height and no timestamp, except a cluster a pass found after a
+    // completed scan (`first_seen`): it landed since that scan, so it is dated by when the
+    // pass saw it ("always when seen").
 
     let wallet_has_any_spend = input.notes.iter().any(|n| n.is_spent);
 
@@ -414,6 +469,18 @@ pub fn derive_activity_from_scan_data(
         }
         let id = compute_activity_id(&visible_cmxs);
         let min_note_position = cluster.received.iter().map(|n| n.position).min();
+        // Found after a completed scan: dated by the sighting of its
+        // earliest note. A cluster of received notes only; an
+        // outgoing-only cluster carries no position to tell.
+        let seen_at_ms = min_note_position
+            .filter(|_| {
+                cluster
+                    .received
+                    .iter()
+                    .all(|n| seen_at(first_seen, n.position).is_some())
+            })
+            .and_then(|position| seen_at(first_seen, position));
+        let created_at_ms = seen_at_ms.unwrap_or(0);
         let overlapping: std::collections::BTreeSet<[u8; 32]> = visible_cmxs
             .iter()
             .filter_map(|c| existing_cmxs.get(c))
@@ -444,9 +511,12 @@ pub fn derive_activity_from_scan_data(
             fee: None,
             counterparty: None,
             memo: None,
-            block_height: None,
+            // A row dated by a sighting takes its batch's height at once, so a host that orders
+            // by height does not sink it below older rows until the next pass. Undated history
+            // stays height-less.
+            block_height: seen_at_ms.map(|_| height),
             status: ShieldedActivityStatus::Confirmed,
-            created_at_ms: 0,
+            created_at_ms,
             min_note_position,
             note_cmxs: visible_cmxs,
             spent_nullifiers: cluster.spent_nullifiers,

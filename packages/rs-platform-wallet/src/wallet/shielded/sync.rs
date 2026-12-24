@@ -18,7 +18,7 @@ use tokio::sync::{RwLock, RwLockWriteGuard};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-use super::activity::{non_zero_memo, ShieldedActivityStatus};
+use super::activity::{non_zero_memo, ShieldedActivityEntry, ShieldedActivityStatus};
 use super::activity_recorder::with_status;
 use super::keys::AccountViewingKeys;
 use super::operations::shielded_actions;
@@ -123,6 +123,13 @@ pub struct MultiSyncNotesResult {
     /// so every nullifier spent there, was scanned, by this pass or an earlier one, and replayed
     /// against the notes.
     pub covered_height: Option<u64>,
+    /// Each subwallet's watermark when this pass started, or the position after the last note
+    /// the store held then if that is greater (a restart rewinds the watermark, not the notes):
+    /// the notes it found at or past that position are new since the last completed pass.
+    pub(crate) start_watermarks: BTreeMap<SubwalletId, u64>,
+    /// When the pass committed the notes it found (ms since the Unix
+    /// epoch): the moment a sync saw them.
+    pub(crate) committed_at_ms: u64,
     /// The memos of the notes this pass saved, by subwallet and note commitment, leaving out the
     /// empty ones. The store keeps no memo of a received note, so the activity derived at the end
     /// of the pass reads a receipt's memo from here.
@@ -159,6 +166,10 @@ struct Generations {
     tree: u64,
     wallets: BTreeMap<WalletId, u64>,
     purges: BTreeMap<SubwalletId, u64>,
+    /// Bumped only once a purge removed the store state, unlike `purges`,
+    /// which fences delivery before the purge's outcome is known.
+    removed: BTreeMap<SubwalletId, u64>,
+    removed_wallets: BTreeMap<WalletId, u64>,
 }
 
 impl Generations {
@@ -168,6 +179,16 @@ impl Generations {
 
     fn purges(&self, id: &SubwalletId) -> u64 {
         self.purges.get(id).copied().unwrap_or(0)
+    }
+
+    fn removed(&self, id: &SubwalletId) -> (u64, u64) {
+        (
+            self.removed.get(id).copied().unwrap_or(0),
+            self.removed_wallets
+                .get(&id.wallet_id)
+                .copied()
+                .unwrap_or(0),
+        )
     }
 }
 
@@ -202,6 +223,29 @@ impl StoreEpoch {
         for id in ids {
             *generations.purges.entry(id).or_default() += 1;
         }
+    }
+
+    /// Record that a purge removed the store state of `ids`. Call it only
+    /// after the purge returned Ok.
+    pub(crate) fn bump_removed<S: ShieldedStore>(
+        &self,
+        _store_write_guard: &mut RwLockWriteGuard<'_, S>,
+        ids: impl IntoIterator<Item = SubwalletId>,
+    ) {
+        let mut generations = self.lock();
+        for id in ids {
+            *generations.removed.entry(id).or_default() += 1;
+        }
+    }
+
+    /// [`Self::bump_removed`] for every subwallet of `wallet_id`, registered
+    /// or not: a wallet purge removes them all.
+    pub(crate) fn bump_removed_wallet<S: ShieldedStore>(
+        &self,
+        _store_write_guard: &mut RwLockWriteGuard<'_, S>,
+        wallet_id: WalletId,
+    ) {
+        *self.lock().removed_wallets.entry(wallet_id).or_default() += 1;
     }
 
     pub(crate) fn bump_all<S: ShieldedStore>(
@@ -240,6 +284,13 @@ impl EpochWatch<'_> {
 
     pub(super) fn not_purged(&self, id: &SubwalletId) -> bool {
         self.epoch.lock().purges(id) == self.observed.purges(id)
+    }
+
+    /// Whether a purge removed `id`'s store state since this watch was
+    /// taken ([`StoreEpoch::bump_removed`]). Not the delivery fence
+    /// [`Self::state_kept`], which also trips on a purge that failed.
+    pub(super) fn state_removed(&self, id: &SubwalletId) -> bool {
+        self.epoch.lock().removed(id) != self.observed.removed(id)
     }
 }
 
@@ -372,24 +423,32 @@ where
         return Ok(NoteSyncOutcome::Cancelled);
     }
 
-    let (watermarks, already_have, tree_size) = {
+    let (watermarks, sighting_starts, already_have, tree_size) = {
         let Some(store) = cancel.run_until_cancelled(store.read()).await else {
             debug!("Shielded note sync cancelled while waiting for the store lock");
             return Ok(NoteSyncOutcome::Cancelled);
         };
         let mut watermarks: BTreeMap<SubwalletId, u64> = BTreeMap::new();
+        let mut sighting_starts: BTreeMap<SubwalletId, u64> = BTreeMap::new();
         let mut min_idx: Option<u64> = None;
         for (id, _) in subwallets {
             let idx = store
                 .last_synced_note_index(*id)
                 .map_err(PlatformWalletError::shielded_store)?;
             watermarks.insert(*id, idx);
+            // The notes this pass finds that the store does not hold lie past every note it
+            // holds. A restart rewinds the watermark to 0 and the pass reads the held notes
+            // again, so the watermark alone would call them new.
+            let held_end = store
+                .held_notes_end(*id)
+                .map_err(PlatformWalletError::shielded_store)?;
+            sighting_starts.insert(*id, idx.max(held_end));
             min_idx = Some(min_idx.map_or(idx, |m| m.min(idx)));
         }
         let tree_size = store
             .tree_size()
             .map_err(PlatformWalletError::shielded_store)?;
-        (watermarks, min_idx.unwrap_or(0), tree_size)
+        (watermarks, sighting_starts, min_idx.unwrap_or(0), tree_size)
     };
     // A commitment is appended as the tree's next leaf, so the scan must reach the tree's end
     // before it reads anything new: it never starts past `tree_size`. A restored
@@ -730,6 +789,7 @@ where
             .map_err(PlatformWalletError::shielded_store)?;
         changeset.record_synced_index(*id, advanced);
     }
+    let committed_at_ms = ShieldedActivityEntry::now_ms();
     drop(store);
 
     info!(
@@ -744,6 +804,8 @@ where
         total_scanned: scanned_volume,
         changeset,
         covered_height,
+        start_watermarks: sighting_starts,
+        committed_at_ms,
         received_memos,
     }))
 }
