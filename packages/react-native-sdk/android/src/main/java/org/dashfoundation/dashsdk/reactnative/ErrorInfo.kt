@@ -5,6 +5,7 @@ import org.dashfoundation.dashsdk.batch.BatchError
 import org.dashfoundation.dashsdk.batch.BatchException
 import org.dashfoundation.dashsdk.errors.ConsensusErrorKind
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.DocumentActionNotPermitted
 import org.dashfoundation.dashsdk.errors.NativeResultCode
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
@@ -38,6 +39,7 @@ internal data class ErrorInfo(
      * error that is not a [DashSdkError].
      */
     val platformRefusal: Boolean = false,
+    val documentActionNotPermitted: Map<String, Any?>? = null,
 ) {
     /** The fields as the map the promise rejects with. */
     fun toMap(): Map<String, Any?> = mapOf(
@@ -45,6 +47,7 @@ internal data class ErrorInfo(
         "code" to code,
         "consensusCode" to consensusCode,
         "consensusKind" to consensusKind,
+        "documentActionNotPermitted" to documentActionNotPermitted,
         "delivery" to delivery,
         "heldAssetLock" to heldAssetLock,
         "retryable" to retryable,
@@ -129,6 +132,22 @@ internal data class ErrorInfo(
             return ofSdkError(underlying).copy(batchIntent = intent, batchMayStillExecute = mayStillExecute)
         }
 
+        private fun documentActionNotPermitted(refusal: DocumentActionNotPermitted): Map<String, Any?>? {
+            fun id(text: String) = TokensBase58.decode(text)?.takeIf { it.size == ByteLength.IDENTITY_ID }
+            val document = id(refusal.documentId) ?: return null
+            val actor = id(refusal.actorId) ?: return null
+            return mapOf(
+                "documentId" to Marshal.hex(document),
+                "documentTypeName" to refusal.documentTypeName,
+                "action" to refusal.action,
+                "actorId" to Marshal.hex(actor),
+                "reason" to when (refusal.reason) {
+                    DocumentActionNotPermitted.Reason.FIELDS_NOT_GRANTED -> "FieldsNotGranted"
+                    DocumentActionNotPermitted.Reason.NOT_PERMITTED -> "NotPermitted"
+                },
+            )
+        }
+
         private fun ofSdkError(error: DashSdkError): ErrorInfo {
             val result = error.nativeResultCode
             val consensus = error.consensusError
@@ -140,6 +159,7 @@ internal data class ErrorInfo(
                 },
                 code = result?.value,
                 consensusCode = consensus?.code,
+                documentActionNotPermitted = consensus?.documentActionNotPermitted?.let(::documentActionNotPermitted),
                 consensusKind = when (consensus?.kind) {
                     ConsensusErrorKind.BASIC -> "basic"
                     ConsensusErrorKind.SIGNATURE -> "signature"
