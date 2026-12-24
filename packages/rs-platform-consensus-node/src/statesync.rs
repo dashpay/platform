@@ -602,6 +602,7 @@ impl<'a> StateSync<'a> {
             .map_err(|error| error.to_string())?;
         if is_committed {
             state.validators.voting_power_threshold = threshold;
+            state.last_validators.voting_power_threshold = threshold;
         }
         Ok(state)
     }

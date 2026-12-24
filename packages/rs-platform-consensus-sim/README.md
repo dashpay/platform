@@ -16,7 +16,10 @@ engine reads as Tenderdash's own code does, or refuses as it does. One block tha
 **Steps:** the fraction of made-up runs in which the engine's state machine and Tenderdash's do the same after every
 input: the requests to the application, the signer and the stores, the messages and timeouts, the events for
 subscribers, and the state with all its votes. The runs mix what an honest network sends with forged and damaged
-messages, votes for several blocks, refused proposals, new validators and parameters, and silent proposers.
+messages, votes for several blocks, refused proposals, new validators and parameters, and silent proposers. With
+`--edges` they are about what chains seldom have: timeouts and clock parameters from a nanosecond to years, and unset
+ones; block times within a nanosecond of the earliest and the latest a proposal may have; rounds hundreds ahead; and
+parameter updates that take the consensus version up or back, change the threshold, leave a group out, or are invalid.
 
 **Logs:** the fraction of heights that a released Tenderdash node followed, on a real network, and that the engine's state
 machine decides alike when it gets the messages and timeouts of that node's write-ahead log one by one: the same block in
@@ -29,7 +32,8 @@ their logs, splits the network, silences proposers and has validators vote twice
 
 **Mixed networks:** a network of Tenderdash v3.0.0-dev.1 and engine validators that talk over real connections finalizes the
 same blocks while each of them is killed and comes back. Tenderdash is the released program; both kinds of nodes run the
-same simulated application, Tenderdash over its socket protocol.
+same simulated application, Tenderdash over its socket protocol. Tenderdash takes as few transactions a second from a
+peer as dashmate lets it, and `--flood` counts how many of those given to an engine at once get into blocks.
 
 **Moves:** networks whose nodes go from Tenderdash to the engine and back, all at once or one by one, stopped or killed,
 end with the same blocks on every node and no validator that signed two things at one position, by Tenderdash's logs and
@@ -63,9 +67,12 @@ Then score:
 cargo run --release -p platform-consensus-sim --bin score -- /tmp/corpus/testnet --tip "$TIP_HEIGHT"
 cargo run --release -p platform-consensus-sim --bin reject -- /tmp/corpus/testnet --oracle /tmp/rce-oracle
 cargo run --release -p platform-consensus-sim --bin steps -- --oracle /tmp/rce-oracle --runs 1000
+cargo run --release -p platform-consensus-sim --bin steps -- --oracle /tmp/rce-oracle --runs 1000 --edges
 cargo run --release -p platform-consensus-sim --bin decode -- /tmp/corpus/testnet | /tmp/rce-oracle decode
 cargo run --release -p platform-consensus-sim --bin simulate -- --runs 1000
 cargo run --release -p platform-consensus-sim --bin mixed -- --tenderdash "$(which tenderdash)" --directory /tmp/mixed
+cargo run --release -p platform-consensus-sim --bin mixed -- --tenderdash "$(which tenderdash)" --directory /tmp/flood \
+  --tenderdash-validators 5 --others 1 --restarts 0 --flood 400
 ```
 
 `moves` runs the engine's program and Tenderdash's test application, which is built with

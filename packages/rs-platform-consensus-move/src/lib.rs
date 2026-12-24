@@ -24,4 +24,4 @@ pub use error::MoveError;
 pub use export::{export, Exported};
 pub use import::{import, Imported, Node, Signing};
 pub use place::{Held, Origin, Places};
-pub use resume::{resume, Resumption};
+pub use resume::{begin_anew, resume, Resumption};

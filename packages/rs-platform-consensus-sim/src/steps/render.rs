@@ -330,7 +330,9 @@ pub fn render_state(machine: &Machine) -> Vec<String> {
     }
     lines.extend(render_chain(machine.chain()));
     if machine.chain().validators.has_public_keys {
-        for round in machine.votes().rounds() {
+        // The Go side shows the rounds up to sixteen past the last one it follows.
+        let shown = machine.votes().round().wrapping_add(16);
+        for round in machine.votes().rounds().filter(|round| *round <= shown) {
             for (name, vote_type) in [
                 ("prevotes", VoteType::Prevote),
                 ("precommits", VoteType::Precommit),

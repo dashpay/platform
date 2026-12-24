@@ -540,7 +540,7 @@ impl Store {
     pub fn params(&self, height: i64) -> io::Result<Option<ConsensusParams>> {
         self.shared_at::<pb::ConsensusParams>(PARAMS, height, "consensus parameters")?
             .map(|params| {
-                ConsensusParams::from_proto(&params)
+                ConsensusParams::from_stored(&params)
                     .map_err(|error| damaged("consensus parameters", error))
             })
             .transpose()
@@ -614,7 +614,7 @@ impl Store {
             last_core_chain_locked_height: stored.last_core_chain_locked_height,
             last_validators: validators(&stored.last_validators)?,
             validators: validators(&stored.validators)?,
-            params: ConsensusParams::from_proto(&params).map_err(bad)?,
+            params: ConsensusParams::from_stored(&params).map_err(bad)?,
             last_app_version: stored.last_app_version,
             last_app_hash: stored.last_app_hash,
             last_results_hash: stored.last_results_hash,

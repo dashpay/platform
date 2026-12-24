@@ -575,14 +575,33 @@ pub(crate) fn check(answer: &ResponseCheckTx) -> Value {
 }
 
 pub(crate) fn genesis(genesis: &Genesis) -> Value {
+    let set = genesis.validators.as_ref();
+    let key = |key: Option<&Vec<u8>>| {
+        key.map(|key| json!({"type": "tendermint/PubKeyBLS12381", "value": base64(key)}))
+    };
     let mut fields = json!({
         "genesis_time": time(Some(&genesis.time.into())),
         "chain_id": genesis.chain.chain_id,
         "initial_height": genesis.chain.initial_height.to_string(),
         "consensus_params": params(&genesis.params),
-        "validator_quorum_threshold_public_key": null,
+        "validator_quorum_threshold_public_key": key(set.map(|set| &set.threshold_public_key)),
     });
+    let validators = set.map_or(&[][..], |set| &set.validators);
+    let validators: Vec<_> = validators
+        .iter()
+        .map(|validator| {
+            json!({
+                "pub_key": key(validator.public_key.as_ref()),
+                "power": validator.voting_power,
+                "name": "",
+                "pro_tx_hash": hex(&validator.pro_tx_hash),
+            })
+        })
+        .collect();
+    let quorum_hash = set.map(|set| hex(&set.quorum_hash));
     let optional = Fields::new()
+        .set("validators", validators)
+        .set("validator_quorum_hash", quorum_hash)
         .set("app_state", base64(&genesis.app_state))
         .set("initial_core_chain_locked_height", genesis.core_height)
         .set("validator_quorum_type", genesis.quorum_type)
@@ -595,7 +614,36 @@ pub(crate) fn genesis(genesis: &Genesis) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use platform_consensus::Time;
+
     use super::*;
+
+    #[test]
+    fn should_write_a_genesis_that_starts_the_same_chain() {
+        let key = |byte| json!({"type": "tendermint/PubKeyBLS12381", "value": base64(&[byte; 48])});
+        let file = json!({
+            "chain_id": "chain",
+            "genesis_time": "2026-12-23T04:26:40.12Z",
+            "initial_height": "3",
+            "validator_quorum_type": 100,
+            "validator_quorum_hash": hex(&[4; 32]),
+            "validator_quorum_threshold_public_key": key(5),
+            "validators": [{
+                "pub_key": key(5),
+                "power": 100,
+                "name": "",
+                "pro_tx_hash": hex(&[6; 32]),
+            }],
+        });
+        let read = |file: &Value| Genesis::read(&file.to_string(), Time(5)).expect("a genesis");
+        let first = read(&file);
+        let written = genesis(&first);
+        for name in ["validators", "validator_quorum_hash", "genesis_time"] {
+            assert_eq!(written[name], file[name], "{name}");
+        }
+        assert_eq!(read(&written).validators, first.validators);
+        assert_eq!(read(&written).params, first.params);
+    }
 
     #[test]
     fn should_write_times_as_go_does() {

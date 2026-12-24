@@ -21,7 +21,7 @@ use crate::import::{import, Imported, Node, Signing};
 use crate::keys::{self, key};
 use crate::level::Level;
 use crate::place::{Owner, Places};
-use crate::resume::{resume, Resumption};
+use crate::resume::{begin_anew, resume, Resumption};
 use crate::signed::{self, Signed};
 use crate::source::{omits_witnesses, Locks, ParamsInfo, Responses, Tenderdash, BLOCKS, STATES};
 use crate::wal::{Entry, Wal};
@@ -647,8 +647,6 @@ fn should_sign_again_only_when_an_operator_vouches_for_a_standstill() {
         let last_block = last_block.try_into().expect("a hash");
         home.run(|node| resume(node, &Resumption { last_block, round }, now))
     };
-    assert!(refusal(resume(9, &hash, later)).contains("goes on by itself"));
-
     let mut old = home.record().expect("a record");
     let block = platform_consensus::BlockId {
         hash: vec![4; 32],
@@ -671,7 +669,11 @@ fn should_sign_again_only_when_an_operator_vouches_for_a_standstill() {
     };
     assert_eq!((record.position, record.stopped), (position, None));
     assert_eq!(record.lock, old.lock);
-    assert!(refusal(resume(10, &hash, later)).contains("goes on by itself"));
+    // One that has a record goes to the same round, and keeps its lock.
+    resume(12, &hash, later).expect("it may sign");
+    let record = home.record().expect("a record");
+    assert_eq!((record.position.round, record.lock), (11, old.lock));
+    assert!(refusal(resume(10, &hash, later)).contains("a later round already"));
 
     fs::remove_file(home.places.record()).expect("it goes");
     resume(3, &hash, later).expect("it may sign");
@@ -736,6 +738,8 @@ fn should_add_to_what_tenderdash_has() {
     assert_eq!(content(&home, BLOCKS), whole[0]);
     assert_eq!(content(&home, STATES).len(), whole[1].len());
     assert_eq!(home.last(), last);
+    let missing = fs::read_to_string(home.places.data.join("missing-index")).expect("a note");
+    assert_eq!(missing, format!("{} {last}\n", behind + 1));
 }
 
 /// The engine can stop after the application committed a block and before it stored the state.
@@ -868,14 +872,74 @@ fn should_stay_stopped_while_another_process_may_vote() {
     assert!(record.position.height > 1);
     assert_eq!(record.stopped, stopped.stopped);
 
-    // Also when nobody can tell any more what was signed.
+    // Also when nobody can tell any more what was signed, or who this validator is.
     home.export().expect_err("it may still vote");
     fs::remove_file(home.places.engine.join("owner.json")).expect("it goes");
     fs::remove_dir_all(home.places.blocks()).expect("it goes");
     fs::remove_file(&home.places.wal).expect("it goes");
-    let signing = signing(home.import().expect("it is imported"));
-    assert!(matches!(signing, Signing::Stopped(_)), "{signing:?}");
+    let nobody = || Ok(None);
+    let unknown = Node {
+        voter: Some(&nobody),
+        ..home.full()
+    };
+    let imported = import(&unknown, true).expect("it is imported");
+    assert!(matches!(signing(imported), Signing::Stopped(_)));
+    fs::remove_file(home.places.engine.join("owner.json")).expect("it goes");
+    fs::remove_dir_all(home.places.blocks()).expect("it goes");
+    let imported = home.import().expect("it is imported");
+    assert!(matches!(signing(imported), Signing::Stopped(_)));
     assert_eq!(home.record().expect("a record").stopped, stopped.stopped);
+
+    // And after the node was no validator for a while.
+    export(&home.full()).expect("it signs nothing");
+    assert_eq!(home.record().expect("a record").stopped, stopped.stopped);
+}
+
+#[test]
+fn should_begin_anew_when_the_other_process_is_gone() {
+    let home = Home::new(TWO);
+    home.import().expect("it is imported");
+    assert!(refusal(home.run(begin_anew)).contains("did not stop"));
+    home.save(&Record {
+        stopped: Some("another process votes".to_string()),
+        ..home.record().expect("a record")
+    });
+    home.run(begin_anew).expect("it begins anew");
+    assert_eq!(home.record(), None);
+}
+
+#[test]
+fn should_go_back_after_a_time_as_no_validator() {
+    let home = Home::new(TWO);
+    let last = home.last();
+    fs::create_dir_all(&home.places.engine).expect("it is made");
+    // What it signed long ago says nothing about what Tenderdash signed since.
+    home.save(&signed::nothing_signed("moves", home.me, 1));
+    import(&home.full(), true).expect("it is imported");
+    assert_eq!(home.record(), None);
+
+    // Tenderdash is some blocks behind the engine, which signed nothing.
+    let note = home.places.engine.join("owner.json");
+    let idle_since = |time: Time| {
+        let text = fs::read(&note).expect("it reads");
+        let mut value: serde_json::Value = serde_json::from_slice(&text).expect("JSON");
+        assert!(value["idle_since"].is_i64());
+        value["idle_since"] = i64::try_from(time.0).expect("it fits").into();
+        fs::write(&note, value.to_string()).expect("it writes");
+    };
+    let time = |height| {
+        let meta = home.store().meta(height).expect("it reads").expect("one");
+        Time::from(meta.header.expect("a header").time.expect("a time"))
+    };
+    let (before, at_last) = (time(last - 1), time(last));
+    for database in [BLOCKS, STATES, "evidence.db", "cs.wal"] {
+        fs::remove_dir_all(home.places.data.join(database)).expect("it goes");
+    }
+    put(&home.places.data, &fixture(BEHIND));
+    idle_since(at_last);
+    assert!(refusal(home.export()).contains("does not know yet"));
+    idle_since(before.plus(-60 * SECOND));
+    assert!(matches!(home.export(), Ok(Exported::Done { .. })));
 }
 
 #[test]

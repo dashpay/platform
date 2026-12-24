@@ -10,6 +10,7 @@ use crate::block::{check_core_chain_lock, BLOCK_PROTOCOL};
 use crate::chain::check_response;
 use crate::crypto::sha256;
 use crate::evidence::evidence_list;
+use crate::params::BLOCK_OVERHEAD;
 use crate::proto::abci::response_process_proposal::ProposalStatus;
 use crate::proto::abci::response_verify_vote_extension::VerifyStatus;
 use crate::proto::abci::tx_record::TxAction;
@@ -32,10 +33,6 @@ const REJECTED: ConsensusError =
     ConsensusError::Refused("vote extensions", "the application rejects them");
 const REJECTED_COMMIT: ConsensusError =
     ConsensusError::Refused("commit", "the application rejects its extensions");
-
-/// What the bytes around a block's transactions may take: the block's own framing, its header
-/// and its core chain lock.
-const BLOCK_OVERHEAD: i64 = 11 + 726 + 132;
 
 /// What the application's earlier answers of a height say about later messages.
 #[derive(Debug, Default)]

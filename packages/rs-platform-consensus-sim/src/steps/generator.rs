@@ -8,16 +8,16 @@ use platform_consensus::machine::{
 };
 use platform_consensus::proto::types::{DuplicateVoteEvidence, Vote as ProtoVote};
 use platform_consensus::{
-    Block, BlockId, Bls, ChainState, Commit, ConsensusError, Message, Part, PartSet, PartSetHeader,
-    Proposal, ProposerHeartbeat, RoundSkipCertificate, RoundSkipVote, Time, Vote, VoteType,
-    MILLISECOND, SECOND,
+    Block, BlockId, Bls, ChainState, Commit, ConsensusError, ConsensusParams, Message, Part,
+    PartSet, PartSetHeader, Proposal, ProposerHeartbeat, RoundSkipCertificate, RoundSkipVote, Time,
+    Vote, VoteType, MILLISECOND, SECOND,
 };
 use prost::Message as _;
 
 use super::driver::Start;
 use crate::mutate::Random;
 use crate::world::{
-    core_chain_lock, genesis_params, with_witness, witness_parts, App, Quorum, World,
+    core_chain_lock, genesis_params, with_witness, witness_parts, App, Quorum, World, EDGE_UPDATES,
 };
 
 /// A quorum type and the size of its quorums. Some are smaller than the type allows.
@@ -55,11 +55,15 @@ pub struct Scenario {
 }
 
 impl Scenario {
-    /// Makes up a scenario.
-    pub fn new(seed: u64) -> Result<Self, ConsensusError> {
+    /// Makes up a scenario. One at the edges has parameters, times and rounds that chains seldom
+    /// have, and an application that also asks for what no chain can take.
+    pub fn new(seed: u64, edges: bool) -> Result<Self, ConsensusError> {
         let mut random = Random::new(seed);
         let (quorum_type, size) = QUORUMS[random.below(QUORUMS.len())];
         let mut world = World::new(seed, quorum_type, size);
+        if edges {
+            world = world.at_edges();
+        }
         let quorum = world.quorum(0)?;
         let genesis_time = Time(1_700_000_000_000_000_000);
         let quiet = random.below(4) == 0;
@@ -69,6 +73,9 @@ impl Scenario {
         };
         let mut params = genesis_params(consensus_version as i32);
         let mut validators = quorum.set.clone();
+        if edges {
+            at_edges(&mut params, &mut random);
+        }
         if random.below(5) == 0 {
             let threshold = 100 * (1 + random.below(size)) as u64;
             params.voting_power_threshold = Some(threshold);
@@ -100,14 +107,31 @@ impl Scenario {
             },
             config: Config {
                 create_empty_blocks,
-                create_empty_blocks_interval: if random.below(3) == 0 {
+                create_empty_blocks_interval: if edges {
+                    pick(
+                        &mut random,
+                        &[0, 180 * SECOND, 100 * MILLISECOND, 2 * SECOND, 1],
+                    )
+                } else if random.below(3) == 0 {
                     180 * SECOND
                 } else {
                     0
                 },
                 proposed_app_version: 7,
             },
-            now: genesis_time.plus(random.below(3) as i64 * SECOND),
+            now: if edges {
+                let ahead = [
+                    0,
+                    MILLISECOND,
+                    SECOND,
+                    2 * SECOND,
+                    -5 * SECOND,
+                    100 * SECOND,
+                ];
+                genesis_time.plus(pick(&mut random, &ahead))
+            } else {
+                genesis_time.plus(random.below(3) as i64 * SECOND)
+            },
             chain: Arc::new(chain),
             validator,
             world,
@@ -141,6 +165,7 @@ impl Scenario {
     /// Transactions for a block, some with witnesses when it can have any. An honest application's
     /// are not refused.
     pub(super) fn transactions(&mut self, honest: bool, has_witnesses: bool) -> Vec<Vec<u8>> {
+        let edges = self.world.is_at_edges();
         let random = &mut self.random;
         let mut transactions: Vec<Vec<u8>> = (0..random.below(4))
             .map(|_| format!("transaction {}", random.draw()).into_bytes())
@@ -149,6 +174,9 @@ impl Scenario {
             0 => {
                 self.quorum_number += 1 + random.below(2) as u64;
                 transactions.push(format!("quorum{}", self.quorum_number).into_bytes());
+            }
+            1 | 6 if edges => {
+                transactions.push(format!("params{}", random.below(EDGE_UPDATES)).into_bytes())
             }
             1 => transactions.push(format!("params{}", random.below(60)).into_bytes()),
             2 if random.below(4) == 0 => {
@@ -214,6 +242,7 @@ pub struct Generator {
     signing: Option<Silence>,
     now: Time,
     started: bool,
+    edges: bool,
 }
 
 impl Generator {
@@ -233,6 +262,7 @@ impl Generator {
             signing: None,
             now: scenario.now,
             started: false,
+            edges: scenario.world.is_at_edges(),
         }
     }
 
@@ -250,10 +280,10 @@ impl Generator {
                     if let Some((_, timeout)) = self.timer {
                         self.past_timers.push(timeout);
                     }
-                    self.timer = Some((self.now.plus(timeout.duration.max(0)), *timeout));
+                    self.timer = Some((self.later(timeout.duration), *timeout));
                 }
                 Output::WatchProposer { silence, duration } => {
-                    self.silence = Some((self.now.plus(*duration), *silence));
+                    self.silence = Some((self.later(*duration), *silence));
                     self.announcement = None;
                 }
                 Output::Announce(announcement) => {
@@ -267,6 +297,19 @@ impl Generator {
                 Output::SignRoundSkip { silence, .. } => self.signing = Some(*silence),
                 _ => {}
             }
+        }
+    }
+
+    /// When a timer rings. At the edges one can be set for a nanosecond or for years, but a
+    /// node's clock has milliseconds, and no run waits that long.
+    fn later(&self, duration: i64) -> Time {
+        if !self.edges {
+            return self.now.plus(duration.max(0));
+        }
+        let at = self.now.plus(duration.clamp(0, 3600 * SECOND));
+        match at == at.canonical() {
+            true => at,
+            false => at.canonical().plus(MILLISECOND),
         }
     }
 
@@ -295,9 +338,14 @@ impl Generator {
         if self.sent.len() < 400 {
             self.sent.push(message.clone());
         }
-        let received = scenario
-            .now
-            .plus(-(scenario.random.below(3) as i64) * MILLISECOND);
+        let received = if scenario.world.is_at_edges() {
+            let before = [0, 0, 0, 0, MILLISECOND, 2 * MILLISECOND, 3 * SECOND];
+            scenario.now.plus(-pick(&mut scenario.random, &before))
+        } else {
+            scenario
+                .now
+                .plus(-(scenario.random.below(3) as i64) * MILLISECOND)
+        };
         Input::Message {
             message,
             from: Some(peer(scenario)),
@@ -646,6 +694,11 @@ impl Generator {
         };
         let time = if initial && scenario.random.below(20) != 0 {
             chain.last_block_time.into()
+        } else if scenario.world.is_at_edges() && scenario.random.below(3) != 0 {
+            let round = machine.state().round;
+            scenario
+                .now
+                .plus(time_at_edge(&mut scenario.random, chain, round))
         } else {
             let offset = match scenario.random.below(20) {
                 0 => -40_000,
@@ -672,7 +725,9 @@ impl Generator {
                 lock,
             )
             .ok()?;
+        let world = &mut scenario.world;
         let good = chain.validate_block(&Bls, &block).is_ok()
+            && (!world.is_at_edges() || app.fits(world, chain, &block))
             && !block
                 .transactions
                 .iter()
@@ -894,6 +949,72 @@ impl Generator {
     }
 }
 
+fn pick(random: &mut Random, values: &[i64]) -> i64 {
+    values[random.below(values.len())]
+}
+
+/// Parameters from a nanosecond to what nearly overflows, and those that an old chain left
+/// unset.
+fn at_edges(params: &mut ConsensusParams, random: &mut Random) {
+    let delays = [
+        32 * SECOND,
+        MILLISECOND,
+        200 * MILLISECOND,
+        2 * SECOND,
+        12 * SECOND,
+        1,
+    ];
+    params.message_delay = pick(random, &delays);
+    params.precision = pick(
+        random,
+        &[500 * MILLISECOND, 1, MILLISECOND, 505 * MILLISECOND],
+    );
+    params.propose = pick(random, &[30 * SECOND, MILLISECOND, 3 * SECOND, 1]);
+    params.propose_delta = pick(random, &[SECOND, 1, i64::MAX / 8, 500 * MILLISECOND]);
+    params.vote = pick(random, &[2 * SECOND, MILLISECOND, 1]);
+    params.vote_delta = pick(random, &[500 * MILLISECOND, 1, i64::MAX / 8]);
+    let is_old = !params.commits_to_all();
+    if is_old && random.below(6) == 0 {
+        match random.below(4) {
+            0 => params.message_delay = 0,
+            1 => params.precision = 0,
+            2 => (params.propose, params.propose_delta) = (0, 0),
+            _ => (params.vote, params.vote_delta) = (0, 0),
+        }
+    }
+    if params.proposer_liveness() {
+        // Only a chain that does not commit to all parameters can leave one of the two unset.
+        let both = [
+            (SECOND, 5 * SECOND),
+            (300 * MILLISECOND, 400 * MILLISECOND),
+            (2 * SECOND, 30 * SECOND),
+            (0, 8 * SECOND),
+            (2 * SECOND, 0),
+            (0, 0),
+            (0, 4),
+        ];
+        let index = random.below(if is_old { both.len() } else { 3 });
+        (params.proposer_heartbeat, params.proposer_silence) = both[index];
+    }
+}
+
+/// How far from now a block's time is: within a nanosecond or a millisecond of the earliest and
+/// the latest time a proposal of the round may have, or somewhere in between.
+fn time_at_edge(random: &mut Random, chain: &ChainState, round: i32) -> i64 {
+    let params = chain.params.in_effect();
+    let doublings =
+        (round.max(0) as u32 / 10).min(params.message_delay.leading_zeros().saturating_sub(1));
+    let late = (params.message_delay << doublings).saturating_add(params.precision);
+    let around = pick(random, &[-1, 0, 1, MILLISECOND, -MILLISECOND]);
+    let offset = match random.below(6) {
+        0..=1 => -late,
+        2..=3 => params.precision,
+        4 => -(random.below(1000) as i64 * (late / 1000).max(1)),
+        _ => -late / 2,
+    };
+    offset.saturating_add(around)
+}
+
 fn damaged_at_times(scenario: &mut Scenario, part: Arc<Part>) -> Option<Arc<Part>> {
     if scenario.random.below(60) != 0 {
         return Some(part);
@@ -933,6 +1054,14 @@ fn near(scenario: &mut Scenario, round: i32) -> i32 {
         0 => round + 1,
         1 => round + 1 + scenario.random.below(5) as i32,
         2 => (round - 1).max(0),
+        3 if scenario.world.is_at_edges() && scenario.random.below(4) == 0 => {
+            match scenario.random.below(4) {
+                0 => round.saturating_add(10 * (1 + scenario.random.below(7) as i32)),
+                1..=2 => round.saturating_add(100 + scenario.random.below(400) as i32),
+                // Where the time a proposal may take doubles for the first time.
+                _ => 9 + scenario.random.below(3) as i32,
+            }
+        }
         _ => round,
     }
 }

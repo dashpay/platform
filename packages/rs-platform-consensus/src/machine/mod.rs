@@ -551,6 +551,10 @@ impl Machine {
             }
             self.state.locked_round = self.state.locked_round.max(locked_round);
         }
+        // A decision stands, whatever this validator signed.
+        if self.state.step == Step::ApplyCommit {
+            return Ok(());
+        }
         let Some(next) = round.checked_add(1) else {
             return Err(halt("there is no round after the last one"));
         };

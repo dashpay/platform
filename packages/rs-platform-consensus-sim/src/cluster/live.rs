@@ -1,6 +1,6 @@
 //! A network of nodes that talk over real connections on this machine, in real time.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -27,7 +27,7 @@ use super::parts::{
 };
 use super::snapshots::{Quorums, Snapshots};
 use super::socket::serve;
-use super::tenderdash::{run, Setup, Tenderdash};
+use super::tenderdash::{run, Setup, Tenderdash, TX_SEND_RATE};
 use crate::world::{genesis_params, offered, App, World};
 
 /// What a live network is like.
@@ -85,6 +85,9 @@ pub struct LiveNetwork {
     committed: Committed,
     settings: LiveSettings,
 }
+
+/// What the transactions of a flood start with.
+const FLOOD: &str = "flood ";
 
 /// Finds every transaction good.
 struct AcceptAll;
@@ -343,7 +346,10 @@ impl LiveNetwork {
             store: Store::new(Arc::new(disks())),
             logs: Box::new(disks()),
             validator,
-            mempool: MempoolSettings::default(),
+            mempool: MempoolSettings {
+                sent_per_second: TX_SEND_RATE.into(),
+                ..MempoolSettings::default()
+            },
             checker,
             snapshots,
             state_sync,
@@ -403,6 +409,33 @@ impl LiveNetwork {
         } else {
             Err(answer.info)
         }
+    }
+
+    /// Gives a node this many transactions at once. Gives how many of them it took.
+    pub async fn flood(&self, index: usize, count: usize) -> Result<usize, String> {
+        let node = self.node(index).ok_or("the node does not run")?;
+        let tasks: Vec<_> = (0..count)
+            .map(|number| {
+                let gate = node.transactions().clone();
+                let transaction = offered(format!("{FLOOD}{number}").into_bytes());
+                tokio::spawn(async move { gate.submit(transaction).await })
+            })
+            .collect();
+        let mut taken = 0;
+        for task in tasks {
+            let answer = task.await.map_err(|error| error.to_string())?;
+            taken += usize::from(answer.is_ok_and(|answer| answer.code == 0));
+        }
+        Ok(taken)
+    }
+
+    /// How many transactions of floods are in a node's blocks. Each counts once: Tenderdash takes
+    /// one that failed in a block again.
+    pub fn flooded(&self, index: usize) -> usize {
+        let transactions = self.transactions(index);
+        let of_floods = |one: &&Vec<u8>| one.starts_with(FLOOD.as_bytes());
+        let different: BTreeSet<_> = transactions.iter().filter(of_floods).collect();
+        different.len()
     }
 
     /// The transactions in a node's blocks, without those the application adds.

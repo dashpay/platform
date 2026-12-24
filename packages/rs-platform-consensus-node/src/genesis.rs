@@ -1,5 +1,6 @@
 //! Reads Tenderdash's `genesis.json`.
 
+use std::fmt;
 use std::io;
 
 use base64::prelude::{Engine as _, BASE64_STANDARD as BASE64};
@@ -7,7 +8,9 @@ use platform_consensus::proto::abci::{ValidatorSetUpdate, ValidatorUpdate};
 use platform_consensus::proto::crypto::{public_key, PublicKey};
 use platform_consensus::{Bls, ConsensusParams, Time, ValidatorSet, MILLISECOND, SECOND};
 use prost_types::Timestamp;
-use serde_json::Value;
+use serde::de::{Deserializer, Error, MapAccess, SeqAccess, Visitor};
+use serde::Deserialize;
+use serde_json::{Map, Value};
 
 use crate::app::{Chain, Genesis};
 
@@ -20,6 +23,77 @@ fn odd(what: &str) -> io::Error {
         io::ErrorKind::InvalidData,
         format!("the genesis file: {what}"),
     )
+}
+
+/// JSON that can only be read one way. Tenderdash merges fields that are there twice and passes
+/// over the case of their names, and another reading would start another chain.
+struct Clear(Value);
+
+impl<'de> Deserialize<'de> for Clear {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(ReadClear).map(Self)
+    }
+}
+
+struct ReadClear;
+
+impl<'de> Visitor<'de> for ReadClear {
+    type Value = Value;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("JSON")
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Value, A::Error> {
+        let mut read = Vec::new();
+        while let Some(Clear(item)) = items.next_element()? {
+            read.push(item);
+        }
+        Ok(read.into())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Value, A::Error> {
+        let mut read = Map::new();
+        while let Some((name, Clear(value))) = fields.next_entry::<String, Clear>()? {
+            let is_plain = |letter: char| matches!(letter, 'a'..='z' | '0'..='9' | '_');
+            if !name.chars().all(is_plain) {
+                return Err(A::Error::custom(format!(
+                    "the field {name:?} has other letters than a to z"
+                )));
+            }
+            if read.contains_key(&name) {
+                return Err(A::Error::custom(format!(
+                    "the field {name:?} is there twice"
+                )));
+            }
+            read.insert(name, value);
+        }
+        Ok(read.into())
+    }
 }
 
 /// A number, which Go writes as text when it has 64 bits. One that is missing is the default.
@@ -160,7 +234,7 @@ impl Genesis {
     /// Reads Tenderdash's genesis file. A chain that names no time starts `now`, unless the
     /// application names one.
     pub fn read(text: &str, now: Time) -> io::Result<Self> {
-        let file: Value = serde_json::from_str(text)?;
+        let Clear(file) = serde_json::from_str(text)?;
         let chain_id = file["chain_id"].as_str().unwrap_or_default().to_string();
         if chain_id.is_empty() || chain_id.len() > 50 {
             return Err(odd("a chain ID has 1 to 50 letters"));
@@ -234,6 +308,17 @@ mod tests {
         assert_eq!(genesis.params.propose, 30 * SECOND);
         assert_eq!(genesis.params.message_delay, 32 * SECOND);
         assert_eq!(genesis.app_state, br#"{"version":1}"#);
+    }
+
+    #[test]
+    fn should_refuse_a_file_that_tenderdash_would_read_in_another_way() {
+        for text in [
+            r#"{"chain_id": "a", "Chain_ID": "b"}"#,
+            r#"{"chain_id": "a", "consensus_params": {"block": {"max_gas": "1", "max_gas": "2"}}}"#,
+            r#"{"chain_id": "a", "consensus_params": {"Block": {"max_gas": "1"}}}"#,
+        ] {
+            Genesis::read(text, Time(5)).expect_err(text);
+        }
     }
 
     #[test]

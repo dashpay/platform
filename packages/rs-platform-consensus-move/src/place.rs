@@ -2,6 +2,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use platform_consensus::Time;
 use platform_consensus_node::{FileLogs, RocksDatabase};
 use platform_consensus_safety::FileRecord;
 use serde::{Deserialize, Serialize};
@@ -53,6 +54,9 @@ struct Note {
     /// What Tenderdash's log looked like when the engine took it over.
     #[serde(default)]
     log: Option<String>,
+    /// When the engine took it over for a node that was no validator, in nanoseconds.
+    #[serde(default)]
+    idle_since: Option<i64>,
 }
 
 /// Keeps Tenderdash from its data for as long as the value lives.
@@ -121,8 +125,32 @@ impl Places {
     }
 
     pub(crate) fn set_owner(&self, owner: Owner) -> Result<(), MoveError> {
-        let log = Some(Wal::new(&self.wal).looks()?);
-        let bytes = serde_json::to_vec(&Note { owner, log }).map_err(io::Error::from)?;
+        self.write_note(owner, None)
+    }
+
+    /// Notes that the engine has the data now, and since when when the node is no validator.
+    pub(crate) fn set_engine(&self, idle_since: Option<Time>) -> Result<(), MoveError> {
+        self.write_note(
+            Owner::Engine,
+            idle_since.and_then(|Time(nanos)| nanos.try_into().ok()),
+        )
+    }
+
+    /// When the engine took the data over, if that was for a node that was no validator.
+    pub(crate) fn idle_since(&self) -> Result<Option<Time>, MoveError> {
+        let note = self.read_note()?.filter(|note| note.owner == Owner::Engine);
+        Ok(note
+            .and_then(|note| note.idle_since)
+            .map(|nanos| Time(nanos.into())))
+    }
+
+    fn write_note(&self, owner: Owner, idle_since: Option<i64>) -> Result<(), MoveError> {
+        let note = Note {
+            owner,
+            log: Some(Wal::new(&self.wal).looks()?),
+            idle_since,
+        };
+        let bytes = serde_json::to_vec(&note).map_err(io::Error::from)?;
         Ok(replace(&self.note(), &bytes)?)
     }
 

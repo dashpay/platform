@@ -13,6 +13,12 @@ When it cannot tell, or when there is no data to take over, the validator stays 
 younger than its start. The rest of the network goes on meanwhile. While the engine runs it holds the locks of
 Tenderdash's databases, and it notices when Tenderdash ran in between.
 
+## When a validator stopped because of another process
+
+A validator that sees a vote with its key that it did not make signs nothing any more, and cannot go back to Tenderdash
+either. Find the other process and stop it for good. Then stop the engine, run `platform-consensus resume --home HOME`
+without a block and a round, and start it again. It signs after two new blocks.
+
 ## When the whole network stands still
 
 If more than a third of the validators cannot tell at the same time what they signed, no block comes that could show
@@ -22,9 +28,10 @@ network has a record, and keeps it when it stops. Somebody has to vouch for the 
 1. Make sure that nothing else signs for any of them, and that no node of the network has a block after the last one.
    One node that has it is enough for the others: they fetch it, and all is well.
 2. Ask every running node for its round, with `dump_consensus_state`. Take one more than the highest.
-3. Stop each validator that says it does not sign, and run
+3. Stop all validators, also those that do sign, and run
    `platform-consensus resume --home HOME --last-block HASH --round ROUND` with the same hash and round on all of them.
-   It refuses when the last block is another one or younger than ten minutes, and when the validator has a record.
+   Those that sign keep what they know. If they stayed in an earlier round, neither group might have enough votes to end
+   its own. It refuses when the last block is another one or younger than ten minutes.
 4. Start them again.
 
 The danger is in step 1: if a block was decided at that height and only a node that nobody asked has it, the network

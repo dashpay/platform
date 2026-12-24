@@ -452,6 +452,20 @@ fn should_wait_again_when_another_process_votes_before_it_has_a_record() {
 }
 
 #[test]
+fn should_not_sign_where_another_process_voted_while_it_was_behind() {
+    let mut bench = Bench::without_record();
+    bench.follow(7, 0);
+    bench.hear(vote(VoteType::Prevote, (10, 0), block(1)), true, 1);
+    bench.follow(8, 3);
+    bench.follow(9, 4);
+    bench.follow(10, 5);
+    bench.follow(11, 6);
+    assert!(!bench.guard.may_sign_for(12));
+    bench.follow(12, 7);
+    assert!(bench.guard.may_sign_for(13));
+}
+
+#[test]
 fn should_refuse_a_record_for_a_chain_that_is_not_new() {
     let mut bench = Bench::without_record();
     assert!(matches!(

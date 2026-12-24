@@ -19,8 +19,27 @@ pub struct Resumption {
     pub round: i32,
 }
 
+/// Lets a validator that stopped, as another process signed for it, begin anew when that process is
+/// gone. It signs again after two blocks that are later than its start, as one without a record.
+pub fn begin_anew(node: &Node<'_>) -> Result<String, MoveError> {
+    let places = node.places;
+    places.check()?;
+    let mut record = places.stop_engine()?;
+    let stopped = record.load()?.and_then(|old| old.stopped);
+    if stopped.is_none() {
+        return Err(MoveError::refused(
+            "this validator did not stop signing. Name the last block and a round when the chain \
+             stands still",
+        ));
+    }
+    record.clear()?;
+    warn!("an operator says that no other process signs for this validator any more");
+    Ok("The validator signs again after two new blocks.".to_string())
+}
+
 /// Lets a validator sign again when nobody can tell what it signed at the current height, and says
-/// from where on it does. When more than a third of the validators are in that state, the chain
+/// from where on it does. One that has a record moves up to the same round and keeps its lock: the
+/// others alone may be too few to end a round. When more than a third of the validators are in that state, the chain
 /// has no later blocks that could show them that the danger is over.
 pub fn resume(node: &Node<'_>, resumption: &Resumption, now: Time) -> Result<String, MoveError> {
     let places = node.places;
@@ -63,11 +82,6 @@ pub fn resume(node: &Node<'_>, resumption: &Resumption, now: Time) -> Result<Str
     };
     let old = record.load()?;
     let old = old.filter(|old| old.chain_id == node.chain_id && old.pro_tx_hash == me);
-    if old.as_ref().is_some_and(|old| old.stopped.is_none()) {
-        return Err(MoveError::refused(
-            "this validator has a record of what it signed, and goes on by itself",
-        ));
-    }
     let old = old.filter(|old| old.position.height == height);
     if old.as_ref().is_some_and(|old| old.position > position) {
         return Err(MoveError::refused(

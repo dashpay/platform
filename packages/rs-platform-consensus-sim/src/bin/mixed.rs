@@ -1,7 +1,7 @@
 //! Runs a network of Tenderdash and engine validators in real time, and restarts them in turn.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::Parser;
 use platform_consensus_sim::cluster::live::{LateStart, LiveNetwork, LiveSettings};
@@ -33,6 +33,11 @@ struct Arguments {
     /// How often to stop and start every validator, one after the other.
     #[arg(long, default_value_t = 1)]
     restarts: usize,
+    /// Give the last node this many transactions at once, and wait until those it took are in
+    /// blocks. With `--others` that node proposes no block, so only what its peers took from it
+    /// gets there.
+    #[arg(long, default_value_t = 0)]
+    flood: usize,
     /// Nodes that come late start from a snapshot.
     #[arg(long)]
     snapshots: bool,
@@ -87,6 +92,25 @@ async fn main() -> Result<(), String> {
             without.as_secs_f64(),
             with.as_secs_f64(),
         );
+    }
+    if arguments.flood > 0 {
+        let node = count - 1;
+        let taken = network.flood(node, arguments.flood).await?;
+        let start = Instant::now();
+        let mut found = 0;
+        while found < taken && start.elapsed() < PATIENCE {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            // This also notices a node that stopped.
+            network.reach(height, PATIENCE).await?;
+            found = network.flooded(node);
+        }
+        let took = start.elapsed().as_secs_f64();
+        println!(
+            "node {node} took {taken} transactions at once: {found} in blocks after {took:.1} s"
+        );
+        if found < taken {
+            return Err(format!("{} transactions got lost", taken - found));
+        }
     }
     for number in 1..=arguments.others {
         let transaction = format!("quorum{number}");

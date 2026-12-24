@@ -88,9 +88,11 @@ pub async fn serve_recorded(
         RpcParts {
             settings: RpcSettings::default(),
             node,
-            // The records do not tell which height of Dash Core the file named.
+            // The records do not tell which height of Dash Core the file named, and the application
+            // named the validators.
             genesis: Genesis {
                 core_height: 0,
+                validators: None,
                 ..genesis
             },
             app: AppVersion {

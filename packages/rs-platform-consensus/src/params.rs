@@ -3,9 +3,15 @@ use prost::Message;
 use prost_types::Duration;
 
 use crate::crypto::sha256;
+use crate::witness::MAX_COMMITMENT_SIZE;
 use crate::{ConsensusError, Time, BLOCK_PART_SIZE, MILLISECOND, SECOND};
 
 const MAX_BLOCK_SIZE: i64 = 104_857_600;
+/// What the bytes around a block's transactions may take: the block's own framing, its header
+/// and its core chain lock.
+pub(crate) const BLOCK_OVERHEAD: i64 = 11 + 726 + 132;
+/// The most that a commit takes.
+const COMMIT_OVERHEAD: i64 = 112 + 10 + 6 + 34 + 98;
 const PUB_KEY_TYPES: [&str; 3] = ["bls12381", "ed25519", "secp256k1"];
 /// The consensus version that adds proposer heartbeats and round skipping.
 const PROPOSER_LIVENESS_VERSION: i32 = 2;
@@ -85,6 +91,27 @@ impl ConsensusParams {
         read.proposer_heartbeat = nanos_or(timeout.proposer_heartbeat, 0)?;
         read.proposer_silence = nanos_or(timeout.proposer_silence, 0)?;
         Ok(read)
+    }
+
+    /// Reads the parameters that a node stored, as far as this engine can follow them.
+    pub fn from_stored(params: &pb::ConsensusParams) -> Result<Self, ConsensusError> {
+        let read = Self::from_proto(params)?;
+        read.check_version()?;
+        if read.commits_to_all() && read.voting_power_threshold.is_none() {
+            return Err(invalid("validator.threshold"));
+        }
+        Ok(read)
+    }
+
+    /// The size that the transactions of a block can have at most, or `None` when the parameters
+    /// leave them no room.
+    pub fn room_for_transactions(&self) -> Option<i64> {
+        let commitment_size = match self.max_witness_bytes > 0 {
+            true => MAX_COMMITMENT_SIZE,
+            false => 0,
+        };
+        let room = self.block_max_bytes - BLOCK_OVERHEAD - COMMIT_OVERHEAD - commitment_size;
+        (room >= 0).then_some(room)
     }
 
     /// The parameters after an application's update, which holds from the next height.

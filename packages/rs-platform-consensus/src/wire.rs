@@ -21,10 +21,56 @@ use crate::{ConsensusError, SECOND};
 
 const TIMESTAMP: &str = "google.protobuf.Timestamp";
 const DURATION: &str = "google.protobuf.Duration";
+/// How many messages a peer's message may hold, whatever its size, and for how many bytes one
+/// more.
+const MESSAGES_WITHIN: usize = 10_000;
+const BYTES_PER_MESSAGE: usize = 64;
 
 /// Decodes a message, accepting and reading exactly what Tenderdash does.
 pub fn decode<M: Message + Name + Default>(bytes: &[u8]) -> Result<M, ConsensusError> {
     decode_without(bytes, 0)
+}
+
+/// Decodes a message of a peer as [`decode`] does, unless it holds so many messages in itself that
+/// they would take far more memory than its bytes. No honest peer sends one.
+pub fn decode_from_peer<M: Message + Name + Default>(bytes: &[u8]) -> Result<M, ConsensusError> {
+    let mut room = MESSAGES_WITHIN + bytes.len() / BYTES_PER_MESSAGE;
+    let schema = SCHEMAS.get(M::full_name().as_str());
+    match schema.is_some_and(|schema| holds_more(bytes, schema, &mut room)) {
+        true => Err(ConsensusError::decode(M::NAME, "too many messages in one")),
+        false => decode(bytes),
+    }
+}
+
+/// Whether there are more messages within a message than there is room for. Stops where it is
+/// damaged.
+fn holds_more(bytes: &[u8], schema: &Schema, room: &mut usize) -> bool {
+    let mut reader = Reader { bytes, at: 0 };
+    while let Ok(tag) = reader.varint() {
+        let (number, wire_type) = ((tag >> 3) as i32, tag & 7);
+        let content = match (schema.get(&number).map(|field| &field.kind), wire_type) {
+            (Some(Kind::Message(name)), 2) => {
+                let content = reader.length().and_then(|length| reader.take(length));
+                content.map(|content| Some((name, content)))
+            }
+            _ => reader.skip(wire_type).map(|()| None),
+        };
+        let Ok(content) = content else { return false };
+        let Some((name, content)) = content else {
+            continue;
+        };
+        let Some(left) = room.checked_sub(1) else {
+            return true;
+        };
+        *room = left;
+        if SCHEMAS
+            .get(name)
+            .is_some_and(|schema| holds_more(content, schema, room))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Decodes a message as [`decode`] does, by a schema that does not have one of its fields yet.
@@ -492,6 +538,20 @@ mod tests {
         let block: pb::Block = decode(&message).unwrap();
         assert_eq!(block.header.unwrap().height, 7);
         assert!(start.elapsed() < std::time::Duration::from_secs(20));
+    }
+
+    #[test]
+    fn should_refuse_a_message_of_a_peer_that_is_much_larger_in_memory() {
+        let set = |count| pb::ValidatorSet {
+            validators: vec![pb::Validator::default(); count],
+            ..pb::ValidatorSet::default()
+        };
+        // Each validator takes two bytes.
+        let small = set(10_000).encode_to_vec();
+        assert!(decode_from_peer::<pb::ValidatorSet>(&small).is_ok());
+        let large = set(20_000).encode_to_vec();
+        assert!(decode_from_peer::<pb::ValidatorSet>(&large).is_err());
+        assert!(decode::<pb::ValidatorSet>(&large).is_ok());
     }
 
     #[test]

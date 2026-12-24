@@ -52,7 +52,7 @@ pub use time::{Time, MILLISECOND, SECOND};
 pub use validator_set::{quorum_params, Validator, ValidatorSet, VALIDATOR_POWER};
 pub use vote::{Vote, VoteType};
 pub use vote_set::{Electorate, HeightVoteSet, VoteError, VoteSet};
-pub use wire::decode;
+pub use wire::{decode, decode_from_peer};
 pub use witness::{check_witness, is_envelope, witness_size, Witnesses};
 
 /// Tenderdash v3.0.0-dev.1's messages, generated from the files in `proto/`.

@@ -50,6 +50,12 @@ impl Tenderdash {
     }
 }
 
+/// The transactions a second that dashmate lets a node send to a peer and take from one, unless
+/// a network sets more. A node drops what a peer sends beyond ten times that at once, so a peer
+/// that does not hold back loses transactions here as it would there.
+pub(super) const TX_SEND_RATE: u32 = 10;
+const TX_RECEIVE_RATE: u32 = 12;
+
 fn upper(hash: &[u8]) -> String {
     hex::encode_upper(hash)
 }
@@ -204,6 +210,10 @@ flush-throttle-timeout = "10ms"
 [consensus]
 peer-gossip-sleep-duration = "10ms"
 peer-query-maj23-sleep-duration = "500ms"
+
+[mempool]
+tx-send-rate-limit = {TX_SEND_RATE}
+tx-recv-rate-limit = {TX_RECEIVE_RATE}
 
 [statesync]
 enable = {}

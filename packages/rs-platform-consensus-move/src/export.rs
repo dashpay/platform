@@ -11,7 +11,7 @@ use platform_consensus::proto::abci::ValidatorSetUpdate;
 use platform_consensus::proto::state::{State, ValidatorsInfo, Version};
 use platform_consensus::proto::types as pb;
 use platform_consensus::proto::version::Consensus;
-use platform_consensus::{Bls, ChainState, Message as ConsensusMessage, Time};
+use platform_consensus::{Bls, ChainState, Message as ConsensusMessage, Time, SECOND};
 use platform_consensus_node::{read_log, Logged, RocksDatabase, Store};
 use platform_consensus_safety::{Position, Record, RecordStep, RecordStore};
 use prost::Message;
@@ -37,6 +37,8 @@ const BLOCK_VERSION: u64 = 14;
 const NO_PARAMS: [u8; 2] = [0x0a, 0];
 /// The first consensus version that Tenderdash 2 does not know.
 const WITNESS_VERSION: i32 = 3;
+/// The file that names the heights which Tenderdash's index of transactions lacks.
+const MISSING_INDEX: &str = "missing-index";
 /// Why the engine signs nothing any more.
 pub(crate) const MOVED: &str = "this validator went back to Tenderdash";
 
@@ -79,7 +81,8 @@ impl Display for Exported {
                     writeln!(
                         formatter,
                         "Its index of transactions lacks the new blocks. `tenderdash \
-                         reindex-event` adds them."
+                         reindex-event` adds them, with the `--start-height` and `--end-height` \
+                         in the file `{MISSING_INDEX}`. Without an end it does nothing."
                     )?;
                 }
                 write!(
@@ -194,7 +197,9 @@ pub fn export(node: &Node<'_>) -> Result<Exported, MoveError> {
 
     let log = Log::read(node, &store, state.as_ref(), last)?;
     let record = record_store.load()?;
-    if node.voter.is_some() {
+    // Without a record the engine signed nothing.
+    let was_idle = record.is_none() && is_later_than_idle(places, &store, state.as_ref(), last)?;
+    if node.voter.is_some() && !was_idle {
         check_signatures(record.as_ref(), &log, last > theirs)?;
     }
 
@@ -235,17 +240,23 @@ pub fn export(node: &Node<'_>) -> Result<Exported, MoveError> {
     // must not start with the blocks and without what was signed after them.
     places.set_owner(Owner::Nobody)?;
     if let Some(record) = &record {
+        // A node that is no validator now can be one again, and another process may still vote.
+        let reason = record.stopped.clone();
         record_store.save(&Record {
-            stopped: Some(MOVED.to_string()),
+            stopped: Some(reason.unwrap_or_else(|| MOVED.to_string())),
             ..record.clone()
         })?;
     }
     // A log that cannot tell what was signed has to stay like that, for the next import.
-    if node.voter.is_none() || record.is_some() {
+    if node.voter.is_none() || record.is_some() || was_idle {
         log.write(&Wal::new(&places.wal), last > theirs)?;
     }
     if let Some((path, record)) = places.sign_state.as_ref().zip(record.as_ref()) {
         write_sign_state(path, record)?;
+    }
+    if last > theirs {
+        let first = theirs.max(range.map_or(0, |(first, _)| first - 1)) + 1;
+        note_missing_index(places, first, last)?;
     }
     finished.into_iter().try_for_each(Finished::publish)?;
     if places.scratch().exists() {
@@ -458,6 +469,42 @@ fn entry(height: i64, round: &mut i32, input: Input) -> Option<Entry> {
     matches!(input, Input::Timeout(_) | Input::Message { .. }).then_some(Entry::Input(input))
 }
 
+/// Whether the engine took over for a node that was no validator, and the last two blocks are from
+/// clearly after that. Nothing that signed for the validator before reached the height after them.
+fn is_later_than_idle(
+    places: &Places,
+    store: &Store,
+    state: Option<&ChainState>,
+    last: i64,
+) -> Result<bool, MoveError> {
+    let Some((since, state)) = places.idle_since()?.zip(state) else {
+        return Ok(false);
+    };
+    let precision = state.params.precision.max(SECOND);
+    let limit = since.plus(precision).plus(precision);
+    for height in [last - 1, last] {
+        let header = store.meta(height)?.and_then(|meta| meta.header);
+        let time = header.and_then(|header| header.time).map(Time::from);
+        if time.is_none_or(|time| time <= limit) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Notes the first and the last height that Tenderdash's index of transactions lacks. Whoever adds
+/// them deletes the note.
+fn note_missing_index(places: &Places, first: i64, last: i64) -> Result<(), MoveError> {
+    let note = places.data.join(MISSING_INDEX);
+    let earlier = match fs::read_to_string(&note) {
+        Ok(earlier) => earlier.split(' ').next().and_then(|from| from.parse().ok()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let first = earlier.map_or(first, |earlier: i64| earlier.min(first));
+    Ok(replace(&note, format!("{first} {last}\n").as_bytes())?)
+}
+
 /// Fails unless Tenderdash's log will tell everything that this validator can have signed.
 fn check_signatures(
     record: Option<&Record>,
@@ -477,7 +524,8 @@ fn check_signatures(
     };
     if let Some(reason) = record.stopped.as_ref().filter(|reason| *reason != MOVED) {
         return Err(MoveError::refused(format!(
-            "the engine signs nothing, as another process does: {reason}"
+            "the engine signs nothing, as another process does: {reason}. Stop that process, and \
+             then run `resume` without a block and a round"
         )));
     }
     if let Some(problem) = log.problem {
