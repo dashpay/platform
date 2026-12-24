@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use dpp::dashcore::hashes::Hash;
+use dpp::dashcore::{BlockHash, ChainLock};
 use drive_abci::abci::app::{
     CheckTxAbciApplication, ConsensusAbciApplication, PlatformApplication,
 };
@@ -14,6 +16,7 @@ use platform_consensus::proto::abci::{
     ResponseFinalizeBlock, ResponseInitChain, ResponsePrepareProposal, ResponseProcessProposal,
     ResponseVerifyVoteExtension, ValidatorSetUpdate,
 };
+use platform_consensus::proto::types::CoreChainLock;
 use platform_consensus_node::{AppInfo, Application, Checker};
 use prost::Message;
 use tenderdash_abci::proto::abci::abci_application_server::AbciApplication;
@@ -84,6 +87,22 @@ where
     convert(&response)
 }
 
+fn chain_lock(lock: CoreChainLock) -> Result<ChainLock, String> {
+    let block_hash: [u8; 32] = lock
+        .core_block_hash
+        .try_into()
+        .map_err(|_| "a chain lock for no block")?;
+    let signature: [u8; 96] = lock
+        .signature
+        .try_into()
+        .map_err(|_| "a chain lock without a signature")?;
+    Ok(ChainLock {
+        block_height: lock.core_block_height,
+        block_hash: BlockHash::from_byte_array(block_hash),
+        signature: signature.into(),
+    })
+}
+
 impl<C: CoreRPCLike + Send + Sync> Application for DriveApplication<C> {
     fn info(&mut self) -> Result<AppInfo, String> {
         let request = RequestInfo {
@@ -107,6 +126,17 @@ impl<C: CoreRPCLike + Send + Sync> Application for DriveApplication<C> {
         request: RequestPrepareProposal,
     ) -> Result<ResponsePrepareProposal, String> {
         call(&request, |request| self.0.prepare_proposal(request))
+    }
+
+    fn complete_order(
+        &mut self,
+        request: RequestPrepareProposal,
+        core_chain_lock: Option<CoreChainLock>,
+    ) -> Result<ResponsePrepareProposal, String> {
+        let core_chain_lock = core_chain_lock.map(chain_lock).transpose()?;
+        call(&request, |request| {
+            self.0.complete_order(request, core_chain_lock)
+        })
     }
 
     fn process_proposal(

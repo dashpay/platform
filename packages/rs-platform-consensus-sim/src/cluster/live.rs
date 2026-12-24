@@ -11,8 +11,9 @@ use platform_consensus::proto::abci::ResponseCheckTx;
 use platform_consensus::{is_envelope, Bls, ConsensusParams, Time, SECOND};
 use platform_consensus_cli::{SharedApp, SocketApp};
 use platform_consensus_node::{
-    start, Application, Chain, Checker, Genesis, GossipSettings, MemoryLogs, MempoolSettings,
-    NodeHandle, RuntimeParts, SnapshotSource, StateSyncSettings, Store, Validator,
+    order_genesis, start, Application, Chain, Checker, Completions, Genesis, GossipSettings,
+    Interleaved, InterleavedParts, Line, MemoryLogs, MempoolSettings, NodeHandle, Progress,
+    RuntimeParts, SnapshotSource, StateSyncSettings, Store, Validator,
 };
 use platform_consensus_p2p::{
     NodeAddress, NodeInfo, NodeKey, PeerSettings, RouterSettings, P2P_VERSION,
@@ -50,6 +51,9 @@ pub struct LiveSettings {
     pub directory: PathBuf,
     /// How a node starts that has no blocks yet when others do.
     pub late_start: LateStart,
+    /// How long the application takes to run a block, when the engines order blocks before they
+    /// run them.
+    pub interleaved: Option<Duration>,
 }
 
 /// How a node starts that has no blocks yet when others do.
@@ -69,6 +73,7 @@ struct Member {
     is_tenderdash: bool,
     running: Option<Running>,
     life: u64,
+    line: Option<Line>,
 }
 
 enum Running {
@@ -133,6 +138,7 @@ impl LiveNetwork {
                 disk: Disk::default(),
                 running: None,
                 life: 0,
+                line: None,
             });
         }
         Ok(Self {
@@ -190,6 +196,7 @@ impl LiveNetwork {
             life: member.life,
             committed: self.committed.clone(),
             ran: None,
+            work: self.settings.interleaved.unwrap_or_default(),
         }
     }
 
@@ -253,10 +260,14 @@ impl LiveNetwork {
             record: disk.record.clone(),
             fate: fate.clone(),
         };
+        let genesis = match self.settings.interleaved {
+            Some(_) => order_genesis(&self.genesis),
+            None => self.genesis.clone(),
+        };
         let mut guard = Guard::open(
             Box::new(disks()) as Box<_>,
             Box::new(signer()) as Box<_>,
-            &self.genesis.chain.chain_id,
+            &genesis.chain.chain_id,
             member.pro_tx_hash,
             now(),
         )
@@ -283,7 +294,55 @@ impl LiveNetwork {
             disk: disk.app.clone(),
             lies: index == 0,
         };
-        let (app, checker, snapshots) = if index.is_multiple_of(2) {
+        let mut completions = None;
+        let (app, checker, snapshots) = if self.settings.interleaved.is_some() {
+            let own = disk.of_completed();
+            let disks = || Disks {
+                disk: own.clone(),
+                fate: fate.clone(),
+            };
+            let signer = Signer {
+                world: self.world.clone(),
+                member: member.pro_tx_hash,
+                signed: self.signed.clone(),
+                record: own.record.clone(),
+                fate: fate.clone(),
+            };
+            let mut guard = Guard::open(
+                Box::new(disks()) as Box<_>,
+                Box::new(signer) as Box<_>,
+                &self.genesis.chain.chain_id,
+                member.pro_tx_hash,
+                now(),
+            )
+            .map_err(|error| error.to_string())?;
+            if guard.record().is_none() {
+                guard
+                    .start_new_chain(1, 0)
+                    .map_err(|error| error.to_string())?;
+            }
+            let votes = Completions::new(&self.genesis.chain.chain_id, Arc::new(Bls));
+            let (app, line) = Interleaved::open(InterleavedParts {
+                app: Box::new(app),
+                genesis: self.genesis.clone(),
+                orders: Store::new(Arc::new(Disks {
+                    disk: disk.clone(),
+                    fate: fate.clone(),
+                })),
+                completed: Store::new(Arc::new(disks())),
+                completions: votes.clone(),
+                validator: Some(Validator {
+                    pro_tx_hash: member.pro_tx_hash,
+                    guard,
+                }),
+                bls: Arc::new(Bls),
+            })?;
+            completions = Some(votes);
+            member.line = Some(line);
+            let checker: Arc<dyn Checker> = Arc::new(AcceptAll);
+            let snapshots: Arc<dyn SnapshotSource> = Arc::new(snapshots);
+            (Box::new(app) as Box<dyn Application>, checker, snapshots)
+        } else if index.is_multiple_of(2) {
             let app: Box<dyn Application> = Box::new(app);
             let checker: Arc<dyn Checker> = Arc::new(AcceptAll);
             let snapshots: Arc<dyn SnapshotSource> = Arc::new(snapshots);
@@ -330,7 +389,7 @@ impl LiveNetwork {
                 block_version: 14,
                 app_version: 7,
                 listen_address: format!("tcp://127.0.0.1:{}", member.address.port),
-                network: self.genesis.chain.chain_id.clone(),
+                network: genesis.chain.chain_id.clone(),
                 version: "3.0.0-dev.1".to_string(),
                 channels: Vec::new(),
                 moniker: format!("node{index}"),
@@ -338,7 +397,7 @@ impl LiveNetwork {
                 rpc_address: String::new(),
             },
             key: member.key.clone(),
-            genesis: self.genesis.clone(),
+            genesis,
             app,
             store: Store::new(Arc::new(disks())),
             logs: Box::new(disks()),
@@ -350,6 +409,7 @@ impl LiveNetwork {
             trusted: None,
             witness_archives: Vec::new(),
             bls: Arc::new(Bls),
+            completions,
         };
         let (handle, running) = start(parts, Some(listener)).map_err(|error| error.to_string())?;
         let task = tokio::spawn(async move { running.await.map_err(|error| error.to_string()) });
@@ -387,6 +447,7 @@ impl LiveNetwork {
         task.await.map_err(|error| error.to_string())??;
         if crash {
             member.disk.database.crash(0);
+            member.disk.completed.crash(0);
             MemoryLogs::crash(&member.disk.logs, 0);
         }
         Ok(())
@@ -421,6 +482,32 @@ impl LiveNetwork {
                 !content.starts_with(b"added ")
             })
             .collect()
+    }
+
+    /// Where the two chains of a node are that orders blocks before it runs them.
+    pub fn progress(&self, index: usize) -> Progress {
+        let line = self.members[index].line.as_ref();
+        line.map(Line::progress).unwrap_or_default()
+    }
+
+    /// The completed blocks of a node that orders blocks before it runs them.
+    pub fn completed(&self, index: usize) -> Store {
+        Store::new(self.members[index].disk.completed.clone())
+    }
+
+    /// How the chain starts that clients see.
+    pub fn genesis(&self) -> &Genesis {
+        &self.genesis
+    }
+
+    /// An application that never ran anything, as a new node has it.
+    pub fn new_application(&self) -> Box<dyn Application> {
+        Box::new(SimulatedApp {
+            disk: Arc::default(),
+            committed: Committed::default(),
+            work: Duration::ZERO,
+            ..self.application(0, &Fate::default())
+        })
     }
 
     /// The height a node's application is at.

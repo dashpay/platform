@@ -47,6 +47,7 @@ pub use part_set::{Part, PartSet};
 pub use proposal::Proposal;
 pub use proposer::{proposer, PreviousBlock};
 pub use round_skip::{ProposerHeartbeat, RoundSkipCertificate, RoundSkipVote};
+pub use sign::ORDER_SUFFIX;
 pub use sign::{SignItem, MAX_VOTE_EXTENSIONS};
 pub use time::{Time, MILLISECOND, SECOND};
 pub use validator_set::{quorum_params, Validator, ValidatorSet, VALIDATOR_POWER};

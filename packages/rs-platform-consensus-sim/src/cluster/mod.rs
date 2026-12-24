@@ -479,6 +479,7 @@ impl Cluster {
                 life: member.life,
                 committed: Committed::default(),
                 ran: None,
+                work: Default::default(),
             }),
             store: Store::new(Arc::new(disks())),
             logs: Box::new(disks()),

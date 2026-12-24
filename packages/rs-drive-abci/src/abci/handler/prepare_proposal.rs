@@ -11,7 +11,7 @@ use crate::platform_types::block_proposal::WITNESS_PART_BYTES;
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use crate::rpc::core::CoreRPCLike;
-use dpp::dashcore::Network;
+use dpp::dashcore::{ChainLock, Network};
 use dpp::state_transition::split_form::ENVELOPE_MARKER;
 use dpp::version::TryIntoPlatformVersioned;
 use prost::encoding::{encode_key, encode_varint, WireType};
@@ -77,7 +77,43 @@ fn remove_inactive_witness_pairs(
 
 pub fn prepare_proposal<'a, A, C>(
     app: &A,
+    request: proto::RequestPrepareProposal,
+) -> Result<proto::ResponsePrepareProposal, Error>
+where
+    A: PlatformApplication<C> + TransactionalApplication<'a> + BlockExecutionApplication,
+    C: CoreRPCLike,
+{
+    build_block(app, request, ChainLockSource::Core)
+}
+
+/// Builds the block of an order that a quorum decided before anybody ran it. It is what
+/// [`prepare_proposal`] would propose with the order's transactions, so unpaid and failed ones are
+/// left out the same way, but nothing depends on this node: the chain lock is the order's own, and
+/// no transition is left for later because time is up.
+pub fn complete_order<'a, A, C>(
+    app: &A,
+    request: proto::RequestPrepareProposal,
+    core_chain_lock_update: Option<ChainLock>,
+) -> Result<proto::ResponsePrepareProposal, Error>
+where
+    A: PlatformApplication<C> + TransactionalApplication<'a> + BlockExecutionApplication,
+    C: CoreRPCLike,
+{
+    build_block(app, request, ChainLockSource::Order(core_chain_lock_update))
+}
+
+/// Where the chain lock of a block that is being built comes from.
+enum ChainLockSource {
+    /// The newest one that Dash Core has.
+    Core,
+    /// The one a quorum decided on together with the block's transactions.
+    Order(Option<ChainLock>),
+}
+
+fn build_block<'a, A, C>(
+    app: &A,
     mut request: proto::RequestPrepareProposal,
+    chain_lock_source: ChainLockSource,
 ) -> Result<proto::ResponsePrepareProposal, Error>
 where
     A: PlatformApplication<C> + TransactionalApplication<'a> + BlockExecutionApplication,
@@ -138,8 +174,13 @@ where
 
     let starting_platform_version = platform_state.current_platform_version()?;
 
-    let core_chain_lock_update = match app.platform().core_rpc.get_best_chain_lock() {
-        Ok(latest_chain_lock) => {
+    let is_order = matches!(chain_lock_source, ChainLockSource::Order(_));
+    let latest_chain_lock = match chain_lock_source {
+        ChainLockSource::Core => app.platform().core_rpc.get_best_chain_lock().ok(),
+        ChainLockSource::Order(chain_lock) => chain_lock,
+    };
+    let core_chain_lock_update = match latest_chain_lock {
+        Some(latest_chain_lock) => {
             if platform_state.last_committed_block_info().is_none()
                 || latest_chain_lock.block_height > last_committed_core_height
             {
@@ -148,7 +189,7 @@ where
                 None
             }
         }
-        Err(_) => None,
+        None => None,
     };
 
     if !request.witnesses.is_empty() && request.witnesses.len() != request.txs.len() {
@@ -245,7 +286,7 @@ where
         true,
         &platform_state,
         transaction,
-        Some(&timer),
+        (!is_order).then_some(&timer),
     )?;
 
     if !run_result.is_valid() {

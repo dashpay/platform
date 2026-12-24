@@ -81,6 +81,7 @@ pub async fn serve_recorded(
             trusted: None,
             witness_archives: Vec::new(),
             bls: bls.clone(),
+            completions: None,
         },
         None,
     )?;

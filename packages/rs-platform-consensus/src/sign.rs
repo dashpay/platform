@@ -14,6 +14,10 @@ use crate::{ConsensusError, Proposal, ProposerHeartbeat, VoteType};
 pub const MAX_VOTE_EXTENSIONS: usize = 32;
 
 const VOTE_DOMAIN: &str = "dpbvote";
+/// The domain of votes that only order blocks. No client takes one for a vote on a state.
+const ORDER_DOMAIN: &str = "dporder";
+/// What the name of a chain of orders ends with.
+pub const ORDER_SUFFIX: &str = "/order";
 const PROPOSAL_DOMAIN: &str = "dpproposal";
 const ROUND_SKIP_DOMAIN: &str = "dpskip";
 const HEARTBEAT_DOMAIN: &str = "dphb";
@@ -58,8 +62,12 @@ pub(crate) fn vote_sign_item(
     block_id: &BlockId,
 ) -> SignItem {
     let sign_bytes = vote_sign_bytes(chain_id, vote_type.into(), height, round, block_id);
+    let domain = match chain_id.ends_with(ORDER_SUFFIX) {
+        true => ORDER_DOMAIN,
+        false => VOTE_DOMAIN,
+    };
     SignItem {
-        request_id: request_id(VOTE_DOMAIN, height, round),
+        request_id: request_id(domain, height, round),
         message_hash: sha256(&sign_bytes),
     }
 }

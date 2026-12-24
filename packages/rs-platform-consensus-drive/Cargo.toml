@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 clap = { version = "4.4.10", features = ["derive"] }
 dotenvy = "0.15.7"
+dpp = { path = "../rs-dpp" }
 drive-abci = { path = "../rs-drive-abci" }
 mimalloc = { version = "0.1.48", default-features = false }
 platform-consensus = { path = "../rs-platform-consensus" }

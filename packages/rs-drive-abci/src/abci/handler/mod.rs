@@ -52,6 +52,6 @@ pub use extend_vote::extend_vote;
 pub use finalize_block::finalize_block;
 pub use info::info;
 pub use init_chain::init_chain;
-pub use prepare_proposal::prepare_proposal;
+pub use prepare_proposal::{complete_order, prepare_proposal};
 pub use process_proposal::process_proposal;
 pub use verify_vote_extension::verify_vote_extension;

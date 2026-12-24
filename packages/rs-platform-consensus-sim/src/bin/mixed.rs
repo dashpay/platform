@@ -61,6 +61,7 @@ async fn main() -> Result<(), String> {
             true => LateStart::Snapshot,
             false => LateStart::Blocks,
         },
+        interleaved: None,
     })
     .await?;
     let count = arguments.validators + arguments.others;

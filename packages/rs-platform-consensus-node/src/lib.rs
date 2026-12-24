@@ -7,6 +7,7 @@
 
 mod app;
 mod archive;
+mod completion;
 mod database;
 mod engine;
 mod evidence;
@@ -16,6 +17,7 @@ mod genesis;
 mod gossip;
 mod host;
 mod inbox;
+mod interleave;
 mod log;
 mod mempool;
 mod neighbours;
@@ -39,6 +41,7 @@ pub use archive::{
     NoSnapshots, SnapshotSource, CHUNK_CHANNEL, LIGHT_BLOCK_CHANNEL, PARAMS_CHANNEL,
     SNAPSHOT_CHANNEL,
 };
+pub use completion::{Completions, COMPLETION_CHANNEL};
 pub use database::{Batch, Database, MemoryDatabase, Write};
 pub use evidence::{CommittedEvidence, EvidencePool, Verdict};
 pub use files::FileLogs;
@@ -48,6 +51,7 @@ pub use gossip::{
     VOTE_CHANNEL, VOTE_SET_CHANNEL,
 };
 pub use host::Validator;
+pub use interleave::{order_genesis, Interleaved, InterleavedParts, Line, Progress, LAG};
 pub use log::{describe_log, read_log, write_log, LogStore, Logged, MemoryLogs};
 pub use mempool::{Admission, Checker, Dropped, Mempool, MempoolSettings, WitnessError};
 pub use news::News;

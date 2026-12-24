@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::io;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::sleep;
+use std::time::Duration;
 
 use platform_consensus::machine::Witnessed;
 use platform_consensus::proto::abci::response_process_proposal::ProposalStatus;
@@ -15,7 +17,8 @@ use platform_consensus::proto::abci::{
     ResponseFinalizeBlock, ResponseInitChain, ResponseOfferSnapshot, ResponsePrepareProposal,
     ResponseProcessProposal, ResponseVerifyVoteExtension,
 };
-use platform_consensus::{BlockId, Proposal, Time, Vote, VoteType};
+use platform_consensus::proto::types::CoreChainLock;
+use platform_consensus::{BlockId, Proposal, Time, Vote, VoteType, ORDER_SUFFIX};
 use platform_consensus_node::{
     AppInfo, Application, Batch, Database, LogStore, MemoryDatabase, MemoryLogs, MemoryPool,
     Transactions,
@@ -83,6 +86,10 @@ pub struct Disk {
     pub logs: MemoryLogs,
     pub record: Arc<Mutex<Option<Record>>>,
     pub app: Arc<Mutex<AppDisk>>,
+    /// The completed blocks and the record of what was signed for them, when blocks are ordered
+    /// before they run.
+    pub completed: Arc<MemoryDatabase>,
+    pub completed_record: Arc<Mutex<Option<Record>>>,
 }
 
 /// What the application committed.
@@ -105,6 +112,15 @@ impl AppDisk {
 }
 
 impl Disk {
+    /// The part with the completed blocks, as a disk of its own.
+    pub(super) fn of_completed(&self) -> Self {
+        Self {
+            database: self.completed.clone(),
+            record: self.completed_record.clone(),
+            ..self.clone()
+        }
+    }
+
     /// Forgets some of what was not synced.
     pub fn crash(&self, random: &mut Random) {
         self.database
@@ -238,8 +254,9 @@ pub(super) fn check_signatures(
                 signature: Vec::new(),
                 extensions: Vec::new(),
             };
-            let item = vote.sign_item("");
-            requests.insert(item.request_id, (height, round));
+            for chain in ["", ORDER_SUFFIX] {
+                requests.insert(vote.sign_item(chain).request_id, (height, round));
+            }
             let proposal = Proposal {
                 height,
                 round,
@@ -319,6 +336,8 @@ pub(super) struct SimulatedApp {
     /// The blocks that nodes committed, with their hashes.
     pub(super) committed: Committed,
     pub(super) ran: Option<(i64, i32, Vec<u8>, Vec<u8>)>,
+    /// How long it takes to run an order.
+    pub(super) work: Duration,
 }
 
 impl SimulatedApp {
@@ -354,6 +373,17 @@ impl Application for SimulatedApp {
         self.fate
             .run(|| self.app.prepare(&mut lock(&self.world), &request))?
             .map_err(|error| error.to_string())
+    }
+
+    fn complete_order(
+        &mut self,
+        request: RequestPrepareProposal,
+        core_chain_lock: Option<CoreChainLock>,
+    ) -> Result<ResponsePrepareProposal, String> {
+        sleep(self.work);
+        let mut response = self.prepare_proposal(request)?;
+        response.core_chain_lock_update = core_chain_lock;
+        Ok(response)
     }
 
     fn process_proposal(

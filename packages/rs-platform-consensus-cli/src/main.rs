@@ -52,6 +52,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Some(AppParts {
             app: Box::new(SocketApp::open(&home.app)?),
             version: shared.info()?.version,
+            interleaves: false,
             checker: Arc::new(SharedApp::open(&home.app)?),
             snapshots: shared.clone(),
             queries: Some(shared),

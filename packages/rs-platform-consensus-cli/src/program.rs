@@ -5,10 +5,11 @@ use std::io;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use platform_consensus::{Bls, SignatureScheme, Time};
+use platform_consensus::{Bls, SignatureScheme, Time, ORDER_SUFFIX};
 use platform_consensus_node::{
-    run_seed, start, Application, Checker, FileLogs, Genesis, GossipSettings, QuorumSource,
-    RocksDatabase, RuntimeParts, SnapshotSource, StateSyncSettings, Store, Validator,
+    order_genesis, run_seed, start, Application, Checker, Completions, FileLogs, Genesis,
+    GossipSettings, Interleaved, InterleavedParts, QuorumSource, RocksDatabase, RuntimeParts,
+    SnapshotSource, StateSyncSettings, Store, Validator,
 };
 use platform_consensus_p2p::{NodeAddress, NodeInfo, NodeKey, RouterSettings, P2P_VERSION};
 use platform_consensus_rpc::{serve, serve_metrics, AppVersion, Queries, RpcParts};
@@ -39,6 +40,8 @@ pub struct AppParts {
     pub queries: Option<Arc<dyn Queries>>,
     /// The version of the application's software.
     pub version: String,
+    /// Whether to vote on the order of blocks while the application runs earlier ones.
+    pub interleaves: bool,
 }
 
 pub(crate) fn now() -> Result<Time, Box<dyn Error>> {
@@ -116,6 +119,47 @@ fn open_validator(
     Ok((Validator { pro_tx_hash, guard }, second))
 }
 
+/// The part of a node that runs decided orders and completes blocks, with a store and a signing
+/// record of its own.
+fn interleave(
+    home: &Home,
+    app: Box<dyn Application>,
+    genesis: &Genesis,
+    orders: Store,
+    is_new: bool,
+    bls: Arc<dyn SignatureScheme>,
+) -> Result<(Interleaved, Completions), Box<dyn Error>> {
+    let database = RocksDatabase::open(&home.data.join("completed"))?;
+    let validator = (home.mode == Mode::Validator)
+        .then(|| -> Result<Validator, Box<dyn Error>> {
+            let (pro_tx_hash, signer, _) = home.signer.open()?;
+            let record = FileRecord::open(&home.data.join("signing-completed.json"))?;
+            let mut guard = Guard::open(
+                Box::new(record) as Box<_>,
+                signer,
+                &genesis.chain.chain_id,
+                pro_tx_hash,
+                now()?,
+            )?;
+            if is_new && guard.record().is_none() {
+                guard.start_new_chain(genesis.chain.initial_height, 0)?;
+            }
+            Ok(Validator { pro_tx_hash, guard })
+        })
+        .transpose()?;
+    let completions = Completions::new(&genesis.chain.chain_id, bls.clone());
+    let (app, _) = Interleaved::open(InterleavedParts {
+        app,
+        genesis: genesis.clone(),
+        orders,
+        completed: Store::new(Arc::new(database)),
+        completions: completions.clone(),
+        validator,
+        bls,
+    })?;
+    Ok((app, completions))
+}
+
 /// Reads the genesis file.
 pub fn read_genesis(home: &Home) -> Result<Genesis, Box<dyn Error>> {
     Ok(Genesis::read(&fs::read_to_string(&home.genesis)?, now()?)?)
@@ -183,7 +227,12 @@ pub async fn run(
     let is_new = is_new && !was_here;
 
     let mut app = parts.app;
-    let app_info = app.info()?;
+    let mut app_info = app.info()?;
+    let mut genesis = genesis;
+    if parts.interleaves {
+        genesis = order_genesis(&genesis);
+        info.network.clone_from(&genesis.chain.chain_id);
+    }
     info.app_version = app_info.app_version;
     fs::create_dir_all(&home.data)?;
     let database = Arc::new(RocksDatabase::open(&home.data.join("blocks"))?);
@@ -200,6 +249,18 @@ pub async fn run(
         .as_ref()
         .map(|(validator, _)| validator.pro_tx_hash);
     info.pro_tx_hash = pro_tx_hash.map(Vec::from).unwrap_or_default();
+    let mut completions = None;
+    if parts.interleaves {
+        let mut completed = genesis.clone();
+        completed.chain.chain_id = completed
+            .chain
+            .chain_id
+            .trim_end_matches(ORDER_SUFFIX)
+            .to_string();
+        let opened = interleave(home, app, &completed, store.clone(), is_new, bls.clone())?;
+        (app, completions) = (Box::new(opened.0) as Box<_>, Some(opened.1));
+        app_info = app.info()?;
+    }
     let state_sync = match home.state_sync {
         Some(discovery) => Some(StateSyncSettings {
             discovery,
@@ -226,6 +287,7 @@ pub async fn run(
             trusted: home.trusted.clone(),
             witness_archives: home.witness_archives.clone(),
             bls: bls.clone(),
+            completions,
         },
         Some(listener),
     )?;

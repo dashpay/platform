@@ -30,6 +30,7 @@ async fn network(
         program: PathBuf::new(),
         directory: PathBuf::new(),
         late_start,
+        interleaved: None,
     };
     LiveNetwork::new(settings).await.expect("a network")
 }

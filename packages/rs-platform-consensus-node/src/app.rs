@@ -6,6 +6,7 @@ use platform_consensus::proto::abci::{
     ResponsePrepareProposal, ResponseProcessProposal, ResponseVerifyVoteExtension,
     ValidatorSetUpdate,
 };
+use platform_consensus::proto::types::CoreChainLock;
 use platform_consensus::{ConsensusParams, Time, ValidatorSet};
 
 /// What the application last committed.
@@ -31,6 +32,16 @@ pub trait Application: Send {
         &mut self,
         request: RequestPrepareProposal,
     ) -> Result<ResponsePrepareProposal, String>;
+    /// Runs a decided order as if this node proposed a block with it, and leaves out what nobody pays
+    /// for. The answer follows from the request and the state alone, unlike that to a proposal of
+    /// this node's own: nothing depends on the time or on what Dash Core knows by now.
+    fn complete_order(
+        &mut self,
+        _: RequestPrepareProposal,
+        _: Option<CoreChainLock>,
+    ) -> Result<ResponsePrepareProposal, String> {
+        Err("it completes no orders".to_string())
+    }
     /// Runs a proposal.
     fn process_proposal(
         &mut self,

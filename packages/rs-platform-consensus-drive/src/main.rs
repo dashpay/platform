@@ -76,6 +76,10 @@ struct NodeArguments {
     /// Says that this masternode never voted on this chain.
     #[arg(long)]
     new_chain: bool,
+    /// Lets the validators vote on the order of blocks while Drive runs earlier ones. This is a
+    /// prototype for new local networks, all of whose nodes need it.
+    #[arg(long)]
+    interleave: bool,
 }
 
 /// What nodes may word differently is not part of an answer.
@@ -194,6 +198,7 @@ async fn run_node(node: &NodeArguments, config: PlatformConfig) -> Result<(), Bo
         snapshots: Arc::new(NoSnapshots),
         queries: None,
         version: env!("CARGO_PKG_VERSION").to_string(),
+        interleaves: node.interleave,
     };
     let result = run(
         &home,

@@ -26,6 +26,7 @@ use tracing::{debug, info, warn};
 
 use crate::app::{Application, Genesis};
 use crate::archive::{archive_channels, run_archive, Archive, SnapshotSource};
+use crate::completion::{completion_channel, run_completions, Completions};
 use crate::engine::{run_engine, run_liveness, StepDone};
 use crate::evidence::Verdict;
 use crate::follower::{ApplyError, Follower, TrustAnchor};
@@ -116,6 +117,8 @@ pub struct RuntimeParts {
     pub witness_archives: Vec<NodeAddress>,
     /// The signature scheme.
     pub bls: Arc<dyn SignatureScheme>,
+    /// The votes that complete blocks, for a node that orders them before it runs them.
+    pub completions: Option<Completions>,
 }
 
 /// What a running node can tell about itself.
@@ -268,6 +271,7 @@ pub fn start(
         trusted,
         witness_archives,
         bls,
+        completions,
     } = parts;
     let bls: Arc<dyn SignatureScheme> = Arc::new(Remembering::new(bls));
     let has_peers = !(router.peers.persistent.is_empty() && router.peers.bootstrap.is_empty());
@@ -279,6 +283,9 @@ pub fn start(
     let evidence_events = builder.open(vec![evidence_channel()], 32);
     let address_events = builder.open(vec![address_channel()], 128);
     let archive_events = builder.open(archive_channels(), 32);
+    let completion_events = completions
+        .is_some()
+        .then(|| builder.open(vec![completion_channel()], 1024));
     let router = builder.build();
 
     let origin = Origin::find(
@@ -355,6 +362,12 @@ pub fn start(
         stored: height_sender.clone(),
         stopwatch,
     };
+    let completion_task = async {
+        match completions.zip(completion_events) {
+            Some((completions, events)) => run_completions(completions, events).await,
+            None => std::future::pending().await,
+        }
+    };
     let archives = WitnessArchives::new(router.clone(), witness_archives);
     let block_task = run_block_sync(blocks.clone(), block_events, archives, stopwatch);
     let gossip_task = gossip.run(consensus_events, step_events, asked);
@@ -399,6 +412,7 @@ pub fn start(
             result = evidence_task => Err(ended_early(result)),
             result = address_task => Err(ended_early(result)),
             result = archive_task => Err(ended_early(result)),
+            result = completion_task => Err(ended_early(result)),
         }
     };
     Ok((handle, running))

@@ -7,6 +7,7 @@ use crate::execution::types::block_execution_context::BlockExecutionContext;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::withdrawal::unsigned_withdrawal_txs_by_round::UnsignedWithdrawalTxsByRound;
 use crate::rpc::core::CoreRPCLike;
+use dpp::dashcore::ChainLock;
 use dpp::version::PlatformVersion;
 use drive::grovedb::Transaction;
 use std::fmt::Debug;
@@ -37,6 +38,18 @@ impl<'a, C> ConsensusAbciApplication<'a, C> {
             block_execution_context: Default::default(),
             unsigned_withdrawal_txs_by_round: Default::default(),
         }
+    }
+}
+
+impl<C: CoreRPCLike> ConsensusAbciApplication<'_, C> {
+    /// Builds the block of an order that a quorum decided before anybody ran it, see
+    /// [`handler::complete_order`].
+    pub fn complete_order(
+        &self,
+        request: proto::RequestPrepareProposal,
+        core_chain_lock: Option<ChainLock>,
+    ) -> Result<proto::ResponsePrepareProposal, proto::ResponseException> {
+        handler::complete_order(self, request, core_chain_lock).map_err(error_into_exception)
     }
 }
 
