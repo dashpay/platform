@@ -131,7 +131,7 @@ impl AssetLockStatus {
                 Self::InstantSendLocked
             }),
             Self::ChainLocked | Self::RecoveredFromChain => chain.then(|| self.clone()),
-            Self::Consumed | Self::DrainCompleted => None,
+            Self::Consumed | Self::DrainCompleted | Self::Refunded => None,
         }
     }
 
@@ -261,7 +261,7 @@ mod tests {
 
     use AssetLockStatus::{
         Broadcast, Built, ChainLocked, Consumed, DrainCompleted, InstantSendLocked,
-        RecoveredFromChain,
+        RecoveredFromChain, Refunded,
     };
 
     fn chain() -> AssetLockProof {
@@ -319,7 +319,7 @@ mod tests {
 
     #[test]
     fn should_never_touch_a_consumed_row() {
-        for current in [Consumed, DrainCompleted] {
+        for current in [Consumed, DrainCompleted, Refunded] {
             for seen in [Built, Broadcast, ChainLocked, RecoveredFromChain] {
                 for proof in [instant(), chain()] {
                     assert_eq!(current.after_proof(&proof), None, "{current:?}");
