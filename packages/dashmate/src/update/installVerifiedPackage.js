@@ -67,7 +67,12 @@ function recentObservations(state, now) {
 
 // A read-only estimate for dry runs: it trusts the apt policy's candidate and recorded manifest
 // observations without fetching or verifying a manifest, so the real run may choose another source.
-export function previewPackage(candidate, policy, stateFile = path.join(DEB_STATE_DIR, 'releases.json')) {
+export function previewPackage(
+  candidate,
+  policy,
+  stateFile = path.join(DEB_STATE_DIR, 'releases.json'),
+  dashmateVersion = DASHMATE_VERSION,
+) {
   const result = {
     outcome: candidate.state,
     message: candidate.message,
@@ -86,7 +91,7 @@ export function previewPackage(candidate, policy, stateFile = path.join(DEB_STAT
     if (!latest.has(seen.version)) { latest.set(seen.version, seen); }
   }
   const fallbacks = [...latest.values()]
-    .filter(({ version }) => isUpdateWithinPolicy(DASHMATE_VERSION, version, policy)
+    .filter(({ version }) => isUpdateWithinPolicy(dashmateVersion, version, policy)
       && (!aptAvailable || semver.gt(version, candidate.installableVersion)))
     .sort((a, b) => semver.rcompare(a.version, b.version)).slice(0, 5)
     .filter(({ firstSeenAt }) => aptUnavailable || now - firstSeenAt > APT_FRESHNESS);
@@ -202,12 +207,17 @@ export function publishEvidence(root, hash, { manifest, signatures }) {
   }
 }
 
-export function permitted(version, { mode, policy, approvedMajor, prerelease }, rebuild = false) {
+export function permitted(
+  version,
+  { mode, policy, approvedMajor, prerelease },
+  rebuild = false,
+  dashmateVersion = DASHMATE_VERSION,
+) {
   if (prerelease) { return mode === 'manual' && version === prerelease; }
-  if (mode === 'unattended') { return isUpdateWithinPolicy(DASHMATE_VERSION, version, policy, rebuild); }
+  if (mode === 'unattended') { return isUpdateWithinPolicy(dashmateVersion, version, policy, rebuild); }
   return semver.valid(version) === version && !semver.prerelease(version)
     && semver.major(version) === approvedMajor
-    && (semver.gt(version, DASHMATE_VERSION) || (rebuild && version === DASHMATE_VERSION));
+    && (semver.gt(version, dashmateVersion) || (rebuild && version === dashmateVersion));
 }
 
 async function verifiedCandidate(version, packageVersion, arch, directory, stateFile, { fetch, verify, signers }) {
@@ -300,9 +310,11 @@ async function downloadPackage(url, file, candidate, installed, { run, fetch }, 
   return debVersion;
 }
 
-async function prepareCandidate(candidate, options, directory, installed, { run, fetch, transaction }) {
+async function prepareCandidate(candidate, options, directory, installed, {
+  run, fetch, transaction, dashmateVersion,
+}) {
   const { version, packageVersion, name } = candidate;
-  if (!permitted(version, options, candidate.rebuild)) { throw new Error('Release is outside approved version policy.'); }
+  if (!permitted(version, options, candidate.rebuild, dashmateVersion)) { throw new Error('Release is outside approved version policy.'); }
   if (options.mode === 'unattended' && candidate.age < soakHours(options.policy) * HOUR) {
     return { outcome: 'soaking', message: `Soaking verified Dashmate ${version}.` };
   }
@@ -472,14 +484,17 @@ export async function runVerifiedTransaction(options, directory, {
   run = defaultRunCommand, resolve = resolveUpdateCandidate, fetch = fetchRelease,
   verify = verifyRelease, signers = RELEASE_SIGNERS, transaction = defaultRunTransaction,
   stateDir = DEB_STATE_DIR, fallbackGuard = assertFallbackAllowed, evidence = path.join(stateDir, 'evidence'),
+  dashmateVersion = DASHMATE_VERSION,
 } = {}) {
   const receipt = path.join(stateDir, 'package-install.json');
   const stateFile = path.join(stateDir, 'releases.json');
   const verifier = { fetch, verify, signers };
-  const preparation = { run, fetch, transaction };
+  const preparation = {
+    run, fetch, transaction, dashmateVersion,
+  };
   const installed = await configuredPackage(run, receipt);
   if (installed.held) { throw new Error('Dashmate is held'); }
-  if (debVersionToApplicationVersion(installed.version) !== DASHMATE_VERSION) {
+  if (debVersionToApplicationVersion(installed.version) !== dashmateVersion) {
     if (options.mode === 'manual') { return { outcome: 'retry-installed', version: debVersionToApplicationVersion(installed.version) }; }
     throw new Error('Installed dashmate changed; retry');
   }
@@ -495,7 +510,7 @@ export async function runVerifiedTransaction(options, directory, {
     }
     const { parts, suites } = await dashSources(run, directory, installed.arch);
     if (options.prerelease && suites.every((suite) => suite === 'stable')) { throw new Error('Configure the testing suite for prereleases.'); }
-    if (options.prerelease === DASHMATE_VERSION) { return { outcome: 'up-to-date' }; }
+    if (options.prerelease === dashmateVersion) { return { outcome: 'up-to-date' }; }
     let refreshed = true;
     try {
       await run('/usr/bin/apt-get', ['update', '-o', 'Dir::Etc::sourcelist=/dev/null', '-o', `Dir::Etc::sourceparts=${parts}`,
@@ -503,16 +518,18 @@ export async function runVerifiedTransaction(options, directory, {
     } catch {
       refreshed = false;
     }
-    const manualPolicy = options.approvedMajor === semver.major(DASHMATE_VERSION) ? 'minor' : 'major';
+    const manualPolicy = options.approvedMajor === semver.major(dashmateVersion) ? 'minor' : 'major';
     const candidate = await resolve({
       installMethod: { method: 'deb' },
+      currentVersion: dashmateVersion,
       policy: options.policy ?? manualPolicy,
       prerelease: options.prerelease,
       suites,
     });
     newerOutsidePolicy = candidate.details?.newerOutsidePolicy;
     const rebuild = candidate.reason === 'package-rebuild-available';
-    const eligibleApt = candidate.installableVersion && permitted(candidate.installableVersion, options, rebuild);
+    const eligibleApt = candidate.installableVersion
+      && permitted(candidate.installableVersion, options, rebuild, dashmateVersion);
     const fromApt = refreshed && eligibleApt;
     let prepared;
     let soaking;
@@ -552,7 +569,7 @@ export async function runVerifiedTransaction(options, directory, {
     if (!options.prerelease) {
       try {
         const feed = await fetch(`${GITHUB}/releases.atom`, { cap: FEED_LIMIT });
-        versions = releaseVersions(feed, DASHMATE_VERSION, (v) => permitted(v, options));
+        versions = releaseVersions(feed, dashmateVersion, (v) => permitted(v, options, false, dashmateVersion));
       } catch (error) {
         // Only a verified apt candidate makes release discovery optional.
         if (!aptRelease) { throw error; }
@@ -637,7 +654,8 @@ export async function runVerifiedTransaction(options, directory, {
   }
 }
 
-// `services` reach runVerifiedTransaction; `stateDir` and `uid` exist for tests that cannot run as root.
+// `services`, `dashmateVersion` among them, reach runVerifiedTransaction for tests; `stateDir` and `uid`
+// exist for tests that cannot run as root.
 export default async function installVerifiedPackage(options, { stateDir = DEB_STATE_DIR, uid = 0, ...services } = {}) {
   if (process.getuid?.() !== uid || !['unattended', 'manual'].includes(options.mode)) { throw new Error('Expected root package installer'); }
   if (options.prerelease) {

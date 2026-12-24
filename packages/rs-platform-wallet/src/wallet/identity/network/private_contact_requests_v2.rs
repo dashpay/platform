@@ -42,8 +42,11 @@
 //! while it is read, or loaded again, stops being read at the next page or bucket; the others go
 //! on.
 //!
-//! Not done here: sending a request, establishing a contact from one, paying it, and checking
-//! an auto-accept proof.
+//! After a read, the newest request each counterparty wrote to an identity is tracked as its
+//! contact request (`key_exchange_contacts`), also when the read ended early: what was kept
+//! before then does not wait for the next one.
+//!
+//! Not done here: sending a request and checking an auto-accept proof.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -63,6 +66,7 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::{DataContract, Identifier};
 use platform_encryption::key_exchange_column;
 
+use super::key_exchange_contacts::KeyExchangeContacts;
 use super::key_exchanges::{identity_buckets, KeyExchangeSource};
 use super::{dashpay_contract, ContactCryptoProvider, IdentityWallet, KeyExchangeCryptoProvider};
 use crate::broadcaster::TransactionBroadcaster;
@@ -71,6 +75,7 @@ use crate::changeset::{
     PrivateContactRequestV2Record,
 };
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
 use crate::wallet::identity::{
     BookIncarnation, ExchangeWriter, PrivateContactRequestV2Contents, StoredKeyExchange,
     StoredPrivateContactRequestV2,
@@ -120,7 +125,8 @@ pub struct PrivateContactRequestV2SyncReport {
     /// matched while their exchange's secret could not be had (see `wrapping_key_unavailable`).
     /// The identity's cursor of the bucket stops at the first, so the next read reads it again.
     pub entries_not_yet: u64,
-    /// Whether an entry was left for later because the host's secure store was locked.
+    /// Whether an entry, or an exchange one may be under, was left for later because the host's
+    /// secure store was locked.
     pub wrapping_key_unavailable: bool,
     /// The wallet's identities that read nothing: no key exchange sync has read every entry it
     /// counted in their buckets yet.
@@ -129,6 +135,16 @@ pub struct PrivateContactRequestV2SyncReport {
     /// because a later page came from a node behind: the next read reads them. Entries served
     /// and left for later are in `entries_not_yet`, not here.
     pub entries_not_served: BTreeMap<u16, u64>,
+    /// The identities removed, or removed and loaded again, while the read read for them: nothing
+    /// was read for them after that. One loaded again has a new book, which waits for a key
+    /// exchange sync before the next read reads it.
+    pub identities_replaced: Vec<Identifier>,
+    /// The contact requests now tracked that were not before: from a new sender, or in place of
+    /// an older request of theirs.
+    pub contact_requests: Vec<ContactRequest>,
+    /// The identities with a contact request, or something one carries, that the host did not
+    /// store: the next read stores it.
+    pub unpersisted_identities: Vec<Identifier>,
 }
 
 /// What a channel of an identity's reader follows.
@@ -182,9 +198,16 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// Reads DashPay's private contact requests through a key exchange for this wallet's
     /// identities and keeps those they sent and those written to them (see the module's
     /// rules): the 31 buckets of each identity, from its cursors, judged up to the height its
-    /// exchanges are read to. Run the key exchange sync first
-    /// ([`Self::sync_key_exchanges`]): an identity reads nothing until it has read every
-    /// exchange it counted, and an exchange it has not kept yet leaves its requests unread.
+    /// exchanges are read to.
+    ///
+    /// The key exchanges are read first, as [`Self::sync_key_exchanges`] reads them, so a
+    /// request under a new exchange needs no call before this one. What that left for later
+    /// shows here as the requests it holds back: an identity reads nothing until it has read
+    /// every exchange it counted once, and a request appended after the exchanges it has read
+    /// is left for a later read. When the key exchange sync fails, the requests up to the height
+    /// the exchanges were read to before are still read and tracked, and its error is returned:
+    /// below protocol version 16, where nothing was read before, the refusal of a network that
+    /// has no key exchanges.
     ///
     /// Refused with [`PlatformWalletError::SeedMismatch`] before any bucket is read when
     /// `crypto` does not resolve this wallet's seed. A page that cannot be read, or a store that
@@ -192,7 +215,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// page left it. Each processed page is persisted before the next is read.
     ///
     /// One at a time with [`Self::sync_key_exchanges`] and with itself: each waits for the
-    /// other to finish.
+    /// other to finish, and nothing runs between the two reads.
     pub async fn sync_private_contact_requests_v2<C>(
         &self,
         crypto: &C,
@@ -205,9 +228,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .await
     }
 
-    /// [`Self::sync_private_contact_requests_v2`] over `source`, holding the wallet's key
-    /// exchange reads for its whole run, as the key exchange sync does. A failed or dropped read
-    /// releases them.
+    /// [`Self::sync_private_contact_requests_v2`] over `source` and `exchange_source`, holding
+    /// the wallet's key exchange reads for its whole run, as the key exchange sync does. A failed
+    /// or dropped read releases them.
     pub(crate) async fn sync_private_contact_requests_v2_from<C>(
         &self,
         source: &dyn PrivateContactRequestV2Source,
@@ -218,8 +241,31 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
         let _reads = self.core.generation().lock_key_exchange_reads().await;
-        self.sync_private_contact_requests_v2_unlocked(source, exchange_source, crypto)
-            .await
+        let exchanges = self
+            .sync_key_exchanges_unlocked(exchange_source, crypto)
+            .await;
+        // Also when that failed: the requests up to the height the exchanges were read to before
+        // do not wait for it
+        let read = self
+            .sync_private_contact_requests_v2_unlocked(source, exchange_source, crypto)
+            .await;
+        let tracked = self.track_requests_received_through_key_exchanges().await;
+        let exchanges = exchanges?;
+        let mut report = read?;
+        report.wrapping_key_unavailable |= exchanges.wrapping_key_unavailable;
+        let KeyExchangeContacts {
+            requests,
+            unpersisted_identities,
+            identities_replaced,
+        } = tracked?;
+        report.contact_requests = requests;
+        report.unpersisted_identities = unpersisted_identities;
+        for replaced in identities_replaced {
+            if !report.identities_replaced.contains(&replaced) {
+                report.identities_replaced.push(replaced);
+            }
+        }
+        Ok(report)
     }
 
     async fn sync_private_contact_requests_v2_unlocked<C>(
@@ -554,6 +600,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 position = page_end;
             }
         }
+        // Also one replaced while the last page was read
+        let read_for: Vec<(Identifier, BookIncarnation)> = readers
+            .iter()
+            .map(|reader| (reader.owner_id, reader.book.clone()))
+            .collect();
+        report.identities_replaced = self.books_gone(&read_for).await?.into_iter().collect();
         Ok(report)
     }
 }
@@ -655,4 +707,4 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
 
 #[cfg(test)]
 #[path = "private_contact_requests_v2_tests.rs"]
-mod tests;
+pub(crate) mod tests;

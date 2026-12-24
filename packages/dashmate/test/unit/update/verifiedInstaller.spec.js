@@ -8,7 +8,6 @@ import http from 'node:http';
 import https from 'node:https';
 import lockfile from 'proper-lockfile';
 import semver from 'semver';
-import { DASHMATE_VERSION } from '../../../src/constants.js';
 import { withPackageLock } from '../../../src/commands/package-upgrade.js';
 import resolveUpdateCandidate from '../../../src/update/resolveUpdateCandidate.js';
 import { parseManifest } from '../../../src/update/release/manifest.js';
@@ -192,8 +191,10 @@ describe('verified installer', () => {
 });
 
 describe('verified package transaction', () => {
-  const current = `${DASHMATE_VERSION}-1`;
-  const next = semver.inc(DASHMATE_VERSION, 'patch');
+  // A final release, whatever the package version is: only an explicit request installs a prerelease.
+  const dashmateVersion = '5.2.0';
+  const current = `${dashmateVersion}-1`;
+  const next = semver.inc(dashmateVersion, 'patch');
   const bytes = Buffer.from('verified package payload');
   const digest = createHash('sha256').update(bytes).digest('hex');
   let directory;
@@ -207,7 +208,7 @@ describe('verified package transaction', () => {
   let refresh;
   let debHash;
   let source;
-  const manual = { mode: 'manual', approvedMajor: semver.major(DASHMATE_VERSION), assertLock() {} };
+  const manual = { mode: 'manual', approvedMajor: semver.major(dashmateVersion), assertLock() {} };
 
   beforeEach(() => {
     directory = fs.mkdtempSync(path.join(os.tmpdir(), 'verified-installer-'));
@@ -222,6 +223,7 @@ describe('verified package transaction', () => {
     manifestName = undefined;
     calls = [];
     services = {
+      dashmateVersion,
       stateDir: directory,
       transaction: async (bin, args, { onSpawn }) => {
         if (args[0] !== '--audit') {
@@ -317,13 +319,13 @@ describe('verified package transaction', () => {
     const candidate = {
       state: 'update-available', installableVersion: version, packageVersion, details: { newerOutsidePolicy: '8.0.0' },
     };
-    assert.equal(previewPackage(candidate, 'patch', file).outcome, 'soaking');
+    assert.equal(previewPackage(candidate, 'patch', file, dashmateVersion).outcome, 'soaking');
     assert.ok(!fs.existsSync(file));
     const seen = { version, packageVersion, firstSeenAt: Date.now() - 7 * 3600000, lastSeenAt: Date.now() };
     const content = JSON.stringify({ seen: { [digest]: seen } });
     fs.writeFileSync(file, content);
-    assert.equal(previewPackage(candidate, 'patch', file).outcome, 'update-available');
-    const preview = previewPackage(candidate, 'minor', file);
+    assert.equal(previewPackage(candidate, 'patch', file, dashmateVersion).outcome, 'update-available');
+    const preview = previewPackage(candidate, 'minor', file, dashmateVersion);
     assert.equal(preview.outcome, 'soaking');
     assert.equal(preview.newerOutsidePolicy, '8.0.0');
     assert.equal(fs.readFileSync(file, 'utf8'), content);
@@ -335,8 +337,8 @@ describe('verified package transaction', () => {
     const expired = { version, packageVersion, firstSeenAt: weekAgo, lastSeenAt: weekAgo };
     const content = JSON.stringify({ seen: { [digest]: expired } });
     fs.writeFileSync(file, content);
-    assert.equal(previewPackage({ state: 'update-available', installableVersion: version, packageVersion }, 'patch', file).outcome, 'soaking');
-    assert.equal(previewPackage({ state: 'up-to-date' }, 'patch', file).outcome, 'up-to-date');
+    assert.equal(previewPackage({ state: 'update-available', installableVersion: version, packageVersion }, 'patch', file, dashmateVersion).outcome, 'soaking');
+    assert.equal(previewPackage({ state: 'up-to-date' }, 'patch', file, dashmateVersion).outcome, 'up-to-date');
     assert.equal(fs.readFileSync(file, 'utf8'), content);
   });
 
@@ -346,15 +348,15 @@ describe('verified package transaction', () => {
     const now = Date.now();
     const observation = { version, packageVersion, firstSeenAt: now - 7 * 3600000, lastSeenAt: now };
     fs.writeFileSync(file, JSON.stringify({ seen: { [digest]: observation } }));
-    assert.equal(previewPackage(candidate, 'patch', file).outcome, 'up-to-date');
+    assert.equal(previewPackage(candidate, 'patch', file, dashmateVersion).outcome, 'up-to-date');
     observation.firstSeenAt = now - 49 * 3600000;
     const content = JSON.stringify({ seen: { [digest]: observation } });
     fs.writeFileSync(file, content);
-    const preview = previewPackage(candidate, 'patch', file);
+    const preview = previewPackage(candidate, 'patch', file, dashmateVersion);
     assert.equal(preview.outcome, 'update-available');
     assert.ok(preview.message.includes(version));
     assert.equal(preview.newerOutsidePolicy, '9.0.0');
-    assert.equal(previewPackage(candidate, 'minor', file).outcome, 'soaking');
+    assert.equal(previewPackage(candidate, 'minor', file, dashmateVersion).outcome, 'soaking');
     assert.equal(fs.readFileSync(file, 'utf8'), content);
   });
 
@@ -1003,8 +1005,8 @@ describe('verified package transaction', () => {
     });
 
     it('should retry a package rebuild from GitHub when the apt pool fails', async () => {
-      version = DASHMATE_VERSION;
-      packageVersion = `${DASHMATE_VERSION}-2`;
+      version = dashmateVersion;
+      packageVersion = `${dashmateVersion}-2`;
       services.resolve = async () => ({
         state: 'update-available', reason: 'package-rebuild-available', installableVersion: version, packageVersion,
       });

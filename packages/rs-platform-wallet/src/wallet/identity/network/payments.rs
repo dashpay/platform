@@ -23,6 +23,7 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::{DurableCursor, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
 use crate::wallet::core::funds_awaiting_finality;
+use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
 use crate::wallet::ledger::{WalletLedger, WalletWrite};
 use crate::wallet::persister::NotDurable;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
@@ -995,6 +996,29 @@ enum ContactAddressClaim {
     Reserved,
 }
 
+/// Refuses a Core payment to a contact whose newest request came through a key exchange: it gives
+/// no Core address that can be paid yet, and the account of the request it replaced, where the
+/// wallet still holds one, is no longer where the contact asks to be paid.
+pub(super) fn refuse_contact_without_core_address(
+    info: &PlatformWalletInfo,
+    from_identity_id: &Identifier,
+    to_contact_id: &Identifier,
+) -> WalletResult<()> {
+    let replaced = info
+        .identity_manager
+        .managed_identity(from_identity_id)
+        .and_then(|managed| managed.dashpay().incoming_request(to_contact_id))
+        .is_some_and(ContactRequest::came_through_key_exchange);
+    if replaced {
+        return Err(PlatformWalletError::InvalidIdentityData(format!(
+            "Contact {to_contact_id} cannot be paid on the Core chain: their latest contact \
+             request came through a key exchange and gives no Core address that can be paid yet"
+        ))
+        .before_dispatch());
+    }
+    Ok(())
+}
+
 /// The account this wallet pays `to_contact_id` from `from_identity_id` into. Every caller reads it
 /// before a payment is built or sent, so its refusals are refused before dispatch (`NotSent`).
 pub(super) fn contact_external_account<'w>(
@@ -1014,6 +1038,7 @@ pub(super) fn contact_external_account<'w>(
         .before_dispatch()
     };
     let (wallet, info) = state.wallet_and_info_mut();
+    refuse_contact_without_core_address(info, from_identity_id, to_contact_id)?;
     let contact_xpub = wallet
         .accounts
         .dashpay_external_accounts

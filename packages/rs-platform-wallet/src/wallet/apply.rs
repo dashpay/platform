@@ -5,7 +5,7 @@ use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::Wallet;
 
 use crate::changeset::PlatformWalletChangeSet;
-use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
+use crate::wallet::asset_lock::tracked::TrackedAssetLock;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 
 /// Errors returned by [`PlatformWalletInfo::apply_changeset`] and the
@@ -248,7 +248,7 @@ impl PlatformWalletInfo {
                     ) {
                         continue;
                     }
-                    if existing.status == AssetLockStatus::DrainCompleted
+                    if existing.status.is_completion_receipt()
                         || (existing.status.is_consumed() && !entry.status.is_consumed())
                     {
                         existing.operation_id = entry.operation_id;

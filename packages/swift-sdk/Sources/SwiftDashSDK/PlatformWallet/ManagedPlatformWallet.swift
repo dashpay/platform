@@ -3505,15 +3505,7 @@ extension ManagedPlatformWallet {
             let result = platform_wallet_sync_contact_requests(handle, &array)
             try result.check()
             defer { platform_wallet_contact_request_handle_array_free(&array) }
-            guard let handles = array.handles, array.count > 0 else {
-                return []
-            }
-            var requests: [ContactRequest] = []
-            requests.reserveCapacity(Int(array.count))
-            for i in 0..<Int(array.count) {
-                requests.append(ContactRequest(handle: handles[i]))
-            }
-            return requests
+            return ContactRequest.owned(from: array)
         }.value
     }
 
@@ -4320,15 +4312,7 @@ extension ManagedPlatformWallet {
             }
             try result.check()
             defer { platform_wallet_contact_request_handle_array_free(&array) }
-            guard let handles = array.handles, array.count > 0 else {
-                return []
-            }
-            var requests: [ContactRequest] = []
-            requests.reserveCapacity(Int(array.count))
-            for i in 0..<Int(array.count) {
-                requests.append(ContactRequest(handle: handles[i]))
-            }
-            return requests
+            return ContactRequest.owned(from: array)
         }.value
     }
 

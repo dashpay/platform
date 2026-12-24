@@ -120,7 +120,7 @@ pub struct TrackedAssetLockSnapshot {
     /// `AssetLockFundingType` enum into a u8 lazily — see [`asset_lock_funding_type_to_u8`].
     pub lock_type: u8,
     /// 0=Built, 1=Broadcast, 2=InstantSendLocked, 3=ChainLocked,
-    /// 4=Consumed, 5=RecoveredFromChain, 6=DrainCompleted.
+    /// 4=Consumed, 5=RecoveredFromChain, 6=DrainCompleted, 7=Refunded.
     pub status: u8,
     pub registration_index: u32,
     pub instant_lock_present: bool,
@@ -860,6 +860,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     AssetLockStatus::ChainLocked => 3,
                     AssetLockStatus::Consumed => 4,
                     AssetLockStatus::DrainCompleted => 6,
+                    AssetLockStatus::Refunded => 7,
                     AssetLockStatus::RecoveredFromChain => 5,
                 };
                 let (instant_lock_present, chain_lock_height) = match &lock.proof {

@@ -189,10 +189,10 @@ pub enum PlatformWalletError {
     /// surface the failure and retry rather than reporting a success that didn't reach disk.
     Persistence(String),
 
-    /// An asset lock was built, and its outpoint handed to the caller, but its
-    /// row could not be made durable before the broadcast. The row's removal
-    /// then was, and its inputs were released: nothing was sent, nothing can
-    /// send it, and a new call is safe. Unlike [`Self::Persistence`], which
+    /// An asset lock was built, and its outpoint handed to the caller's build
+    /// observer if it passed one, but its row could not be made durable before
+    /// the broadcast. The row's removal then was, and its inputs were released:
+    /// nothing was sent, nothing can send it, and a new call is safe. Unlike [`Self::Persistence`], which
     /// leaves the outcome of a write open, this one is settled.
     ///
     /// `retryable` is whether the store's failure was transient. A new call
@@ -640,11 +640,13 @@ pub enum PlatformWalletError {
     /// recipients. Nothing was submitted or paid and the lock stays tracked.
     /// Resume it with the recorded recipients (see
     /// `PlatformAddressWallet::resume_platform_address_funding_to_recorded_recipients`).
+    /// Also a refund (`PlatformAddressWallet::refund_unpayable_external_funding`) of a payment
+    /// the network can still make, or one that names other recipients than the lock recorded.
     /// The FFI reports it with the same code as
     /// [`Self::AssetLockRecipientMismatch`].
     #[error(
-        "Asset lock {out_point} was built to pay recorded Platform addresses and cannot be \
-         resumed to pay anything else"
+        "Asset lock {out_point} was built to pay recorded Platform addresses: this request names \
+         other recipients, or asks for a refund while Platform can still credit them"
     )]
     AssetLockPlatformAddressRecipientMismatch {
         out_point: dashcore::OutPoint,

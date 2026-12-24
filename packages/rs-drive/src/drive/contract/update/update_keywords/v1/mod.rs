@@ -19,17 +19,20 @@ impl Drive {
     /// the documents in the Keyword Search contract for the contract keywords.
     ///
     /// v1 (protocol version 16) is v0, except that the deletes of the keywords the update
-    /// drops are built knowing the inserts of the ones it adds. All keyword documents of a
-    /// contract are referenced from one group tree, `byContractId/<contract id>`, and deleting
-    /// the last reference of a group deletes its trees with it. v0 builds its deletes without
-    /// the inserts, so the delete of a contract's only keyword takes the group the new keywords
-    /// go into, and v0 cannot replace that keyword. Here the delete sees that the batch writes
-    /// into the group, and leaves its trees.
+    /// drops are built knowing what else the update does to the group tree that references all
+    /// keyword documents of a contract, `byContractId/<contract id>`. Deleting the last
+    /// reference of a group deletes its trees with it, and v0 builds every delete as if it were
+    /// the only operation:
     ///
-    /// The deletes are still not told of each other. Knowing the inserts is enough when there
-    /// is one, and this way v1 builds the operations v0 builds, for the same fee, for every
-    /// update v0 can apply. That includes an empty `keywords`, which `update_contract` never
-    /// passes.
+    /// * With keywords in `keywords` the group stays. v0 cannot replace a contract's only
+    ///   keyword, because its delete takes the group the new ones go into. Here the deletes
+    ///   know the inserts, see that the batch writes into the group, and leave its trees. They
+    ///   are not told of each other, which would change nothing but their cost: every such
+    ///   update v0 can apply gets the operations v0 builds, for the same fee.
+    /// * With none the deletes empty the group. v0 leaves its trees behind when there are
+    ///   several, because each delete still sees the references of the others. Here each knows
+    ///   the ones before it, and the last takes the trees with it. `update_contract` asks for
+    ///   this from generation 4.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn update_contract_keywords_operations_v1(
         &self,
@@ -93,17 +96,23 @@ impl Drive {
         let mut operations: Vec<LowLevelDriveOperation> = vec![];
         for (kw, doc_id) in &existing {
             if !keywords.contains(kw) {
-                operations.extend(self.force_delete_document_for_contract_operations(
+                let known_operations = if keywords.is_empty() {
+                    &mut operations
+                } else {
+                    &mut insert_operations
+                };
+                let delete_operations = self.force_delete_document_for_contract_operations(
                     *doc_id,
                     &contract,
                     document_type,
                     block_info,
                     None,
-                    Some(&mut insert_operations),
+                    Some(known_operations),
                     estimated_costs_only_with_layer_info,
                     transaction,
                     platform_version,
-                )?);
+                )?;
+                operations.extend(delete_operations);
             }
         }
 
@@ -296,9 +305,41 @@ mod tests {
         }
     }
 
-    /// Every update generation 0 can apply leaves the same state for the same fee, and is
-    /// estimated the same. Both generations run under the latest protocol version, so nothing
-    /// but the keyword update differs.
+    /// Clearing the keywords leaves neither a document nor a group of the contract behind,
+    /// where generation 0 left the group of several, empty. A contract sharing one keeps its
+    /// own.
+    #[test]
+    fn should_leave_no_trees_behind_when_clearing_a_contracts_keywords() {
+        let platform_version = PlatformVersion::latest();
+        let keyword_sets: [&[&str]; 3] = [
+            &["alpha"],
+            &["alpha", "bravo"],
+            &["alpha", "bravo", "charlie", "delta"],
+        ];
+        for keywords in keyword_sets {
+            for neighbor_keywords in [None, Some(&["alpha"][..])] {
+                let drive = drive_with_keywords(keywords, platform_version);
+                let mut left: Vec<(Identifier, &[&str])> = vec![];
+                if let Some(neighbor_keywords) = neighbor_keywords {
+                    update(&drive, NEIGHBOR, neighbor_keywords, true, platform_version)
+                        .expect("add the neighbor's keyword");
+                    left.push((NEIGHBOR, neighbor_keywords));
+                }
+
+                let estimated = update(&drive, CONTRACT, &[], false, platform_version)
+                    .expect("the clearing is estimated");
+                let applied = update(&drive, CONTRACT, &[], true, platform_version)
+                    .expect("the clearing is applied");
+
+                assert_estimate_covers(&estimated, &applied);
+                assert_index_holds_exactly(&drive, &left, platform_version);
+            }
+        }
+    }
+
+    /// Every update generation 0 can apply that leaves the contract a keyword leaves the same
+    /// state for the same fee, and is estimated the same. Both generations run under the latest
+    /// protocol version, so nothing but the keyword update differs.
     #[test]
     fn should_write_and_charge_what_generation_0_does_for_updates_it_can_apply() {
         let latest = PlatformVersion::latest();
@@ -309,17 +350,15 @@ mod tests {
             .contract
             .update
             .update_keywords = 0;
-        let updates: [Update; 8] = [
+        let updates: [Update; 7] = [
             (&["alpha"], &["alpha", "bravo"]),
             (&["alpha", "bravo"], &["alpha", "bravo"]),
             (&["alpha", "bravo"], &["alpha"]),
             (&["alpha", "bravo"], &["charlie"]),
             (&["alpha", "bravo"], &["charlie", "delta"]),
             (&["alpha", "bravo", "charlie"], &["bravo", "delta"]),
-            // No contract update asks for these two: one that lists no keywords skips the
-            // keyword update
+            // A single delete empties the group alone, which generation 0 does as well
             (&["alpha"], &[]),
-            (&["alpha", "bravo"], &[]),
         ];
         for (before, after) in updates {
             let run = |platform_version: &PlatformVersion| {

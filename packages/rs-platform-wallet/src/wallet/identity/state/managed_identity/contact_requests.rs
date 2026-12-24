@@ -43,8 +43,17 @@ pub(crate) fn predates(candidate: &ContactRequest, tracked: &ContactRequest) -> 
     freshness(candidate) < freshness(tracked)
 }
 
-pub(crate) fn freshness(request: &ContactRequest) -> (u32, u64, u32) {
+/// What orders two requests of one sender to one recipient, the newer one greater. A request
+/// through a key exchange is newer than one of DashPay's older types, whatever version its
+/// account reference carries: the protocol version that brings it closes those types. Two of
+/// them are ordered by their blocks' times alone, which the chain sets; the wallet orders those
+/// of one block by their entries (`key_exchange_contacts`).
+pub(crate) fn freshness(request: &ContactRequest) -> (bool, u32, u64, u32) {
+    if request.came_through_key_exchange() {
+        return (true, 0, request.created_at, 0);
+    }
     (
+        false,
         account_reference_version(request.account_reference),
         request.created_at,
         request.account_reference,
@@ -586,6 +595,120 @@ impl ManagedIdentity {
             };
 
         Ok(rekeyed_established)
+    }
+
+    /// Tracks `request`, which its sender wrote to this identity through a key exchange, with what
+    /// it carries: the sender's account label and shielded address. It becomes a pending request,
+    /// completes a contact when this identity already sent its sender one, or replaces the request
+    /// tracked for its sender, unless that one is newer ([`predates`]). A request already tracked
+    /// is brought up to date: a contact completed since it came takes its label and address.
+    ///
+    /// All of it is one changeset, stored before anything changes here: after an `Err` the
+    /// identity still holds the request, label and address it held, and the next call stores them.
+    ///
+    /// The Core account built from a request it replaces stays, for the payments made from it: no
+    /// payment uses it any more (`contact_external_account`).
+    ///
+    /// Returns whether `request` is newly tracked.
+    pub(crate) fn track_request_through_key_exchange(
+        &mut self,
+        request: ContactRequest,
+        account_label: Option<String>,
+        shielded_address: Option<[u8; 43]>,
+        persister: &WalletPersister,
+    ) -> Result<bool, crate::changeset::PersistenceError> {
+        let owner_id = self.id();
+        let sender_id = request.sender_id;
+        let tracked = self.dashpay.incoming_request(&sender_id);
+        if self.is_sender_ignored(&sender_id)
+            || tracked.is_some_and(|tracked| predates(&request, tracked))
+        {
+            return Ok(false);
+        }
+        let newly_tracked = tracked != Some(&request);
+
+        let existing = self.dashpay.established_contacts.get(&sender_id);
+        let contact = match (existing, self.dashpay.sent_contact_requests.get(&sender_id)) {
+            (Some(existing), _) => {
+                let mut contact = existing.clone();
+                if newly_tracked {
+                    contact.incoming_request = request.clone();
+                    contact.payment_channel_broken = false;
+                    contact.external_account_reference = None;
+                }
+                Some(contact)
+            }
+            (None, Some(sent)) => Some(EstablishedContact::new(
+                sender_id,
+                sent.clone(),
+                request.clone(),
+            )),
+            (None, None) => None,
+        }
+        .map(|mut contact| {
+            contact.contact_account_label = account_label;
+            contact.contact_shielded_address = shielded_address;
+            contact
+        });
+        let contact_changed = contact.as_ref() != existing;
+        let address_changed = self.dashpay.private_shielded_address(&sender_id) != shielded_address;
+
+        let mut cs = ContactChangeSet::default();
+        match &contact {
+            Some(contact) if contact_changed => {
+                cs.established.insert(
+                    SentContactRequestKey {
+                        owner_id,
+                        recipient_id: sender_id,
+                    },
+                    contact.clone(),
+                );
+            }
+            None if newly_tracked => {
+                cs.incoming_requests.insert(
+                    ReceivedContactRequestKey {
+                        owner_id,
+                        sender_id,
+                    },
+                    ContactRequestEntry {
+                        request: request.clone(),
+                    },
+                );
+            }
+            _ => {}
+        }
+        if address_changed && persister.persists_private_contact_scan_state() {
+            let key = (owner_id, sender_id);
+            match shielded_address {
+                Some(address) => {
+                    cs.private_shielded_addresses.insert(key, address);
+                }
+                None => {
+                    cs.removed_private_shielded_addresses.insert(key);
+                }
+            }
+        }
+        if cs != ContactChangeSet::default() {
+            persister.store(cs.into())?;
+        }
+
+        match contact {
+            Some(contact) => {
+                self.dashpay.sent_contact_requests.remove(&sender_id);
+                self.dashpay.incoming_contact_requests.remove(&sender_id);
+                self.dashpay.established_contacts.insert(sender_id, contact);
+            }
+            None => {
+                self.dashpay
+                    .incoming_contact_requests
+                    .insert(sender_id, request);
+            }
+        }
+        match shielded_address {
+            Some(address) => self.apply_private_shielded_address(sender_id, address),
+            None => self.apply_removed_private_shielded_address(&sender_id),
+        }
+        Ok(newly_tracked)
     }
 
     /// Remove an incoming contact request.

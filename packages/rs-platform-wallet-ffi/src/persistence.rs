@@ -8508,6 +8508,7 @@ pub(crate) fn status_from_u8(b: u8) -> Result<platform_wallet::AssetLockStatus, 
         4 => AssetLockStatus::Consumed,
         5 => AssetLockStatus::RecoveredFromChain,
         6 => AssetLockStatus::DrainCompleted,
+        7 => AssetLockStatus::Refunded,
         other => {
             return Err(PersistenceError::backend(format!(
                 "tracked asset lock: unknown status discriminant {}",
@@ -15108,16 +15109,20 @@ mod tests {
     }
 
     #[test]
-    fn should_restore_proven_drain_completion_discriminant() {
+    fn should_restore_the_completion_receipt_discriminants() {
         assert_eq!(
             status_from_u8(6).unwrap(),
             platform_wallet::AssetLockStatus::DrainCompleted
         );
         assert_eq!(
+            status_from_u8(7).unwrap(),
+            platform_wallet::AssetLockStatus::Refunded
+        );
+        assert_eq!(
             status_from_u8(4).unwrap(),
             platform_wallet::AssetLockStatus::Consumed
         );
-        assert!(status_from_u8(7).is_err());
+        assert!(status_from_u8(8).is_err());
     }
 
     #[test]
@@ -17555,6 +17560,8 @@ mod tests {
 
         let sent_req = ContactRequest::new(owner, sent_c, 3, 4, 11, vec![1u8; 96], 100, 1000);
         let in_req = ContactRequest::new(in_c, owner, 5, 6, 22, vec![2u8; 96], 101, 1001);
+        let exchange_c = Identifier::from([0xA4; 32]);
+        let exchange_req = ContactRequest::new(exchange_c, owner, 0, 0, 55, Vec::new(), 0, 1004);
         let mut estab_out = ContactRequest::new(owner, estab_c, 7, 8, 33, vec![3u8; 96], 102, 1002);
         estab_out.auto_accept_proof = Some(vec![9u8; 40]);
         let mut estab_in = ContactRequest::new(estab_c, owner, 9, 10, 44, vec![4u8; 96], 103, 1003);
@@ -17572,6 +17579,11 @@ mod tests {
         let mut rows = vec![
             ContactRequestFFI::from_outgoing(owner.to_buffer(), sent_c.to_buffer(), &sent_req),
             ContactRequestFFI::from_incoming(owner.to_buffer(), in_c.to_buffer(), &in_req),
+            ContactRequestFFI::from_incoming(
+                owner.to_buffer(),
+                exchange_c.to_buffer(),
+                &exchange_req,
+            ),
             ContactRequestFFI::from_established_outgoing(
                 owner.to_buffer(),
                 estab_c.to_buffer(),
@@ -17634,6 +17646,16 @@ mod tests {
             ),
             (5, 6, 22)
         );
+
+        // A host hands an empty key back as none; the wallet still tells the request by it
+        assert_eq!(
+            managed
+                .dashpay()
+                .incoming_contact_requests()
+                .get(&exchange_c),
+            Some(&exchange_req)
+        );
+        assert!(exchange_req.came_through_key_exchange());
 
         let e = managed
             .dashpay()

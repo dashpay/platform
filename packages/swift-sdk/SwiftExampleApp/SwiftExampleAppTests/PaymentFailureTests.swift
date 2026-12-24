@@ -539,6 +539,51 @@ final class PaymentFailureTests: XCTestCase {
         return PlatformWalletError.walletOperation("refused", payment: payment)
     }
 
+    /// A resume on a slot whose registration may have left runs nothing, so
+    /// the form must be able to say why before it submits: the hold names the
+    /// slot and the release, and is gone after it.
+    @MainActor
+    func testRegistrationHoldSaysWhyAResumeDoesNotStart() async throws {
+        let coordinator = RegistrationCoordinator()
+        let walletId = Data(repeating: 0xA5, count: 32)
+        XCTAssertNil(coordinator.holdAgainst(walletId: walletId, identityIndex: 8, resuming: Self.held))
+        let controller = coordinator.startRegistration(walletId: walletId, identityIndex: 8) {
+            throw PlatformWalletError.walletOperation("lost", payment: .maybeSent)
+        }
+        try await Self.waitUntil { if case .failed = controller.phase { return true }; return false }
+
+        let hold = try XCTUnwrap(
+            coordinator.holdAgainst(walletId: walletId, identityIndex: 8, resuming: Self.held)
+        )
+        XCTAssertTrue(hold.message.contains("slot #8"), hold.message)
+        XCTAssertTrue(hold.message.contains("release the earlier registration"), hold.message)
+        XCTAssertTrue(hold.message.contains("lost"), hold.message)
+        XCTAssertNil(coordinator.holdAgainst(walletId: walletId, identityIndex: 9, resuming: Self.held))
+
+        XCTAssertTrue(coordinator.release(walletId: walletId, identityIndex: 8))
+        XCTAssertNil(coordinator.holdAgainst(walletId: walletId, identityIndex: 8, resuming: Self.held))
+    }
+
+    /// A slot that holds a lock names it to any other resume and lets its
+    /// own through.
+    @MainActor
+    func testRegistrationHoldNamesTheLockToResume() async throws {
+        let coordinator = RegistrationCoordinator()
+        let walletId = Data(repeating: 0xA6, count: 32)
+        let lockHeld = Self.lockHeld
+        let controller = coordinator.startRegistration(walletId: walletId, identityIndex: 8) {
+            throw PlatformWalletError.walletOperation("proof wait timed out", payment: lockHeld)
+        }
+        try await Self.waitUntil { if case .failed = controller.phase { return true }; return false }
+
+        let hold = try XCTUnwrap(
+            coordinator.holdAgainst(walletId: walletId, identityIndex: 8, resuming: Self.other)
+        )
+        XCTAssertTrue(hold.message.contains(Self.held.outPointHex), hold.message)
+        XCTAssertFalse(hold.message.contains("release"), hold.message)
+        XCTAssertNil(coordinator.holdAgainst(walletId: walletId, identityIndex: 8, resuming: Self.held))
+    }
+
     /// A registration holding a lock restarts only through that lock's
     /// resume; a fresh registration on the slot does not run.
     @MainActor

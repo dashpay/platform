@@ -505,41 +505,43 @@ fn should_keep_consumed_asset_locks_terminal_when_applying_stale_snapshots() {
 }
 
 #[test]
-fn should_preserve_proven_drain_completion_over_generic_consumption_and_removal() {
-    let mut wallet = build_test_wallet();
-    let mut info = empty_info(&wallet);
-    for status in [
-        AssetLockStatus::Consumed,
-        AssetLockStatus::DrainCompleted,
-        AssetLockStatus::Consumed,
-        AssetLockStatus::Broadcast,
-    ] {
-        apply_recovery_asset_lock(
-            &mut info,
-            &mut wallet,
-            recovery_asset_lock(status.clone(), Some([42; 16])),
-        );
-        if status == AssetLockStatus::DrainCompleted {
-            assert_eq!(
-                info.tracked_asset_locks[&OutPoint::default()].status,
-                status
+fn should_preserve_a_completion_receipt_over_generic_consumption_and_removal() {
+    for receipt in [AssetLockStatus::DrainCompleted, AssetLockStatus::Refunded] {
+        let mut wallet = build_test_wallet();
+        let mut info = empty_info(&wallet);
+        for status in [
+            AssetLockStatus::Consumed,
+            receipt.clone(),
+            AssetLockStatus::Consumed,
+            AssetLockStatus::Broadcast,
+        ] {
+            apply_recovery_asset_lock(
+                &mut info,
+                &mut wallet,
+                recovery_asset_lock(status.clone(), Some([42; 16])),
             );
+            if status == receipt {
+                assert_eq!(
+                    info.tracked_asset_locks[&OutPoint::default()].status,
+                    status
+                );
+            }
         }
+        let mut removed = AssetLockChangeSet::default();
+        removed.removed.insert(OutPoint::default());
+        info.apply_changeset(
+            &mut wallet,
+            PlatformWalletChangeSet {
+                asset_locks: Some(removed),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            info.tracked_asset_locks[&OutPoint::default()].status,
+            receipt
+        );
     }
-    let mut removed = AssetLockChangeSet::default();
-    removed.removed.insert(OutPoint::default());
-    info.apply_changeset(
-        &mut wallet,
-        PlatformWalletChangeSet {
-            asset_locks: Some(removed),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        info.tracked_asset_locks[&OutPoint::default()].status,
-        AssetLockStatus::DrainCompleted
-    );
 }
 
 #[test]

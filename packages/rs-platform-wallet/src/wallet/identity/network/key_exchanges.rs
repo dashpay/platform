@@ -498,7 +498,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         self.sync_key_exchanges_unlocked(source, crypto).await
     }
 
-    async fn sync_key_exchanges_unlocked<C>(
+    /// The key exchange sync itself, for a caller that holds the wallet's key exchange reads
+    /// (`lock_key_exchange_reads`).
+    pub(super) async fn sync_key_exchanges_unlocked<C>(
         &self,
         source: &dyn KeyExchangeSource,
         crypto: &C,

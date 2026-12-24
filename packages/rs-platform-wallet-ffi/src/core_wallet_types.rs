@@ -1088,7 +1088,7 @@ pub struct TrackedAssetLockEntryFFI {
     pub lock_type: u8,
     /// 0=Built, 1=Broadcast, 2=InstantSendLocked, 3=ChainLocked,
     /// 4=Consumed, 5=RecoveredFromChain (final on Core, Platform-side use
-    /// unknown), 6=DrainCompleted.
+    /// unknown), 6=DrainCompleted, 7=Refunded.
     pub status: u8,
     pub registration_index: u32,
     pub instant_lock_present: bool,
