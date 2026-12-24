@@ -61,6 +61,48 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
     }
 
     /**
+     * `identityRegistration.provisionNewIdentity(walletHandle, mnemonicResolverHandle, withClassicalDashPayKeys)`:
+     * the wallet picks and holds the slot and decides the keys. Then
+     * `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId)` for each key, as the
+     * Kotlin SDK asks its caller to, then `close()`, which zeroes the private keys.
+     */
+    override fun provisionNewIdentity(managerId: String?, walletId: String?, options: ReadableMap?, promise: Promise) =
+        calls.run(promise) {
+            val withPair = IdentityArgs.of(options, "options").bool("withClassicalDashPayKeys")
+            val entry = entry(managerId)
+            val walletBytes = walletIdBytes(walletId)
+            val wallet = entry.wallet(walletBytes)
+            entry.manager.identityRegistration
+                .provisionNewIdentity(wallet.handle, entry.manager.mnemonicResolverHandle, withPair)
+                .use { keys ->
+                    for (key in keys.keys) {
+                        entry.walletStorage.storePrivateKey(key.publicKeyHex, key.privateKey, ownerWalletId = walletBytes)
+                    }
+                    map(
+                        mapOf(
+                            "identityIndex" to keys.identityIndex,
+                            "keys" to keys.registrationRows().map(IdentitiesMarshal::identityKey),
+                            "takesClassicalDashPayKeys" to keys.takesClassicalDashPayKeys,
+                            "includesClassicalDashPayKeys" to keys.includesClassicalDashPayKeys,
+                            "fundingMinimumCredits" to Marshal.decimal(keys.fundingMinimumCredits),
+                        ),
+                    )
+                }
+        }
+
+    /** `identityRegistration.releaseProvisionedIdentitySlot(walletHandle, identityIndex)`. */
+    override fun releaseProvisionedIdentitySlot(
+        managerId: String?,
+        walletId: String?,
+        identityIndex: Double?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        val index = Marshal.count(identityIndex, "identityIndex")
+        val wallet = wallet(managerId, walletId)
+        manager(managerId).identityRegistration.releaseProvisionedIdentitySlot(wallet.handle, index)
+    }
+
+    /**
      * `identityRegistration.newIdentityKeys(walletHandle, mnemonicResolverHandle, identityIndex)`,
      * then `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId)` for each key,
      * as the Kotlin SDK asks its caller to, then `close()`, which zeroes the private keys.

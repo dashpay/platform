@@ -66,6 +66,46 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         }
     }
 
+    @objc(provisionNewIdentity:walletId:options:resolve:reject:)
+    public func provisionNewIdentity(
+        _ managerId: Any?, walletId: Any?, options: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let given = try Arguments.Object(options, "options")
+            return (
+                ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+                withPair: try given.bool("withClassicalDashPayKeys"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            // The wallet picks and holds the slot; the Swift SDK stores the
+            // private keys in the Keychain inside the call.
+            let provisioned = try await Self.lookUp(input.ids).wallet.provisionNewIdentity(
+                withClassicalDashPayKeys: input.withPair)
+            return [
+                "identityIndex": provisioned.identityIndex,
+                "keys": provisioned.keys.map(Marshal.identityKey),
+                "takesClassicalDashPayKeys": provisioned.takesClassicalDashPayKeys,
+                "includesClassicalDashPayKeys": provisioned.includesClassicalDashPayKeys,
+                "fundingMinimumCredits": DashSdkMarshal.decimal(provisioned.fundingMinimumCredits),
+            ] as [String: Any]
+        }
+    }
+
+    @objc(releaseProvisionedIdentitySlot:walletId:identityIndex:resolve:reject:)
+    public func releaseProvisionedIdentitySlot(
+        _ managerId: Any?, walletId: Any?, identityIndex: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            (ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+             index: try DashSdkArguments.number(identityIndex, "identityIndex"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            try await Self.lookUp(input.ids).wallet.releaseProvisionedIdentitySlot(input.index)
+        }
+    }
+
     @objc(prepareNewIdentityKeys:walletId:identityIndex:resolve:reject:)
     public func prepareNewIdentityKeys(
         _ managerId: Any?, walletId: Any?, identityIndex: Any?,

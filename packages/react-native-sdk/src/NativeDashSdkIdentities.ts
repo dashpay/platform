@@ -45,6 +45,15 @@ export type NativeNewIdentityKeySet = {
   fundingMinimumCredits: string | null;
 };
 
+/** Plain shape of `ProvisionedIdentity`. */
+export type NativeProvisionedIdentity = {
+  identityIndex: number;
+  keys: Array<NativeIdentityKey>;
+  takesClassicalDashPayKeys: boolean;
+  includesClassicalDashPayKeys: boolean;
+  fundingMinimumCredits: string;
+};
+
 /** Plain shape of `DerivedIdentityKey`. */
 export type NativeDerivedIdentityKey = {
   publicKey: string;
@@ -170,6 +179,16 @@ export interface Spec extends TurboModule {
     walletId: string,
     includeDashPayKeys: boolean | null,
   ): Promise<string>;
+  provisionNewIdentity(
+    managerId: string,
+    walletId: string,
+    options: CodegenTypes.UnsafeObject,
+  ): Promise<NativeProvisionedIdentity>;
+  releaseProvisionedIdentitySlot(
+    managerId: string,
+    walletId: string,
+    identityIndex: number | null,
+  ): Promise<boolean>;
   prepareNewIdentityKeys(
     managerId: string,
     walletId: string,
