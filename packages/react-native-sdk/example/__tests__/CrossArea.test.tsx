@@ -39,6 +39,7 @@ import {
   receivedFromContacts,
   unlockBanner,
 } from '../src/screens/dashpay/DashPayStatus';
+import * as inputs from '../src/inputs';
 import { base58OfHex } from '../src/screens/identities/format';
 import { identitiesStore } from '../src/screens/identities/state';
 import { topUpInputs } from '../src/screens/identities/topUpInputs';
@@ -276,6 +277,80 @@ describe('an identity created from the shielded pool', () => {
     ).toStrictEqual([4, 5]);
     // A creation was sent at slot 4: the app gives nothing back.
     expect(callsOf('releaseProvisionedIdentitySlot')).toHaveLength(0);
+  });
+
+  test('should leave the keys releasable when the app cannot build a creation\'s arguments', async () => {
+    provisions(4, false);
+    provisions(4, false);
+    nativeModule.releaseProvisionedIdentitySlot.mockResolvedValue(true);
+    const read = inputs.requiredNumberArg;
+    jest.spyOn(inputs, 'requiredNumberArg').mockImplementation(field => {
+      if (field === 'not a number') {
+        throw new Error('account is not a number');
+      }
+      return read(field);
+    });
+    await open('shieldedIdentityPool');
+    await press('prepareShieldedIdentityKeys-button');
+    await type('shieldedIdentityCreateFromPool-account-input', 'not a number');
+    await press('shieldedIdentityCreateFromPool-button');
+    expect(text('shieldedIdentityCreateFromPool-status')).toBe('error');
+    await press('prepareShieldedIdentityKeys-button');
+
+    // Nothing was sent at slot 4, so preparing again gives it back.
+    expect(callsOf('shieldedIdentityCreateFromPool')).toHaveLength(0);
+    expect(callsOf('releaseProvisionedIdentitySlot')).toStrictEqual([['m', W, 4]]);
+  });
+
+  test('should clear the keys of a creation that sent nothing, and give nothing back for them', async () => {
+    provisions(4, false);
+    await open('shieldedIdentityPool');
+    await press('prepareShieldedIdentityKeys-button');
+    nativeModule.shieldedIdentityCreateFromPool.mockRejectedValueOnce(
+      sdkError('notSent'),
+    );
+    await press('shieldedIdentityCreateFromPool-button');
+
+    // The wallet gave slot 4 back: the spent keys are gone from the form.
+    expect(inputValue('shieldedIdentityCreateFromPool-keys-input')).toBe('');
+    expect(
+      inputValue('shieldedIdentityCreateFromPool-identityIndex-input'),
+    ).toBe('');
+    await press('back-button');
+    expect(callsOf('releaseProvisionedIdentitySlot')).toHaveLength(0);
+  });
+
+  test('should keep only the last of overlapping preparations, give back the one it overtook, and give back the shown keys when the screen goes away', async () => {
+    let finishFirst: (value: unknown) => void = () => undefined;
+    nativeModule.provisionNewIdentity.mockReturnValueOnce(
+      new Promise(resolve => {
+        finishFirst = resolve;
+      }),
+    );
+    provisions(5, false);
+    nativeModule.releaseProvisionedIdentitySlot.mockResolvedValue(true);
+    await open('shieldedIdentityPool');
+    await press('prepareShieldedIdentityKeys-button');
+    await press('prepareShieldedIdentityKeys-button');
+    await settle(() =>
+      finishFirst({
+        identityIndex: 4,
+        keys: [key(0)],
+        takesClassicalDashPayKeys: false,
+        includesClassicalDashPayKeys: false,
+        fundingMinimumCredits: '210000',
+      }),
+    );
+
+    expect(callsOf('releaseProvisionedIdentitySlot')).toStrictEqual([['m', W, 4]]);
+    expect(
+      inputValue('shieldedIdentityCreateFromPool-identityIndex-input'),
+    ).toBe('5');
+    await press('back-button');
+    expect(callsOf('releaseProvisionedIdentitySlot')).toStrictEqual([
+      ['m', W, 4],
+      ['m', W, 5],
+    ]);
   });
 
   test('should give back the slot of keys no creation was sent at before preparing again, also after the slot was edited', async () => {

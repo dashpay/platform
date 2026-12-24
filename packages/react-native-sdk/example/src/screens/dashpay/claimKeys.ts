@@ -10,12 +10,15 @@
  * request.
  *
  * This file keeps the result with the manager and wallet it was made under;
- * it picks no slot and holds none. A screen's new preparation replaces its
- * keys: when no claim, reclaim or creation was sent with the replaced ones,
- * their slot is given back first (`releaseProvisionedIdentitySlot`), so the
- * new preparation can take it again and no slot is left unused. No private
- * key reaches JavaScript.
+ * it picks no slot and holds none. A slot nothing will be sent at is given
+ * back (`releaseProvisionedIdentitySlot`), so the next provisioning takes it
+ * again: when a screen's next preparation replaces its keys, when a press is
+ * overtaken by a later one, and when the screen goes away. Keys a claim,
+ * reclaim or creation was sent with are never given back: that flow ends the
+ * wallet's hold itself when nothing was sent. No private key reaches
+ * JavaScript.
  */
+import { useCallback, useEffect, useRef } from 'react';
 import {
   provisionNewIdentity,
   releaseProvisionedIdentitySlot,
@@ -24,7 +27,7 @@ import type { ProvisionedIdentity } from '@dashevo/react-native-sdk';
 
 /** What the prepare steps do, the part they share. */
 export const PREPARE_NOTE =
-  "This app's step, one package call: provisionNewIdentity. The wallet picks the next slot and holds it, decides the identity's keys and stores each private key. No private key reaches JavaScript.";
+  "This app's step, one package call: provisionNewIdentity. The wallet picks the lowest free slot and holds it, decides the identity's keys and stores each private key. No private key reaches JavaScript.";
 
 /** A provisioned identity, with the manager and wallet it was provisioned under. */
 export interface PreparedIdentityKeys extends ProvisionedIdentity {
@@ -32,47 +35,95 @@ export interface PreparedIdentityKeys extends ProvisionedIdentity {
   walletId: string;
 }
 
-/**
- * Keys whose slot this app no longer gives back: a claim, reclaim or creation
- * was sent with them (its flow ends the wallet's hold itself when nothing
- * was sent), or the slot was given back already (it may be another
- * provisioning's by now).
- */
-const settled = new WeakSet<PreparedIdentityKeys>();
+/** Keys a claim, reclaim or creation was sent with. */
+const sent = new WeakSet<PreparedIdentityKeys>();
 
-/** Marks the keys as sent: a claim, reclaim or creation at their slot starts now. */
+/** Keys whose slot was given back: it may be another provisioning's by now. */
+const givenBack = new WeakSet<PreparedIdentityKeys>();
+
+/**
+ * Marks the keys as sent: a claim, reclaim or creation at their slot starts
+ * now. Call it once the call's arguments are built, right before the call,
+ * so an argument this app cannot build leaves the keys unsent and their slot
+ * to give back.
+ */
 export function markSent(prepared: PreparedIdentityKeys): void {
-  settled.add(prepared);
+  sent.add(prepared);
+}
+
+/** Whether the slot of the keys was given back: they are not offered again. */
+export function wasGivenBack(prepared: PreparedIdentityKeys): boolean {
+  return givenBack.has(prepared);
 }
 
 /**
- * Gives back the slot of `replaced`, keys a new preparation replaces, when
- * nothing was sent with them; resolves whether it asked the wallet to.
+ * Gives back the slot of `prepared` when nothing was sent with them and it
+ * was not given back already; resolves whether it asked the wallet to.
  */
-export async function releaseUnsent(replaced: PreparedIdentityKeys | null): Promise<boolean> {
-  if (replaced === null || settled.has(replaced)) {
+export async function releaseUnsent(prepared: PreparedIdentityKeys | null): Promise<boolean> {
+  if (prepared === null || sent.has(prepared) || givenBack.has(prepared)) {
     return false;
   }
-  settled.add(replaced);
-  await releaseProvisionedIdentitySlot(replaced.managerId, replaced.walletId, replaced.identityIndex);
+  givenBack.add(prepared);
+  await releaseProvisionedIdentitySlot(prepared.managerId, prepared.walletId, prepared.identityIndex);
   return true;
 }
 
 /**
  * Provisions a new identity of the wallet, with the classical DashPay pair
- * when `withDashPayPair` and the network takes it, after giving back the
- * slot of the keys it replaces (`replacing`) if they were never sent.
+ * when `withDashPayPair` and the network takes it.
  */
 export async function prepareIdentityKeys(
   managerId: string,
   walletId: string,
-  options: { withDashPayPair: boolean; replacing: PreparedIdentityKeys | null },
+  options: { withDashPayPair: boolean },
 ): Promise<PreparedIdentityKeys> {
-  await releaseUnsent(options.replacing);
   const provisioned = await provisionNewIdentity(managerId, walletId, {
     withClassicalDashPayKeys: options.withDashPayPair,
   });
   return { ...provisioned, managerId, walletId };
+}
+
+/**
+ * The presses of one screen's prepare step. Each press gives back the slot
+ * of the screen's last keys when nothing was sent with them, then provisions
+ * anew. Only the last press's keys are kept: keys of an earlier press that
+ * ends after a later one started, and keys that arrive after the screen went
+ * away, have their slot given back at once (see {@link wasGivenBack}). When
+ * the screen goes away, the slot of its last unsent keys is given back too.
+ */
+export function usePrepareIdentityKeys(): (
+  managerId: string,
+  walletId: string,
+  options: { withDashPayPair: boolean },
+) => Promise<PreparedIdentityKeys> {
+  const presses = useRef(0);
+  const last = useRef<PreparedIdentityKeys | null>(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      const left = last.current;
+      last.current = null;
+      // Nothing is shown any more to report a failure on.
+      releaseUnsent(left).catch(() => undefined);
+    };
+  }, []);
+  return useCallback(async (managerId, walletId, options) => {
+    presses.current += 1;
+    const press = presses.current;
+    const replaced = last.current;
+    last.current = null;
+    await releaseUnsent(replaced);
+    const prepared = await prepareIdentityKeys(managerId, walletId, options);
+    if (mounted.current && press === presses.current) {
+      last.current = prepared;
+    } else {
+      await releaseUnsent(prepared);
+    }
+    return prepared;
+  }, []);
 }
 
 /** The prepared keys when they were prepared under the manager and wallet, else `null`. */

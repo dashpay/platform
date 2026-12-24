@@ -118,6 +118,31 @@ function bridgeRefusal(message: string) {
   });
 }
 
+/** The wallet's refusal of a claim or reclaim, with its delivery class. */
+function walletRefusal(delivery: PaymentDelivery, message = 'refused') {
+  return Object.assign(new Error(message), {
+    code: NATIVE_ERROR_CODE,
+    userInfo: {
+      domain: 'wallet',
+      code: 24,
+      consensusCode: null,
+      consensusKind: null,
+      delivery,
+      retryable: false,
+      message,
+    },
+  });
+}
+
+/** A promise and the function that resolves it, for a native call that stays in flight. */
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve: (value: T) => void = () => undefined;
+  const promise = new Promise<T>(settleWith => {
+    resolve = settleWith;
+  });
+  return { promise, resolve };
+}
+
 const BOB = '22'.repeat(32);
 const CAROL = '33'.repeat(32);
 const DAVE = '44'.repeat(32);
@@ -509,7 +534,7 @@ test('should give back the slot of keys no claim was sent with before preparing 
   expect(text('claim-keys-rows')).toContain('Prepared keys, slot 0,');
 });
 
-test('should give nothing back after a claim was sent with the keys, also when it sent nothing', async () => {
+test('should give nothing back after a claim was sent with the keys, also when the native module refused it', async () => {
   nativeModule.provisionNewIdentity
     .mockResolvedValueOnce(provisioned(2, false, false))
     .mockResolvedValueOnce(provisioned(2, false, false));
@@ -519,12 +544,126 @@ test('should give nothing back after a claim was sent with the keys, also when i
   await press('prepareClaimKeys-button');
   await press('claimInvitation-button');
   expect(text('claimInvitation-status')).toBe('error');
-  // The failed claim's keys stay, to try again; preparing again replaces them.
+  // A refusal without a delivery class keeps the keys, to try again; preparing
+  // again replaces them.
   expect(text('claim-keys-rows')).toContain('Prepared keys, slot 2,');
   await press('prepareClaimKeys-button');
 
   expect(nativeCalls().releaseProvisionedIdentitySlot).toBeUndefined();
   expect(nativeCalls().provisionNewIdentity).toHaveLength(2);
+});
+
+test('should drop the keys of a claim that sent nothing, as the wallet gave their slot back, and give nothing back for them', async () => {
+  nativeModule.provisionNewIdentity
+    .mockResolvedValueOnce(provisioned(2, false, false))
+    .mockResolvedValueOnce(provisioned(2, false, false));
+  nativeModule.claimInvitation.mockRejectedValueOnce(walletRefusal('notSent'));
+  await open('dashpay-claim-invitation');
+
+  await press('prepareClaimKeys-button');
+  await press('claimInvitation-button');
+  expect(text('claimInvitation-status')).toBe('error');
+  expect(allByTestId('claim-keys-row-0')).toHaveLength(0);
+  // The next claim has no keys to send: the screen prepares again first.
+  await press('claimInvitation-button');
+  await press('prepareClaimKeys-button');
+
+  expect(nativeCalls().claimInvitation[1][2]).toMatchObject({ identityIndex: undefined, keys: undefined });
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toBeUndefined();
+  expect(text('claim-keys-rows')).toContain('Prepared keys, slot 2,');
+});
+
+test('should keep the keys of a claim that may have been sent, and never give their slot back', async () => {
+  nativeModule.provisionNewIdentity
+    .mockResolvedValueOnce(provisioned(2, false, false))
+    .mockResolvedValueOnce(provisioned(3, false, false));
+  nativeModule.claimInvitation.mockRejectedValueOnce(walletRefusal('maybeSent'));
+  await open('dashpay-claim-invitation');
+
+  await press('prepareClaimKeys-button');
+  await press('claimInvitation-button');
+  expect(text('claim-keys-rows')).toContain('Prepared keys, slot 2,');
+  await press('prepareClaimKeys-button');
+  await press('back-button');
+
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toStrictEqual([['m', 'w', 3]]);
+});
+
+test('should drop the keys of a reclaim that sent nothing', async () => {
+  nativeModule.provisionNewIdentity.mockResolvedValueOnce(provisioned(6, true, false));
+  nativeModule.reclaimInvitationAsNewIdentity.mockRejectedValueOnce(walletRefusal('notSent'));
+  await open('dashpay-invitation', { outPointTxid: 'dc'.repeat(32), outPointVout: '1' });
+
+  await press('prepareReclaimKeys-button');
+  await press('reclaimInvitationAsNewIdentity-button');
+
+  expect(text('reclaimInvitationAsNewIdentity-status')).toBe('error');
+  expect(allByTestId('reclaim-keys-row-0')).toHaveLength(0);
+  await press('back-button');
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toBeUndefined();
+});
+
+test.each([
+  ['the earlier press ends first', ['first', 'second']],
+  ['the later press ends first', ['second', 'first']],
+] as const)(
+  'should keep only the last press of overlapping preparations and give back the slot of the one it overtook, when %s',
+  async (_order, ends) => {
+    const presses = { first: deferred<unknown>(), second: deferred<unknown>() };
+    nativeModule.provisionNewIdentity
+      .mockReturnValueOnce(presses.first.promise)
+      .mockReturnValueOnce(presses.second.promise);
+    nativeModule.releaseProvisionedIdentitySlot.mockResolvedValue(true);
+    const slots = { first: 4, second: 5 };
+    await open('dashpay-claim-invitation');
+
+    await press('prepareClaimKeys-button');
+    await press('prepareClaimKeys-button');
+    for (const which of ends) {
+      await settle(() => presses[which].resolve(provisioned(slots[which], false, false)));
+    }
+
+    expect(nativeCalls().releaseProvisionedIdentitySlot).toStrictEqual([['m', 'w', 4]]);
+    expect(text('claim-keys-rows')).toContain('Prepared keys, slot 5,');
+    await press('claimInvitation-button');
+    expect(nativeCalls().claimInvitation[0][2]).toMatchObject({ identityIndex: 5 });
+  },
+);
+
+test('should give back the slot of unsent keys when the screen goes away, and of keys that arrive after it went', async () => {
+  const late = deferred<unknown>();
+  nativeModule.provisionNewIdentity
+    .mockResolvedValueOnce(provisioned(4, false, false))
+    .mockReturnValueOnce(late.promise);
+  nativeModule.releaseProvisionedIdentitySlot.mockResolvedValue(true);
+
+  await open('dashpay-claim-invitation');
+  await press('prepareClaimKeys-button');
+  await press('back-button');
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toStrictEqual([['m', 'w', 4]]);
+
+  await open('dashpay-claim-invitation');
+  await press('prepareClaimKeys-button');
+  await press('back-button');
+  await settle(() => late.resolve(provisioned(4, false, false)));
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toStrictEqual([
+    ['m', 'w', 4],
+    ['m', 'w', 4],
+  ]);
+});
+
+test('should give nothing back when the screen goes away while a claim with its keys runs', async () => {
+  const claim = deferred<string>();
+  nativeModule.provisionNewIdentity.mockResolvedValueOnce(provisioned(4, false, false));
+  nativeModule.claimInvitation.mockReturnValueOnce(claim.promise);
+  await open('dashpay-claim-invitation');
+
+  await press('prepareClaimKeys-button');
+  await press('claimInvitation-button');
+  await press('back-button');
+  await settle(() => claim.resolve('66'.repeat(32)));
+
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toBeUndefined();
 });
 
 test('should drop the replaced keys and give their slot back only once when the new preparation fails', async () => {

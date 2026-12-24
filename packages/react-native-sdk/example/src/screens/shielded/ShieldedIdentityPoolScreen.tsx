@@ -13,11 +13,14 @@
  * identity's own keys, then the classical DashPay pair where the network
  * still takes it. It fills the slot and the keys below, which stay editable,
  * for the open manager and wallet only. Preparing again replaces them, and
- * gives their slot back first when no creation was sent at it. The pool fee
- * of a top-up is on the Prover and fees screen (`identityTopUpFromPool`).
+ * gives their slot back first when no creation was sent at it; so does
+ * leaving the screen. A creation that sent nothing (`notSent`) clears them,
+ * as the wallet gave their slot back already. The pool fee of a top-up is on
+ * the Prover and fees screen (`identityTopUpFromPool`).
  */
 import React, { useRef, useState } from 'react';
 import {
+  isDashSdkError,
   shieldedIdentityCreateFromPool,
   shieldedIdentityTopUpFromPool,
 } from '@dashevo/react-native-sdk';
@@ -27,7 +30,12 @@ import { Section, TextField } from '../../components/fields';
 import { jsonArg, requiredNumberArg } from '../../inputs';
 import { useScoped } from '../../scoped';
 import { useSession } from '../../session';
-import { PREPARE_NOTE, markSent, prepareIdentityKeys } from '../dashpay/claimKeys';
+import {
+  PREPARE_NOTE,
+  markSent,
+  usePrepareIdentityKeys,
+  wasGivenBack,
+} from '../dashpay/claimKeys';
 import type { PreparedIdentityKeys } from '../dashpay/claimKeys';
 import { SHIELDED_IDENTITY_DENOMINATIONS, shieldedIdentityKey } from './shieldedLogic';
 
@@ -55,6 +63,7 @@ export function ShieldedIdentityPoolScreen() {
   const { identityIndex, keys, prepared } = registration ?? NOTHING_PREPARED;
   const shownKeys = useRef(keys);
   shownKeys.current = keys;
+  const prepareKeys = usePrepareIdentityKeys();
   const [denomination, setDenomination] = useState('');
   const [fallbackAddress, setFallbackAddress] = useState('');
 
@@ -100,36 +109,45 @@ export function ShieldedIdentityPoolScreen() {
         run={() => {
           // The shown keys are replaced whatever this press gives.
           setRegistration(null);
-          return prepareIdentityKeys(managerId, walletId, {
-            withDashPayPair: true,
-            replacing: prepared,
-          });
+          return prepareKeys(managerId, walletId, { withDashPayPair: true });
         }}
-        onSuccess={next =>
-          setRegistration({
-            identityIndex: String(next.identityIndex),
-            keys: JSON.stringify(next.keys.map(shieldedIdentityKey)),
-            prepared: next,
-          })
-        }
+        onSuccess={next => {
+          // Keys a later press overtook had their slot given back.
+          if (!wasGivenBack(next)) {
+            setRegistration({
+              identityIndex: String(next.identityIndex),
+              keys: JSON.stringify(next.keys.map(shieldedIdentityKey)),
+              prepared: next,
+            });
+          }
+        }}
       />
       <Action
         call="shieldedIdentityCreateFromPool"
         note="Uses managerId and walletId. The new keys sign. Reads the stored mnemonic; proves for about 30 seconds. A maybeSent rejection may still execute: look for the identity before creating another. The wallet keeps holding the slot then, until the app restarts."
         run={() => {
-          const index = requiredNumberArg(identityIndex);
-          // A creation at the provisioned slot ends the hold itself when it
-          // sends nothing: the slot is never given back after it.
-          if (prepared !== null && index === prepared.identityIndex) {
-            markSent(prepared);
-          }
-          return shieldedIdentityCreateFromPool(managerId, {
+          const args = {
             walletId,
             account: requiredNumberArg(createAccount),
-            identityIndex: index,
+            identityIndex: requiredNumberArg(identityIndex),
             keys: jsonArg(keys) as ShieldedIdentityKey[],
             denomination,
             fallbackAddress,
+          };
+          // A creation at the provisioned slot ends the hold itself when it
+          // sends nothing: the slot is never given back after it. Marked
+          // only once the arguments are built.
+          if (prepared !== null && args.identityIndex === prepared.identityIndex) {
+            markSent(prepared);
+          }
+          const sentKeys = keys;
+          return shieldedIdentityCreateFromPool(managerId, args).catch((error: unknown) => {
+            // Nothing was sent: the wallet gave the slot back, so these keys
+            // are spent. Keys prepared again meanwhile are kept.
+            if (isDashSdkError(error) && error.delivery === 'notSent' && shownKeys.current === sentKeys) {
+              setRegistration(null);
+            }
+            throw error;
           });
         }}
         onSuccess={created => {
