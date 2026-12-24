@@ -1,3 +1,8 @@
+use crate::version::consensus_versions::{
+    ConsensusVersions, TENDERDASH_CONSENSUS_VERSION_WITH_BLOCK_SEEDS,
+};
+use crate::version::dpp_versions::dpp_contract_versions::v9::CONTRACT_VERSIONS_V9;
+use crate::version::dpp_versions::DPPVersion;
 use crate::version::drive_abci_versions::drive_abci_method_versions::v13::DRIVE_ABCI_METHOD_VERSIONS_V13;
 use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v12::DRIVE_VERSION_V12;
@@ -16,8 +21,8 @@ pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;
 /// Each change that needs this gate lands in its own follow-up, adds a numbered note here and
 /// names the table it bumps in `PLATFORM_V17` with a `// changed:` comment.
 ///
-/// 1. **Properties drawn at random, inactive**: `apply_generated_from` 1
-///    (`CONTRACT_VERSIONS_V8`, as at protocol version 16) parses the `generatedFrom` function
+/// 1. **Properties drawn at random**: `apply_generated_from` 1
+///    (`CONTRACT_VERSIONS_V9`, as at protocol version 16) parses the `generatedFrom` function
 ///    `sys.random.uniform`, which takes no parameters (an empty `params` list), on an integer
 ///    property of at most 64 bits declaring both a `minimum` and a `maximum` inside its type
 ///    and no `enum`, `const`, `exclusiveMinimum`, `exclusiveMaximum` or `multipleOf`: the
@@ -49,13 +54,12 @@ pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;
 ///    a schema naming it is refused at protocol versions 15 and 16 as before the function
 ///    existed.
 ///
-///    The function stays inactive: `random_generated_from` is `None` in every table, this
-///    version's `CONTRACT_VERSIONS_V8` included, so registration refuses it with
-///    `InvalidContractStructure` until block execution draws the values from the beacon
-///    Tenderdash delivers, which a later change wires and activates. The call sites this
-///    extended in place (the document create and replace transformers, the parser's read
-///    checks, the reference validation's referenced side, the create's prepay) are inert at
-///    every version, where no type declares such a function.
+///    Registration admits the function from this version: `random_generated_from` is `Some(0)`
+///    in `CONTRACT_VERSIONS_V9`, `None` in every earlier table. The call sites this extended in
+///    place (the document create and replace transformers, the parser's read checks, the
+///    reference validation's referenced side, the document check's stand-ins, the update rule
+///    of `generatedFrom`, the create's prepay) are inert at every earlier version, where no
+///    type declares such a function.
 ///
 /// 2. **Draws in the next block**: a block stores the documents it creates with values to draw,
 ///    with its block info and protocol version, in one item of `Misc`
@@ -73,13 +77,22 @@ pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;
 ///    hands the chain over to another quorum. For the latter the next quorum is decided before
 ///    the state transitions (`block_start.decide_validator_set_rotation` 0) and announced as
 ///    decided at the end of the block (`block_end.validator_set_update` 3), the decision being
-///    that of `validator_set_update` 2.
+///    that of `validator_set_update` 2. `tenderdash_consensus_version` is 4, the first under
+///    which blocks carry seeds.
 pub const PLATFORM_V17: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_17,
+    dpp: DPPVersion {
+        contract_versions: CONTRACT_VERSIONS_V9, // changed: random_generated_from 0 admits sys.random.uniform (note 1)
+        ..PLATFORM_V16.dpp
+    },
     drive: DRIVE_VERSION_V12, // changed: draw_random_document_properties Some(0) draws the sys.random properties of a block's documents and prices what their create prepays (note 1), and the pending random requests are stored, read and deleted (note 2)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V13, // changed: a block draws what the last one asked for, stores its own requests and decides the next quorum before its state transitions (note 2)
         ..PLATFORM_V16.drive_abci
+    },
+    consensus: ConsensusVersions {
+        tenderdash_consensus_version: TENDERDASH_CONSENSUS_VERSION_WITH_BLOCK_SEEDS, // changed: a block carries the seed of the last one when that one asked for random values (note 2)
+        ..PLATFORM_V16.consensus
     },
     fee_version: FEE_VERSION5, // changed: a create of a document drawing a value at random prepays the draw and the seed (note 1)
     system_limits: SYSTEM_LIMITS_V7, // changed: max_random_draw_work_per_block and max_random_draw_work_per_document bound the random draws a document and a block ask for (notes 1 and 2)

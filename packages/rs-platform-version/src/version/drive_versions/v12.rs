@@ -9,7 +9,7 @@ use crate::version::drive_versions::{
 /// * **Properties drawn at random** (protocol v17 note 1): `draw_random_document_properties`
 ///   0 fills the `sys.random` properties of the documents a block created from the block's
 ///   random beacon and prices what a create prepays for them; `None` in every earlier Drive
-///   version. Nothing calls it while `random_generated_from` refuses the function.
+///   version.
 /// * **Pending random requests** (protocol v17 note 2): `platform_system`'s
 ///   `store_pending_random_requests`, `fetch_pending_random_requests` and
 ///   `delete_pending_random_requests` 0 keep the documents a block created with values to draw,

@@ -212,19 +212,6 @@ mod tests {
     const OWNER: [u8; 32] = [42; 32];
     const CONTRACT_ID: [u8; 32] = [9; 32];
 
-    /// The latest platform version with `sys.random.uniform` admitted, which no protocol
-    /// version does until block execution draws the values.
-    fn drawing_platform_version() -> PlatformVersion {
-        let mut platform_version = PlatformVersion::latest().clone();
-        platform_version
-            .dpp
-            .contract_versions
-            .document_type_versions
-            .schema
-            .random_generated_from = Some(0);
-        platform_version
-    }
-
     /// A card whose `rarity` is drawn from 1 to 100, indexed by it when `indexed`.
     fn card_schema(indexed: bool) -> Value {
         let mut schema = platform_value!({
@@ -258,7 +245,7 @@ mod tests {
     /// document charged, and what `Drive::prepay_random_document_draw` prices for
     /// its document.
     fn state_validation_charges(document_type_name: &str) -> (Vec<FeeResult>, FeeResult) {
-        let platform_version = drawing_platform_version();
+        let platform_version = PlatformVersion::latest();
         let platform = TestPlatformBuilder::new()
             .build_with_mock_rpc()
             .set_initial_state_structure();
@@ -274,7 +261,7 @@ mod tests {
                 }
             }),
             true,
-            &platform_version,
+            platform_version,
         )
         .expect("the contract parses");
         platform
@@ -285,12 +272,12 @@ mod tests {
                 true,
                 None,
                 None,
-                &platform_version,
+                platform_version,
             )
             .expect("the contract is stored");
         let fetch_info: Arc<DataContractFetchInfo> = platform
             .drive
-            .get_contract_with_fetch_info(CONTRACT_ID, false, None, &platform_version)
+            .get_contract_with_fetch_info(CONTRACT_ID, false, None, platform_version)
             .expect("the contract reads back")
             .expect("the contract is stored");
 
@@ -314,7 +301,7 @@ mod tests {
                 &BlockInfo::default(),
                 0,
                 |_| Ok(fetch_info.clone()),
-                &platform_version,
+                platform_version,
             )
             .expect("the action builds");
         let BatchedTransitionAction::DocumentAction(DocumentTransitionAction::CreateAction(
@@ -331,7 +318,7 @@ mod tests {
             config: &platform.config,
         };
         let mut execution_context =
-            StateTransitionExecutionContext::default_for_platform_version(&platform_version)
+            StateTransitionExecutionContext::default_for_platform_version(platform_version)
                 .expect("an execution context");
         let validation = action
             .validate_state_v3(
@@ -341,7 +328,7 @@ mod tests {
                 &mut vec![],
                 &mut execution_context,
                 None,
-                &platform_version,
+                platform_version,
             )
             .expect("the state validation runs");
         assert!(validation.is_valid(), "{:?}", validation.errors);
@@ -357,7 +344,7 @@ mod tests {
         let document = Document::try_from_create_transition_action(
             &action,
             Identifier::from(OWNER),
-            &platform_version,
+            platform_version,
         )
         .expect("the document");
         let prepayment = platform
@@ -372,7 +359,7 @@ mod tests {
                     .expect("the type"),
                 &BlockInfo::default(),
                 None,
-                &platform_version,
+                platform_version,
             )
             .expect("the prepayment is priced");
         (charged, prepayment)

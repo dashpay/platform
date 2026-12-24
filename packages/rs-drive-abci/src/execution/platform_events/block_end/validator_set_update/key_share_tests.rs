@@ -1,5 +1,5 @@
-use crate::execution::platform_events::block_start::decide_validator_set_rotation::decide_validator_set_rotation;
 use crate::config::{PlatformConfig, PlatformTestConfig};
+use crate::execution::platform_events::block_start::decide_validator_set_rotation::decide_validator_set_rotation;
 use crate::execution::types::block_execution_context::v0::{
     BlockExecutionContextV0, BlockExecutionContextV0Getters, BlockExecutionContextV0OwnedGetters,
 };

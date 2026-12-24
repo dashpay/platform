@@ -121,4 +121,16 @@ pub(crate) mod json_convertible_tests {
         let recovered = TokenMintTransition::from_object(value).expect("from_object");
         assert_eq!(original, recovered);
     }
+
+    /// Only format version 0 exists: a mint of any later one does not decode.
+    #[test]
+    fn should_refuse_a_mint_of_format_version_1() {
+        let config = bincode::config::standard().with_big_endian();
+        let mut bytes = bincode::encode_to_vec(fixture(), config).expect("encodes");
+        let (decoded, _) =
+            bincode::decode_from_slice::<TokenMintTransition, _>(&bytes, config).expect("decodes");
+        assert_eq!(decoded, fixture());
+        bytes[0] = 1;
+        assert!(bincode::decode_from_slice::<TokenMintTransition, _>(&bytes, config).is_err());
+    }
 }

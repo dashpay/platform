@@ -3811,7 +3811,7 @@ fn apply_generated_from_v0(
 /// A property may also be generated with `sys.random.uniform`, which takes no parameters (an
 /// empty `params` list) and draws an integer from the property's `minimum` to its `maximum`,
 /// read into [`GeneratedFrom::range`] ([`uniform_range`]), where the platform version's
-/// `random_generated_from` admits it; `None`, in every table for now, refuses it.
+/// `random_generated_from` admits it, from protocol version 17.
 fn apply_generated_from_v1(
     inner_properties: &BTreeMap<String, &Value>,
     property_type: &DocumentPropertyType,

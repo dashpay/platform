@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// An integer property may also be declared
 /// `"generatedFrom": { "function": "sys.random.uniform", "params": [] }` where
-/// `random_generated_from` admits it (no protocol version yet): the
+/// `random_generated_from` admits it (from protocol version 17): the
 /// platform draws its value from the property's `minimum` to its `maximum`, which
 /// registration reads into [`GeneratedFrom::range`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

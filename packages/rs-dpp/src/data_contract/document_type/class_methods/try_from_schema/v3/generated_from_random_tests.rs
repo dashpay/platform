@@ -8,9 +8,7 @@
 //! (`regenerate_generated_properties`), and a proof verifier takes it from the proved document
 //! (`adopt_state_generated_properties`).
 //!
-//! No protocol version admits the function yet (`random_generated_from` is `None` in every
-//! table, until block execution draws the values), so these tests parse with the latest
-//! platform version with it admitted (`drawing_platform_version`).
+//! Protocol version 17 is the first to admit the function (`random_generated_from`).
 
 use super::refusal_test_support::{assert_refused, CONTRACT_ID};
 use super::typed_array_test_helpers::{
@@ -72,37 +70,25 @@ fn card_schema_with(key: &str, value: Value) -> Value {
     schema
 }
 
-/// The latest platform version with `sys.random.uniform` admitted.
-fn drawing_platform_version() -> PlatformVersion {
-    let mut platform_version = PlatformVersion::latest().clone();
-    platform_version
-        .dpp
-        .contract_versions
-        .document_type_versions
-        .schema
-        .random_generated_from = Some(0);
-    platform_version
-}
-
 fn parse(schema: Value) -> DocumentType {
-    parse_dispatched(schema, &drawing_platform_version(), true).expect("the schema parses")
+    parse_dispatched(schema, PlatformVersion::latest(), true).expect("the schema parses")
 }
 
 /// Both parses refuse the declaration: the validating one natively or with the parser's
 /// structure error, the one that skips the schema check with the parser's.
 fn expect_refused(schema: Value, needle: &str) {
-    let platform_version = drawing_platform_version();
+    let platform_version = PlatformVersion::latest();
     assert!(
-        parse_dispatched(schema.clone(), &platform_version, true).is_err(),
+        parse_dispatched(schema.clone(), platform_version, true).is_err(),
         "a validating parse refuses it ({needle})"
     );
-    expect_structure_error(parse_dispatched(schema, &platform_version, false), needle);
+    expect_structure_error(parse_dispatched(schema, platform_version, false), needle);
 }
 
 /// Registration refuses the declaration with the parser's structure error.
 fn expect_refused_at_registration(schema: Value, needle: &str) {
     expect_structure_error(
-        parse_dispatched(schema, &drawing_platform_version(), true),
+        parse_dispatched(schema, PlatformVersion::latest(), true),
         needle,
     );
 }
@@ -110,8 +96,8 @@ fn expect_refused_at_registration(schema: Value, needle: &str) {
 /// `schema` registered as a `card` of a contract whose owner moderates it, so the type may
 /// declare `moderatorAbilities`.
 fn parse_moderated(schema: Value) -> Result<DocumentType, ProtocolError> {
-    let platform_version = drawing_platform_version();
-    let config = DataContractConfig::default_for_version(&platform_version)
+    let platform_version = PlatformVersion::latest();
+    let config = DataContractConfig::default_for_version(platform_version)
         .expect("default config available")
         .with_moderation(Some(ContractModerationConfig {
             banlist: false,
@@ -130,7 +116,7 @@ fn parse_moderated(schema: Value) -> Result<DocumentType, ProtocolError> {
         &config,
         true,
         &mut vec![],
-        &platform_version,
+        platform_version,
     )
 }
 
@@ -138,8 +124,8 @@ fn parse_moderated(schema: Value) -> Result<DocumentType, ProtocolError> {
 fn parse_contract(
     types: Vec<(&str, Value)>,
 ) -> Result<BTreeMap<String, DocumentType>, ProtocolError> {
-    let platform_version = drawing_platform_version();
-    let config = DataContractConfig::default_for_version(&platform_version)
+    let platform_version = PlatformVersion::latest();
+    let config = DataContractConfig::default_for_version(platform_version)
         .expect("default config available");
     DocumentType::create_document_types_from_document_schemas(
         Identifier::new(CONTRACT_ID),
@@ -155,7 +141,7 @@ fn parse_contract(
         true,
         false,
         &mut vec![],
-        &platform_version,
+        platform_version,
     )
 }
 
@@ -232,13 +218,11 @@ fn should_parse_sys_random_uniform_onto_a_bounded_integer_property() {
 }
 
 #[test]
-fn should_refuse_sys_random_uniform_while_no_protocol_version_draws_the_values() {
-    // `random_generated_from` is `None` at every protocol version: nothing draws the values
-    // yet, so a document would wait for its value for good. The schema check does not know the name
-    // where the function is not admitted, as at the versions before it existed, so a
-    // validating parse refuses it as an unknown function; the parser alone refuses it as
-    // inactive
-    for protocol_version in [15, 16, PlatformVersion::latest().protocol_version] {
+fn should_refuse_sys_random_uniform_before_protocol_version_17() {
+    // The schema check does not know the name where the function is not admitted, as before it
+    // existed, so a validating parse refuses it as an unknown function; the parser alone
+    // refuses it as inactive
+    for protocol_version in [15, 16] {
         let platform_version = PlatformVersion::get(protocol_version).expect("a known version");
         let error =
             expect_json_schema_error(parse_dispatched(card_schema(), platform_version, true));
@@ -265,7 +249,7 @@ fn should_refuse_sys_random_uniform_without_its_empty_params() {
             "generatedFrom": { "function": UNIFORM },
             "position": 1
         })),
-        &drawing_platform_version(),
+        PlatformVersion::latest(),
         true,
     ));
     assert_eq!(error.keyword(), "required");
@@ -582,7 +566,7 @@ fn should_count_the_values_drawn_and_the_index_entries_they_move() {
 
 #[test]
 fn should_refuse_a_type_whose_documents_take_too_much_draw_work_only_at_registration() {
-    let platform_version = drawing_platform_version();
+    let platform_version = PlatformVersion::latest();
     let indices: Vec<Value> = (0..9)
         .map(|index| {
             platform_value!({
@@ -606,12 +590,12 @@ fn should_refuse_a_type_whose_documents_take_too_much_draw_work_only_at_registra
     }
     // Nine indexes of three properties: 1 + 9 * 4 units, over the 32 a document may take
     expect_structure_error(
-        parse_dispatched(schema.clone(), &platform_version, true),
+        parse_dispatched(schema.clone(), platform_version, true),
         "takes 37 units of work, over the maximum of 32",
     );
     // A type read back from state registered under the limit of its time
     assert_eq!(
-        parse_dispatched(schema, &platform_version, false)
+        parse_dispatched(schema, platform_version, false)
             .expect("the stored type reads back")
             .random_draw_work(),
         37
@@ -620,7 +604,7 @@ fn should_refuse_a_type_whose_documents_take_too_much_draw_work_only_at_registra
 
 #[test]
 fn should_freeze_the_range_and_the_properties_drawn_at_random_on_an_update() {
-    let platform_version = &drawing_platform_version();
+    let platform_version = PlatformVersion::latest();
     let update = |old: Value, new: Value| {
         let old = parse(old);
         let new = parse(new);
@@ -680,7 +664,7 @@ fn should_judge_a_pending_document_as_it_stands_once_drawn() {
 #[test]
 fn should_leave_the_value_to_the_platform_on_a_client() {
     let document_type = parse(card_schema());
-    let platform_version = &drawing_platform_version();
+    let platform_version = PlatformVersion::latest();
 
     // The transition builders remove it, whatever the document holds
     let mut properties = data(vec![

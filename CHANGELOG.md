@@ -313,8 +313,8 @@
   gains `rebuildAt(protocolVersion)` for it.
 
 - **dpp (Rust API):** `GeneratedFrom` gains a public `range: Option<RandomRange>` field, and
-  `SystemFunction` a `Random(RandomFunction)` variant, for `sys.random.uniform` (not active at
-  any protocol version yet). The typed definitions' own `SystemFunction` gains a
+  `SystemFunction` a `Random(RandomFunction)` variant, for `sys.random.uniform` (protocol
+  version 17). The typed definitions' own `SystemFunction` gains a
   `RandomUniform` name, which a contract's definitions may use from protocol version 17. This
   is a source change for Rust code whichever protocol version it runs: a `GeneratedFrom`
   literal sets `range: None` for every function but a random one, and an exhaustive match on

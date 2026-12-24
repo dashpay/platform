@@ -1166,6 +1166,7 @@ pub(crate) async fn continue_chain_for_strategy<'a>(
             block_id_hash: block_hash,
             signature,
             app_version,
+            seed_required: _,
         } = block_execution_outcome.unwrap();
 
         if let Some(params) = block_consensus_params {

@@ -549,14 +549,7 @@ fn should_refuse_a_signing_key_type_that_does_not_exist_at_the_version_priced() 
 
 #[test]
 fn should_refuse_the_cost_of_a_type_indexing_a_property_drawn_at_random() {
-    // Registered at the latest platform version with `sys.random.uniform` admitted
-    let mut platform_version = PlatformVersion::latest().clone();
-    platform_version
-        .dpp
-        .contract_versions
-        .document_type_versions
-        .schema
-        .random_generated_from = Some(0);
+    let platform_version = PlatformVersion::latest();
     let contract = DataContract::from_value(
         platform_value!({
             "$formatVersion": "1",
@@ -584,7 +577,7 @@ fn should_refuse_the_cost_of_a_type_indexing_a_property_drawn_at_random() {
             }
         }),
         true,
-        &platform_version,
+        platform_version,
     )
     .expect("the contract parses");
     let card = contract.document_type_for_name("card").expect("card");
@@ -594,8 +587,8 @@ fn should_refuse_the_cost_of_a_type_indexing_a_property_drawn_at_random() {
             &contract,
             card,
             &BTreeMap::new(),
-            &CostAssumptions::new(&platform_version),
-            &platform_version,
+            &CostAssumptions::new(platform_version),
+            platform_version,
         ),
         Err(Error::Drive(DriveError::NotSupported(_)))
     ));

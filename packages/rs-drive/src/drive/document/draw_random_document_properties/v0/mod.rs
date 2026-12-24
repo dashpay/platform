@@ -440,6 +440,9 @@ fn push_with_length(preimage: &mut Vec<u8>, part: &[u8]) -> Option<()> {
 }
 
 #[cfg(test)]
+mod random_block_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::DriveConfig;
@@ -451,19 +454,6 @@ mod tests {
 
     const OWNER: [u8; 32] = [42; 32];
     const BEACON: [u8; 96] = [7; 96];
-
-    /// The latest platform version with `sys.random.uniform` admitted, which no protocol
-    /// version does until block execution draws the values.
-    fn drawing_platform_version() -> PlatformVersion {
-        let mut platform_version = PlatformVersion::latest().clone();
-        platform_version
-            .dpp
-            .contract_versions
-            .document_type_versions
-            .schema
-            .random_generated_from = Some(0);
-        platform_version
-    }
 
     /// A contract with an immutable `card` type, its `rarity` drawn from 1 to 100 and indexed,
     /// and a `plain` type drawing nothing, registered at `platform_version`.
@@ -789,26 +779,26 @@ mod tests {
 
     #[test]
     fn should_draw_into_an_immutable_document_and_move_its_index_entry() {
-        let platform_version = drawing_platform_version();
-        let (drive, contract) = setup(&platform_version);
-        let id = insert_card(&drive, &contract, 1, &platform_version);
+        let platform_version = PlatformVersion::latest();
+        let (drive, contract) = setup(platform_version);
+        let id = insert_card(&drive, &contract, 1, platform_version);
         // Until the draw no query by rarity finds the card, and a proof shows it without one
         for filter in ["rarity = 1", "rarity >= 1 order by rarity asc"] {
-            assert!(cards_where(&drive, &contract, filter, &platform_version).is_empty());
+            assert!(cards_where(&drive, &contract, filter, platform_version).is_empty());
         }
         let query = DriveDocumentQuery::from_sql_expr(
             "select * from card",
             &contract,
             Some(&DriveConfig::default()),
-            &platform_version,
+            platform_version,
         )
         .expect("the query builds");
         let (proof, _) = query
             .clone()
-            .execute_with_proof(&drive, None, None, &platform_version)
+            .execute_with_proof(&drive, None, None, platform_version)
             .expect("the query proves");
         let (_, proved) = query
-            .verify_proof(&proof, &platform_version)
+            .verify_proof(&proof, platform_version)
             .expect("the proof verifies");
         assert_eq!(proved.len(), 1);
         assert_eq!(
@@ -829,12 +819,12 @@ mod tests {
                 &[request],
                 &BlockInfo::default(),
                 None,
-                &platform_version,
+                platform_version,
             )
             .expect("the draw runs");
         assert_eq!(drawn, 1);
 
-        let found = cards_with_rarity(&drive, &contract, expected, &platform_version);
+        let found = cards_with_rarity(&drive, &contract, expected, platform_version);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].id(), id);
         assert_eq!(
@@ -855,12 +845,12 @@ mod tests {
                 }],
                 &BlockInfo::default(),
                 None,
-                &platform_version,
+                platform_version,
             )
             .expect("the draw runs");
         assert_eq!(drawn_again, 0);
         assert_eq!(
-            cards_with_rarity(&drive, &contract, expected, &platform_version).len(),
+            cards_with_rarity(&drive, &contract, expected, platform_version).len(),
             1
         );
     }
@@ -871,7 +861,7 @@ mod tests {
     /// removing the document returns the same.
     #[test]
     fn should_leave_the_index_elements_an_insert_of_the_drawn_value_writes() {
-        let platform_version = drawing_platform_version();
+        let platform_version = PlatformVersion::latest();
         let grove_version = &platform_version.drive.grove_version;
         // An insert of any document an index with `nullSearchable: false` leaves out writes the
         // branch of the missing value, empty, which nothing removes: a `hiddenCard` leaves it
@@ -879,7 +869,7 @@ mod tests {
             .into_iter()
             .filter(|document_type_name| *document_type_name != "hiddenCard")
         {
-            let (drawn_drive, contract) = setup(&platform_version);
+            let (drawn_drive, contract) = setup(platform_version);
             let (pending, path) = pending_card(document_type_name);
             let request = request(contract.id(), document_type_name, pending.id());
             let expected = draw_v0(&BEACON, &request, path, rarity_range()).expect("draws");
@@ -890,7 +880,7 @@ mod tests {
                 &contract,
                 document_type_name,
                 &pending,
-                &platform_version,
+                platform_version,
             );
             drawn_drive
                 .draw_random_document_properties(
@@ -898,17 +888,17 @@ mod tests {
                     &[request],
                     &BlockInfo::default(),
                     None,
-                    &platform_version,
+                    platform_version,
                 )
                 .expect("the draw runs");
 
-            let (inserted_drive, _) = setup(&platform_version);
+            let (inserted_drive, _) = setup(platform_version);
             insert(
                 &inserted_drive,
                 &contract,
                 document_type_name,
                 &holding_the_draw,
-                &platform_version,
+                platform_version,
             );
 
             let root_hash = |drive: &Drive| {
@@ -933,7 +923,7 @@ mod tests {
                         BlockInfo::default(),
                         true,
                         None,
-                        &platform_version,
+                        platform_version,
                     )
                     .expect("the document deletes")
             };
@@ -948,12 +938,12 @@ mod tests {
     /// The draw enters a card into an index that left it out while its rarity was missing.
     #[test]
     fn should_enter_the_document_into_an_index_that_leaves_out_pending_ones() {
-        let platform_version = drawing_platform_version();
-        let (drive, contract) = setup(&platform_version);
+        let platform_version = PlatformVersion::latest();
+        let (drive, contract) = setup(platform_version);
         let (pending, path) = pending_card("hiddenCard");
-        insert(&drive, &contract, "hiddenCard", &pending, &platform_version);
+        insert(&drive, &contract, "hiddenCard", &pending, platform_version);
         let found = |filter: &str| {
-            cards_of_type_where(&drive, &contract, "hiddenCard", filter, &platform_version)
+            cards_of_type_where(&drive, &contract, "hiddenCard", filter, platform_version)
         };
         assert!(found("rarity >= 1 order by rarity asc").is_empty());
 
@@ -965,7 +955,7 @@ mod tests {
                 &[request],
                 &BlockInfo::default(),
                 None,
-                &platform_version,
+                platform_version,
             )
             .expect("the draw runs");
         let cards = found(&format!("rarity = {expected}"));
@@ -1011,8 +1001,8 @@ mod tests {
 
     #[test]
     fn should_skip_a_deleted_document_and_a_type_drawing_nothing() {
-        let platform_version = drawing_platform_version();
-        let (drive, contract) = setup(&platform_version);
+        let platform_version = PlatformVersion::latest();
+        let (drive, contract) = setup(platform_version);
         let drawn = drive
             .draw_random_document_properties(
                 &BEACON,
@@ -1022,7 +1012,7 @@ mod tests {
                 ],
                 &BlockInfo::default(),
                 None,
-                &platform_version,
+                platform_version,
             )
             .expect("the draw runs");
         assert_eq!(drawn, 0);
@@ -1032,9 +1022,9 @@ mod tests {
     fn should_skip_a_card_a_later_transition_of_the_block_deleted() {
         // The card is deleted before the draw, which finds nothing to rewrite and writes
         // nothing back
-        let platform_version = drawing_platform_version();
-        let (drive, contract) = setup(&platform_version);
-        let id = insert_card(&drive, &contract, 1, &platform_version);
+        let platform_version = PlatformVersion::latest();
+        let (drive, contract) = setup(platform_version);
+        let id = insert_card(&drive, &contract, 1, platform_version);
         drive
             .delete_document_for_contract(
                 id,
@@ -1043,7 +1033,7 @@ mod tests {
                 BlockInfo::default(),
                 true,
                 None,
-                &platform_version,
+                platform_version,
             )
             .expect("the card deletes");
 
@@ -1053,7 +1043,7 @@ mod tests {
                 &[request(contract.id(), "card", id)],
                 &BlockInfo::default(),
                 None,
-                &platform_version,
+                platform_version,
             )
             .expect("the draw runs");
         assert_eq!(drawn, 0);
@@ -1066,7 +1056,7 @@ mod tests {
         .expect("draws");
         for rarity in [1, expected] {
             assert!(
-                cards_with_rarity(&drive, &contract, rarity, &platform_version).is_empty(),
+                cards_with_rarity(&drive, &contract, rarity, platform_version).is_empty(),
                 "no card is filed under rarity {rarity}"
             );
         }
@@ -1074,7 +1064,7 @@ mod tests {
 
     #[test]
     fn should_not_draw_before_protocol_version_17() {
-        let (drive, _contract) = setup(&drawing_platform_version());
+        let (drive, _contract) = setup(PlatformVersion::latest());
         let result = drive.draw_random_document_properties(
             &BEACON,
             &[],
@@ -1093,7 +1083,7 @@ mod tests {
         // The insert of a card, and of one that expires in an hour, is charged the prepayment
         // on top of what it costs at a version whose draw method version is unset, which
         // prepays nothing
-        let platform_version = drawing_platform_version();
+        let platform_version = PlatformVersion::latest();
         let mut without_draw = platform_version.clone();
         without_draw
             .drive
@@ -1136,7 +1126,7 @@ mod tests {
                     )
                     .expect("the document inserts")
             };
-            let (drive, contract) = setup(&platform_version);
+            let (drive, contract) = setup(platform_version);
             let prepayment = drive
                 .prepay_random_document_draw(
                     &document,
@@ -1147,12 +1137,12 @@ mod tests {
                         .expect("the type"),
                     &BlockInfo::default(),
                     None,
-                    &platform_version,
+                    platform_version,
                 )
                 .expect("the prepayment is priced");
             assert_ne!(prepayment, FeeResult::default(), "{document_type_name}");
 
-            let with = insert_fee(&platform_version);
+            let with = insert_fee(platform_version);
             let without = insert_fee(&without_draw);
             assert_eq!(
                 with.storage_fee,
@@ -1171,8 +1161,8 @@ mod tests {
     fn should_prepay_the_draw_of_an_expiring_document_for_the_lifetime_it_has_left() {
         // A card that expires in an hour prepays its `byRarity` entry for that hour, where a
         // card that never expires pays for it for good
-        let platform_version = drawing_platform_version();
-        let (drive, contract) = setup(&platform_version);
+        let platform_version = PlatformVersion::latest();
+        let (drive, contract) = setup(platform_version);
         let prepay = |document_type_name: &str, document: &Document| {
             drive
                 .prepay_random_document_draw(
@@ -1184,7 +1174,7 @@ mod tests {
                         .expect("the type"),
                     &BlockInfo::default(),
                     None,
-                    &platform_version,
+                    platform_version,
                 )
                 .expect("the prepayment is priced")
         };
@@ -1207,7 +1197,7 @@ mod tests {
     /// exists yet: the value in the document and the entries it moves or creates.
     #[test]
     fn should_prepay_at_least_the_storage_the_draw_adds() {
-        let platform_version = drawing_platform_version();
+        let platform_version = PlatformVersion::latest();
         let mut without_prepayment = platform_version.clone();
         without_prepayment
             .drive
@@ -1228,7 +1218,7 @@ mod tests {
                 .storage_fee
             };
             let added = storage_fee(&holding(&pending, path, 73)) - storage_fee(&pending);
-            let (drive, contract) = setup(&platform_version);
+            let (drive, contract) = setup(platform_version);
             let prepaid = drive
                 .prepay_random_document_draw(
                     &pending,
@@ -1239,7 +1229,7 @@ mod tests {
                         .expect("the type"),
                     &BlockInfo::default(),
                     None,
-                    &platform_version,
+                    platform_version,
                 )
                 .expect("the prepayment is priced")
                 .storage_fee;
@@ -1252,10 +1242,10 @@ mod tests {
 
     #[test]
     fn should_prepay_the_work_and_the_seed_of_a_draw() {
-        let platform_version = drawing_platform_version();
+        let platform_version = PlatformVersion::latest();
         let mut free_draw = platform_version.clone();
         free_draw.fee_version.random_draw = Default::default();
-        let (drive, contract) = setup(&platform_version);
+        let (drive, contract) = setup(platform_version);
         let prepay = |platform_version: &PlatformVersion| {
             drive
                 .prepay_random_document_draw(
@@ -1271,7 +1261,7 @@ mod tests {
         };
         // One value, and one entry of an index of one property
         let fees = &platform_version.fee_version.random_draw;
-        let (priced, free) = (prepay(&platform_version), prepay(&free_draw));
+        let (priced, free) = (prepay(platform_version), prepay(&free_draw));
         assert_eq!(
             priced.processing_fee - free.processing_fee,
             fees.seed_price + 3 * fees.draw_processing_per_work
@@ -1281,8 +1271,8 @@ mod tests {
 
     #[test]
     fn should_prepay_nothing_for_a_document_that_waits_for_no_value() {
-        let platform_version = drawing_platform_version();
-        let (drive, contract) = setup(&platform_version);
+        let platform_version = PlatformVersion::latest();
+        let (drive, contract) = setup(platform_version);
         for document_type_name in ["plain", "card"] {
             let document = if document_type_name == "plain" {
                 card(6)
@@ -1299,7 +1289,7 @@ mod tests {
                         .expect("the type"),
                     &BlockInfo::default(),
                     None,
-                    &platform_version,
+                    platform_version,
                 )
                 .expect("the prepayment is priced");
             assert_eq!(prepayment, FeeResult::default(), "{document_type_name}");

@@ -170,7 +170,12 @@ fn should_decide_what_the_validator_set_update_of_the_last_generation_does() {
             let (quorum_hash, set) = quorum(marker, &members, &key);
             quorums.insert(quorum_hash, set);
         }
-        let current = rng.gen_range(1..=known);
+        // One in a while a quorum the committed state does not know
+        let current = if rng.gen_bool(0.02) {
+            200
+        } else {
+            rng.gen_range(1..=known)
+        };
         let committed = committed_state(
             &base,
             quorums.clone(),

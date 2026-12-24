@@ -946,13 +946,7 @@ fn should_build_a_property_drawn_at_random_from_a_definition_as_from_its_schema(
     use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
     use crate::data_contract::document_type::RandomRange;
 
-    let mut drawing = PlatformVersion::latest().clone();
-    drawing
-        .dpp
-        .contract_versions
-        .document_type_versions
-        .schema
-        .random_generated_from = Some(0);
+    let drawing = PlatformVersion::latest();
     let drawn = |bounds: Value| {
         let mut payload = platform_value!({
             "type": "i8",
@@ -966,11 +960,11 @@ fn should_build_a_property_drawn_at_random_from_a_definition_as_from_its_schema(
     };
 
     let schema = drawn(platform_value!({ "minimum": -5, "maximum": 100 }));
-    let definition = DocumentTypeDefinition::try_from_schema(&schema, &drawing).expect("reads");
-    let built = from_definition(&definition, &drawing).expect("builds");
+    let definition = DocumentTypeDefinition::try_from_schema(&schema, drawing).expect("reads");
+    let built = from_definition(&definition, drawing).expect("builds");
     assert_eq!(
         compiled(&built),
-        compiled(&from_schema(&schema, &drawing).expect("registers")),
+        compiled(&from_schema(&schema, drawing).expect("registers")),
     );
     assert_eq!(
         built
@@ -997,16 +991,17 @@ fn should_build_a_property_drawn_at_random_from_a_definition_as_from_its_schema(
             "may not declare multipleOf",
         ),
     ] {
-        let definition = DocumentTypeDefinition::try_from_schema(&drawn(bounds), &drawing)
+        let definition = DocumentTypeDefinition::try_from_schema(&drawn(bounds), drawing)
             .expect("reads, as the definition does not apply registration's rules");
-        let error = from_definition(&definition, &drawing).expect_err("expected a refusal");
+        let error = from_definition(&definition, drawing).expect_err("expected a refusal");
         assert!(error.to_string().contains(needle), "{needle}: {error}");
     }
 
-    // Where no table admits it the check of the definition does not know the name, as the
-    // schema check does not
-    let error = from_definition(&definition, PlatformVersion::latest())
-        .expect_err("expected no table to admit the function yet");
+    // Where the table does not admit it the check of the definition does not know the name, as
+    // the schema check does not
+    let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
+    let error = from_definition(&definition, version_16)
+        .expect_err("expected protocol version 16 to refuse the function");
     assert!(
         error
             .to_string()

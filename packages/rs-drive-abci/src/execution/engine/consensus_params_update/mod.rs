@@ -600,6 +600,7 @@ mod tests {
 mod evidence_policy_tests {
     use super::*;
     use crate::platform_types::epoch_info::v0::EpochInfoV0;
+    use dpp::version::consensus_versions::TENDERDASH_CONSENSUS_VERSION_WITH_BLOCK_SEEDS;
     use dpp::version::PLATFORM_VERSIONS;
     use prost::Message;
 
@@ -641,7 +642,10 @@ mod evidence_policy_tests {
                     assert_eq!((duration.seconds, duration.nanos), (172_800, 0));
                     let version = response.version.unwrap();
                     assert_eq!(version.app_version, target.protocol_version as u64);
-                    assert_eq!(version.consensus_version, 2);
+                    assert_eq!(
+                        version.consensus_version,
+                        target.consensus.tenderdash_consensus_version as i32
+                    );
                 }
             }
         }
@@ -691,6 +695,35 @@ mod evidence_policy_tests {
                 assert_eq!(version.app_version, 15);
                 assert_eq!(version.consensus_version, 2);
             }
+        }
+    }
+
+    /// The block activating protocol version 17 has Tenderdash carry seeds from the next height
+    /// on, which that block still does not.
+    #[test]
+    fn should_activate_block_seeds_with_protocol_version_17() {
+        let v16 = PlatformVersion::get(16).unwrap();
+        let v17 = PlatformVersion::get(17).unwrap();
+        assert!(
+            v16.consensus.tenderdash_consensus_version
+                < TENDERDASH_CONSENSUS_VERSION_WITH_BLOCK_SEEDS
+        );
+        for network in [
+            Network::Mainnet,
+            Network::Testnet,
+            Network::Regtest,
+            Network::Devnet,
+        ] {
+            let response = consensus_params_update(network, v16, v17, &epoch_info(true, 20))
+                .unwrap()
+                .expect("activation update");
+            assert!(response.evidence.is_none(), "{network:?}: {response:?}");
+            let version = response.version.expect("version update");
+            assert_eq!(version.app_version, 17);
+            assert_eq!(
+                version.consensus_version,
+                i32::from(TENDERDASH_CONSENSUS_VERSION_WITH_BLOCK_SEEDS)
+            );
         }
     }
 
@@ -819,7 +852,9 @@ mod evidence_policy_tests {
             );
             assert_eq!(
                 params.version.unwrap().consensus_version,
-                2,
+                PlatformVersion::latest()
+                    .consensus
+                    .tenderdash_consensus_version as i32,
                 "an emergency update must not lower the consensus version"
             );
             let params = consensus_params_update(
@@ -831,7 +866,12 @@ mod evidence_policy_tests {
             .unwrap()
             .unwrap();
             assert!(params.evidence.is_none());
-            assert_eq!(params.version.unwrap().consensus_version, 2);
+            assert_eq!(
+                params.version.unwrap().consensus_version,
+                PlatformVersion::latest()
+                    .consensus
+                    .tenderdash_consensus_version as i32
+            );
         }
     }
 

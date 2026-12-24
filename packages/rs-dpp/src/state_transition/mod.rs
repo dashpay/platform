@@ -5348,13 +5348,7 @@ mod tests {
         use crate::serialization::PlatformSerializable;
         use platform_value::platform_value;
 
-        let mut drawing = PlatformVersion::latest().clone();
-        drawing
-            .dpp
-            .contract_versions
-            .document_type_versions
-            .schema
-            .random_generated_from = Some(0);
+        let drawing = PlatformVersion::latest();
         let definition = DocumentTypeDefinition::try_from_schema(
             &platform_value!({
                 "type": "object",
@@ -5369,7 +5363,7 @@ mod tests {
                 },
                 "additionalProperties": false
             }),
-            &drawing,
+            drawing,
         )
         .expect("expected the definition to read");
         assert_eq!(definition.initial_protocol_version(), 17);
