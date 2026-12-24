@@ -3,9 +3,9 @@ use std::fmt::{self, Display};
 use std::fs;
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use platform_consensus::{Bls, ChainState};
+use platform_consensus::{Bls, ChainState, Time};
 use platform_consensus_node::{write_log, Past, PastBlock, RocksDatabase, Store};
 use platform_consensus_safety::{Record, RecordStore};
 use tracing::{info, warn};
@@ -182,7 +182,7 @@ pub fn import(node: &Node<'_>, verify_commits: bool) -> Result<Imported, MoveErr
         };
         if !is_stale && is_taken {
             // Tenderdash can have signed again only for heights that the engine has.
-            places.set_owner(Owner::Engine)?;
+            places.set_engine(places.idle_since()?)?;
             return Ok(Imported::Nothing(format!(
                 "the engine has a store of its own already, up to height {engine}"
             )));
@@ -237,7 +237,11 @@ pub fn import(node: &Node<'_>, verify_commits: bool) -> Result<Imported, MoveErr
     drop(store);
 
     let signing = take_signatures(node, state.as_ref(), last, engine, &mut record)?;
-    places.set_owner(Owner::Engine)?;
+    let idle_since = match node.voter {
+        Some(_) => None,
+        None => Some(now()?),
+    };
+    places.set_engine(idle_since)?;
     fs::rename(&unfinished, &blocks)?;
     fs::File::open(&places.engine)?.sync_all()?;
     Ok(Imported::Done {
@@ -245,6 +249,16 @@ pub fn import(node: &Node<'_>, verify_commits: bool) -> Result<Imported, MoveErr
         added: all.map_or(0, |(first, last)| last - engine.max(first - 1)),
         signing,
     })
+}
+
+fn now() -> Result<Time, MoveError> {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    let nanos = since
+        .ok()
+        .and_then(|since| since.as_nanos().try_into().ok());
+    nanos
+        .map(Time)
+        .ok_or_else(|| MoveError::refused("the clock of this machine is wrong"))
 }
 
 fn check_chain(node: &Node<'_>, state: Option<&ChainState>, last: i64) -> Result<(), MoveError> {
@@ -380,8 +394,11 @@ fn take_signatures(
     }
     let Some(voter) = node.voter else {
         // What the engine signed before Tenderdash ran says nothing any more.
-        let is_over = store.load()?.and_then(|old| old.stopped);
-        if is_over.is_some_and(|reason| reason == MOVED) {
+        let is_over = |old: &Record| match &old.stopped {
+            Some(reason) => reason == MOVED,
+            None => last >= engine,
+        };
+        if store.load()?.as_ref().is_some_and(is_over) {
             store.clear()?;
         }
         return Ok(Signing::NoValidator);

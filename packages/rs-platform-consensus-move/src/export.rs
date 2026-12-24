@@ -11,7 +11,7 @@ use platform_consensus::proto::abci::ValidatorSetUpdate;
 use platform_consensus::proto::state::{State, ValidatorsInfo, Version};
 use platform_consensus::proto::types as pb;
 use platform_consensus::proto::version::Consensus;
-use platform_consensus::{Bls, ChainState, Message as ConsensusMessage, Time};
+use platform_consensus::{Bls, ChainState, Message as ConsensusMessage, Time, SECOND};
 use platform_consensus_node::{read_log, Logged, RocksDatabase, Store};
 use platform_consensus_safety::{Position, Record, RecordStep, RecordStore};
 use prost::Message;
@@ -195,7 +195,9 @@ pub fn export(node: &Node<'_>) -> Result<Exported, MoveError> {
 
     let log = Log::read(node, &store, state.as_ref(), last)?;
     let record = record_store.load()?;
-    if node.voter.is_some() {
+    // Without a record the engine signed nothing.
+    let was_idle = record.is_none() && is_later_than_idle(places, &store, state.as_ref(), last)?;
+    if node.voter.is_some() && !was_idle {
         check_signatures(record.as_ref(), &log, last > theirs)?;
     }
 
@@ -244,7 +246,7 @@ pub fn export(node: &Node<'_>) -> Result<Exported, MoveError> {
         })?;
     }
     // A log that cannot tell what was signed has to stay like that, for the next import.
-    if node.voter.is_none() || record.is_some() {
+    if node.voter.is_none() || record.is_some() || was_idle {
         log.write(&Wal::new(&places.wal), last > theirs)?;
     }
     if let Some((path, record)) = places.sign_state.as_ref().zip(record.as_ref()) {
@@ -465,6 +467,29 @@ fn entry(height: i64, round: &mut i32, input: Input) -> Option<Entry> {
     matches!(input, Input::Timeout(_) | Input::Message { .. }).then_some(Entry::Input(input))
 }
 
+/// Whether the engine took over for a node that was no validator, and the last two blocks are from
+/// clearly after that. Nothing that signed for the validator before reached the height after them.
+fn is_later_than_idle(
+    places: &Places,
+    store: &Store,
+    state: Option<&ChainState>,
+    last: i64,
+) -> Result<bool, MoveError> {
+    let Some((since, state)) = places.idle_since()?.zip(state) else {
+        return Ok(false);
+    };
+    let precision = state.params.precision.max(SECOND);
+    let limit = since.plus(precision).plus(precision);
+    for height in [last - 1, last] {
+        let header = store.meta(height)?.and_then(|meta| meta.header);
+        let time = header.and_then(|header| header.time).map(Time::from);
+        if time.is_none_or(|time| time <= limit) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Notes from which height on Tenderdash's index of transactions lacks blocks. Whoever adds them
 /// deletes the note.
 fn note_missing_index(places: &Places, first: i64) -> Result<(), MoveError> {
@@ -497,7 +522,8 @@ fn check_signatures(
     };
     if let Some(reason) = record.stopped.as_ref().filter(|reason| *reason != MOVED) {
         return Err(MoveError::refused(format!(
-            "the engine signs nothing, as another process does: {reason}"
+            "the engine signs nothing, as another process does: {reason}. Stop that process, and \
+             then run `resume` without a block and a round"
         )));
     }
     if let Some(problem) = log.problem {

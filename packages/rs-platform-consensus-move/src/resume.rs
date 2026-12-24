@@ -19,6 +19,24 @@ pub struct Resumption {
     pub round: i32,
 }
 
+/// Lets a validator that stopped, as another process signed for it, begin anew when that process is
+/// gone. It signs again after two blocks that are later than its start, as one without a record.
+pub fn begin_anew(node: &Node<'_>) -> Result<String, MoveError> {
+    let places = node.places;
+    places.check()?;
+    let mut record = places.stop_engine()?;
+    let stopped = record.load()?.and_then(|old| old.stopped);
+    if stopped.is_none() {
+        return Err(MoveError::refused(
+            "this validator did not stop signing. Name the last block and a round when the chain \
+             stands still",
+        ));
+    }
+    record.clear()?;
+    warn!("an operator says that no other process signs for this validator any more");
+    Ok("The validator signs again after two new blocks.".to_string())
+}
+
 /// Lets a validator sign again when nobody can tell what it signed at the current height, and says
 /// from where on it does. When more than a third of the validators are in that state, the chain
 /// has no later blocks that could show them that the danger is over.

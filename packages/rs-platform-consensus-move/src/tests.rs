@@ -21,7 +21,7 @@ use crate::import::{import, Imported, Node, Signing};
 use crate::keys::{self, key};
 use crate::level::Level;
 use crate::place::{Owner, Places};
-use crate::resume::{resume, Resumption};
+use crate::resume::{begin_anew, resume, Resumption};
 use crate::signed::{self, Signed};
 use crate::source::{omits_witnesses, Locks, ParamsInfo, Responses, Tenderdash, BLOCKS, STATES};
 use crate::wal::{Entry, Wal};
@@ -889,6 +889,53 @@ fn should_stay_stopped_while_another_process_may_vote() {
     // And after the node was no validator for a while.
     export(&home.full()).expect("it signs nothing");
     assert_eq!(home.record().expect("a record").stopped, stopped.stopped);
+}
+
+#[test]
+fn should_begin_anew_when_the_other_process_is_gone() {
+    let home = Home::new(TWO);
+    home.import().expect("it is imported");
+    assert!(refusal(home.run(begin_anew)).contains("did not stop"));
+    home.save(&Record {
+        stopped: Some("another process votes".to_string()),
+        ..home.record().expect("a record")
+    });
+    home.run(begin_anew).expect("it begins anew");
+    assert_eq!(home.record(), None);
+}
+
+#[test]
+fn should_go_back_after_a_time_as_no_validator() {
+    let home = Home::new(TWO);
+    let last = home.last();
+    fs::create_dir_all(&home.places.engine).expect("it is made");
+    // What it signed long ago says nothing about what Tenderdash signed since.
+    home.save(&signed::nothing_signed("moves", home.me, 1));
+    import(&home.full(), true).expect("it is imported");
+    assert_eq!(home.record(), None);
+
+    // Tenderdash is some blocks behind the engine, which signed nothing.
+    let note = home.places.engine.join("owner.json");
+    let idle_since = |time: Time| {
+        let text = fs::read(&note).expect("it reads");
+        let mut value: serde_json::Value = serde_json::from_slice(&text).expect("JSON");
+        assert!(value["idle_since"].is_i64());
+        value["idle_since"] = i64::try_from(time.0).expect("it fits").into();
+        fs::write(&note, value.to_string()).expect("it writes");
+    };
+    let time = |height| {
+        let meta = home.store().meta(height).expect("it reads").expect("one");
+        Time::from(meta.header.expect("a header").time.expect("a time"))
+    };
+    let (before, at_last) = (time(last - 1), time(last));
+    for database in [BLOCKS, STATES, "evidence.db", "cs.wal"] {
+        fs::remove_dir_all(home.places.data.join(database)).expect("it goes");
+    }
+    put(&home.places.data, &fixture(BEHIND));
+    idle_since(at_last);
+    assert!(refusal(home.export()).contains("does not know yet"));
+    idle_since(before.plus(-60 * SECOND));
+    assert!(matches!(home.export(), Ok(Exported::Done { .. })));
 }
 
 #[test]

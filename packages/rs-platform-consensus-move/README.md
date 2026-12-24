@@ -13,6 +13,12 @@ When it cannot tell, or when there is no data to take over, the validator stays 
 younger than its start. The rest of the network goes on meanwhile. While the engine runs it holds the locks of
 Tenderdash's databases, and it notices when Tenderdash ran in between.
 
+## When a validator stopped because of another process
+
+A validator that sees a vote with its key that it did not make signs nothing any more, and cannot go back to Tenderdash
+either. Find the other process and stop it for good. Then stop the engine, run `platform-consensus resume --home HOME`
+without a block and a round, and start it again. It signs after two new blocks.
+
 ## When the whole network stands still
 
 If more than a third of the validators cannot tell at the same time what they signed, no block comes that could show

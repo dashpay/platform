@@ -2,7 +2,9 @@ use std::error::Error;
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
-use platform_consensus_move::{export, import, resume, Imported, MoveError, Node, Resumption};
+use platform_consensus_move::{
+    begin_anew, export, import, resume, Imported, MoveError, Node, Resumption,
+};
 use platform_consensus_node::Chain;
 use platform_consensus_safety::CoreRpc;
 use tracing_subscriber::EnvFilter;
@@ -27,20 +29,22 @@ pub enum MoveCommand {
     /// engine stopped.
     Export(MoveHome),
     /// Lets a validator of a chain that stands still sign again when nobody knows what it signed
-    /// last, or after another process signed for it. Only for when no node of the network has a
-    /// later block, and nothing else signs for this validator any more. If it signed for this
-    /// height from a round on that is not lower, or for a block that is decided meanwhile, the
-    /// chain can split.
+    /// last. Only for when no node of the network has a later block, and nothing else signs for
+    /// this validator any more. If it signed for this height from a round on that is not lower, or
+    /// for a block that is decided meanwhile, the chain can split.
+    ///
+    /// Without a block and a round, lets a validator of a chain that goes on sign again after it
+    /// stopped because another process signed for it. That process has to be gone.
     Resume {
         #[command(flatten)]
         home: MoveHome,
         /// The hash of the last block of the chain.
-        #[arg(long, value_parser = block_hash)]
-        last_block: BlockHash,
+        #[arg(long, value_parser = block_hash, requires = "round")]
+        last_block: Option<BlockHash>,
         /// The first round to sign for: one more than the last that any validator is in. All
         /// validators that resume take the same one.
-        #[arg(long)]
-        round: i32,
+        #[arg(long, requires = "last_block")]
+        round: Option<i32>,
     },
 }
 
@@ -117,13 +121,14 @@ impl MoveCommand {
             Self::Resume {
                 last_block, round, ..
             } => {
-                let resumption = Resumption {
-                    last_block: *last_block,
-                    round: *round,
-                };
                 let now = now()?;
-                let resumed = with_node(&home, &chain, |node| resume(node, &resumption, now))?;
-                println!("{resumed}");
+                let resumed = with_node(&home, &chain, |node| match last_block.zip(*round) {
+                    Some((last_block, round)) => {
+                        resume(node, &Resumption { last_block, round }, now)
+                    }
+                    None => begin_anew(node),
+                });
+                println!("{}", resumed?);
             }
             Self::Export(_) => println!("{}", with_node(&home, &chain, export)?),
         }
