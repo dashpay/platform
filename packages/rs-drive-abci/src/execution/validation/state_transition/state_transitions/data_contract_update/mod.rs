@@ -3803,6 +3803,7 @@ mod tests {
             data_contracts::SystemDataContract,
             document::DocumentV0Getters,
             platform_value::{string_encoding::Encoding, Value},
+            prelude::IdentityNonce,
             state_transition::{
                 data_contract_create_transition::{
                     methods::DataContractCreateTransitionMethodsV0, DataContractCreateTransition,
@@ -3912,7 +3913,7 @@ mod tests {
         }
 
         /// Convenience for building and applying an **update** transition that
-        /// only changes the `keywords` array.
+        /// only changes the `keywords` array. Returns the result of its execution.
         async fn apply_keyword_update(
             platform: &mut TempPlatform<MockCoreRPCLike>,
             contract_id: Identifier,
@@ -3921,7 +3922,7 @@ mod tests {
             key: &IdentityPublicKey,
             new_keywords: &[&str],
             platform_version: &PlatformVersion,
-        ) -> Result<(), Vec<StateTransitionExecutionResult>> {
+        ) -> Result<StateTransitionExecutionResult, Vec<StateTransitionExecutionResult>> {
             // fetch existing contract
             let fetched = platform
                 .drive
@@ -3941,13 +3942,14 @@ mod tests {
 
             let mut updated_contract =
                 DataContract::from_value(val, true, platform_version).unwrap();
-            updated_contract.set_version(2);
+            let new_version = fetched.contract.version() + 1;
+            updated_contract.set_version(new_version);
 
             let update = DataContractUpdateTransition::new_from_data_contract(
                 updated_contract,
                 &identity.clone().into_partial_identity_info(),
                 key.id(),
-                2,
+                new_version as IdentityNonce,
                 0,
                 signer,
                 platform_version,
@@ -3974,17 +3976,16 @@ mod tests {
                 )
                 .expect("process update");
 
-            if matches!(
-                outcome.execution_results().as_slice(),
-                [StateTransitionExecutionResult::SuccessfulExecution { .. }]
-            ) {
+            if let [result @ StateTransitionExecutionResult::SuccessfulExecution { .. }] =
+                outcome.execution_results().as_slice()
+            {
                 platform
                     .drive
                     .grove
                     .commit_transaction(tx)
                     .unwrap()
                     .expect("commit update");
-                Ok(())
+                Ok(result.clone())
             } else {
                 Err(outcome.execution_results().to_vec())
             }
@@ -4186,6 +4187,82 @@ mod tests {
             // old docs gone
             assert!(!docs_after.contains(&"old1".to_string()));
             assert!(!docs_after.contains(&"old2".to_string()));
+        }
+
+        /// Creates a contract with the single keyword `old`, then applies one update for each
+        /// of `replacements`, and asserts after each that it was paid for, within what it was
+        /// estimated at, and that keyword search finds the contract by the new keywords alone.
+        async fn assert_replaces_keywords(replacements: &[&[&str]]) {
+            let platform_version = PlatformVersion::latest();
+            let mut platform = TestPlatformBuilder::new()
+                .build_with_mock_rpc()
+                .set_genesis_state();
+            let (identity, signer, key) =
+                setup_identity(&mut platform, 958, dash_to_credits!(10.0));
+            let (cid, _) = create_contract_with_keywords(
+                &mut platform,
+                &identity,
+                &signer,
+                &key,
+                &["old"],
+                platform_version,
+            )
+            .await;
+            let balance = |platform: &TempPlatform<MockCoreRPCLike>| {
+                platform
+                    .drive
+                    .fetch_identity_balance(identity.id().to_buffer(), None, platform_version)
+                    .expect("the balance is read")
+                    .expect("the identity has a balance")
+            };
+
+            for keywords in replacements {
+                let balance_before = balance(&platform);
+                let result = apply_keyword_update(
+                    &mut platform,
+                    cid,
+                    &identity,
+                    &signer,
+                    &key,
+                    keywords,
+                    platform_version,
+                )
+                .await
+                .expect("the update should succeed");
+
+                let StateTransitionExecutionResult::SuccessfulExecution {
+                    estimated_fees: Some(estimated),
+                    fee_result: charged,
+                    ..
+                } = result
+                else {
+                    panic!("expected a paid execution, got {result:?}");
+                };
+                assert!(charged.processing_fee > 0 && charged.storage_fee > 0);
+                assert!(
+                    estimated.total_base_fee() >= charged.total_base_fee(),
+                    "estimated {estimated:?} under the charged {charged:?}"
+                );
+                assert!(balance_before - balance(&platform) >= charged.total_base_fee());
+
+                let mut expected = keywords.to_vec();
+                expected.sort();
+                let mut found = keyword_docs_for_contract(&platform, cid, platform_version);
+                found.sort();
+                assert_eq!(found, expected);
+            }
+        }
+
+        #[tokio::test]
+        async fn should_replace_the_only_keyword_by_another() {
+            // The third brings back the first keyword, whose document has the id it had
+            assert_replaces_keywords(&[&["new"], &["newer"], &["old"]]).await;
+        }
+
+        #[tokio::test]
+        async fn should_replace_the_only_keyword_by_several() {
+            assert_replaces_keywords(&[&["one", "two", "three"], &["last"], &["four", "five"]])
+                .await;
         }
     }
 
