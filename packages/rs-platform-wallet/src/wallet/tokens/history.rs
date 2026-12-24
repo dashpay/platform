@@ -641,6 +641,7 @@ mod tests {
                 token_id(),
                 actor(),
                 nonce,
+                None,
                 &block_info,
                 PlatformVersion::latest(),
             )
