@@ -133,6 +133,10 @@ interface DocumentDao {
     @Delete
     suspend fun deleteKeyword(keyword: KeywordEntity)
 
+    /** Drop a contract's keywords before a save writes its current ones. */
+    @Query("DELETE FROM keywords WHERE dataContractId = :contractId")
+    suspend fun deleteKeywordsOfContract(contractId: ByteArray)
+
     @Query("DELETE FROM keywords")
     suspend fun deleteAllKeywords()
 
@@ -227,6 +231,11 @@ interface DocumentDao {
     /** Rowid-keyed bulk delete; chunked by the caller. */
     @Query("DELETE FROM pending_inputs WHERE id IN (:ids)")
     suspend fun deletePendingInputsByIds(ids: List<Long>)
+
+    /** Every pending-input row on any of [outpoints] — the reconcile's
+     *  flipped coins; chunked by the caller. */
+    @Query("DELETE FROM pending_inputs WHERE outpoint IN (:outpoints)")
+    suspend fun deletePendingInputsByOutpoints(outpoints: List<ByteArray>)
 
     /**
      * Delete every wallet's tombstones on [outpoints] — outputs of a

@@ -56,15 +56,22 @@ package org.dashfoundation.dashsdk.ffi
  *
  * ## Threading
  *
- * Callbacks arrive **synchronously** on Rust Tokio worker threads and
- * must complete before returning. Subclasses that touch Room do so with
- * `runBlocking` on a dedicated dispatcher (see
- * `PlatformWalletPersistenceHandler`).
+ * Callbacks arrive **synchronously** on the native thread that runs the
+ * wallet operation, and must complete before returning. That thread is
+ * attached to the JVM for the callback and is not always a Tokio worker:
+ * wallet create, the persisted-wallet load, shielded configure and bind,
+ * and wallet startup run their work on a short-lived native thread
+ * (`pw-ffi-bigstack`) while the thread that called into native code stays
+ * blocked until it finishes. A callback must therefore not dispatch
+ * synchronously to the thread that made the native call: that deadlocks.
+ * Subclasses that touch Room do so with `runBlocking` on a dedicated
+ * dispatcher (see `PlatformWalletPersistenceHandler`).
  *
  * Known coverage deviation: the deferred contact-crypto queue
  * (`PlatformWalletChangeSet.pending_contact_crypto_added/_cleared`) has
- * no vtable slot, so it is NOT durable on this host — a restart before a
- * signer-backed drain relies on the recurring sweep to re-enqueue.
+ * no vtable slot, so it is NOT durable on this host. After a restart Rust
+ * queues the account builds missing for the restored contacts again when it
+ * loads the wallet; every other entry waits for the recurring sweep.
  */
 abstract class NativePersistenceBridge {
 
@@ -101,8 +108,37 @@ abstract class NativePersistenceBridge {
         const val CAPABILITY_CORE_SWEEP_REMOVAL: Long = 0x800
 
         /**
+         * `PersistenceCapabilities::ASSET_LOCK_OPERATION_IDS` (bit 13,
+         * `0x2000`): a tracked asset lock's operation id survives store and
+         * load, on the terminal row too, and missing or malformed data fails
+         * the load instead of reading as empty. Rust requires it before a
+         * wallet drain may read "no lock carries this id" as "not sent". A
+         * store declaring it implements [onPersistAssetLockOperationId] and
+         * [onLoadAssetLockOperationId]. The one Kotlin home of this bit,
+         * aliased by the public diagnostic mirror.
+         */
+        const val CAPABILITY_ASSET_LOCK_OPERATION_IDS: Long = 1L shl 13
+
+        /** Bytes of an asset lock's operation id (a UUID). */
+        const val ASSET_LOCK_OPERATION_ID_SIZE: Int = 16
+
+        /**
+         * `PersistenceCapabilities::ASSET_LOCK_SHIELDED_RECIPIENTS` (bit 14,
+         * `0x4000`): the Orchard recipient a shielded asset-lock funding was
+         * built to pay survives store and load with its row, so a resume
+         * after a restart pays that recipient and refuses another. A store
+         * declaring it implements [onPersistAssetLockShieldedRecipient] and
+         * [onLoadAssetLockShieldedRecipient]. The one Kotlin home of this
+         * bit, aliased by the public diagnostic mirror.
+         */
+        const val CAPABILITY_ASSET_LOCK_SHIELDED_RECIPIENTS: Long = 1L shl 14
+
+        /** Bytes of a raw Orchard recipient address. */
+        const val ASSET_LOCK_SHIELDED_RECIPIENT_SIZE: Int = 43
+
+        /**
          * `PersistenceCapabilities::PRIVATE_CONTACT_REQUEST_SCAN_STATE`
-         * (bit 15, `0x8000`; bit 14 is `ASSET_LOCK_SHIELDED_RECIPIENTS`): the
+         * (bit 15, `0x8000`): the
          * private contact request sync's scan state is stored on its round
          * and restored at load. A store declaring it keeps a position record
          * marked unresolved through its wallet's removal, until a record
@@ -114,65 +150,44 @@ abstract class NativePersistenceBridge {
         const val CAPABILITY_PRIVATE_CONTACT_REQUEST_SCAN_STATE: Long = 1L shl 15
 
         /**
-         * `PersistenceCapabilities::ASSET_LOCK_OPERATION_IDS` (bit 13): an
-         * asset lock's 16-byte operation UUID survives store and load, consumed
-         * rows included, and a load of a missing or malformed row fails rather
-         * than reading as "no UUID". Wired only for a bridge that overrides
-         * both [onPersistAssetLockOperationId] and [onLoadAssetLockOperationId].
-         * Together with the asset-lock reconciliation bits it makes up
-         * `WALLET_DRAIN`. The one Kotlin home of this bit.
+         * `PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS` (bit 18,
+         * `0x40000`): the identity an unbound identity top-up was built or
+         * assigned to pay survives store and load with its row, consumed
+         * rows included, so a resume after a restart pays that identity and
+         * refuses another. Required, not reported: together with
+         * `ATOMIC_CHANGESETS` and `ASSET_LOCK_FUNDING_INDICES`, native builds
+         * no unbound top-up lock, and assigns no recipient, for a host
+         * without it. A store declaring it implements
+         * [onPersistAssetLockIdentityRecipient] and
+         * [onLoadAssetLockIdentityRecipient]. The one Kotlin home of this
+         * bit.
          */
-        const val CAPABILITY_ASSET_LOCK_OPERATION_IDS: Long = 1L shl 13
+        const val CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS: Long = 1L shl 18
 
-        /**
-         * `PersistenceCapabilities::ASSET_LOCK_SHIELDED_RECIPIENTS` (bit 14):
-         * the Orchard recipient a shielded funding was built to pay survives
-         * store and load with its row. Wired only for a bridge that overrides
-         * both [onPersistAssetLockShieldedRecipient] and
-         * [onLoadAssetLockShieldedRecipient].
-         */
-        const val CAPABILITY_ASSET_LOCK_SHIELDED_RECIPIENTS: Long = 1L shl 14
-
-        /**
-         * `PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS` (bit 17;
-         * bit 16 is held by another branch): the identity an unbound identity
-         * top-up was built or assigned to pay survives store and load with its
-         * row. Required, not reported: native builds no unbound top-up lock,
-         * and assigns no recipient, for a host without it. Wired only for a
-         * bridge that overrides both [onPersistAssetLockIdentityRecipient] and
-         * [onLoadAssetLockIdentityRecipient].
-         */
-        const val CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS: Long = 1L shl 17
-
-        /**
-         * `PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS`
-         * (bit 18): the Platform addresses an external Platform-address
-         * funding pays survive store and load with its row, so a resume after
-         * restart pays those recipients or is refused, and never consumes the
-         * lock into the wallet. Required: native builds no external
-         * Platform-address funding for a host without it. Attested only for a
-         * bridge that also declares `ATOMIC_CHANGESETS` (the row and its
-         * recipients arrive in separate callbacks of one round) and overrides
-         * both [onPersistAssetLockPlatformAddressRecipients] and
-         * [onLoadAssetLockPlatformAddressRecipients].
-         */
-        const val CAPABILITY_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS: Long = 1L shl 18
-
-        /**
-         * Largest Platform-address recipient record native hands to
-         * [onPersistAssetLockPlatformAddressRecipients]
-         * (`PLATFORM_WALLET_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN`).
-         */
-        const val ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN: Int = 4096
-
-        /** Width of an asset-lock operation UUID. */
-        const val ASSET_LOCK_OPERATION_ID_SIZE: Int = 16
-
-        /** Width of a raw Orchard payment address. */
-        const val ASSET_LOCK_SHIELDED_RECIPIENT_SIZE: Int = 43
-
-        /** Width of an identity id. */
+        /** Bytes of an identity id. */
         const val ASSET_LOCK_IDENTITY_RECIPIENT_SIZE: Int = 32
+
+        /**
+         * `PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES` (bit 17,
+         * `0x20000`): the wallets' own post-quantum (P2PQKH) Platform
+         * addresses are stored and restored. Declaring it is what makes a
+         * wallet hold such addresses at all: native then derives them when a
+         * wallet is registered, looks for what they hold in every Platform
+         * address sync and counts it in the wallet's credits. A store
+         * declaring it implements [onPersistP2pqkhAddresses] and
+         * [onLoadWalletP2pqkhAddresses] and declares
+         * `ATOMIC_CHANGESETS` too. The one Kotlin home of this bit.
+         */
+        const val CAPABILITY_PLATFORM_P2PQKH_ADDRESSES: Long = 1L shl 17
+
+        /**
+         * Packed row width of [onPersistP2pqkhAddresses] and
+         * [onLoadWalletP2pqkhAddresses], little-endian: account index (u32),
+         * key class (u32), address index (u32), key type (1), used (1: 0 or
+         * 1), has funds (1: 0 or 1), nonce (u32), balance (u64), as-of height
+         * (u64), hash (32).
+         */
+        const val P2PQKH_ADDRESS_ENTRY_SIZE: Int = 4 + 4 + 4 + 1 + 1 + 1 + 4 + 8 + 8 + 32
 
         /**
          * Packed row widths of [onPersistPrivateContactScanState] and
@@ -293,7 +308,7 @@ abstract class NativePersistenceBridge {
      * `CoreAddressEntryFFI` inside each `AccountAddressPoolFFI`. The owning
      * account spec fields are flattened onto every row so the handler can
      * resolve the parent account. Descriptor
-     * `([BBBIII[B[BB[BZBIZJLjava/lang/String;Ljava/lang/String;)I`.
+     * `([BBBIII[B[BB[BZBIZLjava/lang/String;Ljava/lang/String;)I`.
      *
      * @param poolTypeTag AddressPoolTypeTagFFI raw value
      * @param publicKey 33-byte compressed pubkey (valid iff hasPublicKey)
@@ -314,7 +329,6 @@ abstract class NativePersistenceBridge {
         addressPoolTypeTag: Byte,
         addressIndex: Int,
         isUsed: Boolean,
-        balance: Long,
         addressBase58: String,
         derivationPath: String,
     ): Int = 0
@@ -583,12 +597,106 @@ abstract class NativePersistenceBridge {
         clearedIdentities: ByteArray,
     ): Int = 0
 
+    /**
+     * The engine's credit verdicts for the round (dashpay/platform#4638):
+     * every `Received` / `Change` output of the round's records that the
+     * engine did NOT credit to the owning account. Fired inside the
+     * begin/end bracket BEFORE the changeset callback, and only on rounds
+     * that carry at least one verdict, so an implementation has them in
+     * hand when the round's [onWalletChangesetUtxoAdded] entries arrive.
+     * Descriptor `([B[B[B[II)I`.
+     *
+     * [outpoints] is [count] 36-byte keys (32-byte wire-order txid plus a
+     * little-endian vout) packed into one array; [verdicts] holds one
+     * `UTXO_CREDIT_VERDICT_*` code per outpoint (1 observed spent, 2
+     * doomed, 3 uncredited) and [spentAtHeights] the observed spending
+     * block's height for code 1, 0 otherwise. Purely additive: a host that
+     * ignores the verdicts writes exactly what it wrote before the slot
+     * existed.
+     */
+    open fun onWalletChangesetUtxoVerdicts(
+        walletId: ByteArray,
+        outpoints: ByteArray,
+        verdicts: ByteArray,
+        spentAtHeights: IntArray,
+        count: Int,
+    ): Int = 0
+
+    /**
+     * This wallet's Core balance in one account, in duffs, for the stored
+     * account row. Rust calls it once per account that holds the wallet's
+     * own coins, inside the begin/end bracket right after the round's
+     * changeset callback, on every round of an event that carries a
+     * balance, whether or not the account's balance moved. Each value is
+     * the account's whole balance, not a delta; the balance is computed by
+     * the rule the live per-account read uses. The account is named by the
+     * tuple [onWalletChangesetAccountBegin] carries. Descriptor
+     * `([BIBBII[B[BJJJJ)I`.
+     *
+     * Purely additive: an implementation that ignores it keeps the stored
+     * account balances at 0, as before the slot existed.
+     */
+    @Suppress("LongParameterList")
+    open fun onWalletChangesetAccountBalance(
+        walletId: ByteArray,
+        accountIndex: Int,
+        typeTag: Byte,
+        standardTag: Byte,
+        registrationIndex: Int,
+        keyClass: Int,
+        userIdentityId: ByteArray,
+        friendIdentityId: ByteArray,
+        confirmed: Long,
+        unconfirmed: Long,
+        immature: Long,
+        locked: Long,
+    ): Int = 0
+
+    /**
+     * `on_persist_transaction_accounting_fn`: [walletId]'s own accounting of
+     * [count] transactions, one stored row per (wallet, txid), replaced by a
+     * later one. [txids] is 32-byte wire-order ids back to back; the other
+     * arrays hold one element per txid: [netAmounts] the wallet's signed net
+     * change in duffs, [directions] 0 incoming, 1 outgoing, 2 internal or 3
+     * CoinJoin, and [fees] the fee in duffs (unsigned), known only where
+     * [hasFees]. Fired inside a round after its changeset callback, so the
+     * transaction rows exist, and inside the load-time backfill's own round.
+     * Rust computed every value: store them as given. Descriptor
+     * `([B[B[J[I[J[ZI)I`.
+     *
+     * Purely additive: an implementation that ignores it has no wallet's own
+     * side of a transaction to show. One that stores the rows also overrides
+     * [onLoadCoreHistoryForAccounting] and [onPersistCoreHistoryAccounted].
+     */
+    @Suppress("LongParameterList")
+    open fun onPersistTransactionAccounting(
+        walletId: ByteArray,
+        txids: ByteArray,
+        netAmounts: LongArray,
+        directions: IntArray,
+        fees: LongArray,
+        hasFees: BooleanArray,
+        count: Int,
+    ): Int = 0
+
+    /**
+     * `on_persist_core_history_accounted_fn`: every stored transaction of
+     * [walletId] now has its accounting. Fired in the backfill's round after
+     * its rows, so both commit or neither does; from then on
+     * [onLoadCoreHistoryForAccounting] answers null. Descriptor `([B)I`.
+     */
+    open fun onPersistCoreHistoryAccounted(walletId: ByteArray): Int = 0
+
     // ── Identities ────────────────────────────────────────────────────
 
     /**
      * One `IdentityEntryFFI` upsert. DPNS labels + acquired-at timestamps
-     * ride as parallel arrays. Descriptor
-     * `([B[BJJZIBZ[B[Ljava/lang/String;[JZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;[BZ[BZLjava/lang/String;)I`.
+     * ride as parallel arrays. The own DashPay profile's payment addresses
+     * ([dashpayCorePaymentAddress], 21 bytes; [dashpayPlatformPaymentAddress],
+     * 21 bytes for a P2PKH or P2SH address and 33 for a post-quantum one;
+     * [dashpayShieldedAddress], 43 bytes) are null when the profile publishes
+     * none. Descriptor
+     * `([B[BJJZIBZ[B[Ljava/lang/String;[JZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;[BZ[BZLjava/lang/String;[B[B[B)I`.
      */
     @Suppress("LongParameterList")
     open fun onPersistIdentityUpsert(
@@ -612,6 +720,9 @@ abstract class NativePersistenceBridge {
         dashpayAvatarFingerprint: ByteArray,
         dashpayAvatarFingerprintPresent: Boolean,
         dashpayPublicMessage: String?,
+        dashpayCorePaymentAddress: ByteArray? = null,
+        dashpayPlatformPaymentAddress: ByteArray? = null,
+        dashpayShieldedAddress: ByteArray? = null,
     ): Int = 0
 
     /** One identity-id removal. Descriptor `([B[B)I`. */
@@ -822,14 +933,17 @@ abstract class NativePersistenceBridge {
     /**
      * One `ContactProfileRowFFI` delta riding an identity upsert
      * (`IdentityEntryFFI.contact_profiles`). Descriptor
-     * `([B[B[BZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;[BZ[BZLjava/lang/String;J)I`.
+     * `([B[B[BZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;[BZ[BZLjava/lang/String;J[B[B[B)I`.
      *
      * [isPresent] `true` ⇒ upsert the cached contact-profile row for
      * `(ownerId, contactId)`; `false` ⇒ tombstone — the contact removed
      * their on-chain profile and any persisted row must be DELETED (an
      * upsert-only pipeline would show the stale name/avatar forever).
      * Gate [avatarHash] / [avatarFingerprint] on their paired `_present`
-     * flags — all-zero is a valid hash value.
+     * flags — all-zero is a valid hash value. The contact's payment
+     * addresses are null when its profile publishes none; its
+     * [platformPaymentAddress] is 21 bytes for a P2PKH or P2SH address and
+     * 33 for a post-quantum one.
      */
     @Suppress("LongParameterList")
     open fun onPersistContactProfileDelta(
@@ -846,6 +960,9 @@ abstract class NativePersistenceBridge {
         avatarFingerprintPresent: Boolean,
         publicMessage: String?,
         checkedAtMs: Long,
+        corePaymentAddress: ByteArray? = null,
+        platformPaymentAddress: ByteArray? = null,
+        shieldedAddress: ByteArray? = null,
     ): Int = 0
 
     // ── Asset locks ───────────────────────────────────────────────────
@@ -867,21 +984,22 @@ abstract class NativePersistenceBridge {
     /** One 36-byte outpoint removal. Descriptor `([B[B)I`. */
     open fun onPersistAssetLockRemoval(walletId: ByteArray, outPoint: ByteArray): Int = 0
 
-    // The four asset-lock sidecars (`PersistAssetLock*Fn` / `LoadAssetLock*Fn`
-    // in `packages/rs-platform-wallet-ffi/src/persistence.rs`). Each persist
-    // fires after the row's [onPersistAssetLockUpsert], in the same round, and
-    // must refuse (non-zero) a value different from one already stored; the
-    // same value again succeeds. A later upsert of the row must keep the
-    // value. Each load returns the stored value, null when the row records
-    // none, and throws when the row is missing or unreadable: that fails the
-    // native load instead of reading as a lock without one. Each pair is wired
-    // only for a bridge that overrides both of its methods, so an inherited
-    // no-op can never attest the capability.
-
     /**
      * `on_persist_asset_lock_operation_id_fn`: associate the 16-byte
-     * [operationId] with the lock at the 36-byte [outPoint]. Descriptor
-     * `([B[B[B)I`. See [CAPABILITY_ASSET_LOCK_OPERATION_IDS].
+     * [operationId] of a wallet drain with the tracked lock at [outPoint]
+     * (36 raw bytes: the txid in wire order, then the vout). Descriptor
+     * `([B[B[B)I`. Fires after the lock's [onPersistAssetLockUpsert], inside
+     * the same round, so the row and its id commit or roll back together.
+     * An id never changes and names one lock: a different id for the same
+     * lock, or the same id on another lock, must fail the round.
+     *
+     * Delivered only to a bridge that overrides this,
+     * [onLoadAssetLockOperationId] and [onPersistAssetLockUpsert]: an
+     * inherited no-op would acknowledge an id it never kept, and a drain
+     * would then read its own dispatched lock as "not sent". Without them
+     * Rust refuses a drain before any Core funds move. Port of
+     * `persistAssetLockOperationId` in
+     * `packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/PlatformWalletPersistenceHandler.swift`.
      */
     open fun onPersistAssetLockOperationId(
         walletId: ByteArray,
@@ -890,16 +1008,31 @@ abstract class NativePersistenceBridge {
     ): Int = 0
 
     /**
-     * `on_load_asset_lock_operation_id_fn`: the 16-byte UUID stored for the
-     * lock at [outPoint] (consumed rows included), or null. Descriptor
-     * `([B[B)[B`.
+     * `on_load_asset_lock_operation_id_fn`: the 16-byte operation id stored
+     * for the restored lock at [outPoint], or null when that lock has none.
+     * Descriptor `([B[B)[B`. Asked once per restored lock, terminal rows
+     * included. Throw on a store that cannot be read and on a lock that is
+     * not there: an id read as absent would hide a dispatched drain, so the
+     * whole load fails instead. Port of `loadAssetLockOperationId` in the
+     * same Swift file.
      */
     open fun onLoadAssetLockOperationId(walletId: ByteArray, outPoint: ByteArray): ByteArray? = null
 
     /**
-     * `on_persist_asset_lock_shielded_recipient_fn`: associate the raw 43-byte
-     * Orchard [recipientRaw43] with the lock at [outPoint]. Descriptor
-     * `([B[B[B)I`. See [CAPABILITY_ASSET_LOCK_SHIELDED_RECIPIENTS].
+     * `on_persist_asset_lock_shielded_recipient_fn`: associate the raw
+     * 43-byte Orchard [recipientRaw43] a shielded funding was built to pay
+     * with the tracked lock at [outPoint] (36 raw bytes). Descriptor
+     * `([B[B[B)I`. Fires after the lock's [onPersistAssetLockUpsert], inside
+     * the same round, so the row and its recipient commit or roll back
+     * together. A recorded recipient never changes: a different one for the
+     * same lock must fail the round.
+     *
+     * Delivered only to a bridge that overrides this,
+     * [onLoadAssetLockShieldedRecipient] and [onPersistAssetLockUpsert]:
+     * an inherited no-op load would answer "no recipient" for a lock built
+     * to pay one, and a resume would then pay whatever recipient its caller
+     * names. Port of `persistAssetLockShieldedRecipient` in
+     * `packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/PlatformWalletPersistenceHandler.swift`.
      */
     open fun onPersistAssetLockShieldedRecipient(
         walletId: ByteArray,
@@ -908,16 +1041,31 @@ abstract class NativePersistenceBridge {
     ): Int = 0
 
     /**
-     * `on_load_asset_lock_shielded_recipient_fn`: the 43-byte recipient stored
-     * for the lock at [outPoint], or null. Descriptor `([B[B)[B`.
+     * `on_load_asset_lock_shielded_recipient_fn`: the 43-byte recipient
+     * stored for the restored lock at [outPoint], or null when that lock has
+     * none (not a shielded funding, or tracked before recipients were
+     * recorded). Descriptor `([B[B)[B`. Asked once per restored lock,
+     * terminal rows included. Throw on a store that cannot be read, on a
+     * lock that is not there and on a stored value of the wrong size: the
+     * whole load fails instead. Port of `loadAssetLockShieldedRecipient` in
+     * the same Swift file.
      */
     open fun onLoadAssetLockShieldedRecipient(walletId: ByteArray, outPoint: ByteArray): ByteArray? =
         null
 
     /**
      * `on_persist_asset_lock_identity_recipient_fn`: associate the 32-byte
-     * [identityId] an unbound identity top-up pays with the lock at
-     * [outPoint]. Descriptor `([B[B[B)I`. See
+     * [identityId] an unbound identity top-up pays with the tracked lock at
+     * [outPoint] (36 raw bytes). Descriptor `([B[B[B)I`. Fires either after
+     * the lock's [onPersistAssetLockUpsert] in the same round, or alone in a
+     * recipient-only assignment round (no upsert before it); either way the
+     * row and its recipient commit or roll back together. A recorded
+     * recipient never changes: return non-zero for a lock with no row or
+     * whose row records another identity; the same identity again
+     * succeeds. A later upsert of the row (consumption included) keeps it.
+     *
+     * Delivered only to a bridge that overrides this,
+     * [onLoadAssetLockIdentityRecipient] and [onPersistAssetLockUpsert]. See
      * [CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS].
      */
     open fun onPersistAssetLockIdentityRecipient(
@@ -927,32 +1075,15 @@ abstract class NativePersistenceBridge {
     ): Int = 0
 
     /**
-     * `on_load_asset_lock_identity_recipient_fn`: the 32-byte identity stored
-     * for the lock at [outPoint], or null. Descriptor `([B[B)[B`.
+     * `on_load_asset_lock_identity_recipient_fn`: the 32-byte identity
+     * stored for the restored lock at [outPoint], or null when that lock
+     * records none. Descriptor `([B[B)[B`. Asked once per restored lock,
+     * terminal rows included. Throw on a store that cannot be read, on a
+     * lock that is not there and on a stored value of the wrong size: a
+     * recipient read as absent would let a resume pay whatever identity its
+     * caller names, so the whole load fails instead.
      */
     open fun onLoadAssetLockIdentityRecipient(walletId: ByteArray, outPoint: ByteArray): ByteArray? =
-        null
-
-    /**
-     * `on_persist_asset_lock_platform_address_recipients_fn`: associate the
-     * Platform addresses an external Platform-address funding pays with the
-     * lock at [outPoint]. [recipients] is the wallet's opaque record, 1 to
-     * [ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN] bytes: store it as
-     * given; only native reads it. Same rules as the sidecars above.
-     * Descriptor `([B[B[B)I`. See
-     * [CAPABILITY_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS].
-     */
-    open fun onPersistAssetLockPlatformAddressRecipients(
-        walletId: ByteArray,
-        outPoint: ByteArray,
-        recipients: ByteArray,
-    ): Int = 0
-
-    /**
-     * `on_load_asset_lock_platform_address_recipients_fn`: the record stored
-     * for the lock at [outPoint], or null. Descriptor `([B[B)[B`.
-     */
-    open fun onLoadAssetLockPlatformAddressRecipients(walletId: ByteArray, outPoint: ByteArray): ByteArray? =
         null
 
     // ── Invitations (DIP-13) ──────────────────────────────────────────
@@ -986,7 +1117,14 @@ abstract class NativePersistenceBridge {
 
     // ── Shielded persist ──────────────────────────────────────────────
 
-    /** One `ShieldedNoteFFI`. Descriptor `([B[BIJ[B[BJBJ[B)I`. */
+    /**
+     * One `ShieldedNoteFFI`. Descriptor `([B[BIJ[B[BJBJ[B)I`.
+     *
+     * An upsert by nullifier must keep an existing row's spent flag, whatever
+     * `isSpent` says: a sync pass can deliver a note unspent after a send's
+     * round already saved it spent. Fail the round if the existing row can't
+     * be read (see `ShieldedNoteFFI`).
+     */
     @Suppress("LongParameterList")
     open fun onPersistShieldedNote(
         walletId: ByteArray,
@@ -1082,8 +1220,11 @@ abstract class NativePersistenceBridge {
      * bytes), the platform / core sync watermarks, the wallet's
      * identities, its cached platform-address balances, and its unspent
      * Core UTXOs; the remaining nested arrays (tracked asset locks,
-     * address pools) are optional for this milestone and default to
-     * empty.
+     * address pools) default to empty. A bridge that declares
+     * [CAPABILITY_ASSET_LOCK_OPERATION_IDS] or
+     * [CAPABILITY_ASSET_LOCK_SHIELDED_RECIPIENTS] must return every
+     * tracked asset lock it stores, terminal rows included: Rust reads an
+     * operation id or a recipient only for a lock this restore hands back.
      */
     open fun onLoadWalletList(): Array<WalletRestoreData> = emptyArray()
 
@@ -1129,9 +1270,43 @@ abstract class NativePersistenceBridge {
     open fun onLoadPrivateContactScanStateWallets(): ByteArray = ByteArray(0)
 
     /**
+     * `on_persist_p2pqkh_addresses_fn`: a round's post-quantum (P2PQKH)
+     * Platform addresses of [walletId], [P2PQKH_ADDRESS_ENTRY_SIZE]-byte rows
+     * back to back. One stored row per (account, key class, key type, index):
+     * a new row takes the hash, an entry naming another hash for a stored
+     * slot (or a stored hash at another slot) fails the round, the proven
+     * state is replaced only by an entry that carries one, and the used
+     * marker is only ever set. Fired inside the round. Descriptor `([B[B)I`.
+     */
+    open fun onPersistP2pqkhAddresses(walletId: ByteArray, entries: ByteArray): Int = 0
+
+    /**
+     * `on_load_wallet_p2pqkh_addresses_fn`: every P2PQKH Platform address
+     * stored for [walletId], packed as [onPersistP2pqkhAddresses] takes
+     * them, as stored. Descriptor `([B)[B`. Throw on a store that cannot be
+     * read: an empty answer would restore a wallet that does not watch them.
+     */
+    open fun onLoadWalletP2pqkhAddresses(walletId: ByteArray): ByteArray = ByteArray(0)
+
+    /**
+     * `on_load_core_history_for_accounting_fn`: the consensus bytes of every
+     * stored transaction of [walletId] that has no accounting row for it, or
+     * `null` once [onPersistCoreHistoryAccounted] was stored for the wallet
+     * (and when this store keeps no accounting). Rust reads it at each wallet
+     * load, computes the missing rows and writes them back through
+     * [onPersistTransactionAccounting]. A transaction whose body is not
+     * stored yet rides as an empty element, so the next load retries it.
+     * Descriptor `([B)[[B`. Throw on a store that cannot be read: the
+     * backfill then runs again at the next load.
+     */
+    open fun onLoadCoreHistoryForAccounting(walletId: ByteArray): Array<ByteArray>? = null
+
+    /**
      * `on_get_core_tx_record_fn`. Returns the record for `txid` or `null`
-     * if no row exists. Descriptor
-     * `([B[B)Lorg/dashfoundation/dashsdk/ffi/CoreTxRecordData;`.
+     * if no row exists. Throw on a store that cannot be read: the accounting
+     * backfill must not take a failed read for a missing transaction, and
+     * the asset-lock proof flow reads the failure as a miss anyway.
+     * Descriptor `([B[B)Lorg/dashfoundation/dashsdk/ffi/CoreTxRecordData;`.
      */
     open fun onGetCoreTxRecord(walletId: ByteArray, txid: ByteArray): CoreTxRecordData? = null
 }
@@ -1395,15 +1570,14 @@ class CoreAddressPoolRestoreData(
  * length (`== 33`). [addressBase58] and [derivationPath] are both required
  * non-null on the Rust load path (`address_info_from_ffi` rejects a null
  * for either), so the Kotlin builder emits them unconditionally.
- * [poolTypeTag] mirrors the enclosing pool's tag; [isUsed] and [balance]
- * round-trip the persisted `AddressInfo.used` / `AddressInfo.balance`.
+ * [poolTypeTag] mirrors the enclosing pool's tag; [isUsed] round-trips the
+ * persisted used flag.
  */
 class CoreAddressRestoreData(
     @JvmField val publicKey: ByteArray,
     @JvmField val poolTypeTag: Byte,
     @JvmField val addressIndex: Int,
     @JvmField val isUsed: Boolean,
-    @JvmField val balance: Long,
     @JvmField val addressBase58: String,
     @JvmField val derivationPath: String,
 )
@@ -1566,7 +1740,12 @@ class PaymentRestoreData(
  * One flat cached contact-profile restore row — mirror of
  * `ContactProfileRestoreEntryFFI`. [avatarHash] / [avatarFingerprint]
  * are null when absent (the trampoline derives the FFI `_present` flags
- * from nullability + length: 32 / 8 bytes respectively).
+ * from nullability + length: 32 / 8 bytes respectively). The payment
+ * addresses follow the same rule: 21 bytes for [corePaymentAddress], 43 for
+ * [shieldedAddress], and [platformPaymentAddress] at its own length (21 for
+ * a P2PKH or P2SH address, 33 for a post-quantum one; longer bytes are
+ * handed over as no address). The wallet decides at restore whether the
+ * bytes are an address.
  */
 class ContactProfileRestoreData(
     @JvmField val contactId: ByteArray,
@@ -1577,6 +1756,9 @@ class ContactProfileRestoreData(
     @JvmField val avatarFingerprint: ByteArray?,
     @JvmField val publicMessage: String?,
     @JvmField val checkedAtMs: Long,
+    @JvmField val corePaymentAddress: ByteArray? = null,
+    @JvmField val platformPaymentAddress: ByteArray? = null,
+    @JvmField val shieldedAddress: ByteArray? = null,
 )
 
 /**

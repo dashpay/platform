@@ -236,6 +236,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V10: DriveAbciValidationVersions =
                         create_contact_request_data_trigger: 1,
                         validate_profile_payment_addresses_data_trigger: 0,
                         create_domain_data_trigger: 1,
+                        delete_domain_data_trigger: None,
                         create_identity_data_trigger: 0,
                         create_feature_flag_data_trigger: 0,
                         create_masternode_reward_shares_data_trigger: 0,
@@ -265,11 +266,15 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V10: DriveAbciValidationVersions =
                 document_delete_transition_state_validation: 1, // changed: v1 judges the document type's `deleteConstraints` on the stored document
                 document_index_only_delete_transition_state_validation: 0,
                 document_erase_transition_state_validation: None,
+                document_erase_transition_refund_recipient_reservation: None,
                 document_replace_transition_state_validation: 1,
                 document_transfer_transition_state_validation: 0,
                 document_purchase_transition_state_validation: 0,
                 document_update_price_transition_state_validation: 0,
                 document_reference_validation: 0,
+                choose_first_reservation: 0,
+                reference_lookup_reservation: 0,
+                permission_reservation: None,
                 token_mint_transition_structure_validation: 0,
                 token_burn_transition_structure_validation: 0,
                 token_transfer_transition_structure_validation: 0,
@@ -462,6 +467,9 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V10: DriveAbciValidationVersions =
         validate_minimum_shielded_fee: 0,
         process_state_transition: 0,
         state_transition_to_execution_event_for_check_tx: 0,
+        validate_emergency_switches: None,
+        validate_large_withdrawal_total_credits: None,
+        sha256_block_count: 0,
         penalties: PenaltyAmounts {
             identity_id_not_correct: 50000000,
             unique_key_already_present: 10000000,
@@ -511,6 +519,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V10: DriveAbciValidationVersions =
             // they do not change the metered charge or the pool-paid fee formula.
             shielded_identity_action_write_storage_bytes: 400,
             shielded_identity_balance_write_storage_bytes: 500,
+            shielded_unshield_address_storage_bytes: 222,
             shielded_implicit_fee_cap: 20_000_000_000,
             // 0.1, 0.3, 0.5, 1.0 DASH in credits (1 DASH = 10^8 duffs, CREDITS_PER_DUFF = 1000).
             // v13 revises the v8 set: adds 0.03 and 0.25 DASH, retires 0.3 DASH.

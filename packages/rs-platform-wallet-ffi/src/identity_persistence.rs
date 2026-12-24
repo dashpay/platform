@@ -137,6 +137,28 @@ pub struct IdentityEntryFFI {
     pub dashpay_profile_avatar_fingerprint: [u8; 8],
     /// `true` iff the source `avatar_fingerprint` was `Some(_)`.
     pub dashpay_profile_avatar_fingerprint_present: bool,
+    /// DashPay `corePaymentAddress` in storage form: a 0x00 (P2PKH) or
+    /// 0x01 (P2SH) type byte, then the 20-byte HASH160. Zeroed when the
+    /// source was `None`; gate reads on
+    /// [`Self::dashpay_profile_core_payment_address_present`].
+    pub dashpay_profile_core_payment_address: [u8; 21],
+    /// `true` iff the source `core_payment_address` was `Some(_)`.
+    pub dashpay_profile_core_payment_address_present: bool,
+    /// The Platform address the DashPay profile publishes, in storage form:
+    /// the first [`Self::dashpay_profile_platform_payment_address_len`] bytes,
+    /// 21 for a P2PKH or P2SH address and 33 for a post-quantum one. Zeroed
+    /// when the source was `None`.
+    pub dashpay_profile_platform_payment_address: [u8; 33],
+    /// `true` iff the source `platform_payment_address` was `Some(_)`.
+    pub dashpay_profile_platform_payment_address_present: bool,
+    /// How many bytes of [`Self::dashpay_profile_platform_payment_address`]
+    /// are the address; 0 when it is absent.
+    pub dashpay_profile_platform_payment_address_len: u8,
+    /// DashPay `shieldedAddress`: the raw 43-byte Orchard address. Zeroed
+    /// when the source was `None`.
+    pub dashpay_profile_shielded_address: [u8; 43],
+    /// `true` iff the source `shielded_address` was `Some(_)`.
+    pub dashpay_profile_shielded_address_present: bool,
     /// Heap-allocated NUL-terminated UTF-8 C string for the DashPay
     /// profile's public message. `null` when the source field was
     /// `None`. Owned by this FFI struct; freed in
@@ -213,6 +235,26 @@ pub struct ContactProfileRowFFI {
     pub avatar_fingerprint: [u8; 8],
     /// `true` iff the source `avatar_fingerprint` was `Some(_)`.
     pub avatar_fingerprint_present: bool,
+    /// `corePaymentAddress` (21-byte storage form); zeroed when
+    /// [`Self::core_payment_address_present`] is `false`.
+    pub core_payment_address: [u8; 21],
+    /// `true` iff the source `core_payment_address` was `Some(_)`.
+    pub core_payment_address_present: bool,
+    /// The Platform address the profile publishes, in storage form: the
+    /// first [`Self::platform_payment_address_len`] bytes, 21 for a P2PKH or
+    /// P2SH address and 33 for a post-quantum one. Zeroed when
+    /// [`Self::platform_payment_address_present`] is `false`.
+    pub platform_payment_address: [u8; 33],
+    /// `true` iff the source `platform_payment_address` was `Some(_)`.
+    pub platform_payment_address_present: bool,
+    /// How many bytes of [`Self::platform_payment_address`] are the address;
+    /// 0 when it is absent.
+    pub platform_payment_address_len: u8,
+    /// `shieldedAddress` (raw 43-byte Orchard address); zeroed when
+    /// [`Self::shielded_address_present`] is `false`.
+    pub shielded_address: [u8; 43],
+    /// `true` iff the source `shielded_address` was `Some(_)`.
+    pub shielded_address_present: bool,
     /// Heap-allocated `publicMessage`; `null` when `None`. Freed in
     /// [`free_identity_entry_ffi`].
     pub public_message: *const c_char,
@@ -223,12 +265,12 @@ pub struct ContactProfileRowFFI {
 
 /// Flat C mirror of [`IdentityKeyEntry`] for forwarding across FFI.
 ///
-/// No private material crosses here. For a key this wallet's seed reproduced
-/// under discovery's verify gate, the client gets the
-/// `(wallet_id, identity_index, key_index)` breadcrumb and derives the key on
-/// demand from the Keychain seed at the DIP-9 path when it needs to sign; a
-/// watch-only key carries no breadcrumb. `public_key_hash` is the precomputed
-/// RIPEMD160(SHA256) of the pubkey so clients without a RIPEMD-160
+/// No private material crosses here. A key the wallet holds a slot for
+/// carries the `(wallet_id, identity_index, key_index)` breadcrumb; a
+/// watch-only key carries none. The breadcrumb names a slot, not a
+/// derivation: the key's `key_type` decides how the key is derived at it (see
+/// the breadcrumb fields below). `public_key_hash` is the precomputed
+/// RIPEMD160(SHA256) of the key's data so clients without a RIPEMD-160
 /// implementation can still round-trip it into the keychain.
 ///
 /// `public_key_data_ptr` / `public_key_data_len` own a heap-allocated
@@ -256,11 +298,23 @@ pub struct IdentityKeyEntryFFI {
     pub public_key_hash: [u8; 20],
 
     // Derivation breadcrumb. When both `wallet_id_is_some` and
-    // `derivation_indices_is_some` are true the client should
-    // re-derive the 32-byte ECDSA scalar from the named wallet's
-    // mnemonic at the DIP-9 identity authentication path
-    // `m/9'/coin'/5'/0'/ECDSA'/identity_index'/key_index'` and
-    // persist it locally. When either flag is false the key is
+    // `derivation_indices_is_some` are true, `(identity_index,
+    // key_index)` is the key's slot in the named wallet. The client
+    // derives the key there by the row's `key_type`, never on the
+    // ECDSA path whatever the type: through
+    // `dash_sdk_derive_identity_key_of_type_at_slot_with_resolver`
+    // with the row's public key data as the expected data (Rust
+    // hands the private key back only when it is this key, NotFound
+    // otherwise), or it signs at the path
+    // `platform_wallet_identity_key_derivation_path` formats for the
+    // key type with
+    // `dash_sdk_sign_with_identity_key_at_path_with_resolver`.
+    // Registration and identity updates stamp an ECDSA key's slot by
+    // its type alone, unchecked against the key's bytes; a
+    // post-quantum key gets a slot only from discovery and loading,
+    // after Rust derived the key of its type there and found it is
+    // this key. Either way the client checks what it derives against
+    // the key's data. When either flag is false the key is
     // watch-only.
     pub wallet_id_is_some: bool,
     pub wallet_id: [u8; 32],
@@ -402,13 +456,20 @@ const _: [u8; 8] = [0u8; std::mem::align_of::<IdentityKeyEntryFFI>()];
 //   184       dashpay_profile_avatar_hash_present      bool
 //   185..=192 dashpay_profile_avatar_fingerprint       [u8; 8]
 //   193       dashpay_profile_avatar_fingerprint_present bool
-//   194..=199 (padding to 8 for pointer alignment)
-//   200..=207 dashpay_profile_public_message           *const c_char
-//   208..=215 contact_profiles                         *const ContactProfileRowFFI
-//   216..=223 contact_profiles_count                   usize
+//   194..=214 dashpay_profile_core_payment_address     [u8; 21]
+//   215       dashpay_profile_core_payment_address_present bool
+//   216..=248 dashpay_profile_platform_payment_address [u8; 33]
+//   249       dashpay_profile_platform_payment_address_present bool
+//   250       dashpay_profile_platform_payment_address_len u8
+//   251..=293 dashpay_profile_shielded_address         [u8; 43]
+//   294       dashpay_profile_shielded_address_present bool
+//   295       (padding to 8 for pointer alignment)
+//   296..=303 dashpay_profile_public_message           *const c_char
+//   304..=311 contact_profiles                         *const ContactProfileRowFFI
+//   312..=319 contact_profiles_count                   usize
 //
-// Total size = 224, alignment = 8 (from u64 / pointer).
-const _: [u8; 224] = [0u8; std::mem::size_of::<IdentityEntryFFI>()];
+// Total size = 320, alignment = 8 (from u64 / pointer).
+const _: [u8; 320] = [0u8; std::mem::size_of::<IdentityEntryFFI>()];
 const _: [u8; 8] = [0u8; std::mem::align_of::<IdentityEntryFFI>()];
 
 // ---------------------------------------------------------------------------
@@ -471,6 +532,16 @@ impl IdentityEntryFFI {
             dashpay_profile_avatar_hash_present: profile_fields.avatar_hash_present,
             dashpay_profile_avatar_fingerprint: profile_fields.avatar_fingerprint,
             dashpay_profile_avatar_fingerprint_present: profile_fields.avatar_fingerprint_present,
+            dashpay_profile_core_payment_address: profile_fields.core_payment_address,
+            dashpay_profile_core_payment_address_present: profile_fields
+                .core_payment_address_present,
+            dashpay_profile_platform_payment_address: profile_fields.platform_payment_address,
+            dashpay_profile_platform_payment_address_present: profile_fields
+                .platform_payment_address_present,
+            dashpay_profile_platform_payment_address_len: profile_fields
+                .platform_payment_address_len,
+            dashpay_profile_shielded_address: profile_fields.shielded_address,
+            dashpay_profile_shielded_address_present: profile_fields.shielded_address_present,
             dashpay_profile_public_message: profile_fields.public_message,
             contact_profiles,
             contact_profiles_count,
@@ -493,6 +564,13 @@ struct DashPayProfileFields {
     avatar_hash_present: bool,
     avatar_fingerprint: [u8; 8],
     avatar_fingerprint_present: bool,
+    core_payment_address: [u8; 21],
+    core_payment_address_present: bool,
+    platform_payment_address: [u8; 33],
+    platform_payment_address_present: bool,
+    platform_payment_address_len: u8,
+    shielded_address: [u8; 43],
+    shielded_address_present: bool,
     public_message: *const c_char,
 }
 
@@ -508,6 +586,13 @@ impl DashPayProfileFields {
             avatar_hash_present: false,
             avatar_fingerprint: [0u8; 8],
             avatar_fingerprint_present: false,
+            core_payment_address: [0; 21],
+            core_payment_address_present: false,
+            platform_payment_address: [0; 33],
+            platform_payment_address_present: false,
+            platform_payment_address_len: 0,
+            shielded_address: [0; 43],
+            shielded_address_present: false,
             public_message: ptr::null(),
         }
     }
@@ -526,6 +611,15 @@ impl DashPayProfileFields {
             Some(f) => (f, true),
             None => ([0u8; 8], false),
         };
+        let (core_payment_address, core_payment_address_present) =
+            fixed_address(profile.core_payment_address.as_deref());
+        let (
+            platform_payment_address,
+            platform_payment_address_len,
+            platform_payment_address_present,
+        ) = platform_address_buffer(profile.platform_payment_address.as_deref());
+        let (shielded_address, shielded_address_present) =
+            fixed_address(profile.shielded_address.as_deref());
         Self {
             present: true,
             display_name: optional_c_string(profile.display_name.as_deref()),
@@ -535,6 +629,13 @@ impl DashPayProfileFields {
             avatar_hash_present,
             avatar_fingerprint,
             avatar_fingerprint_present,
+            core_payment_address,
+            core_payment_address_present,
+            platform_payment_address,
+            platform_payment_address_present,
+            platform_payment_address_len,
+            shielded_address,
+            shielded_address_present,
             public_message: optional_c_string(profile.public_message.as_deref()),
         }
     }
@@ -551,6 +652,56 @@ fn optional_c_string(s: Option<&str>) -> *const c_char {
         },
         None => ptr::null(),
     }
+}
+
+/// Copy an optional payment address into the fixed-size buffer an FFI
+/// struct carries it in, with its presence flag. Bytes of any other length
+/// are reported absent, with a zeroed buffer: the length is what makes the
+/// copy fit, and the wallet has already decided whether the bytes are an
+/// address.
+pub(crate) fn fixed_address<const N: usize>(address: Option<&[u8]>) -> ([u8; N], bool) {
+    match address.and_then(|a| <[u8; N]>::try_from(a).ok()) {
+        Some(bytes) => (bytes, true),
+        None => ([0; N], false),
+    }
+}
+
+/// Copy the Platform address a profile publishes into the buffer an FFI
+/// struct carries it in, with its length and its presence flag. The buffer
+/// holds the widest address, a post-quantum one (33 bytes); a P2PKH or P2SH
+/// address fills its first 21. Bytes that do not fit, or none, are reported
+/// absent with a zeroed buffer: the wallet has already decided whether the
+/// bytes are an address.
+pub fn platform_address_buffer(address: Option<&[u8]>) -> ([u8; 33], u8, bool) {
+    let mut buffer = [0u8; 33];
+    match address.filter(|a| !a.is_empty() && a.len() <= buffer.len()) {
+        Some(bytes) => {
+            buffer[..bytes.len()].copy_from_slice(bytes);
+            (buffer, bytes.len() as u8, true)
+        }
+        None => (buffer, 0, false),
+    }
+}
+
+/// The bytes of the Platform address the buffer of an FFI struct carries:
+/// its first `len`. A length past the buffer reads as the whole buffer.
+pub fn platform_address_bytes(buffer: &[u8; 33], len: u8) -> &[u8] {
+    &buffer[..usize::from(len).min(buffer.len())]
+}
+
+/// The Platform address a host handed back in the buffer of an FFI struct:
+/// its first `len` bytes when `present`. A length past the buffer is a row
+/// the host did not build from an address, so it carries none: cut to the
+/// buffer, its bytes could read as another address. Whether the bytes of a
+/// length that fits are an address is the wallet's to decide
+/// (`normalize_persisted_profile`).
+pub(crate) fn platform_address_from_buffer(
+    buffer: &[u8; 33],
+    len: u8,
+    present: bool,
+) -> Option<Vec<u8>> {
+    (present && usize::from(len) <= buffer.len())
+        .then(|| platform_address_bytes(buffer, len).to_vec())
 }
 
 /// Allocate the two parallel DPNS arrays carried on
@@ -634,6 +785,13 @@ fn allocate_contact_profile_rows(
                 avatar_hash_present: false,
                 avatar_fingerprint: [0u8; 8],
                 avatar_fingerprint_present: false,
+                core_payment_address: [0; 21],
+                core_payment_address_present: false,
+                platform_payment_address: [0; 33],
+                platform_payment_address_present: false,
+                platform_payment_address_len: 0,
+                shielded_address: [0; 43],
+                shielded_address_present: false,
                 public_message: ptr::null(),
                 checked_at_ms: entry.checked_at_ms,
             });
@@ -647,6 +805,15 @@ fn allocate_contact_profile_rows(
             Some(f) => (f, true),
             None => ([0u8; 8], false),
         };
+        let (core_payment_address, core_payment_address_present) =
+            fixed_address(profile.core_payment_address.as_deref());
+        let (
+            platform_payment_address,
+            platform_payment_address_len,
+            platform_payment_address_present,
+        ) = platform_address_buffer(profile.platform_payment_address.as_deref());
+        let (shielded_address, shielded_address_present) =
+            fixed_address(profile.shielded_address.as_deref());
         rows.push(ContactProfileRowFFI {
             contact_id: contact_id.to_buffer(),
             is_present: true,
@@ -657,6 +824,13 @@ fn allocate_contact_profile_rows(
             avatar_hash_present,
             avatar_fingerprint,
             avatar_fingerprint_present,
+            core_payment_address,
+            core_payment_address_present,
+            platform_payment_address,
+            platform_payment_address_present,
+            platform_payment_address_len,
+            shielded_address,
+            shielded_address_present,
             public_message: optional_c_string(profile.public_message.as_deref()),
             checked_at_ms: entry.checked_at_ms,
         });
@@ -843,6 +1017,13 @@ pub unsafe fn free_identity_entry_ffi(entry: &mut IdentityEntryFFI) {
         entry.dashpay_profile_avatar_hash_present = false;
         entry.dashpay_profile_avatar_fingerprint = [0u8; 8];
         entry.dashpay_profile_avatar_fingerprint_present = false;
+        entry.dashpay_profile_core_payment_address = [0u8; 21];
+        entry.dashpay_profile_core_payment_address_present = false;
+        entry.dashpay_profile_platform_payment_address = [0u8; 33];
+        entry.dashpay_profile_platform_payment_address_present = false;
+        entry.dashpay_profile_platform_payment_address_len = 0;
+        entry.dashpay_profile_shielded_address = [0u8; 43];
+        entry.dashpay_profile_shielded_address_present = false;
         entry.dashpay_profile_present = false;
     }
 
@@ -934,6 +1115,15 @@ mod tests {
     use platform_wallet::changeset::{
         IdentityEntry, IdentityKeyDerivationIndices, IdentityKeyEntry,
     };
+
+    #[test]
+    fn should_copy_only_exact_length_addresses_into_fixed_buffers() {
+        assert_eq!(fixed_address::<21>(Some(&[0x11; 21])), ([0x11; 21], true));
+        assert_eq!(fixed_address::<43>(Some(&[0x22; 43])), ([0x22; 43], true));
+        assert_eq!(fixed_address::<21>(None), ([0; 21], false));
+        assert_eq!(fixed_address::<21>(Some(&[0x33; 20])), ([0; 21], false));
+        assert_eq!(fixed_address::<43>(Some(&[0x33; 21])), ([0; 43], false));
+    }
 
     #[test]
     fn test_identity_entry_ffi_round_trip() {
@@ -1050,6 +1240,9 @@ mod tests {
                 avatar_hash: Some([0xAB; 32]),
                 avatar_fingerprint: Some([0xCD; 8]),
                 public_message: None,
+                core_payment_address: Some(vec![0x00; 21]),
+                platform_payment_address: None,
+                shielded_address: Some(vec![0x33; 43]),
             }),
             dashpay_payments: Default::default(),
             contact_profiles: Default::default(),
@@ -1074,6 +1267,13 @@ mod tests {
         assert!(ffi.dashpay_profile_avatar_fingerprint_present);
         assert_eq!(ffi.dashpay_profile_avatar_fingerprint, [0xCD; 8]);
         assert!(ffi.dashpay_profile_public_message.is_null());
+        assert!(ffi.dashpay_profile_core_payment_address_present);
+        assert_eq!(ffi.dashpay_profile_core_payment_address, [0x00; 21]);
+        assert!(!ffi.dashpay_profile_platform_payment_address_present);
+        assert_eq!(ffi.dashpay_profile_platform_payment_address_len, 0);
+        assert_eq!(ffi.dashpay_profile_platform_payment_address, [0; 33]);
+        assert!(ffi.dashpay_profile_shielded_address_present);
+        assert_eq!(ffi.dashpay_profile_shielded_address, [0x33; 43]);
 
         unsafe { free_identity_entry_ffi(&mut ffi) };
         assert!(!ffi.dashpay_profile_present);
@@ -1082,6 +1282,8 @@ mod tests {
         assert!(ffi.dashpay_profile_avatar_url.is_null());
         assert!(!ffi.dashpay_profile_avatar_hash_present);
         assert!(!ffi.dashpay_profile_avatar_fingerprint_present);
+        assert!(!ffi.dashpay_profile_core_payment_address_present);
+        assert!(!ffi.dashpay_profile_shielded_address_present);
         // Idempotent — second call must not double-free.
         unsafe { free_identity_entry_ffi(&mut ffi) };
     }
@@ -1102,6 +1304,8 @@ mod tests {
                     avatar_hash: Some([0x11; 32]),
                     avatar_fingerprint: None,
                     public_message: None,
+                    platform_payment_address: Some(vec![0x01; 21]),
+                    ..Default::default()
                 }),
                 checked_at_ms: 111,
             },
@@ -1149,6 +1353,12 @@ mod tests {
         assert!(present.avatar_hash_present);
         assert_eq!(present.avatar_hash, [0x11; 32]);
         assert!(!present.avatar_fingerprint_present);
+        assert!(!present.core_payment_address_present);
+        assert!(present.platform_payment_address_present);
+        assert_eq!(present.platform_payment_address_len, 21);
+        assert_eq!(present.platform_payment_address[..21], [0x01; 21]);
+        assert_eq!(present.platform_payment_address[21..], [0; 12]);
+        assert!(!present.shielded_address_present);
         assert_eq!(present.checked_at_ms, 111);
 
         let absent = &rows[1];
@@ -1160,6 +1370,8 @@ mod tests {
         assert!(absent.public_message.is_null());
         assert!(!absent.avatar_hash_present);
         assert!(!absent.avatar_fingerprint_present);
+        assert!(!absent.platform_payment_address_present);
+        assert_eq!(absent.platform_payment_address_len, 0);
         // The self-heal timestamp must still ride so Swift can delete the stale
         // row and the negative-cache backoff is preserved.
         assert_eq!(absent.checked_at_ms, 222);

@@ -6,11 +6,13 @@
 //!
 //! Kotlin counterpart: `org.dashfoundation.dashsdk.ffi.QueriesNative`.
 
+use crate::destinations::{decode_rows, parse_address_rows};
+use crate::narrow::{jint_u16, jint_u32, jint_u8};
 use crate::results::{
     throw_sdk_error, unwrap_address_info, unwrap_address_info_map, unwrap_handle,
     unwrap_identity_balance_map, unwrap_string,
 };
-use crate::support::{guard, throw_sdk_exception};
+use crate::support::{guard, read_jcstring, throw_sdk_exception, JCStringError};
 use jni::objects::{JByteArray, JClass, JObject, JObjectArray, JString};
 use jni::sys::{jboolean, jint, jlong, jobject, jstring};
 use jni::JNIEnv;
@@ -18,7 +20,7 @@ use rs_sdk_ffi::{
     dash_sdk_add_known_contracts, dash_sdk_address_fetch_info, dash_sdk_addresses_fetch_infos,
     dash_sdk_calculate_token_id, dash_sdk_contested_resource_get_identity_votes,
     dash_sdk_contested_resource_get_resources, dash_sdk_contested_resource_get_vote_state,
-    dash_sdk_contested_resource_get_voters_for_identity,
+    dash_sdk_contested_resource_get_voters_for_identity, dash_sdk_contract_group_get_info,
     dash_sdk_data_contract_check_property_constraints, dash_sdk_data_contract_destroy,
     dash_sdk_data_contract_fetch, dash_sdk_data_contract_fetch_json,
     dash_sdk_data_contract_fetch_result_free, dash_sdk_data_contract_fetch_with_serialization,
@@ -26,8 +28,9 @@ use rs_sdk_ffi::{
     dash_sdk_data_contract_json_expand_property_type_shorthands,
     dash_sdk_data_contracts_fetch_by_range, dash_sdk_document_average, dash_sdk_document_count,
     dash_sdk_document_fetch_history, dash_sdk_document_search, dash_sdk_document_sum,
-    dash_sdk_dpns_check_availability, dash_sdk_dpns_get_usernames, dash_sdk_dpns_resolve,
-    dash_sdk_dpns_search, dash_sdk_evonode_get_proposed_epoch_blocks_by_ids,
+    dash_sdk_dpns_check_availability, dash_sdk_dpns_get_usernames,
+    dash_sdk_dpns_normalize_username, dash_sdk_dpns_resolve, dash_sdk_dpns_search,
+    dash_sdk_evonode_get_proposed_epoch_blocks_by_ids,
     dash_sdk_evonode_get_proposed_epoch_blocks_by_range, dash_sdk_group_get_action_signers,
     dash_sdk_group_get_actions, dash_sdk_group_get_info, dash_sdk_identities_fetch_balances,
     dash_sdk_identities_fetch_contract_keys, dash_sdk_identity_fetch,
@@ -37,9 +40,9 @@ use rs_sdk_ffi::{
     dash_sdk_identity_fetch_keys_remaining_budgets, dash_sdk_identity_fetch_nonce,
     dash_sdk_identity_fetch_public_keys, dash_sdk_identity_fetch_token_balances,
     dash_sdk_protocol_version_get_upgrade_state, dash_sdk_protocol_version_get_upgrade_vote_status,
-    dash_sdk_refresh_protocol_version, dash_sdk_system_get_current_quorums_info,
-    dash_sdk_system_get_epochs_info, dash_sdk_system_get_path_elements,
-    dash_sdk_system_get_prefunded_specialized_balance,
+    dash_sdk_refresh_protocol_version, dash_sdk_system_get_current_epoch,
+    dash_sdk_system_get_current_quorums_info, dash_sdk_system_get_epochs_info,
+    dash_sdk_system_get_path_elements, dash_sdk_system_get_prefunded_specialized_balance,
     dash_sdk_system_get_total_credits_in_platform, dash_sdk_token_get_contract_info,
     dash_sdk_token_get_direct_purchase_prices,
     dash_sdk_token_get_perpetual_distribution_last_claim,
@@ -51,13 +54,26 @@ use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::ptr;
 
-/// Convert a nullable JString into an owned CString (None for null/invalid).
-fn opt_c_string(env: &mut JNIEnv, value: &JString) -> Option<CString> {
+/// Convert a nullable JString into an owned CString: `Ok(None)` for JVM
+/// null. An unreadable or malformed string, or one with an interior NUL,
+/// throws and returns `Err(())`, so a filter or cursor is never dropped or
+/// rewritten silently.
+fn opt_c_string(env: &mut JNIEnv, value: &JString, field: &str) -> Result<Option<CString>, ()> {
     if value.is_null() {
-        return None;
+        return Ok(None);
     }
-    let s: String = env.get_string(value).ok()?.into();
-    CString::new(s).ok()
+    match read_jcstring(env, value) {
+        Ok(c) => Ok(Some(c)),
+        Err(JCStringError::InteriorNul) => {
+            throw_sdk_exception(env, 1, &format!("{field} contained an interior NUL"));
+            Err(())
+        }
+        Err(e) => {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, 1, &format!("{field} {e}"));
+            Err(())
+        }
+    }
 }
 
 fn c_ptr(opt: &Option<CString>) -> *const c_char {
@@ -100,11 +116,12 @@ fn read_id32(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Option<[u8; 32]
 
 /// Shorthand for the guard + required-string preamble every query shares.
 macro_rules! require_cstr {
-    ($env:expr, $val:expr) => {
-        match opt_c_string($env, &$val) {
-            Some(s) => s,
-            None => {
-                crate::support::throw_sdk_exception($env, 1, "required string argument was null");
+    ($env:expr, $val:expr, $field:expr) => {
+        match opt_c_string($env, &$val, $field) {
+            Ok(Some(s)) => s,
+            Err(()) => return ptr::null_mut(),
+            Ok(None) => {
+                throw_sdk_exception($env, 1, &format!("{} was null", $field));
                 return ptr::null_mut();
             }
         }
@@ -120,7 +137,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identit
     identity_id: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let id = require_cstr!(env, identity_id);
+        let id = require_cstr!(env, identity_id, "identityId");
         let result = unsafe { dash_sdk_identity_fetch(sdk as *const SDKHandle, id.as_ptr()) };
         unsafe { unwrap_string(env, result) }
             .map(|s| s.into_raw())
@@ -128,7 +145,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identit
     })
 }
 
-/// Fetch an identity's balance in credits, as a decimal string.
+/// Fetch an identity's balance in credits, as a decimal string. Null if the
+/// identity does not exist.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identityFetchBalance(
     mut env: JNIEnv,
@@ -137,7 +155,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identit
     identity_id: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let id = require_cstr!(env, identity_id);
+        let id = require_cstr!(env, identity_id, "identityId");
         let result =
             unsafe { dash_sdk_identity_fetch_balance(sdk as *const SDKHandle, id.as_ptr()) };
         unsafe { unwrap_string(env, result) }
@@ -149,7 +167,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identit
 /// What is left of the budgets of the given keys of an identity (protocol version
 /// 14), as a JSON object keyed by key id: `{"5": "1000", "6": null}`. A budgeted key
 /// maps to the credits left, as a decimal string; a key without a budget, or that the
-/// identity does not have, maps to null. `keyIds` is a JVM `int[]` of at least one id.
+/// identity does not have, maps to null. `keyIds` is a JVM `int[]` of at least one id,
+/// each the bit pattern of a `u32` key id.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identityFetchKeysRemainingBudgets(
     mut env: JNIEnv,
@@ -159,7 +178,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identit
     key_ids: jni::objects::JIntArray,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let id = require_cstr!(env, identity_id);
+        let id = require_cstr!(env, identity_id, "identityId");
         let key_ids: Vec<u32> = match env.get_array_length(&key_ids) {
             Ok(len) if len > 0 => {
                 let mut buf = vec![0i32; len as usize];
@@ -168,10 +187,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identit
                     throw_sdk_exception(env, 1, "keyIds could not be read");
                     return ptr::null_mut();
                 }
-                if buf.iter().any(|&i| i < 0) {
-                    throw_sdk_exception(env, 1, "keyIds must be non-negative");
-                    return ptr::null_mut();
-                }
+                // Each id is the `u32` key id's bit pattern, as Room stores it, so an id past
+                // `i32::MAX` arrives negative and is read back as the same `u32`.
                 buf.into_iter().map(|i| i as u32).collect()
             }
             _ => {
@@ -203,7 +220,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dpnsRes
     name: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let name = require_cstr!(env, name);
+        let name = require_cstr!(env, name, "name");
         let result = unsafe { dash_sdk_dpns_resolve(sdk as *const SDKHandle, name.as_ptr()) };
         unsafe { unwrap_string(env, result) }
             .map(|s| s.into_raw())
@@ -220,9 +237,26 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dpnsChe
     label: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let label = require_cstr!(env, label);
+        let label = require_cstr!(env, label, "label");
         let result =
             unsafe { dash_sdk_dpns_check_availability(sdk as *const SDKHandle, label.as_ptr()) };
+        unsafe { unwrap_string(env, result) }
+            .map(|s| s.into_raw())
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
+/// Homograph-normalize a DPNS label (`oxford` -> `0xf0rd`), the form
+/// Platform indexes names and contests under. No SDK handle, no network.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dpnsNormalizeUsername(
+    mut env: JNIEnv,
+    _class: JClass,
+    name: JString,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let name = require_cstr!(env, name, "name");
+        let result = unsafe { dash_sdk_dpns_normalize_username(name.as_ptr()) };
         unsafe { unwrap_string(env, result) }
             .map(|s| s.into_raw())
             .unwrap_or(ptr::null_mut())
@@ -239,7 +273,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dpnsGet
     limit: jint,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let id = require_cstr!(env, identity_id);
+        let id = require_cstr!(env, identity_id, "identityId");
         let result = unsafe {
             dash_sdk_dpns_get_usernames(sdk as *const SDKHandle, id.as_ptr(), limit.max(0) as u32)
         };
@@ -259,7 +293,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dpnsSea
     limit: jint,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let prefix = require_cstr!(env, prefix);
+        let prefix = require_cstr!(env, prefix, "prefix");
         let result = unsafe {
             dash_sdk_dpns_search(
                 sdk as *const SDKHandle,
@@ -273,7 +307,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dpnsSea
     })
 }
 
-/// Fetch a data contract as JSON.
+/// Fetch a data contract as JSON. Null if the contract does not exist.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataContractFetchJson(
     mut env: JNIEnv,
@@ -282,7 +316,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataCon
     contract_id: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let id = require_cstr!(env, contract_id);
+        let id = require_cstr!(env, contract_id, "contractId");
         let result =
             unsafe { dash_sdk_data_contract_fetch_json(sdk as *const SDKHandle, id.as_ptr()) };
         unsafe { unwrap_string(env, result) }
@@ -301,10 +335,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataCon
     contract_id: JString,
 ) -> jlong {
     guard(&mut env, 0, |env| {
-        let id = match opt_c_string(env, &contract_id) {
-            Some(s) => s,
-            None => {
-                crate::support::throw_sdk_exception(env, 1, "contractId was null");
+        let id = match opt_c_string(env, &contract_id, "contractId") {
+            Ok(Some(s)) => s,
+            Err(()) => return 0,
+            Ok(None) => {
+                throw_sdk_exception(env, 1, "contractId was null");
                 return 0;
             }
         };
@@ -341,8 +376,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataCon
     ids_only: jboolean,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let after = opt_c_string(env, &start_after);
-        let at = opt_c_string(env, &start_at);
+        let Ok(after) = opt_c_string(env, &start_after, "startAfter") else {
+            return ptr::null_mut();
+        };
+        let Ok(at) = opt_c_string(env, &start_at, "startAt") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_data_contracts_fetch_by_range(
                 sdk as *const SDKHandle,
@@ -358,8 +397,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataCon
     })
 }
 
-/// Search documents of a type; returns a JSON array of documents.
-/// `whereJson`/`orderByJson` may be null.
+/// Search documents of a type; returns the JSON object
+/// `{"documents":[…],"total_count":n}`.
+/// `whereJson`/`orderByJson`/`startAfter` may be null. `startAfter` is the
+/// base58 id of the last document of the previous page.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documentSearch(
     mut env: JNIEnv,
@@ -371,11 +412,19 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documen
     order_by_json: JString,
     limit: jint,
     start_at: jint,
+    start_after: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let doc_type = require_cstr!(env, document_type);
-        let where_c = opt_c_string(env, &where_json);
-        let order_c = opt_c_string(env, &order_by_json);
+        let doc_type = require_cstr!(env, document_type, "documentType");
+        let Ok(where_c) = opt_c_string(env, &where_json, "whereJson") else {
+            return ptr::null_mut();
+        };
+        let Ok(order_c) = opt_c_string(env, &order_by_json, "orderByJson") else {
+            return ptr::null_mut();
+        };
+        let Ok(start_after_c) = opt_c_string(env, &start_after, "startAfter") else {
+            return ptr::null_mut();
+        };
         let params = DashSDKDocumentSearchParams {
             data_contract_handle: contract_handle as *const DataContractHandle,
             document_type: doc_type.as_ptr(),
@@ -383,6 +432,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documen
             order_by_json: c_ptr(&order_c),
             limit: limit.max(0) as u32,
             start_at: start_at.max(0) as u32,
+            start_after: c_ptr(&start_after_c),
         };
         let result = unsafe { dash_sdk_document_search(sdk as *const SDKHandle, &params) };
         unsafe { unwrap_string(env, result) }
@@ -405,10 +455,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documen
     limit: jlong,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let doc_type = require_cstr!(env, document_type);
-        let where_c = opt_c_string(env, &where_json);
-        let order_c = opt_c_string(env, &order_by_json);
-        let group_c = opt_c_string(env, &group_by_json);
+        let doc_type = require_cstr!(env, document_type, "documentType");
+        let Ok(where_c) = opt_c_string(env, &where_json, "whereJson") else {
+            return ptr::null_mut();
+        };
+        let Ok(order_c) = opt_c_string(env, &order_by_json, "orderByJson") else {
+            return ptr::null_mut();
+        };
+        let Ok(group_c) = opt_c_string(env, &group_by_json, "groupByJson") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_document_count(
                 sdk as *const SDKHandle,
@@ -466,9 +522,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documen
             );
             return ptr::null_mut();
         }
-        let contract_c = require_cstr!(env, contract_id);
-        let doc_type = require_cstr!(env, document_type);
-        let doc_id = require_cstr!(env, document_id);
+        let contract_c = require_cstr!(env, contract_id, "contractId");
+        let doc_type = require_cstr!(env, document_type, "documentType");
+        let doc_id = require_cstr!(env, document_id, "documentId");
         let result = unsafe {
             dash_sdk_document_fetch_history(
                 sdk as *const SDKHandle,
@@ -502,11 +558,17 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documen
     limit: jlong,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let doc_type = require_cstr!(env, document_type);
-        let property = require_cstr!(env, sum_property);
-        let where_c = opt_c_string(env, &where_json);
-        let order_c = opt_c_string(env, &order_by_json);
-        let group_c = opt_c_string(env, &group_by_json);
+        let doc_type = require_cstr!(env, document_type, "documentType");
+        let property = require_cstr!(env, sum_property, "sumProperty");
+        let Ok(where_c) = opt_c_string(env, &where_json, "whereJson") else {
+            return ptr::null_mut();
+        };
+        let Ok(order_c) = opt_c_string(env, &order_by_json, "orderByJson") else {
+            return ptr::null_mut();
+        };
+        let Ok(group_c) = opt_c_string(env, &group_by_json, "groupByJson") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_document_sum(
                 sdk as *const SDKHandle,
@@ -540,11 +602,17 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documen
     limit: jlong,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let doc_type = require_cstr!(env, document_type);
-        let property = require_cstr!(env, sum_property);
-        let where_c = opt_c_string(env, &where_json);
-        let order_c = opt_c_string(env, &order_by_json);
-        let group_c = opt_c_string(env, &group_by_json);
+        let doc_type = require_cstr!(env, document_type, "documentType");
+        let property = require_cstr!(env, sum_property, "sumProperty");
+        let Ok(where_c) = opt_c_string(env, &where_json, "whereJson") else {
+            return ptr::null_mut();
+        };
+        let Ok(order_c) = opt_c_string(env, &order_by_json, "orderByJson") else {
+            return ptr::null_mut();
+        };
+        let Ok(group_c) = opt_c_string(env, &group_by_json, "groupByJson") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_document_average(
                 sdk as *const SDKHandle,
@@ -576,8 +644,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_calcula
     position: jint,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let contract = require_cstr!(env, contract_id);
-        let pos = position.clamp(0, u16::MAX as jint) as u16;
+        let contract = require_cstr!(env, contract_id, "contractId");
+        let Some(pos) = jint_u16(env, position, "position") else {
+            return ptr::null_mut();
+        };
         let result = unsafe { dash_sdk_calculate_token_id(contract.as_ptr(), pos) };
         unsafe { unwrap_string(env, result) }
             .map(|s| s.into_raw())
@@ -597,8 +667,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identit
     token_ids: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let id = require_cstr!(env, identity_id);
-        let ids = require_cstr!(env, token_ids);
+        let id = require_cstr!(env, identity_id, "identityId");
+        let ids = require_cstr!(env, token_ids, "tokenIds");
         let result = unsafe {
             dash_sdk_identity_fetch_token_balances(
                 sdk as *const SDKHandle,
@@ -624,7 +694,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_tokenGe
     token_ids: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let ids = require_cstr!(env, token_ids);
+        let ids = require_cstr!(env, token_ids, "tokenIds");
         let result = unsafe { dash_sdk_token_get_statuses(sdk as *const SDKHandle, ids.as_ptr()) };
         unsafe { unwrap_string(env, result) }
             .map(|s| s.into_raw())
@@ -645,7 +715,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_tokenGe
     token_id: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let id = require_cstr!(env, token_id);
+        let id = require_cstr!(env, token_id, "tokenId");
         let result =
             unsafe { dash_sdk_token_get_contract_info(sdk as *const SDKHandle, id.as_ptr()) };
         unsafe { unwrap_string(env, result) }
@@ -656,7 +726,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_tokenGe
 
 // ── Identity: keys, revision, nonce, by-pubkey-hash, batch balances ──────
 
-/// Fetch an identity's public keys as a JSON array. Null if absent.
+/// Fetch an identity's public keys as a JSON object keyed by key id; `{}` for
+/// an identity Platform does not hold.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identityFetchPublicKeys(
     mut env: JNIEnv,
@@ -665,7 +736,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identit
     identity_id: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let id = require_cstr!(env, identity_id);
+        let id = require_cstr!(env, identity_id, "identityId");
         let result =
             unsafe { dash_sdk_identity_fetch_public_keys(sdk as *const SDKHandle, id.as_ptr()) };
         unsafe { unwrap_string(env, result) }
@@ -683,7 +754,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identit
     identity_id: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let id = require_cstr!(env, identity_id);
+        let id = require_cstr!(env, identity_id, "identityId");
         let result = unsafe {
             dash_sdk_identity_fetch_balance_and_revision(sdk as *const SDKHandle, id.as_ptr())
         };
@@ -703,7 +774,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identit
     public_key_hash: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let hash = require_cstr!(env, public_key_hash);
+        let hash = require_cstr!(env, public_key_hash, "publicKeyHash");
         let result = unsafe {
             dash_sdk_identity_fetch_by_public_key_hash(sdk as *const SDKHandle, hash.as_ptr())
         };
@@ -725,8 +796,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identit
     start_after: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let hash = require_cstr!(env, public_key_hash);
-        let start = opt_c_string(env, &start_after);
+        let hash = require_cstr!(env, public_key_hash, "publicKeyHash");
+        let Ok(start) = opt_c_string(env, &start_after, "startAfter") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_identity_fetch_by_non_unique_public_key_hash(
                 sdk as *const SDKHandle,
@@ -786,8 +859,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identit
 
 // ── Addresses ────────────────────────────────────────────────────────────
 
-/// Fetch a single Platform address's balance + nonce. `address` is the raw
-/// 21-byte address (type byte + 20-byte hash). Returns a JSON object
+/// Fetch a single Platform address's balance + nonce. `address` is the
+/// address in storage form (type byte then the hash: 21 bytes for P2PKH or
+/// P2SH, 33 for P2PQKH or P2PQSH), passed whole; Rust decodes it and refuses
+/// a malformed one. Returns a JSON object
 /// `{"addressHex":..,"nonce":..,"balance":..,"found":..}`, or null after
 /// throwing.
 #[no_mangle]
@@ -816,53 +891,41 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_address
     })
 }
 
-/// Fetch balance + nonce for many Platform addresses. `addresses` is a flat
-/// `byte[]` of `count * addressLen` bytes (each address of identical
-/// `addressLen`, typically 21). Returns a JSON array of per-address objects,
-/// or null after throwing.
+/// Fetch balance + nonce for many Platform addresses. Returns a JSON array of
+/// per-address objects in input order, or null after throwing: code 1 for a
+/// null or malformed `addresses` BLOB, the rs-sdk-ffi code for a refused
+/// address or a failed query.
+///
+/// `addresses` layout (big-endian): `u32 rowCount` then per row
+/// `u8 addressLen, u8[addressLen] address`, each address in storage form
+/// (21 or 33 bytes, types may be mixed), as the typed destination rows frame
+/// them. The frame reads no type byte; Rust decodes each address and refuses
+/// a malformed one.
+///
+/// Renamed from `addressesFetchInfos` when its `addressLen` argument was
+/// dropped: a JNI short symbol does not encode the arguments, so the new name
+/// makes a stale native library fail with `UnsatisfiedLinkError` instead of
+/// receiving mismatched arguments.
 #[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_addressesFetchInfos(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_addressesFetchInfosRows(
     mut env: JNIEnv,
     _class: JClass,
     sdk: jlong,
     addresses: JByteArray,
-    address_len: jint,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let addr_len = address_len.max(0) as usize;
-        let bytes = match env.convert_byte_array(&addresses) {
-            Ok(b) => b,
-            Err(_) => {
-                let _ = env.exception_clear();
-                throw_sdk_exception(env, 1, "addresses byte[] was null/invalid");
-                return ptr::null_mut();
-            }
-        };
-        if addr_len == 0 || bytes.len() % addr_len != 0 {
-            throw_sdk_exception(
-                env,
-                1,
-                &format!(
-                    "addresses length ({}) must be a positive multiple of addressLen ({})",
-                    bytes.len(),
-                    addr_len
-                ),
-            );
+        let Some(rows) = decode_rows(env, &addresses, "addresses", parse_address_rows) else {
             return ptr::null_mut();
-        }
-        let count = bytes.len() / addr_len;
-        // Build the pointer + length arrays the FFI expects.
-        let ptrs: Vec<*const u8> = (0..count)
-            .map(|i| unsafe { bytes.as_ptr().add(i * addr_len) })
-            .collect();
-        let lengths: Vec<usize> = std::iter::repeat_n(addr_len, count).collect();
-        // SAFETY: `bytes`, `ptrs`, and `lengths` all outlive the call.
+        };
+        let ptrs: Vec<*const u8> = rows.iter().map(|row| row.as_ptr()).collect();
+        let lengths: Vec<usize> = rows.iter().map(Vec::len).collect();
+        // SAFETY: `rows`, `ptrs`, and `lengths` all outlive the call.
         let result = unsafe {
             dash_sdk_addresses_fetch_infos(
                 sdk as *const SDKHandle,
                 ptrs.as_ptr(),
                 lengths.as_ptr(),
-                count,
+                rows.len(),
             )
         };
         unsafe { unwrap_address_info_map(env, result) }
@@ -891,11 +954,15 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_contest
     order_ascending: jboolean,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let contract = require_cstr!(env, contract_id);
-        let doc_type = require_cstr!(env, document_type_name);
-        let index = require_cstr!(env, index_name);
-        let start = opt_c_string(env, &start_index_values_json);
-        let end = opt_c_string(env, &end_index_values_json);
+        let contract = require_cstr!(env, contract_id, "contractId");
+        let doc_type = require_cstr!(env, document_type_name, "documentTypeName");
+        let index = require_cstr!(env, index_name, "indexName");
+        let Ok(start) = opt_c_string(env, &start_index_values_json, "startIndexValuesJson") else {
+            return ptr::null_mut();
+        };
+        let Ok(end) = opt_c_string(env, &end_index_values_json, "endIndexValuesJson") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_contested_resource_get_resources(
                 sdk as *const SDKHandle,
@@ -932,10 +999,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_contest
     count: jint,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let contract = require_cstr!(env, contract_id);
-        let doc_type = require_cstr!(env, document_type_name);
-        let index = require_cstr!(env, index_name);
-        let values = require_cstr!(env, index_values_json);
+        let contract = require_cstr!(env, contract_id, "contractId");
+        let doc_type = require_cstr!(env, document_type_name, "documentTypeName");
+        let index = require_cstr!(env, index_name, "indexName");
+        let values = require_cstr!(env, index_values_json, "indexValuesJson");
         let result = unsafe {
             dash_sdk_contested_resource_get_vote_state(
                 sdk as *const SDKHandle,
@@ -971,11 +1038,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_contest
     order_ascending: jboolean,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let contract = require_cstr!(env, contract_id);
-        let doc_type = require_cstr!(env, document_type_name);
-        let index = require_cstr!(env, index_name);
-        let values = require_cstr!(env, index_values_json);
-        let contestant = require_cstr!(env, contestant_id);
+        let contract = require_cstr!(env, contract_id, "contractId");
+        let doc_type = require_cstr!(env, document_type_name, "documentTypeName");
+        let index = require_cstr!(env, index_name, "indexName");
+        let values = require_cstr!(env, index_values_json, "indexValuesJson");
+        let contestant = require_cstr!(env, contestant_id, "contestantId");
         let result = unsafe {
             dash_sdk_contested_resource_get_voters_for_identity(
                 sdk as *const SDKHandle,
@@ -1006,7 +1073,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_contest
     order_ascending: jboolean,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let id = require_cstr!(env, identity_id);
+        let id = require_cstr!(env, identity_id, "identityId");
         let result = unsafe {
             dash_sdk_contested_resource_get_identity_votes(
                 sdk as *const SDKHandle,
@@ -1070,7 +1137,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_evonode
     ids_json: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let ids = require_cstr!(env, ids_json);
+        let ids = require_cstr!(env, ids_json, "idsJson");
         let result = unsafe {
             dash_sdk_evonode_get_proposed_epoch_blocks_by_ids(
                 sdk as *const SDKHandle,
@@ -1097,8 +1164,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_evonode
     start_at: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let after = opt_c_string(env, &start_after);
-        let at = opt_c_string(env, &start_at);
+        let Ok(after) = opt_c_string(env, &start_after, "startAfter") else {
+            return ptr::null_mut();
+        };
+        let Ok(at) = opt_c_string(env, &start_at, "startAt") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_evonode_get_proposed_epoch_blocks_by_range(
                 sdk as *const SDKHandle,
@@ -1162,7 +1233,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_protoco
     count: jint,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let start = opt_c_string(env, &start_pro_tx_hash);
+        let Ok(start) = opt_c_string(env, &start_pro_tx_hash, "startProTxHash") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_protocol_version_get_upgrade_vote_status(
                 sdk as *const SDKHandle,
@@ -1190,8 +1263,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_systemG
     keys_json: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let path = require_cstr!(env, path_json);
-        let keys = opt_c_string(env, &keys_json);
+        let path = require_cstr!(env, path_json, "pathJson");
+        let Ok(keys) = opt_c_string(env, &keys_json, "keysJson") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_system_get_path_elements(sdk as *const SDKHandle, path.as_ptr(), c_ptr(&keys))
         };
@@ -1210,7 +1285,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_systemG
     id: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let id = require_cstr!(env, id);
+        let id = require_cstr!(env, id, "id");
         let result = unsafe {
             dash_sdk_system_get_prefunded_specialized_balance(sdk as *const SDKHandle, id.as_ptr())
         };
@@ -1251,8 +1326,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_systemG
     })
 }
 
-/// Epochs info as a JSON array. `startEpoch` (decimal string) may be null to
-/// start from the current epoch. Returns JSON, or null.
+/// Epochs info as a JSON array. `startEpoch` (decimal string) may be null,
+/// which starts from epoch 0 when ascending (not from the current epoch: use
+/// `systemGetCurrentEpoch`). Returns JSON, or null.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_systemGetEpochsInfo(
     mut env: JNIEnv,
@@ -1263,7 +1339,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_systemG
     ascending: jboolean,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let start = opt_c_string(env, &start_epoch);
+        let Ok(start) = opt_c_string(env, &start_epoch, "startEpoch") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_system_get_epochs_info(
                 sdk as *const SDKHandle,
@@ -1272,6 +1350,26 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_systemG
                 ascending != 0,
             )
         };
+        unsafe { unwrap_string(env, result) }
+            .map(|s| s.into_raw())
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
+/// The current (newest started) epoch as one JSON object with the keys
+/// `systemGetEpochsInfo` writes per epoch (`index`, `first_block_time`,
+/// `first_block_height`, `first_core_block_height`, `fee_multiplier_permille`,
+/// `protocol_version`), read with proofs through
+/// `dash_sdk_system_get_current_epoch`. Null without an exception when
+/// Platform has no epoch yet; a failed read throws.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_systemGetCurrentEpoch(
+    mut env: JNIEnv,
+    _class: JClass,
+    sdk: jlong,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let result = unsafe { dash_sdk_system_get_current_epoch(sdk as *const SDKHandle) };
         unsafe { unwrap_string(env, result) }
             .map(|s| s.into_raw())
             .unwrap_or(ptr::null_mut())
@@ -1290,13 +1388,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_groupGe
     group_contract_position: jint,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let contract = require_cstr!(env, contract_id);
+        let contract = require_cstr!(env, contract_id, "contractId");
+        let Some(position) = jint_u16(env, group_contract_position, "groupContractPosition") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
-            dash_sdk_group_get_info(
-                sdk as *const SDKHandle,
-                contract.as_ptr(),
-                group_contract_position.clamp(0, u16::MAX as jint) as u16,
-            )
+            dash_sdk_group_get_info(sdk as *const SDKHandle, contract.as_ptr(), position)
         };
         unsafe { unwrap_string(env, result) }
             .map(|s| s.into_raw())
@@ -1304,8 +1401,32 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_groupGe
     })
 }
 
+/// A contract group's owner, admins, name and description, proved, as JSON
+/// (`{"ownerId","adminIds":[...],"name"?,"description"?}`, ids base58). Null
+/// without an exception when the proof shows no such group; a malformed id or
+/// a failed fetch throws.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_contractGroupGetInfo(
+    mut env: JNIEnv,
+    _class: JClass,
+    sdk: jlong,
+    contract_group_id: JString,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let group = require_cstr!(env, contract_group_id, "contractGroupId");
+        let result =
+            unsafe { dash_sdk_contract_group_get_info(sdk as *const SDKHandle, group.as_ptr()) };
+        unsafe { unwrap_string(env, result) }
+            .map(|s| s.into_raw())
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
 /// Group actions at a contract position, filtered by `status` (u8 enum
-/// discriminant). `startAtActionId` may be null. Returns JSON, or null.
+/// discriminant). `startAtActionId` may be null; `startActionIdIncluded`
+/// says whether that action belongs to the page. A position, status or limit
+/// that does not fit the FFI's width is refused (code 1), never clamped.
+/// Returns JSON, or null.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_groupGetActions(
@@ -1316,19 +1437,32 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_groupGe
     group_contract_position: jint,
     status: jint,
     start_at_action_id: JString,
+    start_action_id_included: jboolean,
     limit: jint,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let contract = require_cstr!(env, contract_id);
-        let start = opt_c_string(env, &start_at_action_id);
+        let contract = require_cstr!(env, contract_id, "contractId");
+        let Ok(start) = opt_c_string(env, &start_at_action_id, "startAtActionId") else {
+            return ptr::null_mut();
+        };
+        let Some(position) = jint_u16(env, group_contract_position, "groupContractPosition") else {
+            return ptr::null_mut();
+        };
+        let Some(status) = jint_u8(env, status, "status") else {
+            return ptr::null_mut();
+        };
+        let Some(limit) = jint_u16(env, limit, "limit") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_group_get_actions(
                 sdk as *const SDKHandle,
                 contract.as_ptr(),
-                group_contract_position.clamp(0, u16::MAX as jint) as u16,
-                status.clamp(0, u8::MAX as jint) as u8,
+                position,
+                status,
                 c_ptr(&start),
-                limit.clamp(0, u16::MAX as jint) as u16,
+                start_action_id_included != 0,
+                limit,
             )
         };
         unsafe { unwrap_string(env, result) }
@@ -1350,14 +1484,20 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_groupGe
     action_id: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let contract = require_cstr!(env, contract_id);
-        let action = require_cstr!(env, action_id);
+        let contract = require_cstr!(env, contract_id, "contractId");
+        let action = require_cstr!(env, action_id, "actionId");
+        let Some(position) = jint_u16(env, group_contract_position, "groupContractPosition") else {
+            return ptr::null_mut();
+        };
+        let Some(status) = jint_u8(env, status, "status") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_group_get_action_signers(
                 sdk as *const SDKHandle,
                 contract.as_ptr(),
-                group_contract_position.clamp(0, u16::MAX as jint) as u16,
-                status.clamp(0, u8::MAX as jint) as u8,
+                position,
+                status,
                 action.as_ptr(),
             )
         };
@@ -1378,7 +1518,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_tokenGe
     token_id: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let id = require_cstr!(env, token_id);
+        let id = require_cstr!(env, token_id, "tokenId");
         let result =
             unsafe { dash_sdk_token_get_total_supply(sdk as *const SDKHandle, id.as_ptr()) };
         unsafe { unwrap_string(env, result) }
@@ -1398,8 +1538,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_tokenGe
     identity_id: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let token = require_cstr!(env, token_id);
-        let identity = require_cstr!(env, identity_id);
+        let token = require_cstr!(env, token_id, "tokenId");
+        let identity = require_cstr!(env, identity_id, "identityId");
         let result = unsafe {
             dash_sdk_token_get_perpetual_distribution_last_claim(
                 sdk as *const SDKHandle,
@@ -1423,7 +1563,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_tokenGe
     token_ids: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let ids = require_cstr!(env, token_ids);
+        let ids = require_cstr!(env, token_ids, "tokenIds");
         let result = unsafe {
             dash_sdk_token_get_direct_purchase_prices(sdk as *const SDKHandle, ids.as_ptr())
         };
@@ -1433,8 +1573,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_tokenGe
     })
 }
 
-/// Pre-programmed distributions for a token, paginated. `startRecipient`
-/// (base58) may be null. Returns JSON, or null.
+/// Pre-programmed distributions for a token, paginated. `startTimeMs` is the
+/// raw bits of a `u64` (Kotlin passes a `ULong`), so every start time up to
+/// 2^64 - 1 reaches the FFI. `startRecipient` (base58) may be null. A
+/// negative `limit` is refused (code 1). Returns JSON, or null.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_tokenGetPreProgrammedDistributions(
     mut env: JNIEnv,
@@ -1447,16 +1589,21 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_tokenGe
     limit: jint,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let token = require_cstr!(env, token_id);
-        let recipient = opt_c_string(env, &start_recipient);
+        let token = require_cstr!(env, token_id, "tokenId");
+        let Ok(recipient) = opt_c_string(env, &start_recipient, "startRecipient") else {
+            return ptr::null_mut();
+        };
+        let Some(limit) = jint_u32(env, limit, "limit") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_token_get_pre_programmed_distributions(
                 sdk as *const SDKHandle,
                 token.as_ptr(),
-                start_time_ms.max(0) as u64,
+                start_time_ms as u64,
                 c_ptr(&recipient),
                 start_recipient_included != 0,
-                limit.max(0) as u32,
+                limit,
             )
         };
         unsafe { unwrap_string(env, result) }
@@ -1476,7 +1623,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identit
     identity_id: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let id = require_cstr!(env, identity_id);
+        let id = require_cstr!(env, identity_id, "identityId");
         let result = unsafe { dash_sdk_identity_fetch_nonce(sdk as *const SDKHandle, id.as_ptr()) };
         unsafe { unwrap_string(env, result) }
             .map(|s| s.into_raw())
@@ -1494,8 +1641,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identit
     contract_id: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let identity = require_cstr!(env, identity_id);
-        let contract = require_cstr!(env, contract_id);
+        let identity = require_cstr!(env, identity_id, "identityId");
+        let contract = require_cstr!(env, contract_id, "contractId");
         let result = unsafe {
             dash_sdk_identity_fetch_contract_nonce(
                 sdk as *const SDKHandle,
@@ -1523,10 +1670,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identit
     purposes: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let ids = require_cstr!(env, identity_ids);
-        let contract = require_cstr!(env, contract_id);
-        let purposes = require_cstr!(env, purposes);
-        let document_type = opt_c_string(env, &document_type_name);
+        let ids = require_cstr!(env, identity_ids, "identityIds");
+        let contract = require_cstr!(env, contract_id, "contractId");
+        let purposes = require_cstr!(env, purposes, "purposes");
+        let Ok(document_type) = opt_c_string(env, &document_type_name, "documentTypeName") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_identities_fetch_contract_keys(
                 sdk as *const SDKHandle,
@@ -1563,7 +1712,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataCon
     contract_id: JString,
 ) -> jobject {
     guard(&mut env, ptr::null_mut(), |env| {
-        let id = require_cstr!(env, contract_id);
+        let id = require_cstr!(env, contract_id, "contractId");
         let mut result = unsafe {
             dash_sdk_data_contract_fetch_with_serialization(
                 sdk as *const SDKHandle,
@@ -1662,9 +1811,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_addKnow
     serialized_contracts: JObjectArray,
 ) {
     guard(&mut env, (), |env| {
-        let ids = match opt_c_string(env, &contract_ids) {
-            Some(s) => s,
-            None => {
+        let ids = match opt_c_string(env, &contract_ids, "contractIds") {
+            Ok(Some(s)) => s,
+            Err(()) => return,
+            Ok(None) => {
                 throw_sdk_exception(env, 1, "contractIds was null");
                 return;
             }
@@ -1772,7 +1922,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataCon
         let Some(contract) = read_bytes(env, &serialized_contract, "serializedContract") else {
             return ptr::null_mut();
         };
-        let document_type = require_cstr!(env, document_type);
+        let document_type = require_cstr!(env, document_type, "documentType");
         // `contract` and `document_type` outlive the synchronous call.
         let result = unsafe {
             dash_sdk_data_contract_get_property_constraints(
@@ -1819,8 +1969,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataCon
         let Some(contract) = read_bytes(env, &serialized_contract, "serializedContract") else {
             return ptr::null_mut();
         };
-        let document_type = require_cstr!(env, document_type);
-        let properties = require_cstr!(env, properties_json);
+        let document_type = require_cstr!(env, document_type, "documentType");
+        let properties = require_cstr!(env, properties_json, "propertiesJson");
         // The FFI reads exactly 32 bytes behind the owner pointer.
         let Some(owner) = read_id32(env, &owner_id, "ownerId") else {
             return ptr::null_mut();
@@ -1863,7 +2013,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataCon
     contract_json: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let contract_json = require_cstr!(env, contract_json);
+        let contract_json = require_cstr!(env, contract_json, "contractJson");
         // `contract_json` outlives the synchronous call.
         let result = unsafe {
             dash_sdk_data_contract_json_expand_property_type_shorthands(contract_json.as_ptr())

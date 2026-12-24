@@ -186,6 +186,13 @@ struct SwiftExampleAppApp: App {
                 .onChange(of: platformState.walletScopedServicesRebindTick) { _, _ in
                     rebindWalletScopedServices()
                 }
+                // A rebuild whose replacement failed to configure, after
+                // which the store put a manager back on the kept SDK: the
+                // rebuild reported a failure and bumped no tick, the wallet
+                // IDs are the same, and the active manager is a new object.
+                .onChange(of: walletManagerStore.restoredManagerTick) { _, _ in
+                    rebindWalletScopedServices()
+                }
                 // Refresh the active-source indicator as SPV readiness
                 // changes.
                 .background {
@@ -309,6 +316,22 @@ struct SwiftExampleAppApp: App {
             SDKLogger.error(
                 "Failed to inspect or start \(coordinator) sync coordinator: "
                     + error.localizedDescription
+            )
+        }
+
+        // Read Max transfers (wallet drains) a process death interrupted, so
+        // the wallet screen lists them. A separate task: reconcile cannot
+        // throw, and a slow status read must not hold up the steps above.
+        // Resuming stays user-initiated from the wallet screen, because it
+        // needs the Keychain mnemonic and a ~30 s proof.
+        let drainManager = walletManager
+        let drainNetworkRaw = platformState.currentNetwork.rawValue
+        let drainWalletIds = Array(walletManager.wallets.keys)
+        Task {
+            await drainManager.walletDrainCoordinator.reconcile(
+                walletManager: drainManager,
+                networkRaw: drainNetworkRaw,
+                walletIds: drainWalletIds
             )
         }
     }

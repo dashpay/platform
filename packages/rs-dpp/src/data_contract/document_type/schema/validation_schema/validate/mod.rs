@@ -6,6 +6,7 @@ use super::ValidationSchema;
 use crate::consensus::ConsensusError;
 use crate::data_contract::errors::DataContractError;
 use crate::ProtocolError;
+use platform_value::Value;
 use platform_version::version::FeatureVersion;
 use serde_json::Value as JsonValue;
 use std::collections::BTreeMap;
@@ -20,6 +21,23 @@ use pattern::PatternCell;
 /// generation 0 does.
 #[cfg(feature = "validation")]
 pub(crate) use v0::{equal_json, is_unique};
+/// The schema checks of protocol versions 1 to 14 read a format and compare numbers as
+/// generation 0 does.
+#[cfg(feature = "legacy-schema-validation")]
+pub(crate) use v0::{format_admits, is_multiple_of, num_gt, num_lt, Num};
+
+/// How much of an `enum`'s allowed values a violation lists, in its parameters and its
+/// message: the longest run of them, from the first the schema writes, of at most
+/// `max_values` values, each `null`, a boolean, a number or a string, whose JSON takes at most
+/// `max_bytes` bytes together. The others are counted, not listed, so the error stays small
+/// whatever the enum holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnumViolationListing {
+    /// The most allowed values listed.
+    pub max_values: usize,
+    /// The most bytes the listed values' JSON takes together.
+    pub max_bytes: usize,
+}
 
 /// A document type's validation schema ready to check document values: each of its patterns
 /// checked to parse, and compiled the first time a value reaches it, and the generation of
@@ -103,16 +121,45 @@ impl DocumentSchemaValidator {
     /// validator's depth check gives a too-deep value. That check, which runs before the
     /// walk, is what bounds a document's own value depth; this bound guards the walk's
     /// recursion for a caller that reaches it another way. The generation that built the
-    /// validator checks it.
+    /// validator checks it. With `Some(enum_listing)`, an `enum` violation lists the longest
+    /// leading run of the allowed values that stays within its `max_values` and `max_bytes`,
+    /// stopping before an array or an object, and counts the others; `None` lists them all.
     pub fn validate(
         &self,
         instance: &JsonValue,
         max_value_depth: Option<usize>,
+        enum_listing: Option<EnumViolationListing>,
     ) -> Result<Option<ConsensusError>, ProtocolError> {
         match self.generation {
-            0 => self.validate_v0(instance, max_value_depth),
+            0 => self.validate_v0(instance, max_value_depth, enum_listing),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "DocumentSchemaValidator::validate".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
+    }
+
+    /// [`Self::validate`] of a document's properties read as the platform values they are:
+    /// the result [`Self::validate`] gives the JSON `instance` converts to
+    /// (`Value::try_into_validating_json`), the same verdict and the same error, without
+    /// converting it. A value with no JSON form is refused with the error the conversion
+    /// gives it.
+    ///
+    /// For document validation alone, which has checked two things of `instance` before it
+    /// calls this: that no map repeats a key (the conversion keeps the last entry of a
+    /// repeated key and this walk reads the first), and how deep it nests (what a violation
+    /// says of a value is written from the whole value). Hence not public.
+    pub(crate) fn validate_value(
+        &self,
+        instance: &Value,
+        max_value_depth: Option<usize>,
+        enum_listing: Option<EnumViolationListing>,
+    ) -> Result<Option<ConsensusError>, ProtocolError> {
+        match self.generation {
+            0 => self.validate_value_v0(instance, max_value_depth, enum_listing),
+            version => Err(ProtocolError::UnknownVersionMismatch {
+                method: "DocumentSchemaValidator::validate_value".to_string(),
                 known_versions: vec![0],
                 received: version,
             }),

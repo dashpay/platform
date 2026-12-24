@@ -310,7 +310,7 @@ struct ShareLoginKeyView: View {
                 expiresAt: expiresAt
             )
 
-            let signer = KeychainSigner(modelContainer: modelContext.container)
+            let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
             try await wallet.updateIdentity(
                 identityId: identity.identityId,
                 addPublicKeys: [newKey],
@@ -340,6 +340,7 @@ struct ShareLoginKeyView: View {
             if let sdk = appState.sdk {
                 try? await IdentityKeyRefresher.refreshBalanceAndKeys(
                     identity: identity,
+                    wallet: identity.wallet.flatMap { walletManager.wallet(for: $0.walletId) },
                     sdk: sdk,
                     modelContext: modelContext
                 )

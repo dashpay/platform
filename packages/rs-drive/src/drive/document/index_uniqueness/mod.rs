@@ -120,6 +120,7 @@ mod tests {
             storage_flags: None,
             cost: Default::default(),
             fee: None,
+            parsed_under_protocol_version: PlatformVersion::latest().protocol_version,
         });
         let base = DocumentBaseTransitionAction::V0(DocumentBaseTransitionActionV0 {
             id: document_id,
@@ -131,6 +132,7 @@ mod tests {
             contract_gas_fees_paid_by: GasFeesPaidBy::default(),
             declared_action_fee: None,
             shielded_token_payment: None,
+            external_token_payment: None,
         });
 
         let data = BTreeMap::from([(
@@ -150,6 +152,7 @@ mod tests {
             consumed_documents: Vec::new(),
             derived_index_values: None,
             decision_proposal: None,
+            change_set: None,
         })
     }
 

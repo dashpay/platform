@@ -48,6 +48,11 @@ impl Drive {
             ResolvedVote::YesNoVote(_) => Err(Error::Drive(DriveError::CorruptedCodeExecution(
                 "yes/no votes need version 1",
             ))),
+            // Unreachable in the same way: a vote on an emergency switch does not decode before
+            // protocol version 16, and version 2 registers it without coming here.
+            ResolvedVote::EmergencySwitchVote(_) => Err(Error::Drive(
+                DriveError::CorruptedCodeExecution("votes on emergency switches need version 2"),
+            )),
         }
     }
 
@@ -83,6 +88,11 @@ impl Drive {
             ResolvedVote::YesNoVote(_) => Err(Error::Drive(DriveError::CorruptedCodeExecution(
                 "yes/no votes need version 1",
             ))),
+            // Unreachable in the same way: a vote on an emergency switch does not decode before
+            // protocol version 16, and version 2 registers it without coming here.
+            ResolvedVote::EmergencySwitchVote(_) => Err(Error::Drive(
+                DriveError::CorruptedCodeExecution("votes on emergency switches need version 2"),
+            )),
         }
     }
 }

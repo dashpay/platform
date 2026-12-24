@@ -127,6 +127,7 @@ pub(crate) mod test_helpers;
 
 #[cfg(test)]
 pub(in crate::execution) mod tests {
+    use crate::platform_types::masternode::payout_address::stored_payout_address;
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::dpns::set_dpns_preorder_hashes;
     use dpp::data_contract::associated_token::token_configuration::accessors::v1::TokenConfigurationV1Setters;
@@ -134,13 +135,15 @@ pub(in crate::execution) mod tests {
     use dpp::block::block_info::BlockInfo;
     use dpp::data_contracts::SystemDataContract;
     use dpp::fee::Credits;
-    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+    use dpp::identity::identity_public_key::accessors::v0::{IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0};
     use dpp::identity::{Identity, IdentityPublicKey, IdentityV0, KeyID, KeyType, Purpose, SecurityLevel, TimestampMillis};
     use dpp::prelude::{BlockHeight, Identifier, IdentityNonce};
     use dpp::state_transition::data_contract_create_transition::methods::DataContractCreateTransitionMethodsV0;
     use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
     use dpp::system_data_contracts::load_system_data_contract;
-    use dpp::tests::json_document::json_document_to_contract_with_ids;
+    use dpp::tests::json_document::{
+        json_document_to_contract_with_ids, written_for_protocol_version,
+    };
     use drive::drive::document::query::QueryDocumentsOutcomeV0Methods;
     use drive::query::DriveDocumentQuery;
     use platform_version::version::PlatformVersion;
@@ -644,6 +647,7 @@ pub(in crate::execution) mod tests {
             block_address_balance_changes: Default::default(),
             block_platform_state: platform_state.clone(),
             proposer_results: None,
+            consensus_params_record: None,
         });
 
         // Process fees
@@ -691,6 +695,41 @@ pub(in crate::execution) mod tests {
         credits: Credits,
         platform_version: &PlatformVersion,
     ) -> (Identity, SimpleSigner, IdentityPublicKey, IdentityPublicKey) {
+        setup_masternode_owner_identity_with_transfer_key(
+            platform,
+            seed,
+            credits,
+            None,
+            platform_version,
+        )
+    }
+    pub(in crate::execution) fn setup_masternode_owner_identity_with_transfer_key(
+        platform: &mut TempPlatform<MockCoreRPCLike>,
+        seed: u64,
+        credits: Credits,
+        supplied_key: Option<IdentityPublicKey>,
+        platform_version: &PlatformVersion,
+    ) -> (Identity, SimpleSigner, IdentityPublicKey, IdentityPublicKey) {
+        setup_masternode_owner_identity_with_keys(
+            platform,
+            seed,
+            credits,
+            0,
+            supplied_key,
+            |_| {},
+            platform_version,
+        )
+    }
+
+    pub(in crate::execution) fn setup_masternode_owner_identity_with_keys(
+        platform: &mut TempPlatform<MockCoreRPCLike>,
+        seed: u64,
+        credits: Credits,
+        transfer_key_id: KeyID,
+        supplied_key: Option<IdentityPublicKey>,
+        adjust_keys: impl FnOnce(&mut BTreeMap<u32, IdentityPublicKey>),
+        platform_version: &PlatformVersion,
+    ) -> (Identity, SimpleSigner, IdentityPublicKey, IdentityPublicKey) {
         let mut signer = SimpleSigner::default();
 
         platform
@@ -702,7 +741,7 @@ pub(in crate::execution) mod tests {
 
         let (transfer_key, transfer_private_key) =
             IdentityPublicKey::random_masternode_transfer_key_with_rng(
-                0,
+                transfer_key_id,
                 &mut rng,
                 platform_version,
             )
@@ -716,18 +755,27 @@ pub(in crate::execution) mod tests {
             .public_key_hash()
             .expect("expected a public key hash");
 
+        let transfer_key = if let Some(supplied) = supplied_key {
+            supplied
+        } else {
+            signer.add_identity_public_key(transfer_key.clone(), transfer_private_key);
+            transfer_key
+        };
         let payout_address = transfer_key
             .public_key_hash()
-            .expect("expected a public key hash");
-
-        signer.add_identity_public_key(transfer_key.clone(), transfer_private_key);
+            .expect("expected a payout hash");
         signer.add_identity_public_key(owner_key.clone(), owner_private_key);
 
         let pro_tx_hash_bytes: [u8; 32] = rng.gen();
 
+        let mut public_keys = BTreeMap::from([
+            (transfer_key.id(), transfer_key.clone()),
+            (1, owner_key.clone()),
+        ]);
+        adjust_keys(&mut public_keys);
         let identity: Identity = IdentityV0 {
             id: pro_tx_hash_bytes.into(),
-            public_keys: BTreeMap::from([(0, transfer_key.clone()), (1, owner_key.clone())]),
+            public_keys,
             balance: credits,
             revision: 0,
         }
@@ -775,7 +823,7 @@ pub(in crate::execution) mod tests {
                     revocation_reason: 0,
                     owner_address: Some(owner_address),
                     voting_address: rng.gen(),
-                    payout_address: Some(payout_address),
+                    payout_address: Some(stored_payout_address(payout_address)),
                     payouts: None,
                     pub_key_operator: vec![],
                     operator_payout_address: None,
@@ -799,13 +847,66 @@ pub(in crate::execution) mod tests {
         seed: u64,
         platform_version: &PlatformVersion,
     ) -> (Identifier, Identity, SimpleSigner, IdentityPublicKey) {
-        let mut signer = SimpleSigner::default();
-
         let mut rng = StdRng::seed_from_u64(seed);
 
         let (voting_key, voting_private_key) =
             IdentityPublicKey::random_voting_key_with_rng(0, &mut rng, platform_version)
                 .expect("expected to get key pair");
+
+        setup_masternode_voting_identity_with_key(
+            platform,
+            &mut rng,
+            voting_key,
+            voting_private_key,
+            platform_version,
+        )
+    }
+
+    /// As [`setup_masternode_voting_identity`], with a voting key of `key_type` in the shape
+    /// the system writes a masternode's voting key in: VOTING, HIGH, read only.
+    ///
+    /// The masternode is listed with the hash the key is found by as its voting address
+    /// (`IdentityPublicKey::public_key_hash`), which is what lets a vote signed with a key of
+    /// any type pass the checks a vote is held to. It is a test fixture for those checks: it
+    /// says nothing of how Core would name a voting key that is not an ECDSA key.
+    pub(in crate::execution) fn setup_masternode_voting_identity_with_key_type(
+        platform: &mut TempPlatform<MockCoreRPCLike>,
+        seed: u64,
+        key_type: KeyType,
+        platform_version: &PlatformVersion,
+    ) -> (Identifier, Identity, SimpleSigner, IdentityPublicKey) {
+        let mut rng = StdRng::seed_from_u64(seed);
+
+        let (mut voting_key, voting_private_key) =
+            IdentityPublicKey::random_key_with_known_attributes(
+                0,
+                &mut rng,
+                Purpose::VOTING,
+                SecurityLevel::HIGH,
+                key_type,
+                None,
+                platform_version,
+            )
+            .expect("expected to get key pair");
+        voting_key.set_read_only(true);
+
+        setup_masternode_voting_identity_with_key(
+            platform,
+            &mut rng,
+            voting_key,
+            voting_private_key,
+            platform_version,
+        )
+    }
+
+    fn setup_masternode_voting_identity_with_key(
+        platform: &mut TempPlatform<MockCoreRPCLike>,
+        rng: &mut StdRng,
+        voting_key: IdentityPublicKey,
+        voting_private_key: [u8; 32],
+        platform_version: &PlatformVersion,
+    ) -> (Identifier, Identity, SimpleSigner, IdentityPublicKey) {
+        let mut signer = SimpleSigner::default();
 
         signer.add_identity_public_key(voting_key.clone(), voting_private_key);
 
@@ -868,7 +969,7 @@ pub(in crate::execution) mod tests {
                     revocation_reason: 0,
                     owner_address: Some(rng.gen()),
                     voting_address,
-                    payout_address: Some(rng.gen()),
+                    payout_address: Some(stored_payout_address(rng.gen::<[u8; 20]>())),
                     payouts: None,
                     pub_key_operator: vec![],
                     operator_payout_address: None,
@@ -976,6 +1077,10 @@ pub(in crate::execution) mod tests {
         let contract_id = DataContract::generate_data_contract_id_v0(identity_cow.id(), nonce);
 
         data_contract.set_id(contract_id);
+        // The contract's bytes were written before a property named its integer type: a
+        // contract registered from protocol version 16 names each
+        let data_contract = written_for_protocol_version(data_contract, platform_version)
+            .expect("expected the contract to name its integer types");
 
         // Create and sign the data contract create transition
         let state_transition = DataContractCreateTransition::new_from_data_contract(
@@ -1268,12 +1373,9 @@ pub(in crate::execution) mod tests {
             .expect("expected a profile document type");
 
         assert!(!domain.documents_mutable());
-        // Deletion is refused by a data trigger on DPNS v2, by `canBeDeleted: false`
-        // from DPNS v3 (protocol version 15)
-        assert_eq!(
-            domain.documents_can_be_deleted(),
-            platform_version.system_data_contracts.dpns < 3
-        );
+        // Deletion is refused by a data trigger on DPNS v2, and for a contested name
+        // alone by the one DPNS v3 binds (protocol version 15)
+        assert!(domain.documents_can_be_deleted());
         assert!(domain.documents_transferable().is_transferable());
 
         let entropy = Bytes32::random_with_rng(&mut rng);
@@ -3665,13 +3767,14 @@ pub(in crate::execution) mod tests {
         /// vote-poll resolver. When `widen` is true the byteArray `maxItems` is
         /// flipped (the attack); when false the original contract is left in
         /// place (the control).
-        async fn run_contest_then_resolve(widen: bool) -> Result<(), crate::error::Error> {
+        async fn run_contest_then_resolve(
+            widen: bool,
+            platform_version: &'static PlatformVersion,
+        ) -> Result<(), crate::error::Error> {
             let mut platform = TestPlatformBuilder::new()
-                .with_latest_protocol_version()
+                .with_initial_protocol_version(platform_version.protocol_version)
                 .build_with_mock_rpc()
                 .set_initial_state_structure();
-
-            let platform_version = PlatformVersion::latest();
 
             let mut rng = StdRng::seed_from_u64(0xB17E_A77A);
 
@@ -3898,10 +4001,15 @@ pub(in crate::execution) mod tests {
         /// rejects the widening (see the rs-dpp validate_byte_array_encoding
         /// tests). This test deliberately writes the corrupt state directly to
         /// grovedb (bypassing validation) to reproduce the consequence the
-        /// validation fix prevents.
+        /// validation fix prevents. Protocol version 14 (`check_for_ended_vote_polls`
+        /// 1); from protocol version 15 the contest is left open instead.
         #[tokio::test]
         async fn widening_byte_array_max_items_halts_vote_poll_resolver() {
-            let result = run_contest_then_resolve(true).await;
+            let result = run_contest_then_resolve(
+                true,
+                PlatformVersion::get(14).expect("expected protocol version 14"),
+            )
+            .await;
 
             assert!(
                 result.is_err(),
@@ -3929,12 +4037,26 @@ pub(in crate::execution) mod tests {
         /// only difference between the two runs is the `maxItems` flip.
         #[tokio::test]
         async fn contest_without_widening_resolves_successfully() {
-            let result = run_contest_then_resolve(false).await;
+            let result = run_contest_then_resolve(false, PlatformVersion::latest()).await;
 
             assert!(
                 result.is_ok(),
                 "control: without the byteArray widening the vote-poll resolver \
                  must succeed; got {:?}",
+                result
+            );
+        }
+
+        /// From protocol version 15 a contest whose top contenders hold documents that do
+        /// not decode is left open, and the block goes through.
+        #[tokio::test]
+        async fn should_leave_the_contest_open_when_no_contender_decodes_at_the_latest_protocol_version(
+        ) {
+            let result = run_contest_then_resolve(true, PlatformVersion::latest()).await;
+
+            assert!(
+                result.is_ok(),
+                "the block must go through; got {:?}",
                 result
             );
         }
@@ -4909,6 +5031,7 @@ pub(in crate::execution) mod tests {
                     contract_gas_fees_paid_by: GasFeesPaidBy::default(),
                     declared_action_fee: None,
                     shielded_token_payment: None,
+                    external_token_payment: None,
                 }),
                 block_info: BlockInfo::default_with_time(4000),
                 data: document.properties().clone(),
@@ -4920,6 +5043,7 @@ pub(in crate::execution) mod tests {
                 consumed_documents: Vec::new(),
                 derived_index_values: None,
                 decision_proposal: None,
+                change_set: None,
             })
         }
 

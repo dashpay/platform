@@ -1,6 +1,5 @@
 package org.dashfoundation.dashsdk.wallet
 
-import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.Companion.decodeRecipients
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.Companion.encodeRecipients
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.FundRecipient
@@ -76,6 +75,22 @@ class FundFromAssetLockRecipientTest {
         }
     }
 
+    @Test
+    fun shouldNotConstructARecipientWhoseAddressTypeDoesNotFitAByte() {
+        // The blob carries the type as one byte: 256 would reach Rust as 0
+        // (P2PKH) and fund an address the caller did not name. Every byte
+        // value is passed through; which ones are supported is Rust's call.
+        listOf(-1, 256, 257, Int.MAX_VALUE).forEach { type ->
+            assertThrows(IllegalArgumentException::class.java) {
+                FundRecipient(addressType = type, hash = ByteArray(20), credits = 500)
+            }
+        }
+        val blob = encodeRecipients(
+            listOf(0, 255).map { FundRecipient(addressType = it, hash = ByteArray(20), credits = 500) },
+        )
+        assertEquals(listOf(0, 255), decode(blob).map { it.type })
+    }
+
     // ── Asset-lock-built outpoint ─────────────────────────────────────
 
     @Test
@@ -99,29 +114,5 @@ class FundFromAssetLockRecipientTest {
                 AssetLockBuiltOutPoint.fromRawBytes(ByteArray(size))
             }
         }
-    }
-
-    // ── Recorded recipients ───────────────────────────────────────────
-
-    /**
-     * The recipients an external lock recorded cross in the row shape
-     * [encodeRecipients] writes (the JNI's `encode_platform_address_recipients`),
-     * in native's order, a P2SH remainder included.
-     */
-    @Test
-    fun `should decode recorded recipients in the funding recipients row shape`() {
-        val recipients = listOf(
-            recipient(1, 1_000_000L),
-            FundRecipient(addressType = 1, hash = ByteArray(20) { 2 }, credits = null),
-        )
-        assertEquals(recipients, decodeRecipients(encodeRecipients(recipients)))
-        assertEquals(emptyList<FundRecipient>(), decodeRecipients(encodeRecipients(emptyList())))
-    }
-
-    @Test
-    fun `should refuse a truncated or trailing recorded recipients blob`() {
-        val rows = encodeRecipients(listOf(recipient(1, null)))
-        assertThrows(IllegalStateException::class.java) { decodeRecipients(rows.copyOf(rows.size - 1)) }
-        assertThrows(IllegalStateException::class.java) { decodeRecipients(rows + byteArrayOf(0)) }
     }
 }

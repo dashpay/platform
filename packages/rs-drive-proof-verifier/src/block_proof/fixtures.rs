@@ -7,15 +7,18 @@
 //! Tenderdash's definition of it, so the verifier is checked against that definition and
 //! not against itself.
 
-use super::header::{header_hash, header_time_ms, state_id_hash};
+use super::header::{block_id_hash, header_hash, header_time_ms, state_id_hash};
 use super::merkle::{merkle_root, MerkleTree};
 use super::transaction::{result_leaf, transaction_hash};
 use crate::{ContextProvider, ContextProviderError};
 use dapi_grpc::platform::v0::get_blocks_response::get_blocks_response_v0::{Block, Transaction};
 use dapi_grpc::platform::v0::get_owner_transactions_in_block_response::get_owner_transactions_in_block_response_v0::OwnerTransaction;
 use dapi_grpc::platform::v0::get_owner_transactions_in_block_response::GetOwnerTransactionsInBlockResponseV0;
+use dapi_grpc::platform::v0::subscribe_to_events_response::subscribe_to_events_response_v0::{
+    Checkpoint, StateTransitionMatch,
+};
 use dapi_grpc::platform::v0::tenderdash_block_proof::{BlockId, Header};
-use dapi_grpc::platform::v0::{TenderdashBlockProof, TenderdashTransactionProof};
+use dapi_grpc::platform::v0::{Proof, TenderdashBlockProof, TenderdashTransactionProof};
 use dapi_grpc::Message;
 use dpp::bls::SecretKey;
 use dpp::data_contract::TokenConfiguration;
@@ -190,6 +193,27 @@ pub fn block_id_of(header: &Header) -> BlockId {
     }
 }
 
+/// The block ids an honest node's two state proofs around the block of `block` name: the
+/// proof of the state before the block first, then the proof of the state the block left.
+/// Each is otherwise empty: fill in what a test verifies of them.
+pub fn state_proofs_around(block: &TenderdashBlockProof) -> (Proof, Proof) {
+    let naming = |block_id: &BlockId| Proof {
+        block_id_hash: block_id_hash(block_id)
+            .expect("a test block id is hashed")
+            .to_vec(),
+        ..Default::default()
+    };
+    let previous = block
+        .header
+        .as_ref()
+        .and_then(|header| header.last_block_id.clone())
+        .unwrap_or_default();
+    (
+        naming(&previous),
+        naming(&block.block_id.clone().unwrap_or_default()),
+    )
+}
+
 /// The proof of the block of `header`, signed by the test quorum `quorum_hash`.
 pub fn signed_proof_by(quorum_hash: [u8; 32], header: Header) -> TenderdashBlockProof {
     let mut proof = TenderdashBlockProof {
@@ -346,4 +370,49 @@ pub fn owner_answer(
     indexes: &[usize],
 ) -> GetOwnerTransactionsInBlockResponseV0 {
     owner_answer_of(header_of(height, transactions), transactions, indexes)
+}
+
+/// What an honest node sends a state transition subscription for the transaction at `index`
+/// of the block of `header`, which holds `transactions`, signed by the test quorum
+/// [`QUORUM_HASH`]. It matched no filter yet: set `matched_filters` to the ones it matched.
+pub fn subscription_match(
+    header: Header,
+    transactions: &[TestTransaction],
+    index: usize,
+) -> StateTransitionMatch {
+    let (bytes, _, result_data, gas_used) = transactions[index].clone();
+    let time_ms = header_time_ms(&header).expect("a test header has a time in milliseconds");
+    StateTransitionMatch {
+        block_height: header.height,
+        block_time_ms: time_ms,
+        protocol_version: u32::try_from(header.app_version)
+            .expect("a test header names a protocol version"),
+        state_transition_hash: transaction_hash(&bytes).to_vec(),
+        state_transition: bytes.into(),
+        matched_filters: Vec::new(),
+        matched_batch_positions: Vec::new(),
+        result_data,
+        gas_used,
+        transaction_proof: Some(TenderdashTransactionProof {
+            index: index as u32,
+            total: transactions.len() as u32,
+            transaction_path: MerkleTree::new(&transaction_hashes(transactions), &[index])
+                .paths
+                .remove(0),
+            result_path: MerkleTree::new(&result_leaves(transactions), &[index])
+                .paths
+                .remove(0),
+        }),
+        block_proof: Some(signed_proof(header)),
+    }
+}
+
+/// What an honest node sends a state transition subscription for a checkpoint at `height`:
+/// the proof of the block there, an empty one under the latest protocol version, signed by
+/// the test quorum [`QUORUM_HASH`].
+pub fn subscription_checkpoint(height: u64) -> Checkpoint {
+    Checkpoint {
+        block_height: height,
+        block_proof: Some(signed_proof(header_of(height, &[]))),
+    }
 }

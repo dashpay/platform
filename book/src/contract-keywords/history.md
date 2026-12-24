@@ -53,9 +53,14 @@ revision, inclusive `start_at_revision`, or exact `revision`. Unproved responses
 carry entries with time, revision and document bytes, plus lifecycle metadata;
 proved responses carry one signed proof object containing one GroveDB proof of
 the page and lifecycle.
-The Rust SDK and its WASM/JavaScript bindings send version 1 and require proofs.
-On an updated node running protocol version 14 this returns the standard
-unsupported-query-version error; the SDK does not fall back to version 0.
+The Rust SDK and its WASM/JavaScript bindings require proofs. They send version 1
+to a network at protocol version 15. On a network a verified answer shows below
+15, they send a start-time query as version 0, starting one millisecond earlier
+since its start is exclusive, and the answer has no lifecycle. They refuse
+revision and cursor filters there before sending. If version 0 fails because
+the network has reached 15 since, the SDK asks for the network's version again
+and sends version 1. The FFI binding, whose result always includes the
+lifecycle, sends version 1 only.
 
 ### Rules at registration
 
@@ -135,14 +140,14 @@ The document history contract is a system contract registered at protocol versio
 
 | Flag | Record type | Written for | Properties | `$ownerId` of the record |
 |---|---|---|---|---|
-| `keepsTransferHistory` | `transfer` | each transfer | `dataContractId`, `documentTypeName`, `documentId`, `toIdentityId` | the sender |
+| `keepsTransferHistory` | `transfer` | each transfer | `dataContractId`, `documentTypeName`, `documentId`, `toIdentityId` | the identity that signed the transfer: the sender, or one the type's `permissions` let transfer it |
 | `keepsPurchaseHistory` | `purchase` | each purchase | `dataContractId`, `documentTypeName`, `documentId`, `sellerId`, `price` | the buyer |
-| `keepsPricingHistory` | `priceUpdate` | each price update | `dataContractId`, `documentTypeName`, `documentId`, `price` | the owner who set the price |
+| `keepsPricingHistory` | `priceUpdate` | each price update | `dataContractId`, `documentTypeName`, `documentId`, `price` | the identity that set the price: the owner, or one the type's `permissions` let reprice it |
 
 - The platform writes the record as part of the transition that made the change, so a record exists exactly when the transfer, purchase or price update succeeded. Each record also carries `$createdAt` and `$createdAtBlockHeight`, the block's time and height.
 - The identity that signed the action owns the record, and writing it is part of that transition's fees.
 - Records can never be changed or deleted, and nobody can create one directly: the record types set `documentsMutable: false`, `canBeDeleted: false` and `creationRestrictionMode: 2`.
-- The record types are indexed for lookups by document (`byDocument`: contract, document, time) and by contract (`byContract`: contract, time). Transfers are also indexed by sender (`from`) and recipient (`to`), purchases by buyer (`buyer`), seller (`seller`) and price (`byPrice`).
+- The record types are indexed for lookups by document (`byDocument`: contract, document, time) and by contract (`byContract`: contract, time). Transfers are also indexed by the identity that signed them (`from`) and recipient (`to`), purchases by buyer (`buyer`), seller (`seller`) and price (`byPrice`).
 - They also keep provable aggregates. `purchase` keeps a count, total and average of `price` over all its records, and per contract or per document over a time range. `priceUpdate` keeps a count of all its records, and a count, total and average of asking prices per contract or per document over a time range, where a document listed three times counts three times. `transfer` keeps a count of all its records, and per contract over a time range. See [Counts, Sums and Averages](aggregates.md).
 - A flag only records the action the type allows. `keepsTransferHistory` on a type that is not transferable records nothing; no rule ties the flags to `transferable` or `tradeMode`.
 - The flags are fixed on update, so an existing type cannot start or stop recording. A type added by an update may set them.

@@ -62,10 +62,19 @@ impl<C> Platform<C> {
 
             GetDataContractsResponseV0 {
                 result: Some(get_data_contracts_response_v0::Result::Proof(
-                    self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)
-                        .map(|(_, proof)| proof)?,
+                    self.response_proof(
+                        platform_state,
+                        proof,
+                        GroveDBToUse::Current,
+                        platform_version,
+                    )
+                    .map(|(_, proof)| proof)?,
                 )),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         } else {
             // Each contract once, and kept in the contract cache: a contract stored as its schemas
@@ -103,7 +112,11 @@ impl<C> Platform<C> {
                         data_contract_entries: contracts,
                     },
                 )),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         };
 

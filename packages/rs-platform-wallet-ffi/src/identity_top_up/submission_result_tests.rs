@@ -5,15 +5,15 @@ use dash_sdk::dapi_client::mock::MockResult;
 use dash_sdk::dapi_client::transport::{TransportError, TransportRequest};
 use dash_sdk::dapi_client::{DapiClientError, DumpData, ExecutionError, ExecutionResponse};
 use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
-    wait_for_state_transition_result_response_v0::Result as WaitResult, Version as WaitVersion,
-    WaitForStateTransitionResultResponseV0,
+    wait_for_state_transition_result_response_v1::{Error as WaitError, Result as WaitResult},
+    Version as WaitVersion, WaitForStateTransitionResultResponseV1,
 };
 use dash_sdk::dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, Proof, ResponseMetadata,
-    StateTransitionBroadcastError, WaitForStateTransitionResultRequest,
-    WaitForStateTransitionResultResponse,
+    WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
 };
 use dash_sdk::dapi_grpc::tonic::Status;
+use dash_sdk::platform::transition::broadcast::default_wait_request;
 use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
@@ -79,14 +79,16 @@ fn nonce_error_bytes() -> Vec<u8> {
         .unwrap()
 }
 
+/// A version 1 answer, which a wait from protocol version 16 gets.
 fn wait_response(result: WaitResult) -> WaitForStateTransitionResultResponse {
     WaitForStateTransitionResultResponse {
-        version: Some(WaitVersion::V0(WaitForStateTransitionResultResponseV0 {
+        version: Some(WaitVersion::V1(WaitForStateTransitionResultResponseV1 {
             result: Some(result),
             metadata: Some(ResponseMetadata {
                 protocol_version: PlatformVersion::latest().protocol_version,
                 ..Default::default()
             }),
+            ..Default::default()
         })),
     }
 }
@@ -159,9 +161,8 @@ impl Fixture {
         .await
         .unwrap();
         let broadcast_request = transition.broadcast_request_for_state_transition().unwrap();
-        let wait_request = transition
-            .wait_for_state_transition_result_request()
-            .unwrap();
+        let wait_request =
+            default_wait_request(transition.transaction_id().unwrap(), sdk.version());
         let directory = tempfile::tempdir().unwrap();
         save(
             &directory,
@@ -348,13 +349,12 @@ async fn should_keep_unsigned_wait_nonce_verdict_out_of_replacement_recovery() {
     ] {
         let message = Fixture::new(
             broadcast,
-            Ok(wait_response(WaitResult::Error(
-                StateTransitionBroadcastError {
-                    code: 40603,
-                    message: "address nonce mismatch".into(),
-                    data: nonce_error_bytes(),
-                },
-            ))),
+            Ok(wait_response(WaitResult::Error(WaitError {
+                code: 40603,
+                message: "address nonce mismatch".into(),
+                data: nonce_error_bytes(),
+                item_index: None,
+            }))),
             true,
         )
         .await

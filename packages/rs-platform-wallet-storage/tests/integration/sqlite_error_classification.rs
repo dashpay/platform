@@ -270,6 +270,10 @@ fn samples() -> Vec<WalletStorageError> {
         WalletStorageError::AddressDecode {
             source: dashcore::address::Error::UnrecognizedScript,
         },
+        WalletStorageError::PlatformAddressRecipientsDecode {
+            source: platform_wallet::changeset::PlatformAddressRecipients::from_bytes(&[])
+                .expect_err("empty bytes"),
+        },
         WalletStorageError::AccountRegistrationEntryMismatch,
         WalletStorageError::ProviderKeyAccountEntryMismatch,
         WalletStorageError::ProviderKeyAccountConflict {
@@ -279,10 +283,18 @@ fn samples() -> Vec<WalletStorageError> {
             account_type: "provider_platform",
             address_index: 0,
         },
+        WalletStorageError::P2pqkhAddressConflict {
+            account_index: 0,
+            address_index: 0,
+        },
         // BincodeEncode / BincodeDecode / HashDecode / ConsensusCodec
         // need real upstream errors; omitted but covered by their arms.
         WalletStorageError::BlobDecode {
             reason: "bad shape",
+        },
+        WalletStorageError::UnknownBlobFormat {
+            column: "identities.entry_format",
+            format: 2,
         },
         WalletStorageError::BackupDestinationExists {
             path: PathBuf::from("/x"),
@@ -412,9 +424,13 @@ fn tc_p2_005_is_transient_table() {
             WalletStorageError::BincodeEncode { .. } => (false, "bincode_encode"),
             WalletStorageError::BincodeDecode { .. } => (false, "bincode_decode"),
             WalletStorageError::BlobDecode { .. } => (false, "blob_decode"),
+            WalletStorageError::UnknownBlobFormat { .. } => (false, "unknown_blob_format"),
             WalletStorageError::HashDecode { .. } => (false, "hash_decode"),
             WalletStorageError::ConsensusCodec { .. } => (false, "consensus_codec"),
             WalletStorageError::AddressDecode { .. } => (false, "address_decode"),
+            WalletStorageError::PlatformAddressRecipientsDecode { .. } => {
+                (false, "platform_address_recipients_decode")
+            }
             WalletStorageError::BackupDestinationExists { .. } => {
                 (false, "backup_destination_exists")
             }
@@ -470,6 +486,7 @@ fn tc_p2_005_is_transient_table() {
                 (false, "provider_key_account_conflict")
             }
             WalletStorageError::TypedPoolKeyConflict { .. } => (false, "typed_pool_key_conflict"),
+            WalletStorageError::P2pqkhAddressConflict { .. } => (false, "p2pqkh_address_conflict"),
             WalletStorageError::MissingAccount { .. } => {
                 (false, "missing_account_registration_entry")
             }

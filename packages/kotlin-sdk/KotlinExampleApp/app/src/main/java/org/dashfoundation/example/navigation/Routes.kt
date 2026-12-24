@@ -43,6 +43,9 @@ import kotlinx.serialization.Serializable
 /** One account's addresses/UTXOs (← `AccountDetailView.swift`). */
 @Serializable data class AccountDetail(val walletIdHex: String, val accountId: Long)
 
+/** One core address and its gated private-key reveal (← `CoreAddressDetailView`, `StorageRecordDetailViews.swift`). */
+@Serializable data class CoreAddressDetail(val walletIdHex: String, val address: String)
+
 /** Send form (← `SendTransactionView.swift` + `SendViewModel.swift`). */
 @Serializable data class SendTransaction(val walletIdHex: String)
 
@@ -50,7 +53,8 @@ import kotlinx.serialization.Serializable
 @Serializable data class WalletTransactions(val walletIdHex: String)
 
 /**
- * One transaction's fields (← `TransactionDetailView.swift`).
+ * One transaction as the wallet [walletIdHex] sees it
+ * (← `TransactionDetailView.swift`).
  *
  * [assetLockAmountDuffs] carries the linked asset-lock burn amount from the
  * list row (← the iOS view's `assetLockAmountDuffs` init parameter) — nav
@@ -58,6 +62,7 @@ import kotlinx.serialization.Serializable
  * "none/unknown".
  */
 @Serializable data class WalletTransactionDetail(
+    val walletIdHex: String,
     val txidHex: String,
     val assetLockAmountDuffs: Long = AMOUNT_ABSENT,
 ) {
@@ -105,6 +110,9 @@ import kotlinx.serialization.Serializable
 /** Pick the identity's main DPNS name (← `SelectMainNameView.swift`). */
 @Serializable data class SelectMainName(val identityIdHex: String)
 
+/** Delete or tombstone one owned DPNS name (← `GiveUpNameView.swift`). */
+@Serializable data class GiveUpName(val identityIdHex: String, val name: String)
+
 /** Browse, buy and manage DPNS marketplace names for one wallet identity. */
 @Serializable data class DpnsMarketplace(val identityIdHex: String)
 
@@ -113,6 +121,12 @@ import kotlinx.serialization.Serializable
 
 /** One public key's detail + private-key reveal (← `KeyDetailView.swift`). */
 @Serializable data class KeyDetail(val identityIdHex: String, val keyId: Int)
+
+/**
+ * Raise one key's budget or expiry (<- `UpdateKeyLimitsView.swift`). Carries the identity id
+ * and the key id only, never key material.
+ */
+@Serializable data class UpdateKeyLimits(val identityIdHex: String, val keyId: Int)
 
 /** Add a public key to an identity (← `AddIdentityKeyView.swift`). */
 @Serializable data class AddIdentityKey(val identityIdHex: String)
@@ -133,6 +147,9 @@ import kotlinx.serialization.Serializable
 
 /** Withdraw credits identity → L1 address (← `WithdrawCreditsView.swift`). */
 @Serializable data class WithdrawCredits(val identityIdHex: String)
+
+/** Where an identity's withdrawals to Core stand (← `IdentityWithdrawalsView.swift`). */
+@Serializable data class IdentityWithdrawals(val identityIdHex: String)
 
 // ── State-transition catalog (← StateTransitions/PlatformStateTransitions) ──
 
@@ -174,17 +191,20 @@ import kotlinx.serialization.Serializable
 @Serializable data class WithdrawPlatformAddress(val walletIdHex: String)
 
 /**
+ * Balance change history of a wallet's Platform addresses
+ * (← `PlatformAddressBalanceHistoryView.swift`, ADDR-10). Wallet-scoped.
+ */
+@Serializable data class PlatformBalanceHistory(val walletIdHex: String)
+
+/**
  * Live address-funding progress (← `AddressFundFromAssetLockProgressView.swift`).
  * Resolves its controller from the coordinator by
- * `(walletId, platformAccountIndex, recipientHash, assetLockOutPointHex)`;
- * dismissal-safe.
+ * `(walletId, platformAccountIndex, recipientHash)`; dismissal-safe.
  */
 @Serializable data class AddressFundProgress(
     val walletIdHex: String,
     val platformAccountIndex: Int,
     val recipientHashHex: String,
-    /** The resumed lock's `<txid>:<vout>`, null for a fresh funding. */
-    val assetLockOutPointHex: String? = null,
 )
 
 // ── Shielded funding graph (gated on Sdk.hasShielded) ──────────────────
@@ -220,6 +240,26 @@ import kotlinx.serialization.Serializable
 /** Shielded activity timeline for a wallet (← `ShieldedActivityView.swift`). */
 @Serializable data class ShieldedActivity(val walletIdHex: String)
 
+/**
+ * The tokens a wallet holds in the token shielded pools it watches
+ * (← `ShieldedTokenPoolsView.swift`).
+ */
+@Serializable data class ShieldedTokens(val walletIdHex: String)
+
+/** Send one row's tokens within their shielded pool, type 26 (← `ShieldedTokenSendSheet`). */
+@Serializable data class ShieldedTokenSend(
+    val walletIdHex: String,
+    val tokenIdHex: String,
+    val account: Int,
+)
+
+/** Unshield one row's tokens to an identity, type 27 (← `ShieldedTokenUnshieldSheet`). */
+@Serializable data class ShieldedTokenUnshield(
+    val walletIdHex: String,
+    val tokenIdHex: String,
+    val account: Int,
+)
+
 // ── DashPay graph (hosted under the DashPay tab, ← the DashPay/ views) ──
 
 /** Established-contacts list for an identity (← `ContactsView.swift`). */
@@ -235,6 +275,18 @@ import kotlinx.serialization.Serializable
 @Serializable data class DashPayContactDetail(
     val identityIdHex: String,
     val contactIdHex: String,
+)
+
+/**
+ * Send a shielded tip from [identityIdHex] to a DashPay username
+ * ([org.dashfoundation.example.ui.dashpay.SendShieldedTipScreen]). From a
+ * contact, [contactIdHex] is the contact's identity and [contactUsername]
+ * its saved DPNS name (fixed); both null from the DashPay tab.
+ */
+@Serializable data class DashPaySendShieldedTip(
+    val identityIdHex: String,
+    val contactIdHex: String? = null,
+    val contactUsername: String? = null,
 )
 
 /** Read-only own-profile sheet (← `DashPayProfileView.swift`). */
@@ -270,6 +322,9 @@ import kotlinx.serialization.Serializable
 
 /** Document-type schema drill-in (← `DocumentTypeDetailsView.swift`). */
 @Serializable data class DocumentTypeDetail(val contractIdHex: String, val typeName: String)
+
+/** Contract moderation and fee pots of a saved contract (← `ContractModerationView.swift`). */
+@Serializable data class ContractModerationHub(val contractIdHex: String)
 
 /** Document query builder + results (query role of `DocumentsView.swift`). */
 @Serializable data class Documents(val contractIdHex: String, val typeName: String)
@@ -342,6 +397,8 @@ import kotlinx.serialization.Serializable
 /** Identity-scoped balances + network token list (← `TokensView.swift`). */
 @Serializable object TokensHome
 
+@Serializable data class BatchTransactions(val identityIdHex: String, val walletIdHex: String, val network: Int)
+
 /** Search + capability filter chips (← `TokenSearchView.swift`). */
 @Serializable object TokenSearch
 
@@ -396,13 +453,32 @@ import kotlinx.serialization.Serializable
 // ── Diagnostics graph (← OptionsView's Data + Platform sections) ───────
 
 /**
- * Address balance/nonce queries (← `AddressQueriesView.swift`). The
- * backing reads (`dash_sdk_address_fetch_info`,
- * `dash_sdk_addresses_fetch_infos`) are not bridged yet; the screen
- * renders the forms plus the locally-synced Platform addresses and
- * name-defers execution.
+ * Address balance/nonce queries (← `AddressQueriesView.swift`), through
+ * `Sdk.addresses.fetchInfo` / `fetchInfos` (`dash_sdk_address_fetch_info`,
+ * `dash_sdk_addresses_fetch_infos`) for an address of any type, as bech32m
+ * or hex, plus the locally-synced Platform addresses.
  */
 @Serializable object AddressQueries
+
+/** Recent address balance changes (← `GetRecentBalanceChangesView`, ADDR-11). */
+@Serializable object AddressRecentBalanceChangesQuery
+
+/** Compacted address balance changes (← `GetCompactedBalanceChangesView`, ADDR-11). */
+@Serializable object AddressCompactedBalanceChangesQuery
+
+/** The address tree's trunk state (← `GetTrunkStateView`, ADDR-11). */
+@Serializable object AddressTrunkStateQuery
+
+/**
+ * One branch of the address tree (← `GetBranchStateView`, ADDR-11). Empty fields by
+ * default; the trunk screen's "Query this branch" fills them from a leaf boundary.
+ */
+@Serializable data class AddressBranchStateQuery(
+    val keyHex: String = "",
+    val expectedHashHex: String = "",
+    val checkpointHeight: String = "",
+    val depth: String = "",
+)
 
 /** DAPI address ban list (← `BannedAddressesView.swift`). */
 @Serializable object BannedAddresses
@@ -434,6 +510,13 @@ import kotlinx.serialization.Serializable
 @Serializable data class DecisionProposalDetail(val proposalId: String)
 
 /**
+ * Where every emergency switch stands, read-only (protocol version 16)
+ * (← `EmergencySwitchesView.swift`). Reached from the Platform Queries list, beside
+ * [DecisionProposalsList].
+ */
+@Serializable object EmergencySwitchesList
+
+/**
  * Multiple choice proposal listings: a local identity's and the newest
  * (← `MultipleChoiceProposalsView.swift`). Reached from the Platform Queries list, beside
  * [DecisionProposalsList].
@@ -456,6 +539,39 @@ import kotlinx.serialization.Serializable
  * `groups` map.
  */
 @Serializable data class GroupDetail(val contractIdHex: String, val position: Int)
+
+/**
+ * The entries of a private document type the device's wallets can open (protocol version 15,
+ * ← `PrivateDocumentEntriesView.swift`). Reached from a private type's detail screen.
+ */
+@Serializable data class PrivateDocumentEntries(val contractIdHex: String, val typeName: String)
+
+/**
+ * Create one entry of a private document type, paid from the shielded pool (protocol version
+ * 15, type 29, ← `PrivateDocumentEntryCreateView.swift`). Reached from a private type's detail
+ * screen.
+ */
+@Serializable data class PrivateDocumentEntryCreate(val contractIdHex: String, val typeName: String)
+
+/**
+ * Block explorer: blocks with their state transitions, and one identity's transitions in a
+ * block (← `PlatformBlocksView.swift`, protocol version 15). Reached from the Platform Queries
+ * list.
+ */
+@Serializable object BlockExplorer
+
+/**
+ * A state transition's status by hash, proved by its block (← `TransitionStatusCheckView.swift`,
+ * protocol version 15). Reached from the Platform Queries list.
+ */
+@Serializable object TransitionStatusCheck
+
+/**
+ * Subscribe to committed state transitions and watch them arrive, with the resume height saved
+ * per filter (← `LiveEventsView.swift`, protocol version 16). Reached from the Platform Queries
+ * list.
+ */
+@Serializable object LiveEvents
 
 /** Query test-runner + environment snapshot (← `DiagnosticsView.swift`). */
 @Serializable object Diagnostics

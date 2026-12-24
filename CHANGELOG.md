@@ -1,3 +1,760 @@
+## [Unreleased]
+
+### Changed
+
+- **dpp, drive, drive-abci (breaking, protocol version 16):** one
+  `PrivateDocumentCreateFromShieldedPool` of version 1 appends to up to 4
+  stores under one bundle (`max_private_document_targets_per_transition`).
+  Version 1 holds `targets: Vec<PrivateDocumentEntriesTarget>` (each a
+  contract, a private type, a bucket and its entries) in place of one
+  contract, type, bucket and entry list, and its sighash binds every target in
+  order (`private_document_create_targets_extra_sighash_data`, which replaces
+  `private_document_create_in_bucket_extra_sighash_data`). Its fee is the
+  bundle once plus each target's entries at their own size
+  (`compute_private_document_create_targets_fee`). A key exchange and the
+  first contact request under it then cost 194,940,600 credits before the
+  archive fee, where two transitions cost 309,080,600. New basic errors:
+  `InvalidPrivateDocumentTargetCountError` (10433) and
+  `DuplicatePrivateDocumentTargetError` (10434). Version 0 and protocol
+  version 15 are unchanged.
+- **dpp (breaking Rust API):** the transition's accessors
+  `data_contract_id`, `document_type_name`, `bucket`, `entries` and their
+  setters are replaced by `targets()`, which answers for both versions, and
+  `try_from_bundle_in_bucket` by `try_from_bundle_with_targets`. New builders
+  `build_private_document_create_from_shielded_pool_transition_for_targets`
+  and its split form; the `_in_bucket` builders keep their signatures. The
+  action holds `targets` too. In `wasm-dpp2` the transition's `dataContractId`,
+  `documentTypeName`, `bucket` and `entries` getters become `targets`.
+- **platform-encryption, sdk, platform-wallet (breaking, protocol version 16):**
+  a key exchange entry is 1,371 bytes (was 5,120): it carries a 96 byte
+  ECDSA P-384 signature in place of the composite one and no padding.
+  `KEY_EXCHANGE_ENTRY_LEN` and `KEY_EXCHANGE_SIGNATURE_LEN` change, and
+  `KeyExchangeEnvelopeError::NonZeroPadding` is removed. The key that signs an
+  exchange is an `ECDSA_P384` AUTHENTICATION key at MEDIUM with no expiry
+  (`key_exchange_signing_public_key`, `key_exchange_initiator_keys`), so a new
+  identity at protocol version 16 registers six keys: the four post-quantum
+  base keys, the `ML_KEM_768_ECDH_P384` key exchanges are written to (4) and
+  that `ECDSA_P384` key (5, a 49 byte public key and a 48 byte private key,
+  derived in the Dash P-384 tree). The six keys' funding minimum is
+  601,350,070 credits.
+- **sdk, platform-wallet (breaking Rust API, protocol version 16):** a reader
+  refuses a key exchange appended at or after the time the `KeyTypeEcdsaP384`
+  emergency switch went off, and keeps the ones appended before.
+  `UnverifiedKeyExchange::verify` and `verify_fetched` take the cut-off as a
+  new last argument, a `KeyExchangeSigningCutOff`, which
+  `Sdk::fetch_key_exchange_signing_cut_off` reads with a proof and answers from
+  the latest block the SDK has read the switches at, so it never goes back. New:
+  `KeyExchangeError::SignedAfterCutOff` (final),
+  `KeyExchangeCheck::SigningCutOffNotYetProvable` (read the cut-off again) and
+  `UnverifiedKeyExchange::check_signing_cut_off`, what the cut-off alone
+  settles of an entry, before its identities are read.
+  The wallet's `sync_key_exchanges` reads the cut-off once per sync, and
+  `send_key_exchange` refuses to write once the switch is off, before anything
+  is signed or paid (`PlatformWalletError::KeyExchangeSigningTurnedOff`, not
+  retryable), or while the switch is proved only at a block before another
+  read of the send (`KeyExchangeSigningCutOffStale`, retryable; the SDK's new
+  `Sdk::last_seen_height` gives the latest block it has accepted). A pause of
+  the switch refuses nothing.
+- **drive, sdk (protocol version 16):** a proved delete of a document is
+  reported as `AffectedState` on every document type, as it already was on a
+  type with permissions. Its proof is the document's absence, which is there too
+  when the document never existed or something else removed it. A strict wait
+  (`broadcast_and_wait`, `wait_for_response`, `broadcastAndWait`,
+  `waitForResponse`) accepts a delete only with the verified receipt of its
+  execution, and returns `ExecutionNotProved` when the node sent none. The typed
+  deletes (`Sdk::document_delete`, `documents.delete`) are unchanged, and so is
+  every wait below protocol version 16.
+- **dpp, platform-wallet:** a private key signs for a standalone `ECDSA_P384`
+  identity key. `KeyType::signs_with_private_key` answers true for it,
+  `KeyType::sign_with_private_key` signs with its 48 byte scalar, and
+  `KeyType::PRIVATE_KEY_SIGNING_TYPES` and the wallet's
+  `WALLET_SIGNING_KEY_TYPES` are `[KeyType; 8]`, with `ECDSA_P384` after the
+  secp256k1 forms. The FFI, JNI, Swift and Kotlin signers follow.
+- **dpp, drive (breaking Rust API)** Struct literals must include
+  `StorageAndProcessingPoolCredits.archive_pool_credits`, and implementors must
+  provide `EpochOperations::delete_archive_credits_for_distribution_operation`.
+  Protocol versions before 16 report zero archive credits. Archive fee charging
+  remains disabled.
+- **dpp (Rust API)** Exhaustive matches on `StateTransitionProofResult` must
+  handle the new `VerifiedBatchFinalState` variant. It carries the `AffectedState`
+  guarantee for a batch's final values and absences. The production batch limit
+  remains one item, including at protocol version 16.
+- **dpp (protocol version 16):** a document's properties are checked against
+  their document type's schema as the platform values they are, where they
+  were converted to JSON first. No verdict and no error changes: every
+  document is accepted or refused as before, with the same error. The check
+  takes less time, about a third to a fifth of it on the documents of mainnet
+  and testnet. New: `platform_value::Value::validating_json_error`, the error
+  `try_into_validating_json` refuses a value with, found without converting
+  it. Protocol version 15 and below are unchanged.
+- **dpp, drive (breaking, protocol version 16):** an integer property of a
+  data contract names the type it is stored as. Write `"type": "u8"`, `"u16"`,
+  `"u32"`, `"u64"`, `"i8"`, `"i16"`, `"i32"` or `"i64"` where a schema said
+  `"type": "integer"`. The type is the one named: it is no longer read off
+  `minimum`, `maximum` and `enum`, and the config's `sizedIntegerTypes` does
+  not change it. `minimum`, `maximum`, `enum` and `const` must be whole
+  numbers inside the type, and a document's value must be an integer inside
+  its range (a float such as `5.0` is refused). `"integer"` is still written
+  inside a `contains`, which stores nothing. A contract create or update built
+  at protocol version 16 from a schema that still says `"type": "integer"` for
+  a stored value is refused when the transition is built
+  (`DocumentTypeDefinition::try_from_schema`); the error names the type the
+  bounds gave before. To convert a contract written before, call the new
+  `DataContract::naming_integer_types` (or
+  `DataContractInSerializationFormat::naming_integer_types`, or
+  `DocumentType::schema_naming_integer_types` for one document schema; in
+  JavaScript, `DataContract.namingIntegerTypes(platformVersion)` of
+  `wasm-dpp2`): each integer property names the type it was stored as, so its
+  documents are stored as before. Contracts already registered need nothing:
+  the first block of protocol version 16 names their types, and an update of
+  one names the type each existing integer property has. A schema read back
+  from a contract of protocol version 16 shows the names, so a client that
+  switches on `"integer"` to find integer fields has to take the eight names
+  too. Protocol version 15 and below are unchanged, and refuse the names.
+- **dpp (breaking API):** rules and references may read `$actorId`, the
+  identity that signs the transition (protocol version 16). The Rust API
+  changes at every protocol version, though consensus changes at 16 only:
+  `LookupHashKey::preimage`, `key_value`, `writer_preimage`,
+  `check_preimage` and `ensure_evaluable`, `DocumentReferenceLookup::key_values`
+  and `first_unrevealable_lookup_key` take the actor
+  (`actor_id: Option<Identifier>`), and
+  `DocumentSystemValues` has two new fields, `actor_id` and
+  `decided_by_moderation`. Pass `Some(signer)` when the signer is known; a
+  lookup that does not read the actor may be handed `None`, and one that does
+  refuses it. A struct literal of `DocumentSystemValues` sets `actor_id` to
+  the signer (or `None`) and `decided_by_moderation` to `false`, or ends with
+  `..Default::default()`.
+- **platform-wallet (breaking):** a new identity registers the keys the
+  wallet decides from the network's proved protocol version: the SDK's four
+  ML_DSA_65 keys (`dash_sdk::platform::identity_keys::derive_new_identity_keys`)
+  where the network admits them, the classical secp256k1 set before
+  (`new_identity_keys`, `new_identity_keys_now`; C ABI
+  `platform_wallet_derive_and_persist_new_identity_keys` and
+  `platform_wallet_new_identity_keys`). The two sets order their middle keys
+  differently (post-quantum: 1 HIGH, 2 CRITICAL; classical: 1 CRITICAL,
+  2 HIGH). `IdentityWallet::register_identity_with_funding` gains a
+  `key_seed: Option<IdentityKeySeedResolver>` parameter before `settings`:
+  with it, a registered key the wallet derives outside the secp256k1 family is
+  checked against the seed after Platform accepts and stored with its
+  derivation breadcrumb; pass `None` to keep the previous behaviour. The
+  shielded-pool identity create now refuses keys the network does not admit
+  before it proves anything. Swift's
+  `prePersistIdentityKeysForRegistration(identityIndex:)` drops `keyCount` and
+  `network` and is `async`; Kotlin's `RegistrationKeys` loses
+  `BASE_KEY_COUNT`, `keyCount` and the list-of-public-keys
+  `buildRegistrationRows`, replaced by `IdentityRegistration.newIdentityKeys`.
+- **platform-wallet (breaking):** a new identity's keys come with the credits
+  an asset lock funding them must hold: `new_identity_keys` and
+  `new_identity_keys_now` return `NewIdentityKeys` (`keys`, `network_version`,
+  `funding_minimum_credits`), and `new_identity_funding_minimum` /
+  `IdentityWallet::new_identity_funding_minimum_now` (C ABI
+  `platform_wallet_new_identity_funding_minimum`) give the figure before any
+  key is derived, with the DashPay pair the hosts add when asked. The estimate
+  is dpp's `IdentityCreateTransition::estimated_funding_for_keys` (and
+  `IdentityCreateFromAddressesTransition::estimated_fee_for_keys`), an upper
+  bound for funding, not consensus; both estimators take the user fee
+  increase the create is submitted with, which raises the processing part
+  only, as Drive does. `register_identity_with_funding` refuses a new lock
+  below it, at the fee increase of its `PutSettings`, before anything is built
+  (`PlatformWalletError::IdentityFundingBelowMinimum`, FFI code 100), and a
+  resumed lock below it that the resume would relay with no finality proof
+  (`Built` or `Broadcast`), before that relay, naming the lock as held. The keys'
+  owner refuses a seed that is not the wallet's, and keys the SDK's pinned
+  version cannot build (`IdentityKeysNeedNewerSdkVersion`, FFI code 75), and
+  stores keys only while the wallet is the manager's
+  (`IdentityWallet::persist_new_identity_keys`). `NewIdentityKeysFFI` gains
+  `funding_minimum_credits`. `PlatformWallet::register_from_addresses` takes
+  `IdentityFundingInputs` (`Explicit` inputs or `Auto` selection whose first
+  input keeps the fee at the settings' fee increase and whose signed create
+  fits `max_state_transition_size`, trading a post-quantum input for a smaller
+  one when that fits; C ABI `platform_wallet_register_identity_with_signer_auto`).
+  An `Auto` registration refuses, before it is sent, an address witness that
+  asks Platform to store its public key, which the reserved fee does not
+  cover. `classical_new_identity_keys` refuses a key count past the hardened
+  index range before deriving any key.
+  Swift adds `ManagedPlatformWallet.newIdentityFundingMinimumCredits` and
+  `registerIdentityFromAddresses(accountIndex:amountCredits:...)` and the
+  error case `identityFundingBelowMinimum`; Kotlin adds
+  `NewIdentityKeySet.fundingMinimumCredits`,
+  `IdentityRegistration.newIdentityFundingMinimumCredits`,
+  `registerFromAddressesAuto` and
+  `DashSdkError.PlatformWallet.IdentityFundingBelowMinimum`. A Swift
+  `switch` over every `PlatformWalletError` needs the new arm.
+- **platform-wallet:** identity discovery (`IdentityWallet::discover`,
+  `discover_from_seed`, the startup scan) and `load_identity_by_index` /
+  `load_identity_by_index_from_seed` find an identity registered with a
+  post-quantum MASTER key, which every identity registered from protocol
+  version 16 has. An identity index is looked up by the MASTER key of each
+  type the SDK lists (`dash_sdk::platform::identity_keys::master_key_types`:
+  `ML_DSA_65`, the secp256k1 key of DIP-9's BIP32 path, `SLH_DSA_SHA2_128S`,
+  `ML_DSA_65_ECDSA_P384`, `ML_DSA_44`), five proved queries per index sent
+  together instead of one, and counts as empty only when every one of them
+  answered and none found an identity. A wallet made from an extended private
+  key has no seed and is still looked up by its secp256k1 key alone. Signatures
+  are unchanged. A new error from existing calls: `discover*` returns
+  `WalletNotFound` once its wallet was removed or re-created.
+- **platform-wallet:** `IdentityManager::add_identity` returns
+  `InvalidIdentityData`, with nothing changed, for an identity index of the
+  wallet that already holds another identity. It used to replace that identity
+  in the wallet while a lookup by its id then answered with the new one. A
+  wallet holds one identity at an index: a caller adding a different identity
+  chooses a free index. A registration Platform accepted at a held index is
+  logged and not added to the wallet.
+- **sdk, evo-sdk:** `find_identities_from_seed` (Evo SDK
+  `identities.findFromSeed`, wasm-sdk `findIdentitiesFromSeed`) looks each
+  identity index up by the same five MASTER key types, so it also returns an
+  identity a wallet registered before protocol version 16 with the secp256k1
+  key of DIP-9's BIP32 path, and no longer takes such an index for a free
+  one. `identitySignerFromSeed` holds no key for that identity. Identities
+  registered at one index with MASTER keys of different types are all
+  returned, under that index, and an identity that holds the looked-up key in
+  another role than AUTHENTICATION MASTER is not returned. Each index costs
+  five key pairs and five proved queries instead of one.
+- **dpp (breaking):** the schema checks of protocol versions 1 to 14, which
+  held a document type's schema and its documents to JSON Schema, are behind
+  the new feature `legacy-schema-validation`. A node's features turn it on
+  (`abci`, and drive's `server`). A build with `validation` alone, as the SDKs
+  build dpp, gives no verdict at those versions: validating a document
+  (`validate_document`, `validate_document_properties`) and building a
+  contract under full validation (`full_validation: true`) each return
+  `ProtocolError::NotSupported`. Nothing changes from protocol version 15. Add
+  `legacy-schema-validation` to keep both, or, to load a contract already
+  trusted, pass the new `dpp::data_contract::full_validation_is_built_in` as
+  `full_validation`. `DataContract::reopen_untrusted` refuses a contract of
+  JSON schemas at those versions in that build, as not supported.
+  `dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION` tells a dependent crate which
+  build it got.
+- **platform-wallet (breaking for a persister of your own):** the platform
+  address sync cursor in a `PlatformAddressChangeSet` (`sync_height`,
+  `sync_timestamp`, `last_known_recent_block`) is stored as it is given. A part
+  that is `Some` replaces the stored one, also when it is lower or zero; a part
+  that is `None` leaves it. `Merge` and the SQLite store kept the larger of each
+  part before, and a sync pass left a zero part out; a pass now writes all
+  three, and `sync_timestamp: Some(0)` says that the next pass has to scan the
+  address tree again. A persister that keeps the larger value has to keep the
+  value it is given, in the order the changesets were written. A cursor such a
+  persister already holds ahead of its balance rows is not repaired by this:
+  open that wallet with the changed persister and run `sync_balances` with
+  `AddressSyncConfig::force_full_scan` set, again if need be, until a result
+  has `scanned` set and a `new_sync_timestamp` above zero. A zero says that
+  the scan left an address unresolved, which `unresolved` does not list when
+  the address is a `P2pqkh` one. The scan writes the balances as they are and
+  a cursor that fits them. Both fields say what the scan found, not that your
+  persister kept the write: a pass whose write is refused logs that and
+  returns its result all the same.
+- **platform-wallet:** `sync_balances` covers a wallet's `P2pqkh` platform
+  addresses, on a store that keeps them (the SQLite store). The first pass
+  after every start of a wallet that holds such addresses scans the address
+  tree, whatever its configuration says, and so does the pass after an address
+  was derived, the wallet took a stored or replayed state later than the one
+  it held, or a reset. Loading or replaying what the wallet already holds does
+  not: set `AddressSyncConfig::force_full_scan` for a scan whatever the wallet
+  holds. The passes after it follow balance changes as before, and a wallet
+  without `P2pqkh` addresses syncs as it did. In a `P2pqkh` row a pass wrote
+  (`P2pqkhAddressEntry::funds`), `as_of_height` speaks for the balance and the
+  nonce is the one the pass started from: ask Platform for the nonce to spend
+  with. Nothing stored says that the `P2pqkh` balances fit
+  the stored cursor, so a wallet stored by an earlier development build needs
+  no repair of them: its first pass scans. A result's `new_sync_timestamp` can
+  be zero while its `unresolved` is empty: the address the scan could not
+  resolve was a `P2pqkh` one.
+
+- **dpp, dash-sdk, drive-abci (breaking for Rust callers):** rust-dashcore is
+  updated to `546138ac`, where the Core RPC client gives a masternode payout as
+  the address Dash Core printed instead of its 20 bytes
+  (dashpay/rust-dashcore#1580). In the re-exported `dashcore_rpc` types,
+  `DMNState::payout_address`, `DMNState::operator_payout_address` and
+  `DMNStateDiff::payout_address` are `Option<Address<NetworkUnchecked>>`,
+  `DMNStateDiff::operator_payout_address` is
+  `Option<Option<Address<NetworkUnchecked>>>`, and `DMNPayout::address` is
+  `Option<Address<NetworkUnchecked>>`, `None` for an entry printed without one.
+  Code that needs the 20 bytes takes them from the address
+  (`address.payload_to_vec()`). The JSON these types serialize to changes with
+  them: a present payout was an array of 20 bytes, which the client itself did
+  not read back, and is now the base58 address string Dash Core prints, which
+  it does. A caller that publishes or keeps `DMNState` or `DMNPayout` JSON for
+  consumers that expect the arrays serializes its own type holding the
+  extracted bytes. Dash Core's RPC output is unchanged. What Platform stores
+  and which keys it gives masternode identities is unchanged. The masternode
+  lists of drive-abci's
+  platform state hold the 20 bytes of a payout address and of an operator
+  payout address, not the address Core pays: read them with
+  `platform_types::masternode::payout_address::payout_hash`.
+
+- **platform-wallet (breaking):** reloading stored state into a running wallet
+  (`PlatformWallet::load_and_apply_persisted`, C ABI
+  `platform_wallet_load_and_apply_persisted`) no longer waits for a platform
+  address balance sync that is running. It returns at once, having loaded
+  nothing, and the caller loads again later. In Rust the error is the new
+  variant `PlatformWalletError::PlatformAddressStateBusy` (boxed), for which
+  `is_retryable()` is `true`; a `match` on `PlatformWalletError` without a
+  wildcard arm needs an arm for it. Through the C ABI it is
+  `ErrorWalletOperation` (6) with payment class `NotSent` and
+  `PlatformWalletFFIResult.retryable` set, which Swift's
+  `loadAndApplyPersisted()` surfaces as `PlatformWalletError.isRetryable`:
+  read that flag to decide whether to load again, not the message. The
+  refusal has no result code of its own yet; one would tell this cause from
+  other failures, and is not needed to retry. Other errors of that C call that
+  are the wallet's own are now converted as the wallet's errors are everywhere
+  else, so the ones that have a result code carry it; the ones without one
+  (a stored account the wallet does not have, for instance) are still
+  `ErrorUnknown`.
+- **platform-wallet (breaking):** the wallet derives ML-KEM-768 and ML-KEM-1024
+  (64-byte), ECDSA P-384 (48-byte) and ML-DSA-65 + ECDSA P-384 (80-byte)
+  identity keys from its seed, so `IdentityWallet::derive_identity_key_bytes`
+  returns `Zeroizing<Vec<u8>>` instead of `Zeroizing<[u8; 32]>` for every key
+  type. Use the returned length (`KeyType::private_key_size`) instead of
+  assuming 32 bytes. `IdentityKeyDerivation` gains a `P384` variant, so a
+  `match` on it needs that arm.
+- **platform-wallet (breaking):** Core → Shielded funding
+  (`PlatformWallet::shielded_fund_from_asset_lock`) proves its Orchard bundle
+  while the asset lock's InstantSend lock is awaited, on Tokio's blocking pool,
+  and reuses that proof for the ChainLock fallback and retries. The prover is
+  moved into that task, so the method now requires
+  `P: OrchardProver + Copy + Send + 'static`: pass `&CachedOrchardProver`
+  instead of a borrowed, non-`'static` prover.
+- **@dashevo/wasm-dpp2 (breaking):** `DataContract.setConfig(config, platformVersion)`
+  rebuilds the contract's document types for the new config
+  (`sizedIntegerTypes` sizes integer properties, and the contract defaults fill
+  in what a document type does not declare), where it assigned the config
+  alone. `config` names the fields to change: every field it leaves out keeps
+  the contract's value, where it took the default, so a part of a config can
+  be given as well as a whole one. Leaving `sizedIntegerTypes` out keeps the
+  contract's sizing (the default is `true` from protocol version 9): pass
+  `sizedIntegerTypes: true` to turn sizing on. The config keeps its
+  `$formatVersion` unless a field given needs a later one
+  (`sizedIntegerTypes: true` needs `"1"`, `moderation` needs `"2"`), where it
+  took the one the protocol version reads: from `"1"` a transferable or
+  tradeable document type has `$creatorId`, so a contract whose config is
+  `"0"` no longer gains it by an unrelated edit. A
+  `sizedIntegerTypes` that is not a boolean is refused at every protocol
+  version, where one before 9 passed over it. A field given as `undefined` is
+  a field left out, and `null` removes one that may be absent (`moderation`,
+  a bounded key requirement). Upgrading from 5.1: a caller that relied on a
+  field left out being reset now gives the default for it, and one that
+  relied on the `$formatVersion` being raised by any edit, to update a
+  contract whose `config.$formatVersion` is `"0"` on a network from protocol
+  version 12, calls `rebuildAt` with the network's protocol version first.
+  Read the value to tell: `"0"` is what protocol versions 1 to 8 give a
+  contract, and protocol versions 9 to 11 still registered one. A
+  contract read at protocol
+  version 1 to 8 and edited at 9 or later
+  becomes the contract a reader at that version builds. It throws, leaving the
+  contract unchanged, when the schemas cannot be built under the config, when
+  the contract is held in a form the version cannot rebuild (typed definitions
+  before protocol version 16), or when the version cannot hold the config
+  (`sizedIntegerTypes: true` before protocol version 9, where it was dropped,
+  and moderation before 14) or the contract's structure (a contract read at
+  protocol version 9 or later edited before 9). Read the contract at a version
+  that holds it first.
+- **@dashevo/wasm-dpp2:** `DataContract.setSchemas(schemas, definitions, …)`
+  keeps the definitions it compiles the schemas against: definitions given
+  replace the contract's, where they were used to compile and then dropped, and
+  without any the schemas are compiled against the contract's own, which it
+  keeps.
+- **@dashevo/wasm-dpp2 (breaking):** `DataContract.toBytes`, `toHex`,
+  `toBase64`, `toObject` and `toJSON` refuse a contract that is not whole at
+  the `platformVersion` they write at, where they lowered it to what that
+  version carries and said nothing. A contract is whole at a version when its
+  bytes written there read back there, as `fromBytes(bytes, false,
+  platformVersion)` reads them, as a copy of the contract, its document types
+  included. (Through protocol version 14 a contract built with full validation
+  checks documents with the schema as it was compiled then until it is copied;
+  the bytes are those of a copy.) Before protocol version 9 the format has no
+  tokens, groups,
+  keywords or description and the config no `sizedIntegerTypes`; moderation
+  needs protocol version 14; and an earlier version's parser builds another
+  document type from a keyword it does not read. The error has
+  `kind === WasmDppErrorKind.DataContractNotWhole` (`name`
+  `"DataContractNotWhole"`) and its message names the part. Write at a
+  version that carries the contract whole, or call the new
+  `DataContract.rebuildAt(platformVersion)` first: it makes the contract the
+  one a reader at that version builds (a config of the first generation is
+  raised to the lowest one the version registers, every value kept and integer
+  properties left as they are) and throws the same error, leaving the contract
+  as it was, where the version cannot hold something the contract declares.
+  Saved bytes do not record the version they were written at: read them at
+  that version, or call `rebuildAt` after reading them at a later one. The
+  check is of the bytes: an object from `toObject` or `toJSON` is not read
+  back, so save and reopen a contract through its bytes.
+- **wasm-sdk:** the browser contract store persists a fetched contract only
+  when this SDK's protocol version carries it whole; one it cannot is fetched
+  again on the next load instead of being seeded back reduced, and the row of
+  the revision it supersedes is removed. Each row records the protocol
+  version it was written at and is read only at that version; a row written
+  at another version, or by an earlier release, is skipped and the contract
+  is fetched again.
+- **dpp (Rust):** `ProtocolError` gains the variant
+  `DataContractNotWholeError`, which the new client functions
+  `DataContract::serialize_whole_to_bytes`, `ensure_whole_at`, `hash_whole`
+  and `rebuild_at` return. A `match` on `ProtocolError` without a wildcard
+  arm needs an arm for it. No node returns it.
+- **dpp (Rust), @dashevo/wasm-dpp2, wasm-sdk, @dashevo/wasm-dpp, dash
+  (breaking):** a contract create or update transition is refused before it is
+  signed when the contract's config is of a generation the network's protocol
+  version does not register: a config whose `$formatVersion` is `"0"` from
+  protocol version 12, which a node there refuses once the transition is sent.
+  `DataContractInSerializationFormat::try_from_data_contract_for_transition`,
+  which every transition builder goes through, returns
+  `DataContractNotWholeError`, and its message names the generation and the
+  way out: rebuild the contract at the network's version first
+  (`DataContract::rebuild_at`, `rebuildAt` in JavaScript), which raises the
+  config and keeps every value. The legacy `@dashevo/wasm-dpp` `DataContract`
+  gains `rebuildAt(protocolVersion)` for it.
+
+### [5.1.1](https://github.com/dashpay/platform/compare/v5.1.0...v5.1.1) (2026-11-27)
+
+
+### Bug Fixes
+
+* **dashmate:** keep a node's own ID out of its Tenderdash seeds ([#6349](https://github.com/dashpay/platform/issues/6349))
+* **release:** name the repository for changelog links ([#6348](https://github.com/dashpay/platform/issues/6348))
+
+## [5.1.0](https://github.com/dashpay/platform/compare/v5.1.0-rc.2...v5.1.0) (2026-11-26)
+
+
+### Build System
+
+* **dashmate:** upgrade Tenderdash to the 2.0 release line ([#6331](https://github.com/dashpay/platform/issues/6331))
+
+
+### Miscellaneous Chores
+
+* pin GroveDB and rust-dashcore by release tag ([#6332](https://github.com/dashpay/platform/issues/6332))
+
+
+### Continuous Integration
+
+* **release:** sign and notarize the macOS installer sooner ([#6329](https://github.com/dashpay/platform/issues/6329))
+
+
+### Documentation
+
+* **dashmate:** install and update the deb from Dash's apt repository ([#6338](https://github.com/dashpay/platform/issues/6338))
+
+## [5.1.0-rc.2](https://github.com/dashpay/platform/compare/v5.1.0-rc.1...v5.1.0-rc.2) (2026-11-26)
+
+
+### Features
+
+* **dashmate:** ship the apt repository's source file and keyring in the deb ([#6267](https://github.com/dashpay/platform/issues/6267))
+
+
+### Bug Fixes
+
+* **dashmate:** move every Core 23 image of dashpay/dashd to Core 24 ([#6209](https://github.com/dashpay/platform/issues/6209))
+* **dashmate:** redact container environment and known secrets in the doctor report ([#6316](https://github.com/dashpay/platform/issues/6316))
+* **dashmate:** refuse to overwrite a config a newer dashmate migrated ([#6301](https://github.com/dashpay/platform/issues/6301))
+
+
+### Miscellaneous Chores
+
+* add the qa-fix-loop skill for device QA, fix threads and retests ([#6279](https://github.com/dashpay/platform/issues/6279))
+
+
+### Continuous Integration
+
+* **dashmate:** ask the apt publisher to publish a release's debs ([#6289](https://github.com/dashpay/platform/issues/6289))
+* let QuantumExplorer sign dashmate release checksums ([#6274](https://github.com/dashpay/platform/issues/6274))
+
+
+### Documentation
+
+* **dashmate:** describe updating a Debian package installation ([#6210](https://github.com/dashpay/platform/issues/6210))
+* **dashmate:** drop the Platform reset from major updates ([#6315](https://github.com/dashpay/platform/issues/6315))
+
+## [5.1.0-rc.1](https://github.com/dashpay/platform/compare/v5.1.0-dev.4...v5.1.0-rc.1) (2026-11-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* **platform-wallet:** document replace, delete, transfer, set price and purchase no longer take `signingKeyId` in Swift or Kotlin, or `signing_key_id` in the C FFI or the Rust wallet API. Remove the key ID and keep passing a signer that can sign with an eligible authentication key; Rust selects the key ([#6228](https://github.com/dashpay/platform/issues/6228))
+* **platform-wallet:** name private entry and contact request payments in shielded activity ([#6226](https://github.com/dashpay/platform/issues/6226))
+* **kotlin-sdk:** `Tokens.updateConfig` now returns a `TokenConfigUpdateOutcome` (`Pending`, `Applied` with the updated contract, or `AppliedNotRefreshed`) instead of `Unit`, and the JNI `TokensNative.tokenUpdateConfig` returns the outcome as JSON. Kotlin callers that ignore the result still compile; store the returned contract instead of patching the saved one ([#6262](https://github.com/dashpay/platform/issues/6262))
+* **sdk-ffi:** `dash_sdk_group_get_actions` now returns `action.event` as a JSON object, not a string of Rust debug text. Decode the object in C callers and in callers of Swift's `getGroupActions` or Kotlin's `Groups.actions` ([#6225](https://github.com/dashpay/platform/issues/6225))
+
+### Bug Fixes
+
+* show rewritten Room rows on open KotlinExampleApp screens and hand back the contract a token config update produced ([#6262](https://github.com/dashpay/platform/issues/6262))
+* **kotlin-example-app:** bind the availability answer to its label and show unread balances as unknown
+* **kotlin-example-app:** claim no more than the SDK knows in the purchase notices
+* **kotlin-example-app:** confirm a token purchase and read group actions as JSON
+* **kotlin-example-app:** keep a submitted name blocked for the visit and omit the PlatformPayment balance until Rust provides an account-scoped total, tracked in [#6235](https://github.com/dashpay/platform/issues/6235)
+* **kotlin-example-app:** keep stale reads and late edits out of Register Name and account balances
+* **kotlin-example-app:** offer Resume on a token paused from the app ([#6251](https://github.com/dashpay/platform/issues/6251))
+* **kotlin-example-app:** say only that a token purchase was submitted
+* **kotlin-example-app:** scroll to a private entry create's outcome instead of leaving it off screen ([#6255](https://github.com/dashpay/platform/issues/6255))
+* **kotlin-example-app:** small UI fixes from the PV15 devnet QA pass
+* **kotlin-example-app:** unlock token actions and perpetual claims the contract grants ([#6221](https://github.com/dashpay/platform/issues/6221))
+* **kotlin-example-app:** word a token purchase as submitted and handle an unconfirmed one
+* **kotlin-sdk:** watch an identity's tokens so the Tokens screen shows balances ([#6222](https://github.com/dashpay/platform/issues/6222))
+* **platform-wallet:** choose the signing key in Rust for document replace, delete, transfer, set price and purchase ([#6228](https://github.com/dashpay/platform/issues/6228))
+* **platform-wallet:** leave a contact's watch-only account out of per-account Core balances ([#6246](https://github.com/dashpay/platform/issues/6246))
+* **platform-wallet:** name private entry and contact request payments in shielded activity ([#6226](https://github.com/dashpay/platform/issues/6226))
+* **sdk:** leave the proposal's note off a group action co-sign ([#6252](https://github.com/dashpay/platform/issues/6252))
+* **sdk:** let decision proposals end one or four weeks from now ([#6223](https://github.com/dashpay/platform/issues/6223))
+* **swift-example-app:** four small UI fixes from the PV15 QA pass ([#6227](https://github.com/dashpay/platform/issues/6227))
+* **swift-example-app:** let the perpetual distribution's recipient claim it ([#6245](https://github.com/dashpay/platform/issues/6245))
+* **swift-example-app:** show the moderation offer when a contract is opened from search results ([#6224](https://github.com/dashpay/platform/issues/6224))
+* **swift-example-app:** show the shielded token send fee and keep Send off until it is quoted ([#6229](https://github.com/dashpay/platform/issues/6229))
+* **swift-example-app:** show the words on the proposal list's poll state badge ([#6250](https://github.com/dashpay/platform/issues/6250))
+* **swift-example-app:** wrap the proposal list title at accessibility text sizes ([#6263](https://github.com/dashpay/platform/issues/6263))
+
+
+### Continuous Integration
+
+* **dashmate:** make dashmate releases verifiable for the apt repository ([#6144](https://github.com/dashpay/platform/issues/6144))
+
+
+### Miscellaneous Chores
+
+* **platform:** bump GroveDB to 7.0.0 ([#6219](https://github.com/dashpay/platform/issues/6219))
+
+
+### Documentation
+
+* **sdk:** say that document replace, transfer, purchase and setPrice take the next revision ([#6220](https://github.com/dashpay/platform/issues/6220))
+
+
+### Tests
+
+* **kotlin-example-app:** expect the exact fee on a fee-only shielded activity row ([#6244](https://github.com/dashpay/platform/issues/6244))
+* **swift-example-app:** restore the shielded tip rows and ids KotlinExampleApp mirrors ([#6207](https://github.com/dashpay/platform/issues/6207))
+
+## [5.1.0-dev.4](https://github.com/dashpay/platform/compare/v5.1.0-dev.3...v5.1.0-dev.4) (2026-11-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* set, change and remove DashPay profile payment addresses in SwiftExampleApp (#6094)
+* **swift-example-app:** unshield tokens from a token shielded pool to an identity (type 27) (#6133)
+* **swift-example-app:** send tokens within a token shielded pool (type 26) (#6132)
+
+### Features
+
+* **contract:** let listed admins record QA test runs ([#6097](https://github.com/dashpay/platform/issues/6097))
+* create an entry of any private document type from the shielded pool in KotlinExampleApp (type 29) ([#6169](https://github.com/dashpay/platform/issues/6169))
+* **kotlin-example-app:** send DashPay contact requests privately from Add Contact ([#6168](https://github.com/dashpay/platform/issues/6168))
+* **kotlin-example-app:** send shielded tips to a DashPay username ([#6197](https://github.com/dashpay/platform/issues/6197))
+* **kotlin-sdk:** check a masternode voting key against Platform when it is loaded ([#6149](https://github.com/dashpay/platform/issues/6149))
+* **kotlin-sdk:** keep the shielded recipient of an asset lock across restarts ([#6170](https://github.com/dashpay/platform/issues/6170))
+* **kotlin-sdk:** load a shared masternode for voting through its voter identity ([#6150](https://github.com/dashpay/platform/issues/6150))
+* load a masternode without an owner identity (a shared masternode) for voting in SwiftExampleApp ([#6145](https://github.com/dashpay/platform/issues/6145))
+* **platform-wallet:** shielded tips to a DashPay username, decided by the wallet ([#6191](https://github.com/dashpay/platform/issues/6191))
+* raise an identity key's budget or expiry from KotlinExampleApp ([#6148](https://github.com/dashpay/platform/issues/6148))
+* **sdk:** add Swift, JNI and Kotlin wrappers for shielded tips ([#6192](https://github.com/dashpay/platform/issues/6192))
+* set, change and remove DashPay profile payment addresses in KotlinExampleApp ([#6146](https://github.com/dashpay/platform/issues/6146))
+* set, change and remove DashPay profile payment addresses in SwiftExampleApp ([#6094](https://github.com/dashpay/platform/issues/6094))
+* shield from an identity and top up an identity from the shielded pool in KotlinExampleApp ([#6147](https://github.com/dashpay/platform/issues/6147))
+* show, send and unshield shielded pool tokens in KotlinExampleApp ([#6173](https://github.com/dashpay/platform/issues/6173))
+* **swift-example-app:** send tokens within a token shielded pool (type 26) ([#6132](https://github.com/dashpay/platform/issues/6132))
+* **swift-example-app:** shielded tips to a DashPay contact or username ([#6198](https://github.com/dashpay/platform/issues/6198))
+* **swift-example-app:** unshield tokens from a token shielded pool to an identity (type 27) ([#6133](https://github.com/dashpay/platform/issues/6133))
+
+
+### Bug Fixes
+
+* keep each wallet's shielded accounts when an Android Clear registers it again ([#6171](https://github.com/dashpay/platform/issues/6171))
+* **platform-wallet:** fail a pending shielded spend whose note another transition spent ([#6151](https://github.com/dashpay/platform/issues/6151))
+* **platform-wallet:** hold the Clear admission across the remaining shielded pool payments ([#6203](https://github.com/dashpay/platform/issues/6203))
+* **platform-wallet:** hold the lifecycle gate and Clear admission across credit pool spends ([#6178](https://github.com/dashpay/platform/issues/6178))
+* **platform-wallet:** keep a shielded spend failed when its snapshot result arrives after proof it did not execute ([#6183](https://github.com/dashpay/platform/issues/6183))
+* **platform-wallet:** refuse a shielded Clear while a shielded operation runs ([#6182](https://github.com/dashpay/platform/issues/6182))
+* **platform-wallet:** stop a shielded note scan at a gap between fetched ranges ([#6172](https://github.com/dashpay/platform/issues/6172))
+* **platform-wallet:** stop reporting a shielded balance as known after a Clear that failed ([#6186](https://github.com/dashpay/platform/issues/6186))
+* **sdk:** three JS SDK fixes from the 5.1 testnet compatibility check ([#6156](https://github.com/dashpay/platform/issues/6156))
+* **swift-sdk:** admit shielded spend wrappers as native operations ([#6179](https://github.com/dashpay/platform/issues/6179))
+
+
+### Tests
+
+* **swift-example-app:** line up the shielded tip rows and ids with KotlinExampleApp ([#6205](https://github.com/dashpay/platform/issues/6205))
+
+
+### Miscellaneous Chores
+
+* **platform:** update `rust-dashcore` to `v0.46.1` ([#6153](https://github.com/dashpay/platform/issues/6153))
+
+## [5.1.0-dev.3](https://github.com/dashpay/platform/compare/v5.1.0-dev.2...v5.1.0-dev.3) (2026-11-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* **platform:** close the gaps left in nested member update rules (PV15) (#6013)
+* **platform-wallet:** a DashPay profile carries its payment addresses through the wallet, FFI and Swift (#6124)
+* **platform:** bound decoded size and refuse zero-width arrays (PV15) (#6092)
+* **platform-wallet:** apps show the shielded balance the wallet announces, without identity accounts (#5968)
+* **sdk:** pass contested index text values starting with 0x as text (#6034)
+* **swift-sdk:** list DPNS contests and query one contest's vote state in SwiftExampleApp (#6033)
+* **platform:** refuse summed transient properties and bound pattern work before compiling (PV15) (#6012)
+* **platform:** an object's members follow the update rules of the type's own properties (PV15) (#5983)
+
+### Features
+
+* browse blocks and check a state transition's status by hash in KotlinExampleApp ([#6121](https://github.com/dashpay/platform/issues/6121))
+* buy a token from the shielded pool (type 28) in KotlinExampleApp ([#6131](https://github.com/dashpay/platform/issues/6131))
+* check a masternode voting key against Platform when it is loaded ([#6086](https://github.com/dashpay/platform/issues/6086))
+* claim a contract's fee pots from SwiftExampleApp (type 25) ([#6125](https://github.com/dashpay/platform/issues/6125))
+* delete or tombstone a DPNS name from the Kotlin SDK and KotlinExampleApp ([#6119](https://github.com/dashpay/platform/issues/6119))
+* moderate contract users and documents from SwiftExampleApp (type 24) ([#6134](https://github.com/dashpay/platform/issues/6134))
+* **platform-wallet:** a DashPay profile carries its payment addresses through the wallet, FFI and Swift ([#6124](https://github.com/dashpay/platform/issues/6124))
+* **platform-wallet:** apps show the shielded balance the wallet announces, without identity accounts ([#5968](https://github.com/dashpay/platform/issues/5968))
+* **platform-wallet:** delete or tombstone a DPNS name from the wallet and the iOS app ([#6055](https://github.com/dashpay/platform/issues/6055))
+* **platform:** an object's members follow the update rules of the type's own properties (PV15) ([#5983](https://github.com/dashpay/platform/issues/5983))
+* raise an identity key's budget or expiry from SwiftExampleApp ([#6054](https://github.com/dashpay/platform/issues/6054))
+* read contract moderation lists, removal records, team actions and fee pots in KotlinExampleApp ([#6123](https://github.com/dashpay/platform/issues/6123))
+* read the entries of any private document type in KotlinExampleApp ([#6128](https://github.com/dashpay/platform/issues/6128))
+* read the entries of any private document type in the Swift example app ([#6052](https://github.com/dashpay/platform/issues/6052))
+* remove an identity from the KotlinExampleApp device, live wallet first, rows before keys ([#6126](https://github.com/dashpay/platform/issues/6126))
+* reveal a core address's private key behind device authentication in KotlinExampleApp ([#6120](https://github.com/dashpay/platform/issues/6120))
+* review a data contract update through the wallet's preview before broadcasting it in KotlinExampleApp ([#6127](https://github.com/dashpay/platform/issues/6127))
+* **sdk:** read contract moderation and fee pots in the Swift SDK and example app ([#6056](https://github.com/dashpay/platform/issues/6056))
+* shield from an identity and top up an identity from the shielded pool in SwiftExampleApp ([#6051](https://github.com/dashpay/platform/issues/6051))
+* shield the whole Core balance (Max) in KotlinExampleApp and recover it after a restart ([#6122](https://github.com/dashpay/platform/issues/6122))
+* show a wallet's Platform address balance history in KotlinExampleApp, and list the address-sync queries in the catalog ([#6129](https://github.com/dashpay/platform/issues/6129))
+* show where an identity's withdrawals to Core stand in KotlinExampleApp ([#6118](https://github.com/dashpay/platform/issues/6118))
+* show where an identity's withdrawals to Core stand in SwiftExampleApp ([#6089](https://github.com/dashpay/platform/issues/6089))
+* sign KotlinExampleApp masternode votes with a stored voting key through the signer ([#6087](https://github.com/dashpay/platform/issues/6087))
+* sign SwiftExampleApp masternode votes with a stored voting key through the signer ([#6057](https://github.com/dashpay/platform/issues/6057))
+* support document sums past 64 bits end to end on mobile ([#6095](https://github.com/dashpay/platform/issues/6095))
+* **swift-example-app:** browse blocks and check a state transition's status by hash ([#6091](https://github.com/dashpay/platform/issues/6091))
+* **swift-example-app:** buy a token from the shielded pool (type 28) ([#6090](https://github.com/dashpay/platform/issues/6090))
+* **swift-example-app:** create an entry of any private document type from the shielded pool (type 29) ([#6130](https://github.com/dashpay/platform/issues/6130))
+* **swift-example-app:** shield the whole Core balance (Max) and recover it after a restart ([#6050](https://github.com/dashpay/platform/issues/6050))
+* **swift-example-app:** show a wallet's Platform address balance history, and list the address-sync queries in the catalog ([#6088](https://github.com/dashpay/platform/issues/6088))
+* **swift-example-app:** show a wallet's tokens in token shielded pools ([#6116](https://github.com/dashpay/platform/issues/6116))
+* **swift-example-app:** update a data contract from its detail screen, with a Rust preview of the changes ([#6053](https://github.com/dashpay/platform/issues/6053))
+
+
+### Bug Fixes
+
+* **drive-abci:** refuse disabling a missing key with a consensus error at check_tx ([#6021](https://github.com/dashpay/platform/issues/6021))
+* **kotlin-example-app:** connect to a devnet by name and stop showing "null" ban reasons ([#6023](https://github.com/dashpay/platform/issues/6023))
+* **platform-wallet:** poll wallet create, load and shielded bind on a big-stack thread ([#6048](https://github.com/dashpay/platform/issues/6048))
+* **platform:** bound decoded size and refuse zero-width arrays (PV15) ([#6092](https://github.com/dashpay/platform/issues/6092))
+* **platform:** close the gaps left in nested member update rules (PV15) ([#6013](https://github.com/dashpay/platform/issues/6013))
+* **platform:** refuse summed transient properties and bound pattern work before compiling (PV15) ([#6012](https://github.com/dashpay/platform/issues/6012))
+* **platform:** size client decoded-value budgets proportionally to encoded bytes ([#6115](https://github.com/dashpay/platform/issues/6115))
+* **sdk:** pass contested index text values starting with 0x as text ([#6034](https://github.com/dashpay/platform/issues/6034))
+* **sdk:** read document history on a network below protocol version 15 ([#6022](https://github.com/dashpay/platform/issues/6022))
+* **sdk:** say a node may have received an unconfirmed transition, and mark its cause as the last error ([#6044](https://github.com/dashpay/platform/issues/6044))
+* **sdk:** start an unpinned SDK at protocol version 14 on every network ([#6046](https://github.com/dashpay/platform/issues/6046))
+* stop banning nodes when the client is older than the network, and document the protocol version 15 app update ([#6043](https://github.com/dashpay/platform/issues/6043))
+* **swift-example-app:** fix the compile error and the three failing tests in the Swift job ([#6101](https://github.com/dashpay/platform/issues/6101))
+* **swift-example-app:** keep key signing metadata and contract bounds when refreshing an identity ([#6085](https://github.com/dashpay/platform/issues/6085))
+* **swift-example-app:** remove an identity from the device children first, keys after the rows ([#6084](https://github.com/dashpay/platform/issues/6084))
+* **swift-example-app:** reveal account private keys behind device authentication ([#6093](https://github.com/dashpay/platform/issues/6093))
+* **swift-sdk:** list DPNS contests and query one contest's vote state in SwiftExampleApp ([#6033](https://github.com/dashpay/platform/issues/6033))
+
+
+### Tests
+
+* **drive-abci:** remove a retired-request-version test that asserts the old status code ([#6047](https://github.com/dashpay/platform/issues/6047))
+* **drive:** pin both contract fetch generations and correct the contract cache docs ([#5996](https://github.com/dashpay/platform/issues/5996))
+
+
+### Continuous Integration
+
+* let PR Hygiene post its verdicts to the dashboard ([#6039](https://github.com/dashpay/platform/issues/6039))
+
+
+### Documentation
+
+* **swift-example-app:** add test plan rows for DashPay private contact requests ([#6117](https://github.com/dashpay/platform/issues/6117))
+
+## [5.1.0-dev.2](https://github.com/dashpay/platform/compare/v5.1.0-dev.1...v5.1.0-dev.2) (2026-11-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **dpp:** count documents matching any element of a typed array (#5995)
+* **platform:** delete or tombstone a DPNS name (PV15) (#5994)
+* **drive:** never serve a contract parsed under another protocol version from the cache (#5993)
+* **platform:** admission and fee fixes (check tx bundle) (#5984)
+* **platform:** keep document sums in 128 bits when the summed property passes 2^27 (PV15) (#5987)
+* **platform:** a contested DPNS name is open to every contender with a valid preorder (PV15) (#5978)
+* **platform:** keep-history document migration and erase fixes (PV15) (#5915)
+* **platform:** token pool transitions paid from the credit pool bind their fee bundle (PV15) (#5969)
+* **platform:** pin GroveDB at develop 22f163c2 (#5975)
+* **platform:** leave open a contest whose winner cannot be awarded (PV15) (#5944)
+* **sdk:** a DashPay profile update can set or remove its payment addresses (#5970)
+* **dpp:** refuse a byte array of integers that are not bytes from protocol version 15 (#5964)
+* **platform-wallet:** private contact requests derive the sender's per-contact shielded address (#5902)
+* **platform:** hold a document write to the total its type keeps of its summed property (#5956)
+* **platform-wallet:** contact requests carry the sender's per-contact shielded address (#5901)
+* **dpp:** refuse updating a contract whose stored schema repeats a key (PV15) (#5947)
+* **platform:** pin GroveDB at develop 89dc7351 (#5942)
+* **platform:** activate Tenderdash consensus version 2 with protocol version 15 (#5941)
+* **platform:** the token marketplace starts with protocol version 16, not 15 (#5910)
+* **platform:** refuse high-S signatures on key-recovery paths from protocol version 15 (#5899)
+
+### Features
+
+* **dpp:** count documents matching any element of a typed array ([#5995](https://github.com/dashpay/platform/issues/5995))
+* **platform-wallet:** a dedicated shielded account for each identity, proved with the seed ([#5905](https://github.com/dashpay/platform/issues/5905))
+* **platform-wallet:** contact requests carry the sender's per-contact shielded address ([#5901](https://github.com/dashpay/platform/issues/5901))
+* **platform-wallet:** private contact requests derive the sender's per-contact shielded address ([#5902](https://github.com/dashpay/platform/issues/5902))
+* **platform-wallet:** store and commit a record in one backend step ([#5955](https://github.com/dashpay/platform/issues/5955))
+* **platform:** activate Tenderdash consensus version 2 with protocol version 15 ([#5941](https://github.com/dashpay/platform/issues/5941))
+* **platform:** delete or tombstone a DPNS name (PV15) ([#5994](https://github.com/dashpay/platform/issues/5994))
+* **platform:** keep document sums in 128 bits when the summed property passes 2^27 (PV15) ([#5987](https://github.com/dashpay/platform/issues/5987))
+* **platform:** token pool transitions paid from the credit pool bind their fee bundle (PV15) ([#5969](https://github.com/dashpay/platform/issues/5969))
+* **sdk:** a DashPay profile update can set or remove its payment addresses ([#5970](https://github.com/dashpay/platform/issues/5970))
+* **sdk:** delete and tombstone DPNS names from JavaScript ([#5998](https://github.com/dashpay/platform/issues/5998))
+* **sdk:** multiple choice decision proposals in rs-sdk, wasm-sdk and js-evo-sdk ([#5903](https://github.com/dashpay/platform/issues/5903))
+* **sdk:** multiple choice decision proposals in the Swift and Kotlin SDKs ([#5919](https://github.com/dashpay/platform/issues/5919))
+
+
+### Bug Fixes
+
+* **dashmate:** load ZeroSSL config in force mode ([#4298](https://github.com/dashpay/platform/issues/4298))
+* **dashmate:** print the default config or group when called without an argument ([#5655](https://github.com/dashpay/platform/issues/5655))
+* **dashmate:** restrict a gateway TLS private key an older version left readable ([#5654](https://github.com/dashpay/platform/issues/5654))
+* **dpp:** bound the work document validation does for a long enum at protocol version 15 ([#5945](https://github.com/dashpay/platform/issues/5945))
+* **dpp:** refuse a byte array of integers that are not bytes from protocol version 15 ([#5964](https://github.com/dashpay/platform/issues/5964))
+* **dpp:** refuse updating a contract whose stored schema repeats a key (PV15) ([#5947](https://github.com/dashpay/platform/issues/5947))
+* **drive:** never serve a contract parsed under another protocol version from the cache ([#5993](https://github.com/dashpay/platform/issues/5993))
+* **platform-wallet:** a contact request proves the sender's shielded account itself ([#5971](https://github.com/dashpay/platform/issues/5971))
+* **platform-wallet:** keep contact request holds consistent after an unconfirmed send ([#5908](https://github.com/dashpay/platform/issues/5908))
+* **platform-wallet:** trust a stored record only when no other flush dropped it ([#5923](https://github.com/dashpay/platform/issues/5923))
+* **platform:** a contested DPNS name is open to every contender with a valid preorder (PV15) ([#5978](https://github.com/dashpay/platform/issues/5978))
+* **platform:** admission and fee fixes (check tx bundle) ([#5984](https://github.com/dashpay/platform/issues/5984))
+* **platform:** hold a document write to the total its type keeps of its summed property ([#5956](https://github.com/dashpay/platform/issues/5956))
+* **platform:** keep-history document migration and erase fixes (PV15) ([#5915](https://github.com/dashpay/platform/issues/5915))
+* **platform:** leave open a contest whose winner cannot be awarded (PV15) ([#5944](https://github.com/dashpay/platform/issues/5944))
+* **platform:** refuse high-S signatures on key-recovery paths from protocol version 15 ([#5899](https://github.com/dashpay/platform/issues/5899))
+* **platform:** the token marketplace starts with protocol version 16, not 15 ([#5910](https://github.com/dashpay/platform/issues/5910))
+* **sdk:** mobile yes/no proposal writes survive a cancelled caller and a released wallet ([#5935](https://github.com/dashpay/platform/issues/5935))
+
+
+### Miscellaneous Chores
+
+* **platform:** pin `rust-dashcore` at the `v0.46.0` release ([#5914](https://github.com/dashpay/platform/issues/5914))
+* **platform:** pin GroveDB at develop 22f163c2 ([#5975](https://github.com/dashpay/platform/issues/5975))
+* **platform:** pin GroveDB at develop 2cfc1ce1 ([#6001](https://github.com/dashpay/platform/issues/6001))
+* **platform:** pin GroveDB at develop 89dc7351 ([#5942](https://github.com/dashpay/platform/issues/5942))
+
+
+### Continuous Integration
+
+* build and rehearse Dashmate macOS packages on macos-15 ([#5921](https://github.com/dashpay/platform/issues/5921))
+
+
+### Documentation
+
+* an unreleased generation is edited in place, not copied to a new vN ([#5973](https://github.com/dashpay/platform/issues/5973))
+* define when a protocol version counts as shipped ([#5911](https://github.com/dashpay/platform/issues/5911))
+
+
+### Build System
+
+* **dashmate:** upgrade Tenderdash to v2.0.0-dev.3 ([#5972](https://github.com/dashpay/platform/issues/5972))
+
+
+### Tests
+
+* **drive-abci:** pin the check tx reservation split and fix its doc ([#5990](https://github.com/dashpay/platform/issues/5990))
+
 ## [5.1.0-dev.1](https://github.com/dashpay/platform/compare/v5.0.3...v5.1.0-dev.1) (2026-11-13)
 
 
@@ -3605,7 +4362,7 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
 * source shielded minimum-fee from compute_minimum_shielded_fee ([#3829](https://github.com/dashpay/platform/issues/3829))
 * **wallet-storage:** add missing wallet_group_id in test initializers ([#3833](https://github.com/dashpay/platform/issues/3833))
 
-## [4.0.0-beta.4](///compare/v4.0.0-beta.3...v4.0.0-beta.4) (2026-06-09)
+## [4.0.0-beta.4](https://github.com/dashpay/platform/compare/v4.0.0-beta.3...v4.0.0-beta.4) (2026-06-09)
 
 
 ### ⚠ BREAKING CHANGES
@@ -3652,7 +4409,7 @@ Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
 
 * **platform-version:** gate shielded-pool block methods to protocol v12 ([#3782](https://github.com/dashpay/platform/issues/3782))
 
-## [4.0.0-beta.1](///compare/v3.1.0-dev.8...v4.0.0-beta.1) (2026-06-02)
+## [4.0.0-beta.1](https://github.com/dashpay/platform/compare/v3.1.0-dev.8...v4.0.0-beta.1) (2026-06-02)
 
 
 ### Features

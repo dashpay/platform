@@ -219,15 +219,17 @@ impl Checker<'_> {
         }
     }
 
-    /// A property a rule reads: a path of the document, maybe of its stored version, or a
-    /// property of the document a reference finds.
+    /// A property a rule reads: a path of the document, maybe of its stored version, a system
+    /// value, `$actorId` where the rules read it ([`Self::is_rule_actor`]), or a property of the
+    /// document a reference finds.
     fn constraint_path(&self, value: &JsonValue) -> Checked {
         match value {
             JsonValue::String(text) => {
                 let read = text.strip_prefix("$old.").unwrap_or(text);
                 let admitted = matches!(read, "$ownerId" | "$revision")
                     || TIMESTAMP_PROPERTIES.contains(&read)
-                    || is_path(read);
+                    || is_path(read)
+                    || self.is_rule_actor(text);
                 if admitted {
                     Ok(())
                 } else {
@@ -263,7 +265,7 @@ impl Checker<'_> {
     }
 
     /// The filter of a `countOf` or `sumOf`: property paths or `$ownerId`, each to a path,
-    /// `$ownerId`, `$id`, an integer or a constant.
+    /// `$ownerId`, `$id`, an integer, a constant or the elements of an array (`{ "in": path }`).
     fn aggregate_filter(&self, value: &JsonValue) -> Checked {
         let map = self.object(value)?;
         self.property_count(map, Some(1), None)?;
@@ -281,6 +283,20 @@ impl Checker<'_> {
                     } else {
                         Err(c.pattern_error(filter, OWNER_ID_OR_PATH_PATTERN))
                     }
+                }
+                // `{ "in": path }`: any element of a typed array of the document, a form
+                // protocol version 15 adds
+                JsonValue::Object(elements)
+                    if elements.contains_key("in") && c.admits_protocol_15_grammar() =>
+                {
+                    c.closed(elements, &["in"])?;
+                    c.member(elements, "in", |c, path| {
+                        if c.string(path).is_ok_and(is_path) {
+                            Ok(())
+                        } else {
+                            Err(c.pattern_error(path, PATH_PATTERN))
+                        }
+                    })
                 }
                 JsonValue::Object(constant) => {
                     c.closed(constant, &["const"])?;

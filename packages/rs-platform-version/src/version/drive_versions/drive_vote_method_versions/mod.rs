@@ -4,6 +4,7 @@ pub mod v1;
 pub mod v2;
 pub mod v3;
 pub mod v4;
+pub mod v5;
 
 #[derive(Clone, Debug, Default)]
 pub struct DriveVoteMethodVersions {
@@ -15,6 +16,21 @@ pub struct DriveVoteMethodVersions {
     pub fetch: DriveVoteFetchMethodVersions,
     /// Yes/no polls: the decision polls under the votes tree's `d` branch (protocol version 15).
     pub yes_no: DriveVoteYesNoMethodVersions,
+    pub emergency_switch: DriveVoteEmergencySwitchMethodVersions,
+}
+
+/// The storage of the emergency switches: each evonode's flip of a switch and each switch's
+/// status. Every method is `None` (not active) before protocol version 16.
+#[derive(Clone, Debug, Default)]
+pub struct DriveVoteEmergencySwitchMethodVersions {
+    pub register_emergency_switch_flip: OptionalFeatureVersion,
+    pub fetch_emergency_switch_flip: OptionalFeatureVersion,
+    pub fetch_emergency_switch_flips: OptionalFeatureVersion,
+    pub prove_emergency_switch_flips: OptionalFeatureVersion,
+    pub fetch_emergency_switch_statuses: OptionalFeatureVersion,
+    pub prove_emergency_switch_statuses: OptionalFeatureVersion,
+    pub store_emergency_switch_status: OptionalFeatureVersion,
+    pub remove_emergency_switch_flips_given_by_identities: OptionalFeatureVersion,
 }
 
 /// The methods of the yes/no poll kind. All of them are new in protocol version 15 and `None`

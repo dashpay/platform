@@ -104,7 +104,7 @@ fun StorageRecordDetailScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 FormSection(title = "Fields") {
-                    row?.columns?.forEach { (name, value) ->
+                    row?.let { model?.detailColumns(it) }?.forEach { (name, value) ->
                         FieldRow(name, value)
                     }
                 }

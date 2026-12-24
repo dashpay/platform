@@ -1,6 +1,7 @@
 pub mod v1;
 pub mod v10;
 pub mod v11;
+pub mod v12;
 pub mod v2;
 pub mod v3;
 pub mod v4;
@@ -22,6 +23,21 @@ pub struct DriveAbciValidationVersions {
     pub validate_minimum_shielded_fee: FeatureVersion,
     pub process_state_transition: FeatureVersion,
     pub state_transition_to_execution_event_for_check_tx: FeatureVersion,
+    /// Refuses, unpaid, a state transition a paused or switched-off emergency switch gates.
+    /// `None` (not active) before protocol version 16.
+    pub validate_emergency_switches: OptionalFeatureVersion,
+    /// Refuses, unpaid, a withdrawal that reserves more than the Core-anchored limit's floor
+    /// while Platform holds fewer total credits than
+    /// `SystemLimits::large_withdrawal_min_total_credits`. `None` (not active) before protocol
+    /// version 16.
+    pub validate_large_withdrawal_total_credits: OptionalFeatureVersion,
+    /// How many SHA-256 blocks a hash of a number of bytes is charged for
+    /// (`sha256_block_count` in drive-abci): 0 narrows the length to 16 bits before dividing
+    /// it by the block size, which counts every length up to 65,535 bytes right and wraps
+    /// past it; 1, from protocol version 16, divides first and holds the count at `u16::MAX`.
+    /// The transition size keeps signable bytes within 16 bits at every version, but a stored
+    /// document a moderator's deletion or restore hashes is not held to it.
+    pub sha256_block_count: FeatureVersion,
     pub penalties: PenaltyAmounts,
     pub event_constants: DriveAbciValidationConstants,
 }
@@ -69,6 +85,15 @@ pub struct DriveAbciValidationConstants {
     /// Flat effective-byte allowance read by `compute_shielded_identity_balance_write_fee_v0`
     /// for estimated identity nonce/balance writes and the complete validation context.
     pub shielded_identity_balance_write_storage_bytes: u64,
+    /// Flat effective-byte allowance `compute_shielded_unshield_fee_v0` adds for the single
+    /// `AddBalanceToAddress` write an `Unshield` performs, priced at the full storage rate
+    /// (disk + processing credits per byte). It is sized to the storage a balance written to
+    /// a new address takes, the worst case: 6,075,000 credits for an address with a 21 byte
+    /// key, 222 effective bytes, and from protocol version 16, where a `P2pqkh` address has a
+    /// 33 byte key, 6,723,000 credits, 246 effective bytes. The pool pays this flat fee and
+    /// the storage actually written is booked from it first, so an allowance below the
+    /// storage would take the difference from what the proposer is paid for processing.
+    pub shielded_unshield_address_storage_bytes: u64,
     /// Maximum surplus (in credits) that a `ShieldFromAssetLock` may implicitly
     /// donate to the fee pools when no `surplus_output` address is set. Above this
     /// cap the transition is rejected so a client cannot accidentally forfeit a
@@ -145,6 +170,8 @@ pub struct DriveAbciStateTransitionValidationVersions {
     /// Validation of the `refersTo` reference declarations a contract's
     /// document types carry, run at contract create and update. Only
     /// reachable from contract create/update state validation 1 and above.
+    /// From 1, contract create and update also check the leaves of the
+    /// contract's shared roles.
     pub data_contract_reference_validation: FeatureVersion,
     pub batch_state_transition: DriveAbciDocumentsStateTransitionValidationVersions,
     pub identity_create_from_addresses_state_transition: DriveAbciStateTransitionValidationVersion,
@@ -240,6 +267,8 @@ pub struct DriveAbciDocumentsStateTransitionValidationVersions {
     ///   and the shared transformer does exactly what it did before it.
     /// - `Some(0)` (protocol version 14+): the gate runs for a contract whose config declares
     ///   moderation.
+    /// - `Some(1)` (protocol version 16+): generation 0, a barred signer's deletion on a document
+    ///   type with permissions carrying the bar on, for delete state validation to judge.
     pub contract_moderation_gate: OptionalFeatureVersion,
     /// Versions the
     /// `fetch_documents_for_transitions_knowing_contract_and_document_type`
@@ -277,11 +306,67 @@ pub struct DriveAbciDocumentsStateTransitionValidationVersions {
     pub document_index_only_delete_transition_state_validation: FeatureVersion,
     /// The erase kind, active from protocol version 15.
     pub document_erase_transition_state_validation: OptionalFeatureVersion,
+    /// Versions what check tx reserves, for each erase of a batch whose state it does not
+    /// validate, for the work the erase's refunds cause for other identities, which erase state
+    /// validation bills in the block (`erase_refund_recipient_reservation`).
+    ///
+    /// It reserves what `document_erase_transition_state_validation` bills, so a state validation
+    /// generation that bills an erase otherwise comes with a reservation generation that
+    /// reserves it.
+    ///
+    /// - `None` (protocol version 14 and below): no erase passes check tx's basic structure
+    ///   validation, so none reaches the reservation.
+    /// - `Some(0)` (protocol version 15+): one `erase_refund_recipient_cost` per erase.
+    pub document_erase_transition_refund_recipient_reservation: OptionalFeatureVersion,
     pub document_replace_transition_state_validation: FeatureVersion,
     pub document_transfer_transition_state_validation: FeatureVersion,
     pub document_purchase_transition_state_validation: FeatureVersion,
     pub document_update_price_transition_state_validation: FeatureVersion,
     pub document_reference_validation: FeatureVersion,
+    /// Versions what check tx reserves, for each create of a batch whose state it does not
+    /// validate, for the `chooseFirst` check document reference validation runs in a block
+    /// (`choose_first_reservation`): the `findBy` and `validWhen` hashes and the competitor
+    /// scan's budget.
+    ///
+    /// - `0` (protocol version 14 and below): every create of a type declaring `chooseFirst`, one
+    ///   its contest decides included, is reserved both hashes and the scan's budget.
+    /// - `1` (protocol version 15): also the `validWhen` hash of each competitor the scan may
+    ///   read, which `document_reference_validation` 1 bills in full, past the scan's budget.
+    ///
+    /// A generation that reserves less for a create than what the block bills it, the work
+    /// `document_reference_validation` does for it included, would admit a signer the block
+    /// then refuses unpaid.
+    pub choose_first_reservation: FeatureVersion,
+    /// Versions what check tx reserves, for each create of a batch whose state it does not
+    /// validate, for the `refersTo` lookups document reference validation runs in a block
+    /// (`reference_lookup_reservation`): the computed key's hash, the lookup query and, for a
+    /// lookup declaring `consume`, the delete of the document it consumes.
+    ///
+    /// - `0` (every protocol version): for each lookup its references may make, the key's
+    ///   double SHA-256 (but for a `chooseFirst` lookup's, which `choose_first_reservation`
+    ///   reserves), `lookup_query_credits_reserved`, and Drive's estimated delete of one
+    ///   document of a consumed type. No lookup parses before protocol version 14, so it
+    ///   reserves nothing there.
+    ///
+    /// Mempool admission only: a block runs document reference validation and bills what it
+    /// reads.
+    pub reference_lookup_reservation: FeatureVersion,
+    /// Versions what check tx reserves, for each document action of a batch whose state it does
+    /// not validate, for the permission decision a block makes on it (`permission_reservation`):
+    /// the role leaves the decision reads for the actor and the totals its rules' conditions
+    /// read.
+    ///
+    /// - `None` (protocol version 15 and below): no document type declares permissions, so no
+    ///   decision is made.
+    /// - `Some(0)` (protocol version 16+): an allowance (`lookup_query_credits_reserved`) for
+    ///   each leaf of each role a rule that may decide the action names and each total those
+    ///   rules' conditions read, once for each pass of the decision that reads it (a replace's
+    ///   rules after it, its listing's rules before it), and for each other contract those leaves
+    ///   read the fetch of a stored contract of the most it can take, as Drive estimates it without
+    ///   state (`estimated_contract_fetch_cost`).
+    ///
+    /// Mempool admission only: a block makes the decision and bills what it reads.
+    pub permission_reservation: OptionalFeatureVersion,
     pub token_mint_transition_structure_validation: FeatureVersion,
     pub token_burn_transition_structure_validation: FeatureVersion,
     pub token_transfer_transition_structure_validation: FeatureVersion,
@@ -334,6 +419,9 @@ pub struct DriveAbciValidationDataTriggerVersions {
     pub create_contact_request_data_trigger: FeatureVersion,
     pub validate_profile_payment_addresses_data_trigger: FeatureVersion,
     pub create_domain_data_trigger: FeatureVersion,
+    /// The DPNS `domain` delete trigger, which data trigger bindings 3 bind: `None` before
+    /// protocol version 15, where no binding reaches it.
+    pub delete_domain_data_trigger: OptionalFeatureVersion,
     pub create_identity_data_trigger: FeatureVersion,
     pub create_feature_flag_data_trigger: FeatureVersion,
     pub create_masternode_reward_shares_data_trigger: FeatureVersion,

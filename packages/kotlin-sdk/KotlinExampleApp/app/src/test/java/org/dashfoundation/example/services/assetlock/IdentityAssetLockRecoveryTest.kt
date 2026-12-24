@@ -12,7 +12,7 @@ class IdentityAssetLockRecoveryTest {
     fun `registration and topup rows route to separate recovery UIs`() {
         val registration = lock(TrackedAssetLock.FundingType.IDENTITY_REGISTRATION, 1)
         val topUp = lock(TrackedAssetLock.FundingType.IDENTITY_TOP_UP, 2)
-        val unbound = lock(TrackedAssetLock.FundingType.IDENTITY_TOP_UP_NOT_BOUND, 3)
+        val unbound = lock(TrackedAssetLock.FundingType.IDENTITY_TOP_UP_NOT_BOUND, 3, recipient = ByteArray(32) { 9 })
 
         assertEquals(listOf(registration), IdentityAssetLockRecovery.registrations(listOf(topUp, registration, unbound)))
         assertEquals(
@@ -26,7 +26,12 @@ class IdentityAssetLockRecoveryTest {
         val selectedIdentityIndex = 4
         val boundToSelected = lock(TrackedAssetLock.FundingType.IDENTITY_TOP_UP, 2, registrationIndex = 4)
         val boundToOther = lock(TrackedAssetLock.FundingType.IDENTITY_TOP_UP, 3, registrationIndex = 5)
-        val unbound = lock(TrackedAssetLock.FundingType.IDENTITY_TOP_UP_NOT_BOUND, 4, registrationIndex = 5)
+        val unbound = lock(
+            TrackedAssetLock.FundingType.IDENTITY_TOP_UP_NOT_BOUND,
+            4,
+            registrationIndex = 5,
+            recipient = ByteArray(32) { 9 },
+        )
 
         assertEquals(
             listOf(boundToSelected, unbound),
@@ -46,6 +51,18 @@ class IdentityAssetLockRecoveryTest {
 
         assertEquals(listOf(recorded, bound), IdentityAssetLockRecovery.topUps(rows, selectedIdentityIndex = 4))
         assertEquals(listOf(unassigned), IdentityAssetLockRecovery.unassignedTopUps(rows))
+    }
+
+    @Test
+    fun `should offer a recovered unbound topup recording no identity for assignment`() {
+        val recovered = lock(
+            TrackedAssetLock.FundingType.IDENTITY_TOP_UP_NOT_BOUND,
+            5,
+            status = TrackedAssetLock.Status.RECOVERED_FROM_CHAIN,
+        )
+
+        assertEquals(emptyList<TrackedAssetLock>(), IdentityAssetLockRecovery.topUps(listOf(recovered), 4))
+        assertEquals(listOf(recovered), IdentityAssetLockRecovery.unassignedTopUps(listOf(recovered)))
     }
 
     @Test
@@ -105,11 +122,12 @@ class IdentityAssetLockRecoveryTest {
         registrationIndex: Int = 4,
         recipient: ByteArray? = null,
         unassigned: Boolean = false,
+        status: TrackedAssetLock.Status = TrackedAssetLock.Status.BUILT,
     ) = TrackedAssetLock(
         outpointTxid = ByteArray(32) { it.toByte() },
         outpointVout = vout,
         fundingType = type,
-        status = TrackedAssetLock.Status.BUILT,
+        status = status,
         registrationIndex = registrationIndex,
         instantLockPresent = false,
         chainLockHeight = 0,

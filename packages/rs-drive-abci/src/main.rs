@@ -12,6 +12,7 @@ use dapi_grpc::platform::v0::platform_client::PlatformClient;
 use dapi_grpc::tonic::transport::Uri;
 use drive_abci::config::{FromEnv, PlatformConfig};
 use drive_abci::core::wait_for_core_to_sync::v0::wait_for_core_to_sync_v0;
+use drive_abci::emergency_switch_report::EmergencySwitchReport;
 use drive_abci::logging::{LogBuilder, LogConfig, LogDestination, Loggers};
 use drive_abci::metrics::Prometheus;
 use drive_abci::platform_types::platform::Platform;
@@ -51,6 +52,14 @@ enum Commands {
     /// Returns 0 on success.
     #[command()]
     Status,
+
+    /// Print where every emergency switch stands, as JSON.
+    ///
+    /// Reads the running server through its gRPC port, without a proof, at the last committed
+    /// block. Fails when the server does not answer and before protocol version 16.
+    /// `dashmate status` shows the result.
+    #[command()]
+    EmergencySwitches,
 
     /// Verify integrity of database.
     ///
@@ -184,6 +193,7 @@ impl Cli {
             }
             Commands::Config => dump_config(&config)?,
             Commands::Status => runtime.block_on(check_status(&config))?,
+            Commands::EmergencySwitches => runtime.block_on(print_emergency_switches(&config))?,
             Commands::Verify => drive_abci::verify::run(&config, true)?,
             #[cfg(feature = "shielded_test_data")]
             Commands::SnapshotBake { out } => snapshot_bake_main::run(&config, &out)?,
@@ -583,6 +593,15 @@ async fn check_status(config: &PlatformConfig) -> Result<(), String> {
         .await
         .map(|_| ())
         .map_err(|e| format!("can't request status: {e}"))
+}
+
+/// Print where every emergency switch stands, as one line of JSON.
+async fn print_emergency_switches(config: &PlatformConfig) -> Result<(), String> {
+    let report = EmergencySwitchReport::fetch(&config.grpc_bind_address).await?;
+    let json = serde_json::to_string(&report)
+        .map_err(|e| format!("can't write the emergency switches: {e}"))?;
+    println!("{json}");
+    Ok(())
 }
 
 /// Print current software version.

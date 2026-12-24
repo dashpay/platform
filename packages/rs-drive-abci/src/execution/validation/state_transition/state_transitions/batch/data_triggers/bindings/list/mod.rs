@@ -44,6 +44,7 @@ pub fn data_trigger_bindings_list(
 
 #[cfg(test)]
 mod tests {
+    use platform_version::version::mocks::v6_test::TEST_PLATFORM_V6;
     use super::*;
     use crate::execution::types::state_transition_execution_context::v0::StateTransitionExecutionContextV0;
     use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
@@ -57,7 +58,6 @@ mod tests {
     use dpp::system_data_contracts::token_market_contract;
     use dpp::system_data_contracts::token_market_contract::v1::document_types::{ask, bid};
     use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
-    use dpp::version::mocks::v5_test::TEST_PROTOCOL_VERSION_5;
     use drive::drive::contract::DataContractFetchInfo;
     use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::{DocumentBaseTransitionAction, DocumentBaseTransitionActionV0};
     use drive::state_transition_action::batch::batched_transition::document_transition::document_delete_transition_action::v0::DocumentDeleteTransitionActionV0;
@@ -86,6 +86,7 @@ mod tests {
             contract_gas_fees_paid_by: GasFeesPaidBy::default(),
             declared_action_fee: None,
             shielded_token_payment: None,
+            external_token_payment: None,
         });
         match action_type {
             DocumentTransitionActionType::Replace => DocumentTransitionAction::ReplaceAction(
@@ -108,12 +109,19 @@ mod tests {
                     creator_id: None,
                     moderated_at: None,
                     moderated_by: None,
+                    editor_id: None,
                     property_constraint_reads: None,
+                    stored_owner_id: None,
+                    storage_holder_id: None,
+                    bar: None,
+                    judged: None,
                 }),
             ),
-            DocumentTransitionActionType::Delete => DocumentTransitionAction::DeleteAction(
-                DocumentDeleteTransitionAction::V0(DocumentDeleteTransitionActionV0 { base }),
-            ),
+            DocumentTransitionActionType::Delete => {
+                DocumentTransitionAction::DeleteAction(DocumentDeleteTransitionAction::V0(
+                    DocumentDeleteTransitionActionV0 { base, bar: None },
+                ))
+            }
             other => panic!("not an order write: {other:?}"),
         }
     }
@@ -121,12 +129,14 @@ mod tests {
     /// Through the version dispatch: the latest bindings bind exactly one trigger to each
     /// replace and delete of an `ask` and a `bid`, and running it refuses the write with
     /// `DataTriggerConditionError`. Protocol version 14 binds none of them. The token market
-    /// contract exists from protocol version 16, which has no tables yet, so the platform is
-    /// born at the test version that selects the token marketplace.
+    /// contract exists from protocol version 17, which no protocol version of this release
+    /// reaches, so the platform is born at the marketplace mock version, whose validation
+    /// tables, the bindings among them, are the latest version's.
     #[test]
     fn should_refuse_order_writes_through_the_latest_bindings_and_bind_none_before_15() {
+        let latest = &TEST_PLATFORM_V6;
         let platform = TestPlatformBuilder::new()
-            .with_initial_protocol_version(TEST_PROTOCOL_VERSION_5)
+            .with_initial_protocol_version(latest.protocol_version)
             .build_with_mock_rpc()
             .set_genesis_state();
         let state = platform.state.load();
@@ -135,8 +145,6 @@ mod tests {
             state: &state,
             config: &platform.config,
         };
-        let latest = PlatformVersion::get(TEST_PROTOCOL_VERSION_5)
-            .expect("expected the token marketplace test version");
         let contract = platform
             .drive
             .get_contract_with_fetch_info(

@@ -4,8 +4,14 @@
 //! These are wrappers around the general contested resource queries that automatically
 //! set the DPNS contract ID and document type.
 
+use super::normalize_dpns_label;
+use crate::platform::documents::contest_vote_state::read_not_older_than;
 use crate::platform::fetch_many::FetchMany;
 use crate::{Error, Sdk};
+use dash_context_provider::ContextProvider;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::document::{Document, DocumentV0};
+use dpp::fee::Credits;
 use dpp::platform_value::{Identifier, Value};
 use dpp::prelude::TimestampMillis;
 use dpp::voting::contender_structs::ContenderWithSerializedDocument;
@@ -19,12 +25,17 @@ use drive::query::vote_poll_vote_state_query::{
 };
 use drive::query::vote_polls_by_document_type_query::VotePollsByDocumentTypeQuery;
 use drive::query::VotePollsByEndDateDriveQuery;
-use drive_proof_verifier::types::{Contenders, ContestedResource, VotePollsGroupedByTimestamp};
+use drive_proof_verifier::types::{
+    Contenders, ContestedResource, VotePollsGroupedByTimestamp, Voter, Voters,
+};
 use futures::{stream, StreamExt};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 // DPNS parent domain constant
 const DPNS_PARENT_DOMAIN: &str = "dash";
+/// The DPNS document type a name is registered as
+const DPNS_DOMAIN_DOCUMENT_TYPE: &str = "domain";
 /// Keep the fan-out small enough not to overwhelm one DAPI node while avoiding
 /// the previous one-network-round-trip-per-contest serial load.
 const DPNS_VOTE_STATE_QUERY_CONCURRENCY: usize = 8;
@@ -127,7 +138,10 @@ impl Sdk {
     ///
     /// # Arguments
     ///
-    /// * `label` - The username label to check (e.g., "alice")
+    /// * `name` - The username to check: a label or a full name, in any case (e.g. "alice",
+    ///   "Alice.DASH", or the normalized "a11ce"). A `.dash` suffix, matched in any case, is
+    ///   stripped and the rest normalized (homograph-safe, lowercase) to the contest's index
+    ///   value, so all three address the same contest.
     /// * `limit` - Maximum number of contenders to return; `None` returns every contender, and
     ///   `Some(0)` returns an empty state without a request
     ///
@@ -136,7 +150,7 @@ impl Sdk {
     /// Returns the contenders and their vote counts for the username
     pub async fn get_contested_dpns_vote_state(
         &self,
-        label: &str,
+        name: &str,
         limit: Option<u32>,
     ) -> Result<Contenders, Error> {
         let dpns_contract_id = self.get_dpns_contract_id()?;
@@ -147,7 +161,7 @@ impl Sdk {
             index_name: "parentNameAndLabel".to_string(),
             index_values: vec![
                 Value::Text(DPNS_PARENT_DOMAIN.to_string()),
-                Value::Text(label.to_string()),
+                Value::Text(normalize_dpns_label(name)),
             ],
         };
 
@@ -155,23 +169,113 @@ impl Sdk {
             .await
     }
 
-    /// Get voters who voted for a specific identity for a contested DPNS username
+    /// The fund a registration of the DPNS name `name` pays to join the name's contest now, or
+    /// `None` when the name joins no contest: one the DPNS contract does not contest (today
+    /// a name of 20 characters or more, or one with a digit other than `0` and `1`), or an
+    /// empty one, for which nothing is read.
+    ///
+    /// It is the fund [`Sdk::contest_fund_to_join`] reads for the name's `domain` document,
+    /// judged contested by the DPNS contract the network stores now, the one a registration
+    /// builds its documents against. It is what a registration naming no maximum states
+    /// (`RegisterDpnsNameInput::contest_fund`), and it grows with the contest, so a
+    /// registration signed later may be charged more.
     ///
     /// # Arguments
     ///
-    /// * `label` - The username label (e.g., "alice")
-    /// * `contestant_id` - The identity ID of the contestant
-    /// * `limit` - Maximum number of voters to return
+    /// * `name` - The username: a label or a full name, in any case (e.g. "alice",
+    ///   "Alice.DASH"). A `.dash` suffix, matched in any case, is stripped and the rest
+    ///   normalized (homograph-safe, lowercase), so both address the same contest.
     ///
     /// # Returns
     ///
-    /// Returns the list of masternode voters who voted for this contestant
+    /// The fund to join in credits, or `None` when the name joins no contest
+    pub async fn dpns_contest_fund_to_join(&self, name: &str) -> Result<Option<Credits>, Error> {
+        let normalized_label = normalize_dpns_label(name);
+        if normalized_label.is_empty() {
+            return Ok(None);
+        }
+
+        let dpns_contract = self.fetch_current_dpns_contract().await?;
+
+        // The contenders are read with proofs the SDK verifies under the DPNS contract its
+        // context provider resolves, and a provider that was never given DPNS resolves none:
+        // give it the contract just proved, as a registration does
+        if let Some(provider) = self.context_provider() {
+            provider.register_data_contract(Arc::new(dpns_contract.clone()));
+        }
+
+        let domain_document_type = dpns_contract
+            .document_type_for_name(DPNS_DOMAIN_DOCUMENT_TYPE)
+            .map_err(|_| Error::Generic("DPNS domain document type not found".to_string()))?;
+
+        // The contest is resolved on the normalized pair alone, whoever would own the
+        // document. A DPNS contract that generates that pair (`generatedFrom`) rebuilds it
+        // from `label` and `parentDomainName`, and an older one reads it as given, so all
+        // four are set. `label` carries the normalized label, which normalizes to itself:
+        // the pair comes out the same under either contract, and the display case of a
+        // name does not change its contest
+        let domain: Document = DocumentV0 {
+            properties: BTreeMap::from([
+                (
+                    "parentDomainName".to_string(),
+                    Value::Text(DPNS_PARENT_DOMAIN.to_string()),
+                ),
+                (
+                    "normalizedParentDomainName".to_string(),
+                    Value::Text(DPNS_PARENT_DOMAIN.to_string()),
+                ),
+                ("label".to_string(), Value::Text(normalized_label.clone())),
+                ("normalizedLabel".to_string(), Value::Text(normalized_label)),
+            ]),
+            ..Default::default()
+        }
+        .into();
+
+        self.contest_fund_to_join(domain_document_type, &domain)
+            .await
+    }
+
+    /// Get voters who voted for a specific identity for a contested DPNS username
+    ///
+    /// Reads the voters in identity order, in pages of up to 100 (the most Drive answers to one
+    /// query) that each start after the last voter read, until `limit` voters are read or none
+    /// are left.
+    ///
+    /// Live contests only: the voters are read from the contest's live voting tree, which
+    /// finalization deletes once it moves the votes into the contest's stored record. When no
+    /// voter is read, the contest's vote state is read too, and a contest that has a winner is
+    /// an [`Error::InvalidRequest`] rather than an empty list, so an ended contest never reads
+    /// as one nobody voted in. That vote state is read no older than the empty page of
+    /// voters; when the nodes keep answering it from an older block, the error is a stale
+    /// node one, and the call can be made again.
+    ///
+    /// The pages are not one block's snapshot, but they never go back: a page after the first
+    /// is read at a height not below the page that gave its start, so an older block cannot
+    /// end the list early or leave out voters the earlier page already counted past. Nodes
+    /// that keep answering it from an older block are the same stale node error.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - The username: a label or a full name, in any case (e.g. "alice",
+    ///   "Alice.DASH", or the normalized "a11ce"). A `.dash` suffix, matched in any case, is
+    ///   stripped and the rest normalized (homograph-safe, lowercase) to the contest's index
+    ///   value, so all three address the same contest.
+    /// * `contestant_id` - The identity ID of the contestant
+    /// * `limit` - Maximum number of voters to return; `None` returns every voter, and
+    ///   `Some(0)` returns no voter without a request
+    ///
+    /// # Returns
+    ///
+    /// Returns the masternode voters who voted for this contestant in a live contest, or
+    /// [`Error::InvalidRequest`] when the contest has ended. An empty list means no live voter
+    /// entries were found: the contest or the contestant may not exist, so it does not show a
+    /// live contestant with no votes
     pub async fn get_contested_dpns_voters_for_identity(
         &self,
-        label: &str,
+        name: &str,
         contestant_id: Identifier,
         limit: Option<u32>,
-    ) -> Result<(), Error> {
+    ) -> Result<Voters, Error> {
         let dpns_contract_id = self.get_dpns_contract_id()?;
 
         let vote_poll = ContestedDocumentResourceVotePoll {
@@ -180,21 +284,73 @@ impl Sdk {
             index_name: "parentNameAndLabel".to_string(),
             index_values: vec![
                 Value::Text(DPNS_PARENT_DOMAIN.to_string()),
-                Value::Text(label.to_string()),
+                Value::Text(normalize_dpns_label(name)),
             ],
         };
 
-        let _query = ContestedDocumentVotePollVotesDriveQuery {
-            vote_poll,
-            contestant_id,
-            start_at: None,
-            limit: limit.map(|l| l as u16),
-            offset: None,
-            order_ascending: true,
-        };
+        let mut voters = Voters::default();
+        let mut start_at = None;
+        let mut last_page_empty = false;
+        let mut last_page_height = 0;
+        loop {
+            let page_limit = match limit {
+                Some(limit) => {
+                    let left = (limit as usize).saturating_sub(voters.0.len());
+                    if left == 0 {
+                        break;
+                    }
+                    left.min(DEFAULT_QUERY_LIMIT as usize) as u16
+                }
+                None => DEFAULT_QUERY_LIMIT,
+            };
+            let query = ContestedDocumentVotePollVotesDriveQuery {
+                vote_poll: vote_poll.clone(),
+                contestant_id,
+                start_at,
+                limit: Some(page_limit),
+                offset: None,
+                order_ascending: true,
+            };
+            // A page continues the one that gave its start, whose height `last_page_height`
+            // still is: from an older block it could be short of voters that page already
+            // counted, or end the list early
+            let (page, metadata): (Voters, _) = read_not_older_than(
+                last_page_height,
+                |_| false,
+                || Voter::fetch_many_with_metadata(self, query.clone(), None),
+            )
+            .await?;
+            let read = page.0.len();
+            let last = page.0.last().map(|voter| voter.0);
+            last_page_empty = read == 0;
+            last_page_height = metadata.height;
+            voters.0.extend(page.0);
 
-        // ContestedResourceVoters isn't available, so we'll skip this for now
-        Ok(())
+            // A short page is the last one
+            match last {
+                Some(last) if read >= page_limit as usize => {
+                    start_at = Some((last.to_buffer(), false));
+                }
+                _ => break,
+            }
+        }
+
+        // Finalization deletes the live votes, so no voter, or an empty page after earlier
+        // ones, can also mean the contest ended. The contest's state is read no older than
+        // that empty page: an older read showing it open would not say it still was
+        if (voters.0.is_empty() || last_page_empty) && limit != Some(0) {
+            let state = self
+                .fetch_contested_resource_vote_state_record_since(&vote_poll, last_page_height)
+                .await?;
+            if state.winner.is_some() {
+                return Err(Error::InvalidRequest(format!(
+                    "the contest for {name} has ended: its voters are only in the contest's \
+                     finalized record, not in the live votes"
+                )));
+            }
+        }
+
+        Ok(voters)
     }
 
     /// Get all contested DPNS usernames that an identity has voted on
@@ -665,9 +821,14 @@ mod vote_polls_by_end_date_paging_tests {
 #[cfg(all(test, feature = "mocks"))]
 mod tests {
     use super::*;
+    use crate::error::StaleNodeError;
+    use crate::sdk::test::expect_epoch_refresh;
     use crate::SdkBuilder;
+    use dpp::block::block_info::BlockInfo;
+    use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
     use dpp::version::PlatformVersion;
     use dpp::voting::contender_structs::ContenderWithSerializedDocumentV0;
+    use dpp::voting::vote_info_storage::contested_document_vote_poll_winner_info::ContestedDocumentVotePollWinnerInfo;
     use drive_proof_verifier::types::ContestedResources;
 
     fn mock_sdk() -> Sdk {
@@ -941,6 +1102,18 @@ mod tests {
         limit: u16,
         page: &[Identifier],
     ) {
+        expect_vote_state_page_with_winner(sdk, label, start_after, limit, page, None).await;
+    }
+
+    /// [`expect_vote_state_page`] of a contest whose page names `winner`
+    async fn expect_vote_state_page_with_winner(
+        sdk: &mut Sdk,
+        label: &str,
+        start_after: Option<Identifier>,
+        limit: u16,
+        page: &[Identifier],
+        winner: Option<(ContestedDocumentVotePollWinnerInfo, BlockInfo)>,
+    ) {
         let query = ContestedDocumentVotePollDriveQuery {
             vote_poll: ContestedDocumentResourceVotePoll {
                 contract_id: sdk
@@ -961,7 +1134,7 @@ mod tests {
         };
         let first = start_after.is_none();
         let page = Contenders {
-            winner: None,
+            winner,
             contenders: page
                 .iter()
                 .map(|&identity_id| {
@@ -992,10 +1165,10 @@ mod tests {
     #[tokio::test]
     async fn should_read_every_contender_of_a_vote_state_across_pages() {
         let mut sdk = mock_sdk();
-        expect_vote_state_page(&mut sdk, "alice", None, 100, &contenders(0, 100)).await;
+        expect_vote_state_page(&mut sdk, "a11ce", None, 100, &contenders(0, 100)).await;
         expect_vote_state_page(
             &mut sdk,
-            "alice",
+            "a11ce",
             Some(contender(99)),
             100,
             &contenders(100, 160),
@@ -1003,7 +1176,7 @@ mod tests {
         .await;
 
         let state = sdk
-            .get_contested_dpns_vote_state("alice", None)
+            .get_contested_dpns_vote_state("a11ce", None)
             .await
             .expect("expected both pages to answer");
 
@@ -1020,10 +1193,10 @@ mod tests {
     #[tokio::test]
     async fn should_read_a_vote_state_limit_over_100_in_pages_of_at_most_100() {
         let mut sdk = mock_sdk();
-        expect_vote_state_page(&mut sdk, "alice", None, 100, &contenders(0, 100)).await;
+        expect_vote_state_page(&mut sdk, "a11ce", None, 100, &contenders(0, 100)).await;
         expect_vote_state_page(
             &mut sdk,
-            "alice",
+            "a11ce",
             Some(contender(99)),
             20,
             &contenders(100, 120),
@@ -1031,7 +1204,7 @@ mod tests {
         .await;
 
         let state = sdk
-            .get_contested_dpns_vote_state("alice", Some(120))
+            .get_contested_dpns_vote_state("a11ce", Some(120))
             .await
             .expect("expected both pages to answer");
 
@@ -1045,14 +1218,313 @@ mod tests {
     #[tokio::test]
     async fn should_read_a_vote_state_limit_of_at_most_100_in_one_page() {
         let mut sdk = mock_sdk();
-        expect_vote_state_page(&mut sdk, "alice", None, 10, &contenders(0, 10)).await;
+        expect_vote_state_page(&mut sdk, "a11ce", None, 10, &contenders(0, 10)).await;
 
         let state = sdk
-            .get_contested_dpns_vote_state("alice", Some(10))
+            .get_contested_dpns_vote_state("a11ce", Some(10))
             .await
             .expect("expected the page to answer");
 
         assert_eq!(state.contenders.len(), 10);
+    }
+
+    /// A full name in any case addresses the contest of its normalized label
+    #[tokio::test]
+    async fn should_read_the_vote_state_of_a_full_name_from_its_normalized_label() {
+        let mut sdk = mock_sdk();
+        expect_vote_state_page(&mut sdk, "a11ce", None, 10, &contenders(0, 10)).await;
+
+        let state = sdk
+            .get_contested_dpns_vote_state("Alice.DASH", Some(10))
+            .await
+            .expect("expected the page of the normalized label to answer");
+
+        assert_eq!(state.contenders.len(), 10);
+    }
+
+    /// The query for the page of voters for `contestant` in the contest for `label` after
+    /// `start_after`, built here rather than with the code under test
+    fn voters_page_query(
+        sdk: &Sdk,
+        label: &str,
+        contestant: Identifier,
+        start_after: Option<Identifier>,
+        limit: u16,
+    ) -> ContestedDocumentVotePollVotesDriveQuery {
+        ContestedDocumentVotePollVotesDriveQuery {
+            vote_poll: ContestedDocumentResourceVotePoll {
+                contract_id: sdk
+                    .get_dpns_contract_id()
+                    .expect("expected the dpns contract id"),
+                document_type_name: "domain".to_string(),
+                index_name: "parentNameAndLabel".to_string(),
+                index_values: vec![
+                    Value::Text("dash".to_string()),
+                    Value::Text(label.to_string()),
+                ],
+            },
+            contestant_id: contestant,
+            start_at: start_after.map(|id| (id.to_buffer(), false)),
+            limit: Some(limit),
+            offset: None,
+            order_ascending: true,
+        }
+    }
+
+    /// Registers `page` as the answer to [`voters_page_query`]
+    async fn expect_voters_page(
+        sdk: &mut Sdk,
+        label: &str,
+        contestant: Identifier,
+        start_after: Option<Identifier>,
+        limit: u16,
+        page: &[Identifier],
+    ) {
+        let query = voters_page_query(sdk, label, contestant, start_after, limit);
+        let page = Voters::from_iter(page.iter().copied().map(Voter));
+        sdk.mock()
+            .expect_fetch_many::<usize, Voter, _, Voters>(query, Some(page))
+            .await
+            .expect("expected to register the page of voters");
+    }
+
+    /// Every voter is read across pages of 100, and a full name addresses the contest of its
+    /// normalized label
+    #[tokio::test]
+    async fn should_read_every_voter_of_a_full_name_across_pages() {
+        let contestant = contender(999);
+        let mut sdk = mock_sdk();
+        expect_voters_page(
+            &mut sdk,
+            "a11ce",
+            contestant,
+            None,
+            100,
+            &contenders(0, 100),
+        )
+        .await;
+        expect_voters_page(
+            &mut sdk,
+            "a11ce",
+            contestant,
+            Some(contender(99)),
+            100,
+            &contenders(100, 130),
+        )
+        .await;
+
+        let voters = sdk
+            .get_contested_dpns_voters_for_identity("Alice.DASH", contestant, None)
+            .await
+            .expect("expected both pages to answer");
+
+        assert_eq!(
+            voters.0.iter().map(|voter| voter.0).collect::<Vec<_>>(),
+            contenders(0, 130)
+        );
+    }
+
+    #[tokio::test]
+    async fn should_read_a_voters_limit_over_100_in_pages_of_at_most_100() {
+        let contestant = contender(999);
+        let mut sdk = mock_sdk();
+        expect_voters_page(
+            &mut sdk,
+            "a11ce",
+            contestant,
+            None,
+            100,
+            &contenders(0, 100),
+        )
+        .await;
+        expect_voters_page(
+            &mut sdk,
+            "a11ce",
+            contestant,
+            Some(contender(99)),
+            20,
+            &contenders(100, 120),
+        )
+        .await;
+
+        let voters = sdk
+            .get_contested_dpns_voters_for_identity("a11ce", contestant, Some(120))
+            .await
+            .expect("expected both pages to answer");
+
+        assert_eq!(voters.0.len(), 120);
+    }
+
+    /// A contender nobody voted for in a live contest has no voters, which is not an error
+    #[tokio::test]
+    async fn should_read_no_voters_for_an_open_contender_without_votes() {
+        let contestant = contender(999);
+        let mut sdk = mock_sdk();
+        expect_voters_page(&mut sdk, "a11ce", contestant, None, 100, &[]).await;
+        expect_vote_state_page(&mut sdk, "a11ce", None, 1, &[contestant]).await;
+
+        let voters = sdk
+            .get_contested_dpns_voters_for_identity("a11ce", contestant, None)
+            .await
+            .expect("expected an open contest without votes to answer");
+
+        assert!(voters.0.is_empty());
+    }
+
+    /// Finalization moves the voters into the contest's stored record and deletes the live
+    /// votes: an ended contest is refused rather than read as one nobody voted in
+    #[tokio::test]
+    async fn should_refuse_the_voters_of_a_finalized_contest() {
+        let contestant = contender(999);
+        let mut sdk = mock_sdk();
+        expect_voters_page(&mut sdk, "a11ce", contestant, None, 100, &[]).await;
+        expect_vote_state_page_with_winner(
+            &mut sdk,
+            "a11ce",
+            None,
+            1,
+            &[contestant],
+            Some((
+                ContestedDocumentVotePollWinnerInfo::WonByIdentity(contestant),
+                BlockInfo::default(),
+            )),
+        )
+        .await;
+
+        let error = sdk
+            .get_contested_dpns_voters_for_identity("a11ce", contestant, None)
+            .await
+            .expect_err("expected an ended contest to be refused");
+
+        assert!(
+            matches!(&error, Error::InvalidRequest(reason) if reason.contains("has ended")),
+            "expected an invalid request saying the contest ended, got {error:?}"
+        );
+    }
+
+    /// The first page is full at block 11, and the page after it is only answered from block
+    /// 10, where it holds two voters: block 10 may hold fewer voters after the start than
+    /// block 11 does, so the short page does not end the list and nothing is returned
+    #[tokio::test]
+    async fn should_refuse_a_voters_page_older_than_the_page_that_gave_its_start() {
+        let contestant = contender(999);
+        let mut sdk = mock_sdk();
+        expect_voters_page(
+            &mut sdk,
+            "a11ce",
+            contestant,
+            None,
+            100,
+            &contenders(0, 100),
+        )
+        .await;
+        expect_voters_page(
+            &mut sdk,
+            "a11ce",
+            contestant,
+            Some(contender(99)),
+            100,
+            &contenders(100, 102),
+        )
+        .await;
+        let first_page = voters_page_query(&sdk, "a11ce", contestant, None, 100);
+        sdk.mock()
+            .set_response_height(10)
+            .set_response_height_for_many::<usize, Voter, _, Voters>(first_page, 11);
+
+        let error = sdk
+            .get_contested_dpns_voters_for_identity("a11ce", contestant, None)
+            .await
+            .expect_err("expected the older page to be refused");
+
+        assert!(
+            matches!(
+                &error,
+                Error::StaleNode(StaleNodeError::Height {
+                    expected_height: 11,
+                    received_height: 10,
+                    ..
+                })
+            ),
+            "expected a stale node error, got {error:?}"
+        );
+    }
+
+    /// The votes are gone at block 11, and the contest's state is only answered from block
+    /// 10, where it still shows open: that read cannot say the contest is open at block 11
+    #[tokio::test]
+    async fn should_refuse_an_open_vote_state_older_than_the_empty_voters_page() {
+        let contestant = contender(999);
+        let mut sdk = mock_sdk();
+        expect_voters_page(&mut sdk, "a11ce", contestant, None, 100, &[]).await;
+        expect_vote_state_page(&mut sdk, "a11ce", None, 1, &[contestant]).await;
+        sdk.mock()
+            .set_response_height_of::<Voters>(11)
+            .set_response_height_of::<Contenders>(10);
+
+        let error = sdk
+            .get_contested_dpns_voters_for_identity("a11ce", contestant, None)
+            .await
+            .expect_err("expected the older vote state to be refused");
+
+        assert!(
+            matches!(
+                &error,
+                Error::StaleNode(StaleNodeError::Height {
+                    expected_height: 11,
+                    received_height: 10,
+                    ..
+                })
+            ),
+            "expected a stale node error, got {error:?}"
+        );
+    }
+
+    /// A contest that ended stays ended, so a record naming a winner is taken from an older
+    /// block than the empty page of voters
+    #[tokio::test]
+    async fn should_refuse_the_voters_of_a_contest_an_older_block_shows_finalized() {
+        let contestant = contender(999);
+        let mut sdk = mock_sdk();
+        expect_voters_page(&mut sdk, "a11ce", contestant, None, 100, &[]).await;
+        expect_vote_state_page_with_winner(
+            &mut sdk,
+            "a11ce",
+            None,
+            1,
+            &[contestant],
+            Some((
+                ContestedDocumentVotePollWinnerInfo::WonByIdentity(contestant),
+                BlockInfo::default(),
+            )),
+        )
+        .await;
+        sdk.mock()
+            .set_response_height_of::<Voters>(11)
+            .set_response_height_of::<Contenders>(10);
+
+        let error = sdk
+            .get_contested_dpns_voters_for_identity("a11ce", contestant, None)
+            .await
+            .expect_err("expected an ended contest to be refused");
+
+        assert!(
+            matches!(&error, Error::InvalidRequest(reason) if reason.contains("has ended")),
+            "expected an invalid request saying the contest ended, got {error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn should_read_no_voters_for_a_zero_limit_without_asking() {
+        // No expectation is registered, so any request would fail.
+        let sdk = mock_sdk();
+
+        let voters = sdk
+            .get_contested_dpns_voters_for_identity("alice", contender(1), Some(0))
+            .await
+            .expect("expected a zero limit to answer without a request");
+
+        assert!(voters.0.is_empty());
     }
 
     /// One page of vote polls by end date, all of them the DPNS contests for `labels`
@@ -1116,5 +1588,96 @@ mod tests {
             .await
             .expect("expected the best-effort read to answer");
         assert!(contests.is_empty());
+    }
+
+    /// Answers the fetch of the DPNS contract the network stores, and the refresh that fetch
+    /// makes first
+    async fn expect_network_dpns(sdk: &mut Sdk) {
+        expect_epoch_refresh(sdk).await;
+        let stored = load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest())
+            .expect("expected the DPNS contract to load");
+        sdk.mock()
+            .expect_fetch(stored.id(), Some(stored))
+            .await
+            .expect("expected to register the DPNS contract");
+    }
+
+    /// The contest fund of the protocol version `sdk` holds, before any doubling
+    fn contest_fund(sdk: &Sdk) -> Credits {
+        sdk.version()
+            .fee_version
+            .vote_resolution_fund_fees
+            .contested_document_vote_resolution_fund_required_amount
+    }
+
+    /// A full name in any case addresses the contest of its normalized label (`Alice.DASH` is
+    /// `a11ce`), and a contest nobody doubled yet costs the contest's fund
+    #[tokio::test]
+    async fn should_read_the_fund_to_join_a_contested_dpns_name() {
+        let mut sdk = mock_sdk();
+        expect_network_dpns(&mut sdk).await;
+        expect_contenders_page(&mut sdk, "a11ce", None, &contenders(0, 3)).await;
+
+        let fund = sdk
+            .dpns_contest_fund_to_join("Alice.DASH")
+            .await
+            .expect("expected to read the fund to join");
+
+        assert_eq!(fund, Some(contest_fund(&sdk)));
+    }
+
+    /// A contest of 250 contenders, read page by page, costs twice the contest's fund
+    #[tokio::test]
+    async fn should_read_the_doubled_fund_to_join_a_dpns_contest_of_250_contenders() {
+        let mut sdk = mock_sdk();
+        expect_network_dpns(&mut sdk).await;
+        expect_contenders_page(&mut sdk, "a11ce", None, &contenders(0, 100)).await;
+        expect_contenders_page(
+            &mut sdk,
+            "a11ce",
+            Some(contender(99)),
+            &contenders(100, 200),
+        )
+        .await;
+        expect_contenders_page(
+            &mut sdk,
+            "a11ce",
+            Some(contender(199)),
+            &contenders(200, 250),
+        )
+        .await;
+
+        let fund = sdk
+            .dpns_contest_fund_to_join("alice")
+            .await
+            .expect("expected to read the fund to join");
+
+        assert_eq!(fund, Some(2 * contest_fund(&sdk)));
+    }
+
+    /// A name of 20 characters, or with a digit other than 0 and 1, is not contested: its
+    /// contest is not read (no expectation answers it), and an empty name reads nothing at all
+    #[tokio::test]
+    async fn should_read_no_fund_to_join_for_a_dpns_name_that_joins_no_contest() {
+        let mut sdk = mock_sdk();
+        expect_network_dpns(&mut sdk).await;
+        for name in ["quantumexplorerdashx", "quantum2.dash"] {
+            assert_eq!(
+                sdk.dpns_contest_fund_to_join(name)
+                    .await
+                    .expect("expected no contest to be read"),
+                None
+            );
+        }
+
+        let sdk = mock_sdk();
+        for name in ["", ".dash", ".DASH"] {
+            assert_eq!(
+                sdk.dpns_contest_fund_to_join(name)
+                    .await
+                    .expect("expected nothing to be read"),
+                None
+            );
+        }
     }
 }

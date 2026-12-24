@@ -1,12 +1,4 @@
 //! Delta-based changesets for the platform wallet.
-//!
-//! This module provides:
-//!
-//! - [`Merge`] — a trait for composing changeset deltas.
-//! - [`PlatformWalletChangeSet`] — the top-level delta type encompassing all wallet state.
-//! - [`ClientStartState`] — the snapshot returned by
-//!   [`PlatformWalletPersistence::load`] so the platform wallet can boot without re-syncing.
-//! - [`PlatformWalletPersistence`] — storage backend trait.
 
 #[allow(clippy::module_inception)]
 pub mod changeset;
@@ -17,6 +9,7 @@ pub mod dashpay_backfill;
 pub(crate) mod flush_ledger;
 pub mod identity_manager_start_state;
 pub mod identity_scan_state;
+pub mod key_exchange;
 pub mod merge;
 pub mod persistence_capabilities;
 pub mod platform_address_recipients;
@@ -60,6 +53,11 @@ pub use dashpay_backfill::{
 pub(crate) use flush_ledger::FlushLedger;
 pub use identity_manager_start_state::IdentityManagerStartState;
 pub use identity_scan_state::IdentityScanStateEntry;
+pub use key_exchange::{
+    ExchangeDocumentCursorEntry, KeyExchangeChangeSet, KeyExchangeChannelCounterEntry,
+    KeyExchangeCursorEntry, KeyExchangeReadToEntry, KeyExchangeRecord, KeyExchangeRewrap,
+    KeyExchangeTagKeyEntry, PrivateContactRequestV2Record,
+};
 pub use merge::Merge;
 pub use persistence_capabilities::{PersistenceCapabilities, PERSISTENCE_CAPABILITIES_VERSION};
 pub use platform_address_recipients::{
@@ -74,7 +72,10 @@ pub use shielded_changeset_disabled::ShieldedChangeSet;
 #[cfg(feature = "shielded")]
 pub use shielded_sync_start_state::{ShieldedSubwalletStartState, ShieldedSyncStartState};
 pub use traits::{
-    persists_outbound_account_markers, ListedCoreTxid, PersistenceError, PersistenceErrorKind,
-    PlatformWalletPersistence,
+    persists_outbound_account_markers, FailedAfterBufferCommitted, ListedCoreTxid,
+    PersistenceError, PersistenceErrorKind, PlatformWalletPersistence, StoreAndCommitError,
 };
-pub use wallet_accounting::{is_owned, wallet_accounting, wallet_direction};
+pub use wallet_accounting::{
+    funding_txids, history_accounting, is_owned, record_accounting, wallet_accounting,
+    wallet_direction, wallet_fee, HistoryAccounting, UnaccountedHistory, WalletAccounting,
+};

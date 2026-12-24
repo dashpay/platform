@@ -14,7 +14,9 @@ class WalletStore {
 }
 
 WalletStore.prototype.createPathState = require('./methods/createPathState');
+WalletStore.prototype.getFirstUnusedIdentityIndex = require('./methods/getFirstUnusedIdentityIndex');
 WalletStore.prototype.getIdentityIdByIndex = require('./methods/getIdentityIdByIndex');
+WalletStore.prototype.getIdentityIndexById = require('./methods/getIdentityIndexById');
 WalletStore.prototype.getIndexedIdentityIds = require('./methods/getIndexedIdentityIds');
 WalletStore.prototype.getPathState = require('./methods/getPathState');
 WalletStore.prototype.insertIdentityIdAtIndex = require('./methods/insertIdentityIdAtIndex');

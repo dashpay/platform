@@ -37,10 +37,17 @@ fn should_activate_lifecycle_handlers_and_limits_only_with_erase_wire_bounds() {
             document.delete.erase_refund_recipient_cost,
             conversion.document_erase_transition,
             batch.document_erase_transition_structure_validation,
-            batch.document_erase_transition_state_validation,
+            batch.document_erase_transition_refund_recipient_reservation,
         ] {
             assert_eq!(slot, expected, "lifecycle handler at {protocol}");
         }
+        // Erase state validation activates with the erase wire; protocol version 16 selects
+        // a later generation of it, which a document type's permissions decide
+        assert_eq!(
+            batch.document_erase_transition_state_validation.is_some(),
+            protocol >= 15,
+            "erase state validation at {protocol}"
+        );
         assert_eq!(
             version
                 .system_limits
@@ -72,8 +79,7 @@ fn should_activate_lifecycle_handlers_and_limits_only_with_erase_wire_bounds() {
 
 #[test]
 fn should_extend_the_current_protocol_fifteen_tables_for_lifecycle() {
-    let version = PlatformVersion::latest();
-    assert_eq!(version.protocol_version, 15);
+    let version = PlatformVersion::get(15).expect("expected protocol version 15");
     let contract = &version.dpp.contract_versions;
     assert_eq!(
         contract

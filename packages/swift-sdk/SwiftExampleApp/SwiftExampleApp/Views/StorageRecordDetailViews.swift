@@ -144,6 +144,8 @@ struct PrivateShieldedAddressStorageDetailView: View {
 
 struct IdentityStorageDetailView: View {
     let record: PersistentIdentity
+    /// Read for the network `IdentityDetailView` scopes its names to.
+    @EnvironmentObject private var appState: AppState
 
     var body: some View {
         Form {
@@ -153,7 +155,7 @@ struct IdentityStorageDetailView: View {
                 // metadata-only; the live view (balance, top-up,
                 // documents, etc.) lives in IdentityDetailView.
                 NavigationLink {
-                    IdentityDetailView(identityId: record.identityId)
+                    IdentityDetailView(identityId: record.identityId, network: appState.currentNetwork)
                 } label: {
                     HStack {
                         Text("View Identity")
@@ -190,6 +192,10 @@ struct IdentityStorageDetailView: View {
                 FieldRow(label: "Owner Key", value: record.ownerPrivateKeyIdentifier != nil ? "Present" : "Not set")
                 FieldRow(label: "Voting Key", value: record.votingPrivateKeyIdentifier != nil ? "Present" : "Not set")
                 FieldRow(label: "Payout Key", value: record.payoutPrivateKeyIdentifier != nil ? "Present" : "Not set")
+                FieldRow(
+                    label: "Masternode proTxHash (wire)",
+                    value: record.masternodeProTxHash.map(hexString) ?? "Not recorded"
+                )
             }
             Section("Relationships") {
                 // Owning wallet via the `@Relationship`. Prefer
@@ -414,6 +420,32 @@ struct DashpayContactProfileStorageDetailView: View {
     }
 }
 
+// MARK: - PersistentDashpayPaymentAddresses
+
+struct DashpayPaymentAddressesStorageDetailView: View {
+    let record: PersistentDashpayPaymentAddresses
+
+    var body: some View {
+        Form {
+            Section("Profile") {
+                FieldRow(label: "Network", value: Network(rawValue: record.networkRaw)?.displayName ?? String(record.networkRaw))
+                FieldRow(label: "Owner ID (Hex)", value: hexString(record.ownerIdentityId))
+                FieldRow(label: "Profile ID (Hex)", value: hexString(record.profileIdentityId))
+            }
+            Section("Payment Addresses (Hex)") {
+                FieldRow(label: "Core (21 B)", value: record.corePaymentAddress.map(hexString) ?? "—")
+                FieldRow(
+                    label: record.platformPaymentAddress.map { "Platform (\($0.count) B)" } ?? "Platform",
+                    value: record.platformPaymentAddress.map(hexString) ?? "—"
+                )
+                FieldRow(label: "Shielded (43 B)", value: record.shieldedAddress.map(hexString) ?? "—")
+            }
+        }
+        .navigationTitle("Payment Addresses")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 // MARK: - PersistentDashpayPayment
 
 /// Detail view for one DashPay payment-history row. Read-only dump
@@ -570,6 +602,10 @@ struct DashpayContactRequestStorageDetailView: View {
                 FieldRow(label: "Recipient Key Index", value: "\(record.recipientKeyIndex)")
                 FieldRow(label: "Account Reference", value: "\(record.accountReference)")
                 FieldRow(
+                    label: "Outbound Account Built From",
+                    value: record.externalAccountReference.map { "\($0)" } ?? "—"
+                )
+                FieldRow(
                     label: "Core Height Created At",
                     value: "\(record.coreHeightCreatedAt)"
                 )
@@ -592,6 +628,14 @@ struct DashpayContactRequestStorageDetailView: View {
                 FieldRow(
                     label: "Account Label (decrypted)",
                     value: record.contactAccountLabel ?? "—"
+                )
+                FieldRow(
+                    label: "Encrypted Shielded Address",
+                    value: record.encryptedShieldedAddress.map { "\($0.count) bytes" } ?? "—"
+                )
+                FieldRow(
+                    label: "Shielded Address (decrypted)",
+                    value: record.contactShieldedAddress.map { "\($0.count) bytes" } ?? "—"
                 )
                 FieldRow(
                     label: "Auto-Accept Proof",
@@ -1524,12 +1568,7 @@ struct PlatformAddressesSyncStateStorageDetailView: View {
     var body: some View {
         Form {
             Section("Scope") {
-                // `walletId` is the 32-byte unique scope key for this
-                // sync-state row. The current persistence layer writes a
-                // network-scoped key (one row per network) rather than a
-                // concrete wallet id, but the column name is preserved
-                // for schema compatibility — see model header doc.
-                FieldRow(label: "Scope Key (Hex)", value: hexString(record.walletId))
+                FieldRow(label: "Wallet ID", value: hexString(record.walletId))
             }
             Section("Sync Watermark") {
                 FieldRow(label: "Network", value: record.network.displayName)
@@ -1644,6 +1683,10 @@ struct WalletStorageDetailView: View {
                 FieldRow(label: "Birth Height", value: "\(record.birthHeight)")
                 FieldRow(label: "Synced Height", value: "\(record.syncedHeight)")
                 FieldRow(label: "Imported", value: record.isImported ? "Yes" : "No")
+                FieldRow(
+                    label: "Accounting Backfilled",
+                    value: record.transactionAccountingBackfilled ? "Yes" : "No"
+                )
             }
             Section("Relationships") {
                 FieldRow(label: "Accounts", value: "\(record.accounts.count)")
@@ -1784,9 +1827,6 @@ struct AccountStorageDetailView: View {
                                     if addr.isUsed {
                                         Text("• used")
                                     }
-                                    if addr.balance > 0 {
-                                        Text("• \(addr.balance)")
-                                    }
                                 }
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
@@ -1831,12 +1871,20 @@ struct CoreAddressDetailView: View {
     let record: PersistentCoreAddress
 
     @EnvironmentObject private var walletManager: PlatformWalletManager
+    @Environment(\.scenePhase) private var scenePhase
 
-    /// The revealed key material, held only after the user confirms.
-    /// `nil` keeps the section in its "View Private Key" gated state.
+    /// The revealed key material, held only after the device owner
+    /// authenticates, and cleared when the screen closes or the app goes
+    /// to the background. `nil` keeps the section in its "View Private
+    /// Key" gated state.
     @State private var privateKey: ManagedPlatformWallet.CoreAddressPrivateKey?
-    @State private var showRevealConfirm = false
+    /// True from the tap through authentication and derivation, so the
+    /// button cannot fire twice.
     @State private var isRevealing = false
+    /// Token of the reveal in flight. `clearReveal()` resets it, so a
+    /// prompt or derive that finishes after the screen closed or the app
+    /// went to the background publishes nothing.
+    @State private var revealRequest: UUID?
     @State private var revealError: String?
     /// Label of the row whose value was just copied, for a transient
     /// "Copied" confirmation.
@@ -1860,8 +1908,7 @@ struct CoreAddressDetailView: View {
                 )
             }
             privateKeySection
-            Section("Balance / Activity") {
-                FieldRow(label: "Balance", value: "\(record.balance)")
+            Section("Activity") {
                 FieldRow(
                     label: "First Seen Height",
                     value: record.firstSeenHeight == 0 ? "—" : "\(record.firstSeenHeight)"
@@ -1882,25 +1929,51 @@ struct CoreAddressDetailView: View {
         }
         .navigationTitle("Address")
         .navigationBarTitleDisplayMode(.inline)
+        .onDisappear { clearReveal() }
+        .onChange(of: scenePhase) { _, phase in
+            // Only `.background` clears: the authentication prompt itself
+            // makes the scene `.inactive`, and must not cancel its own
+            // reveal.
+            if phase == .background { clearReveal() }
+        }
+    }
+
+    /// Drop the revealed key, reset the busy flag, and invalidate any
+    /// reveal still in flight.
+    private func clearReveal() {
+        privateKey = nil
+        copiedLabel = nil
+        isRevealing = false
+        revealRequest = nil
     }
 
     /// Reveal-gated private-key section. Before reveal it shows a single
-    /// "View Private Key" button that pops a confirmation dialog (this is
-    /// a developer example app, so a plain confirm — no biometrics — is
-    /// enough). After the user confirms, the derived hex + WIF are shown
-    /// monospaced with tap-to-copy.
+    /// "View Private Key" button with the warning under it; tapping it
+    /// asks the device owner to authenticate (Face ID / Touch ID /
+    /// passcode, see `DeviceOwnerAuthentication`) and only then derives
+    /// the key. After that the hex + WIF are shown monospaced with
+    /// tap-to-copy, except while the app is not active (app switcher),
+    /// when a placeholder replaces them.
     @ViewBuilder
     private var privateKeySection: some View {
         Section("Private Key") {
             if let key = privateKey {
-                copyableKeyRow(label: "Hex", value: key.hex)
-                copyableKeyRow(label: "WIF", value: key.wif)
+                if scenePhase == .active {
+                    copyableKeyRow(label: "Hex", value: key.hex)
+                        .accessibilityIdentifier("coreAddress.privateKey.hex")
+                    copyableKeyRow(label: "WIF", value: key.wif)
+                        .accessibilityIdentifier("coreAddress.privateKey.wif")
+                } else {
+                    Text("Hidden while the app is not active")
+                        .foregroundColor(.secondary)
+                        .accessibilityIdentifier("coreAddress.privateKey.hidden")
+                }
                 Text("Anyone with this key controls this address's funds. Never share it.")
                     .font(.caption2)
                     .foregroundColor(.secondary)
             } else {
                 Button {
-                    showRevealConfirm = true
+                    authorizeAndReveal()
                 } label: {
                     HStack {
                         Image(systemName: "key.fill")
@@ -1908,23 +1981,19 @@ struct CoreAddressDetailView: View {
                     }
                 }
                 .disabled(isRevealing)
+                .accessibilityIdentifier("coreAddress.revealPrivateKeyButton")
+
+                Text("The private key grants full control of this address's funds. Only reveal it somewhere private.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
 
                 if let revealError {
                     Text(revealError)
                         .font(.caption)
                         .foregroundColor(.red)
+                        .accessibilityIdentifier("coreAddress.revealError")
                 }
             }
-        }
-        .confirmationDialog(
-            "Reveal Private Key?",
-            isPresented: $showRevealConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("Reveal Private Key", role: .destructive) { reveal() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("The private key grants full control of this address's funds. Only reveal it somewhere private.")
         }
     }
 
@@ -1950,21 +2019,55 @@ struct CoreAddressDetailView: View {
                 .font(.system(.footnote, design: .monospaced))
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .privacySensitive()
         }
         .contentShape(Rectangle())
         .onTapGesture { copy(value, label: label) }
     }
 
+    /// Authenticate the device owner, then derive the key. A cancelled
+    /// prompt shows nothing; an unavailable or failed one shows its
+    /// message. `isRevealing` stays true from the tap until the derive
+    /// finishes. A result that arrives after `clearReveal()` is dropped.
+    private func authorizeAndReveal() {
+        guard !isRevealing else { return }
+        let request = UUID()
+        revealRequest = request
+        isRevealing = true
+        revealError = nil
+        Task { @MainActor in
+            let outcome = await DeviceOwnerAuthentication.authorize(
+                reason: "Reveal the private key of this address."
+            )
+            guard revealRequest == request else { return }
+            switch outcome {
+            case .authorized:
+                reveal(request: request)
+            case .cancelled:
+                isRevealing = false
+            case .unavailable(let detail):
+                revealError = "Authentication is unavailable on this device: \(detail)"
+                isRevealing = false
+            case .failed(let detail):
+                revealError = "Authorization failed: \(detail)"
+                isRevealing = false
+            }
+        }
+    }
+
     /// Look up the owning wallet and ask Rust to derive this address's
     /// private key. All derivation happens on the Rust side; the mnemonic
-    /// is pulled on demand via the resolver and never enters Swift.
-    private func reveal() {
+    /// is pulled on demand via the resolver and never enters Swift. The
+    /// key is published only while `request` is still the current reveal.
+    private func reveal(request: UUID) {
         guard let walletId = record.account?.wallet.walletId else {
             revealError = "This address is not linked to a wallet."
+            isRevealing = false
             return
         }
         guard let wallet = walletManager.wallet(for: walletId) else {
             revealError = "The owning wallet is not loaded."
+            isRevealing = false
             return
         }
         isRevealing = true
@@ -1976,11 +2079,13 @@ struct CoreAddressDetailView: View {
             do {
                 let key = try wallet.coreAddressPrivateKey(address: record.address)
                 await MainActor.run {
+                    guard revealRequest == request else { return }
                     privateKey = key
                     isRevealing = false
                 }
             } catch {
                 await MainActor.run {
+                    guard revealRequest == request else { return }
                     revealError = error.localizedDescription
                     isRevealing = false
                 }
@@ -1990,14 +2095,18 @@ struct CoreAddressDetailView: View {
 
     private func copy(_ value: String, label: String) {
         // This copies a raw private key / WIF to the system-wide
-        // pasteboard, which other apps and clipboard managers can read and
-        // Universal Clipboard syncs across devices. Set a short expiry so
-        // the secret doesn't linger there indefinitely. Fine for this demo
-        // app; a production wallet should avoid clipboard export of secrets
-        // (or gate it far more tightly).
+        // pasteboard, which other apps and clipboard managers can read.
+        // Keep it local-only (no Universal Clipboard sync to other
+        // devices) and set a short expiry so the secret doesn't linger
+        // there indefinitely. Fine for this demo app; a production wallet
+        // should avoid clipboard export of secrets (or gate it far more
+        // tightly).
         UIPasteboard.general.setItems(
             [["public.utf8-plain-text": value]],
-            options: [.expirationDate: Date().addingTimeInterval(60)]
+            options: [
+                .localOnly: true,
+                .expirationDate: Date().addingTimeInterval(60),
+            ]
         )
         copiedLabel = label
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
@@ -2015,11 +2124,14 @@ struct TransactionStorageDetailView: View {
         Form {
             Section("Core") {
                 FieldRow(label: "TXID", value: record.txidHex)
-                FieldRow(label: "Direction", value: record.displayDirection)
                 FieldRow(label: "Type", value: record.transactionType)
-                FieldRow(label: "Net Amount", value: record.formattedAmount)
-                if let fee = record.fee {
-                    FieldRow(label: "Fee", value: "\(fee) duffs")
+            }
+            ForEach(record.walletAccounting) { entry in
+                Section("Wallet accounting") {
+                    FieldRow(label: "Wallet", value: entry.walletId.map { String(format: "%02x", $0) }.joined())
+                    FieldRow(label: "Net Amount", value: WalletTransaction.format(duffs: entry.netAmount))
+                    FieldRow(label: "Direction", value: "\(entry.direction)")
+                    FieldRow(label: "Fee", value: entry.fee.map { "\($0) duffs" } ?? "None")
                 }
             }
             Section("Block") {
@@ -2230,6 +2342,40 @@ struct TxoStorageDetailView: View {
             }
         }
         .navigationTitle("TXO")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - PersistentTransactionAccounting
+
+struct TransactionAccountingStorageDetailView: View {
+    let record: PersistentTransactionAccounting
+
+    var body: some View {
+        Form {
+            Section("Accounting") {
+                FieldRow(label: "Net Amount", value: WalletTransaction.format(duffs: record.netAmount))
+                FieldRow(label: "Direction", value: "\(record.direction)")
+                FieldRow(label: "Fee", value: record.fee.map { "\($0) duffs" } ?? "—")
+            }
+            Section("Keys") {
+                FieldRow(label: "Wallet ID", value: hexString(record.walletId))
+                FieldRow(label: "TXID", value: record.txid.reversed().map { String(format: "%02x", $0) }.joined())
+            }
+            Section("Relationships") {
+                if let transaction = record.transaction {
+                    NavigationLink(destination: TransactionStorageDetailView(record: transaction)) {
+                        FieldRow(label: "Transaction", value: transaction.txidHex)
+                    }
+                } else {
+                    FieldRow(label: "Transaction", value: "— (unlinked)")
+                }
+            }
+            Section("Timestamps") {
+                FieldRow(label: "Last Updated", value: dateString(record.lastUpdated))
+            }
+        }
+        .navigationTitle("Transaction Accounting")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -2511,7 +2657,15 @@ struct ShieldedActivityStorageDetailView: View {
                 FieldRow(label: "Status", value: statusDisplay(record.status))
             }
             Section("Amounts") {
-                FieldRow(label: "Amount", value: "\(record.amount) credits")
+                // Token kinds record the tokens moved, in the token's smallest
+                // unit; every other kind records credits.
+                FieldRow(
+                    label: "Amount",
+                    value: ShieldedActivityKindDisplay.rawAmountText(
+                        record.amount,
+                        tag: record.kindTag
+                    )
+                )
                 FieldRow(
                     label: "Fee",
                     value: record.hasFee ? "\(record.fee) credits" : "(unknown)"
@@ -2565,6 +2719,11 @@ struct ShieldedActivityStorageDetailView: View {
         case 7: name = "ShieldedSpend"
         case 8: name = "ShieldFromIdentity"
         case 9: name = "IdentityTopUpFromPool"
+        case 10: name = "TokenPurchase"
+        case 11: name = "TokenShieldedTransfer"
+        case 12: name = "TokenUnshield"
+        case 13: name = "PrivateDocumentCreate"
+        case 14: name = "PrivateContactRequest"
         default: return "Unknown(\(tag))"
         }
         return "\(name) (\(tag))"
@@ -2616,6 +2775,44 @@ struct ShieldedSyncStateStorageDetailView: View {
     }
 }
 
+// MARK: - PersistentPlatformP2pqkhAddress
+
+struct PlatformP2pqkhAddressStorageDetailView: View {
+    let record: PersistentPlatformP2pqkhAddress
+
+    var body: some View {
+        Form {
+            Section("Wallet") {
+                FieldRow(label: "Network", value: Network(rawValue: record.networkRaw)?.displayName ?? "raw \(record.networkRaw)")
+                FieldRow(label: "Wallet ID", value: hexString(record.walletId))
+            }
+            Section("Address") {
+                FieldRow(label: "Hash", value: hexString(record.addressHash))
+                FieldRow(label: "Account", value: "\(record.accountIndex)")
+                FieldRow(label: "Key Class", value: "\(record.keyClass)")
+                FieldRow(label: "Key Type", value: "\(record.keyType)")
+                FieldRow(label: "Index", value: "\(record.addressIndex)")
+                FieldRow(label: "Used", value: record.isUsed ? "Yes" : "No")
+            }
+            Section {
+                FieldRow(label: "Balance", value: record.balance.map { "\($0) credits" } ?? "Not known")
+                FieldRow(label: "Nonce", value: record.nonce.map(String.init) ?? "Not known")
+                FieldRow(label: "As Of Height", value: record.asOfHeight.map(String.init) ?? "Not known")
+            } header: {
+                Text("Proven State")
+            } footer: {
+                Text("Not known until a sync or a lookup has proved what the address holds.")
+            }
+            Section("Timestamps") {
+                FieldRow(label: "Created", value: dateString(record.createdAt))
+                FieldRow(label: "Last Updated", value: dateString(record.lastUpdated))
+            }
+        }
+        .navigationTitle("Post-Quantum Address")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 // MARK: - PersistentLockedOutpoint
 
 struct LockedOutpointStorageDetailView: View {
@@ -2637,6 +2834,70 @@ struct LockedOutpointStorageDetailView: View {
             }
         }
         .navigationTitle("Locked Outpoint")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - PersistentPendingOperation
+
+/// The stored columns of one pending operation. What the operation is and
+/// where it stands is in `body`, which only Rust reads
+/// (`PendingOperationsView` shows it).
+struct PendingOperationStorageDetailView: View {
+    let record: PersistentPendingOperation
+
+    var body: some View {
+        Form {
+            Section("Wallet") {
+                FieldRow(label: "Network", value: Network(rawValue: record.networkRaw)?.displayName ?? "raw \(record.networkRaw)")
+                FieldRow(label: "Wallet ID", value: hexString(record.walletId))
+            }
+            Section {
+                FieldRow(label: "Operation ID", value: hexString(record.operationId))
+                FieldRow(label: "Intent Key", value: record.intentKey)
+                FieldRow(label: "Open", value: record.isOpen ? "Yes" : "No")
+                FieldRow(label: "Created At", value: "\(record.createdAt)")
+                FieldRow(label: "Closed At", value: record.closedAt.map { "\($0)" } ?? "—")
+                FieldRow(label: "Body", value: "\(record.body.count) bytes")
+            } header: {
+                Text("Pending Operation")
+            } footer: {
+                Text("Times are seconds since the Unix epoch, as Rust stored them. The body is "
+                    + "Rust's encoding of the whole record.")
+            }
+            Section("Held (\(record.gates.count))") {
+                ForEach(record.gates) { gate in
+                    Text(hexString(gate.key))
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1).truncationMode(.middle)
+                }
+            }
+        }
+        .navigationTitle("Pending Operation")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - PersistentPendingOperationGate
+
+struct PendingOperationGateStorageDetailView: View {
+    let record: PersistentPendingOperationGate
+
+    var body: some View {
+        Form {
+            Section {
+                FieldRow(label: "Key", value: hexString(record.key))
+                FieldRow(
+                    label: "Operation ID",
+                    value: record.operation.map { hexString($0.operationId) } ?? "—")
+            } header: {
+                Text("Held Resource")
+            } footer: {
+                Text("While its operation is open, no other operation of the wallet may hold "
+                    + "the same key.")
+            }
+        }
+        .navigationTitle("Pending Operation Gate")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -2827,12 +3088,14 @@ struct AssetLockStorageDetailView: View {
     }
 
     /// Render the recipient address-type byte as a human label.
-    /// 0 = P2PKH (the only shape the wallet generates today),
-    /// 1 = P2SH (reserved). Defensive for future-shape support.
+    /// 0 = P2PKH and 2 = P2PQKH are the kinds a funding from Core
+    /// credits; 1 = P2SH and 3 = P2PQSH are named for completeness.
     private func addressTypeLabel(_ raw: UInt8?) -> String {
         switch raw {
         case 0: return "P2PKH"
         case 1: return "P2SH"
+        case 2: return "P2PQKH"
+        case 3: return "P2PQSH"
         case .some(let v): return "Unknown(\(v))"
         case .none: return "—"
         }
@@ -2851,131 +3114,11 @@ struct AssetLockStorageDetailView: View {
         hash: Data,
         addressType: UInt8?
     ) -> String? {
-        guard hash.count == 20 else { return nil }
-        // Bech32m type byte: 0xb0 for P2PKH, 0x80 for P2SH (per
-        // DIP-0018). Note these differ from the storage discriminant
-        // (0 / 1) — same conversion the Rust side does in
-        // `PlatformAddress::to_bech32m_string` /
-        // `from_bech32m_string`.
-        let typeByte: UInt8
-        switch addressType {
-        case 0: typeByte = 0xb0
-        case 1: typeByte = 0x80
-        default: return nil
-        }
-        var payload5: [UInt8] = []
-        let payload8: [UInt8] = [typeByte] + Array(hash)
-        // Convert 8-bit → 5-bit groups. Bech32m payloads carry
-        // 5-bit "data" symbols.
-        guard convertBits(payload8, fromBits: 8, toBits: 5, pad: true, out: &payload5) else {
-            return nil
-        }
-        let hrp = networkHRP()
-        return bech32mEncode(hrp: hrp, data: payload5)
+        guard let addressType else { return nil }
+        return PlatformRecipientInput.displayAddress(
+            type: addressType, hash: hash, network: owningWallets.first?.network ?? .testnet
+        )
     }
-
-    /// Determine the network HRP for the wallet that owns this
-    /// asset lock. Reads from the matching `PersistentWallet`'s
-    /// `network` field per DIP-0018 (`dash` on mainnet, `tdash`
-    /// everywhere else). Falls back to testnet only when the
-    /// owning wallet row can't be resolved (deleted wallet, legacy
-    /// row without the relationship populated) — that case is
-    /// already non-functional so the fallback string is
-    /// inconsequential.
-    private func networkHRP() -> String {
-        guard let wallet = owningWallets.first, let network = wallet.network else {
-            return "tdash"
-        }
-        switch network {
-        case .mainnet: return "dash"
-        default: return "tdash"
-        }
-    }
-}
-
-// MARK: - Bech32m helpers
-
-/// Standard bech32 / bech32m bit-conversion. Inputs are unsigned
-/// integers in `fromBits`-bit groups; outputs are unsigned
-/// integers in `toBits`-bit groups. Returns false on overflow
-/// (which never happens for the 8→5 case we use here).
-private func convertBits(
-    _ data: [UInt8],
-    fromBits: Int,
-    toBits: Int,
-    pad: Bool,
-    out: inout [UInt8]
-) -> Bool {
-    var acc: UInt32 = 0
-    var bits: UInt32 = 0
-    let maxv: UInt32 = (1 << toBits) - 1
-    for value in data {
-        let v = UInt32(value)
-        if (v >> fromBits) != 0 { return false }
-        acc = (acc << fromBits) | v
-        bits += UInt32(fromBits)
-        while bits >= toBits {
-            bits -= UInt32(toBits)
-            out.append(UInt8((acc >> bits) & maxv))
-        }
-    }
-    if pad {
-        if bits > 0 {
-            out.append(UInt8((acc << (UInt32(toBits) - bits)) & maxv))
-        }
-    } else if bits >= fromBits || (acc << (UInt32(toBits) - bits)) & maxv != 0 {
-        return false
-    }
-    return true
-}
-
-/// Encode a bech32m string (BIP-350). The checksum constant is the
-/// BIP-350 0x2bc830a3 vs bech32's 1; everything else matches.
-private func bech32mEncode(hrp: String, data: [UInt8]) -> String {
-    let charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
-    var combined = data
-    combined.append(contentsOf: bech32mCreateChecksum(hrp: hrp, data: data))
-    let charsetArr = Array(charset)
-    var result = hrp + "1"
-    for v in combined {
-        result.append(charsetArr[Int(v)])
-    }
-    return result
-}
-
-private func bech32mCreateChecksum(hrp: String, data: [UInt8]) -> [UInt8] {
-    var values: [UInt8] = bech32mHRPExpand(hrp)
-    values.append(contentsOf: data)
-    values.append(contentsOf: [0, 0, 0, 0, 0, 0])
-    let mod = bech32mPolymod(values) ^ 0x2bc830a3
-    var out: [UInt8] = []
-    for i in 0..<6 {
-        out.append(UInt8((mod >> (5 * (5 - i))) & 31))
-    }
-    return out
-}
-
-private func bech32mHRPExpand(_ hrp: String) -> [UInt8] {
-    var ret: [UInt8] = []
-    for c in hrp.utf8 { ret.append(UInt8(c >> 5)) }
-    ret.append(0)
-    for c in hrp.utf8 { ret.append(UInt8(c & 31)) }
-    return ret
-}
-
-private func bech32mPolymod(_ values: [UInt8]) -> UInt32 {
-    let gen: [UInt32] = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]
-    var chk: UInt32 = 1
-    for v in values {
-        let top = chk >> 25
-        chk = ((chk & 0x1ffffff) << 5) ^ UInt32(v)
-        for i in 0..<5 {
-            if (top >> i) & 1 != 0 {
-                chk ^= gen[i]
-            }
-        }
-    }
-    return chk
 }
 
 private extension AssetLockStorageDetailView {

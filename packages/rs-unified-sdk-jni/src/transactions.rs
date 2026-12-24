@@ -19,8 +19,10 @@
 //!   * document purchase / set-price ->
 //!     `platform_wallet_document_purchase` / `platform_wallet_document_set_price`
 //!     (`ManagedPlatformWallet.purchaseDocument`),
-//!   * cast vote -> `dash_sdk_contested_resource_cast_vote`
-//!     (`SDK.castContestedResourceVote` behind `ContestDetailView`).
+//!   * cast vote -> `dash_sdk_contested_resource_cast_vote`, or
+//!     `dash_sdk_contested_resource_cast_vote_with_signer` for a voting key
+//!     the host's signer holds (`SDK.castContestedResourceVote` behind
+//!     `ContestDetailView`).
 //!
 //! ## Result convention
 //!
@@ -38,18 +40,25 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+use crate::decision_proposals::{c_ptr, read_fixed_bytes, read_optional_cstring, to_unsigned};
 use crate::pubkey_rows::decode_update_pubkeys_blob;
-use crate::support::{guard, net_from_ord, take_pwffi_error, throw_sdk_exception};
+use crate::support::{
+    guard, net_from_ord, paid_byte_array, paid_jstring, read_jcstring, take_pwffi_error,
+    throw_handback_failure, throw_sdk_exception, JCStringError,
+};
+use crate::wait_result::WaitResultOut;
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jint, jlong, jstring};
 use jni::JNIEnv;
+use platform_wallet_ffi::error::PlatformWalletFFIResultCode;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::identity_registration_with_signer::IdentityPubkeyFFI;
 use platform_wallet_ffi::{
-    DocumentEraseNotSubmittedReasonFFI as Reason, DocumentEraseOutcomeKindFFI as Kind,
-    DocumentLifecycleObservationFFI, DocumentLifecycleObservationTagFFI as State,
+    platform_wallet_document_delete_by_values, DocumentEraseNotSubmittedReasonFFI as Reason,
+    DocumentEraseOutcomeKindFFI as Kind, DocumentLifecycleObservationFFI,
+    DocumentLifecycleObservationTagFFI as State,
 };
 use rs_sdk_ffi::SignerHandle;
 use std::ffi::{CStr, CString};
@@ -119,18 +128,15 @@ fn read_cstring(env: &mut JNIEnv, s: &JString, field: &str) -> Option<CString> {
         throw_sdk_exception(env, 1, &format!("{field} was null"));
         return None;
     }
-    let raw: String = match env.get_string(s) {
-        Ok(js) => js.into(),
-        Err(_) => {
-            let _ = env.exception_clear();
-            throw_sdk_exception(env, 1, &format!("{field} string was invalid"));
-            return None;
-        }
-    };
-    match CString::new(raw) {
+    match read_jcstring(env, s) {
         Ok(c) => Some(c),
-        Err(_) => {
+        Err(JCStringError::InteriorNul) => {
             throw_sdk_exception(env, 1, &format!("{field} contained an interior NUL"));
+            None
+        }
+        Err(e) => {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, 1, &format!("{field} {e}"));
             None
         }
     }
@@ -340,7 +346,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_up
 /// `platform_wallet_document_purchase` (buyer = `actorId`); `false` routes
 /// to `platform_wallet_document_set_price` (owner = `actorId`). Both FFIs
 /// have an identical parameter shape and write the confirmed document's
-/// 32-byte id + canonical JSON via out-params.
+/// 32-byte id + canonical JSON via out-params. Neither takes a key id: the
+/// Rust side selects the actor's AUTHENTICATION key that the document
+/// type's security level allows and the signer can sign with.
 ///
 /// Returns the confirmed document's canonical JSON (carrying the new
 /// `$price` / owner) as a JVM string; the 32-byte confirmed id is embedded
@@ -356,18 +364,13 @@ fn document_price_op<'l>(
     document_type: JString,
     document_id: JByteArray,
     price: jlong,
-    signing_key_id: jint,
     signer_handle: jlong,
 ) -> jstring {
-    // Reject negatives at the boundary rather than clamping: a silently
-    // clamped-to-zero price would post a document anyone can buy for free,
-    // and a negative key id would bit-cast to a bogus huge key index.
+    // Reject a negative price at the boundary rather than clamping: a
+    // silently clamped-to-zero price would post a document anyone can buy
+    // for free.
     if price < 0 {
         throw_sdk_exception(env, 1, "price must be non-negative");
-        return ptr::null_mut();
-    }
-    if signing_key_id < 0 {
-        throw_sdk_exception(env, 1, "signingKeyId must be non-negative");
         return ptr::null_mut();
     }
 
@@ -396,7 +399,6 @@ fn document_price_op<'l>(
                 doc_type.as_ptr(),
                 doc_id.as_ptr(),
                 price as u64,
-                signing_key_id as u32,
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
                 &mut out_json as *mut *mut c_char,
@@ -409,7 +411,6 @@ fn document_price_op<'l>(
                 doc_type.as_ptr(),
                 doc_id.as_ptr(),
                 price as u64,
-                signing_key_id as u32,
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
                 &mut out_json as *mut *mut c_char,
@@ -421,9 +422,9 @@ fn document_price_op<'l>(
     }
 
     if out_json.is_null() {
-        throw_sdk_exception(
+        throw_handback_failure(
             env,
-            99,
+            PlatformWalletFFIResultCode::ErrorNullPointer,
             "document op returned success but no canonical JSON",
         );
         return ptr::null_mut();
@@ -434,14 +435,12 @@ fn document_price_op<'l>(
         .into_owned();
     unsafe { platform_wallet_ffi::platform_wallet_string_free(out_json) };
 
-    env.new_string(json)
-        .map(|s| s.into_raw())
-        .unwrap_or(ptr::null_mut())
+    paid_jstring(env, &json)
 }
 
 /// Purchase for-sale `documentId` on `contractId`'s `documentType` for
 /// `price` credits, with `purchaserId` as the buyer — signed via
-/// `signerHandle` with key `signingKeyId`. Mirrors
+/// `signerHandle` with a purchaser key the Rust side selects. Mirrors
 /// `ManagedPlatformWallet.purchaseDocument` (Swift `DocumentWithPriceView`
 /// purchase flow). Returns the confirmed document's canonical JSON.
 #[no_mangle]
@@ -455,7 +454,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
     document_type: JString,
     document_id: JByteArray,
     price: jlong,
-    signing_key_id: jint,
     signer_handle: jlong,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
@@ -468,7 +466,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
             document_type,
             document_id,
             price,
-            signing_key_id,
             signer_handle,
         )
     })
@@ -476,7 +473,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
 
 /// Set (update) the trade price of `documentId` on `contractId`'s
 /// `documentType`, owned by `ownerId`, to `price` credits — signed via
-/// `signerHandle` with key `signingKeyId`. Mirrors the set-price flow
+/// `signerHandle` with an owner key the Rust side selects. Mirrors the set-price flow
 /// behind Swift `DocumentWithPriceView`. Returns the confirmed document's
 /// canonical JSON (now carrying `$price`).
 #[no_mangle]
@@ -490,7 +487,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
     document_type: JString,
     document_id: JByteArray,
     price: jlong,
-    signing_key_id: jint,
     signer_handle: jlong,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
@@ -503,7 +499,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
             document_type,
             document_id,
             price,
-            signing_key_id,
             signer_handle,
         )
     })
@@ -516,7 +511,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
 /// `platform_wallet_create_document_with_signer` (Swift
 /// `ManagedPlatformWallet.createDocument`, behind `CreateDocumentView`).
 ///
-/// Unlike purchase / set-price, the create FFI takes NO `signingKeyId`:
+/// Like every document write here, the create FFI takes no key id:
 /// the Rust side selects an AUTHENTICATION + ECDSA key from the wallet's
 /// in-process `IdentityManager` whose security level satisfies the
 /// document type's requirement, so key selection never crosses JNI.
@@ -581,9 +576,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
         }
 
         if out_json.is_null() {
-            throw_sdk_exception(
+            throw_handback_failure(
                 env,
-                99,
+                PlatformWalletFFIResultCode::ErrorNullPointer,
                 "document create returned success but no canonical JSON",
             );
             return ptr::null_mut();
@@ -594,9 +589,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
             .into_owned();
         unsafe { platform_wallet_ffi::platform_wallet_string_free(out_json) };
 
-        env.new_string(json)
-            .map(|s| s.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_jstring(env, &json)
     })
 }
 
@@ -604,15 +597,15 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
 
 /// Replace + broadcast the full property set of `documentId` on
 /// `contractId`'s `documentType`, owned by `ownerId`, signed via
-/// `signerHandle` with key `signingKeyId` — the JNI bridge over
+/// `signerHandle` — the JNI bridge over
 /// `platform_wallet_document_replace` (Swift
 /// `ManagedPlatformWallet.replaceDocument`, behind the DOC-03 menu).
 ///
 /// The revision is bumped on the Rust side — the caller does NOT pass a
 /// revision. `propertiesJson` is the FULL replacement property object
-/// (same hex/base58 encoding rules as create); unlike create the replace
-/// FFI takes an explicit `signingKeyId` (an AUTHENTICATION + ECDSA key on
-/// the owner). Returns the confirmed document's canonical query-side JSON
+/// (same hex/base58 encoding rules as create); as for create, the Rust
+/// side selects the owner's AUTHENTICATION key that the document type's
+/// security level allows and the signer can sign with. Returns the confirmed document's canonical query-side JSON
 /// (with the 32-byte id as the base58 `$id` field); null after throwing on
 /// error.
 #[no_mangle]
@@ -626,14 +619,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
     document_type: JString,
     document_id: JByteArray,
     properties_json: JString,
-    signing_key_id: jint,
     signer_handle: jlong,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        if signing_key_id < 0 {
-            throw_sdk_exception(env, 1, "signingKeyId must be non-negative");
-            return ptr::null_mut();
-        }
         let Some(owner) = read_id32(env, &owner_id, "ownerId") else {
             return ptr::null_mut();
         };
@@ -660,7 +648,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
                 doc_type.as_ptr(),
                 doc_id.as_ptr(),
                 props.as_ptr(),
-                signing_key_id as u32,
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
                 &mut out_json as *mut *mut c_char,
@@ -671,9 +658,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
         }
 
         if out_json.is_null() {
-            throw_sdk_exception(
+            throw_handback_failure(
                 env,
-                99,
+                PlatformWalletFFIResultCode::ErrorNullPointer,
                 "document replace returned success but no canonical JSON",
             );
             return ptr::null_mut();
@@ -684,15 +671,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
             .into_owned();
         unsafe { platform_wallet_ffi::platform_wallet_string_free(out_json) };
 
-        env.new_string(json)
-            .map(|s| s.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_jstring(env, &json)
     })
 }
 
 /// Delete + broadcast `documentId` on `contractId`'s `documentType`,
-/// owned by `ownerId`, signed via `signerHandle` with key `signingKeyId`
-/// — the JNI bridge over `platform_wallet_document_delete` (Swift
+/// owned by `ownerId`, signed via `signerHandle` with an owner key the
+/// Rust side selects — the JNI bridge over `platform_wallet_document_delete` (Swift
 /// `ManagedPlatformWallet.deleteDocument`, behind the DOC-04 menu).
 ///
 /// Delete returns no document body (there is no canonical JSON), so this
@@ -708,14 +693,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
     contract_id: JByteArray,
     document_type: JString,
     document_id: JByteArray,
-    signing_key_id: jint,
     signer_handle: jlong,
 ) -> jni::sys::jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
-        if signing_key_id < 0 {
-            throw_sdk_exception(env, 1, "signingKeyId must be non-negative");
-            return ptr::null_mut();
-        }
         let Some(owner) = read_id32(env, &owner_id, "ownerId") else {
             return ptr::null_mut();
         };
@@ -737,7 +717,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
                 contract.as_ptr(),
                 doc_type.as_ptr(),
                 doc_id.as_ptr(),
-                signing_key_id as u32,
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
             )
@@ -746,9 +725,76 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
             return ptr::null_mut();
         }
 
-        env.byte_array_from_slice(&out_id)
-            .map(|a| a.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_byte_array(env, &out_id)
+    })
+}
+
+/// Delete + broadcast the `indexOnly` document `documentId` on `contractId`'s
+/// `documentType`, owned by `ownerId`, by its values — the JNI bridge over
+/// `platform_wallet_document_delete_by_values` (Swift
+/// `ManagedPlatformWallet.deleteDocument(...propertiesJSON:signer:)`).
+/// `propertiesJson` is the document's own properties as it was created with
+/// them, plus `"$createdAt"` (ms) for a type whose entries commit to it.
+/// Signed via `signerHandle` with the owner key Rust selects. Whether the type
+/// is index-only and which properties are accepted are Rust's; a refusal
+/// arrives before anything is signed, as a platform-wallet error.
+///
+/// `documentId` is the document's `$id` as a search returns it; an index-only
+/// document's entries are identified by their values, not matched against it.
+///
+/// Returns `documentId` as passed in, as a `byte[]`, once Platform's proof
+/// shows the entry absent at the proof's block; that proof would also hold
+/// had the entry never existed. Null after throwing on error.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_documentDeleteByValues(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    owner_id: JByteArray,
+    contract_id: JByteArray,
+    document_type: JString,
+    document_id: JByteArray,
+    properties_json: JString,
+    signer_handle: jlong,
+) -> jni::sys::jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(owner) = read_id32(env, &owner_id, "ownerId") else {
+            return ptr::null_mut();
+        };
+        let Some(contract) = read_id32(env, &contract_id, "contractId") else {
+            return ptr::null_mut();
+        };
+        let Some(doc_id) = read_id32(env, &document_id, "documentId") else {
+            return ptr::null_mut();
+        };
+        let Some(doc_type) = read_cstring(env, &document_type, "documentType") else {
+            return ptr::null_mut();
+        };
+        let Some(properties) = read_cstring(env, &properties_json, "propertiesJson") else {
+            return ptr::null_mut();
+        };
+
+        let mut out_id = [0u8; 32];
+        // SAFETY: every pointer is to a local that outlives the call; Kotlin
+        // keeps the wallet and signer handles alive for its duration.
+        let result = unsafe {
+            platform_wallet_document_delete_by_values(
+                wallet_handle as Handle,
+                owner.as_ptr(),
+                contract.as_ptr(),
+                doc_type.as_ptr(),
+                doc_id.as_ptr(),
+                properties.as_ptr(),
+                signer_handle as *mut SignerHandle,
+                out_id.as_mut_ptr(),
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+
+        paid_byte_array(env, &out_id)
     })
 }
 
@@ -795,17 +841,36 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
+        // Rust's outcome says whether anything was submitted: only a
+        // submission is a paid call whose output must keep the handback class.
+        let submitted = out.kind != Kind::NotSubmitted;
+        // Only an outcome Rust left `Unset` fails here, and then whether
+        // anything was submitted is unknown: it keeps the handback class.
         let Ok(json) = erase_outcome_to_json(out) else {
-            throw_sdk_exception(
+            throw_handback_failure(
                 env,
-                99,
+                PlatformWalletFFIResultCode::ErrorSerialization,
                 "Erase result unreadable; read history before retrying.",
             );
             return ptr::null_mut();
         };
-        env.new_string(json)
-            .map(|string| string.into_raw())
-            .unwrap_or(ptr::null_mut())
+        if submitted {
+            return paid_jstring(env, &json);
+        }
+        match env.new_string(&json) {
+            Ok(string) => string.into_raw(),
+            Err(_) => {
+                // Nothing was submitted: an ordinary output error, not a
+                // payment that may have been sent.
+                let _ = env.exception_clear();
+                throw_sdk_exception(
+                    env,
+                    99,
+                    "the erase was not submitted, but its outcome could not be handed to Kotlin",
+                );
+                ptr::null_mut()
+            }
+        }
     })
 }
 
@@ -849,8 +914,8 @@ fn erase_outcome_to_json(
 }
 
 /// Transfer + broadcast `documentId` on `contractId`'s `documentType`,
-/// from `ownerId` to `recipientId`, signed via `signerHandle` with key
-/// `signingKeyId` — the JNI bridge over `platform_wallet_document_transfer`
+/// from `ownerId` to `recipientId`, signed via `signerHandle` with an
+/// owner key the Rust side selects — the JNI bridge over `platform_wallet_document_transfer`
 /// (Swift `ManagedPlatformWallet.transferDocument`, behind the DOC-05
 /// menu). Only valid for document types whose schema is `transferable`
 /// (gated by the caller).
@@ -869,14 +934,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
     document_type: JString,
     document_id: JByteArray,
     recipient_id: JByteArray,
-    signing_key_id: jint,
     signer_handle: jlong,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        if signing_key_id < 0 {
-            throw_sdk_exception(env, 1, "signingKeyId must be non-negative");
-            return ptr::null_mut();
-        }
         let Some(owner) = read_id32(env, &owner_id, "ownerId") else {
             return ptr::null_mut();
         };
@@ -903,7 +963,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
                 doc_type.as_ptr(),
                 doc_id.as_ptr(),
                 recipient.as_ptr(),
-                signing_key_id as u32,
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
                 &mut out_json as *mut *mut c_char,
@@ -914,9 +973,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
         }
 
         if out_json.is_null() {
-            throw_sdk_exception(
+            throw_handback_failure(
                 env,
-                99,
+                PlatformWalletFFIResultCode::ErrorNullPointer,
                 "document transfer returned success but no canonical JSON",
             );
             return ptr::null_mut();
@@ -927,9 +986,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
             .into_owned();
         unsafe { platform_wallet_ffi::platform_wallet_string_free(out_json) };
 
-        env.new_string(json)
-            .map(|s| s.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_jstring(env, &json)
     })
 }
 
@@ -974,29 +1031,30 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_ca
     voter_pro_tx_hash: JByteArray,
     voting_private_key: JByteArray,
     network_ord: jint,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(contract) = read_cstring(env, &contract_id, "contractId") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(doc_type) = read_cstring(env, &document_type, "documentType") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(idx_name) = read_cstring(env, &index_name, "indexName") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(idx_values) = read_cstring(env, &index_values_json, "indexValuesJson") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(pro_tx_hash) = read_id32(env, &voter_pro_tx_hash, "voterProTxHash") else {
-            return;
+            return ptr::null_mut();
         };
         // The voting key is a masternode private key: read it through the
         // zeroizing variant so neither the returned buffer nor the JNI
         // intermediate copy outlives this call unscrubbed.
         let Some(voting_key) = read_key32_zeroizing(env, &voting_private_key, "votingPrivateKey")
         else {
-            return;
+            return ptr::null_mut();
         };
 
         // `contender_identity_id` is only consulted when vote_choice == 0;
@@ -1004,28 +1062,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_ca
         let contender: Option<CString> = if contender_identity_id.is_null() {
             None
         } else {
-            match env.get_string(&contender_identity_id) {
-                Ok(s) => {
-                    let raw: String = s.into();
-                    if raw.is_empty() {
-                        None
-                    } else {
-                        match CString::new(raw) {
-                            Ok(c) => Some(c),
-                            Err(_) => {
-                                throw_sdk_exception(
-                                    env,
-                                    1,
-                                    "contenderIdentityId contained an interior NUL",
-                                );
-                                return;
-                            }
-                        }
-                    }
+            match read_jcstring(env, &contender_identity_id) {
+                Ok(c) => (!c.is_empty()).then_some(c),
+                Err(JCStringError::InteriorNul) => {
+                    throw_sdk_exception(env, 1, "contenderIdentityId contained an interior NUL");
+                    return ptr::null_mut();
                 }
-                Err(_) => {
+                Err(e) => {
                     let _ = env.exception_clear();
-                    None
+                    throw_sdk_exception(env, 1, &format!("contenderIdentityId {e}"));
+                    return ptr::null_mut();
                 }
             }
         };
@@ -1034,8 +1080,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_ca
         // anything outside 0..=2 itself).
         let choice = vote_choice.clamp(0, u8::MAX as jint) as u8;
 
+        let mut evidence = WaitResultOut::new();
         let result = unsafe {
-            rs_sdk_ffi::dash_sdk_contested_resource_cast_vote(
+            rs_sdk_ffi::dash_sdk_contested_resource_cast_vote_with_wait_result(
                 sdk_handle as *const rs_sdk_ffi::SDKHandle,
                 contract.as_ptr(),
                 doc_type.as_ptr(),
@@ -1046,13 +1093,171 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_ca
                 pro_tx_hash.as_ptr(),
                 voting_key.as_ptr(),
                 net_from_ord(network_ord),
+                evidence.slot(want_wait_result),
             )
         };
         // Success carries no payload; take_error throws + frees on error.
-        unsafe { crate::results::take_error(env, &result) };
+        // take_error throws and frees on error.
+        if unsafe { crate::results::take_error(env, &result) } {
+            return ptr::null_mut();
+        }
+        evidence.to_jstring(env)
         // On success there is no data pointer to free (the FFI returns
         // `success(null)`), so nothing else to release here.
     })
+}
+
+/// Cast a masternode contested-resource vote with the host's signer and wait
+/// for the response: the JNI bridge over
+/// `dash_sdk_contested_resource_cast_vote_with_signer` (Swift
+/// `SDK.castContestedResourceVote(..., votingAddress:, signer:)` in
+/// `PlatformQueryExtensions.swift`).
+///
+/// The vote of [`Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_castContestedResourceVote`],
+/// signed by `signerHandle` with the voting key Rust builds from
+/// `votingAddress` (an `ECDSA_HASH160` key whose data is the address); the
+/// private key stays with the host.
+///
+/// * `voteChoice` - `0` TowardsIdentity (requires `contenderIdentityId`),
+///   `1` Abstain, `2` Lock. A value outside `u8` is refused here rather than
+///   wrapped onto a valid choice.
+/// * `contenderIdentityId` - base58 contender id; required only when
+///   `voteChoice == 0`, else may be null.
+/// * `voterProTxHash` - 32-byte pro_tx_hash in wire order.
+/// * `votingAddress` - 20-byte voting address (hash160 of the compressed
+///   voting public key).
+/// * `signerHandle` - a live `SignerHandle` the caller keeps alive for the
+///   call; rs-sdk-ffi refuses 0.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_castContestedResourceVoteWithSigner(
+    mut env: JNIEnv,
+    _class: JClass,
+    sdk_handle: jlong,
+    contract_id: JString,
+    document_type: JString,
+    index_name: JString,
+    index_values_json: JString,
+    vote_choice: jint,
+    contender_identity_id: JString,
+    voter_pro_tx_hash: JByteArray,
+    voting_address: JByteArray,
+    signer_handle: jlong,
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(contract) = read_cstring(env, &contract_id, "contractId") else {
+            return ptr::null_mut();
+        };
+        let Some(doc_type) = read_cstring(env, &document_type, "documentType") else {
+            return ptr::null_mut();
+        };
+        let Some(idx_name) = read_cstring(env, &index_name, "indexName") else {
+            return ptr::null_mut();
+        };
+        let Some(idx_values) = read_cstring(env, &index_values_json, "indexValuesJson") else {
+            return ptr::null_mut();
+        };
+        let Some(choice) = to_unsigned::<u8>(env, vote_choice.into(), "voteChoice") else {
+            return ptr::null_mut();
+        };
+        let Some(contender) =
+            read_optional_cstring(env, &contender_identity_id, "contenderIdentityId")
+        else {
+            return ptr::null_mut();
+        };
+        let Some(pro_tx_hash) = read_id32(env, &voter_pro_tx_hash, "voterProTxHash") else {
+            return ptr::null_mut();
+        };
+        let Some(address) = read_fixed_bytes::<20>(env, &voting_address, "votingAddress") else {
+            return ptr::null_mut();
+        };
+
+        let mut evidence = WaitResultOut::new();
+        let result = unsafe {
+            rs_sdk_ffi::dash_sdk_contested_resource_cast_vote_with_signer_with_wait_result(
+                sdk_handle as *const rs_sdk_ffi::SDKHandle,
+                contract.as_ptr(),
+                doc_type.as_ptr(),
+                idx_name.as_ptr(),
+                idx_values.as_ptr(),
+                choice,
+                c_ptr(&contender),
+                pro_tx_hash.as_ptr(),
+                address.as_ptr(),
+                signer_handle as *const SignerHandle,
+                evidence.slot(want_wait_result),
+            )
+        };
+        // take_error throws and frees on error.
+        if unsafe { crate::results::take_error(env, &result) } {
+            return ptr::null_mut();
+        }
+        evidence.to_jstring(env)
+    })
+}
+
+#[cfg(test)]
+mod signer_vote_signature_tests {
+    use crate::decision_proposals::tests::kotlin_signature_in;
+
+    const TRANSACTIONS_NATIVE_KT: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/ffi/TransactionsNative.kt"
+    ));
+
+    /// JNI binds an export by its name alone, so a Kotlin declaration that drifted from the
+    /// export's parameters would only fail on a device.
+    #[test]
+    fn should_declare_the_contested_signer_vote_as_the_export_takes_it() {
+        assert_eq!(
+            kotlin_signature_in(
+                TRANSACTIONS_NATIVE_KT,
+                "castContestedResourceVoteWithSigner"
+            ),
+            (
+                [
+                    "Long",      // sdk_handle
+                    "String",    // contract_id
+                    "String",    // document_type
+                    "String",    // index_name
+                    "String",    // index_values_json
+                    "Int",       // vote_choice
+                    "String?",   // contender_identity_id
+                    "ByteArray", // voter_pro_tx_hash
+                    "ByteArray", // voting_address
+                    "Long",      // signer_handle
+                    "Boolean",   // want_wait_result
+                ]
+                .map(String::from)
+                .to_vec(),
+                "String?".to_string()
+            )
+        );
+    }
+
+    /// The delete by values takes seven arguments; a Kotlin declaration that drifted from
+    /// them would pass the wrong JVM values only at run time.
+    #[test]
+    fn should_declare_the_delete_by_values_as_the_export_takes_it() {
+        assert_eq!(
+            kotlin_signature_in(TRANSACTIONS_NATIVE_KT, "documentDeleteByValues"),
+            (
+                [
+                    "Long",      // wallet_handle
+                    "ByteArray", // owner_id
+                    "ByteArray", // contract_id
+                    "String",    // document_type
+                    "ByteArray", // document_id
+                    "String",    // properties_json
+                    "Long",      // signer_handle
+                ]
+                .map(String::from)
+                .to_vec(),
+                "ByteArray".to_string()
+            )
+        );
+    }
 }
 
 #[cfg(test)]

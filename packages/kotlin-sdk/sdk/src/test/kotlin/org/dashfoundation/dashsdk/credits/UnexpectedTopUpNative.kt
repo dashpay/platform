@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.credits
 
+import org.dashfoundation.dashsdk.ffi.AssetLockBuiltBridge
 import org.dashfoundation.dashsdk.ffi.IdentityTopUpNativeResult
 
 /**
@@ -20,9 +21,11 @@ internal open class UnexpectedTopUpNative : TopUpNative {
         walletHandle: Long,
         identityId: ByteArray,
         amountDuffs: Long,
+        maxFeeDuffs: Long,
         accountIndex: Int,
         coreSignerHandle: Long,
         outOutpoint: ByteArray,
+        onAssetLockBuilt: AssetLockBuiltBridge?,
     ): Long = throw AssertionError("unexpected topUpExternalIdentityFromCore")
 
     override fun resumeTopUpToRecordedRecipient(

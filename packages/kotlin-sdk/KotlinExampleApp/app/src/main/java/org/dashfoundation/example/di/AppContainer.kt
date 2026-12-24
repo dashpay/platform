@@ -15,11 +15,14 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.persistence.DashDatabase
+import org.dashfoundation.example.services.shielded.asWalletDrainWallet
 import org.dashfoundation.example.state.AppState
 import org.dashfoundation.example.state.AppUiState
 import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.hexToBytes
 
 private val Context.preferencesStore by preferencesDataStore(name = "example_prefs")
 
@@ -125,6 +128,43 @@ class AppContainer(private val context: Context) {
         )
 
     /**
+     * In-flight shields from an identity's balance (type 21), top-ups of
+     * an identity from the shielded pool (type 22) and shielded tips to a
+     * DashPay username, held past the screen
+     * that started them so a rotation or tab switch cannot start a second
+     * payment while the first is proving.
+     */
+    val shieldedIdentityPaymentCoordinator =
+        org.dashfoundation.example.services.shielded.ShieldedIdentityPaymentCoordinator(
+            applicationScope,
+        )
+
+    /**
+     * In-flight creates of private document entries (type 29) and the requests that may have
+     * gone through, held past the screen that started them so going back or a rotation cannot
+     * lose a create's outcome or start the same create again.
+     */
+    val privateDocumentEntryCreateCoordinator =
+        org.dashfoundation.example.services.shielded.PrivateDocumentEntryCreateCoordinator(
+            applicationScope,
+        )
+
+    /**
+     * Core to shielded "Max" transfers: the stored operation ids and what
+     * Rust last reported for each. Port of the `WalletDrainCoordinator` iOS
+     * hosts on `PlatformWalletManager`. App-scoped so a transfer survives
+     * its screen, and reads the SDK database's `wallet_drain_operations`
+     * table, so a stored id survives the process.
+     */
+    val walletDrainCoordinator =
+        org.dashfoundation.example.services.shielded.WalletDrainCoordinator(
+            store = org.dashfoundation.example.services.shielded.RoomWalletDrainOperationStore(
+                database.walletDrainOperationDao(),
+            ),
+            fundingCoordinator = shieldedFundCoordinator,
+        )
+
+    /**
      * Ephemeral pricing / purchase-eligibility for the state-transition
      * catalog — port of `TransitionState.swift`. App-scoped (the Swift
      * `@StateObject` lives on the app) so it survives category ↔ detail
@@ -137,7 +177,7 @@ class AppContainer(private val context: Context) {
         org.dashfoundation.dashsdk.services.PlatformBalanceSyncService(database)
 
     /** Shielded (Orchard) sync state reflected to the UI (A-M4). */
-    val shieldedService = org.dashfoundation.dashsdk.services.ShieldedService(database)
+    val shieldedService = org.dashfoundation.dashsdk.services.ShieldedService()
 
     private var spvOverlayJob: kotlinx.coroutines.Job? = null
     private var rebindJob: kotlinx.coroutines.Job? = null
@@ -155,6 +195,9 @@ class AppContainer(private val context: Context) {
                 val activatedManager = walletManagerStore.activate(sdk.network, sdk)
                 // The manager now serves the SDK its SPV quorum keys.
                 appState.refreshQuorumSource()
+                // Rust starts every manager with streaming off: apply the
+                // saved preference before its sync loops start the watch.
+                applyStreamPlatformAddresses(activatedManager)
                 // Open the shielded store before any wallet is loaded or
                 // created: this app's persister keeps the private contact
                 // request scan state, so Rust holds every wallet published
@@ -178,6 +221,12 @@ class AppContainer(private val context: Context) {
             },
         )
         platformBalanceSyncService.configure(manager)
+
+        // Ask Rust what became of every Max transfer stored before the last
+        // process ended (← the launch reconcile in `SwiftExampleAppApp.swift`).
+        // Its own coroutine: each read loads the wallet list from the store,
+        // and activation must not wait on that.
+        applicationScope.launch { reconcileWalletDrains(manager) }
 
         // Bind the wallet-scoped services against the deterministic first
         // wallet now, and re-bind whenever the wallet set changes (create /
@@ -214,6 +263,63 @@ class AppContainer(private val context: Context) {
                     ).takeIf { p.isSyncing },
                 )
             }
+        }
+    }
+
+    /**
+     * Held while the stream preference is applied to a manager, so the last
+     * change is the one each manager keeps.
+     */
+    private val streamPreferenceLock = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * Save the Sync tab's "Stream platform addresses" preference and apply
+     * it to the active manager.
+     */
+    fun setStreamPlatformAddresses(enabled: Boolean) {
+        appState.setStreamPlatformAddresses(enabled)
+        val manager = walletManagerStore.activeManager.value ?: return
+        applicationScope.launch { applyStreamPlatformAddresses(manager) }
+    }
+
+    /**
+     * Set [manager]'s platform address streaming to the saved preference,
+     * read under [streamPreferenceLock] so the latest pick wins. A failure is
+     * logged: the manager keeps polling, which is the default.
+     */
+    private suspend fun applyStreamPlatformAddresses(
+        manager: org.dashfoundation.dashsdk.wallet.PlatformWalletManager,
+    ) {
+        streamPreferenceLock.withLock {
+            try {
+                manager.setStreamPlatformAddresses(appState.streamPlatformAddresses.value)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w(TAG, "Failed to apply the platform address streaming preference", e)
+            }
+        }
+    }
+
+    /**
+     * Read the status of every stored Max transfer of [manager]'s network
+     * whose wallet is loaded. Sends nothing.
+     */
+    private suspend fun reconcileWalletDrains(
+        manager: org.dashfoundation.dashsdk.wallet.PlatformWalletManager,
+    ) {
+        if (!shieldedService.isAvailable) return
+        try {
+            walletDrainCoordinator.refreshFromStore()
+            walletDrainCoordinator.reconcile(
+                network = manager.network,
+                walletIds = manager.wallets.value.keys.map { it.hexToBytes() },
+                wallet = manager.asWalletDrainWallet(),
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "Failed to reconcile saved Max transfers", e)
         }
     }
 
@@ -389,6 +495,7 @@ class AppContainer(private val context: Context) {
             appState.initializeSdk()
             loadKnownContractsIntoSdk()
             backfillOncePerIdentityDistributions()
+            rederiveTokenRules()
             activateManager()
             _bootstrapState.value = BootstrapState.Ready
         } catch (e: Exception) {
@@ -407,12 +514,34 @@ class AppContainer(private val context: Context) {
         try {
             if (dataStore.data.first()[ONCE_PER_IDENTITY_BACKFILL_DONE] == true) return
             val contracts = database.dataContractDao().observeWithTokens().first()
-            val filled = org.dashfoundation.example.services.tokens.TokenMaterializer
+            val filled = org.dashfoundation.dashsdk.persistence.tokens.TokenMaterializer
                 .backfillOncePerIdentityDistributions(contracts, database.tokenDao())
             dataStore.edit { it[ONCE_PER_IDENTITY_BACKFILL_DONE] = true }
             android.util.Log.i(TAG, "Backfilled $filled once-per-identity token blocks")
         } catch (e: Exception) {
             android.util.Log.w(TAG, "Failed to backfill once-per-identity token blocks", e)
+        }
+    }
+
+    /**
+     * Repair token rows whose rule columns no longer match their stored
+     * contract, such as rows written before the rules parser read rs-dpp's
+     * `$type` action-taker maps (every rule stored as "NoOne", so Mint, Burn,
+     * Freeze and the other rule-gated actions show as locked). Runs on every
+     * launch rather than once, so rows an older build writes again after a
+     * downgrade are repaired too; unchanged rows are not written
+     * (`TokenMaterializer.rederiveRules`). Best-effort and non-fatal.
+     */
+    private suspend fun rederiveTokenRules() {
+        try {
+            val contracts = database.dataContractDao().observeWithTokens().first()
+            val rewritten = org.dashfoundation.dashsdk.persistence.tokens.TokenMaterializer
+                .rederiveRules(contracts, database.tokenDao())
+            if (rewritten > 0) {
+                android.util.Log.i(TAG, "Re-derived the rules of $rewritten token rows")
+            }
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "Failed to re-derive token rules", e)
         }
     }
 

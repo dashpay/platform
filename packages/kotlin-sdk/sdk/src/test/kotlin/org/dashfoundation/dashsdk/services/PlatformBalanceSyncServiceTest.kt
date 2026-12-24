@@ -6,7 +6,9 @@ import kotlinx.coroutines.test.runTest
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressEntity
 import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressesSyncStateEntity
-import org.dashfoundation.dashsdk.persistence.syncStateScopeId
+import org.dashfoundation.dashsdk.persistence.entities.PlatformP2pqkhAddressEntity
+import org.dashfoundation.dashsdk.persistence.entities.WalletEntity
+import org.dashfoundation.dashsdk.persistence.legacySyncStateKey
 import org.dashfoundation.dashsdk.wallet.WalletSyncEvent
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -70,6 +72,7 @@ class PlatformBalanceSyncServiceTest {
                 newSyncTimestamp = 1_700_000_000,
                 lastKnownRecentBlock = 90,
                 errorMessage = null,
+                passId = 1,
             ),
         )
         val state = service.state.value
@@ -92,6 +95,7 @@ class PlatformBalanceSyncServiceTest {
                 newSyncTimestamp = 0,
                 lastKnownRecentBlock = 0,
                 errorMessage = "boom",
+                passId = 1,
             ),
         )
         val state = service.state.value
@@ -112,13 +116,13 @@ class PlatformBalanceSyncServiceTest {
         // A failure then a later success settles Synced (latest wins).
         service.reduce(
             WalletSyncEvent.PlatformAddressResult(
-                walletId, false, 0, 0, 0, 0, 0, 0, "transient",
+                walletId, false, 0, 0, 0, 0, 0, 0, "transient", 1,
             ),
         )
         assertTrue(service.state.value is PlatformBalanceSyncService.PlatformSyncState.Error)
         service.reduce(
             WalletSyncEvent.PlatformAddressResult(
-                walletId, true, 3, 0, 50, 500, 1_699_000_000, 40, null,
+                walletId, true, 3, 0, 50, 500, 1_699_000_000, 40, null, 2,
             ),
         )
         val state = service.state.value
@@ -127,21 +131,25 @@ class PlatformBalanceSyncServiceTest {
     }
 
     @Test
-    fun watermarkRowIsReadOnConfigureSnapshot() = runTest {
-        // Persist a watermark under the network-scoped pseudo id (testnet=1).
-        val scopeId = syncStateScopeId(1)
+    fun shouldReadTheFurthestWatermarkOfTheNetworksWallets() = runTest {
+        listOf(Triple(1, 1, 0L), Triple(2, 1, 9_999L), Triple(3, 0, 20_000L)).forEach { (wallet, network, height) ->
+            db.walletDao().upsert(
+                WalletEntity(walletId = ByteArray(32) { wallet.toByte() }, networkRaw = network),
+            )
+            db.platformAddressDao().upsertSyncState(
+                PlatformAddressesSyncStateEntity(
+                    walletId = ByteArray(32) { wallet.toByte() },
+                    networkRaw = network,
+                    syncHeight = height,
+                    syncTimestamp = height,
+                    lastKnownRecentBlock = height,
+                ),
+            )
+        }
         db.platformAddressDao().upsertSyncState(
-            PlatformAddressesSyncStateEntity(
-                walletId = scopeId,
-                networkRaw = 1,
-                syncHeight = 9_999,
-                syncTimestamp = 1_650_000_000,
-                lastKnownRecentBlock = 9_000,
-            ),
+            PlatformAddressesSyncStateEntity(legacySyncStateKey(1), 1, 30_000, 30_000, 30_000),
         )
-        val row = db.platformAddressDao().getSyncState(scopeId)
-        assertEquals(9_999L, row!!.syncHeight)
-        assertEquals(1_650_000_000L, row.syncTimestamp)
+        assertEquals(9_999L, db.platformAddressDao().getFurthestSyncState(1)!!.syncHeight)
     }
 
     @Test
@@ -156,4 +164,26 @@ class PlatformBalanceSyncServiceTest {
         assertEquals(3_500L, service.totalPlatformBalance.first())
         assertEquals(2, service.activeAddressCount.first())
     }
+
+    @Test
+    fun shouldCountTheStoredPostQuantumAddressesInTheTotal() = runTest {
+        db.platformAddressDao().upsert(address(1, 1_000))
+        db.platformP2pqkhAddressDao().upsert(p2pqkhAddress(0, 4_000))
+        db.platformP2pqkhAddressDao().upsert(p2pqkhAddress(1, null)) // never proven: excluded
+
+        assertEquals(5_000L, service.totalPlatformBalance.first())
+        assertEquals(2, service.activeAddressCount.first())
+    }
+
+    private fun p2pqkhAddress(index: Long, balance: Long?) = PlatformP2pqkhAddressEntity(
+        walletId = ByteArray(32) { 4 },
+        accountIndex = 0,
+        keyClass = 0,
+        keyType = 12,
+        addressIndex = index,
+        addressHash = ByteArray(32) { (index + 1).toByte() },
+        balance = balance,
+        createdAtMillis = 1,
+        lastUpdatedMillis = 1,
+    )
 }

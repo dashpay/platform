@@ -48,6 +48,45 @@ public class Mnemonic {
         return walletId
     }
 
+    /// The id the platform wallet manager gives the wallet of `mnemonic` and
+    /// the BIP-39 `passphrase` (the "25th word") on `network`, computed
+    /// without creating or registering a wallet: the id
+    /// `PlatformWalletManager.createWallet(mnemonic:passphrase:network:)`
+    /// returns for them. A host stores the passphrase under this id
+    /// (`WalletStorage.storeMnemonic(_:passphrase:for:)`) before it creates
+    /// the wallet.
+    ///
+    /// `nil` and `""` give the id `walletId(for:network:)` gives; any other
+    /// passphrase gives a different id. The passphrase is taken as typed.
+    /// Rust refuses one no wallet can have, 1024 UTF-8 bytes or more, with
+    /// `PlatformWalletError.invalidParameter`.
+    public static func walletId(
+        for mnemonic: String,
+        passphrase: String?,
+        network: Network
+    ) throws -> Data {
+        try KeyDerivation.requireNoNUL(mnemonic, "Mnemonic")
+        // A C string ends at the first NUL, so Rust would see a shorter
+        // passphrase and could not refuse this one itself.
+        if let passphrase {
+            try KeyDerivation.requireNoNUL(passphrase, "Passphrase")
+        }
+        var walletId = Data(count: 32)
+        try mnemonic.withCString { cMnemonic in
+            try KeyDerivation.withOptionalCString(passphrase) { cPassphrase in
+                try walletId.withUnsafeMutableBytes { raw in
+                    try platform_wallet_wallet_id_from_mnemonic_with_passphrase(
+                        cMnemonic,
+                        cPassphrase,
+                        network.ffiValue,
+                        raw.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                    ).check()
+                }
+            }
+        }
+        return walletId
+    }
+
     /// The first receive address of `mnemonic` on `network`: index 0 of the
     /// external chain of BIP-44 account 0. Only the address crosses into Swift.
     public static func firstReceiveAddress(for mnemonic: String, network: Network) throws -> String {

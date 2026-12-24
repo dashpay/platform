@@ -32,9 +32,11 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use common::{ensure_wallet_meta, secure_tempdir};
+use dashcore::BlockHash;
 use dpp::identity::{Identity, IdentityV0};
 use dpp::prelude::Identifier;
 use key_wallet::account::account_type::StandardAccountType;
+use key_wallet::transaction_checking::BlockInfo;
 use platform_wallet::changeset::{
     spawn_wallet_event_adapter, PlatformWalletChangeSet, PlatformWalletPersistence,
     WalletMetadataEntry,
@@ -145,7 +147,7 @@ async fn a_swept_sent_payments_failed_verdict_survives_a_reopen() {
             wallet_id,
             txids: vec![loser_txid()],
             superseded_by: { dashcore::Txid::from_byte_array([0x77; 32]) },
-            winner_mined_height: Some(1_499_050),
+            winner_block: Some(BlockInfo::new(1_499_050, BlockHash::all_zeros(), 0)),
             released_outpoints: Vec::new(),
             balance: key_wallet::WalletCoreBalance::default(),
             account_balances: BTreeMap::new(),

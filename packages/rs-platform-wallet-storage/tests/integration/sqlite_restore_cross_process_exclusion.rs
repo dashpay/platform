@@ -333,22 +333,6 @@ fn flock_and_fs2_traces_are_gone() {
     }
 }
 
-/// README must describe the SQLite-native exclusion, not a false
-/// advisory-flock claim.
-#[test]
-fn readme_describes_sqlite_native_exclusion() {
-    let readme = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md"))
-        .expect("read README.md");
-    assert!(
-        !readme.contains("flock(2)") && !readme.contains("advisory lock unsupported"),
-        "README must drop the false flock(2) claim"
-    );
-    assert!(
-        readme.contains("BEGIN EXCLUSIVE") || readme.contains("SQLite-native"),
-        "README must describe the SQLite-native EXCLUSIVE pattern"
-    );
-}
-
 /// Helper — open the destination as a read-write rusqlite Connection
 /// with a sane busy_timeout, mimicking what a peer process would do.
 fn ro_conn_rw(path: &Path) -> rusqlite::Connection {

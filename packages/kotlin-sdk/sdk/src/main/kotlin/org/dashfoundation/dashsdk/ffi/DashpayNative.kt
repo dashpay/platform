@@ -58,6 +58,41 @@ internal object DashpayNative {
     external fun searchDpnsNames(walletHandle: Long, prefix: String, limit: Int): String?
 
     /**
+     * Resolve a DPNS name (`"alice"` or `"alice.dash"`) to the 32-byte
+     * identity id that owns it, wallet-scoped; null when the name is
+     * unregistered. Blocking (network). Bridges
+     * `platform_wallet_resolve_dpns_name`.
+     * ← Swift `ManagedPlatformWallet.resolveDpnsName(_:)`.
+     */
+    external fun resolveDpnsName(walletHandle: Long, name: String): ByteArray?
+
+    /**
+     * Reserve a fresh Core payout address of the established contact
+     * [toContactIdentityId] for [fromIdentityId]; the wallet persists the
+     * reservation before returning, so each successful call consumes an
+     * address. [coreSignerHandle] is the manager's `MnemonicResolverHandle`.
+     * Returns the address string; throws on failure. Bridges
+     * `platform_wallet_reserve_dashpay_payment_address`.
+     * ← Swift `ManagedPlatformWallet.reserveDashPayPaymentAddress(fromIdentityId:toContactIdentityId:)`.
+     */
+    external fun reservePaymentAddress(
+        walletHandle: Long,
+        fromIdentityId: ByteArray,
+        toContactIdentityId: ByteArray,
+        coreSignerHandle: Long,
+    ): String?
+
+    /**
+     * The DashPay profile [identityId] publishes on Platform now, fetched
+     * with proof through the manager's SDK (no wallet needed). Same JSON
+     * shape as [TokensNative.getDashPayProfile], or null when the identity
+     * has no profile. Blocking (network). Bridges
+     * `platform_wallet_manager_fetch_dashpay_profile`.
+     * ← Swift `PlatformWalletManager.fetchDashPayProfile(identityId:)`.
+     */
+    external fun walletManagerFetchDashPayProfile(managerHandle: Long, identityId: ByteArray): String?
+
+    /**
      * Per-account balance snapshot for [walletId] off the manager
      * handle. Returns a JSON array — per account: `typeTag`,
      * `standardTag`, `index`, `registrationIndex`, `keyClass`,
@@ -128,18 +163,61 @@ internal object DashpayNative {
      * SHA-256 hash + perceptual fingerprint. Broadcasts a real document
      * state transition (blocking, network). Returns the resulting
      * profile JSON. ← Swift `createDashPayProfile` / `updateDashPayProfile`.
+     *
+     * Each payment address is an action and its bytes
+     * (`PaymentAddressUpdateFFI`): 0 keeps the published value, 1 sets it
+     * to the bytes, 2 removes it. Bridges
+     * `platform_wallet_create_or_update_dashpay_profile_with_addresses_with_signer`.
+     * Named apart from the earlier `createOrUpdateProfile` export so a stale
+     * native library fails to link instead of binding the wrong signature.
      */
     @Suppress("LongParameterList")
-    external fun createOrUpdateProfile(
+    external fun createOrUpdateProfileWithAddresses(
         walletHandle: Long,
         identityId: ByteArray,
         displayName: String?,
         publicMessage: String?,
         avatarUrl: String?,
         avatarBytes: ByteArray?,
+        coreAddressAction: Int,
+        coreAddressBytes: ByteArray?,
+        platformAddressAction: Int,
+        platformAddressBytes: ByteArray?,
+        shieldedAddressAction: Int,
+        shieldedAddressBytes: ByteArray?,
         doCreate: Boolean,
         signerHandle: Long,
     ): String?
+
+    // ── Profile payment addresses ─────────────────────────────────────
+
+    /**
+     * Which payment addresses a profile write may set on the network the
+     * wallet is connected to, as `[core, platform, shielded]`
+     * (`platform_wallet_dashpay_profile_payment_address_support`). Fetches
+     * the network's DashPay contract, so it blocks on the network. Throws on
+     * failure. ← Swift `ManagedPlatformWallet.dashPayPaymentAddressSupport()`.
+     */
+    external fun paymentAddressSupport(walletHandle: Long): BooleanArray?
+
+    /**
+     * The bytes a profile stores for the address [text] of [kind] (a
+     * `DASHPAY_PROFILE_PAYMENT_ADDRESS_*` value) on [network] (an FFINetwork
+     * ordinal), via `dashpay_profile_payment_address_from_string`. Throws
+     * with the wallet's reason for an address of another network or kind, or
+     * text that is not an address.
+     * ← Swift `DashPayProfile.paymentAddressBytes(kind:from:network:)`.
+     */
+    external fun paymentAddressFromString(kind: Int, text: String, network: Int): ByteArray?
+
+    /**
+     * The address string of [network] for the stored [bytes] of a [kind]
+     * address (`dashpay_profile_payment_address_to_string`), or null when the
+     * wallet does not read them as an address of that kind. An unknown
+     * [kind] throws.
+     * ← Swift `DashPayProfile.paymentAddressString(kind:bytes:network:)`.
+     */
+    external fun paymentAddressToString(kind: Int, bytes: ByteArray, network: Int): String?
 
     /**
      * Set owner-private contactInfo (alias / note / displayHidden) for
@@ -207,11 +285,21 @@ internal object DashpayNative {
     external fun invitationMaxDuffs(): Long
 
     /**
-     * Rust-enforced floor on an invitation voucher's amount, in duffs — a
-     * smaller voucher can fund neither a claim nor a reclaim.
+     * Fixed floor under every invitation voucher, in duffs. Not the minimum
+     * a new voucher needs: that is [invitationMinimumDuffs].
      * ← Swift `ManagedPlatformWallet.minInvitationDuffs`.
      */
     external fun invitationMinDuffs(): Long
+
+    /**
+     * The smallest amount, in duffs, [createInvitation] funds a voucher with
+     * from this wallet. JNI descriptor `(J)J`; thin marshaler over
+     * `platform_wallet_invitation_minimum_duffs`. Needs no seed. Blocks on
+     * the network, so it is called off the main thread. Throws
+     * [DashSDKException] with the platform-wallet code offset by 1000.
+     * ← Swift `ManagedPlatformWallet.invitationMinimumDuffs()`.
+     */
+    external fun invitationMinimumDuffs(walletHandle: Long): Long
 
     /**
      * Decode a `dashpay://invite` link into a read-only preview — no
@@ -225,6 +313,30 @@ internal object DashpayNative {
      * ← Swift `ManagedPlatformWallet.parseInvitation`.
      */
     external fun parseInvitation(uri: String): String?
+
+    /**
+     * What an invitation holds and whether it was claimed, without claiming
+     * it. JNI descriptor `(JLjava/lang/String;)Ljava/lang/String;`; thin
+     * marshaler over `platform_wallet_invitation_claim_status_for_identity`.
+     * Returns a JSON object: `prospectiveIdentityId` (lower-hex 32 bytes),
+     * `amountDuffs`, `isInstant`, `isChainLocked`, `alreadyClaimed`,
+     * `claimedByThisWallet` (true, false, or null when unknown). Blocks on
+     * the network (up to ~12 s of retries). The [uri] is a bearer credential:
+     * never log it. Throws [DashSDKException] with the platform-wallet code
+     * offset by 1000.
+     * ← Swift `ManagedPlatformWallet.invitationClaimStatusForThisWallet(uri:)`.
+     */
+    external fun invitationClaimStatusForThisWallet(walletHandle: Long, uri: String): String?
+
+    /**
+     * Whether an invitation holding [amountDuffs] looks large enough to claim
+     * now. JNI descriptor `(JJ)Ljava/lang/String;`; thin marshaler over
+     * `platform_wallet_invitation_amount_check`. Returns a JSON object:
+     * `estimatedDuffs`, `mayBeTooSmall`. Blocks on the network. Throws
+     * [DashSDKException] with the platform-wallet code offset by 1000.
+     * ← Swift `ManagedPlatformWallet.invitationAmountCheck(amountDuffs:)`.
+     */
+    external fun invitationAmountCheck(walletHandle: Long, amountDuffs: Long): String?
 
     /**
      * Create a DashPay invitation voucher and return the shareable
@@ -290,9 +402,10 @@ internal object DashpayNative {
      * Send a DashPay private contact request, paid from [account]'s
      * shielded notes on [walletId]. [resolverHandle] supplies the Orchard
      * spend authority and the DashPay keys; [signerHandle] is the identity
-     * signer [TokensNative.sendContactRequest] takes. [shieldedAddress]
-     * must be 43 raw Orchard bytes when set. Needs the `shielded` native
-     * feature. Returns the created `ContactRequest` handle (destroy via
+     * signer [TokensNative.sendContactRequest] takes. The wallet derives
+     * the Orchard address the request carries, one for this contact alone.
+     * Needs the `shielded` native feature. Returns the created
+     * `ContactRequest` handle (destroy via
      * [TokensNative.contactRequestDestroy]).
      * ← Swift `PlatformWalletManager.sendPrivateContactRequest`.
      */
@@ -306,15 +419,16 @@ internal object DashpayNative {
         recipientIdentityId: ByteArray,
         accountLabel: String?,
         autoAcceptProof: ByteArray?,
-        shieldedAddress: ByteArray?,
         signerHandle: Long,
     ): Long
 
     /**
      * Accept the incoming contact request [requestHandle] with a private
      * reply, paid from [account]'s shielded notes. Handles as for
-     * [sendPrivateContactRequest]. Returns the `EstablishedContact` handle
-     * (destroy via [TokensNative.establishedContactDestroy]).
+     * [sendPrivateContactRequest], and the wallet derives the Orchard
+     * address the reply carries the same way. Returns the
+     * `EstablishedContact` handle (destroy via
+     * [TokensNative.establishedContactDestroy]).
      * ← Swift `PlatformWalletManager.acceptPrivateContactRequest`.
      */
     @Suppress("LongParameterList")
@@ -324,7 +438,6 @@ internal object DashpayNative {
         resolverHandle: Long,
         account: Int,
         requestHandle: Long,
-        shieldedAddress: ByteArray?,
         signerHandle: Long,
     ): Long
 
@@ -401,7 +514,6 @@ internal object DashpayNative {
         resolverHandle: Long,
         account: Int,
         requestHandle: Long,
-        shieldedAddress: ByteArray?,
         signerHandle: Long,
     ): Long
 }

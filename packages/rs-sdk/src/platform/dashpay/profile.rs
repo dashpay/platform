@@ -8,13 +8,21 @@ use crate::platform::documents::document_query::DocumentQuery;
 use crate::platform::documents::transitions::{
     DocumentCreateTransitionBuilder, DocumentReplaceTransitionBuilder,
 };
-use crate::platform::transition::broadcast::BroadcastStateTransition;
-use crate::platform::transition::waitable::wait_for_document_and_owner_balance_with_metadata;
+use crate::platform::transition::broadcast::TypedWaitResult;
+use crate::platform::transition::broadcast_request::TransitionSubmission;
 use crate::platform::FetchMany;
 use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::ResponseMetadata;
+use dpp::consensus::basic::BasicError;
+use dpp::consensus::ConsensusError;
+use dpp::dashcore::key::rand::rngs::StdRng;
+use dpp::dashcore::key::rand::{Rng, SeedableRng};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
+use dpp::data_contract::document_type::property_constraints::{
+    DocumentSystemValues, StoredVersion,
+};
+use dpp::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
 use dpp::data_contract::DataContract;
 use dpp::document::{Document, DocumentV0, DocumentV0Getters, INITIAL_REVISION};
 use dpp::fee::Credits;
@@ -22,9 +30,11 @@ use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::platform_value::{platform_value, Value};
 use dpp::prelude::Identifier;
-use dpp::secp256k1::rand::rngs::StdRng;
-use dpp::secp256k1::rand::{Rng, SeedableRng};
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::StateTransition;
+use dpp::validation::SimpleConsensusValidationResult;
+use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 use drive::query::{OrderClause, WhereClause, WhereOperator};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -35,13 +45,16 @@ const PROFILE_DOCUMENT_TYPE: &str = "profile";
 /// cardinality cap, which is also the document-query limit.
 pub(crate) const MAX_PROFILE_OWNERS_PER_QUERY: usize = 100;
 
-/// The profile fields a caller sets. `None` leaves the field alone on
-/// [`Sdk::update_profile`] and omits it on [`Sdk::create_profile`].
+/// The profile fields a caller sets. `None` (or [`PaymentAddressUpdate::Keep`])
+/// leaves the field alone on [`Sdk::update_profile`] and omits it on
+/// [`Sdk::create_profile`].
 ///
 /// `avatar_hash` and `avatar_fingerprint` are computed by the caller from the
 /// avatar image bytes. An update that changes `avatar_url` must set both hashes
-/// with it, and an update sets the two hashes together. A field cannot be
-/// cleared.
+/// with it, and an update sets the two hashes together. Only the payment
+/// addresses can be cleared, through [`PaymentAddressUpdate::Remove`]. Address
+/// bytes are sent as given; Platform enforces their length, and decoding them
+/// (a transparent address type, an Orchard address) is the caller's check.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProfileFields {
     /// Display name (1 to 25 chars per DIP-15)
@@ -54,6 +67,30 @@ pub struct ProfileFields {
     pub avatar_hash: Option<[u8; 32]>,
     /// dHash perceptual fingerprint of the avatar image
     pub avatar_fingerprint: Option<[u8; 8]>,
+    /// `corePaymentAddress`: version byte and HASH160
+    pub core_payment_address: PaymentAddressUpdate,
+    /// `platformPaymentAddress`: version byte and HASH160. From DashPay v4
+    /// (protocol version 16) a profile may keep or remove the one it holds,
+    /// and none can be set or changed.
+    pub platform_payment_address: PaymentAddressUpdate,
+    /// `shieldedAddress`: raw 43-byte Orchard address
+    pub shielded_address: PaymentAddressUpdate,
+    /// `postQuantumPlatformPaymentAddress`, which DashPay v4 adds (protocol
+    /// version 16): type byte (2 P2PQKH, 3 P2PQSH) and the 32-byte hash
+    pub post_quantum_platform_payment_address: PaymentAddressUpdate,
+}
+
+/// A change to one profile payment address. The default leaves a published
+/// address alone, so omitting the field never removes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum PaymentAddressUpdate {
+    /// Leave the address as it is
+    #[default]
+    Keep,
+    /// Publish these address bytes
+    Set(Vec<u8>),
+    /// Remove the published address
+    Remove,
 }
 
 impl ProfileFields {
@@ -77,6 +114,25 @@ impl ProfileFields {
                 "avatarFingerprint".to_string(),
                 Value::Bytes(fingerprint.to_vec()),
             );
+        }
+        for (field, update) in [
+            ("corePaymentAddress", self.core_payment_address),
+            ("platformPaymentAddress", self.platform_payment_address),
+            ("shieldedAddress", self.shielded_address),
+            (
+                "postQuantumPlatformPaymentAddress",
+                self.post_quantum_platform_payment_address,
+            ),
+        ] {
+            match update {
+                PaymentAddressUpdate::Keep => {}
+                PaymentAddressUpdate::Set(bytes) => {
+                    properties.insert(field.to_string(), Value::Bytes(bytes));
+                }
+                PaymentAddressUpdate::Remove => {
+                    properties.remove(field);
+                }
+            }
         }
         properties
     }
@@ -110,6 +166,11 @@ impl Sdk {
     ///
     /// `signing_key` must be a HIGH or CRITICAL authentication key of the
     /// owner. Returns the document as confirmed by Platform.
+    ///
+    /// A profile that breaks a `propertyConstraints` rule of `dashpay_contract`
+    /// is refused before anything is signed, with the error Platform would
+    /// give. Pass the contract of the connected network: a rule of a newer
+    /// contract refuses what an older network still takes.
     pub async fn create_profile<S: Signer<IdentityPublicKey>>(
         &self,
         dashpay_contract: &Arc<DataContract>,
@@ -118,7 +179,7 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<Document, Error> {
-        self.create_profile_with_owner_balance_and_metadata(
+        self.create_profile_with_wait_result(
             dashpay_contract,
             owner_id,
             fields,
@@ -126,7 +187,7 @@ impl Sdk {
             signer,
         )
         .await
-        .map(|(document, _owner_balance, _metadata)| document)
+        .map(|waited| waited.value)
     }
 
     /// [`Self::create_profile`] that also returns the owner's credit balance
@@ -141,8 +202,37 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
+        self.create_profile_with_wait_result(
+            dashpay_contract,
+            owner_id,
+            fields,
+            signing_key,
+            signer,
+        )
+        .await
+        .map(|waited| (waited.value, waited.owner_balance, waited.metadata))
+    }
+
+    /// [`Self::create_profile`] that returns the confirmed document with what its wait
+    /// established: the guarantee, the owner's balance, the metadata, the receipt and the state
+    /// before the transition's block. The `_with_owner_balance_and_metadata` form shares it.
+    pub async fn create_profile_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        dashpay_contract: &Arc<DataContract>,
+        owner_id: Identifier,
+        fields: ProfileFields,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<Document>, Error> {
         self.ensure_dashpay_contract(dashpay_contract)?;
         let properties = sanitized_properties(dashpay_contract, fields.overlay(BTreeMap::new()))?;
+        let verdict = contract_verdict(
+            dashpay_contract,
+            &properties,
+            StoredVersion::Absent,
+            self.version(),
+        )?;
+        refuse_a_broken_rule(verdict.as_ref())?;
 
         let entropy: [u8; 32] = StdRng::from_os_rng().random();
         let id = Document::generate_document_id_v0(
@@ -173,6 +263,12 @@ impl Sdk {
     /// unchanged `avatar_url` may be sent without hashes, which keeps the
     /// existing ones.
     ///
+    /// A replacement that breaks a `propertyConstraints` rule of
+    /// `dashpay_contract` is refused before anything is signed, with the error
+    /// Platform would give; a rule that reads the stored profile is judged
+    /// against the one just read. Pass the contract of the connected network:
+    /// a rule of a newer contract refuses what an older network still takes.
+    ///
     /// `signing_key` must be a HIGH or CRITICAL authentication key of the
     /// owner. Returns the merged document as confirmed by Platform. Fails if
     /// the owner has no profile.
@@ -184,7 +280,7 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<Document, Error> {
-        self.update_profile_with_owner_balance_and_metadata(
+        self.update_profile_with_wait_result(
             dashpay_contract,
             owner_id,
             fields,
@@ -192,7 +288,7 @@ impl Sdk {
             signer,
         )
         .await
-        .map(|(document, _owner_balance, _metadata)| document)
+        .map(|waited| waited.value)
     }
 
     /// [`Self::update_profile`] that also returns the owner's credit balance
@@ -207,6 +303,28 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
+        self.update_profile_with_wait_result(
+            dashpay_contract,
+            owner_id,
+            fields,
+            signing_key,
+            signer,
+        )
+        .await
+        .map(|waited| (waited.value, waited.owner_balance, waited.metadata))
+    }
+
+    /// [`Self::update_profile`] that returns the confirmed document with what its wait
+    /// established: the guarantee, the owner's balance, the metadata, the receipt and the state
+    /// before the transition's block. The `_with_owner_balance_and_metadata` form shares it.
+    pub async fn update_profile_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        dashpay_contract: &Arc<DataContract>,
+        owner_id: Identifier,
+        fields: ProfileFields,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<Document>, Error> {
         let existing = self
             .get_profiles(dashpay_contract, &[owner_id])
             .await?
@@ -218,7 +336,7 @@ impl Sdk {
         let builder = DocumentReplaceTransitionBuilder::new(
             Arc::clone(dashpay_contract),
             PROFILE_DOCUMENT_TYPE.to_string(),
-            replacement_document(&existing, fields, dashpay_contract)?,
+            replacement_document(&existing, fields, dashpay_contract, self.version())?,
         );
         let state_transition = builder
             .sign(self, signing_key, signer, self.version())
@@ -226,16 +344,24 @@ impl Sdk {
         self.put_profile_write(state_transition).await
     }
 
-    /// Broadcast a signed profile write and wait for its proof: the profile
-    /// document it wrote, the owner's balance the proof carries and the
-    /// proof's verified metadata. The DashPay `profile` type keeps a row (it
-    /// is not indexOnly), so the proof must show that this write executed.
+    /// Broadcast a signed profile write and wait for its proof: the profile document it wrote, with
+    /// the owner's balance the proof carries, the proof's verified metadata and the rest of what
+    /// the wait established. The DashPay `profile` type keeps a row (it is not indexOnly), so the
+    /// proof must show that this write executed.
     async fn put_profile_write(
         &self,
         state_transition: StateTransition,
-    ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
-        state_transition.broadcast(self, None).await?;
-        wait_for_document_and_owner_balance_with_metadata(self, state_transition, None, true).await
+    ) -> Result<TypedWaitResult<Document>, Error> {
+        let (submission, broadcast) =
+            TransitionSubmission::submit(&state_transition, self, None).await?;
+        broadcast?;
+        submission
+            .wait_for_document_with_wait_result(
+                self,
+                None,
+                StateTransitionProofGuarantee::ExecutionProved,
+            )
+            .await
     }
 
     async fn fetch_profile_documents(
@@ -282,10 +408,16 @@ fn ensure_unique_owners(owner_ids: &[Identifier]) -> Result<(), Error> {
 /// the stored avatar fills the gap, and that would leave a hash of a different
 /// image under the avatar: one of the two hashes alone, and a changed
 /// `avatar_url` without both.
+///
+/// Also refuses an update the contract's `minProperties` bound rejects: one
+/// that removes the profile's last property (for example the only payment
+/// address of a profile that has nothing else). And refuses one that breaks a
+/// `propertyConstraints` rule of the contract ([`refuse_a_broken_rule`]).
 fn replacement_document(
     existing: &Document,
     fields: ProfileFields,
     dashpay_contract: &DataContract,
+    platform_version: &PlatformVersion,
 ) -> Result<Document, Error> {
     if fields.avatar_hash.is_some() != fields.avatar_fingerprint.is_some() {
         return Err(Error::Generic(
@@ -308,6 +440,29 @@ fn replacement_document(
         dashpay_contract,
         fields.overlay(existing.properties().clone()),
     )?;
+    // An update can remove the profile's last property, which the profile
+    // schema may not allow. Whether it does is the contract's to say, so the
+    // verdict comes from dpp's check of the merged properties against the
+    // contract given; only its message is replaced here, before anything is
+    // signed, with what to do instead. A broken rule is refused with the
+    // error itself. Every other verdict is left to Platform, as before.
+    let verdict = contract_verdict(
+        dashpay_contract,
+        &properties,
+        StoredVersion::of_document(existing),
+        platform_version,
+    )?;
+    if verdict
+        .as_ref()
+        .is_some_and(|verdict| verdict.errors.iter().any(is_too_few_properties))
+    {
+        return Err(Error::Generic(
+            "this update would remove the profile's last field, and a profile needs at least \
+             one; set another field in the same update"
+                .to_string(),
+        ));
+    }
+    refuse_a_broken_rule(verdict.as_ref())?;
     let revision = existing.revision().unwrap_or(INITIAL_REVISION) + 1;
     Ok(profile_document(
         existing.id(),
@@ -315,6 +470,79 @@ fn replacement_document(
         properties,
         Some(revision),
     ))
+}
+
+/// dpp's verdict on the `properties` of a profile written under
+/// `dashpay_contract`, `None` where it gives none ([`local_verdict`]).
+/// `stored` is the version of the profile the write replaces, which a rule
+/// reading it (`$old.`) is judged against: absent for a create.
+fn contract_verdict(
+    dashpay_contract: &DataContract,
+    properties: &BTreeMap<String, Value>,
+    stored: StoredVersion,
+    platform_version: &PlatformVersion,
+) -> Result<Option<SimpleConsensusValidationResult>, Error> {
+    local_verdict(dashpay_contract.validate_document_properties(
+        PROFILE_DOCUMENT_TYPE,
+        Value::from(properties.clone()),
+        &DocumentSystemValues {
+            stored: Some(stored),
+            ..Default::default()
+        },
+        platform_version,
+    ))
+}
+
+/// Refuse a profile write that breaks a `propertyConstraints` rule of its
+/// contract, with the consensus error Platform would refuse it with, before
+/// anything is signed. From DashPay v4 this is how an owner is told that a
+/// `platformPaymentAddress` cannot be set or changed (the rule
+/// `platformPaymentAddressKept`): which writes a contract takes is the
+/// contract's to say, so nothing here names a property or a rule.
+///
+/// The verdict holds the one refusal Platform would give, in Platform's
+/// order, where a schema error comes before a broken rule. A profile with
+/// both is therefore not refused here: its schema error is left to Platform
+/// with every other, and Platform refuses the write for that.
+fn refuse_a_broken_rule(verdict: Option<&SimpleConsensusValidationResult>) -> Result<(), Error> {
+    let broken = verdict.and_then(|verdict| {
+        verdict.errors.iter().find(|error| {
+            matches!(
+                error,
+                ConsensusError::BasicError(BasicError::DocumentPropertyConstraintViolatedError(_))
+            )
+        })
+    });
+    match broken {
+        Some(error) => Err(error.clone().into()),
+        None => Ok(()),
+    }
+}
+
+/// dpp's verdict on a document, `None` where it gives none: at protocol
+/// versions 1 to 14 a build of dpp without the schema checks of those
+/// versions, as this SDK builds it
+/// (`dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION`), refuses the check as not
+/// supported. The update then goes on as built, and the verdict is left to
+/// Platform with every other.
+fn local_verdict(
+    checked: Result<SimpleConsensusValidationResult, ProtocolError>,
+) -> Result<Option<SimpleConsensusValidationResult>, Error> {
+    match checked {
+        Ok(verdict) => Ok(Some(verdict)),
+        Err(ProtocolError::NotSupported(_)) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Whether `error` is the schema's `minProperties` bound refusing a document
+/// with too few properties.
+fn is_too_few_properties(error: &ConsensusError) -> bool {
+    matches!(
+        error,
+        ConsensusError::BasicError(BasicError::JsonSchemaError(schema_error))
+            if schema_error.keyword() == "minProperties"
+    )
 }
 
 /// Normalize `properties` to the representations the profile schema expects.
@@ -372,8 +600,9 @@ fn profiles_query(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+    use dpp::data_contract::schema::DataContractSchemaMethodsV0;
     use dpp::system_data_contracts::load_system_data_contract;
-    use dpp::version::PlatformVersion;
 
     fn avatar_fields() -> ProfileFields {
         ProfileFields {
@@ -395,6 +624,16 @@ mod tests {
 
     fn text<'a>(properties: &'a BTreeMap<String, Value>, key: &str) -> Option<&'a str> {
         properties.get(key).and_then(|v| v.as_str())
+    }
+
+    /// A stored profile whose only property is a shielded payment address.
+    fn address_only_profile() -> Document {
+        profile_document(
+            Identifier::new([0xD1; 32]),
+            Identifier::new([0x0E; 32]),
+            BTreeMap::from([("shieldedAddress".to_string(), Value::Bytes(vec![3; 43]))]),
+            Some(1),
+        )
     }
 
     fn dashpay_contract() -> DataContract {
@@ -422,7 +661,13 @@ mod tests {
             ..Default::default()
         };
 
-        let replacement = replacement_document(&existing, fields, &dashpay_contract()).unwrap();
+        let replacement = replacement_document(
+            &existing,
+            fields,
+            &dashpay_contract(),
+            PlatformVersion::latest(),
+        )
+        .unwrap();
 
         assert_eq!(replacement.id(), id);
         assert_eq!(replacement.owner_id(), owner);
@@ -435,6 +680,265 @@ mod tests {
         assert_eq!(
             merged.get("avatarFingerprint"),
             Some(&Value::Bytes(vec![1, 2, 3, 4, 5, 6, 7, 8]))
+        );
+    }
+
+    /// Each payment address is kept, replaced or removed on its own, and an
+    /// update that names none of them keeps all three.
+    #[test]
+    fn should_keep_replace_and_remove_payment_addresses_independently() {
+        let (id, owner) = (Identifier::new([0xD2; 32]), Identifier::new([0x0F; 32]));
+        let contract = dashpay_contract();
+        let original = ProfileFields {
+            display_name: Some("Alice".into()),
+            core_payment_address: PaymentAddressUpdate::Set(vec![0; 21]),
+            platform_payment_address: PaymentAddressUpdate::Set(vec![1; 21]),
+            shielded_address: PaymentAddressUpdate::Set(vec![2; 43]),
+            ..Default::default()
+        }
+        .overlay(BTreeMap::new());
+        let existing = profile_document(id, owner, original.clone(), Some(1));
+
+        let renamed = ProfileFields {
+            display_name: Some("Alice II".into()),
+            ..Default::default()
+        };
+        let renamed =
+            replacement_document(&existing, renamed, &contract, PlatformVersion::latest()).unwrap();
+        for field in [
+            "corePaymentAddress",
+            "platformPaymentAddress",
+            "shieldedAddress",
+        ] {
+            assert_eq!(
+                renamed.properties().get(field).map(Value::to_bytes),
+                original.get(field).map(Value::to_bytes),
+                "{field}"
+            );
+        }
+
+        let changed = ProfileFields {
+            shielded_address: PaymentAddressUpdate::Set(vec![3; 43]),
+            core_payment_address: PaymentAddressUpdate::Remove,
+            ..Default::default()
+        };
+        let changed =
+            replacement_document(&renamed, changed, &contract, PlatformVersion::latest()).unwrap();
+        let merged = changed.properties();
+        assert!(!merged.contains_key("corePaymentAddress"));
+        assert_eq!(
+            merged.get("platformPaymentAddress").map(Value::to_bytes),
+            Some(Ok(vec![1; 21]))
+        );
+        assert_eq!(
+            merged.get("shieldedAddress").map(Value::to_bytes),
+            Some(Ok(vec![3; 43]))
+        );
+        assert_eq!(text(merged, "displayName"), Some("Alice II"));
+    }
+
+    /// Removing an address on create just leaves it out.
+    #[test]
+    fn should_omit_a_removed_payment_address_on_create() {
+        let fields = ProfileFields {
+            display_name: Some("Alice".into()),
+            shielded_address: PaymentAddressUpdate::Remove,
+            ..Default::default()
+        };
+        let properties = fields.overlay(BTreeMap::new());
+        assert_eq!(properties.len(), 1);
+        assert_eq!(text(&properties, "displayName"), Some("Alice"));
+    }
+
+    /// The name of the `propertyConstraints` rule `refused` was refused for.
+    fn broken_rule(refused: Result<Document, Error>) -> String {
+        match refused {
+            Err(Error::Protocol(ProtocolError::ConsensusError(error))) => match *error {
+                ConsensusError::BasicError(
+                    BasicError::DocumentPropertyConstraintViolatedError(error),
+                ) => error.constraint().to_string(),
+                other => panic!("expected a broken rule, got {other:?}"),
+            },
+            other => panic!("expected a broken rule, got {other:?}"),
+        }
+    }
+
+    /// From DashPay v4 a profile keeps the `platformPaymentAddress` it holds
+    /// or removes it, and publishes a post-quantum address in its own
+    /// property. A replacement the contract's rules refuse is refused here,
+    /// before anything is signed, with the error Platform would give.
+    #[test]
+    fn should_refuse_a_replacement_that_sets_or_changes_the_old_platform_address() {
+        let contract = dashpay_contract();
+        let existing = profile_document(
+            Identifier::new([0xD3; 32]),
+            Identifier::new([0x10; 32]),
+            BTreeMap::from([
+                ("displayName".to_string(), Value::Text("Alice".into())),
+                (
+                    "platformPaymentAddress".to_string(),
+                    Value::Bytes(vec![1; 21]),
+                ),
+            ]),
+            Some(1),
+        );
+        let replace = |existing: &Document, fields: ProfileFields| {
+            replacement_document(existing, fields, &contract, PlatformVersion::latest())
+        };
+        let post_quantum = [vec![2], vec![7; 32]].concat();
+
+        // Sent back as it is stored, alone or with another change, it stays.
+        for fields in [
+            ProfileFields {
+                display_name: Some("Alice II".into()),
+                ..Default::default()
+            },
+            ProfileFields {
+                platform_payment_address: PaymentAddressUpdate::Set(vec![1; 21]),
+                post_quantum_platform_payment_address: PaymentAddressUpdate::Set(
+                    post_quantum.clone(),
+                ),
+                ..Default::default()
+            },
+        ] {
+            let kept = replace(&existing, fields).expect("the stored address is kept");
+            assert_eq!(
+                kept.properties()
+                    .get("platformPaymentAddress")
+                    .map(Value::to_bytes),
+                Some(Ok(vec![1; 21]))
+            );
+        }
+
+        let changed = replace(
+            &existing,
+            ProfileFields {
+                platform_payment_address: PaymentAddressUpdate::Set(vec![0; 21]),
+                ..Default::default()
+            },
+        );
+        assert_eq!(broken_rule(changed), "platformPaymentAddressKept");
+
+        // Replaced by a post-quantum address, and then it cannot come back.
+        let replaced = replace(
+            &existing,
+            ProfileFields {
+                platform_payment_address: PaymentAddressUpdate::Remove,
+                post_quantum_platform_payment_address: PaymentAddressUpdate::Set(
+                    post_quantum.clone(),
+                ),
+                ..Default::default()
+            },
+        )
+        .expect("the old address gives way to a post-quantum one");
+        assert!(!replaced.properties().contains_key("platformPaymentAddress"));
+        assert_eq!(
+            replaced
+                .properties()
+                .get("postQuantumPlatformPaymentAddress")
+                .map(Value::to_bytes),
+            Some(Ok(post_quantum))
+        );
+        let put_back = replace(
+            &replaced,
+            ProfileFields {
+                platform_payment_address: PaymentAddressUpdate::Set(vec![1; 21]),
+                ..Default::default()
+            },
+        );
+        assert_eq!(broken_rule(put_back), "platformPaymentAddressKept");
+
+        // The new property takes the two post-quantum types alone.
+        let old_type = replace(
+            &replaced,
+            ProfileFields {
+                post_quantum_platform_payment_address: PaymentAddressUpdate::Set(vec![1; 33]),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            broken_rule(old_type),
+            "postQuantumPlatformPaymentAddressType"
+        );
+    }
+
+    /// A new profile has no stored version, so under DashPay v4 it cannot
+    /// carry a `platformPaymentAddress` at all.
+    #[test]
+    fn should_refuse_a_new_profile_that_sets_the_old_platform_address() {
+        let contract = dashpay_contract();
+        let judge = |fields: ProfileFields| {
+            let verdict = contract_verdict(
+                &contract,
+                &fields.overlay(BTreeMap::new()),
+                StoredVersion::Absent,
+                PlatformVersion::latest(),
+            )
+            .expect("the contract judges the profile");
+            refuse_a_broken_rule(verdict.as_ref())
+        };
+
+        let refused = judge(ProfileFields {
+            display_name: Some("Alice".into()),
+            platform_payment_address: PaymentAddressUpdate::Set(vec![1; 21]),
+            ..Default::default()
+        });
+        assert!(
+            matches!(
+                refused,
+                Err(Error::Protocol(ProtocolError::ConsensusError(ref error)))
+                    if error.to_string().contains("platformPaymentAddressKept")
+            ),
+            "{refused:?}"
+        );
+
+        judge(ProfileFields {
+            display_name: Some("Alice".into()),
+            post_quantum_platform_payment_address: PaymentAddressUpdate::Set(
+                [vec![3], vec![7; 32]].concat(),
+            ),
+            ..Default::default()
+        })
+        .expect("a post-quantum address is published");
+    }
+
+    /// The rule belongs to DashPay v4. Judged against the contract of a
+    /// network still at protocol version 15, an owner changes the
+    /// `platformPaymentAddress` as before.
+    #[test]
+    fn should_let_the_old_platform_address_change_under_the_contract_of_protocol_version_15() {
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
+        let contract = load_system_data_contract(
+            dpp::data_contracts::SystemDataContract::Dashpay,
+            platform_version,
+        )
+        .expect("DashPay system contract loads");
+        let existing = profile_document(
+            Identifier::new([0xD4; 32]),
+            Identifier::new([0x11; 32]),
+            BTreeMap::from([(
+                "platformPaymentAddress".to_string(),
+                Value::Bytes(vec![1; 21]),
+            )]),
+            Some(1),
+        );
+
+        let changed = replacement_document(
+            &existing,
+            ProfileFields {
+                platform_payment_address: PaymentAddressUpdate::Set(vec![0; 21]),
+                ..Default::default()
+            },
+            &contract,
+            platform_version,
+        )
+        .expect("protocol version 15 takes a changed address");
+        assert_eq!(
+            changed
+                .properties()
+                .get("platformPaymentAddress")
+                .map(Value::to_bytes),
+            Some(Ok(vec![0; 21]))
         );
     }
 
@@ -466,8 +970,14 @@ mod tests {
             existing_full(),
             Some(3),
         );
-        let replace =
-            |fields: ProfileFields| replacement_document(&existing, fields, &dashpay_contract());
+        let replace = |fields: ProfileFields| {
+            replacement_document(
+                &existing,
+                fields,
+                &dashpay_contract(),
+                PlatformVersion::latest(),
+            )
+        };
 
         for allowed in [
             avatar_fields(),
@@ -504,6 +1014,109 @@ mod tests {
         }
     }
 
+    /// A profile holding only a payment address cannot have it removed on
+    /// its own where the contract requires a property: the document would be
+    /// left without one. Removing it while setting another field is fine.
+    /// Checked on both protocol versions whose DashPay profile has payment
+    /// addresses: 14 reports the bound through the schema checks of protocol
+    /// versions 1 to 14 and the latest through the native one.
+    #[test]
+    fn should_refuse_an_update_that_removes_the_last_profile_field() {
+        for platform_version in [
+            PlatformVersion::get(14).expect("protocol version 14"),
+            PlatformVersion::latest(),
+        ] {
+            let contract = load_system_data_contract(
+                dpp::data_contracts::SystemDataContract::Dashpay,
+                platform_version,
+            )
+            .expect("DashPay system contract loads");
+            let existing = address_only_profile();
+            let replace = |fields: ProfileFields| {
+                replacement_document(&existing, fields, &contract, platform_version)
+            };
+
+            let refused = replace(ProfileFields {
+                shielded_address: PaymentAddressUpdate::Remove,
+                ..Default::default()
+            });
+            assert!(
+                matches!(
+                    refused,
+                    Err(Error::Generic(ref message)) if message.contains("last field")
+                ),
+                "protocol version {}: {refused:?}",
+                platform_version.protocol_version
+            );
+
+            let replaced = replace(ProfileFields {
+                display_name: Some("Alice".into()),
+                shielded_address: PaymentAddressUpdate::Remove,
+                ..Default::default()
+            })
+            .expect("another field keeps the profile non-empty");
+            assert_eq!(replaced.properties().len(), 1);
+            assert_eq!(text(replaced.properties(), "displayName"), Some("Alice"));
+        }
+    }
+
+    /// Where dpp gives no verdict on a document (protocol versions 1 to 14,
+    /// in the build of dpp the SDK ships with), an update is not held up: it
+    /// has no local verdict and is left to Platform. Any other error of the
+    /// check still stops it.
+    #[test]
+    fn should_leave_an_update_to_platform_where_dpp_gives_no_verdict() {
+        let unjudged = local_verdict(Err(ProtocolError::NotSupported("not built in".to_string())));
+        assert!(matches!(unjudged, Ok(None)), "{unjudged:?}");
+
+        let judged = local_verdict(Ok(SimpleConsensusValidationResult::new()));
+        assert!(
+            matches!(judged, Ok(Some(ref verdict)) if verdict.is_valid()),
+            "{judged:?}"
+        );
+
+        let failed = local_verdict(Err(ProtocolError::Generic("another error".to_string())));
+        assert!(matches!(failed, Err(Error::Protocol(_))), "{failed:?}");
+    }
+
+    /// The refusal is the contract's verdict, not the SDK's: under a profile
+    /// schema without the `minProperties` bound, removing the last field
+    /// gives an empty replacement.
+    #[test]
+    fn should_allow_removing_the_last_profile_field_when_the_contract_permits_it() {
+        let platform_version = PlatformVersion::latest();
+        let mut contract = dashpay_contract();
+        let mut schema = contract
+            .document_type_for_name(PROFILE_DOCUMENT_TYPE)
+            .expect("the profile type")
+            .schema()
+            .clone();
+        schema
+            .remove("minProperties")
+            .expect("the profile schema bounds its property count");
+        contract
+            .set_document_schema(
+                PROFILE_DOCUMENT_TYPE,
+                schema,
+                true,
+                &mut vec![],
+                platform_version,
+            )
+            .expect("the schema without the bound is valid");
+
+        let replaced = replacement_document(
+            &address_only_profile(),
+            ProfileFields {
+                shielded_address: PaymentAddressUpdate::Remove,
+                ..Default::default()
+            },
+            &contract,
+            platform_version,
+        )
+        .expect("the contract permits an empty profile");
+        assert!(replaced.properties().is_empty());
+    }
+
     /// A changed avatar URL must not keep the old hashes under it, but the
     /// unchanged URL the app resends on a text-only edit keeps its hashes.
     #[test]
@@ -514,8 +1127,14 @@ mod tests {
             existing_full(),
             Some(3),
         );
-        let replace =
-            |fields: ProfileFields| replacement_document(&existing, fields, &dashpay_contract());
+        let replace = |fields: ProfileFields| {
+            replacement_document(
+                &existing,
+                fields,
+                &dashpay_contract(),
+                PlatformVersion::latest(),
+            )
+        };
         let new_url = Some("https://x/b.png".to_string());
 
         assert!(matches!(

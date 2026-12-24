@@ -1,5 +1,7 @@
 /// The estimated costs for a contract insert
 mod add_estimation_costs_for_contract_insertion;
+/// The estimated fee of fetching a stored contract of the most it takes
+mod estimated_contract_fetch_cost;
 
 use crate::drive::document::ranked_index_tree_type::{
     non_indexed_mirror_tree_type, ranked_axes_for_index_level_info, ranked_property_name_tree_type,
@@ -95,6 +97,9 @@ impl TreeTypeWeights {
                 provable_count_trees_weight: self.provable_count,
                 provable_count_sum_trees_weight: self.provable_count_sum,
                 provable_count_provable_sum_trees_weight: self.provable_count_provable_sum,
+                provable_count_provable_big_sum_trees_weight: 0,
+                count_big_sum_trees_weight: 0,
+                provable_big_sum_trees_weight: 0,
             }
         }
     }

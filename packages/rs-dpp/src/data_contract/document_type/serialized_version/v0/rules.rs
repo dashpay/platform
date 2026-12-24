@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// [`PropertyConstraint`].
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
-pub(super) enum StoredRule {
+pub(in crate::data_contract::document_type::serialized_version) enum StoredRule {
     Compare {
         comparison: StoredComparison,
         left: StoredExpression,
@@ -82,7 +82,7 @@ pub(super) enum StoredRule {
 
 /// [`ConstraintExpression`].
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
-pub(super) enum StoredExpression {
+pub(in crate::data_contract::document_type::serialized_version) enum StoredExpression {
     Value(i128),
     Property {
         path: String,
@@ -112,7 +112,7 @@ pub(super) enum StoredExpression {
 
 /// [`ConstraintComparison`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
-pub(super) enum StoredComparison {
+pub(in crate::data_contract::document_type::serialized_version) enum StoredComparison {
     Equal,
     NotEqual,
     LessThan,
@@ -123,7 +123,7 @@ pub(super) enum StoredComparison {
 
 /// [`SizeMeasure`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
-pub(super) enum StoredSizeMeasure {
+pub(in crate::data_contract::document_type::serialized_version) enum StoredSizeMeasure {
     Length,
     ByteLength,
     Count,
@@ -131,21 +131,21 @@ pub(super) enum StoredSizeMeasure {
 
 /// [`SystemRead`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
-pub(super) struct StoredSystemRead {
+pub(in crate::data_contract::document_type::serialized_version) struct StoredSystemRead {
     value: StoredSystemValue,
     stored: bool,
 }
 
 /// [`SystemValue`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
-pub(super) enum StoredSystemValue {
+pub(in crate::data_contract::document_type::serialized_version) enum StoredSystemValue {
     Property(SystemProperty),
     Revision,
 }
 
 /// [`AggregateRead`].
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
-pub(super) struct StoredAggregateRead {
+pub(in crate::data_contract::document_type::serialized_version) struct StoredAggregateRead {
     kind: StoredAggregateKind,
     document_type: String,
     filter: BTreeMap<String, StoredAggregateBinding>,
@@ -154,14 +154,14 @@ pub(super) struct StoredAggregateRead {
 
 /// [`AggregateKind`].
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
-pub(super) enum StoredAggregateKind {
+pub(in crate::data_contract::document_type::serialized_version) enum StoredAggregateKind {
     Count,
     Sum { property: String },
 }
 
 /// [`AggregateBinding`].
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
-pub(super) enum StoredAggregateBinding {
+pub(in crate::data_contract::document_type::serialized_version) enum StoredAggregateBinding {
     Property {
         path: String,
         kind: Option<StoredEqualityKind>,
@@ -170,11 +170,17 @@ pub(super) enum StoredAggregateBinding {
     Id,
     Integer(i128),
     Constant(String),
+    /// Appended for `parse_property_constraints` 1 (protocol version 15); the
+    /// variants keep their order, which is their stored tag.
+    Elements {
+        path: String,
+        kind: Option<StoredEqualityKind>,
+    },
 }
 
 /// [`EqualityKind`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
-pub(super) enum StoredEqualityKind {
+pub(in crate::data_contract::document_type::serialized_version) enum StoredEqualityKind {
     Text,
     Identifier,
     Bytes,
@@ -182,35 +188,35 @@ pub(super) enum StoredEqualityKind {
 
 /// [`TextProperty`].
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
-pub(super) struct StoredTextProperty {
+pub(in crate::data_contract::document_type::serialized_version) struct StoredTextProperty {
     path: String,
     if_absent: Option<String>,
 }
 
 /// [`AffixPosition`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
-pub(super) enum StoredAffixPosition {
+pub(in crate::data_contract::document_type::serialized_version) enum StoredAffixPosition {
     Start,
     End,
 }
 
 /// [`TextOperand`].
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
-pub(super) enum StoredTextOperand {
+pub(in crate::data_contract::document_type::serialized_version) enum StoredTextOperand {
     Constant(String),
     Property(StoredTextProperty),
 }
 
 /// [`BytesOperand`].
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
-pub(super) enum StoredBytesOperand {
+pub(in crate::data_contract::document_type::serialized_version) enum StoredBytesOperand {
     Constant(Vec<u8>),
     Property(String),
 }
 
 /// [`ContainsNeedle`].
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode, DecodeUntrusted)]
-pub(super) enum StoredContainsNeedle {
+pub(in crate::data_contract::document_type::serialized_version) enum StoredContainsNeedle {
     Integer(StoredExpression),
     TextConstant(String),
     TextProperty(StoredTextProperty),
@@ -706,11 +712,7 @@ impl From<&AggregateRead> for StoredAggregateRead {
                             AggregateBinding::Property { path, kind } => {
                                 StoredAggregateBinding::Property {
                                     path: path.clone(),
-                                    kind: kind.map(|kind| match kind {
-                                        EqualityKind::Text => StoredEqualityKind::Text,
-                                        EqualityKind::Identifier => StoredEqualityKind::Identifier,
-                                        EqualityKind::Bytes => StoredEqualityKind::Bytes,
-                                    }),
+                                    kind: kind.map(stored_equality_kind),
                                 }
                             }
                             AggregateBinding::Owner => StoredAggregateBinding::Owner,
@@ -721,12 +723,36 @@ impl From<&AggregateRead> for StoredAggregateRead {
                             AggregateBinding::Constant(text) => {
                                 StoredAggregateBinding::Constant(text.clone())
                             }
+                            AggregateBinding::Elements { path, kind } => {
+                                StoredAggregateBinding::Elements {
+                                    path: path.clone(),
+                                    kind: kind.map(stored_equality_kind),
+                                }
+                            }
                         },
                     )
                 })
                 .collect(),
             of_own_type: *of_own_type,
         }
+    }
+}
+
+/// How an [`EqualityKind`] is stored.
+fn stored_equality_kind(kind: EqualityKind) -> StoredEqualityKind {
+    match kind {
+        EqualityKind::Text => StoredEqualityKind::Text,
+        EqualityKind::Identifier => StoredEqualityKind::Identifier,
+        EqualityKind::Bytes => StoredEqualityKind::Bytes,
+    }
+}
+
+/// The [`EqualityKind`] a stored one is.
+fn equality_kind(kind: StoredEqualityKind) -> EqualityKind {
+    match kind {
+        StoredEqualityKind::Text => EqualityKind::Text,
+        StoredEqualityKind::Identifier => EqualityKind::Identifier,
+        StoredEqualityKind::Bytes => EqualityKind::Bytes,
     }
 }
 
@@ -753,11 +779,7 @@ impl From<StoredAggregateRead> for AggregateRead {
                             StoredAggregateBinding::Property { path, kind } => {
                                 AggregateBinding::Property {
                                     path,
-                                    kind: kind.map(|kind| match kind {
-                                        StoredEqualityKind::Text => EqualityKind::Text,
-                                        StoredEqualityKind::Identifier => EqualityKind::Identifier,
-                                        StoredEqualityKind::Bytes => EqualityKind::Bytes,
-                                    }),
+                                    kind: kind.map(equality_kind),
                                 }
                             }
                             StoredAggregateBinding::Owner => AggregateBinding::Owner,
@@ -767,6 +789,12 @@ impl From<StoredAggregateRead> for AggregateRead {
                             }
                             StoredAggregateBinding::Constant(text) => {
                                 AggregateBinding::Constant(text)
+                            }
+                            StoredAggregateBinding::Elements { path, kind } => {
+                                AggregateBinding::Elements {
+                                    path,
+                                    kind: kind.map(equality_kind),
+                                }
                             }
                         },
                     )

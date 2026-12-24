@@ -47,6 +47,8 @@
 //!
 //! Unknown `$formatVersion` values yield an `UnknownVersionMismatch` error.
 //!
+#[cfg(feature = "state-transitions")]
+use self::v1::TokenPaymentInfoV1SplitContent;
 use crate::balances::credits::TokenAmount;
 use crate::data_contract::TokenContractPosition;
 #[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]
@@ -62,6 +64,8 @@ use crate::tokens::token_payment_info::v1::{TokenPaymentInfoV1, TokenShieldedPay
 use crate::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::{Display, From};
+#[cfg(feature = "state-transitions")]
+use platform_serialization_derive::PlatformSplitContent;
 use platform_serialization_derive::{
     PlatformDeserializeTrusted, PlatformDeserializeUntrusted, PlatformSerialize,
 };
@@ -104,9 +108,15 @@ pub mod v1;
 /// `is_valid_for_required_cost()`.
 ///
 /// See [`v0::TokenPaymentInfoV0`] for the current set of fields and semantics.
+#[cfg_attr(
+    feature = "state-transitions",
+    derive(PlatformSplitContent),
+    platform_split(embedded)
+)]
 pub enum TokenPaymentInfo {
     #[display("V0({})", "_0")]
     #[cfg_attr(feature = "serde-conversion", serde(rename = "0"))]
+    #[cfg_attr(feature = "state-transitions", platform_split(whole))]
     V0(TokenPaymentInfoV0),
     /// `V0` plus a shielded payment: the token cost is paid out of the token's shielded pool.
     #[display("V1({})", "_0")]
@@ -121,6 +131,27 @@ impl JsonConvertible for TokenPaymentInfo {}
 impl ValueConvertible for TokenPaymentInfo {}
 
 impl TokenPaymentInfoMethodsV0 for TokenPaymentInfo {}
+
+impl TokenPaymentInfo {
+    /// The token, as the contract issuing it and its position there, that this payment moves out
+    /// of the signer's balance when another contract than `data_contract_id`, the document's,
+    /// issues it.
+    ///
+    /// `None` for a payment in a token of the document's own contract, even one naming that
+    /// contract, and for one out of a token's shielded pool: the spend bundle authorizes that
+    /// one, and no identity's balance pays it.
+    pub fn external_token_payment(
+        &self,
+        data_contract_id: Identifier,
+    ) -> Option<(Identifier, TokenContractPosition)> {
+        if self.shielded_payment().is_some() {
+            return None;
+        }
+        self.payment_token_contract_id()
+            .filter(|contract_id| *contract_id != data_contract_id)
+            .map(|contract_id| (contract_id, self.token_contract_position()))
+    }
+}
 
 impl TokenPaymentInfoAccessorsV1 for TokenPaymentInfo {
     fn shielded_payment(&self) -> Option<&TokenShieldedPayment> {

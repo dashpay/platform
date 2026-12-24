@@ -1,16 +1,62 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::engine::consensus_params_update::v0::consensus_params_update_v0;
+use crate::execution::types::block_execution_context::v0::BlockExecutionContextV0Getters;
+use crate::execution::types::block_execution_context::BlockExecutionContext;
 use crate::platform_types::epoch_info::EpochInfo;
+use crate::platform_types::platform::Platform;
 use dpp::dashcore::Network;
 use dpp::version::PlatformVersion;
+use drive::grovedb::Transaction;
 use tenderdash_abci::proto::types::ConsensusParams;
 
 mod v0;
 mod v1;
 mod v2;
+mod v3;
 
-pub(crate) fn consensus_params_update(
+pub(crate) use v3::activation_consensus_params;
+
+impl<C> Platform<C> {
+    /// Determine the wire update and stage its effective snapshot on this proposal.
+    ///
+    /// # Parameters
+    /// The starting version belongs to the committed state. The proposal context,
+    /// transaction and selected version belong to the block being executed.
+    ///
+    /// # Returns
+    /// The partial or complete update for Tenderdash, or no change.
+    pub(crate) fn consensus_params_update(
+        &self,
+        original_platform_version: &PlatformVersion,
+        context: &mut BlockExecutionContext,
+        transaction: &Transaction,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<ConsensusParams>, Error> {
+        match platform_version
+            .drive_abci
+            .methods
+            .engine
+            .consensus_params_update
+        {
+            3 => self.consensus_params_update_v3(
+                original_platform_version,
+                context,
+                transaction,
+                platform_version,
+            ),
+            _ => legacy_consensus_params_update(
+                self.config.network,
+                original_platform_version,
+                platform_version,
+                context.epoch_info(),
+            ),
+        }
+    }
+}
+
+/// The legacy genesis and proposal paths use only the epoch and the version tables.
+pub(crate) fn legacy_consensus_params_update(
     network: Network,
     original_platform_version: &PlatformVersion,
     new_platform_version: &PlatformVersion,
@@ -42,7 +88,7 @@ pub(crate) fn consensus_params_update(
         )),
         version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
             method: "consensus_params_update".to_string(),
-            known_versions: vec![0, 1, 2],
+            known_versions: vec![0, 1, 2, 3],
             received: version,
         })),
     }
@@ -50,10 +96,12 @@ pub(crate) fn consensus_params_update(
 
 #[cfg(test)]
 mod tests {
+    use super::legacy_consensus_params_update as consensus_params_update;
     use super::*;
     use crate::platform_types::epoch_info::v0::EpochInfoV0;
     use dpp::dashcore::Network;
     use dpp::version::PlatformVersion;
+    use prost::Message;
 
     /// Helper: build an EpochInfo that represents the first block of a given epoch.
     fn epoch_change_to(epoch_index: u16) -> EpochInfo {
@@ -75,6 +123,34 @@ mod tests {
             previous_epoch_index: None,
             is_epoch_change: false,
         })
+    }
+
+    #[test]
+    fn should_match_historical_protobuf_updates_after_dropping_reserved_field_one() {
+        // Old wire responses include VersionParams.app_version (tag 1).
+        // Decoding and re-encoding them removes only that reserved field.
+        for (from, to, epoch, legacy) in [
+            (1, 1, 3, "220408011001"),
+            (3, 4, 5, "220408041001"),
+            (14, 15, 5, "120a08a08d0612040880c60a2204080f1002"),
+            (15, 16, 5, "220408101002"),
+        ] {
+            let expected =
+                ConsensusParams::decode(hex::decode(legacy).unwrap().as_slice()).unwrap();
+            let update = consensus_params_update(
+                Network::Mainnet,
+                PlatformVersion::get(from).unwrap(),
+                PlatformVersion::get(to).unwrap(),
+                &epoch_change_to(epoch),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                update.encode_to_vec(),
+                expected.encode_to_vec(),
+                "{from} -> {to}"
+            );
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -150,7 +226,7 @@ mod tests {
                     received,
                 })) => {
                     assert_eq!(method, "consensus_params_update");
-                    assert_eq!(known_versions, vec![0, 1, 2]);
+                    assert_eq!(known_versions, vec![0, 1, 2, 3]);
                     assert_eq!(received, 99);
                 }
                 other => panic!("expected UnknownVersionMismatch error, got: {:?}", other),
@@ -176,7 +252,6 @@ mod tests {
 
             let params = result.expect("should return Some for Mainnet epoch 3");
             let version = params.version.expect("should have version params");
-            assert_eq!(version.app_version, platform_v1.protocol_version as u64);
             assert_eq!(version.consensus_version, 1);
             // All other fields should be None
             assert!(params.block.is_none());
@@ -185,21 +260,6 @@ mod tests {
             assert!(params.synchrony.is_none());
             assert!(params.timeout.is_none());
             assert!(params.abci.is_none());
-        }
-
-        #[test]
-        fn dash_mainnet_epoch_3_uses_new_version_app_version() {
-            let platform_v1 = PlatformVersion::first();
-            let platform_v3 = PlatformVersion::get(3).unwrap();
-            let epoch_info = epoch_change_to(3);
-
-            let result =
-                consensus_params_update_v0(Network::Mainnet, platform_v1, platform_v3, &epoch_info);
-
-            let params = result.expect("should return Some for Mainnet epoch 3");
-            let version = params.version.unwrap();
-            // The app_version should come from new_platform_version, not original
-            assert_eq!(version.app_version, platform_v3.protocol_version as u64);
         }
 
         #[test]
@@ -234,7 +294,6 @@ mod tests {
 
             let params = result.expect("should return Some for Testnet epoch 1480");
             let version = params.version.expect("should have version params");
-            assert_eq!(version.app_version, platform_v1.protocol_version as u64);
             assert_eq!(version.consensus_version, 1);
         }
 
@@ -304,7 +363,6 @@ mod tests {
 
             let params = result.expect("should return Some when consensus versions differ");
             let version = params.version.expect("should have version params");
-            assert_eq!(version.app_version, platform_v3.protocol_version as u64);
             assert_eq!(
                 version.consensus_version,
                 platform_v3.consensus.tenderdash_consensus_version as i32
@@ -322,7 +380,6 @@ mod tests {
 
             let params = result.expect("should return Some when consensus versions differ");
             let version = params.version.unwrap();
-            assert_eq!(version.app_version, platform_v3.protocol_version as u64);
             assert_eq!(
                 version.consensus_version,
                 platform_v3.consensus.tenderdash_consensus_version as i32
@@ -344,7 +401,6 @@ mod tests {
             let version = params.version.unwrap();
             // Emergency update always sets consensus_version to 1
             assert_eq!(version.consensus_version, 1);
-            assert_eq!(version.app_version, platform_v3.protocol_version as u64);
         }
     }
 
@@ -366,7 +422,6 @@ mod tests {
 
             let params = result.expect("should return Some for Mainnet epoch 3");
             let version = params.version.expect("should have version params");
-            assert_eq!(version.app_version, platform_v3.protocol_version as u64);
             assert_eq!(version.consensus_version, 1);
         }
 
@@ -427,7 +482,6 @@ mod tests {
 
             let params = result.expect("should return Some when consensus versions differ");
             let version = params.version.unwrap();
-            assert_eq!(version.app_version, platform_v3.protocol_version as u64);
             assert_eq!(
                 version.consensus_version,
                 platform_v3.consensus.tenderdash_consensus_version as i32
@@ -458,7 +512,10 @@ mod tests {
             let params = result
                 .expect("v1 should return Some when protocol versions differ even if consensus version is same");
             let version = params.version.unwrap();
-            assert_eq!(version.app_version, platform_v4.protocol_version as u64);
+            assert_eq!(
+                version.consensus_version,
+                platform_v4.consensus.tenderdash_consensus_version as i32
+            );
         }
 
         #[test]
@@ -598,6 +655,7 @@ mod tests {
 
 #[cfg(test)]
 mod evidence_policy_tests {
+    use super::legacy_consensus_params_update as consensus_params_update;
     use super::*;
     use crate::platform_types::epoch_info::v0::EpochInfoV0;
     use dpp::version::PLATFORM_VERSIONS;
@@ -611,35 +669,59 @@ mod evidence_policy_tests {
         })
     }
 
+    /// Protocol version 15 installs the zero evidence byte budget: an upgrade into it, or one
+    /// that skips from below it to any later version, carries the full policy.
     #[test]
     fn should_install_zero_evidence_bytes_on_activation_and_skipped_upgrades() {
         let latest = PlatformVersion::latest();
-        for original in 1..latest.protocol_version {
-            for network in [
-                Network::Mainnet,
-                Network::Testnet,
-                Network::Regtest,
-                Network::Devnet,
-            ] {
-                let response = consensus_params_update(
-                    network,
-                    PlatformVersion::get(original).unwrap(),
-                    latest,
-                    &epoch_info(true, 20),
-                )
-                .unwrap()
-                .expect("activation update");
-                let evidence = response
-                    .evidence
-                    .expect("explicit evidence policy on activation");
-                assert_eq!(evidence.max_bytes, 0);
-                assert_eq!(evidence.max_age_num_blocks, 100_000);
-                let duration = evidence.max_age_duration.expect("positive evidence age");
-                assert_eq!((duration.seconds, duration.nanos), (172_800, 0));
-                let version = response.version.unwrap();
-                assert_eq!(version.app_version, latest.protocol_version as u64);
-                assert_eq!(version.consensus_version, 2);
+        for target in [PlatformVersion::get(15).unwrap(), latest] {
+            for original in 1..15 {
+                for network in [
+                    Network::Mainnet,
+                    Network::Testnet,
+                    Network::Regtest,
+                    Network::Devnet,
+                ] {
+                    let response = consensus_params_update(
+                        network,
+                        PlatformVersion::get(original).unwrap(),
+                        target,
+                        &epoch_info(true, 20),
+                    )
+                    .unwrap()
+                    .expect("activation update");
+                    let evidence = response
+                        .evidence
+                        .expect("explicit evidence policy on activation");
+                    assert_eq!(evidence.max_bytes, 0);
+                    assert_eq!(evidence.max_age_num_blocks, 100_000);
+                    let duration = evidence.max_age_duration.expect("positive evidence age");
+                    assert_eq!((duration.seconds, duration.nanos), (172_800, 0));
+                    let version = response.version.unwrap();
+                    assert_eq!(version.consensus_version, 2);
+                }
             }
+        }
+    }
+
+    /// Protocol version 16 keeps protocol version 15's evidence policy and Tenderdash
+    /// consensus version. The version group is still emitted on the upgrade.
+    #[test]
+    fn should_preserve_the_version_group_on_upgrade_from_protocol_version_15_to_16() {
+        let v15 = PlatformVersion::get(15).unwrap();
+        let v16 = PlatformVersion::get(16).unwrap();
+        for network in [
+            Network::Mainnet,
+            Network::Testnet,
+            Network::Regtest,
+            Network::Devnet,
+        ] {
+            let response = consensus_params_update(network, v15, v16, &epoch_info(true, 20))
+                .unwrap()
+                .expect("upgrade update");
+            assert!(response.evidence.is_none(), "{network:?}: {response:?}");
+            let version = response.version.expect("version update");
+            assert_eq!(version.consensus_version, 2);
         }
     }
 
@@ -662,7 +744,6 @@ mod evidence_policy_tests {
                         .expect("activation update")
                         .version
                         .expect("version params on activation");
-                assert_eq!(version.app_version, 15);
                 assert_eq!(version.consensus_version, 2);
             }
         }
@@ -690,10 +771,9 @@ mod evidence_policy_tests {
             if new <= 2 {
                 assert!(response.is_none());
             } else {
-                let params = response.expect("historical app version update");
+                let params = response.expect("historical version update");
                 assert!(params.evidence.is_none());
                 let version = params.version.unwrap();
-                assert_eq!(version.app_version, new as u64);
                 assert_eq!(version.consensus_version, 1);
                 assert!(
                     params.block.is_none()

@@ -373,6 +373,7 @@ mod max_bytes_tests {
                     data_contract: contract_fetch_info.clone(),
                     token_cost: None,
                     shielded_token_payment: None,
+                    external_token_payment: None,
                     gas_fees_paid_by: GasFeesPaidBy::default(),
                     contract_gas_fees_paid_by: GasFeesPaidBy::default(),
                     declared_action_fee: None,
@@ -397,7 +398,12 @@ mod max_bytes_tests {
                 creator_id: None,
                 moderated_at: None,
                 moderated_by: None,
+                editor_id: None,
                 property_constraint_reads: Default::default(),
+                stored_owner_id: None,
+                storage_holder_id: None,
+                bar: None,
+                judged: None,
             })
         };
         let platform_version_13 =

@@ -88,6 +88,8 @@ Requiredness is baked into the wire format — a required property serializes ra
 
 > A property is encoded as **required** (no presence flag) if it is listed in `required` **and** either it has no `requiredSince` annotation, or the document's stamp is **at or above** the annotation. Otherwise it is encoded as optional (presence-flagged).
 
+This rule is for the type's top-level properties. A member of an object with a `requiredSince` annotation (protocol v15) is always encoded as optional, whatever the stamp.
+
 An unstamped document (`0`) predates every `requiredSince` annotation, so only unconditionally required properties count as required for it. This means the **latest contract alone** reconstructs the byte layout of every document ever stored — no historical contract lookups are needed.
 
 The stamp is **platform-assigned**: Drive sets it to the current contract version whenever document content is supplied (create and replace), and preserves it untouched through server-side rewrites that do not re-supply content (transfer and purchase). A document created before a contract update therefore keeps its old stamp — and may legitimately omit properties the newest schema requires — until a replace re-supplies its content and re-stamps it. Clients can also use the stamp as a staleness signal: a document stamped above the client's cached contract version means the contract needs refetching.
@@ -136,6 +138,7 @@ Time-related fields use a compact encoding with a **bitfield** to indicate which
 | 8 (0x0100) | `$transferredAtCoreBlockHeight` |
 | 9 (0x0200) | `$moderatedAt` (version 3) |
 | 10 (0x0400) | `$moderatedBy` (version 3) |
+| 11 (0x0800) | `$editorId` (version 3, a document type with `permissions` only) |
 
 **Data**: For each bit that is set (in the order above), the corresponding value is appended:
 
@@ -144,8 +147,11 @@ Time-related fields use a compact encoding with a **bitfield** to indicate which
 - `$createdAtCoreBlockHeight`, `$updatedAtCoreBlockHeight`, `$transferredAtCoreBlockHeight`: **4 bytes big-endian u32** — core chain block height
 - `$moderatedAt`: **8 bytes big-endian u64**, milliseconds since Unix epoch
 - `$moderatedBy`: **32 bytes**, the moderator's identity id
+- `$editorId`: **32 bytes**, the identity other than the stored owner that wrote a replace, price update or transfer
 
 Bits 9 and 10 are read only in version 3, the format of protocol version 14. They are set only on a document a moderator has written the fields only moderators write of (see [System Properties](../contract-keywords/system-properties.md#moderatedat-and-moderatedby)), so every other document's bitfield is as it was before the bits had a meaning. An earlier format has no place for them: serializing a stamped document in format 0, 1 or 2 is refused rather than dropping the stamp.
+
+Bit 11 is written and read only for a document type with `permissions` (protocol version 16), set on a revision a replace, price update or transfer wrote in the stored owner's name by another identity (see [System Properties](../contract-keywords/system-properties.md#editorid)). Every other type reads its bytes as before, whatever bit 11 holds, and refuses to write one. A decoder that does not know bit 11 misreads every field after it on such a revision.
 
 For example, if a document has `$createdAt` and `$updatedAt` set, the bitfield would be `0x0003`, followed by 16 bytes (8 for each timestamp).
 
@@ -191,7 +197,7 @@ All numeric values use **big-endian** byte order.
 | `identifier` | 32 bytes raw |
 | `date` | 8 bytes big-endian f64 (when optional: `0xff` prefix + 8 bytes) |
 | `array` (typed array, protocol v14) | varint element count + each element encoded exactly as a required property of the element's type (rows above): an identifier element is 32 raw bytes, an integer element takes the width its bounds give it, a fixed-size byte array element is raw, a string or variable-size byte array element has a varint length prefix. Elements never carry a presence byte |
-| `object` | Nested fields serialized recursively, in the order the schema lists them (not sorted by `position`) |
+| `object` | varint length prefix + its members serialized recursively, in the order the schema lists them (not sorted by `position`; from protocol v15 a new object must list them in position order, so the two agree); an optional member takes a presence byte, and so does a member required from a contract version (`requiredSince`, protocol v15), whatever the document's stamp |
 
 **Note on date types**: User-property `date` fields are encoded as **f64** (8 bytes). System timestamps (`$createdAt`, `$updatedAt`, `$transferredAt`) are **u64** milliseconds. Both are 8 bytes big-endian but use different numeric representations.
 
@@ -292,4 +298,4 @@ See `packages/rs-scripts/README.md` for full usage details.
 
 7. **A typed array's element width comes from its `items` schema.** Each element is laid out as a required property of the element's type, so an integer element bounded `0`..`100` is 1 byte and an unbounded one 8, and a fixed-size byte array or identifier element has no length prefix. Parse the `items` schema exactly as a property schema to know the width, including the contract's `sizedIntegerTypes` setting.
 
-8. **In version 3, the same document type can produce different property layouts.** A property annotated with `requiredSince` is presence-flagged in documents stamped below the annotation and raw in documents stamped at or above it. Two version-3 documents of the same type may therefore differ in layout — always read the stamp varint and resolve each property's requiredness against it before decoding the properties section.
+8. **In version 3, the same document type can produce different property layouts.** A top-level property annotated with `requiredSince` is presence-flagged in documents stamped below the annotation and raw in documents stamped at or above it (an annotated member of an object is presence-flagged at every stamp). Two version-3 documents of the same type may therefore differ in layout — always read the stamp varint and resolve each property's requiredness against it before decoding the properties section.

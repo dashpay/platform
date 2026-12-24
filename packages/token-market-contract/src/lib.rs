@@ -17,7 +17,7 @@ pub const ID: Identifier = Identifier(IdentifierBytes32(ID_BYTES));
 pub const OWNER_ID: Identifier = Identifier(IdentifierBytes32(OWNER_ID_BYTES));
 
 /// The contract's definitions for `platform_version`. Version 0, the value the tables of
-/// protocol versions below 16 carry, names no schema generation and is refused like any
+/// protocol versions below 17 carry, names no schema generation and is refused like any
 /// unknown version: the contract does not exist before its activation.
 pub fn load_definitions(platform_version: &PlatformVersion) -> Result<Option<Value>, Error> {
     match platform_version.system_data_contracts.token_market {
@@ -56,13 +56,13 @@ mod tests {
     }
 
     #[test]
-    fn should_load_the_schema_at_the_token_marketplace_test_version() {
-        use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+    fn should_load_the_schema_at_the_token_marketplace_version() {
+        use platform_version::version::mocks::v6_test::TEST_PLATFORM_V6;
         use v1::document_types::{ask, bid};
 
-        // The token marketplace starts with protocol version 16, which has no tables yet: the
-        // test version that selects it stands in for it.
-        let schema = load_documents_schemas(&TEST_PLATFORM_V5).expect("schema loads");
+        // No protocol version of this release starts the token marketplace: the mock version
+        // with it does.
+        let schema = load_documents_schemas(&TEST_PLATFORM_V6).expect("schema loads");
         let declared = |name: &str, properties: &[&str], summed: &str| {
             let document_type = schema
                 .get(name)

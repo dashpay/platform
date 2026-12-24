@@ -142,10 +142,18 @@ impl DocumentCreateTransitionActionStateValidationV2 for DocumentCreateTransitio
         let reference_result = self.base().validate_document_references(
             self.data(),
             owner_id,
+            // The actor, the identity signing the create, its owner: read by document reference
+            // validation 2 (protocol version 16) alone, generations 0 and 1, which every
+            // earlier protocol version selecting this module runs, not being handed it
+            owner_id,
             Some(owner_id),
             &system,
             None,
             None,
+            // Read by document reference validation 1 (protocol version 15) alone: generation
+            // 0, which every earlier protocol version selecting this module runs, is not handed
+            // it
+            self.prefunded_voting_balance().is_some(),
             platform,
             block_info,
             consumed_documents,

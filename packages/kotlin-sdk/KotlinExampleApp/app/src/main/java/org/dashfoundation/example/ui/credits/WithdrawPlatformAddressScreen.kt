@@ -39,12 +39,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.WithdrawalFees
 import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
-import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.DashAddress
+import org.dashfoundation.example.util.DashAddressType
 import org.dashfoundation.example.util.formatCredits
 import org.dashfoundation.example.util.hexToBytes
 
@@ -53,7 +56,7 @@ import org.dashfoundation.example.util.hexToBytes
  * L1 address — port of `WithdrawPlatformAddressView.swift` (ADDR-04). Drives
  * [ManagedPlatformWallet.withdrawCredits] with the wallet's platform-address
  * signer. Full-account-balance AUTO withdrawal (no amount field); the Core
- * address is network-checked Rust-side.
+ * address is checked with Rust's `Address.validate` for the active network.
  *
  * Submit is gated on a [ManagedPlatformWallet.preflightWithdrawal] whose
  * `canWithdraw` flag is authoritative — the preflight re-reads on-chain
@@ -67,6 +70,7 @@ import org.dashfoundation.example.util.hexToBytes
 fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostController) {
     val walletId = remember(walletIdHex) { walletIdHex.hexToBytes() }
     val container = LocalAppContainer.current
+    val network by LocalAppState.current.currentNetwork.collectAsStateWithLifecycle()
     val manager by container.walletManagerStore.activeManager.collectAsStateWithLifecycle()
     val wallet = rememberManagedWalletFor(walletId)
     val scope = rememberCoroutineScope()
@@ -89,7 +93,7 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
         if (sourceAccountIndex == null) sourceAccountIndex = sourceAccounts.firstOrNull()?.first
     }
 
-    var coreFeePerByte by remember { mutableStateOf(1) }
+    var coreFeePerByte by remember { mutableStateOf(WithdrawalFees.defaultCoreFeePerByte) }
     var toAddress by rememberSaveable { mutableStateOf("") }
     var preflight by remember { mutableStateOf<ManagedPlatformWallet.WithdrawalPreflight?>(null) }
     var preflightReason by remember { mutableStateOf<String?>(null) }
@@ -122,9 +126,10 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
     }
 
     val trimmedAddr = toAddress.trim()
-    // Light L1 validation (base58check payload = 25 bytes); the network-aware
-    // check runs Rust-side inside the FFI.
-    val addressLooksValid = trimmedAddr.isNotEmpty() && Base58.decode(trimmedAddr)?.size == 25
+    // Rust checks the checksum and the network (← Address.validate).
+    val addressLooksValid = remember(trimmedAddr, network) {
+        DashAddress.parse(trimmedAddr, network) is DashAddressType.Core
+    }
     val canSubmit = wallet != null && manager != null && sourceAccountIndex != null &&
         addressLooksValid && preflight?.canWithdraw == true
 
@@ -194,7 +199,7 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
                 )
             }
 
-            FormSection(title = "Fee per byte") {
+            FormSection(title = "Core fee per byte: $coreFeePerByte duffs") {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -215,8 +220,14 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
                 when {
                     pf == null -> LabeledContent("Status", "Estimating…")
                     pf.canWithdraw -> {
-                        LabeledContent("Net withdrawable", formatCredits(pf.netWithdrawable))
-                        LabeledContent("Estimated fee", formatCredits(pf.estimatedFee))
+                        LabeledContent("Reserved for Core", formatCredits(pf.netWithdrawable))
+                        LabeledContent("Platform fee (estimated)", formatCredits(pf.estimatedFee))
+                        Text(
+                            "From protocol version 14 the Core fee at the rate above comes " +
+                                "out of the reserved amount, so the L1 payout is lower.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                     else -> {
                         LabeledContent("Status", "Cannot withdraw from this account right now")
@@ -284,8 +295,13 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
     ErrorAlertDialog(message = error, onDismiss = { error = null })
 }
 
-/** App-side ceiling for the offered Fibonacci fee rates (← Swift `maxFeePerByte`). */
-private const val MAX_FEE_PER_BYTE = 89
+/**
+ * App-side ceiling for the offered Fibonacci fee rates (← Swift `maxFeePerByte`,
+ * 10,000: about 70× the default, well above any legitimate manual override).
+ * The protocol also caps the rate from version 14 (`max_core_fee_per_byte`,
+ * 6,765). It stays above the SDK's default rate, which the picker starts at.
+ */
+private const val MAX_FEE_PER_BYTE = 10_000
 
 /**
  * The non-zero Fibonacci fee rates up to [ceiling] — port of Swift's

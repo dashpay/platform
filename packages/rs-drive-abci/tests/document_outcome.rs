@@ -296,10 +296,13 @@ fn fixture_signed_as_for_document(
         version: Some(Version::V0(WaitForStateTransitionResultResponseV0 {
             result: Some(WaitResult::Proof(signed(bytes, &metadata, root))),
             metadata: Some(metadata),
+            state_before_block: None,
+            transaction_receipt: None,
         })),
     };
     (
         BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: transition.serialize_to_bytes().unwrap(),
         },
         response,

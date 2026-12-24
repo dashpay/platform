@@ -13,7 +13,7 @@ use dpp::data_contract::document_type::accessors::{
 };
 use dpp::data_contract::document_type::reference_lookup::owner_can_change;
 use dpp::data_contract::document_type::{
-    is_path_listed, is_referring_system_agreement_property, DocumentPropertyReferenceTarget,
+    is_path_listed, names_the_writer, DocumentPropertyReferenceTarget,
     DocumentReferenceDeclaration, DocumentReferenceKind,
     DocumentReferenceLookup, DocumentTypeRef,
     IdentityKeyReferenceRequirements, KeyReferenceIdentityProperty, ListElementReference,
@@ -30,7 +30,7 @@ use dpp::data_contract::document_type::{
     WhereCondition, WhereLiteralKind,
 };
 use dpp::data_contract::DataContract;
-use dpp::document::property_names::{ID, OWNER_ID};
+use dpp::document::property_names::{CREATED_AT_BLOCK_HEIGHT, ID, OWNER_ID};
 use dpp::document::document_methods::DocumentMethodsV0;
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::errors::consensus::state::document::referenced_document_preceded_error::ReferencedDocumentPrecededError;
@@ -67,10 +67,9 @@ use drive::state_transition_action::batch::batched_transition::document_transiti
 use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_create_transition_action::ConsumedDocument;
 use dpp::fee::fee_result::FeeResult;
-use dpp::fee::Credits;
-use std::slice;
 
 use crate::error::execution::ExecutionError;
+use dpp::data_contract::document_type::permissions::ACTOR_ID;
 use crate::error::Error;
 use crate::execution::validation::state_transition::common::document_reference_kind::document_reference_kind_mismatch;
 use dpp::data_contract::document_type::methods::{read_data_at_path, RepeatedKey};
@@ -90,8 +89,10 @@ use crate::platform_types::platform::PlatformStateRef;
 /// Versioned, stateful validation of document references using the v1 rules (protocol
 /// version 15): generation 0's, but a `refersTo` lookup of a reference declaring `consume`
 /// keeps the document it finds in the [`ConsumedDocument`] it records, so the create
-/// conversion 1 deletes the document from it without reading it again. Every lookup reads as
-/// generation 0's does.
+/// conversion 1 deletes the document from it without reading it again, and a create that opens
+/// or joins a contest whose `chooseFirst` the contest decides (commitments to the contest's
+/// values alone, ranked by creation height alone, at least a block old) reads no competitors.
+/// Every other lookup reads as generation 0's does.
 ///
 /// It is intended to be called via the higher-level `DocumentReferenceValidation` dispatcher
 /// that selects the version; `deletable_document_reference_target_is_gone` stays generation
@@ -106,6 +107,7 @@ pub(crate) trait DocumentReferenceValidationV1 {
         referring_system: &DocumentSystemValues,
         changed_fields: Option<&BTreeSet<String>>,
         stored_values: Option<&BTreeMap<String, Value>>,
+        opens_or_joins_contest: bool,
         platform: &PlatformStateRef,
         block_info: &BlockInfo,
         consumed_documents: &mut Vec<ConsumedLookupDocument>,
@@ -126,6 +128,7 @@ impl DocumentReferenceValidationV1 for DocumentBaseTransitionAction {
         referring_system: &DocumentSystemValues,
         changed_fields: Option<&BTreeSet<String>>,
         stored_values: Option<&BTreeMap<String, Value>>,
+        opens_or_joins_contest: bool,
         platform: &PlatformStateRef,
         block_info: &BlockInfo,
         consumed_documents: &mut Vec<ConsumedLookupDocument>,
@@ -155,6 +158,7 @@ impl DocumentReferenceValidationV1 for DocumentBaseTransitionAction {
             referring_system,
             changed_fields,
             stored_values,
+            opens_or_joins_contest,
             platform,
             block_info,
             consumed_documents,
@@ -167,6 +171,16 @@ impl DocumentReferenceValidationV1 for DocumentBaseTransitionAction {
     }
 }
 
+/// The write whose references are checked, as a lookup with a computed key tells them apart: a
+/// replace judges no such lookup, a create judges them, and a create that opens or joins a
+/// contest is left to the contest by a `chooseFirst` the contest decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteKind {
+    Replace,
+    Create,
+    ContestedCreate,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn validate_document_type_references_v1(
     contract: &DataContract,
@@ -177,6 +191,7 @@ fn validate_document_type_references_v1(
     referring_system: &DocumentSystemValues,
     changed_fields: Option<&BTreeSet<String>>,
     stored_values: Option<&BTreeMap<String, Value>>,
+    opens_or_joins_contest: bool,
     platform: &PlatformStateRef,
     block_info: &BlockInfo,
     consumed_documents: &mut Vec<ConsumedLookupDocument>,
@@ -206,7 +221,11 @@ fn validate_document_type_references_v1(
 
     // A create is the one write with no changed fields, and the only one a lookup with a
     // computed key, which reveals a commitment, is judged at
-    let is_create = changed_fields.is_none();
+    let write_kind = match (changed_fields.is_none(), opens_or_joins_contest) {
+        (false, _) => WriteKind::Replace,
+        (true, false) => WriteKind::Create,
+        (true, true) => WriteKind::ContestedCreate,
+    };
 
     // Whether a replace may be written by an owner other than the one who
     // wrote a reference: a transfer or a purchase hands the document on
@@ -336,9 +355,12 @@ fn validate_document_type_references_v1(
                             document_type,
                             None,
                             owner_id,
+                            // No actor: no protocol version selecting this generation parses a key reading it
+                            None,
                             document_data,
                             execution_context,
-                        ) else {
+                        )?
+                        else {
                             return preimage_invalid();
                         };
                         (billed_key.digest(), Some(billed_key))
@@ -360,7 +382,7 @@ fn validate_document_type_references_v1(
                     &mut fetched_documents,
                     platform,
                     block_info,
-                    is_create,
+                    write_kind,
                     consumed_documents,
                     RuleReads::of(&rule_reads, path, referenced_documents),
                     transaction,
@@ -471,7 +493,7 @@ fn validate_document_type_references_v1(
                 &mut fetched_documents,
                 platform,
                 block_info,
-                is_create,
+                write_kind,
                 consumed_documents,
                 RuleReads::of(&rule_reads, path, referenced_documents),
                 transaction,
@@ -561,7 +583,7 @@ fn validate_document_type_references_v1(
                     &mut fetched_documents,
                     platform,
                     block_info,
-                    is_create,
+                    write_kind,
                     consumed_documents,
                     None,
                     transaction,
@@ -892,7 +914,7 @@ fn validate_reference_v1(
     fetched_documents: &mut FetchedDocuments,
     platform: &PlatformStateRef,
     block_info: &BlockInfo,
-    is_create: bool,
+    write_kind: WriteKind,
     consumed_documents: &mut Vec<ConsumedLookupDocument>,
     rule_reads: Option<RuleReads<'_>>,
     transaction: TransactionArg,
@@ -915,7 +937,7 @@ fn validate_reference_v1(
             fetched_documents,
             platform,
             block_info,
-            is_create,
+            write_kind,
             consumed_documents,
             rule_reads,
             transaction,
@@ -954,7 +976,7 @@ fn validate_reference_v1(
             fetched_documents,
             platform,
             block_info,
-            is_create,
+            write_kind,
             consumed_documents,
             None,
             transaction,
@@ -997,7 +1019,7 @@ fn validate_reference_v1(
 /// of one reference expression.
 ///
 /// A lookup with a computed key reveals a commitment: it is judged on a
-/// create only (`is_create`), and holds on a replace without a read, since
+/// create only (`write_kind`), and holds on a replace without a read, since
 /// registration made everything it reads fixed once written and the
 /// commitment it found may have been consumed or deleted since. On a create
 /// the document it finds must also meet the reference's `minimumAgeBlocks`,
@@ -1026,7 +1048,7 @@ fn validate_reference_target_v1(
     fetched_documents: &mut FetchedDocuments,
     platform: &PlatformStateRef,
     block_info: &BlockInfo,
-    is_create: bool,
+    write_kind: WriteKind,
     consumed_documents: &mut Vec<ConsumedLookupDocument>,
     rule_reads: Option<RuleReads<'_>>,
     transaction: TransactionArg,
@@ -1177,7 +1199,7 @@ fn validate_reference_target_v1(
             };
             // A commitment is revealed once, by the create; nothing the lookup reads can
             // change on a replace
-            if !is_create
+            if write_kind == WriteKind::Replace
                 && lookup.is_some_and(|lookup| {
                     lookup.is_checked_on_create_only(document_type.documents_mutable())
                 })
@@ -1423,6 +1445,8 @@ fn validate_reference_target_v1(
                         reference_value,
                         document_data,
                         owner_id,
+                        // No actor: no protocol version selecting this generation parses a key reading it
+                        None,
                         revealed.and_then(|revealed| revealed.billed_key),
                         &block_info.epoch,
                         execution_context,
@@ -1540,16 +1564,20 @@ fn validate_reference_target_v1(
                     // being written, or the writer's own `$ownerId`, which
                     // lives on the transition rather than in its data: that
                     // pair is a write gate, and the writer is `owner_id`.
-                    let referring_value: Option<Cow<Value>> = if referring_property == OWNER_ID {
-                        Some(Cow::Owned(Value::Identifier(owner_id.to_buffer())))
-                    } else {
-                        let Ok(referring_value) =
-                            document_data.get_optional_at_path(referring_property)
-                        else {
-                            return Ok(mismatch());
+                    let referring_value: Option<Cow<Value>> =
+                        if names_the_writer(referring_property) {
+                            Some(Cow::Owned(Value::Identifier(writer_named(
+                                referring_property,
+                                owner_id,
+                            )?)))
+                        } else {
+                            let Ok(referring_value) =
+                                document_data.get_optional_at_path(referring_property)
+                            else {
+                                return Ok(mismatch());
+                            };
+                            referring_value.map(Cow::Borrowed)
                         };
-                        referring_value.map(Cow::Borrowed)
-                    };
                     // The referenced side may name one of the system
                     // identifiers a document carries outside its data:
                     // `$ownerId`, which follows the document through
@@ -1624,7 +1652,7 @@ fn validate_reference_target_v1(
                         referenced_property,
                     );
                     let Ok(bound) =
-                        where_bound_value(condition, document_data, owner_id, referring_system)
+                        where_bound_value(condition, document_data, owner_id, referring_system)?
                     else {
                         return Ok(condition_mismatch(path, condition, referenced_property));
                     };
@@ -1640,8 +1668,9 @@ fn validate_reference_target_v1(
             }
 
             // The commitment a computed key found: it must be old enough, the first valid one
-            // among those to the same values when the reference declares `chooseFirst`, and
-            // the create deletes it when the reference consumes it. Its age is judged in
+            // among those to the same values when the reference declares `chooseFirst` (valid
+            // alone for a contested create whose `chooseFirst` its contest decides), and the
+            // create deletes it when the reference consumes it. Its age is judged in
             // blocks, from its `$createdAtBlockHeight` (registration demands the type record
             // one) to the block of the create, so 1 means an earlier block; a document
             // recording none never meets it. Only a lookup the protocol version 14 parser
@@ -1667,6 +1696,8 @@ fn validate_reference_target_v1(
                 // Judged on the create alone, so here a create: registration admits
                 // `chooseFirst` only beside a `findBy` function
                 if let Some(choose_first) = &lookup.choose_first {
+                    let left_to_its_contest = write_kind == WriteKind::ContestedCreate
+                        && contest_decides_choose_first(document_type, lookup);
                     let result = validate_choose_first_v1(
                         choose_first,
                         found,
@@ -1678,6 +1709,7 @@ fn validate_reference_target_v1(
                         referenced_id,
                         reference_target,
                         path,
+                        left_to_its_contest,
                         platform,
                         block_info,
                         transaction,
@@ -1808,46 +1840,6 @@ fn validate_reference_target_v1(
     Ok(SimpleConsensusValidationResult::new())
 }
 
-/// What a `chooseFirst` competitor scan has billed, against its budget: each operation is
-/// added as it is until the next would pass the budget, which then bills what is left of it,
-/// and the rest of the scan bills nothing.
-struct ChooseFirstScanBill {
-    remaining: Credits,
-}
-
-impl ChooseFirstScanBill {
-    fn new(platform_version: &PlatformVersion) -> Self {
-        Self {
-            remaining: choose_first_scan_budget(platform_version),
-        }
-    }
-
-    fn add(
-        &mut self,
-        operation: ValidationOperation,
-        execution_context: &mut StateTransitionExecutionContext,
-        platform_version: &PlatformVersion,
-    ) -> Result<(), Error> {
-        let mut cost = FeeResult::default();
-        ValidationOperation::add_many_to_fee_result(
-            slice::from_ref(&operation),
-            &mut cost,
-            platform_version,
-        )?;
-        let credits = cost.processing_fee;
-        if credits <= self.remaining {
-            self.remaining -= credits;
-            execution_context.add_operation(operation);
-        } else if self.remaining > 0 {
-            execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
-                FeeResult::new_from_processing_fee(self.remaining),
-            ));
-            self.remaining = 0;
-        }
-        Ok(())
-    }
-}
-
 /// The keys `document` is held under by each property of `by`, as its index holds them
 /// (its id for `$id`), so comparing them byte by byte orders documents as the index does.
 /// Registration demands every such property be recorded on every document, so one missing is
@@ -1912,7 +1904,8 @@ fn found_order_bound(found: &Document, property: &str) -> Result<Value, Error> {
 
 /// Checks a create's `chooseFirst` (see `LookupChooseFirst`): the commitment `found`, which
 /// `lookup` found for the reference declared by `reference_target` at `path`, must be the first
-/// valid commitment to the values the create reveals.
+/// valid commitment to the values the create reveals, or, for a create opening or joining a
+/// contest that decides this `chooseFirst`, a valid one.
 ///
 /// * A commitment past its type's `ttl` at the block time is gone, whether or not the cleanup
 ///   has reached it: `found` past it finds no document (`ReferencedEntityNotFoundError`,
@@ -1932,8 +1925,15 @@ fn found_order_bound(found: &Document, property: &str) -> Result<Value, Error> {
 ///   competitor's owner as `"$ownerId"` (billed as the double SHA-256 it is): a copy of
 ///   another identity's hash is owned by an identity the hash does not name. The first valid
 ///   competitor refuses the create (`ReferencedDocumentPrecededError`, 40149).
-/// * The query and the competitors' hashes are billed as they run, up to the scan's budget
-///   ([`choose_first_scan_budget`]), which check tx reserves ([`choose_first_reservation`]).
+/// * A create that opens or joins a contest which decides what the order would
+///   (`left_to_its_contest`, see [`contest_decides_choose_first`]) reads no competitors once
+///   `found` holds: the masternode vote decides between its contenders, whoever committed
+///   first.
+/// * The query is billed up to the scan's budget ([`choose_first_scan_budget`]), and each
+///   competitor's hash in full, by the blocks it hashes, past the budget too: a large
+///   `validWhen` preimage costs what it hashes. Check tx reserves both
+///   (`choose_first_reservation` 1), but for a create its contest decides only the budget, as
+///   no competitor is read for it.
 ///
 /// `findBy` finds `found` through the referenced type's unique index over `$ownerId` and
 /// `among`, so each competitor is another identity's: the writer's only document holding the
@@ -1955,6 +1955,7 @@ fn validate_choose_first_v1(
     referenced_id: [u8; 32],
     reference_target: &DocumentPropertyReferenceTarget,
     path: &str,
+    left_to_its_contest: bool,
     platform: &PlatformStateRef,
     block_info: &BlockInfo,
     transaction: TransactionArg,
@@ -1980,7 +1981,14 @@ fn validate_choose_first_v1(
     // owner in the `"$ownerId"` slots. The function reads no `"."`, which registration refuses
     let mut valid_when_preimage = choose_first
         .valid_when
-        .writer_preimage(declaring_document_type, None, owner_id, document_data)
+        .writer_preimage(
+            declaring_document_type,
+            None,
+            owner_id,
+            // No actor: no protocol version selecting this generation parses a key reading it
+            None,
+            document_data,
+        )
         .map_err(|_| {
             Error::Execution(ExecutionError::CorruptedCodeExecution(
                 "structure validation refuses a create whose validWhen preimage it cannot \
@@ -1998,6 +2006,14 @@ fn validate_choose_first_v1(
         &Value::Bytes32(found_digest),
     ) {
         return Ok(not_found());
+    }
+    // A create that opens or joins a contest this `chooseFirst` leaves to it reads no
+    // competitors: the masternode vote decides between the contenders, and held to the order
+    // the create could be refused by anyone keeping an older valid commitment of a value easy
+    // to guess. Its own commitment was checked above, as `minimumAgeBlocks` was before, so one
+    // made after the values leaked reveals later and is a later contender
+    if left_to_its_contest {
+        return Ok(SimpleConsensusValidationResult::new());
     }
     // The value the commitments to the same values hold, which `findBy` found `found` by
     let group = referenced_document_value(found, among)
@@ -2053,15 +2069,16 @@ fn validate_choose_first_v1(
         transaction,
         platform_version,
     )?;
-    // The scan bills as it runs, up to its budget, which check tx reserves for a create whose
-    // state it does not validate: a block never charges the scan more than the signer was
-    // admitted with
-    let mut scan_bill = ChooseFirstScanBill::new(platform_version);
-    scan_bill.add(
-        ValidationOperation::PrecalculatedOperation(query_cost),
-        execution_context,
-        platform_version,
-    )?;
+    // The query bills up to the scan's budget and each competitor's hash in full, which check tx
+    // reserves for a create whose state it does not validate: a block never charges the scan
+    // more than the signer was admitted with
+    execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
+        FeeResult::new_from_processing_fee(
+            query_cost
+                .processing_fee
+                .min(choose_first_scan_budget(platform_version)),
+        ),
+    ));
     for candidate in &candidates {
         if candidate.id() == found.id() {
             continue;
@@ -2083,11 +2100,7 @@ fn validate_choose_first_v1(
             continue;
         }
         let (digest, blocks) = valid_when_preimage.key_value_for(candidate.owner_id());
-        scan_bill.add(
-            ValidationOperation::DoubleSha256(blocks),
-            execution_context,
-            platform_version,
-        )?;
+        execution_context.add_operation(ValidationOperation::DoubleSha256(blocks));
         if holds_key_part(
             referenced_document_type,
             candidate,
@@ -2106,6 +2119,57 @@ fn validate_choose_first_v1(
         }
     }
     Ok(SimpleConsensusValidationResult::new())
+}
+
+/// Whether a create of `declaring_document_type` that opens or joins a contest is left to the
+/// contest by `lookup`'s `chooseFirst`, rather than held to its order. The order gives the
+/// values a create reveals to their first committer; a contest decides between its contenders
+/// by the masternode vote, and it takes that over when the order ranks nothing but the
+/// contest's would-be contenders by how early they committed:
+///
+/// * the declaring type's contest is decided by its index values, so the values alone make a
+///   create contested, never a choice of its writer;
+/// * `validWhen` reads exactly the properties of the contested index (as the `findBy` function
+///   filling `among` does, which registration holds to the same properties): a valid
+///   competitor holds `validWhen` computed from the create's own values, so it committed to
+///   exactly the create's index values and would be a contender in the same contest;
+/// * `by` is `$createdAtBlockHeight` ascending alone, the commitments' age;
+/// * the lookup declares `minimumAgeBlocks`, so a commitment made once the values leaked from
+///   a pending reveal is revealed in a later block than that reveal, a later contender: without
+///   it the two could land in one block, where a tie falls to the document id.
+///
+/// A commitment to more than the contest's values (an answer beside a name) or to fewer, or an
+/// order the contract ranks commitments by (a priority each holds, the newest first, or a last
+/// `$id` deciding within a block), decides something the contest does not, and keeps the order.
+pub(crate) fn contest_decides_choose_first(
+    declaring_document_type: DocumentTypeRef<'_>,
+    lookup: &DocumentReferenceLookup,
+) -> bool {
+    let Some(choose_first) = &lookup.choose_first else {
+        return false;
+    };
+    let ordered_by_age = matches!(
+        choose_first.by.as_slice(),
+        [order] if order.property == CREATED_AT_BLOCK_HEIGHT && order.ascending
+    );
+    if !ordered_by_age || lookup.minimum_age_blocks.is_none() {
+        return false;
+    }
+    let Some(contested_index) = declaring_document_type.find_contested_index() else {
+        return false;
+    };
+    if !contested_index
+        .contest_is_decided_by_index_values(declaring_document_type.flattened_properties())
+    {
+        return false;
+    }
+    let contested: BTreeSet<&str> = contested_index
+        .properties
+        .iter()
+        .map(|property| property.name.as_str())
+        .collect();
+    let committed: BTreeSet<&str> = choose_first.valid_when.properties_read().collect();
+    committed == contested
 }
 
 /// The refusal of a write whose referenced document does not meet the `where`
@@ -2192,6 +2256,19 @@ fn bill_requirement_comparisons(
     Ok(())
 }
 
+/// The writer `owner_id`, as a `where` equality keyed `name`, a name of the writer, reads it:
+/// `$ownerId`. `$actorId`, which only `apply_property_reference` 2 parses, is an internal error:
+/// this generation is handed the writer alone, and never reads the actor as the writer.
+fn writer_named(name: &str, owner_id: Identifier) -> Result<[u8; 32], Error> {
+    if name == ACTOR_ID {
+        return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+            "the actor is read only by `apply_property_reference` 2, and this generation is \
+             handed the writer alone",
+        )));
+    }
+    Ok(owner_id.to_buffer())
+}
+
 /// The value of the bound `condition` compares the referenced side with, read
 /// from the referring document: a property of `document_data` (`None` when it
 /// leaves it out), the writer `owner_id`, or a time or height of
@@ -2200,24 +2277,35 @@ fn bill_requirement_comparisons(
 /// is no object, which the caller refuses as a mismatch, as an equality's
 /// unreadable side is, never as absence: a `containsAll` would read an absent
 /// list as empty and hold.
+/// An internal error, outside that inner result, where the bound reads the
+/// actor, which this generation is never handed.
 fn where_bound_value<'a>(
     condition: &WhereCondition,
     document_data: &'a BTreeMap<String, Value>,
     owner_id: Identifier,
     referring_system: &DocumentSystemValues,
-) -> Result<Option<Cow<'a, Value>>, ValueError> {
+) -> Result<Result<Option<Cow<'a, Value>>, ValueError>, Error> {
     let Some(bound_read) = condition.bound_read() else {
-        return Ok(None);
+        return Ok(Ok(None));
     };
-    Ok(match bound_read {
-        WhereBoundRead::Property(path) => {
-            document_data.get_optional_at_path(path)?.map(Cow::Borrowed)
-        }
+    Ok(Ok(match bound_read {
+        WhereBoundRead::Property(path) => match document_data.get_optional_at_path(path) {
+            Ok(value) => value.map(Cow::Borrowed),
+            Err(error) => return Ok(Err(error)),
+        },
         WhereBoundRead::Writer => Some(Cow::Owned(Value::Identifier(owner_id.to_buffer()))),
+        // Only `apply_property_reference` 2 parses the actor, and this generation is handed
+        // the writer alone: it never reads the actor as the writer
+        WhereBoundRead::Actor => {
+            return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                "the actor is read only by `apply_property_reference` 2, and this generation is \
+                 handed the writer alone",
+            )))
+        }
         WhereBoundRead::System(property) => referring_system
             .value(property)
             .map(|value| Cow::Owned(Value::I128(value))),
-    })
+    }))
 }
 
 /// What a removal record holds of the document a moderator removed, read field
@@ -2329,7 +2417,7 @@ fn validate_pairs_against_removal(
     let checks_every_entry = rule_reads.is_some();
     for (referring_property, referenced_property) in property_agreement {
         let rechecked = checks_every_entry
-            || is_referring_system_agreement_property(referring_property)
+            || names_the_writer(referring_property)
             || is_changed_field(changed_fields, referring_property);
         if !rechecked {
             continue;
@@ -2337,10 +2425,13 @@ fn validate_pairs_against_removal(
         let Some(referenced_value) = record.value(referenced_property)? else {
             return Ok(removed(referenced_property));
         };
-        // As against a document in state: the writer for `$ownerId`, a
+        // As against a document in state: the writer for either of its names, a
         // property of the document otherwise, one unreadable a mismatch
-        let referring_value = if referring_property == OWNER_ID {
-            Some(Cow::Owned(Value::Identifier(owner_id.to_buffer())))
+        let referring_value = if names_the_writer(referring_property) {
+            Some(Cow::Owned(Value::Identifier(writer_named(
+                referring_property,
+                owner_id,
+            )?)))
         } else {
             match document_data.get_optional_at_path(referring_property) {
                 Ok(referring_value) => referring_value.map(Cow::Borrowed),
@@ -2399,7 +2490,7 @@ fn validate_pairs_against_removal(
             return Ok(removed(referenced_property));
         };
         let kind = WhereLiteralKind::of_referenced(referenced_document_type, referenced_property);
-        let Ok(bound) = where_bound_value(condition, document_data, owner_id, referring_system)
+        let Ok(bound) = where_bound_value(condition, document_data, owner_id, referring_system)?
         else {
             return Ok(condition_mismatch(path, condition, referenced_property));
         };
@@ -2652,4 +2743,35 @@ fn kept_value_changed_fields<'a>(
 /// Whether the write changed the property at `path`, or an object around it.
 fn is_changed_field(changed_fields: &BTreeSet<String>, path: &str) -> bool {
     is_path_listed(changed_fields, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dpp::data_contract::document_type::{WhereContainsBound, WhereNotEqualBound};
+
+    /// This generation is handed the writer alone: a gate or a bound naming `$actorId`, which
+    /// only `apply_property_reference` 2 parses, is an internal error, never read as the writer.
+    #[test]
+    fn should_not_read_the_actor_as_the_writer() {
+        let owner_id = Identifier::from([4; 32]);
+        assert!(matches!(
+            writer_named(ACTOR_ID, owner_id),
+            Err(Error::Execution(ExecutionError::CorruptedCodeExecution(_)))
+        ));
+        assert_eq!(
+            writer_named(OWNER_ID, owner_id).expect("the writer is read"),
+            owner_id.to_buffer()
+        );
+        let system = DocumentSystemValues::default();
+        for condition in [
+            WhereCondition::NotEqual(WhereNotEqualBound::Actor),
+            WhereCondition::Contains(WhereContainsBound::Actor),
+        ] {
+            assert!(matches!(
+                where_bound_value(&condition, &BTreeMap::new(), owner_id, &system),
+                Err(Error::Execution(ExecutionError::CorruptedCodeExecution(_)))
+            ));
+        }
+    }
 }

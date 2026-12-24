@@ -169,27 +169,40 @@ fn should_report_consumed_bytes_and_refuse_a_suffix() {
 }
 
 /// The exact decoder runs under the type's own byte budget: an identity
-/// public key is capped at 2000 bytes, whatever other types allow.
+/// public key is capped at 4096 bytes, whatever other types allow.
 #[test]
 fn should_apply_the_types_own_budget_to_the_exact_untrusted_decoder() {
-    let key: IdentityPublicKey = IdentityPublicKeyV0 {
-        id: 0,
-        purpose: Purpose::AUTHENTICATION,
-        security_level: SecurityLevel::MASTER,
-        contract_bounds: None,
-        key_type: KeyType::ECDSA_SECP256K1,
-        read_only: false,
-        data: BinaryData::new(vec![0; 2_100]),
-        disabled_at: None,
-    }
-    .into();
-    let bytes = bincode::encode_to_vec(&key, PLATFORM_BINCODE_CONFIG).unwrap();
+    let key_with_data_of = |size: usize| -> IdentityPublicKey {
+        IdentityPublicKeyV0 {
+            id: 0,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::MASTER,
+            contract_bounds: None,
+            key_type: KeyType::ECDSA_SECP256K1,
+            read_only: false,
+            data: BinaryData::new(vec![0; size]),
+            disabled_at: None,
+        }
+        .into()
+    };
 
+    // Over the budget.
+    let bytes = bincode::encode_to_vec(key_with_data_of(4_200), PLATFORM_BINCODE_CONFIG).unwrap();
     assert!(matches!(
         IdentityPublicKey::deserialize_from_bytes_untrusted_exact(&bytes),
         Err(ProtocolError::MaxEncodedBytesReachedError {
-            max_size_kbytes: 2000,
+            max_size_kbytes: 4096,
             ..
         })
     ));
+
+    // Within it: 2,100 bytes, over the 2,000 the budget was until a contract-bound ML_DSA_65
+    // key needed more.
+    let key = key_with_data_of(2_100);
+    let bytes = bincode::encode_to_vec(&key, PLATFORM_BINCODE_CONFIG).unwrap();
+    assert_eq!(
+        IdentityPublicKey::deserialize_from_bytes_untrusted_exact(&bytes)
+            .expect("expected to decode within the budget"),
+        key
+    );
 }

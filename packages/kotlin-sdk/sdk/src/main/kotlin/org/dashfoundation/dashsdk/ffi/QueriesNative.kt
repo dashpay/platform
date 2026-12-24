@@ -10,7 +10,7 @@ internal object QueriesNative {
     /** Identity as JSON, or null if it does not exist. */
     external fun identityFetch(sdk: Long, identityId: String): String?
 
-    /** Identity balance in credits as a decimal string. */
+    /** Identity balance in credits as a decimal string, or null if the identity doesn't exist. */
     external fun identityFetchBalance(sdk: Long, identityId: String): String?
 
     /** DPNS name record as JSON, or null if unregistered. */
@@ -19,13 +19,16 @@ internal object QueriesNative {
     /** JSON availability object for a DPNS label. */
     external fun dpnsCheckAvailability(sdk: Long, label: String): String?
 
+    /** Homograph-normalized DPNS label (`oxford` -> `0xf0rd`); no network. */
+    external fun dpnsNormalizeUsername(name: String): String?
+
     /** JSON array of usernames owned by an identity. */
     external fun dpnsGetUsernames(sdk: Long, identityId: String, limit: Int): String?
 
     /** JSON array of DPNS names matching a prefix. */
     external fun dpnsSearch(sdk: Long, prefix: String, limit: Int): String?
 
-    /** Data contract as JSON. */
+    /** Data contract as JSON, or null if it doesn't exist. */
     external fun dataContractFetchJson(sdk: Long, contractId: String): String?
 
     /** Opaque data-contract handle for document queries; release with [dataContractDestroy]. */
@@ -76,13 +79,15 @@ internal object QueriesNative {
     /**
      * The `propertyConstraints` rules (protocol version 14) of [documentType]
      * as a JSON array in name order, each
-     * `{"name", "rule", "reads": [{"path", "kind"}], "readsOwner", "readsSystem", "readsStored", "readsTotals", "readsReferenced"}`:
+     * `{"name", "rule", "reads": [{"path", "kind"}], "readsOwner", "readsActor", "readsSystem", "readsStored", "readsTotals", "readsReferenced"}`:
      * `kind` is `value`, `presence`, `text`, `identifier`, `length`, `count`,
      * `elements` or `bytes`, a property of the stored version listed under
      * its `$old.` path, `readsSystem` names the system values the rule reads
      * (`$createdAt`, `$updatedAtBlockHeight`, `$revision`, `$old.$updatedAt`,
      * ...), `readsStored` says whether it reads the stored version through
-     * `$old.` (missing from a library built before it),
+     * `$old.` (missing from a library built before it), `readsActor`
+     * whether it reads `$actorId`, the identity signing the write, which
+     * `reads` leaves out (missing from a library built before it),
      * `readsTotals` lists its `countOf` and `sumOf` totals as
      * `{"kind", "documentType", "property" (a sumOf only), "filter"}`, and
      * `readsReferenced` the values it reads of the documents the type's
@@ -136,7 +141,12 @@ internal object QueriesNative {
      */
     external fun dataContractJsonExpandPropertyTypeShorthands(contractJson: String): String?
 
-    /** JSON array of documents. whereJson/orderByJson may be null. */
+    /**
+     * JSON object `{"documents":[…],"total_count":n}`.
+     * whereJson/orderByJson/startAfter may be null.
+     * [startAfter] is the base58 id of the last document of the previous
+     * page; [startAt] above 0 is refused by the FFI.
+     */
     external fun documentSearch(
         sdk: Long,
         contractHandle: Long,
@@ -145,6 +155,7 @@ internal object QueriesNative {
         orderByJson: String?,
         limit: Int,
         startAt: Int,
+        startAfter: String?,
     ): String?
 
     /**
@@ -231,8 +242,16 @@ internal object QueriesNative {
 
     // ── Identity: keys, revision, by-pubkey-hash, batch balances ──────────
 
-    /** Identity public keys as a JSON array, or null. */
+    /** Identity public keys as a JSON object keyed by key id; `{}` for an absent identity. */
     external fun identityFetchPublicKeys(sdk: Long, identityId: String): String?
+
+    /**
+     * An identity's public keys with the block time of the proof they were read with
+     * (`platform_wallet_fetch_identity_public_keys`), as the BLOB
+     * `rs-unified-sdk-jni/src/identity_public_keys.rs` documents. Throws for an [identityId]
+     * that is not 32 bytes, a null [sdk] and a failed query; never returns null.
+     */
+    external fun identityFetchPublicKeysWithBlockTime(sdk: Long, identityId: ByteArray): ByteArray
 
     /** Identity balance + revision as a JSON object, or null. */
     external fun identityFetchBalanceAndRevision(sdk: Long, identityId: String): String?
@@ -298,16 +317,23 @@ internal object QueriesNative {
     /**
      * Single Platform address info as JSON
      * `{"addressHex":..,"nonce":..,"balance":..,"found":..}`. [address] is
-     * the raw 21-byte address. Null after throwing.
+     * the address's storage bytes, of any type (21 bytes for P2PKH or P2SH,
+     * 33 for P2PQKH or P2PQSH); Rust decodes it and refuses a malformed one.
+     * Null after throwing.
      */
     external fun addressFetchInfo(sdk: Long, address: ByteArray): String?
 
     /**
-     * Many Platform addresses' info as a JSON array. [addresses] is a flat
-     * `byte[]` of `count * addressLen` bytes (each address the same length).
-     * Null after throwing.
+     * Many Platform addresses' info as a JSON array, in input order. JNI
+     * descriptor `(J[B)Ljava/lang/String;`. [addresses] is `u32 rowCount`
+     * then per row `u8 addressLen, u8[addressLen] address` (big-endian), each
+     * address in storage form, of any type and mixed, as
+     * `queries/AddressPublicKeys.kt` `encodeAddressRows` frames them. Null
+     * after throwing. Renamed from `addressesFetchInfos` when its
+     * `addressLen` argument was dropped, so a stale native library fails with
+     * `UnsatisfiedLinkError` instead of receiving mismatched arguments.
      */
-    external fun addressesFetchInfos(sdk: Long, addresses: ByteArray, addressLen: Int): String?
+    external fun addressesFetchInfosRows(sdk: Long, addresses: ByteArray): String?
 
     // ── Contested resources / voting (read-only) ──────────────────────────
 
@@ -420,8 +446,9 @@ internal object QueriesNative {
     external fun systemGetCurrentQuorumsInfo(sdk: Long): String?
 
     /**
-     * Epochs info as a JSON array. [startEpoch] (decimal string) may be null
-     * to start from the current epoch. Returns JSON, or null.
+     * Epochs info as a JSON array. [startEpoch] (decimal string) may be null,
+     * which starts from epoch 0 when ascending (not from the current epoch:
+     * see [systemGetCurrentEpoch]). Returns JSON, or null.
      */
     external fun systemGetEpochsInfo(
         sdk: Long,
@@ -430,14 +457,30 @@ internal object QueriesNative {
         ascending: Boolean,
     ): String?
 
+    /**
+     * The current (newest started) epoch as a JSON object with the keys [systemGetEpochsInfo]
+     * writes per epoch, read with proofs (`dash_sdk_system_get_current_epoch`). Null without an
+     * exception when Platform has no epoch yet; a failed read throws.
+     */
+    external fun systemGetCurrentEpoch(sdk: Long): String?
+
     // ── Group ─────────────────────────────────────────────────────────────
 
     /** Group info (required power + members) at a position, as JSON, or null. */
     external fun groupGetInfo(sdk: Long, contractId: String, groupContractPosition: Int): String?
 
     /**
+     * A contract group's owner, admins, name and description, proved, as JSON
+     * (`dash_sdk_contract_group_get_info`). Null without an exception when the proof shows
+     * no such group; a malformed [contractGroupId] (base58) or a failed fetch throws.
+     */
+    external fun contractGroupGetInfo(sdk: Long, contractGroupId: String): String?
+
+    /**
      * Group actions at a position filtered by [status] (u8 enum discriminant).
-     * [startAtActionId] may be null. Returns JSON, or null.
+     * [startAtActionId] may be null; [startActionIdIncluded] says whether that
+     * action belongs to the page. A position, status or limit that does not
+     * fit the FFI's width is refused by the JNI layer. Returns JSON, or null.
      */
     external fun groupGetActions(
         sdk: Long,
@@ -445,6 +488,7 @@ internal object QueriesNative {
         groupContractPosition: Int,
         status: Int,
         startAtActionId: String?,
+        startActionIdIncluded: Boolean,
         limit: Int,
     ): String?
 
@@ -473,8 +517,9 @@ internal object QueriesNative {
     external fun tokenGetDirectPurchasePrices(sdk: Long, tokenIds: String): String?
 
     /**
-     * Pre-programmed distributions for a token, paginated. [startRecipient]
-     * (base58) may be null. Returns JSON, or null.
+     * Pre-programmed distributions for a token, paginated. [startTimeMs] is
+     * the raw bits of a `u64` (`ULong.toLong()`). [startRecipient] (base58)
+     * may be null. Returns JSON, or null.
      */
     external fun tokenGetPreProgrammedDistributions(
         sdk: Long,

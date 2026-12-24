@@ -1,6 +1,4 @@
-use crate::drive::identity::key::fetch::{
-    IdentityKeysRequest, KeyIDIdentityPublicKeyPairBTreeMap, KeyRequestType,
-};
+use crate::drive::identity::key::fetch::WithdrawalDestinationKey;
 use crate::drive::Drive;
 use crate::error::Error;
 use crate::state_transition_action::identity::identity_credit_withdrawal::v0::IdentityCreditWithdrawalTransitionActionV0;
@@ -13,10 +11,11 @@ use dpp::consensus::ConsensusError;
 use dpp::data_contracts::withdrawals_contract;
 use dpp::data_contracts::withdrawals_contract::v1::document_types::withdrawal;
 use dpp::document::{Document, DocumentV0};
+use dpp::fee::fee_result::FeeResult;
 use dpp::identity::core_script::CoreScript;
 use dpp::identity::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::{IdentityPublicKey, KeyType};
+use dpp::identity::KeyType;
 use dpp::platform_value::platform_value;
 use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
 use dpp::state_transition::state_transitions::identity::identity_credit_withdrawal_transition::v0::IdentityCreditWithdrawalTransitionV0;
@@ -69,6 +68,7 @@ impl IdentityCreditWithdrawalTransitionActionV0 {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
         .into();
 
@@ -87,6 +87,7 @@ impl IdentityCreditWithdrawalTransitionActionV0 {
         tx: TransactionArg,
         identity_credit_withdrawal: &IdentityCreditWithdrawalTransitionV1,
         block_info: &BlockInfo,
+        transfer_key_read_fee: &mut FeeResult,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<Self>, Error> {
         let output_script_bytes = if let Some(output_script) =
@@ -94,47 +95,36 @@ impl IdentityCreditWithdrawalTransitionActionV0 {
         {
             output_script.to_bytes()
         } else {
-            let key_request = IdentityKeysRequest {
-                identity_id: identity_credit_withdrawal.identity_id.to_buffer(),
-                request_type: KeyRequestType::RecentWithdrawalKeys,
-                limit: Some(1),
-                offset: None,
-            };
-            let key: Option<IdentityPublicKey> =
-                drive.fetch_identity_keys(key_request, tx, platform_version)?;
-            let Some(mut key) = key else {
-                return Ok(ConsensusValidationResult::new_with_error(
-                    ConsensusError::StateError(StateError::MissingTransferKeyError(
-                        MissingTransferKeyError::new(identity_credit_withdrawal.identity_id),
-                    )),
-                ));
-            };
-            if key.is_disabled() {
-                // The first key is disabled, let's look at some more withdrawal keys to find one that isn't disabled
-                let after_first_key_request = IdentityKeysRequest {
-                    identity_id: identity_credit_withdrawal.identity_id.to_buffer(),
-                    request_type: KeyRequestType::RecentWithdrawalKeys,
-                    limit: Some(5),
-                    offset: Some(1),
-                };
-                let other_keys: KeyIDIdentityPublicKeyPairBTreeMap =
-                    drive.fetch_identity_keys(after_first_key_request, tx, platform_version)?;
-
-                if let Some(found_non_disabled_key) = other_keys
-                    .values()
-                    .rev()
-                    .find(|identity_public_key| !identity_public_key.is_disabled())
-                    .cloned()
-                {
-                    key = found_non_disabled_key
-                } else {
+            // The lookup itself is a versioned Drive method. Inert for every protocol version up to 15:
+            // they select its generation 0, which is the lookup this function made, and reads unmetered.
+            let (destination, fee) = drive.fetch_withdrawal_destination_key(
+                identity_credit_withdrawal.identity_id.to_buffer(),
+                &block_info.epoch,
+                tx,
+                platform_version,
+            )?;
+            transfer_key_read_fee.checked_add_assign(fee)?;
+            let key = match destination {
+                WithdrawalDestinationKey::Key(key) => key,
+                WithdrawalDestinationKey::NoTransferKey => {
                     return Ok(ConsensusValidationResult::new_with_error(
-                        ConsensusError::StateError(StateError::IdentityPublicKeyIsDisabledError(
-                            IdentityPublicKeyIsDisabledError::new(key.id()),
-                        )),
-                    ));
+                        MissingTransferKeyError::new(identity_credit_withdrawal.identity_id).into(),
+                    ))
                 }
-            }
+                WithdrawalDestinationKey::Disabled(id) => {
+                    return Ok(ConsensusValidationResult::new_with_error(
+                        IdentityPublicKeyIsDisabledError::new(id).into(),
+                    ))
+                }
+                WithdrawalDestinationKey::TooManyTransferKeys => {
+                    return Ok(ConsensusValidationResult::new_with_error(
+                        NoTransferKeyForCoreWithdrawalAvailableError::new(
+                            identity_credit_withdrawal.identity_id,
+                        )
+                        .into(),
+                    ))
+                }
+            };
             match key.key_type() {
                 KeyType::ECDSA_HASH160 => {
                     // We should get the withdrawal address
@@ -196,6 +186,7 @@ impl IdentityCreditWithdrawalTransitionActionV0 {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
         .into();
 

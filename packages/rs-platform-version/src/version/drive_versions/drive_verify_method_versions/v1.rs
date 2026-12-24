@@ -72,6 +72,7 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V1: DriveVerifyMethodVersions = DriveVeri
         verify_full_identity_by_non_unique_public_key_hash_two_proofs: 0,
         verify_identity_id_by_non_unique_public_key_hash: 0,
         verify_identity_keys_remaining_budgets: 0,
+        verify_identity_with_keys: None,
     },
     group: DriveVerifyGroupMethodVersions {
         verify_group_info: 0,
@@ -135,6 +136,9 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V1: DriveVerifyMethodVersions = DriveVeri
         verify_yes_no_vote_poll_state_proof: None,
         verify_masternode_yes_no_vote: None,
         verify_identity_yes_no_vote: None,
+        verify_emergency_switch_statuses_proof: None,
+        verify_emergency_switch_flips_proof: None,
+        verify_masternode_emergency_switch_vote: None,
     },
     address_funds: DriveVerifyAddressFundsMethodVersions {
         verify_address_info: 0,
@@ -143,9 +147,11 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V1: DriveVerifyMethodVersions = DriveVeri
         verify_address_funds_branch_query: 0,
         verify_recent_address_balance_changes: 0,
         verify_compacted_address_balance_changes: 0,
+        verify_address_public_keys: None,
     },
     state_transition: DriveVerifyStateTransitionMethodVersions {
         verify_state_transition_was_executed_with_proof: 0,
+        verify_state_transition_prior_state_with_proof: None,
     },
     shielded: DriveVerifyShieldedMethodVersions {
         verify_shielded_pool_state: 0,

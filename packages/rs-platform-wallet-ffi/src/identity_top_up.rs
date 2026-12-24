@@ -30,23 +30,27 @@
 //! reconciled, synchronously inside the composite library call; callers can
 //! re-read the balance via `ManagedIdentity` once this returns.
 
+use std::os::raw::c_void;
 use std::slice;
 use std::sync::{Arc, Mutex};
 
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 use dpp::prelude::Identifier;
-use platform_wallet::AssetLockFunding;
+use platform_wallet::{panicked_payment_class, AssetLockFunding, PlatformWalletError};
 use rs_sdk_ffi::{MnemonicResolverCoreSigner, MnemonicResolverHandle, SignerHandle, VTableSigner};
 
+use crate::asset_lock::{fee_ceiling, AssetLockBuiltCallback, AssetLockBuiltFn};
 use crate::check_ptr;
 use crate::core_wallet_types::OutPointFFI;
 use crate::error::*;
 use crate::handle::*;
 use crate::identity_registration::IdentityFundingInputFFI;
-use crate::runtime::block_on_worker;
+use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 
+mod account_addresses;
+pub use account_addresses::*;
 #[cfg(test)]
 mod external_identity_tests;
 #[cfg(test)]
@@ -56,8 +60,9 @@ mod submission_result_tests;
 
 /// What a host should know after an address top-up export panicked.
 const ADDRESS_TOP_UP_PANIC_GUIDANCE: &str = "The top-up may have been signed and broadcast \
-     and may still execute: do NOT submit it again. A later sync refreshes balances but \
-     does not confirm this top-up: the wallet keeps no record of it.";
+     and may still execute: do NOT submit it again. If it was sent, the wallet holds a \
+     record of it and looks for its outcome itself; until then a second top-up of this \
+     identity is refused.";
 
 /// [`catch_panic_to_code`] for the address top-up exports. A panic can strike
 /// in the identity lookup, the signing, after the broadcast or in the
@@ -72,6 +77,8 @@ fn catch_address_top_up_panic(
     catch_panic_to_code(
         operation,
         PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+        // The panic may come after the broadcast: maybe sent, never retried.
+        Some(panicked_payment_class()),
         ADDRESS_TOP_UP_PANIC_GUIDANCE,
         body,
     )
@@ -112,10 +119,16 @@ fn catch_address_top_up_panic(
 /// proof that the signed top-up was left out of every mempool, so an
 /// address-nonce refusal is 20 too, and this export never returns
 /// `ErrorAddressNonceMismatch` (21). The host must not submit it again and
-/// keeps it pending. Nothing in the wallet holds its input addresses yet: a
-/// top-up submitted again reads a fresh nonce and is signed and broadcast,
-/// so once this one executed it is a second payment (a durable,
-/// execution-bound record of the pending top-up is dashpay/platform#4270).
+/// keeps it pending. The wallet keeps a record of it and looks for its
+/// outcome itself. While that record is open, a second top-up of this
+/// identity and any other spend from its input addresses are refused before
+/// they are signed (`ErrorUnknown`, classed as not sent, with the pending
+/// operation in the message). The record is closed when the outcome is
+/// proved, with one exception: when the input nonces are used up and nothing
+/// shows after 24 hours whether this top-up used them, it is closed with the
+/// outcome unknown and the hold ends. So check the identity's balance before
+/// paying again. The record lasts only as long as the manager unless the
+/// manager was given a pending operation store that keeps it.
 ///
 /// # Safety
 /// - `wallet_handle` must come from the platform-wallet handle registry.
@@ -407,12 +420,46 @@ pub unsafe extern "C" fn platform_wallet_top_up_identity_with_funding_signer(
     core_signer_handle: *mut MnemonicResolverHandle,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
+    // A panic must not unwind across this `extern "C"` frame: it can strike after the
+    // asset lock reached the wire, so it becomes the ambiguous funding result.
+    catch_funding_panic("funded identity top-up", || {
+        platform_wallet_top_up_identity_with_funding_signer_inner(
+            wallet_handle,
+            identity_id,
+            amount_duffs,
+            account_index,
+            core_signer_handle,
+            out_new_balance,
+        )
+    })
+}
+
+/// Body of [`platform_wallet_top_up_identity_with_funding_signer`].
+///
+/// An ordinary Rust function, so a panic unwinds into [`catch_funding_panic`] instead of
+/// across the C ABI.
+///
+/// # Safety
+/// Identical contract to the export that calls it.
+unsafe fn platform_wallet_top_up_identity_with_funding_signer_inner(
+    wallet_handle: Handle,
+    identity_id: *const [u8; 32],
+    amount_duffs: u64,
+    account_index: u32,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_new_balance: *mut u64,
+) -> PlatformWalletFFIResult {
     check_ptr!(identity_id);
     check_ptr!(core_signer_handle);
     check_ptr!(out_new_balance);
     // FFI-safe sentinel before any fallible work, matching the sibling
     // `platform_wallet_topup_identity_with_existing_asset_lock_signer`.
     *out_new_balance = 0;
+    // `block_on_worker` cannot block a runtime thread (a host calling from a
+    // wallet callback): refused before anything is built.
+    if let Err(result) = ensure_not_on_runtime("identity top-up") {
+        return result;
+    }
 
     let identity_id_bytes: [u8; 32] = *identity_id;
     let identity_id = Identifier::from_bytes(&identity_id_bytes).unwrap_or_default();
@@ -444,6 +491,7 @@ pub unsafe extern "C" fn platform_wallet_top_up_identity_with_funding_signer(
                     AssetLockFunding::FromWalletBalance {
                         amount_duffs,
                         account_index,
+                        max_fee_duffs: None,
                     },
                     &asset_lock_signer,
                     None,
@@ -473,6 +521,12 @@ pub unsafe extern "C" fn platform_wallet_top_up_identity_with_funding_signer(
 /// local balance updated). On success
 /// `out_new_balance` receives the identity's proved post-transition balance.
 ///
+/// `max_fee_duffs` is the highest Core miner fee the asset lock may pay: the
+/// fee the user approved. `u64::MAX` sets no ceiling. A selection that would
+/// pay more is refused before anything is tracked or broadcast, with
+/// `ErrorAssetLockFeeAboveCeiling` (94) carrying the fee it would pay; the
+/// outpoint is then all zero and a new call is safe.
+///
 /// Errors before anything is built: `ErrorInvalidParameter` for an amount
 /// below [`min_top_up_duffs`](platform_wallet::wallet::identity::network::min_top_up_duffs)
 /// (the largest top-up minimum across the supported protocol versions, 50_500
@@ -487,7 +541,10 @@ pub unsafe extern "C" fn platform_wallet_top_up_identity_with_funding_signer(
 ///
 /// `out_asset_lock_outpoint` receives the outpoint of the lock this call
 /// built, on success and on failure alike (a panic included), and is all zero
-/// when nothing was built. The error code alone does not tell a failure
+/// when nothing was built, or when the lock was built but its row could not
+/// be stored and was removed with its inputs released before anything was
+/// sent (`ErrorAssetLockAbandonedBeforeSend`, 93): then too a new call is
+/// safe. The error code alone does not tell a failure
 /// before the build from one after it (a failed lookup and a failed Platform
 /// submit can share a code); the outpoint does. Once it is non-zero:
 ///
@@ -508,9 +565,29 @@ pub unsafe extern "C" fn platform_wallet_top_up_identity_with_funding_signer(
 ///   establish that nothing was sent or paid (a wallet removed and re-created
 ///   may not have restored the row yet), so it is no reason to pay again.
 ///
+/// `on_asset_lock_built` (optional, `NULL` for none) receives the same
+/// outpoint as soon as the lock is built, before its row is stored or it is
+/// broadcast. The host can save it to identify an interrupted top-up: if the
+/// process dies during the call, `out_asset_lock_outpoint` is never read.
+/// The saved outpoint is a key to reconcile, not evidence of a stored lock.
+/// After a restart, resume it if the wallet restored its row; an exit before
+/// the row commits can leave only the host's record, and a resume answering
+/// `ErrorAssetLockNotTracked` (23) alone does not establish that a new
+/// payment is safe. The callback must return normally, containing any panic
+/// or exception inside itself: one escaping across the C boundary is an ABI
+/// violation (see [`AssetLockBuiltFn`]). It follows [`AssetLockBuiltFn`]'s threading contract (synchronous, on the
+/// SDK's runtime thread, at most once, no wallet or SDK call from inside it).
+/// What happened to the lock is then the call's result, read as for
+/// `out_asset_lock_outpoint` above; in particular
+/// `ErrorAssetLockAbandonedBeforeSend` (93) means the reported lock was
+/// removed before anything was sent (the outpoint output is then all zero),
+/// so the host drops its record and a new call is safe.
+///
 /// # Safety
 /// Same contract as [`platform_wallet_top_up_identity_with_funding_signer`],
 /// and `out_asset_lock_outpoint` must be writable for the duration of the
+/// call. `on_asset_lock_built`, when non-null, and
+/// `on_asset_lock_built_context` must stay valid for the duration of the
 /// call.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -518,12 +595,28 @@ pub unsafe extern "C" fn platform_wallet_top_up_external_identity_with_funding_s
     wallet_handle: Handle,
     identity_id: *const [u8; 32],
     amount_duffs: u64,
+    max_fee_duffs: u64,
     account_index: u32,
     core_signer_handle: *mut MnemonicResolverHandle,
     out_new_balance: *mut u64,
     out_asset_lock_outpoint: *mut OutPointFFI,
+    on_asset_lock_built: AssetLockBuiltFn,
+    on_asset_lock_built_context: *mut c_void,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_asset_lock_outpoint);
+    let host_on_built =
+        AssetLockBuiltCallback::new(on_asset_lock_built, on_asset_lock_built_context);
+    if identity_id.is_null() {
+        // Nothing was built: the outpoint is all zero, as documented.
+        *out_asset_lock_outpoint = OutPointFFI {
+            txid: [0; 32],
+            vout: 0,
+        };
+    }
+    check_ptr!(identity_id);
+    // Copied before the outpoint output is cleared: a caller may stage the
+    // identity id in that output's buffer.
+    let identity_id: [u8; 32] = *identity_id;
     // The whole body runs under `catch_unwind`: a panic (most concretely
     // `block_on_worker`'s `.expect` on a panicking top-up task) must not reach
     // this `extern "C"` frame. It can strike after the lock was broadcast, so
@@ -532,15 +625,34 @@ pub unsafe extern "C" fn platform_wallet_top_up_external_identity_with_funding_s
         catch_top_up_panic("external identity top-up", || {
             top_up_external_identity_with_funding_signer_inner(
                 wallet_handle,
-                identity_id,
+                &identity_id,
                 amount_duffs,
+                max_fee_duffs,
                 account_index,
                 core_signer_handle,
                 out_new_balance,
                 built,
+                host_on_built,
             )
         })
     })
+}
+
+/// The `on_built` observer of an external top-up: records the outpoint for
+/// `out_asset_lock_outpoint`, then reports it to the host's callback, if
+/// any. The host callback must return normally; the export's panic handler
+/// does not catch a panic or exception escaping the C callback.
+fn external_top_up_observer(
+    reported: BuiltOutPoint,
+    host_on_built: Option<AssetLockBuiltCallback>,
+) -> impl Fn(dashcore::OutPoint) + Send + Sync {
+    let host_on_built = host_on_built.map(AssetLockBuiltCallback::into_observer);
+    move |out_point: dashcore::OutPoint| {
+        *reported.lock().unwrap_or_else(|e| e.into_inner()) = Some(out_point);
+        if let Some(notify) = &host_on_built {
+            notify(out_point);
+        }
+    }
 }
 
 /// The outpoint a funding call's `on_built` observer reported, shared with
@@ -576,19 +688,27 @@ unsafe fn report_built_outpoint(
 ///
 /// # Safety
 /// Identical contract to the export that calls it.
+#[allow(clippy::too_many_arguments)]
 unsafe fn top_up_external_identity_with_funding_signer_inner(
     wallet_handle: Handle,
     identity_id: *const [u8; 32],
     amount_duffs: u64,
+    max_fee_duffs: u64,
     account_index: u32,
     core_signer_handle: *mut MnemonicResolverHandle,
     out_new_balance: *mut u64,
     built: BuiltOutPoint,
+    host_on_built: Option<AssetLockBuiltCallback>,
 ) -> PlatformWalletFFIResult {
     check_ptr!(identity_id);
     check_ptr!(core_signer_handle);
     check_ptr!(out_new_balance);
     *out_new_balance = 0;
+    // `block_on_worker` cannot block a runtime thread (a host calling from a
+    // wallet callback): refused before anything is built.
+    if let Err(result) = ensure_not_on_runtime("external identity top-up") {
+        return result;
+    }
     let identity_id = Identifier::from(*identity_id);
     let core_signer_addr = core_signer_handle as usize;
 
@@ -602,6 +722,7 @@ unsafe fn top_up_external_identity_with_funding_signer_inner(
                 wallet.sdk().network,
             )
         }));
+    let reported = Arc::clone(&built);
     let result = block_on_worker(async move {
         // SAFETY: see the fn-level safety doc — the handle is pinned alive
         // for the duration of this FFI call.
@@ -613,16 +734,16 @@ unsafe fn top_up_external_identity_with_funding_signer_inner(
             )
         };
         // Runs before the lock's row is stored or the lock is broadcast, so
-        // the outpoint is recorded for every failure after the build.
-        let on_built = move |out_point: dashcore::OutPoint| {
-            *built.lock().unwrap_or_else(|e| e.into_inner()) = Some(out_point);
-        };
+        // the outpoint is recorded, and reported to the host, for every
+        // failure after the build.
+        let on_built = external_top_up_observer(reported, host_on_built);
         identity_wallet
             .top_up_external_identity_with_funding(
                 &identity_id,
                 AssetLockFunding::FromWalletBalance {
                     amount_duffs,
                     account_index,
+                    max_fee_duffs: fee_ceiling(max_fee_duffs),
                 },
                 &asset_lock_signer,
                 None,
@@ -630,6 +751,27 @@ unsafe fn top_up_external_identity_with_funding_signer_inner(
             )
             .await
     });
+    finish_external_top_up(result, &built, out_new_balance)
+}
+
+/// Turn an external top-up's wallet result into the export's result and new
+/// balance, withdrawing the reported outpoint where nothing was sent.
+///
+/// A lock built and then removed with its inputs released was never sent
+/// and cannot be: the outpoint is withdrawn, so the host reads all zero,
+/// "nothing was built, a new call is safe", not "reconcile this outpoint".
+/// Every other failure keeps the outpoint the build reported.
+///
+/// # Safety
+/// `out_new_balance` must be writable.
+unsafe fn finish_external_top_up(
+    result: Result<u64, PlatformWalletError>,
+    built: &BuiltOutPoint,
+    out_new_balance: *mut u64,
+) -> PlatformWalletFFIResult {
+    if let Err(PlatformWalletError::AssetLockAbandonedBeforeSend { .. }) = &result {
+        *built.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
     *out_new_balance = unwrap_result_or_return!(result);
     PlatformWalletFFIResult::ok()
 }
@@ -639,8 +781,9 @@ unsafe fn top_up_external_identity_with_funding_signer_inner(
 /// [`catch_top_up_panic`].
 const TOP_UP_PANIC_GUIDANCE: &str = "The asset lock may or may not have been broadcast and \
      the top-up may or may not have been submitted — do NOT build a new lock to retry; resume \
-     the tracked lock with platform_wallet_resume_identity_top_up_to_recorded_recipient_signer, \
-     or the identity may be paid twice.";
+     the tracked lock with platform_wallet_resume_identity_top_up_to_recorded_recipient_signer \
+     (the outpoint this call reported or resumed; if it reported none, check the wallet's \
+     tracked asset locks for one before funding another), or the identity may be paid twice.";
 
 /// [`catch_panic_to_code`] for the exports that fund or resume an identity
 /// top-up from a Core asset lock.
@@ -658,6 +801,8 @@ pub(crate) fn catch_top_up_panic(
     catch_panic_to_code(
         operation,
         PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+        // The panic may come after the broadcast: maybe sent, never retried.
+        Some(panicked_payment_class()),
         TOP_UP_PANIC_GUIDANCE,
         body,
     )
@@ -773,13 +918,16 @@ mod top_up_with_funding_guard_tests {
                 u64::MAX,
                 identity,
                 AMOUNT_DUFFS,
+                u64::MAX,
                 0,
                 signer,
                 out,
                 out_outpoint,
+                None,
+                std::ptr::null_mut(),
             )
         };
-        for code in [
+        assert_eq!(
             call(
                 std::ptr::null(),
                 dangling_core_signer(),
@@ -787,6 +935,14 @@ mod top_up_with_funding_guard_tests {
                 outpoint_ptr,
             )
             .code,
+            PlatformWalletFFIResultCode::ErrorNullPointer
+        );
+        assert_eq!(
+            (outpoint.txid, outpoint.vout),
+            ([0; 32], 0),
+            "a null identity id still leaves the outpoint all zero"
+        );
+        for code in [
             call(&id, std::ptr::null_mut(), &mut balance, outpoint_ptr).code,
             call(
                 &id,
@@ -820,9 +976,94 @@ mod top_up_with_funding_guard_tests {
         );
     }
 
-    /// The built lock's outpoint reaches the host whatever the call returns:
-    /// on a failure after the build, and after a panic the body caught. It
-    /// stays all zero when nothing was built.
+    /// The export's outpoint after a lock was built and reported, for typed
+    /// wallet results through the production conversion: all zero only for
+    /// a lock abandoned before it was sent (93); kept for a failed submit (99) and
+    /// for an unknown outcome such as a wallet turned over meanwhile (20).
+    #[test]
+    fn should_withdraw_the_built_outpoint_only_for_a_lock_abandoned_before_send() {
+        let built_at = dashcore::OutPoint::new(dashcore::Txid::from_byte_array([0x24; 32]), 1);
+        let cases = [
+            (
+                PlatformWalletError::AssetLockAbandonedBeforeSend {
+                    out_point: built_at,
+                    reason: "recipient row not durable".into(),
+                    retryable: false,
+                },
+                PlatformWalletFFIResultCode::ErrorAssetLockAbandonedBeforeSend,
+                None,
+            ),
+            (
+                PlatformWalletError::Persistence("the Platform submit failed".into()),
+                PlatformWalletFFIResultCode::ErrorUnknown,
+                Some(built_at),
+            ),
+            (
+                PlatformWalletError::TransactionBroadcastUnconfirmed(
+                    "wallet removed meanwhile".into(),
+                ),
+                PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+                Some(built_at),
+            ),
+        ];
+        for (error, code, reported) in cases {
+            let mut out = OutPointFFI {
+                txid: [0xab; 32],
+                vout: 9,
+            };
+            let mut balance = 7u64;
+            let label = format!("{error:?}");
+            let result = unsafe {
+                report_built_outpoint(&mut out, |built| {
+                    *built.lock().unwrap() = Some(built_at);
+                    finish_external_top_up(Err(error), &built, &mut balance)
+                })
+            };
+            assert_eq!(result.code, code, "{label}");
+            assert_eq!(
+                (out.txid, out.vout),
+                reported.map_or(([0; 32], 0), |o| (o.txid.to_byte_array(), o.vout)),
+                "{label}"
+            );
+        }
+    }
+
+    /// Appends the reported outpoint to the `Mutex<Vec<[u8; 36]>>` the
+    /// context points to.
+    unsafe extern "C" fn record_built(context: *mut c_void, out_point_36: *const u8) {
+        let received = &*(context as *const Mutex<Vec<[u8; 36]>>);
+        let mut bytes = [0u8; 36];
+        std::ptr::copy_nonoverlapping(out_point_36, bytes.as_mut_ptr(), 36);
+        received.lock().unwrap().push(bytes);
+    }
+
+    /// The external top-up's build observer reports the outpoint to the
+    /// host's `on_asset_lock_built` as soon as the lock is built, and records
+    /// the same outpoint for `out_asset_lock_outpoint`; without a host
+    /// callback it only records it.
+    #[test]
+    fn should_report_the_built_outpoint_to_the_host_callback_and_the_output() {
+        let built_at = dashcore::OutPoint::new(dashcore::Txid::from_byte_array([0x42; 32]), 3);
+        let received = Mutex::new(Vec::<[u8; 36]>::new());
+        let host = AssetLockBuiltCallback::new(
+            Some(record_built),
+            &received as *const Mutex<Vec<[u8; 36]>> as *mut c_void,
+        );
+
+        let reported = BuiltOutPoint::default();
+        external_top_up_observer(Arc::clone(&reported), host)(built_at);
+        assert_eq!(*reported.lock().unwrap(), Some(built_at));
+        assert_eq!(
+            received.into_inner().unwrap(),
+            vec![crate::asset_lock_persistence::outpoint_to_bytes(&built_at)],
+            "the host is told the outpoint at build time"
+        );
+
+        let reported = BuiltOutPoint::default();
+        external_top_up_observer(Arc::clone(&reported), None)(built_at);
+        assert_eq!(*reported.lock().unwrap(), Some(built_at));
+    }
+
     #[test]
     fn should_write_the_built_outpoint_on_failure_and_panic_and_zero_otherwise() {
         let built_at = dashcore::OutPoint::new(dashcore::Txid::from_byte_array([0x42; 32]), 3);

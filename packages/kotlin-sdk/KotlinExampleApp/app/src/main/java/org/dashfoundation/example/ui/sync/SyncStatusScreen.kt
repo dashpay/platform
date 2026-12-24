@@ -15,6 +15,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,8 +31,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.services.PlatformBalanceSyncService.PlatformSyncState
 import org.dashfoundation.dashsdk.wallet.SpvSubProgress
@@ -50,7 +53,9 @@ import java.io.File
 import java.util.Date
 
 /**
- * Sync tab root — full port of `CoreContentView.swift`'s three sections:
+ * Sync tab root — full port of `CoreContentView.swift`: the **Resync** action,
+ * which restarts sync for every wallet of the network and deletes nothing,
+ * and three status sections:
  *
  * 1. **Core Sync Status** — per-phase SPV progress rows (headers, filter
  *    headers, masternodes, filters) off the manager's 1 Hz
@@ -94,6 +99,57 @@ fun SyncStatusScreen() {
             LabeledContent("SDK", if (sdk != null) "Connected" else "Not connected")
         }
 
+        FormSection(title = "Resync") {
+            var resyncing by remember { mutableStateOf(false) }
+            var outcome by remember(manager) { mutableStateOf<String?>(null) }
+            val currentManager = manager
+            Text(
+                "Reads the chain again for every wallet on this network, for when balances or " +
+                    "history look wrong. Nothing is deleted.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Button(
+                onClick = {
+                    val target = currentManager ?: return@Button
+                    resyncing = true
+                    outcome = null
+                    scope.launch {
+                        try {
+                            val wallets = target.wallets.value.values.toList()
+                            val failures = wallets.mapNotNull { wallet ->
+                                try {
+                                    target.resyncWallet(wallet.walletId)
+                                    null
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    e.message ?: e.toString()
+                                }
+                            }
+                            outcome = if (failures.isEmpty()) {
+                                "Wallets restarted: ${wallets.size}. Running syncs start over " +
+                                    "on their next pass; Core sync starts over once it runs."
+                            } else {
+                                "Could not restart ${failures.size} of ${wallets.size} wallets: " +
+                                    failures.joinToString("; ")
+                            }
+                        } finally {
+                            resyncing = false
+                        }
+                    }
+                },
+                enabled = currentManager != null && !resyncing,
+                modifier = Modifier.testTag("sync.resync"),
+            ) { Text(if (resyncing) "Restarting…" else "Resync Wallets") }
+            outcome?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.testTag("sync.resyncState"),
+                )
+            }
+        }
+
         // ── Section 1: Core (SPV) ──────────────────────────────────────
         FormSection(title = "Core Sync Status") {
             val currentManager = manager
@@ -107,6 +163,9 @@ fun SyncStatusScreen() {
                 // Liveness poll — `spvProgress` alone can't distinguish
                 // "synced and running" from "stopped".
                 var isRunning by remember { mutableStateOf(false) }
+                // One Start, Pause or Clear at a time: a second Start waiting on
+                // its peer lookup would otherwise restart a client paused meanwhile.
+                var spvActionInFlight by remember { mutableStateOf(false) }
                 var rescanHeightText by remember { mutableStateOf("0") }
                 var rescanInFlight by remember { mutableStateOf(false) }
                 var rescanResult by remember { mutableStateOf<CompactFilterRescanResult?>(null) }
@@ -143,43 +202,92 @@ fun SyncStatusScreen() {
                 ) {
                     Button(
                         onClick = {
+                            if (spvActionInFlight) return@Button
+                            spvActionInFlight = true
                             scope.launch {
                                 try {
                                     if (isRunning) {
                                         currentManager.stopSpv()
                                     } else {
+                                        // The manager is built for one SDK and
+                                        // is replaced only after a new SDK is
+                                        // published (a network switch, or a
+                                        // devnet Apply): never start the old
+                                        // one with the new SDK's settings.
+                                        val switching = "The wallet manager is still switching " +
+                                            "to ${network.displayName}. Try again in a moment."
+                                        if (currentManager.sdk !== appState.sdk.value) {
+                                            error = switching
+                                            return@launch
+                                        }
+                                        val spvNetwork = currentManager.network
                                         // ← CoreContentView.startSync():
                                         // Documents/SPV/<network> + peer override.
                                         val dataDir = File(
                                             context.filesDir,
-                                            "spv/${network.networkName}",
+                                            "spv/${spvNetwork.networkName}",
                                         ).apply { mkdirs() }
-                                        val peers = appState.spvPeerOverride()
+                                        // ← CoreSpvLauncher.start: devnet needs
+                                        // its name (SPV user agent) and takes
+                                        // its peers from the quorum service,
+                                        // both from the settings the current
+                                        // SDK was built with, not the fields
+                                        // being edited.
+                                        val devnetName = appState.spvDevnetName(spvNetwork)
+                                        if (spvNetwork == Network.DEVNET && devnetName == null) {
+                                            error = "Set the devnet name in Settings and press " +
+                                                "Apply Devnet Settings to start SPV on devnet."
+                                            return@launch
+                                        }
+                                        val peers = appState.spvPeerOverride(spvNetwork)
+                                        // The peer lookup suspends: an SDK
+                                        // published meanwhile makes this
+                                        // manager, name and peers stale.
+                                        if (currentManager.sdk !== appState.sdk.value) {
+                                            error = switching
+                                            return@launch
+                                        }
                                         currentManager.startSpv(
                                             dataDir = dataDir.absolutePath,
                                             peers = peers,
                                             restrictToConfiguredPeers = peers.isNotEmpty(),
+                                            devnetName = devnetName,
                                         )
                                     }
                                 } catch (e: Exception) {
                                     error = e.message ?: "SPV operation failed"
+                                } finally {
+                                    // Before the buttons come back: the
+                                    // poll may still show the old state,
+                                    // and Clear is offered on "stopped".
+                                    isRunning = runCatching { currentManager.isSpvRunning() }
+                                        .getOrDefault(false)
+                                    spvActionInFlight = false
                                 }
                             }
                         },
+                        enabled = !spvActionInFlight,
                         modifier = Modifier.testTag("sync.spvStartStop"),
                     ) { Text(if (isRunning) "Pause" else "Start") }
 
                     OutlinedButton(
                         onClick = {
+                            // Shares the Start/Pause guard: a Start still
+                            // looking up its peers would otherwise open
+                            // the store this clears.
+                            if (spvActionInFlight) return@OutlinedButton
+                            spvActionInFlight = true
                             scope.launch {
                                 try {
                                     currentManager.clearSpvStorage()
                                 } catch (e: Exception) {
                                     error = e.message ?: "Failed to clear SPV storage"
+                                } finally {
+                                    spvActionInFlight = false
                                 }
                             }
                         },
-                        enabled = !isRunning,
+                        enabled = !isRunning && !spvActionInFlight,
                         modifier = Modifier.testTag("sync.spvClear"),
                     ) { Text("Clear") }
                 }
@@ -273,6 +381,8 @@ fun SyncStatusScreen() {
             LabeledContent("Platform Balance", formatCredits(totalBalance))
             LabeledContent("Active Addresses", activeAddresses.toString())
 
+            StateTransitionWatchRows(manager)
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -286,28 +396,6 @@ fun SyncStatusScreen() {
                     enabled = state !is PlatformSyncState.Syncing,
                     modifier = Modifier.testTag("sync.platformSyncNow"),
                 ) { Text("Sync Now") }
-
-                // ← CoreContentView.swift "Clear": actually clears synced data
-                // (#3959) — native reset + Room clear, fail-closed. Disabled
-                // mid-pass so we never clear underneath a running sync.
-                val platformManager = manager
-                OutlinedButton(
-                    onClick = {
-                        val mgr = platformManager ?: return@OutlinedButton
-                        scope.launch {
-                            try {
-                                container.platformBalanceSyncService.clearLocalState(
-                                    network = network,
-                                    walletIdsOnNetwork = mgr.wallets.value.values.map { it.walletId },
-                                )
-                            } catch (e: Exception) {
-                                error = e.message ?: "Failed to clear platform sync data"
-                            }
-                        }
-                    },
-                    enabled = platformManager != null && state !is PlatformSyncState.Syncing,
-                    modifier = Modifier.testTag("sync.platformClear"),
-                ) { Text("Clear") }
             }
         }
 
@@ -319,12 +407,10 @@ fun SyncStatusScreen() {
                 val shielded by container.shieldedService.state.collectAsStateWithLifecycle()
                 val isBound by container.shieldedService.isBound
                     .collectAsStateWithLifecycle()
-                val canResume by container.shieldedService.canResume
-                    .collectAsStateWithLifecycle()
                 val balanceFlow by container.shieldedService.shieldedBalance
                     .collectAsStateWithLifecycle()
                 val balance by remember(balanceFlow) { balanceFlow }
-                    .collectAsStateWithLifecycle(initialValue = 0L)
+                    .collectAsStateWithLifecycle(initialValue = null)
 
                 LabeledContent(
                     "State",
@@ -335,7 +421,7 @@ fun SyncStatusScreen() {
                         else -> "Idle"
                     },
                 )
-                LabeledContent("Shielded Balance", formatCredits(balance))
+                LabeledContent("Shielded Balance", balance?.let { formatCredits(it) } ?: "—")
                 LabeledContent("Notes Scanned", shielded.totalScanned.toString())
                 LabeledContent("New Notes", shielded.totalNewNotes.toString())
                 LabeledContent("Syncs Since Launch", shielded.syncCountSinceLaunch.toString())
@@ -355,47 +441,103 @@ fun SyncStatusScreen() {
                         "${shielded.treeLeavesCommitted} / ${shielded.treeTotalTarget} leaves",
                     )
                 }
-
-                // ← CoreContentView.swift "Clear" (SH-12): Rust-side cold
-                // reset (`clearShielded`) + Room wipe, fail-closed. Resets the
-                // shared commitment tree + every wallet's watermark so the
-                // next bind + sync cold-rebuilds from index 0 — the fix for a
-                // tree frozen at N/N with zero notes scanned after a
-                // watermark/notes desync. Disabled mid-pass so we never clear
-                // underneath a running sync.
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                try {
-                                    container.shieldedService.clearLocalState()
-                                } catch (e: Exception) {
-                                    error = e.message ?: "Failed to clear shielded data"
-                                }
-                            }
-                        },
-                        // Gate on `canResume` (stashed bind credentials), not
-                        // the transient `isBound` (← CoreContentView.swift, which
-                        // gates on `!isSyncing` alone with credentials kept by
-                        // clearLocalState). A frozen tree leaves us unbound but
-                        // resumable — that's exactly when Clear is needed — so
-                        // gating on `isBound` pinned it disabled. `!isSyncing`
-                        // uses the pass-in-flight flag now, so it's satisfiable
-                        // between passes instead of stuck on the loop-alive flag.
-                        enabled = canResume && !shielded.isSyncing,
-                        modifier = Modifier.testTag("sync.shieldedClear"),
-                    ) { Text("Clear") }
-                }
             }
         }
     }
 
     ErrorAlertDialog(message = error, onDismiss = { error = null })
+}
+
+/**
+ * Supporting text of the "Stream platform addresses" toggle: what turning it
+ * on reveals, from the doc comment of
+ * `platform_wallet_manager_state_transition_watch_set_stream_platform_addresses`.
+ */
+internal const val STREAM_PLATFORM_ADDRESSES_NOTE =
+    "Updates balances as soon as a transition touches an address, instead of on the next " +
+        "sync pass. The nodes streamed from learn every address this wallet has derived, " +
+        "used or not, and so which addresses belong together. Sync on its own reads balances " +
+        "in chunks that hide each address among others. A failed transition is not " +
+        "streamed; the next sync pass shows it."
+
+/**
+ * The wallet manager's state transition watch: the "Stream platform
+ * addresses" preference (off by default, saved by `AppState` and applied by
+ * `AppContainer` to every manager it activates) and two read-only rows,
+ * whether the watch runs and whether it streams, polled once a second.
+ */
+@Composable
+private fun StateTransitionWatchRows(
+    manager: org.dashfoundation.dashsdk.wallet.PlatformWalletManager?,
+) {
+    val appState = LocalAppState.current
+    val container = LocalAppContainer.current
+    val streamAddresses by appState.streamPlatformAddresses.collectAsStateWithLifecycle()
+    var watchRunning by remember { mutableStateOf<Boolean?>(null) }
+    var watchStreaming by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(manager) {
+        val current = manager
+        if (current == null) {
+            watchRunning = null
+            watchStreaming = null
+            return@LaunchedEffect
+        }
+        while (true) {
+            // A failed read shows as unknown; a cancelled one ends the effect.
+            watchRunning = try {
+                current.isStateTransitionWatchRunning()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            watchStreaming = try {
+                current.isStateTransitionWatchStreaming()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            delay(1_000)
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Stream platform addresses", modifier = Modifier.weight(1f))
+        Switch(
+            checked = streamAddresses,
+            onCheckedChange = { container.setStreamPlatformAddresses(it) },
+            modifier = Modifier.testTag("sync.platform.streamAddressesToggle"),
+        )
+    }
+    Text(
+        STREAM_PLATFORM_ADDRESSES_NOTE,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.testTag("sync.platform.streamAddressesNote"),
+    )
+    LabeledContent(
+        "Watch running",
+        yesNo(watchRunning),
+        modifier = Modifier.testTag("sync.platform.watchRunning"),
+    )
+    LabeledContent(
+        "Streaming",
+        yesNo(watchStreaming),
+        modifier = Modifier.testTag("sync.platform.watchStreaming"),
+    )
+}
+
+private fun yesNo(value: Boolean?): String = when (value) {
+    null -> "Unknown"
+    true -> "Yes"
+    false -> "No"
 }
 
 /**

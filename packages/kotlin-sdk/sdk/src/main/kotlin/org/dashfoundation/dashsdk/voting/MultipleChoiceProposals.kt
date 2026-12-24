@@ -1,8 +1,11 @@
 package org.dashfoundation.dashsdk.voting
 
+import org.dashfoundation.dashsdk.batch.waitEvidenceOf
+import org.dashfoundation.dashsdk.batch.WaitEvidence
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
+import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.MultipleChoiceProposalsNative
 import org.dashfoundation.dashsdk.persistence.toBase58String
 import org.dashfoundation.dashsdk.wallet.TeardownGate
@@ -138,7 +141,29 @@ class MultipleChoiceProposals internal constructor(private val sdk: Sdk) {
         choice: MultipleChoiceVoteChoice,
         proTxHash: ByteArray,
         votingPrivateKey: ByteArray,
-    ) = sdk.queryGate.op {
+    ) {
+        sendCastVote(proposalId, choice, proTxHash, votingPrivateKey, wantWaitResult = false)
+    }
+
+    /**
+     * [castVote], also returning what Rust verified of the vote's wait: the receipt, the
+     * proof's guarantee and the state before the vote's block.
+     */
+    suspend fun castVoteWithWaitResult(
+        proposalId: String,
+        choice: MultipleChoiceVoteChoice,
+        proTxHash: ByteArray,
+        votingPrivateKey: ByteArray,
+    ): WaitEvidence =
+        waitEvidenceOf(sendCastVote(proposalId, choice, proTxHash, votingPrivateKey, wantWaitResult = true))
+
+    private suspend fun sendCastVote(
+        proposalId: String,
+        choice: MultipleChoiceVoteChoice,
+        proTxHash: ByteArray,
+        votingPrivateKey: ByteArray,
+        wantWaitResult: Boolean,
+    ): String? = sdk.queryGate.op {
         val vote = choice.toNative()
         mapNativeErrors {
             MultipleChoiceProposalsNative.castVote(
@@ -149,7 +174,70 @@ class MultipleChoiceProposals internal constructor(private val sdk: Sdk) {
                 proTxHash,
                 votingPrivateKey,
                 sdk.network.ffiValue,
+                wantWaitResult,
             )
+        }
+    }
+
+    /**
+     * Vote among [proposalId]'s choices for a masternode with [voter], the signer of its
+     * stored voting key, and wait for the response: the vote of the `votingPrivateKey` overload,
+     * for a key the app stores ([org.dashfoundation.dashsdk.security.MasternodeVotingKeyStore]).
+     * Kotlin counterpart of the signer form of `SDK.castMultipleChoiceProposalVote` in Swift's
+     * `SDK+MultipleChoiceProposals.swift`.
+     *
+     * Call it inside `PlatformWalletManager.withStoredMasternodeVotingKey`, which supplies
+     * [voter]. Rust builds the ECDSA_HASH160 voting key from the voter's voting address and
+     * asks the signer to sign with it. The voter's signer and the SDK both stay alive until
+     * the call returns.
+     *
+     * @param proTxHash 32-byte pro_tx_hash in wire order, as for the `votingPrivateKey`
+     *   overload.
+     * @param voter the signer of the masternode's stored voting key.
+     * @throws IllegalStateException when [voter] is used after its call ended.
+     */
+    suspend fun castVote(
+        proposalId: String,
+        choice: MultipleChoiceVoteChoice,
+        proTxHash: ByteArray,
+        voter: MasternodeVotingSigner,
+    ) {
+        sendCastVote(proposalId, choice, proTxHash, voter, wantWaitResult = false)
+    }
+
+    /**
+     * [castVote], also returning what Rust verified of the vote's wait: the receipt, the
+     * proof's guarantee and the state before the vote's block.
+     */
+    suspend fun castVoteWithWaitResult(
+        proposalId: String,
+        choice: MultipleChoiceVoteChoice,
+        proTxHash: ByteArray,
+        voter: MasternodeVotingSigner,
+    ): WaitEvidence =
+        waitEvidenceOf(sendCastVote(proposalId, choice, proTxHash, voter, wantWaitResult = true))
+
+    private suspend fun sendCastVote(
+        proposalId: String,
+        choice: MultipleChoiceVoteChoice,
+        proTxHash: ByteArray,
+        voter: MasternodeVotingSigner,
+        wantWaitResult: Boolean,
+    ): String? = voter.withSignerHandle { signerHandle ->
+        sdk.queryGate.op {
+            val vote = choice.toNative()
+            mapNativeErrors {
+                MultipleChoiceProposalsNative.castVoteWithSigner(
+                    sdk.handle,
+                    proposalId,
+                    vote.discriminant,
+                    vote.choiceId,
+                    proTxHash,
+                    voter.votingAddress,
+                    signerHandle,
+                    wantWaitResult,
+                )
+            }
         }
     }
 }
@@ -207,7 +295,11 @@ class MultipleChoiceProposalTransactions internal constructor(private val gate: 
                 proposalId,
             )
         }
-        CreatedMultipleChoiceProposal(id = proposalId.toBase58String(), documentJson = documentJson)
+        // The proposal is already filed and paid for: a result Kotlin cannot
+        // build carries Rust's handback class.
+        readingPaidOutput("the created proposal") {
+            CreatedMultipleChoiceProposal(id = proposalId.toBase58String(), documentJson = documentJson)
+        }
     }
 
     /**
@@ -283,7 +375,11 @@ class MultipleChoiceProposalTransactions internal constructor(private val gate: 
                 choiceId,
             )
         }
-        EnteredProposalChoice(id = choiceId.toBase58String(), documentJson = documentJson)
+        // The choice is already entered and its fund paid: a result Kotlin
+        // cannot build carries Rust's handback class.
+        readingPaidOutput("the entered choice") {
+            EnteredProposalChoice(id = choiceId.toBase58String(), documentJson = documentJson)
+        }
     }
 
     private companion object {

@@ -1,7 +1,6 @@
 import SwiftUI
 import SwiftDashSDK
 import SwiftData
-import LocalAuthentication
 
 enum RootTab: Hashable {
     case sync, wallets, identities, dashpay, settings
@@ -92,64 +91,72 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            TabView(selection: selectedTab) {
-                // Tab 1: Sync Status
-                SyncStatusView()
-                    .tabItem {
-                        Label("Sync", systemImage: "arrow.triangle.2.circlepath")
-                    }
-                    .tag(RootTab.sync)
+            // A settled pending operation is announced on every screen. The
+            // banner takes its own room above the tabs: laid over them it
+            // covered the navigation bar, whose buttons then did not answer
+            // and took the taps meant for its Dismiss. A leaf for the same
+            // reason as the sync indicator below.
+            VStack(spacing: 0) {
+                ResolvedPendingOperationBanner()
+                TabView(selection: selectedTab) {
+                    // Tab 1: Sync Status
+                    SyncStatusView()
+                        .tabItem {
+                            Label("Sync", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .tag(RootTab.sync)
 
-                // Tab 2: Wallets
-                WalletsTabView()
-                    .accessibilityIdentifier("rootTab.wallets")
-                    .tabItem {
-                        Label("Wallets", systemImage: "wallet.pass")
-                    }
-                    .tag(RootTab.wallets)
+                    // Tab 2: Wallets
+                    WalletsTabView()
+                        .accessibilityIdentifier("rootTab.wallets")
+                        .tabItem {
+                            Label("Wallets", systemImage: "wallet.pass")
+                        }
+                        .tag(RootTab.wallets)
 
-                // Tab 3: Identities
-                IdentitiesTabView(network: platformState.currentNetwork)
-                    .tabItem {
-                        Label("Identities", systemImage: "person.crop.circle")
-                    }
-                    .tag(RootTab.identities)
+                    // Tab 3: Identities
+                    IdentitiesTabView(network: platformState.currentNetwork)
+                        .tabItem {
+                            Label("Identities", systemImage: "person.crop.circle")
+                        }
+                        .tag(RootTab.identities)
 
-                // Tab 4: DashPay — first-class contacts / requests /
-                // payments surface. The root-tab
-                // selection binding lets its empty states
-                // deep-link to the Wallets / Identities tabs.
-                DashPayTabView(
-                    network: platformState.currentNetwork,
-                    selectedTab: selectedTab
-                )
-                .accessibilityIdentifier("dashpay.tab")
-                .tabItem {
-                    Label("DashPay", systemImage: "person.2.fill")
+                    // Tab 4: DashPay — first-class contacts / requests /
+                    // payments surface. The root-tab
+                    // selection binding lets its empty states
+                    // deep-link to the Wallets / Identities tabs.
+                    DashPayTabView(
+                        network: platformState.currentNetwork,
+                        selectedTab: selectedTab
+                    )
+                    .accessibilityIdentifier("dashpay.tab")
+                    .tabItem {
+                        Label("DashPay", systemImage: "person.2.fill")
+                    }
+                    .tag(RootTab.dashpay)
+
+                    // Tab 5: Settings (Platform section + Contracts, which
+                    // moved here from its own tab so the bar shows 5 tabs
+                    // directly instead of collapsing into iOS's "More").
+                    SettingsView()
+                        .tabItem {
+                            Label("Settings", systemImage: "gearshape")
+                        }
+                        .tag(RootTab.settings)
                 }
-                .tag(RootTab.dashpay)
-
-                // Tab 5: Settings (Platform section + Contracts, which
-                // moved here from its own tab so the bar shows 5 tabs
-                // directly instead of collapsing into iOS's "More").
-                SettingsView()
-                    .tabItem {
-                        Label("Settings", systemImage: "gearshape")
-                    }
-                    .tag(RootTab.settings)
-            }
-            .overlay(alignment: .top) {
-                // The sync indicator depends on `walletManager.spvProgress`,
-                // which publishes on a fast cadence while syncing. Reading
-                // it directly in `ContentView.body` would subscribe the
-                // whole `TabView` to every progress tick, re-creating each
-                // tab's content (and any sheet it presents) several times a
-                // second — which tears down a pushed drill-down and
-                // dismisses sheets presented from it (e.g. the
-                // document-create flow). Isolating the volatile observation
-                // in this leaf keeps the tab content stable; only the
-                // overlay re-renders on progress.
-                GlobalSyncIndicatorOverlay(isSyncTab: selectedTab.wrappedValue == .sync)
+                .overlay(alignment: .top) {
+                    // The sync indicator depends on `walletManager.spvProgress`,
+                    // which publishes on a fast cadence while syncing. Reading
+                    // it directly in `ContentView.body` would subscribe the
+                    // whole `TabView` to every progress tick, re-creating each
+                    // tab's content (and any sheet it presents) several times a
+                    // second — which tears down a pushed drill-down and
+                    // dismisses sheets presented from it (e.g. the
+                    // document-create flow). Isolating the volatile observation
+                    // in this leaf keeps the tab content stable; only the
+                    // overlay re-renders on progress.
+                    GlobalSyncIndicatorOverlay(isSyncTab: selectedTab.wrappedValue == .sync)
+                }
             }
             .onAppear { checkForOrphanMnemonic() }
             .onChange(of: persistentWallets.count) { _, _ in
@@ -295,7 +302,7 @@ struct ContentView: View {
 
     /// Run the auth + re-derivation pipeline for the user's choices.
     /// All wallets with `samePinCode == true` collapse into a single
-    /// `LAContext.evaluatePolicy` call; everything else gets its own
+    /// `runAuthPrompt` call; everything else gets its own
     /// prompt. A cancel / policy failure on the shared prompt aborts
     /// the shared group and bounces to the keep/delete decision; a
     /// failure on a per-wallet prompt skips just that wallet.
@@ -426,27 +433,19 @@ struct ContentView: View {
         case failed(String)
     }
 
-    /// Single LAContext-backed system prompt. Maps every cancel /
-    /// policy / error path to a typed outcome so callers can decide
-    /// whether to abort or skip.
+    /// Single system prompt through `DeviceOwnerAuthentication`, mapped
+    /// to a typed outcome so callers can decide whether to abort or skip.
+    /// A cancelled prompt is the user bailing, so it maps to `.denied`.
     private func runAuthPrompt(reason: String) async -> AuthOutcome {
-        let context = LAContext()
-        context.localizedCancelTitle = "Cancel"
-        var policyError: NSError?
-        guard context.canEvaluatePolicy(
-            .deviceOwnerAuthentication,
-            error: &policyError
-        ) else {
-            return .unavailable(policyError?.localizedDescription ?? "unknown")
-        }
-        do {
-            let authorized = try await context.evaluatePolicy(
-                .deviceOwnerAuthentication,
-                localizedReason: reason
-            )
-            return authorized ? .authorized : .denied
-        } catch {
-            return .failed(error.localizedDescription)
+        switch await DeviceOwnerAuthentication.authorize(reason: reason) {
+        case .authorized:
+            return .authorized
+        case .cancelled:
+            return .denied
+        case .unavailable(let detail):
+            return .unavailable(detail)
+        case .failed(let detail):
+            return .failed(detail)
         }
     }
 

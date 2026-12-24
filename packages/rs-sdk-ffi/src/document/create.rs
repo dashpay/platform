@@ -319,6 +319,7 @@ pub unsafe extern "C" fn dash_sdk_document_make_handle(
         creator_id: None,
         moderated_at: None,
         moderated_by: None,
+        editor_id: None,
     });
 
     // Box and return as handle

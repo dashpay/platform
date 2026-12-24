@@ -14,12 +14,19 @@ use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, FFIError};
 ///
 /// # Parameters
 /// - `sdk_handle`: SDK handle
-/// - `addresses`: Array of address byte arrays
+/// - `addresses`: `addresses_count` pointers, each to one address in storage form, as
+///   `PlatformAddress::to_bytes` writes it: the type byte then the hash, 21 bytes for P2PKH or
+///   P2SH and 33 for P2PQKH or P2PQSH. Addresses of different types may be mixed. Each is
+///   decoded with `PlatformAddress::from_bytes_exact`, which refuses a malformed address.
 /// - `address_lengths`: Array of lengths for each address (must match addresses array length)
-/// - `addresses_count`: Number of addresses in the array
+/// - `addresses_count`: Number of addresses in the array. With 0 the result is an empty map
+///   and nothing is fetched.
 ///
 /// # Returns
-/// DashSDKResult with data_type = AddressInfoMap containing addresses mapped to their info
+/// DashSDKResult with data_type = AddressInfoMap containing addresses mapped to their info,
+/// one entry per input address in input order (`u32::MAX` and `u64::MAX` for an address
+/// Platform does not hold). `InvalidParameter` for a null handle or array, a null or empty
+/// address, or bytes that are not exactly one address, naming its index.
 ///
 /// # Safety
 /// - `sdk_handle`, `addresses`, and `address_lengths` must be valid, non-null pointers.
@@ -123,7 +130,7 @@ unsafe fn dash_sdk_addresses_fetch_infos_inner(
             }
 
             let address_slice = std::slice::from_raw_parts(addr_ptr, len);
-            PlatformAddress::from_bytes(address_slice).map_err(|e| {
+            PlatformAddress::from_bytes_exact(address_slice).map_err(|e| {
                 DashSDKError::new(
                     DashSDKErrorCode::InvalidParameter,
                     format!("Invalid address bytes at index {}: {}", i, e),
@@ -169,50 +176,48 @@ unsafe fn dash_sdk_addresses_fetch_infos_inner(
         Err(e) => return DashSDKResult::error(e),
     };
 
-    let result: Result<DashSDKAddressInfoMap, FFIError> = wrapper.runtime.block_on(async {
-        // Fetch addresses infos
-        let address_infos: AddressInfos = AddressInfo::fetch_many(&wrapper.sdk, platform_addresses)
-            .await
-            .map_err(FFIError::from)?;
+    // `try_block_on`, not `block_on`: a worker thread the OS will not create comes back as an
+    // error instead of a panic, which aborts the host app on iOS.
+    let address_infos: AddressInfos = match wrapper
+        .runtime
+        .try_block_on(AddressInfo::fetch_many(&wrapper.sdk, platform_addresses))
+        .and_then(|answer| answer.map_err(FFIError::from))
+    {
+        Ok(address_infos) => address_infos,
+        Err(e) => return DashSDKResult::error(e.into()),
+    };
 
-        // Convert to entries array
-        let mut entries: Vec<DashSDKAddressInfoEntry> = Vec::with_capacity(addresses_count);
+    // Convert to entries array
+    let mut entries: Vec<DashSDKAddressInfoEntry> = Vec::with_capacity(addresses_count);
 
-        // Process results in the same order as input
-        for (address_bytes, platform_address) in original_addresses_with_platform.iter() {
-            let address_info = address_infos
-                .get(platform_address)
-                .and_then(|opt| opt.as_ref());
+    // Process results in the same order as input
+    for (address_bytes, platform_address) in original_addresses_with_platform {
+        let address_info = address_infos
+            .get(&platform_address)
+            .and_then(|opt| opt.as_ref());
 
-            let (nonce, balance) = match address_info {
-                Some(info) => (info.nonce, info.balance),
-                None => (u32::MAX, u64::MAX), // Not found
-            };
+        let (nonce, balance) = match address_info {
+            Some(info) => (info.nonce, info.balance),
+            None => (u32::MAX, u64::MAX), // Not found
+        };
 
-            // Allocate address bytes
-            let address_bytes_vec = address_bytes.clone();
-            let address_len = address_bytes_vec.len();
-            let address_ptr = Box::into_raw(address_bytes_vec.into_boxed_slice()) as *mut u8;
+        // Allocate address bytes
+        let address_len = address_bytes.len();
+        let address_ptr = Box::into_raw(address_bytes.into_boxed_slice()) as *mut u8;
 
-            entries.push(DashSDKAddressInfoEntry {
-                address: address_ptr,
-                address_len,
-                nonce,
-                balance,
-            });
-        }
-
-        let count = entries.len();
-        let entries_ptr = Box::into_raw(entries.into_boxed_slice()) as *mut DashSDKAddressInfoEntry;
-
-        Ok(DashSDKAddressInfoMap {
-            entries: entries_ptr,
-            count,
-        })
-    });
-
-    match result {
-        Ok(map) => DashSDKResult::success_address_info_map(map),
-        Err(e) => DashSDKResult::error(e.into()),
+        entries.push(DashSDKAddressInfoEntry {
+            address: address_ptr,
+            address_len,
+            nonce,
+            balance,
+        });
     }
+
+    let count = entries.len();
+    let entries_ptr = Box::into_raw(entries.into_boxed_slice()) as *mut DashSDKAddressInfoEntry;
+
+    DashSDKResult::success_address_info_map(DashSDKAddressInfoMap {
+        entries: entries_ptr,
+        count,
+    })
 }

@@ -32,12 +32,16 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.services.IdentityKeys
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.toHex
 
 /**
  * Wallet key-health diagnostic — port of `WalletKeyHealthSheet.swift`,
@@ -48,10 +52,12 @@ import org.dashfoundation.example.util.Base58
  * Keychain lookup) opens the stored blob, so a present-but-stranded/
  * undecryptable key reads as unrecoverable, not just an absent one.
  *
- * Unrecoverable rows offer a Repair action: it re-derives the canonical private
- * key at `(identityIndex, keyId)` from the wallet mnemonic via the
- * resolver-keyed derive FFI (`dash_sdk_derive_identity_key_at_slot`,
- * surfaced as `PlatformWalletManager.repairIdentityKey`) and re-encrypts it
+ * Unrecoverable rows offer a Repair action: it re-derives the private key of
+ * the row's key type at `(identityIndex, keyId)` from the wallet mnemonic via
+ * the resolver-keyed derive FFI
+ * (`dash_sdk_derive_identity_key_of_type_at_slot_with_resolver`, which hands
+ * the key back only when it is the row's key; surfaced as
+ * `PlatformWalletManager.repairIdentityKey`) and re-encrypts it
  * into `WalletStorage` — the Android realization of the iOS re-derive path
  * in `WalletKeyHealthSheet.swift` (`deriveIdentityAuthKeyAtSlot`). A
  * successful repair flips the row to Healthy on the next check pass.
@@ -68,27 +74,36 @@ fun WalletKeyHealthSheet(
 
     val identities by remember {
         container.database.identityDao().observeByWallet(walletId)
-    }.collectAsStateWithLifecycle(initialValue = null)
+    }.collectEachAsStateWithLifecycle(initialValue = null)
 
     // Bumping this re-runs the key check after a repair writes new material.
     var refreshTick by remember { mutableStateOf(0) }
 
     // identityId(base58) → list of (keyId, purpose, pubkeyHexShort, healthy).
+    // Rebuilt when an identity joins or leaves the wallet or changes index
+    // (what the report shows of it; the rows compare by id alone, so a
+    // balance write does not restart the probes), and whenever any of their
+    // public-key rows is written: key writes do not touch the identity rows.
     val reports by produceState<List<IdentityKeyReport>?>(
         initialValue = null,
-        identities,
+        identities?.map { it.identityId.toHex() to it.identityIndex },
         refreshTick,
     ) {
         val ids = identities ?: return@produceState
-        // The recoverability probe opens each Keystore blob (a decrypt), so it
-        // MUST run off the composition/Main thread — do the whole report build
-        // on IO (the Room reads suspend, the probes are blocking Keystore work).
-        value = withContext(Dispatchers.IO) {
-            ids.map { identity ->
-                val base58Id = Base58.encode(identity.identityId)
-                val keys = container.database.publicKeyDao()
-                    .observeByIdentityId(base58Id).first()
-                    .map { row ->
+        if (ids.isEmpty()) {
+            value = emptyList()
+            return@produceState
+        }
+        val keyRows = ids.map { identity ->
+            container.database.publicKeyDao().observeByIdentityId(Base58.encode(identity.identityId))
+        }
+        combine(keyRows) { it.toList() }.collectLatest { rowsPerIdentity ->
+            // The recoverability probe opens each Keystore blob (a decrypt), so it
+            // MUST run off the composition/Main thread — build the report on IO
+            // (the probes are blocking Keystore work).
+            value = withContext(Dispatchers.IO) {
+                ids.zip(rowsPerIdentity).map { (identity, rows) ->
+                    val keys = rows.map { row ->
                         val pubkeyHex = row.publicKeyData.joinToString("") { "%02x".format(it) }
                         KeyHealthRow(
                             keyId = row.keyId,
@@ -102,16 +117,28 @@ fun WalletKeyHealthSheet(
                             // reported unrecoverable and gets the same repair as a
                             // truly-absent one (the cheap isPrivateKeyDecryptable
                             // is reserved for the signer's capability callback).
-                            isRecoverable = runCatching {
-                                container.walletStorage.probeIdentityKeyRecoverability(pubkeyHex)
+                            // Asked for the row's key type: a refusal recorded
+                            // for another key type with the same data does not
+                            // make this key unrecoverable. The key's own row
+                            // says first whether Rust refused its copy (at
+                            // persist time nothing is marked next to the copy).
+                            isRecoverable = !row.privateKeyRefused && runCatching {
+                                val keyType = row.keyType.toIntOrNull()
+                                if (keyType != null) {
+                                    container.walletStorage.probeIdentityKeyRecoverability(pubkeyHex, keyType)
+                                } else {
+                                    container.walletStorage.probeIdentityKeyRecoverability(pubkeyHex)
+                                }
                             }.getOrDefault(false),
                         )
                     }
-                IdentityKeyReport(
-                    identityIdBase58 = base58Id,
-                    identityIndex = identity.identityIndex,
-                    keys = keys,
-                )
+                    IdentityKeyReport(
+                        identityId = identity.identityId,
+                        identityIdBase58 = Base58.encode(identity.identityId),
+                        identityIndex = identity.identityIndex,
+                        keys = keys,
+                    )
+                }
             }
         }
     }
@@ -184,9 +211,13 @@ fun WalletKeyHealthSheet(
                                                         // scalar that round-trips fine and
                                                         // persists an unusable key
                                                         // (dashpay/platform#4060 blocker 1).
+                                                        // The key is named by its identity and
+                                                        // key id: another key may hold the same
+                                                        // data and has its own repair state.
                                                         activeManager.repairIdentityKey(
                                                             walletId = walletId,
-                                                            publicKeyData = key.publicKeyData,
+                                                            identityId = report.identityId,
+                                                            keyId = key.keyId,
                                                         )
                                                     }
                                                 }
@@ -226,6 +257,8 @@ private data class KeyHealthRow(
 )
 
 private data class IdentityKeyReport(
+    /** The identity's 32-byte id, which names its keys for a repair. */
+    val identityId: ByteArray,
     val identityIdBase58: String,
     val identityIndex: Int,
     val keys: List<KeyHealthRow>,
@@ -261,7 +294,9 @@ private fun KeyRow(key: KeyHealthRow, onRepair: (() -> Unit)? = null) {
                 tint = if (key.isRecoverable) Color(0xFF2E7D32) else MaterialTheme.colorScheme.error,
             )
             Text(
-                "Key #${key.keyId} — purpose ${key.purpose}, level ${key.securityLevel}",
+                // ← WalletKeyHealthSheet.swift: "Key #N — Purpose, Level" by name.
+                "Key #${key.keyId} — ${IdentityKeys.purposeLabel(key.purpose)}, " +
+                    IdentityKeys.securityLevelLabel(key.securityLevel),
                 style = MaterialTheme.typography.bodyMedium,
             )
         }

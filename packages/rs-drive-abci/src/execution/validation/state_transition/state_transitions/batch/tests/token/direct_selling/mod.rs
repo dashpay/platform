@@ -34,9 +34,21 @@ mod token_selling_tests {
             // PROTOCOL_VERSION_15: 48_640 credits less in fees: the decision proposals
             // contract adds one sibling to the genesis contracts tree, which reshapes the tree
             // so the token contract's node is billed fewer bytes to reach
-            699_868_098_480,
+            // PROTOCOL_VERSION_16: 97_280 credits more in fees: the key exchange contract joins
+            // the genesis contracts tree, which reshapes it so the token contract's node is
+            // billed more bytes to reach
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+5_100 in fees).
+            699_866_754_100,
         )
         .await;
+    }
+
+    /// PROTOCOL_VERSION_15: the genesis contracts tree without the key exchange contract.
+    /// Pinned so v15 chain history stays bit-for-bit reproducible.
+    #[tokio::test]
+    async fn test_successful_direct_purchase_single_price_protocol_version_15() {
+        run_successful_direct_purchase_single_price_at_protocol_version(15, 699_868_098_480).await;
     }
 
     /// PROTOCOL_VERSION_13: pre-stamp buyer balance — genesis system documents
@@ -296,7 +308,9 @@ mod token_selling_tests {
     async fn test_direct_purchase_single_price_not_paying_full_price() {
         run_direct_purchase_single_price_not_paying_full_price_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            999_987_864_860,
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+5_100 in fees).
+            999_986_617_760,
         )
         .await;
     }

@@ -21,18 +21,28 @@
 
 use crate::identity::ManagedIdentityHandleGuard;
 use crate::pubkey_rows::decode_registration_pubkeys_blob;
-use crate::support::{guard, take_pwffi_error, throw_sdk_exception};
+use crate::support::{
+    guard, paid_jstring, read_jcstring, take_pwffi_error, throw_handback_failure,
+    throw_pwffi_result, throw_sdk_exception, JCStringError,
+};
+use crate::tokens::profile_to_json;
 use jni::objects::{JByteArray, JClass, JString, JValue};
 use jni::sys::{
-    jboolean, jbooleanArray, jint, jlong, jlongArray, jobject, jstring, JNI_FALSE, JNI_TRUE,
+    jboolean, jbooleanArray, jbyteArray, jint, jlong, jlongArray, jobject, jstring, JNI_FALSE,
+    JNI_TRUE,
 };
 use jni::JNIEnv;
 use platform_wallet_ffi::core_wallet_types::OutPointFFI;
-use platform_wallet_ffi::dashpay_profile::DashPayProfileFFI;
-use platform_wallet_ffi::error::{platform_wallet_ffi_result_free, PlatformWalletFFIResultCode};
+use platform_wallet_ffi::dashpay_profile::{DashPayProfileFFI, PaymentAddressUpdateFFI};
+use platform_wallet_ffi::error::{
+    platform_wallet_ffi_result_free, PlatformWalletFFIResult, PlatformWalletFFIResultCode,
+};
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::identity_registration_with_signer::IdentityPubkeyFFI;
-use platform_wallet_ffi::invitation::InvitationPreviewFFI;
+use platform_wallet_ffi::invitation::{
+    InvitationClaimStatusFFI, InvitationPreviewFFI, INVITATION_CLAIMED_BY_THIS_WALLET_NO,
+    INVITATION_CLAIMED_BY_THIS_WALLET_UNKNOWN, INVITATION_CLAIMED_BY_THIS_WALLET_YES,
+};
 use platform_wallet_ffi::PrivateContactReadinessFFI;
 use platform_wallet_ffi::{
     ContactRequestHandleArray, PrivateContactFFI, PrivateContactSyncReportFFI,
@@ -47,16 +57,12 @@ fn read_id32(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Option<[u8; 32]
     // bare throw_new would look for a (String) ctor that does not exist
     // and surface as NoSuchMethodError instead of a DashSdkError.
     if arr.is_null() {
-        crate::support::throw_sdk_exception(env, 1, &format!("{field} must not be null"));
+        throw_sdk_exception(env, 1, &format!("{field} must not be null"));
         return None;
     }
     let len = env.get_array_length(arr).ok()? as usize;
     if len != 32 {
-        crate::support::throw_sdk_exception(
-            env,
-            1,
-            &format!("{field} must be 32 bytes, got {len}"),
-        );
+        throw_sdk_exception(env, 1, &format!("{field} must be 32 bytes, got {len}"));
         return None;
     }
     let mut buf = [0i8; 32];
@@ -207,11 +213,55 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_getCont
         if !has_profile {
             return ptr::null_mut();
         }
-        let json = crate::tokens::profile_to_json(&profile);
+        let json = profile_to_json(&profile);
         unsafe {
             platform_wallet_ffi::dashpay_profile_ffi_free(&mut profile as *mut DashPayProfileFFI)
         };
         new_jstring(env, json)
+    })
+}
+
+/// Read the DashPay profile `identityId` publishes on Platform now, fetched
+/// with proof through the manager's SDK (bridges
+/// `platform_wallet_manager_fetch_dashpay_profile`). Needs no wallet, so any
+/// identity can be read. Returns the same JSON object shape as
+/// `TokensNative.getDashPayProfile`, or null when the identity has no
+/// profile (also the answer for an identity the network does not hold). A
+/// network or proof failure throws. Blocking (network).
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_walletManagerFetchDashPayProfile(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    identity_id: JByteArray,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(id) = read_id32(env, &identity_id, "identityId") else {
+            return ptr::null_mut();
+        };
+        let mut profile = DashPayProfileFFI::empty();
+        let mut has_profile = false;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_fetch_dashpay_profile(
+                manager_handle as Handle,
+                id.as_ptr(),
+                &mut profile as *mut DashPayProfileFFI,
+                &mut has_profile as *mut bool,
+            )
+        };
+        let json = has_profile.then(|| profile_to_json(&profile));
+        // The FFI publishes the empty profile before any fallible step, so
+        // the free is safe on every path, the error ones included.
+        unsafe {
+            platform_wallet_ffi::dashpay_profile_ffi_free(&mut profile as *mut DashPayProfileFFI)
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        match json {
+            Some(json) => new_jstring(env, json),
+            None => ptr::null_mut(),
+        }
     })
 }
 
@@ -295,12 +345,17 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_searchD
     limit: jint,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let prefix_str: String = match env.get_string(&prefix) {
-            Ok(s) => s.into(),
-            Err(_) => return ptr::null_mut(),
-        };
-        let Ok(prefix_c) = std::ffi::CString::new(prefix_str) else {
-            return ptr::null_mut();
+        let prefix_c = match read_jcstring(env, &prefix) {
+            Ok(c) => c,
+            Err(JCStringError::InteriorNul) => {
+                throw_sdk_exception(env, 1, "prefix contained an interior NUL");
+                return ptr::null_mut();
+            }
+            Err(e) => {
+                let _ = env.exception_clear();
+                throw_sdk_exception(env, 1, &format!("prefix {e}"));
+                return ptr::null_mut();
+            }
         };
         let mut results: *mut platform_wallet_ffi::DpnsSearchResultFFI = ptr::null_mut();
         let mut count: usize = 0;
@@ -330,6 +385,121 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_searchD
         }
         unsafe { platform_wallet_ffi::dpns_search_results_free(results, count) };
         new_jstring(env, format!("[{}]", rows.join(",")))
+    })
+}
+
+/// Resolve a DPNS name (`"alice"` or `"alice.dash"`) to the identity id
+/// that owns it, wallet-scoped (bridges `platform_wallet_resolve_dpns_name`,
+/// the call Swift's `ManagedPlatformWallet.resolveDpnsName(_:)` drives).
+/// Returns the 32-byte id, or null when the name is unregistered; a network
+/// or proof failure throws. Blocking (network).
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_resolveDpnsName(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    name: JString,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        if name.is_null() {
+            throw_sdk_exception(env, 1, "name must not be null");
+            return ptr::null_mut();
+        }
+        let name_c = match read_jcstring(env, &name) {
+            Ok(c) => c,
+            Err(JCStringError::InteriorNul) => {
+                throw_sdk_exception(env, 1, "name contained an interior NUL");
+                return ptr::null_mut();
+            }
+            Err(e) => {
+                let _ = env.exception_clear();
+                throw_sdk_exception(env, 1, &format!("name {e}"));
+                return ptr::null_mut();
+            }
+        };
+        let mut identity_id = [0u8; 32];
+        let mut found = false;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_resolve_dpns_name(
+                wallet_handle as Handle,
+                name_c.as_ptr(),
+                identity_id.as_mut_ptr(),
+                &mut found as *mut bool,
+            )
+        };
+        if take_pwffi_error(env, result) || !found {
+            return ptr::null_mut();
+        }
+        match env.byte_array_from_slice(&identity_id) {
+            Ok(array) => array.into_raw(),
+            Err(_) => {
+                let _ = env.exception_clear();
+                throw_sdk_exception(env, 99, "allocating the identity id failed");
+                ptr::null_mut()
+            }
+        }
+    })
+}
+
+// ── Contact payment address ───────────────────────────────────────────
+
+/// Reserve a fresh Core payout address of the established contact
+/// `toContactIdentityId` for `fromIdentityId`, for a Platform or shielded
+/// withdrawal to them (bridges
+/// `platform_wallet_reserve_dashpay_payment_address`, the call Swift's
+/// `ManagedPlatformWallet.reserveDashPayPaymentAddress` drives). The wallet
+/// persists the reservation before returning, so each successful call
+/// consumes an address for good; it submits no payment and records no
+/// history. `coreSignerHandle` is the manager's `MnemonicResolverHandle`,
+/// through which Rust reaches the contact's account key. Returns the address
+/// string; throws on failure (a resolver bound to another wallet's seed is
+/// `ErrorInvalidParameter`). Blocking.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_reservePaymentAddress(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    from_identity_id: JByteArray,
+    to_contact_identity_id: JByteArray,
+    core_signer_handle: jlong,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(from) = read_id32(env, &from_identity_id, "fromIdentityId") else {
+            return ptr::null_mut();
+        };
+        let Some(to) = read_id32(env, &to_contact_identity_id, "toContactIdentityId") else {
+            return ptr::null_mut();
+        };
+        let mut address: *mut c_char = ptr::null_mut();
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_reserve_dashpay_payment_address(
+                wallet_handle as Handle,
+                from.as_ptr(),
+                to.as_ptr(),
+                core_signer_handle as *mut MnemonicResolverHandle,
+                &mut address as *mut *mut c_char,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            // The FFI leaves `*out_address` null on every error path.
+            return ptr::null_mut();
+        }
+        if address.is_null() {
+            throw_sdk_exception(env, 99, "the reservation returned no address");
+            return ptr::null_mut();
+        }
+        let text = unsafe { CStr::from_ptr(address) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { platform_wallet_ffi::platform_wallet_string_free(address) };
+        match env.new_string(text) {
+            Ok(string) => string.into_raw(),
+            Err(_) => {
+                let _ = env.exception_clear();
+                throw_sdk_exception(env, 99, "allocating the reserved address failed");
+                ptr::null_mut()
+            }
+        }
     })
 }
 
@@ -648,9 +818,21 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_drainPe
 /// image — Rust computes the SHA-256 hash + perceptual fingerprint.
 /// Broadcasts a real document state transition (blocking, network).
 /// Returns the resulting profile as JSON (same shape as the readers).
+///
+/// Each payment address (`core`, `platform`, `shielded`) rides as an
+/// action and its bytes, marshalled into a `PaymentAddressUpdateFFI` for
+/// `platform_wallet_create_or_update_dashpay_profile_with_addresses_with_signer`:
+/// 0 keeps the published value, 1 sets it to the bytes, 2 removes it. The
+/// wallet checks the action and the bytes of every set; this only copies
+/// them.
+///
+/// Exported under its own name rather than the earlier
+/// `createOrUpdateProfile`: JNI resolves a short name without its signature,
+/// so a stale native library paired with this Kotlin fails to link instead
+/// of reading the wrong arguments.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_createOrUpdateProfile(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_createOrUpdateProfileWithAddresses(
     mut env: JNIEnv,
     _class: JClass,
     wallet_handle: jlong,
@@ -659,6 +841,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_createO
     public_message: JString,
     avatar_url: JString,
     avatar_bytes: JByteArray,
+    core_address_action: jint,
+    core_address_bytes: JByteArray,
+    platform_address_action: jint,
+    platform_address_bytes: JByteArray,
+    shielded_address_action: jint,
+    shielded_address_bytes: JByteArray,
     do_create: jboolean,
     signer_handle: jlong,
 ) -> jstring {
@@ -666,6 +854,22 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_createO
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
             return ptr::null_mut();
         };
+        let Ok(core_bytes) = read_opt_bytes(env, &core_address_bytes, "coreAddressBytes") else {
+            return ptr::null_mut();
+        };
+        let Ok(platform_bytes) =
+            read_opt_bytes(env, &platform_address_bytes, "platformAddressBytes")
+        else {
+            return ptr::null_mut();
+        };
+        let Ok(shielded_bytes) =
+            read_opt_bytes(env, &shielded_address_bytes, "shieldedAddressBytes")
+        else {
+            return ptr::null_mut();
+        };
+        let core_update = address_update(core_address_action, core_bytes.as_deref());
+        let platform_update = address_update(platform_address_action, platform_bytes.as_deref());
+        let shielded_update = address_update(shielded_address_action, shielded_bytes.as_deref());
         let Ok(display) = opt_jstring_to_cstring(env, "displayName", &display_name) else {
             return ptr::null_mut();
         };
@@ -681,11 +885,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_createO
             match env.convert_byte_array(&avatar_bytes) {
                 Ok(bytes) => Some(bytes),
                 Err(e) => {
-                    crate::support::throw_sdk_exception(
-                        env,
-                        1,
-                        &format!("avatarBytes is not readable: {e}"),
-                    );
+                    throw_sdk_exception(env, 1, &format!("avatarBytes is not readable: {e}"));
                     return ptr::null_mut();
                 }
             }
@@ -693,7 +893,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_createO
 
         let mut profile = DashPayProfileFFI::empty();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_create_or_update_dashpay_profile_with_signer(
+            platform_wallet_ffi::platform_wallet_create_or_update_dashpay_profile_with_addresses_with_signer(
                 wallet_handle as Handle,
                 id.as_ptr(),
                 display.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
@@ -701,6 +901,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_createO
                 url.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
                 avatar.as_ref().map_or(ptr::null(), |v| v.as_ptr()),
                 avatar.as_ref().map_or(0, |v| v.len()),
+                &core_update,
+                &platform_update,
+                &shielded_update,
                 do_create != 0,
                 signer_handle as *mut SignerHandle,
                 &mut profile as *mut DashPayProfileFFI,
@@ -711,12 +914,24 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_createO
             // so nothing was allocated on the error path.
             return ptr::null_mut();
         }
-        let json = crate::tokens::profile_to_json(&profile);
+        let json = profile_to_json(&profile);
         unsafe {
             platform_wallet_ffi::dashpay_profile_ffi_free(&mut profile as *mut DashPayProfileFFI)
         };
-        new_jstring(env, json)
+        paid_jstring(env, &json)
     })
+}
+
+/// One payment address update for the profile write. `bytes` borrows the
+/// copied Java array, which outlives the FFI call. A null `bytes` is passed
+/// as a null pointer, so a set without bytes reaches the wallet's own
+/// refusal rather than being decided here.
+fn address_update(action: jint, bytes: Option<&[u8]>) -> PaymentAddressUpdateFFI {
+    PaymentAddressUpdateFFI {
+        action: action as u32,
+        bytes: bytes.map_or(ptr::null(), <[u8]>::as_ptr),
+        len: bytes.map_or(0, <[u8]>::len),
+    }
 }
 
 /// Set the owner-private contactInfo (alias / note / displayHidden) for
@@ -793,24 +1008,18 @@ fn opt_jstring_to_cstring(
     if s.is_null() {
         return Ok(None);
     }
-    let value: String = match env.get_string(s) {
-        Ok(v) => v.into(),
-        Err(e) => {
-            crate::support::throw_sdk_exception(
-                env,
-                1,
-                &format!("{field} is not a readable string: {e}"),
-            );
-            return Err(());
+    match read_jcstring(env, s) {
+        Ok(value) => Ok(Some(value)),
+        Err(JCStringError::InteriorNul) => {
+            throw_sdk_exception(env, 1, &format!("{field} must not contain a NUL character"));
+            Err(())
         }
-    };
-    std::ffi::CString::new(value).map(Some).map_err(|_| {
-        crate::support::throw_sdk_exception(
-            env,
-            1,
-            &format!("{field} must not contain a NUL character"),
-        );
-    })
+        Err(e) => {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, 1, &format!("{field} {e}"));
+            Err(())
+        }
+    }
 }
 
 // ── DIP-15 auto-accept QR ─────────────────────────────────────────────
@@ -881,7 +1090,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendCon
         let uri_c = match opt_jstring_to_cstring(env, "uri", &uri) {
             Ok(Some(c)) => c,
             Ok(None) => {
-                crate::support::throw_sdk_exception(env, 1, "uri must not be null");
+                throw_sdk_exception(env, 1, "uri must not be null");
                 return 0;
             }
             Err(()) => return 0,
@@ -923,16 +1132,46 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_invitat
     platform_wallet_ffi::platform_wallet_invitation_max_duffs() as jlong
 }
 
-/// Rust-enforced floor on the amount an invitation voucher may lock, in
-/// duffs (bridges `platform_wallet_invitation_min_duffs`) — a smaller
-/// voucher can fund neither a claim nor a reclaim. Read through this
-/// getter for the same reason as the cap: no client-side mirror to drift.
+/// Fixed floor under every invitation voucher, in duffs (bridges
+/// `platform_wallet_invitation_min_duffs`). Not the minimum a new voucher
+/// needs, which depends on the network: that is `invitationMinimumDuffs`.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_invitationMinDuffs(
     _env: JNIEnv,
     _class: JClass,
 ) -> jlong {
     platform_wallet_ffi::platform_wallet_invitation_min_duffs() as jlong
+}
+
+/// The smallest amount, in duffs, `createInvitation` funds a voucher with from this wallet, for
+/// a screen to show and check first: thin marshaler over
+/// `platform_wallet_invitation_minimum_duffs`. Blocks on the network. Throws `DashSDKException`
+/// with the platform-wallet code offset by 1000 on a failure.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_invitationMinimumDuffs(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let mut duffs: u64 = 0;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_invitation_minimum_duffs(
+                wallet_handle as Handle,
+                &mut duffs,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return 0;
+        }
+        match jlong::try_from(duffs) {
+            Ok(duffs) => duffs,
+            Err(_) => {
+                throw_sdk_exception(env, 99, "the invitation minimum does not fit a Long");
+                0
+            }
+        }
+    })
 }
 
 /// Decode a `dashpay://invite` link into a read-only preview (bridges
@@ -956,7 +1195,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_parseIn
         let uri_c = match opt_jstring_to_cstring(env, "uri", &uri) {
             Ok(Some(c)) => c,
             Ok(None) => {
-                crate::support::throw_sdk_exception(env, 1, "uri must not be null");
+                throw_sdk_exception(env, 1, "uri must not be null");
                 return ptr::null_mut();
             }
             Err(()) => return ptr::null_mut(),
@@ -1001,6 +1240,104 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_parseIn
     })
 }
 
+/// What an invitation holds and whether it was claimed, without claiming it (bridges
+/// `platform_wallet_invitation_claim_status_for_identity`). Blocks on the network. Returns a
+/// compact JSON object: `prospectiveIdentityId` (lower-hex 32 bytes), `amountDuffs`,
+/// `isInstant`, `isChainLocked`, `alreadyClaimed`, `claimedByThisWallet` (true, false, or null
+/// when unknown). The `uri` is a bearer credential: never logged or echoed in an error.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_invitationClaimStatusForThisWallet(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    uri: JString,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let uri_c = match opt_jstring_to_cstring(env, "uri", &uri) {
+            Ok(Some(c)) => c,
+            Ok(None) => {
+                throw_sdk_exception(env, 1, "uri must not be null");
+                return ptr::null_mut();
+            }
+            Err(()) => return ptr::null_mut(),
+        };
+        let mut status = InvitationClaimStatusFFI {
+            prospective_identity_id: [0u8; 32],
+            amount_duffs: 0,
+            is_instant: false,
+            is_chain_locked: false,
+            already_claimed: false,
+            claimed_by_this_wallet: INVITATION_CLAIMED_BY_THIS_WALLET_UNKNOWN,
+        };
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_invitation_claim_status_for_identity(
+                wallet_handle as Handle,
+                uri_c.as_ptr(),
+                &mut status,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        new_jstring(env, claim_status_json(&status))
+    })
+}
+
+fn amount_check_json(estimated_duffs: u64, may_be_too_small: bool) -> String {
+    format!("{{\"estimatedDuffs\":{estimated_duffs},\"mayBeTooSmall\":{may_be_too_small}}}")
+}
+
+fn claim_status_json(status: &InvitationClaimStatusFFI) -> String {
+    let claimed_by_this_wallet = match status.claimed_by_this_wallet {
+        INVITATION_CLAIMED_BY_THIS_WALLET_NO => "false",
+        INVITATION_CLAIMED_BY_THIS_WALLET_YES => "true",
+        _ => "null",
+    };
+    format!(
+        "{{\"prospectiveIdentityId\":\"{}\",\"amountDuffs\":{},\"isInstant\":{},\
+         \"isChainLocked\":{},\"alreadyClaimed\":{},\"claimedByThisWallet\":{}}}",
+        hex32(&status.prospective_identity_id),
+        status.amount_duffs,
+        status.is_instant,
+        status.is_chain_locked,
+        status.already_claimed,
+        claimed_by_this_wallet,
+    )
+}
+
+/// Whether an invitation holding `amount_duffs` looks large enough to claim now (bridges
+/// `platform_wallet_invitation_amount_check`): advice for a screen, never a reason to refuse the
+/// claim. Blocks on the network. Returns a compact JSON object: `estimatedDuffs`,
+/// `mayBeTooSmall`.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_invitationAmountCheck(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    amount_duffs: jlong,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Ok(amount_duffs) = u64::try_from(amount_duffs) else {
+            throw_sdk_exception(env, 1, "amountDuffs must not be negative");
+            return ptr::null_mut();
+        };
+        let mut estimated_duffs: u64 = 0;
+        let mut may_be_too_small = false;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_invitation_amount_check(
+                wallet_handle as Handle,
+                amount_duffs,
+                &mut estimated_duffs,
+                &mut may_be_too_small,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        new_jstring(env, amount_check_json(estimated_duffs, may_be_too_small))
+    })
+}
+
 /// Create a DashPay invitation voucher and return the shareable
 /// `dashpay://invite` link (bridges `platform_wallet_create_invitation`).
 /// Blocking (builds + broadcasts an L1 asset lock and waits for its
@@ -1030,19 +1367,19 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_createI
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         if amount_duffs <= 0 {
-            crate::support::throw_sdk_exception(env, 1, "amountDuffs must be positive");
+            throw_sdk_exception(env, 1, "amountDuffs must be positive");
             return ptr::null_mut();
         }
         if funding_account_index < 0 {
-            crate::support::throw_sdk_exception(env, 1, "fundingAccountIndex must be non-negative");
+            throw_sdk_exception(env, 1, "fundingAccountIndex must be non-negative");
             return ptr::null_mut();
         }
         if !(1..=jlong::from(u32::MAX)).contains(&now_unix) {
-            crate::support::throw_sdk_exception(env, 1, "nowUnix must be a valid unix timestamp");
+            throw_sdk_exception(env, 1, "nowUnix must be a valid unix timestamp");
             return ptr::null_mut();
         }
         if core_signer_handle == 0 {
-            crate::support::throw_sdk_exception(env, 1, "coreSignerHandle must be non-zero");
+            throw_sdk_exception(env, 1, "coreSignerHandle must be non-zero");
             return ptr::null_mut();
         }
         let inviter_id = if inviter_identity_id.is_null() {
@@ -1058,7 +1395,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_createI
             Err(()) => return ptr::null_mut(),
         };
         if inviter_id.is_some() && username_c.is_none() {
-            crate::support::throw_sdk_exception(
+            throw_sdk_exception(
                 env,
                 1,
                 "inviterUsername is required when inviterIdentityId is set",
@@ -1096,15 +1433,19 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_createI
             // Success with no link is a broken invariant, not an empty
             // result: the funded voucher is recorded (persistence callback)
             // and reclaimable from the Sent list, but there is nothing to
-            // share — fail loudly instead of returning "".
-            crate::support::throw_sdk_exception(
-                env,
-                99,
+            // share — fail loudly instead of returning "". Only the wallet
+            // knows whether the voucher's lock is still resumable, and this
+            // binding cannot ask it: the wallet's class for a payment whose
+            // result could not be handed back (`MaybeSent`, not retryable),
+            // never a held lock (← Swift `createInvitation`).
+            let failure = PlatformWalletFFIResult::handback_failure(
+                PlatformWalletFFIResultCode::ErrorNullPointer,
                 "create succeeded but returned no link; the voucher is recorded and reclaimable",
             );
+            throw_pwffi_result(env, &failure);
             return ptr::null_mut();
         };
-        new_jstring(env, value)
+        paid_jstring(env, &value)
     })
 }
 
@@ -1136,17 +1477,17 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_claimIn
         let uri_c = match opt_jstring_to_cstring(env, "uri", &uri) {
             Ok(Some(c)) => c,
             Ok(None) => {
-                crate::support::throw_sdk_exception(env, 1, "uri must not be null");
+                throw_sdk_exception(env, 1, "uri must not be null");
                 return ptr::null_mut();
             }
             Err(()) => return ptr::null_mut(),
         };
         if identity_index < 0 {
-            crate::support::throw_sdk_exception(env, 1, "identityIndex must be non-negative");
+            throw_sdk_exception(env, 1, "identityIndex must be non-negative");
             return ptr::null_mut();
         }
         if signer_handle == 0 {
-            crate::support::throw_sdk_exception(env, 1, "signerHandle must be non-zero");
+            throw_sdk_exception(env, 1, "signerHandle must be non-zero");
             return ptr::null_mut();
         }
         // Same clock guard as createInvitation — the shared C API takes a
@@ -1154,7 +1495,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_claimIn
         // (the FFI itself ignores the claim timestamp, but the two
         // invitation entry points stay consistent).
         if !(1..=jlong::from(u32::MAX)).contains(&now_unix) {
-            crate::support::throw_sdk_exception(env, 1, "nowUnix must be a valid unix timestamp");
+            throw_sdk_exception(env, 1, "nowUnix must be a valid unix timestamp");
             return ptr::null_mut();
         }
         let Some(decoded) = decode_registration_pubkeys_blob(env, &pubkeys_blob) else {
@@ -1185,9 +1526,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_claimIn
         let identity_id = match env.byte_array_from_slice(&out_id) {
             Ok(value) => value,
             Err(_) => {
-                crate::support::throw_sdk_exception(
+                // The invitation is claimed: a handback failure.
+                throw_handback_failure(
                     env,
-                    99,
+                    PlatformWalletFFIResultCode::ErrorSerialization,
                     "identity result byte[] allocation failed",
                 );
                 return ptr::null_mut();
@@ -1207,10 +1549,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_claimIn
                 value.into_raw()
             }
             Err(_) => {
-                let _ = env.exception_clear();
-                crate::support::throw_sdk_exception(
+                throw_handback_failure(
                     env,
-                    99,
+                    PlatformWalletFFIResultCode::ErrorSerialization,
                     "identity result object allocation failed",
                 );
                 ptr::null_mut()
@@ -1228,11 +1569,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_claimIn
 // `acceptPrivateContactRequest`), gated like the other shielded spends. The
 // accept that replies the way a request came
 // (`acceptContactRequestReplyingInKind`) is exported in every build.
-
-/// The bytes of an Orchard payment address the FFI reads from a
-/// `shielded_address` pointer: an 11-byte diversifier and a 32-byte
-/// transmission key.
-const SHIELDED_ADDRESS_LEN: usize = 43;
 
 /// The longs [`Java_org_dashfoundation_dashsdk_ffi_DashpayNative_syncPrivateContactRequests`]
 /// returns, in the order `Dashpay.syncPrivateContactRequests` reads them:
@@ -1578,37 +1914,16 @@ fn read_opt_bytes(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Result<Opt
     }
 }
 
-/// Copy an optional Orchard address. The FFI reads exactly
-/// [`SHIELDED_ADDRESS_LEN`] bytes from the pointer it is given and has no
-/// length to check against, so any other length is refused here before the
-/// pointer crosses.
-fn read_opt_shielded_address(env: &mut JNIEnv, arr: &JByteArray) -> Result<Option<Vec<u8>>, ()> {
-    let address = read_opt_bytes(env, arr, "shieldedAddress")?;
-    if let Some(address) = &address {
-        if address.len() != SHIELDED_ADDRESS_LEN {
-            throw_sdk_exception(
-                env,
-                1,
-                &format!(
-                    "shieldedAddress must be {SHIELDED_ADDRESS_LEN} raw Orchard bytes, got {}",
-                    address.len()
-                ),
-            );
-            return Err(());
-        }
-    }
-    Ok(address)
-}
-
 /// Send a DashPay private contact request from `senderIdentityId` to
 /// `recipientIdentityId`, paying for it from `account`'s shielded notes
 /// (bridges `platform_wallet_manager_send_private_contact_request`).
 /// `resolverHandle` supplies the Orchard spend authority and the DashPay
 /// keys; `signerHandle` is the identity signer (`SignerHandle`) the public
 /// [`crate::tokens`] `sendContactRequest` takes, and signs the request.
-/// `accountLabel`, `autoAcceptProof` and `shieldedAddress` (43 bytes) may be
-/// null. Blocks for the Halo 2 proof; returns the created `ContactRequest`
-/// handle (destroy via `TokensNative.contactRequestDestroy`).
+/// `accountLabel` and `autoAcceptProof` may be null. The wallet derives the
+/// Orchard address the request carries, one for this contact alone. Blocks
+/// for the Halo 2 proof; returns the created `ContactRequest` handle (destroy
+/// via `TokensNative.contactRequestDestroy`).
 #[cfg(feature = "shielded")]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -1623,7 +1938,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendPri
     recipient_identity_id: JByteArray,
     account_label: JString,
     auto_accept_proof: JByteArray,
-    shielded_address: JByteArray,
     signer_handle: jlong,
 ) -> jlong {
     guard(&mut env, 0, |env| {
@@ -1646,9 +1960,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendPri
         let Ok(proof) = read_opt_bytes(env, &auto_accept_proof, "autoAcceptProof") else {
             return 0;
         };
-        let Ok(address) = read_opt_shielded_address(env, &shielded_address) else {
-            return 0;
-        };
         let (proof_ptr, proof_len) = proof
             .as_ref()
             .map_or((ptr::null(), 0), |proof| (proof.as_ptr(), proof.len()));
@@ -1664,9 +1975,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendPri
                 label.as_ref().map_or(ptr::null(), |label| label.as_ptr()),
                 proof_ptr,
                 proof_len,
-                address
-                    .as_ref()
-                    .map_or(ptr::null(), |address| address.as_ptr()),
                 signer_handle as *mut SignerHandle,
                 &mut out_handle,
             )
@@ -1681,10 +1989,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendPri
 /// Accept the incoming contact request `requestHandle` with a private reply,
 /// paying for the reply from `account`'s shielded notes (bridges
 /// `platform_wallet_manager_accept_private_contact_request`). The handles
-/// are as for [`Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendPrivateContactRequest`];
-/// `shieldedAddress` (43 bytes) may be null. Blocks for the Halo 2 proof;
-/// returns the `EstablishedContact` handle (destroy via
-/// `TokensNative.establishedContactDestroy`).
+/// are as for [`Java_org_dashfoundation_dashsdk_ffi_DashpayNative_sendPrivateContactRequest`],
+/// and the wallet derives the Orchard address the reply carries the same
+/// way. Blocks for the Halo 2 proof; returns the `EstablishedContact` handle
+/// (destroy via `TokensNative.establishedContactDestroy`).
 #[cfg(feature = "shielded")]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -1696,7 +2004,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptP
     resolver_handle: jlong,
     account: jint,
     request_handle: jlong,
-    shielded_address: JByteArray,
     signer_handle: jlong,
 ) -> jlong {
     guard(&mut env, 0, |env| {
@@ -1707,9 +2014,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptP
         let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
             return 0;
         };
-        let Ok(address) = read_opt_shielded_address(env, &shielded_address) else {
-            return 0;
-        };
         let mut out_handle: Handle = 0;
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_manager_accept_private_contact_request(
@@ -1718,9 +2022,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptP
                 resolver_handle as *mut MnemonicResolverHandle,
                 account as u32,
                 request_handle as Handle,
-                address
-                    .as_ref()
-                    .map_or(ptr::null(), |address| address.as_ptr()),
                 signer_handle as *mut SignerHandle,
                 &mut out_handle,
             )
@@ -1738,10 +2039,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptP
 /// privately, paid from `account`'s shielded notes, when it came privately
 /// and no reply exists yet; otherwise with a `contactRequest` document, or by
 /// adopting the reply already sent. The wallet decides; this is the accept a
-/// host calls. Arguments and result are as for the private accept above.
-/// Exported in every build: without the `shielded` feature a request that
-/// needs a private reply is refused with `ErrorShieldedBuildRequired`, and a
-/// public or adopted reply works as in a shielded build.
+/// host calls. Arguments and result are as for the private accept above, and
+/// a private reply carries the Orchard address the wallet derives for this
+/// contact. Exported in every build: without the `shielded` feature a request
+/// that needs a private reply is refused with `ErrorShieldedBuildRequired`,
+/// and a public or adopted reply works as in a shielded build.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptContactRequestReplyingInKind(
@@ -1752,7 +2054,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptC
     resolver_handle: jlong,
     account: jint,
     request_handle: jlong,
-    shielded_address: JByteArray,
     signer_handle: jlong,
 ) -> jlong {
     guard(&mut env, 0, |env| {
@@ -1763,9 +2064,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptC
         let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
             return 0;
         };
-        let Ok(address) = read_opt_shielded_address(env, &shielded_address) else {
-            return 0;
-        };
         let mut out_handle: Handle = 0;
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_manager_accept_contact_request_replying_in_kind(
@@ -1774,9 +2072,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_acceptC
                 resolver_handle as *mut MnemonicResolverHandle,
                 account as u32,
                 request_handle as Handle,
-                address
-                    .as_ref()
-                    .map_or(ptr::null(), |address| address.as_ptr()),
                 signer_handle as *mut SignerHandle,
                 &mut out_handle,
             )
@@ -1834,6 +2129,49 @@ mod tests {
             Ok(sender)
         } else {
             Err(code)
+        }
+    }
+
+    /// The JSON Kotlin's `InvitationAmountCheck` decodes.
+    #[test]
+    fn should_render_an_invitation_amount_check_as_json() {
+        assert_eq!(
+            amount_check_json(696_739, true),
+            "{\"estimatedDuffs\":696739,\"mayBeTooSmall\":true}"
+        );
+        assert_eq!(
+            amount_check_json(300_000, false),
+            "{\"estimatedDuffs\":300000,\"mayBeTooSmall\":false}"
+        );
+    }
+
+    /// The JSON Kotlin's `InvitationClaimStatus` decodes; an unknown claimant is null.
+    #[test]
+    fn should_render_an_invitation_claim_status_as_json() {
+        let json = |claimed_by_this_wallet| {
+            claim_status_json(&InvitationClaimStatusFFI {
+                prospective_identity_id: [7u8; 32],
+                amount_duffs: 480_000,
+                is_instant: true,
+                is_chain_locked: false,
+                already_claimed: true,
+                claimed_by_this_wallet,
+            })
+        };
+        for (claimed, text) in [
+            (INVITATION_CLAIMED_BY_THIS_WALLET_NO, "false"),
+            (INVITATION_CLAIMED_BY_THIS_WALLET_YES, "true"),
+            (INVITATION_CLAIMED_BY_THIS_WALLET_UNKNOWN, "null"),
+        ] {
+            assert_eq!(
+                json(claimed),
+                format!(
+                    "{{\"prospectiveIdentityId\":\"{}\",\"amountDuffs\":480000,\
+                     \"isInstant\":true,\"isChainLocked\":false,\"alreadyClaimed\":true,\
+                     \"claimedByThisWallet\":{text}}}",
+                    "07".repeat(32)
+                )
+            );
         }
     }
 

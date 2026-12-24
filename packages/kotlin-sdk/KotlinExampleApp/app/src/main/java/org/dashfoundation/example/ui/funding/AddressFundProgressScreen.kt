@@ -37,6 +37,7 @@ import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.navigation.AddressFundProgress
 import org.dashfoundation.example.services.assetlock.AddressFundFromAssetLockController
 import org.dashfoundation.example.services.assetlock.AddressFundFromAssetLockController.Phase
+import org.dashfoundation.example.ui.components.ReleasePaymentHoldButton
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
 
@@ -63,7 +64,6 @@ fun PendingAssetLockRow(
                         controller.walletId.toHex(),
                         controller.platformAccountIndex,
                         controller.recipientHash.toHex(),
-                        controller.assetLockOutPointHex,
                     ),
                 )
             },
@@ -205,14 +205,13 @@ fun AddressFundProgressScreen(
     walletIdHex: String,
     platformAccountIndex: Int,
     recipientHashHex: String,
-    assetLockOutPointHex: String?,
     navController: NavHostController,
 ) {
     val container = LocalAppContainer.current
     val walletId = walletIdHex.hexToBytes()
     val recipientHash = recipientHashHex.hexToBytes()
     val controller = container.addressFundCoordinator
-        .controller(walletId, platformAccountIndex, recipientHash, assetLockOutPointHex)
+        .controller(walletId, platformAccountIndex, recipientHash)
 
     Scaffold(topBar = { TopAppBar(title = { Text("Platform Top Up") }) }) { padding ->
         if (controller == null) {
@@ -244,17 +243,25 @@ fun AddressFundProgressScreen(
 
             when (val p = phase) {
                 is Phase.Completed -> Text(
-                    // No balance line when the result establishes none — an
-                    // external payment credits its recorded payees.
-                    p.newBalance?.let { "Address funded — $it credits" } ?: "Payment completed",
+                    "Address funded — ${p.newBalance} credits",
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.testTag("addressFundProgress.completed"),
                 )
-                is Phase.Failed -> Text(
-                    p.message,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.testTag("addressFundProgress.failed"),
-                )
+                is Phase.Failed -> {
+                    Text(
+                        p.message,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("addressFundProgress.failed"),
+                    )
+                    // A hold without a lock to resume is released only once
+                    // the user confirmed the original payment in the history;
+                    // a held lock stays on the resume path (← Swift).
+                    ReleasePaymentHoldButton(p.failure, testTagPrefix = "addressFundProgress") {
+                        container.addressFundCoordinator
+                            .release(walletId, platformAccountIndex, recipientHash)
+                        navController.popBackStack()
+                    }
+                }
                 else -> Unit
             }
         }
@@ -312,5 +319,5 @@ private fun phaseLabel(phase: Phase): String = when (phase) {
     is Phase.Idle -> "Queued"
     is Phase.InFlight -> "In flight"
     is Phase.Completed -> "Funded"
-    is Phase.Failed -> "Failed"
+    is Phase.Failed -> phase.failure.title
 }

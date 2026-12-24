@@ -27,6 +27,7 @@ thiserror = "2.0"
 rand = "0.8.5"
 tempfile = "3.3.0"
 hex = "0.4.3"
+base64 = "0.22.1"
 indexmap = { version = "2.2.6", features = ["serde"] }
 dpp = { path = "../rs-dpp", default-features = false, features = ["abci"] }
 simple-signer = { path = "../simple-signer", features = ["state-transitions"] }
@@ -51,8 +52,9 @@ tracing-subscriber = { version = "0.3.22", default-features = false, features = 
   "registry",
   "tracing-log",
 ], optional = false }
-tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", tag = "v2.0.0-dev.2", features = [
+tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", rev = "45cb8e63512de21649bba219c174416af9be39a4", features = [
   "grpc",
+  "crypto",
 ] }
 time = { version = "0.3", optional = true, features = [
   "macros",
@@ -71,7 +73,7 @@ metrics-exporter-prometheus = { version = "0.18", default-features = false, feat
   "http-listener",
 ] }
 url = { version = "2.3.1" }
-tokio = { version = "1.40", features = [
+tokio = { workspace = true, features = [
   "macros",
   "signal",
   "rt-multi-thread",
@@ -97,7 +99,10 @@ rs-dapi-client = { path = "../rs-dapi-client", default-features = false }
 hyper-util = { version = "0.1", features = ["tokio"] }
 tower = { version = "0.5", features = ["util"] }
 tokio-stream = "0.1"
-tokio = { version = "1.40", features = ["io-util"] }
+tokio = { workspace = true, features = ["io-util", "net"] }
+# An HTTP/2 server that sends response headers and never the message, for the emergency
+# switch report's deadline test
+h2 = "0.4"
 platform-version = { path = "../rs-platform-version", features = [
   "mock-versions",
 ] }
@@ -119,6 +124,9 @@ drive = { path = "../rs-drive", features = ["fixtures-and-mocks", "structure"] }
 drive-proof-verifier = { path = "../rs-drive-proof-verifier" }
 strategy-tests = { path = "../strategy-tests" }
 grovedb-commitment-tree = { workspace = true, features = ["client"] }
+# The one-action benchmark needs the circuit API below the builder's two-action minimum.
+orchard = { git = "https://github.com/dashpay/orchard.git", tag = "dashified-0.14.1", default-features = false, features = ["circuit"] }
+rayon = "1"
 assert_matches = "1.5.0"
 drive-abci = { path = ".", features = ["testing-config", "mocks", "shielded_test_data"] }
 mockall = { version = "0.15" }
@@ -133,6 +141,9 @@ integer-encoding = { version = "4.0.0" }
 # subtree-prefix algorithm grovedb uses internally.
 grovedb-path = { workspace = true }
 grovedb-storage = { workspace = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.32", features = ["resource"] }
 
 [features]
 default = []

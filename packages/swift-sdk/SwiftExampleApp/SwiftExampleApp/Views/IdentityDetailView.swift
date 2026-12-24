@@ -14,23 +14,26 @@ struct IdentityDetailView: View {
     /// alias edit), SwiftUI re-renders this view automatically.
     @Query private var identities: [PersistentIdentity]
 
-    /// Reactively observe the confirmed DPNS labels owned by this
-    /// identity. Filters by the denormalized `identityId` column on
-    /// `PersistentDPNSName` (not the optional relationship traversal
-    /// `identity?.identityId`, which SwiftData's predicate engine
-    /// chokes on for nullable relationships). Newest acquisition first
-    /// — the `acquiredAt` Unix-millis timestamp is `0` when unknown,
-    /// so legacy / un-timestamped rows naturally sort to the bottom.
+    /// Reactively observe the confirmed DPNS labels this identity owns
+    /// on `network`, selected by the SDK's
+    /// `PersistentDPNSName.predicate(identityId:network:)`. Newest
+    /// acquisition first: the `acquiredAt` Unix-millis timestamp is `0`
+    /// when unknown, so legacy / un-timestamped rows naturally sort to
+    /// the bottom.
     @Query private var dpnsNamesRows: [PersistentDPNSName]
 
-    init(identityId: Data) {
+    /// `network` is the app's selected network (`AppState.currentNetwork`),
+    /// threaded in by the parent because the `@Query` above is built here,
+    /// before environment objects can be read. Same pattern as
+    /// `IdentitiesContentView`.
+    init(identityId: Data, network: Network) {
         self.identityId = identityId
         let target = identityId
         _identities = Query(
             filter: #Predicate<PersistentIdentity> { $0.identityId == target }
         )
         _dpnsNamesRows = Query(
-            filter: PersistentDPNSName.predicate(identityId: target),
+            filter: PersistentDPNSName.predicate(identityId: target, network: network),
             sort: [SortDescriptor(\PersistentDPNSName.acquiredAt, order: .reverse)]
         )
     }
@@ -50,6 +53,8 @@ struct IdentityDetailView: View {
     @State private var isLoadingDPNS = false
     @State private var showingRegisterName = false
     @State private var showingSelectMainName = false
+    /// The owned name whose "Give Up Name…" sheet is open, if any.
+    @State private var giveUpRequest: GiveUpNameRequest?
 
     // DashPay profile state — read from the platform-wallet cache,
     // refreshed on appear via `syncDashPayProfiles()`.
@@ -57,6 +62,7 @@ struct IdentityDetailView: View {
     @State private var isLoadingProfile = false
     @State private var showingProfileEditor = false
     @State private var profileError: String?
+    @ObservedObject private var profileSaveHolds = DashPayProfileSaveHolds.shared
 
     /// Bare-label projection of `dpnsNamesRows`. The list views in
     /// this file deal in `[String]`, so this keeps the existing
@@ -211,6 +217,13 @@ struct IdentityDetailView: View {
                         }
                     }
                     .buttonStyle(.plain)
+
+                    // Where this identity's withdrawals to Core stand,
+                    // read from the withdrawals system contract.
+                    NavigationLink(destination: IdentityWithdrawalsView(identity: identity)) {
+                        Label("Withdrawals", systemImage: "list.bullet.rectangle")
+                    }
+                    .accessibilityIdentifier("identity.withdrawals")
                 }
 
                 HStack {
@@ -252,6 +265,27 @@ struct IdentityDetailView: View {
                                 Image(systemName: "checkmark.circle.fill")
                                     .foregroundColor(.green)
                             }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                // Giving up signs through the loaded wallet.
+                                // Tinted rather than `role: .destructive`,
+                                // which animates the row away at once: the
+                                // row leaves only when persistence drops it
+                                // after Platform confirmed the name gone.
+                                if hasLoadedWallet(for: identity) {
+                                    Button {
+                                        giveUpRequest = GiveUpNameRequest(name: name)
+                                    } label: {
+                                        Label("Give Up Name…", systemImage: "trash")
+                                    }
+                                    .tint(.red)
+                                    .accessibilityIdentifier(
+                                        "identity.dpnsName.\(PersistentDPNSName.normalize(name)).giveUp"
+                                    )
+                                }
+                            }
+                            .accessibilityIdentifier(
+                                "identity.dpnsName.\(PersistentDPNSName.normalize(name))"
+                            )
                         }
 
                         // Show contested names
@@ -448,6 +482,11 @@ struct IdentityDetailView: View {
             RegisterNameView(identity: identity, onRegistered: { _ in })
                 .environmentObject(appState)
         }
+        .sheet(item: $giveUpRequest) { request in
+            // The name leaves `dpnsNamesRows` through the persister once
+            // Platform confirmed it gone; nothing here removes the row.
+            GiveUpNameView(identity: identity, name: request.name)
+        }
         .sheet(isPresented: $showingSelectMainName) {
             SelectMainNameView(identity: identity)
                 .environmentObject(appState)
@@ -456,6 +495,7 @@ struct IdentityDetailView: View {
             DashPayProfileEditorView(
                 identityId: identity.identityId,
                 walletId: identity.wallet?.walletId,
+                network: identity.network,
                 existing: dashpayProfile,
                 onSaved: { saved in
                     // Adopt the freshly-broadcast profile into the UI
@@ -478,6 +518,11 @@ struct IdentityDetailView: View {
         .sheet(isPresented: $showingWithdrawCredits) {
             WithdrawCreditsView(identity: identity)
                 .environmentObject(walletManager)
+        }
+        .onChange(of: profileSaveHolds.releases(for: identity.identityId)) { _, _ in
+            // A profile save ended with its outcome known: the next edit
+            // starts from the profile as the wallet holds it now.
+            loadCachedDashPayProfile(for: identity)
         }
         .onAppear {
             print("🔵 IdentityDetailView onAppear - dpnsName: \(identity.dpnsName ?? "nil"), isLocal: \(identity.isLocal)")
@@ -553,6 +598,7 @@ struct IdentityDetailView: View {
                 // badge appears without a manual refresh).
                 try await IdentityKeyRefresher.refreshBalanceAndKeys(
                     identity: identity,
+                    wallet: identity.wallet.flatMap { walletManager.wallet(for: $0.walletId) },
                     sdk: sdk,
                     modelContext: modelContext
                 )
@@ -1153,6 +1199,8 @@ struct DashPayProfileEditorView: View {
     /// current single-wallet UI but will need tightening once the
     /// app supports multiple concurrent wallets.
     let walletId: Data?
+    /// The identity's network, which the profile write signs for.
+    let network: Network
     let existing: DashPayProfile?
     let onSaved: (DashPayProfile) -> Void
 
@@ -1165,8 +1213,44 @@ struct DashPayProfileEditorView: View {
     @State private var avatarUrl: String = ""
     @State private var isSaving = false
     @State private var errorMessage: String?
+    @StateObject private var paymentAddresses: DashPayPaymentAddressEditorModel
+    @ObservedObject private var saveHolds = DashPayProfileSaveHolds.shared
+
+    /// A save of this identity's profile that runs or may have gone
+    /// through: Save stays off (`DashPayProfileSaveHolds`).
+    private var heldMessage: String? { saveHolds.message(for: identityId) }
+    /// This identity's release count when the draft was seeded. Another save of the
+    /// identity that ended since may have changed the profile, so a draft
+    /// seeded before it closes instead of writing back older text.
+    @State private var seededAtRelease: Int?
+
+    init(
+        identityId: Data,
+        walletId: Data?,
+        network: Network,
+        existing: DashPayProfile?,
+        onSaved: @escaping (DashPayProfile) -> Void
+    ) {
+        self.identityId = identityId
+        self.walletId = walletId
+        self.network = network
+        self.existing = existing
+        self.onSaved = onSaved
+        _paymentAddresses = StateObject(
+            wrappedValue: DashPayPaymentAddressEditorModel(existing: existing)
+        )
+    }
 
     private var isCreating: Bool { existing == nil }
+
+    /// Wallet that owns the identity. Nil when the identity names a wallet
+    /// that is not loaded: another wallet is never substituted. Only legacy
+    /// rows with no `walletId` (predating walletId denormalization) fall
+    /// back to `firstWallet`.
+    private var resolvedWallet: ManagedPlatformWallet? {
+        guard let walletId else { return walletManager.firstWallet }
+        return walletManager.wallet(for: walletId)
+    }
 
     /// DashPay `profile` contract limits — live counters below gate
     /// Save instead of failing at broadcast time.
@@ -1220,7 +1304,21 @@ struct DashPayProfileEditorView: View {
                         .foregroundColor(.secondary)
                 }
 
-                if let err = errorMessage {
+                DashPayPaymentAddressEditorSection(
+                    model: paymentAddresses,
+                    wallet: resolvedWallet,
+                    walletId: resolvedWallet?.walletId,
+                    identityId: identityId
+                )
+
+                if let held = heldMessage {
+                    Section {
+                        Text(held)
+                            .foregroundColor(.red)
+                            .font(.caption)
+                            .accessibilityIdentifier("dashpay.profile.saveHeld")
+                    }
+                } else if let err = errorMessage {
                     Section {
                         Text(err)
                             .foregroundColor(.red)
@@ -1244,12 +1342,16 @@ struct DashPayProfileEditorView: View {
                         ProgressView()
                     } else {
                         Button(isCreating ? "Create" : "Save") { save() }
-                            .disabled(overLimit)
+                            .disabled(overLimit || paymentAddresses.hasIncompleteSet || heldMessage != nil)
                             .accessibilityIdentifier("dashpay.profile.save")
                     }
                 }
             }
+            .onChange(of: saveHolds.releases(for: identityId)) { _, releases in
+                if let seeded = seededAtRelease, seeded != releases { dismiss() }
+            }
             .onAppear {
+                seededAtRelease = saveHolds.releases(for: identityId)
                 // Pre-fill fields on edit; create mode starts blank.
                 if let existing {
                     displayName = existing.displayName ?? ""
@@ -1257,6 +1359,7 @@ struct DashPayProfileEditorView: View {
                     avatarUrl = existing.avatarUrl ?? ""
                 }
             }
+            .task { await paymentAddresses.start(wallet: resolvedWallet) }
         }
     }
 
@@ -1298,11 +1401,28 @@ struct DashPayProfileEditorView: View {
         let urlChanged = cleanedUrl != (existing?.avatarUrl ?? "")
         let shouldFetchBytes = !cleanedUrl.isEmpty && (isCreating || urlChanged)
 
+        let coreAddress: DashPayPaymentAddressUpdate
+        let platformAddress: DashPayPaymentAddressUpdate
+        let shieldedAddress: DashPayPaymentAddressUpdate
+        do {
+            coreAddress = try paymentAddresses.update(for: .core)
+            platformAddress = try paymentAddresses.update(for: .platform)
+            shieldedAddress = try paymentAddresses.update(for: .shielded)
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+
+        // Reserved before the first suspension (the avatar download), so no
+        // other save of this identity can start meanwhile.
+        guard let running = saveHolds.reserve(identityId) else { return }
         isSaving = true
         errorMessage = nil
 
         Task { @MainActor in
             defer { isSaving = false }
+            // Set at the paid call; a failure before it sent nothing.
+            var dispatched = false
             do {
                 let avatarBytes: Data?
                 if shouldFetchBytes {
@@ -1315,15 +1435,16 @@ struct DashPayProfileEditorView: View {
                     displayName: cleanedDisplay.isEmpty ? nil : cleanedDisplay,
                     publicMessage: cleanedMsg.isEmpty ? nil : cleanedMsg,
                     avatarUrl: cleanedUrl.isEmpty ? nil : cleanedUrl,
-                    avatarBytes: avatarBytes
+                    avatarBytes: avatarBytes,
+                    corePaymentAddress: coreAddress,
+                    platformPaymentAddress: platformAddress,
+                    shieldedAddress: shieldedAddress
                 )
 
-                // Resolve the wallet via the identity's `walletId`;
-                // fall back to `firstWallet` for legacy data rows
-                // that predate walletId denormalization.
-                let wallet = walletId.flatMap { walletManager.wallet(for: $0) }
-                    ?? walletManager.firstWallet
-                guard let wallet else {
+                // The identity's own wallet (see `resolvedWallet`);
+                // nil when that wallet is not loaded.
+                guard let wallet = resolvedWallet else {
+                    releaseOwn(running)
                     errorMessage = "No wallet available for this identity"
                     return
                 }
@@ -1332,8 +1453,9 @@ struct DashPayProfileEditorView: View {
                 // does. Routes the document state-transition signature
                 // through the iOS Keychain so watch-only wallets work
                 // end-to-end.
-                let signer = KeychainSigner(modelContainer: modelContext.container)
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
                 let saved: DashPayProfile
+                dispatched = true
                 if isCreating {
                     saved = try await wallet.createDashPayProfile(
                         identityId: identityId,
@@ -1347,12 +1469,30 @@ struct DashPayProfileEditorView: View {
                         signer: signer
                     )
                 }
+                saveHolds.finish(identityId, running)
                 onSaved(saved)
                 dismiss()
+            } catch where dispatched && PaymentFailure.holdsSubmission(after: error) {
+                // The save may be on Platform: no second one until the app
+                // restarts (#6187 would settle it). The editor stays open with
+                // the hold's message and Save off, so the outcome is seen.
+                saveHolds.holdUntilRestart(
+                    identityId,
+                    running,
+                    message: PaymentFailure.ofPayment(error)?.message ?? error.localizedDescription
+                )
             } catch {
+                releaseOwn(running)
                 errorMessage = error.localizedDescription
             }
         }
+    }
+
+    /// Release this editor's reservation after a save that sent nothing. The
+    /// draft stays current, so its own release does not close it.
+    private func releaseOwn(_ running: UUID) {
+        saveHolds.finish(identityId, running)
+        seededAtRelease = saveHolds.releases(for: identityId)
     }
 
     /// Download the avatar image and return its raw bytes.

@@ -32,6 +32,7 @@ pub mod drive_verify_method_versions;
 pub mod drive_vote_method_versions;
 pub mod v1;
 pub mod v10;
+pub mod v11;
 pub mod v2;
 pub mod v3;
 pub mod v4;
@@ -88,6 +89,8 @@ pub struct DrivePlatformStateMethodVersions {
     pub fetch_platform_state_entries_bytes: FeatureVersion,
     pub store_platform_state_entry_bytes: FeatureVersion,
     pub delete_platform_state_entry: FeatureVersion,
+    pub store_consensus_params_bytes: FeatureVersion,
+    pub fetch_consensus_params_bytes: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -129,6 +132,8 @@ pub struct DriveProveMethodVersions {
     /// needs a mapping in `Drive::proof_carries_owner_balance`, which refuses an
     /// unmapped one with `UnknownVersionMismatch`.
     pub prove_state_transition: FeatureVersion,
+    /// Merged final-state proof for a V1 batch when the item limit exceeds one.
+    pub prove_batch_state_transition: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

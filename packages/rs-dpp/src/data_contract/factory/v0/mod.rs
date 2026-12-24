@@ -13,7 +13,9 @@ use crate::data_contract::serialized_version::v0::DataContractInSerializationFor
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 #[cfg(feature = "value-conversion")]
 use crate::data_contract::v0::DataContractV0;
-use crate::data_contract::{DataContract, INITIAL_DATA_CONTRACT_VERSION};
+use crate::data_contract::{
+    leaves_out_the_schema_checks_of, DataContract, INITIAL_DATA_CONTRACT_VERSION,
+};
 use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted;
 #[cfg(feature = "state-transitions")]
 use crate::state_transition::data_contract_create_transition::DataContractCreateTransition;
@@ -96,6 +98,55 @@ impl DataContractFactoryV0 {
         config: Option<DataContractConfig>,
         definitions: Option<Value>,
     ) -> Result<CreatedDataContract, ProtocolError> {
+        self.create_with_id_validating(
+            data_contract_id,
+            owner_id,
+            identity_nonce,
+            documents,
+            config,
+            definitions,
+            true,
+        )
+    }
+
+    /// [`Self::create_with_id`] for a contract whose source is this crate's own, a system
+    /// contract: asked for full validation, as it always was, but where this build refuses
+    /// that as not supported ([`leaves_out_the_schema_checks_of`]: protocol versions 1 to 14
+    /// in a client's build), so that a client still loads a system contract there. A node's
+    /// build refuses it nowhere, and a build without `validation` reads a system contract
+    /// with the checks it has, as before.
+    pub(crate) fn create_own_with_id(
+        &self,
+        data_contract_id: Identifier,
+        owner_id: Identifier,
+        identity_nonce: IdentityNonce,
+        documents: Value,
+        config: Option<DataContractConfig>,
+        definitions: Option<Value>,
+    ) -> Result<CreatedDataContract, ProtocolError> {
+        let platform_version = PlatformVersion::get(self.protocol_version)?;
+        self.create_with_id_validating(
+            data_contract_id,
+            owner_id,
+            identity_nonce,
+            documents,
+            config,
+            definitions,
+            !leaves_out_the_schema_checks_of(platform_version),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_with_id_validating(
+        &self,
+        data_contract_id: Identifier,
+        owner_id: Identifier,
+        identity_nonce: IdentityNonce,
+        documents: Value,
+        config: Option<DataContractConfig>,
+        definitions: Option<Value>,
+        full_validation: bool,
+    ) -> Result<CreatedDataContract, ProtocolError> {
         let platform_version = PlatformVersion::get(self.protocol_version)?;
 
         let defs = definitions
@@ -116,8 +167,12 @@ impl DataContractFactoryV0 {
             schema_defs: defs,
         });
 
-        let data_contract =
-            DataContract::try_from_platform_versioned(format, true, &mut vec![], platform_version)?;
+        let data_contract = DataContract::try_from_platform_versioned(
+            format,
+            full_validation,
+            &mut vec![],
+            platform_version,
+        )?;
 
         CreatedDataContract::from_contract_and_identity_nonce(
             data_contract,
@@ -243,6 +298,7 @@ impl DataContractFactoryV0 {
 mod tests {
     use super::*;
     use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::document_type::definition::DocumentTypeDefinition;
     use crate::data_contract::schema::DataContractSchemaMethodsV0;
 
     use crate::serialization::PlatformSerializableWithPlatformVersion;
@@ -386,7 +442,18 @@ mod tests {
             result.identity_nonce()
         );
 
-        let contract_value = platform_value::to_value(
+        // The transition carries the contract in the format a transition built at this
+        // protocol version carries: typed definitions from protocol version 16
+        assert_eq!(
+            result.data_contract(),
+            &DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                created_data_contract.data_contract(),
+                platform_version,
+            )
+            .expect("expected the carried format")
+        );
+
+        let mut contract_value = platform_value::to_value(
             DataContract::try_from_platform_versioned(
                 result.data_contract().to_owned(),
                 false,
@@ -397,6 +464,29 @@ mod tests {
         )
         .unwrap();
 
+        // A document schema built from a typed definition is the one the definition writes back
+        // to, which lists its keywords in the definition's order: the schemas are compared as
+        // the declarations they read as, and the rest of the contract as it is
+        let mut raw_data_contract = raw_data_contract;
+        let declarations = |contract: &mut Value| -> Vec<(String, DocumentTypeDefinition)> {
+            contract
+                .remove("documentSchemas")
+                .expect("expected the document schemas")
+                .into_btree_string_map()
+                .expect("expected a map of document schemas")
+                .into_iter()
+                .map(|(name, schema)| {
+                    let definition =
+                        DocumentTypeDefinition::try_from_schema(&schema, platform_version)
+                            .expect("expected the schema to read as a definition");
+                    (name, definition)
+                })
+                .collect()
+        };
+        assert_eq!(
+            declarations(&mut raw_data_contract),
+            declarations(&mut contract_value)
+        );
         assert_eq!(raw_data_contract, contract_value);
     }
 }

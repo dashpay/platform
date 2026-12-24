@@ -1,4 +1,4 @@
-//! The escrow of the token marketplace (protocol version 16).
+//! The escrow of the token marketplace (protocol version 17).
 //!
 //! An open listing holds the tokens it offers in `[Tokens, TOKEN_ORDER_ESCROW_KEY, token id,
 //! order id]`, a SumItem of the token's escrow SumTree, and an open offer holds the credits it
@@ -43,14 +43,13 @@ mod tests {
     use grovedb::EstimatedLayerSizes::AllSubtrees;
     use grovedb::EstimatedSumTrees::AllBigSumTrees;
     use grovedb::{EstimatedLayerInformation, GroveDb, TreeType};
-    use platform_version::version::mocks::v5_test::TEST_PROTOCOL_VERSION_5;
+    use platform_version::version::mocks::v6_test::TEST_PLATFORM_V6;
     use std::collections::BTreeMap;
 
-    /// The token marketplace starts with protocol version 16, which has no tables yet: its
-    /// escrow is tested under the test version that selects it on top of protocol version 15.
+    /// No protocol version of this release starts the token marketplace: the mock version with
+    /// it does.
     fn token_marketplace_version() -> &'static PlatformVersion {
-        PlatformVersion::get(TEST_PROTOCOL_VERSION_5)
-            .expect("expected the token marketplace test version")
+        &TEST_PLATFORM_V6
     }
 
     fn apply(drive: &Drive, operations: Vec<LowLevelDriveOperation>) {
@@ -166,7 +165,7 @@ mod tests {
     }
 
     /// Listing moves tokens from a balance into escrow: the supply is unchanged, and the token
-    /// conservation check of protocol version 16 counts the escrow. The calculator of protocol
+    /// conservation check of protocol version 17 counts the escrow. The calculator of protocol
     /// version 14, which reads no escrow, would see tokens missing.
     #[test]
     fn should_keep_the_token_supply_balanced_when_tokens_move_into_escrow() {
@@ -577,11 +576,11 @@ mod tests {
             .is_err());
     }
 
-    /// The escrow methods are active from protocol version 16: at 14 and 15 every one of them
-    /// refuses with `VersionNotActive` instead of building operations for trees that do not
-    /// exist there.
+    /// The escrow methods are active from protocol version 17: at 14, 15 and 16 every one of
+    /// them refuses with `VersionNotActive` instead of building operations for trees that do
+    /// not exist there.
     #[test]
-    fn should_refuse_every_escrow_method_before_protocol_version_16() {
+    fn should_refuse_every_escrow_method_before_protocol_version_17() {
         let latest = token_marketplace_version();
         let drive = setup_drive_with_initial_state_structure(Some(latest));
         let token_id = [5; 32];
@@ -695,7 +694,7 @@ mod tests {
             ]
         };
 
-        for before in [14, 15] {
+        for before in [14, 15, 16] {
             let platform_version =
                 PlatformVersion::get(before).expect("expected the protocol version");
             for (name, result) in calls(platform_version) {
@@ -711,7 +710,7 @@ mod tests {
         for (name, result) in calls(latest) {
             assert!(
                 result.is_ok(),
-                "{name} at the token marketplace test version: {result:?}"
+                "{name} at the token marketplace version: {result:?}"
             );
         }
     }
@@ -834,7 +833,7 @@ mod tests {
     }
 
     /// The offers' escrow is described at its key's depth in the prefunded specialized balances
-    /// layer, and from protocol version 16 the voting balance and fee pot estimations of the
+    /// layer, and from protocol version 17 the voting balance and fee pot estimations of the
     /// same batch keep that deeper description, whichever registers first.
     #[test]
     fn should_keep_the_deeper_prefunded_balances_layer_estimate() {
@@ -1080,6 +1079,7 @@ mod tests {
                 creator_id: None,
                 moderated_at: None,
                 moderated_by: None,
+                editor_id: None,
             }
             .into();
             drive
@@ -1197,12 +1197,14 @@ mod tests {
             proof_root, live_root,
             "the depth proof authenticates the state holding the orders"
         );
-        let sums: Vec<i64> = elements
+        // The ask type's `remaining` declares no bound past which a 64-bit sum could not
+        // hold it, so its sums are kept in 128 bits: read at that width
+        let sums: Vec<i128> = elements
             .iter()
             .filter_map(|(_, _, element)| {
                 element
                     .as_ref()
-                    .map(|element| element.sum_value_or_default())
+                    .map(|element| element.big_sum_value_or_default())
             })
             .collect();
         assert_eq!(

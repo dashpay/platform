@@ -32,28 +32,36 @@
 //!   established contact via their `DashpayExternalAccount`. Runs
 //!   the Core transaction path internally.
 
+use dashcore::ecdsa::EcdsaSecretKey;
 use std::ffi::CStr;
 use std::os::raw::c_char;
 
 use dash_sdk::platform::dashpay::PrivateContactRequest;
 use dash_sdk::platform::private_document_entries::PrivateDocumentEntries;
 use dash_sdk::platform::private_document_scan::PrivateDocumentScan;
-use dpp::identity::{Identity, KeyID};
+use dash_sdk::platform::private_document_seal::PrivateDocumentEntryRequest;
+use dpp::identity::{Identity, IdentityPublicKey, KeyID};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
-use platform_wallet::{ContactRequest, PlatformWalletError, PrivateDocumentKeyPaths};
+use platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN;
+use platform_wallet::{
+    ContactRequest, KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeWrappingKey,
+    PlatformWalletError, PrivateDocumentKeyPaths,
+};
 use rs_sdk_ffi::{
     MnemonicResolverCoreSigner, MnemonicResolverHandle, MnemonicResolverSignerError, SignerHandle,
     VTableSigner,
 };
+use zeroize::Zeroizing;
 
 use crate::contact_request::CONTACT_REQUEST_STORAGE;
 use crate::core_wallet::classify_broadcast_result;
 use crate::error::*;
 use crate::established_contact::ESTABLISHED_CONTACT_STORAGE;
 use crate::handle::*;
+use crate::key_exchange_secret_store::KeyExchangeSecretStoreHandle;
 use crate::runtime::{block_on_worker, runtime};
 use crate::types::*;
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
@@ -670,9 +678,10 @@ pub unsafe extern "C" fn platform_wallet_reserve_dashpay_payment_address(
     let address = match result {
         Ok(address) => address,
         Err(e @ platform_wallet::PlatformWalletError::SeedMismatch { .. }) => {
-            return PlatformWalletFFIResult::err(
+            return PlatformWalletFFIResult::err_from_wallet_error(
                 PlatformWalletFFIResultCode::ErrorInvalidParameter,
                 e.to_string(),
+                &e,
             );
         }
         Err(e) => return e.into(),
@@ -780,9 +789,10 @@ pub unsafe extern "C" fn platform_wallet_send_dashpay_payment(
     let (txid, _entry, fee_duffs) = match result {
         Ok(v) => v,
         Err(e @ platform_wallet::PlatformWalletError::SeedMismatch { .. }) => {
-            return PlatformWalletFFIResult::err(
+            return PlatformWalletFFIResult::err_from_wallet_error(
                 PlatformWalletFFIResultCode::ErrorInvalidParameter,
                 e.to_string(),
+                &e,
             );
         }
         Err(e) => return e.into(),
@@ -919,9 +929,10 @@ pub unsafe extern "C" fn platform_wallet_prepare_dashpay_payment(
     let payment = match result {
         Ok(payment) => payment,
         Err(e @ platform_wallet::PlatformWalletError::SeedMismatch { .. }) => {
-            return PlatformWalletFFIResult::err(
+            return PlatformWalletFFIResult::err_from_wallet_error(
                 PlatformWalletFFIResultCode::ErrorInvalidParameter,
                 e.to_string(),
+                &e,
             );
         }
         Err(e) => return e.into(),
@@ -944,8 +955,7 @@ pub unsafe extern "C" fn platform_wallet_prepare_dashpay_payment(
         return PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::NotFound,
             "wallet is no longer registered in the manager (removed or re-created while the \
-             payment was being signed); no payment handle was published"
-                .to_string(),
+             payment was being signed); no payment handle was published",
         );
     }
     let fee = payment.fee_duffs();
@@ -1001,16 +1011,18 @@ pub unsafe extern "C" fn platform_wallet_send_prepared_dashpay_payment(
         unwrap_option_or_return!(PREPARED_DASHPAY_PAYMENT_STORAGE.remove(payment_handle));
     if out_txid.is_null() {
         abandon_prepared(prepared);
+        let message = "out_txid is null; the payment was NOT broadcast and was abandoned";
         return PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorNullPointer,
-            "out_txid is null; the payment was NOT broadcast and was abandoned".to_string(),
+            message,
         );
     }
     let Some(wallet) = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, Clone::clone) else {
         abandon_prepared(prepared);
+        let message = "invalid platform wallet handle";
         return PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorInvalidHandle,
-            "invalid platform wallet handle".to_string(),
+            message,
         );
     };
     if !wallet
@@ -1020,7 +1032,7 @@ pub unsafe extern "C" fn platform_wallet_send_prepared_dashpay_payment(
         abandon_prepared(prepared);
         return PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorInvalidParameter,
-            "payment was prepared by a different wallet generation".to_string(),
+            "payment was prepared by a different wallet generation",
         );
     }
 
@@ -1103,6 +1115,36 @@ pub extern "C" fn platform_wallet_prepared_dashpay_payment_free(payment_handle: 
 /// drain, the live send/accept flow, AND contactInfo publish.
 pub(crate) struct ResolverContactCryptoProvider {
     signer: MnemonicResolverCoreSigner,
+    /// The host's secure store for the key exchange wrapping key, for the
+    /// key exchange entry points ([`resolver_key_exchange_crypto_provider`]).
+    /// `None` for the contact-crypto ones, which never wrap: asked for the
+    /// wrapping key without a store, the provider refuses rather than invent
+    /// one.
+    key_exchange_secret_store: Option<KeyExchangeSecretStoreRef>,
+}
+
+/// A caller-owned store handle and the wallet it answers for.
+struct KeyExchangeSecretStoreRef {
+    handle: *const KeyExchangeSecretStoreHandle,
+    wallet_id: [u8; 32],
+}
+
+// The handle's callbacks are documented to be callable from any thread, and
+// the caller pins the handle for the provider's use.
+unsafe impl Send for KeyExchangeSecretStoreRef {}
+unsafe impl Sync for KeyExchangeSecretStoreRef {}
+
+impl ResolverContactCryptoProvider {
+    fn key_exchange_secret_store(
+        &self,
+    ) -> Result<(&KeyExchangeSecretStoreHandle, &[u8; 32]), PlatformWalletError> {
+        match &self.key_exchange_secret_store {
+            Some(store) => Ok((unsafe { &*store.handle }, &store.wallet_id)),
+            None => Err(PlatformWalletError::KeyDerivation(
+                "no secure store was given for the key exchange wrapping key".to_string(),
+            )),
+        }
+    }
 }
 
 /// Wrap a caller-owned resolver handle as a [`ContactCryptoProvider`] for a
@@ -1119,6 +1161,136 @@ pub(crate) unsafe fn resolver_contact_crypto_provider(
 ) -> ResolverContactCryptoProvider {
     ResolverContactCryptoProvider {
         signer: MnemonicResolverCoreSigner::new(core_signer_handle, wallet_id, network),
+        key_exchange_secret_store: None,
+    }
+}
+
+/// [`resolver_contact_crypto_provider`] with the host's secure store for the
+/// key exchange wrapping key: the construction the key exchange entry points
+/// share.
+///
+/// # Safety
+/// As [`resolver_contact_crypto_provider`]; `secret_store` must be a valid,
+/// non-destroyed handle from `dash_sdk_key_exchange_secret_store_create`,
+/// pinned for the duration of the provider's use.
+#[allow(dead_code)] // the key exchange entry points come with the hosts' sync export
+pub(crate) unsafe fn resolver_key_exchange_crypto_provider(
+    core_signer_handle: *mut MnemonicResolverHandle,
+    wallet_id: [u8; 32],
+    network: key_wallet::Network,
+    secret_store: *const KeyExchangeSecretStoreHandle,
+) -> ResolverContactCryptoProvider {
+    ResolverContactCryptoProvider {
+        signer: MnemonicResolverCoreSigner::new(core_signer_handle, wallet_id, network),
+        key_exchange_secret_store: (!secret_store.is_null()).then_some(KeyExchangeSecretStoreRef {
+            handle: secret_store,
+            wallet_id,
+        }),
+    }
+}
+
+/// The key exchange half of the resolver-backed provider: the sender recovery
+/// secret and the `ML_KEM_768_ECDH_P384` private keys are derived inside the
+/// signer and never leave it; only a row and one exchange's secret do.
+#[async_trait::async_trait]
+impl KeyExchangeCryptoProvider for ResolverContactCryptoProvider {
+    async fn key_exchange_row(
+        &self,
+        identity_index: u32,
+        identity_id: &Identifier,
+    ) -> Result<u8, PlatformWalletError> {
+        self.signer
+            .key_exchange_row(identity_index, identity_id.as_bytes())
+            .map_err(private_document_signer_error)
+    }
+
+    async fn open_key_exchange_recovery(
+        &self,
+        identity_index: u32,
+        entry: &[u8],
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, PlatformWalletError> {
+        match self
+            .signer
+            .open_key_exchange_recovery(identity_index, entry)
+        {
+            Ok(secret) => Ok(secret),
+            // An entry the sync could not even split is not one this
+            // identity wrote.
+            Err(MnemonicResolverSignerError::InvalidKeyExchangeCiphertext(_)) => Ok(None),
+            Err(error) => Err(private_document_signer_error(error)),
+        }
+    }
+
+    async fn key_exchange_decapsulate(
+        &self,
+        identity_index: u32,
+        key: &IdentityPublicKey,
+        kem_ciphertext: &[u8; KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
+    ) -> Result<KeyExchangeDecapsulation, PlatformWalletError> {
+        // The SDK decides whether the seed holds the key; the signer
+        // translates.
+        match self
+            .signer
+            .key_exchange_shared_secret(identity_index, key, kem_ciphertext)
+        {
+            Ok(secret) => Ok(KeyExchangeDecapsulation::Secret(secret)),
+            Err(MnemonicResolverSignerError::KeyNotHeld(_)) => {
+                Ok(KeyExchangeDecapsulation::KeyNotHeld)
+            }
+            Err(MnemonicResolverSignerError::InvalidKeyExchangeCiphertext(_)) => {
+                Ok(KeyExchangeDecapsulation::InvalidCiphertext)
+            }
+            Err(error) => Err(private_document_signer_error(error)),
+        }
+    }
+
+    async fn key_exchange_wrapping_key(
+        &self,
+    ) -> Result<KeyExchangeWrappingKey, PlatformWalletError> {
+        let (store, wallet_id) = self.key_exchange_secret_store()?;
+        store.read_wrapping_key(wallet_id)
+    }
+
+    async fn store_key_exchange_wrapping_key(
+        &self,
+        key: &[u8; 32],
+    ) -> Result<(), PlatformWalletError> {
+        let (store, wallet_id) = self.key_exchange_secret_store()?;
+        store.write_wrapping_key(wallet_id, key)
+    }
+}
+
+/// The writing half: the recovery block is sealed and the exchange signed
+/// inside the signer, from the mnemonic the resolver gives. Only the block and
+/// the signature, which the entry carries, leave it.
+#[async_trait::async_trait]
+impl platform_wallet::KeyExchangeWriterCryptoProvider for ResolverContactCryptoProvider {
+    async fn seal_key_exchange_recovery(
+        &self,
+        identity_index: u32,
+        kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
+        shared_secret: &[u8; platform_encryption::KEY_EXCHANGE_SHARED_SECRET_LEN],
+    ) -> Result<
+        [u8; platform_encryption::KEY_EXCHANGE_RECOVERY_LEN],
+        platform_wallet::PlatformWalletError,
+    > {
+        self.signer
+            .seal_key_exchange_recovery(identity_index, kem_ciphertext, shared_secret)
+            .map_err(private_document_signer_error)
+    }
+
+    async fn sign_key_exchange(
+        &self,
+        identity_index: u32,
+        key: &dpp::identity::IdentityPublicKey,
+        message: &[u8; 32],
+    ) -> Result<platform_wallet::KeyExchangeSignature, platform_wallet::PlatformWalletError> {
+        use platform_wallet::KeyExchangeSignature;
+        match self.signer.sign_key_exchange(identity_index, key, message) {
+            Ok(signature) => Ok(KeyExchangeSignature::Signature(signature)),
+            Err(MnemonicResolverSignerError::KeyNotHeld(_)) => Ok(KeyExchangeSignature::KeyNotHeld),
+            Err(error) => Err(private_document_signer_error(error)),
+        }
     }
 }
 
@@ -1137,10 +1309,22 @@ impl platform_wallet::ContactCryptoProvider for ResolverContactCryptoProvider {
             .map_err(private_document_signer_error)
     }
 
+    async fn extended_public_keys(
+        &self,
+        paths: &[key_wallet::bip32::DerivationPath],
+    ) -> Result<Vec<key_wallet::bip32::ExtendedPubKey>, platform_wallet::PlatformWalletError> {
+        // One Keychain read for every path, so a private document read does not
+        // re-derive the seed per scanning key. A missing mnemonic stays the
+        // key-unavailable outcome, as for `receiving_xpub`.
+        self.signer
+            .extended_public_keys(paths)
+            .map_err(private_document_signer_error)
+    }
+
     async fn ecdh_shared_secret(
         &self,
         path: &key_wallet::bip32::DerivationPath,
-        peer: &dpp::secp256k1::PublicKey,
+        peer: &secp256k1::PublicKey,
     ) -> Result<zeroize::Zeroizing<[u8; 32]>, platform_wallet::PlatformWalletError> {
         self.signer
             .ecdh_shared_secret(path, peer)
@@ -1150,28 +1334,28 @@ impl platform_wallet::ContactCryptoProvider for ResolverContactCryptoProvider {
     async fn export_auto_accept_private_key(
         &self,
         path: &key_wallet::bip32::DerivationPath,
-    ) -> Result<dpp::secp256k1::SecretKey, platform_wallet::PlatformWalletError> {
+    ) -> Result<EcdsaSecretKey, platform_wallet::PlatformWalletError> {
         let scalar = self
             .signer
             .export_auto_accept_private_key(path)
             .map_err(|e| {
                 platform_wallet::PlatformWalletError::InvalidIdentityData(e.to_string())
             })?;
-        dpp::secp256k1::SecretKey::from_secret_bytes(*scalar)
+        EcdsaSecretKey::from_bytes(&scalar)
             .map_err(|e| platform_wallet::PlatformWalletError::InvalidIdentityData(e.to_string()))
     }
 
     async fn export_invitation_private_key(
         &self,
         path: &key_wallet::bip32::DerivationPath,
-    ) -> Result<dpp::secp256k1::SecretKey, platform_wallet::PlatformWalletError> {
+    ) -> Result<EcdsaSecretKey, platform_wallet::PlatformWalletError> {
         let scalar = self
             .signer
             .export_invitation_private_key(path)
             .map_err(|e| {
                 platform_wallet::PlatformWalletError::InvalidIdentityData(e.to_string())
             })?;
-        dpp::secp256k1::SecretKey::from_secret_bytes(*scalar)
+        EcdsaSecretKey::from_bytes(&scalar)
             .map_err(|e| platform_wallet::PlatformWalletError::InvalidIdentityData(e.to_string()))
     }
 
@@ -1317,11 +1501,31 @@ impl platform_wallet::ContactCryptoProvider for ResolverContactCryptoProvider {
             )
             .map_err(private_document_signer_error)
     }
+
+    async fn seal_private_document_entry(
+        &self,
+        sender_encryption_key_path: &key_wallet::bip32::DerivationPath,
+        request: &PrivateDocumentEntryRequest<'_>,
+        esk_seed: &[u8; 32],
+        platform_version: &PlatformVersion,
+    ) -> Result<BinaryData, PlatformWalletError> {
+        self.signer
+            .seal_private_document_entry(
+                sender_encryption_key_path,
+                request,
+                esk_seed,
+                platform_version,
+            )
+            .map_err(private_document_signer_error)
+    }
 }
 
 /// A signer failure of a private document operation, or of the receiving xpub
 /// derivation the private sync's seed check makes first, as a wallet error: the
-/// SDK's refusal stays typed; a missing mnemonic is the key-unavailable
+/// SDK's refusal of a private contact request stays typed, and its refusal of
+/// a private document entry converts by variant
+/// (`From<PrivateDocumentSealError>`, the refused request an
+/// `InvalidParameter`); a missing mnemonic is the key-unavailable
 /// outcome (FFI code 31), carried as the signer's typed completion is, with
 /// the reserved marker at position 0 of a `ProtocolError::Generic` payload
 /// (`NotFound` renders it there), so the structural discriminator restores
@@ -1331,6 +1535,7 @@ fn private_document_signer_error(error: MnemonicResolverSignerError) -> Platform
         MnemonicResolverSignerError::PrivateContactRequest(error) => {
             PlatformWalletError::Sdk(error)
         }
+        MnemonicResolverSignerError::PrivateDocument(error) => error.into(),
         error @ MnemonicResolverSignerError::NotFound => PlatformWalletError::Sdk(
             dash_sdk::Error::Protocol(ProtocolError::Generic(error.to_string())),
         ),
@@ -1434,9 +1639,10 @@ pub unsafe extern "C" fn platform_wallet_drain_pending_contact_crypto(
         // a host recognizes the wrong-seed condition identically whether it
         // checked up front or was refused at the drain.
         Err(e @ platform_wallet::PlatformWalletError::SeedMismatch { .. }) => {
-            PlatformWalletFFIResult::err(
+            PlatformWalletFFIResult::err_from_wallet_error(
                 PlatformWalletFFIResultCode::ErrorInvalidParameter,
                 e.to_string(),
+                &e,
             )
         }
         Err(e) => PlatformWalletFFIResult::err(
@@ -1600,9 +1806,10 @@ pub unsafe extern "C" fn platform_wallet_verify_seed_binds_to_wallet(
     match result {
         Ok(()) => PlatformWalletFFIResult::ok(),
         Err(e @ platform_wallet::PlatformWalletError::SeedMismatch { .. }) => {
-            PlatformWalletFFIResult::err(
+            PlatformWalletFFIResult::err_from_wallet_error(
                 PlatformWalletFFIResultCode::ErrorInvalidParameter,
                 e.to_string(),
+                &e,
             )
         }
         Err(e) => PlatformWalletFFIResult::err(
@@ -1623,6 +1830,15 @@ pub unsafe extern "C" fn platform_wallet_verify_seed_binds_to_wallet(
 /// one in the Keychain and skips the resolver entirely — no mnemonic fetch,
 /// no derivation. A rewritten mnemonic item, a re-imported wallet, or a
 /// missing stamp all fall through to the full resolver check.
+///
+/// The stamp must cover everything the seed is read from. A host whose
+/// resolver has a passphrase callback
+/// (`dash_sdk_mnemonic_resolver_create_with_passphrase`) derives the seed from
+/// two stored items, so its stamp must change when either is written or
+/// deleted, and must tell a wallet with a passphrase from one without. A
+/// mnemonic-only stamp there would let a marker match after the passphrase
+/// was replaced or removed. A host that cannot build such a stamp passes
+/// null, and the full check runs every time.
 ///
 /// Contract: `*out_marker` is set to a heap C string (free with
 /// [`platform_wallet_string_free`](crate::platform_wallet_string_free)) ONLY
@@ -1717,9 +1933,10 @@ pub unsafe extern "C" fn platform_wallet_verify_seed_binds_to_wallet_cached(
             PlatformWalletFFIResult::ok()
         }
         Err(e @ platform_wallet::PlatformWalletError::SeedMismatch { .. }) => {
-            PlatformWalletFFIResult::err(
+            PlatformWalletFFIResult::err_from_wallet_error(
                 PlatformWalletFFIResultCode::ErrorInvalidParameter,
                 e.to_string(),
+                &e,
             )
         }
         Err(e) => PlatformWalletFFIResult::err(
@@ -2007,8 +2224,8 @@ mod tests {
                 Some(0),
             ))
             .expect("a wallet");
-        let key = dpp::secp256k1::PublicKey::from_secret_key(
-            &dpp::secp256k1::SecretKey::from_secret_bytes([3; 32]).expect("a secret key"),
+        let key = secp256k1::PublicKey::from_secret_key(
+            &secp256k1::SecretKey::from_secret_bytes([3; 32]).expect("a secret key"),
         );
         let identity = Identity::V0(IdentityV0 {
             id: Identifier::from([0xB1; 32]),
@@ -2303,11 +2520,11 @@ mod tests {
         signer: &platform_wallet::test_support::WalletSigner,
         tag: u8,
     ) -> Result<platform_wallet::SignedCoreTransaction, platform_wallet::PlatformWalletError> {
-        use key_wallet::wallet::managed_wallet_info::transaction_builder::TransactionBuilder;
         use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
+        use platform_wallet::core_transaction_builder;
 
         runtime().block_on(core.finalize_transaction(
-            TransactionBuilder::new().add_output(
+            core_transaction_builder().add_output(
                 &dashcore::Address::dummy(dashcore::Network::Testnet, usize::from(tag)),
                 1_000_000,
             ),
@@ -2477,6 +2694,11 @@ mod tests {
         };
         assert_eq!(r.code, PlatformWalletFFIResultCode::ErrorNullPointer);
         assert_eq!(fee, 7, "nothing is written on a refusal");
+        assert_eq!(
+            r.payment_delivery,
+            crate::error::PlatformWalletFFIPaymentDelivery::Unknown
+        );
+        assert!(!r.retryable);
         assert_inputs_released(&core, &signer, 61);
 
         let mut txid = [0xAAu8; 32];
@@ -2503,6 +2725,11 @@ mod tests {
         };
         assert_eq!(r.code, PlatformWalletFFIResultCode::ErrorInvalidHandle);
         assert_eq!((txid, fee), ([0xAAu8; 32], 7));
+        assert_eq!(
+            r.payment_delivery,
+            crate::error::PlatformWalletFFIPaymentDelivery::Unknown
+        );
+        assert!(!r.retryable);
         assert_inputs_released(&core, &signer, 63);
         assert_eq!(
             platform_wallet_abandon_prepared_dashpay_payment(payment).code,
@@ -2544,6 +2771,11 @@ mod tests {
         assert_eq!(r.code, PlatformWalletFFIResultCode::ErrorInvalidParameter);
         assert_eq!((txid, fee), ([0xAAu8; 32], 7));
         assert_inputs_released(&core, &signer, 69);
+        assert_eq!(
+            r.payment_delivery,
+            crate::error::PlatformWalletFFIPaymentDelivery::Unknown
+        );
+        assert!(!r.retryable);
         assert_eq!(
             platform_wallet_abandon_prepared_dashpay_payment(payment).code,
             PlatformWalletFFIResultCode::NotFound

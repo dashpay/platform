@@ -22,7 +22,8 @@ use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
 use dpp::block::block_info::BlockInfo;
 use dpp::block::epoch::Epoch;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::data_contract::document_type::DocumentTypeRef;
+use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
+use dpp::data_contract::document_type::{DocumentTypeRef, EDITOR_ID_SIZE};
 use dpp::data_contract::DataContract;
 use dpp::document::lifecycle::DocumentLifecycleRecord;
 use dpp::document::{DocumentV0Getters, DocumentV0Setters};
@@ -632,6 +633,35 @@ fn should_price_an_erase_for_a_full_chunk_whatever_the_document_retains() {
     }
 }
 
+/// On a type with permissions every revision of the chunk may name its editor, so the
+/// estimate reads the bytes of one more `$editorId` for each revision it enumerates.
+#[test]
+fn should_price_the_editor_of_every_revision_on_a_type_with_permissions() {
+    let version = latest();
+    let drive = setup_drive_with_initial_state_structure(None);
+    let schema: serde_json::Value = serde_json::from_reader(
+        std::fs::File::open(FAMILY_HISTORY_CONTRACT).expect("the family history contract opens"),
+    )
+    .expect("the family history contract is JSON");
+    let mut with_permissions = schema.clone();
+    with_permissions["documentSchemas"]["person"]["permissions"] = serde_json::json!({
+        "anyoneEdits": {"roles": "$authenticated", "actions": ["replace"], "fields": ["*"]}
+    });
+    let id = Identifier::new([21; 32]);
+    let [without, with] = [schema, with_permissions].map(|schema| {
+        let contract = DataContract::from_json(schema, false, version).expect("it parses");
+        estimated_erase_fee(&drive, &contract, id).processing_fee
+    });
+
+    let editors = (chunk_size() + 1)
+        * u64::from(EDITOR_ID_SIZE)
+        * version.fee_version.storage.storage_load_credit_per_byte;
+    assert!(
+        with >= without + editors,
+        "the estimate leaves out the editors: {with} against {without} and {editors}"
+    );
+}
+
 /// The history a delete leaves behind is still fully readable, page by page and
 /// with a proof, including the page that runs past its end.
 #[test]
@@ -951,7 +981,8 @@ fn should_decrement_the_count_and_the_sum_when_a_keep_history_document_is_delete
             )
             .value
             .expect("expected the primary-key tree");
-        let Element::CountSumTree(_, count, sum, _) = element else {
+        // The tip jar's amounts may pass 2^27, so the tree keeps its sum in 128 bits
+        let Element::CountBigSumTree(_, count, sum, _) = element else {
             panic!("a countable summable type stores its documents in a count-sum tree");
         };
         (count, sum)
@@ -3213,7 +3244,6 @@ fn should_cover_applied_delete_fees_for_a_history_tree_node_with_two_children() 
 #[test]
 fn should_cover_applied_delete_fees_for_migrated_history_with_multi_epoch_contract_flags() {
     use dpp::block::epoch::Epoch;
-    use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
     use dpp::tests::json_document::json_document_to_json_value;
 
     let old = PlatformVersion::get(14).unwrap();
@@ -3221,6 +3251,9 @@ fn should_cover_applied_delete_fees_for_migrated_history_with_multi_epoch_contra
     let drive = setup_drive_with_initial_state_structure(None);
     let owner = [7; 32];
     let mut schema = json_document_to_json_value(FAMILY_HISTORY_CONTRACT).unwrap();
+    // A deletable contract, so the legacy writer flags the document's history
+    // tree with the document's own flags.
+    schema["config"] = serde_json::json!({"$formatVersion": "0", "canBeDeleted": true});
     let contract = DataContract::from_json(schema.clone(), false, old).unwrap();
     drive
         .apply_contract(
@@ -3300,13 +3333,13 @@ fn should_cover_applied_delete_fees_for_migrated_history_with_multi_epoch_contra
         )
         .value
         .unwrap();
-    let flags = StorageFlags::map_cow_some_element_flags_ref(tree.get_flags())
-        .unwrap()
-        .unwrap();
-    assert!(matches!(flags.as_ref(), StorageFlags::MultiEpochOwned(..)));
-    assert!(
-        tree.get_flags().as_ref().unwrap().len()
-            > StorageFlags::approximate_size(true, None) as usize
+    assert_eq!(
+        tree.get_flags(),
+        &StorageFlags::map_to_some_element_flags(Some(&StorageFlags::new_single_epoch(
+            0,
+            Some(owner)
+        ))),
+        "the migrated history tree keeps its legacy tree's flags, not the contract's"
     );
     assert_delete_estimate_covers_applied(
         &drive,

@@ -106,10 +106,10 @@ struct AddContactView: View {
 
     /// ID mode: parsed base58, nil while invalid.
     ///
-    /// The 32-byte length gate is load-bearing: `Data.identifier(fromBase58:)`
-    /// decodes partial input to fewer bytes, and a short id reaching
-    /// `getDashPayProfile` trips `withFFIBytes`'s 32-byte precondition
-    /// (crash observed while typing into this field, 2026-06-12).
+    /// The 32-byte length gate keeps a partial id from becoming the
+    /// recipient: `Data.identifier(fromBase58:)` decodes partial input to
+    /// fewer bytes, which every wallet call refuses with
+    /// `PlatformWalletError.invalidParameter`.
     private var parsedIdentityId: Identifier? {
         let trimmed = idText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
@@ -176,6 +176,7 @@ struct AddContactView: View {
                             Text(errorMessage)
                                 .font(.caption)
                                 .foregroundColor(.red)
+                                .accessibilityIdentifier("dashpay.addContact.error")
                         }
                     }
                 }
@@ -221,9 +222,11 @@ struct AddContactView: View {
                 Button(CollisionAccept.of(sendPrivately: sendPrivately).buttonTitle) {
                     acceptIncoming(from: recipient)
                 }
+                .accessibilityIdentifier("dashpay.addContact.collision.accept")
                 Button("Continue anyway") {
                     send(to: recipient)
                 }
+                .accessibilityIdentifier("dashpay.addContact.collision.continue")
             } message: { _ in
                 Text(CollisionAccept.of(sendPrivately: sendPrivately).message)
             }
@@ -232,6 +235,7 @@ struct AddContactView: View {
                 isPresented: .constant(unconfirmedNotice != nil)
             ) {
                 Button("Done") { dismiss() }
+                    .accessibilityIdentifier("dashpay.addContact.submitted.done")
             } message: {
                 if let unconfirmedNotice {
                     Text(unconfirmedNotice)
@@ -654,7 +658,7 @@ struct AddContactView: View {
                 let wallet = try requireWallet()
                 let label = accountLabel.trimmingCharacters(in: .whitespacesAndNewlines)
                 // Both sends sign with the same identity signer.
-                let signer = KeychainSigner(modelContainer: modelContext.container)
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
                 if sendPrivately {
                     _ = try await walletManager.sendPrivateContactRequest(
                         walletId: wallet.walletId,
@@ -732,7 +736,7 @@ struct AddContactView: View {
                     errorMessage = "Their request isn't in local state — pull to refresh and accept it from Requests."
                     return
                 }
-                let signer = KeychainSigner(modelContainer: modelContext.container)
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
                 switch accept {
                 case .privateReply:
                     // A private reply, paid from the shielded balance, even to

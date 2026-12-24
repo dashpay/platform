@@ -15,6 +15,7 @@ use versioned_feature_core::FeatureVersionBounds;
 
 pub const STATE_TRANSITION_SERIALIZATION_VERSIONS_V3: DPPStateTransitionSerializationVersions =
     DPPStateTransitionSerializationVersions {
+        split_form: None,
         identity_public_key_in_creation: FeatureVersionBounds {
             min_version: 0,
             max_version: 0,
@@ -221,6 +222,12 @@ pub const STATE_TRANSITION_SERIALIZATION_VERSIONS_V3: DPPStateTransitionSerializ
             default_current_version: 0,
         },
         token_purchase_from_shielded_pool_state_transition: FeatureVersionBounds {
+            min_version: 0,
+            max_version: 0,
+            default_current_version: 0,
+        },
+        // Preserve the client's version 0 claim without a signed amount.
+        token_claim_to_pool_state_transition: FeatureVersionBounds {
             min_version: 0,
             max_version: 0,
             default_current_version: 0,

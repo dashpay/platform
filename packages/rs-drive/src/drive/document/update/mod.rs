@@ -3192,6 +3192,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
         .into();
         let storage_flags = Some(Cow::Owned(StorageFlags::SingleEpoch(0)));
@@ -3242,6 +3243,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
         .into();
 
@@ -3313,7 +3315,7 @@ mod tests {
                  new sum_value into the ancestor sum tree."
             ),
             DocumentSumResponse::Entries(entries) => {
-                let total: i64 = entries.iter().filter_map(|e| e.sum).sum();
+                let total: i128 = entries.iter().filter_map(|e| e.sum).sum();
                 assert_eq!(
                     total, 42,
                     "expected the byColor `color=red` aggregate to reflect the updated \
@@ -3448,6 +3450,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
         .into();
         let storage_flags = Some(Cow::Owned(StorageFlags::SingleEpoch(0)));
@@ -3495,6 +3498,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
         .into();
         drive
@@ -3550,7 +3554,7 @@ mod tests {
                  the per-doc sum contribution at the value-tree's parent."
             ),
             DocumentSumResponse::Entries(entries) => {
-                let total: i64 = entries.iter().filter_map(|e| e.sum).sum();
+                let total: i128 = entries.iter().filter_map(|e| e.sum).sum();
                 assert_eq!(total, 17, "expected 17, got {total} via Entries shape");
             }
             other => panic!("expected Aggregate or Entries, got {other:?}"),
