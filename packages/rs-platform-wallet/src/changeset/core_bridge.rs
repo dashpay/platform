@@ -202,9 +202,10 @@ where
 /// projected could be stored after the rewind and put the durable cursor back above the range still
 /// to be re-matched, and a rewind could advance the durable cursor past rows the adapter had not
 /// yet persisted (dashpay/platform#4302 review). Both take this lock before they read the wallet's
-/// in-memory cursor and hold it until their `store()` returns; the adapter strips, at commit time,
-/// an advance a rewind has overtaken (see [`RewindBarrier`]) or one above the in-memory cursor, and
-/// the reconcile never writes a cursor at or above the recorded durable one.
+/// in-memory cursor and hold it until their `store()` returns; the adapter takes it before it projects
+/// a batch's first event, and strips, at commit time, an advance a rewind has overtaken (see
+/// [`RewindBarrier`]) or one above the in-memory cursor, and the reconcile never writes a cursor at or
+/// above the recorded durable one.
 ///
 /// Lock order is this mutex, then the wallet manager — never the reverse.
 /// Seeded with the cursor each wallet was loaded or created with.
@@ -222,7 +223,7 @@ pub struct DurableCursorState {
 }
 
 impl DurableCursorState {
-    /// Lock the cursor map for a short, non-blocking critical section.
+    /// Lock the cursor map, and with it every writer of a cursor.
     pub async fn lock(&self) -> tokio::sync::MutexGuard<'_, BTreeMap<WalletId, DurableCursor>> {
         self.cursors.lock().await
     }
@@ -558,6 +559,9 @@ async fn run_wallet_event_adapter<P>(
             },
         };
 
+        // Registering a wallet takes this lock too, so what is projected for a wallet removed
+        // meanwhile is not committed to one registered again under its id.
+        let mut cursors = Arc::clone(&durable_cursors.cursors).lock_owned().await;
         let mut batch: BTreeMap<WalletId, WalletBatch> = BTreeMap::new();
         let mut closed = false;
         project_event_into_batch(&wallet_manager, &durable_cursors, &event, &mut batch).await;
@@ -578,7 +582,6 @@ async fn run_wallet_event_adapter<P>(
             }
         }
 
-        let mut cursors = Arc::clone(&durable_cursors.cursors).lock_owned().await;
         drop_watermarks_above_the_live_cursor(&wallet_manager, &mut batch).await;
         snapshot_account_balances(&wallet_manager, &mut batch).await;
         let batch_wallet_ids: Vec<WalletId> = batch

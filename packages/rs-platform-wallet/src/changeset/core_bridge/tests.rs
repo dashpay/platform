@@ -2510,3 +2510,54 @@ async fn a_buffered_final_then_sweep_reaches_the_store_as_one_failed_row() {
         PaymentStatus::Failed
     );
 }
+
+/// The wallet is removed, and its id registered again, while a batch of its events is projected.
+#[tokio::test]
+async fn should_not_store_a_removed_wallets_batch_over_its_successor() {
+    let backend = Arc::new(crate::test_support::RecordingPersister::new());
+    let queue = Arc::new(super::CommitQueue::new(
+        Arc::clone(&backend) as Arc<dyn PlatformWalletPersistence>
+    ));
+    let manager = test_manager();
+    let cursors = crate::changeset::DurableCursors::default();
+    let sync_fault = Arc::new(AtomicBool::new(false));
+    let wallet_id: WalletId = [1u8; 32];
+    queue.register(wallet_id);
+
+    let (tx, rx) = unbounded_channel::<WalletEvent>();
+    tx.send(block_processed_event(wallet_id, 100)).unwrap();
+    tx.send(sync_height_event(wallet_id, 100)).unwrap();
+    drop(tx);
+
+    let projecting = manager.write().await;
+    let adapter = tokio::spawn(run_wallet_event_adapter(
+        Arc::clone(&manager),
+        Arc::downgrade(&queue),
+        rx,
+        Arc::clone(&sync_fault),
+        Arc::clone(&cursors),
+        CancellationToken::new(),
+    ));
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+
+    queue.retire(&wallet_id);
+    let registration = tokio::spawn({
+        let queue = Arc::clone(&queue);
+        async move {
+            let _cursors = cursors.lock().await;
+            queue.register(wallet_id);
+        }
+    });
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    drop(projecting);
+    adapter.await.unwrap();
+    registration.await.unwrap();
+
+    assert!(queue.registered(&wallet_id).is_some());
+    assert!(backend.committed(&wallet_id).is_empty());
+    assert!(!sync_fault.load(Ordering::Relaxed));
+}
