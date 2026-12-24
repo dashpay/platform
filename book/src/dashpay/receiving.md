@@ -32,9 +32,12 @@ funded registrations and the indices other flows of the app are using leave free
 Platform has no identity at, and holds it so two flows never get the same one. Register the
 keys it returns, unchanged, at the index it returns; an invitation claim and an identity
 created from the shielded pool do the same. If the app then registers nothing, it gives the
-index back with `releaseProvisionedIdentitySlot`, and the next new identity takes it, so
-abandoned attempts leave no gap a restore would stop at. An index the app never gives back
-stays taken until the app restarts.
+index back with `releaseProvisionedIdentitySlot`, and the next new identity takes it. An index
+the app never gives back stays taken until the app restarts. Reuse closes a gap only when the
+next identity is created: if five or more attempts run at the same time and only the last
+registers, a restore from the seed made before the next new identity stops at the empty
+indices below it (the search gives up after five in a row), and finds it only with a larger
+gap limit.
 The lower-level calls (`prePersistIdentityKeysForRegistration(identityIndex:)` in Swift,
 `identityRegistration.newIdentityKeys(...)` in Kotlin) stay for a custom key set and for
 resuming at a tracked lock's index.
