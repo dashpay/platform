@@ -91,12 +91,17 @@ const BALANCE: u64 = 123_000;
 const OWN_IDENTITY: [u8; 32] = [3; 32];
 
 #[derive(Debug, Default)]
-struct AddressSigner(AtomicUsize);
+struct AddressSigner {
+    calls: AtomicUsize,
+    refuse_second: bool,
+}
 
 #[async_trait::async_trait]
 impl Signer<PlatformAddress> for AddressSigner {
     async fn sign(&self, _: &PlatformAddress, data: &[u8]) -> Result<BinaryData, ProtocolError> {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 1 && self.refuse_second {
+            return Err(ProtocolError::Generic("legacy signature refused".into()));
+        }
         Ok(signer::sign(data, &SECRET)?.to_vec().into())
     }
 
@@ -347,7 +352,7 @@ impl Fixture {
     async fn submissions(&mut self) -> (usize, usize, usize) {
         let broadcasts = self.sdk.mock().request_count(&self.broadcast).await;
         let waits = self.sdk.mock().request_count(&self.wait).await;
-        (broadcasts, waits, self.signer.0.load(Ordering::SeqCst))
+        (broadcasts, waits, self.signer.calls.load(Ordering::SeqCst))
     }
 
     async fn expected_top_up(target: &Identity, version: &PlatformVersion) -> RawStateTransition {
@@ -1308,6 +1313,61 @@ async fn should_retry_a_split_top_up_once_after_witnesses_forbidden() {
 }
 
 #[tokio::test]
+async fn should_keep_the_split_top_up_when_the_legacy_signer_refuses() {
+    let mut fixture = refused_split(TenderdashErrorCode::WitnessesForbidden, false).await;
+    fixture.signer.refuse_second = true;
+
+    let error = fixture.top_up().await.unwrap_err();
+    assert_eq!(fixture.submissions().await, (1, 0, 2));
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    let record = fixture.wallet.pending_operation();
+    assert_eq!(record.state, OperationState::Dispatched);
+    assert_eq!(record.attempts.len(), 1);
+    assert_eq!(record.attempts[0].bytes, fixture.broadcast.state_transition);
+    assert_eq!(
+        record.attempts[0].witness.as_ref(),
+        Some(&fixture.broadcast.witness)
+    );
+    assert!(fixture.address_is_held());
+}
+
+#[tokio::test]
+async fn should_report_a_split_top_up_as_maybe_sent_when_legacy_cannot_dispatch() {
+    let mut fixture = refused_split(TenderdashErrorCode::WitnessesForbidden, false).await;
+    let legacy = Fixture::expected_form(&identity([9; 32]), false, split_version()).await;
+    let request = legacy.broadcast_request_for_state_transition().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    save(
+        &directory,
+        &request,
+        &Err(ExecutionError {
+            inner: DapiClientError::NoAvailableAddresses,
+            possibly_accepted: false,
+            retries: 0,
+            address: None,
+        }),
+    );
+    fixture
+        .sdk
+        .mock()
+        .load_expectations_sync(directory.path())
+        .unwrap();
+
+    let error = fixture.top_up().await.unwrap_err();
+    assert_eq!(fixture.submissions().await, (1, 0, 2));
+    assert_eq!(fixture.sdk.mock().request_count(&request).await, 1);
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(
+        fixture
+            .sdk
+            .mock()
+            .request_count(&default_wait_request(legacy.id(), split_version()))
+            .await,
+        0
+    );
+}
+
+#[tokio::test]
 async fn should_not_retry_a_split_top_up_after_a_concurrent_rebroadcast() {
     let mut fixture = refused_split(TenderdashErrorCode::WitnessesForbidden, false).await;
     let store = Arc::clone(fixture.wallet.outbox().store());
@@ -1319,7 +1379,12 @@ async fn should_not_retry_a_split_top_up_after_a_concurrent_rebroadcast() {
         }
     });
     let record = fixture.unconfirmed_top_up().await;
-    assert_eq!(fixture.submissions().await, (1, 0, 1));
+    assert_eq!(fixture.submissions().await, (1, 0, 2));
+    let legacy = Fixture::expected_form(&identity([9; 32]), false, split_version()).await;
+    let request = legacy.broadcast_request_for_state_transition().unwrap();
+    assert_eq!(fixture.sdk.mock().request_count(&request).await, 0);
+    assert_eq!(record.attempts.len(), 1);
+    assert_eq!(record.attempts[0].bytes, fixture.broadcast.state_transition);
     assert_eq!(record.rebroadcasts, 1);
     assert!(fixture.address_is_held());
 }
@@ -1862,7 +1927,7 @@ async fn should_refuse_a_spend_from_an_address_a_pending_top_up_holds() {
         "{transfer:?}"
     );
     assert_eq!(transfer.payment_delivery(), PaymentDelivery::NotSent);
-    assert_eq!(signer.0.load(Ordering::SeqCst), 0);
+    assert_eq!(signer.calls.load(Ordering::SeqCst), 0);
     wallet
         .platform()
         .ensure_no_pending_spend([&other])
@@ -2036,7 +2101,7 @@ async fn should_reach_the_stages_of_a_send_in_order() {
             (Stage::Dispatched, 1),
         ]
     );
-    assert_eq!(fixture.signer.0.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.signer.calls.load(Ordering::SeqCst), 1);
 }
 
 /// A confirmed top-up reaches the two stages after its send in order: its

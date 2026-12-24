@@ -484,15 +484,9 @@ impl IdentityWallet {
         intent: &AddressTopUp,
         refused: Option<OperationId>,
     ) -> WalletResult<Reservation> {
-        // Recorded before the host is asked to sign: from here until the record is closed, a
-        // second top-up of this identity and any other spend from these addresses are refused,
-        // so no second transition is signed with the nonces this one takes. Dropped unsent (the
-        // signer refused, the caller went away), the reservation withdraws itself.
-        //
-        // The lifecycle gate is held across the liveness check and the insert, and released
-        // before the signer is asked: a removal purges the wallet's records under its teardown
-        // gate, and a record inserted after that purge would hold the identity and the addresses
-        // against a wallet re-created under the same id.
+        // The first reservation covers both signer prompts. The lifecycle gate
+        // covers only the liveness check and store changes so removal cannot
+        // purge the records and leave a new hold against a re-created wallet.
         let reservation = {
             let _lifecycle = self.core.generation().payment_guard().await;
             {
@@ -502,8 +496,8 @@ impl IdentityWallet {
                     .await
                     .map_err(|_| self.removed())?;
             }
-            // Withdrawal also checks for a concurrent rebroadcast. Only the
-            // winner of the next reservation may ask for a legacy signature.
+            // A concurrent rebroadcast prevents withdrawal and therefore
+            // prevents sending the replacement.
             if let Some(id) = refused {
                 self.core.outbox.store().withdraw(id).map_err(|error| {
                     unconfirmed(format!(
@@ -556,14 +550,25 @@ impl IdentityWallet {
         // replay or an ambiguous earlier dispatch rules out replacement.
         if let (Some(legacy), BroadcastDelivery::MaybeDelivered(error)) = (fallback, &delivery) {
             if error.is_witnesses_forbidden() {
-                let reservation = self.reserve_top_up(&intent, Some(operation)).await?;
+                // Keep the dispatched bytes and gates if the signer refuses
+                // or the caller cancels while the prompt is open.
                 raw = legacy
                     .sign(address_signer, version)
                     .await
-                    .map_err(PlatformWalletError::before_dispatch)?;
+                    .map_err(PlatformWalletError::after_dispatch)?;
+                let reservation = self
+                    .reserve_top_up(&intent, Some(operation))
+                    .await
+                    .map_err(PlatformWalletError::after_dispatch)?;
                 (operation, delivery) = self
                     .dispatch_top_up(wallet, reservation, &raw, settings, version)
-                    .await?;
+                    .await
+                    .map_err(PlatformWalletError::after_dispatch)?;
+                // Non-delivery applies only to the legacy attempt. The split
+                // submission already left the wallet.
+                if let BroadcastDelivery::NeverDelivered(error) = delivery {
+                    return Err(top_up_error(error).after_dispatch());
+                }
             }
         }
         let AddressTopUp {
@@ -626,9 +631,9 @@ impl IdentityWallet {
             Err(
                 error @ (SendError::NotReplayable | SendError::Store(_) | SendError::OtherWallet),
             ) => {
-                return Err(
-                    PlatformWalletError::PendingOperationStore(error.to_string()).before_dispatch(),
-                )
+                return Err(PlatformWalletError::PendingOperationStore(
+                    error.to_string(),
+                ))
             }
             // Nothing was sent, but the record stays and its bytes may be
             // sent later: not a transition that never left the wallet, and

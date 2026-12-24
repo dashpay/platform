@@ -69,7 +69,7 @@ use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{
     ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
-use crate::error::PlatformWalletError;
+use crate::error::{PaymentDelivery, PlatformWalletError};
 use crate::outbox::crash_point::Stage;
 use crate::outbox::record::Gate;
 use crate::outbox::Outbox;
@@ -1010,7 +1010,12 @@ impl PlatformWallet {
             )
             .await;
         match topped_up {
-            Err(_) if address_signer.refused_a_stored_key() => Err(stored_input_key_refusal()),
+            Err(error)
+                if address_signer.refused_a_stored_key()
+                    && error.payment_delivery() == PaymentDelivery::NotSent =>
+            {
+                Err(stored_input_key_refusal())
+            }
             topped_up => topped_up,
         }
     }

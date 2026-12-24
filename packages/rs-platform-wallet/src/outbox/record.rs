@@ -599,9 +599,10 @@ impl PendingOperation {
 
     /// Whether the record may be withdrawn: nothing final is known of it,
     /// no node admitted it, it was never rebroadcast, and it took no further
-    /// attempt after its dispatch. Withdrawing a dispatched record is the
-    /// first send's claim that none of its dispatches was sent, which says
-    /// nothing of a rebroadcast's, or of another attempt's.
+    /// attempt after its dispatch. The first sender may withdraw if nothing
+    /// was sent or to replace a definitively refused split address top-up
+    /// with its signed legacy form. Neither covers a separate rebroadcast
+    /// or a further attempt.
     pub fn check_withdraw(&self) -> Result<(), NotAllowed> {
         if self.state.is_final() {
             return Err(self.refuse("withdrawing"));
