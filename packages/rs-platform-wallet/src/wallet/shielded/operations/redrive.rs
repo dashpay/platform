@@ -14,10 +14,12 @@ pub(in crate::wallet::shielded) async fn settle_affected_state_spend<S: Shielded
     execution: Option<ExecutionAmounts>,
     operation: &'static str,
 ) -> WalletResult<()> {
-    let proved_failed =
+    let confirmed =
         confirm_unless_proved_failed(store, persister, wallet_id, id, pending_entry, execution)
             .await;
-    if let Err(e) = finalize_pending(store, persister, wallet_id, id, selected_notes).await {
+    if let Err(e) =
+        finalize_pending(store, persister, wallet_id, id, selected_notes, confirmed).await
+    {
         warn!(
             account = id.account_index,
             operation,
@@ -26,7 +28,7 @@ pub(in crate::wallet::shielded) async fn settle_affected_state_spend<S: Shielded
              on next sync"
         );
     }
-    if proved_failed {
+    if confirmed == ActivityWrite::ProvedFailed {
         warn!(
             account = id.account_index,
             operation,
@@ -44,7 +46,9 @@ pub(in crate::wallet::shielded) async fn settle_affected_state_spend<S: Shielded
 /// the notes are marked spent, which would delete the record without deciding
 /// the tip; then the notes are marked spent ([`finalize_pending`]). Each
 /// failure is logged: the tip's settle confirms its recipient again, and the
-/// next sync marks the notes.
+/// next sync marks the notes. The record stays when `confirmed` says the
+/// transfer's row did not reach the host, as [`finalize_pending`] keeps it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn mark_transfer_executed<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -52,9 +56,13 @@ pub(crate) async fn mark_transfer_executed<S: ShieldedStore>(
     id: SubwalletId,
     pending_entry: &Option<ShieldedActivityEntry>,
     selected_notes: &[ShieldedNote],
+    confirmed: ActivityWrite,
     tip: Option<&TipStage>,
 ) {
-    if let (Some(_), Some(entry)) = (tip, pending_entry) {
+    let settled_entry = pending_entry
+        .as_ref()
+        .filter(|_| confirmed != ActivityWrite::NotRecorded);
+    if let (Some(_), Some(entry)) = (tip, settled_entry) {
         if let Err(e) = store.write().await.clear_redrive(id, &entry.id) {
             warn!(
                 account = id.account_index,
@@ -64,7 +72,9 @@ pub(crate) async fn mark_transfer_executed<S: ShieldedStore>(
             );
         }
     }
-    if let Err(e) = finalize_pending(store, persister, wallet_id, id, selected_notes).await {
+    if let Err(e) =
+        finalize_pending(store, persister, wallet_id, id, selected_notes, confirmed).await
+    {
         warn!(
             account = id.account_index,
             error = %e,
@@ -74,13 +84,26 @@ pub(crate) async fn mark_transfer_executed<S: ShieldedStore>(
     }
 }
 
+/// Mark an executed spend's notes spent, which drops its saved record, once `confirmed` says its
+/// Confirmed row reached the host. While it did not, the record and the reservations stay for the
+/// next scan to settle: without them a restart finds the host's Pending row with no record, and
+/// the sync pass could fail the row of a spend that executed.
 pub(super) async fn finalize_pending<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
     wallet_id: WalletId,
     id: SubwalletId,
     notes: &[ShieldedNote],
+    confirmed: ActivityWrite,
 ) -> WalletResult<()> {
+    if confirmed == ActivityWrite::NotRecorded {
+        warn!(
+            account = id.account_index,
+            "an executed spend's row did not reach the host; its saved record is kept until the \
+             next scan settles it"
+        );
+        return Ok(());
+    }
     mark_notes_spent(store, persister, wallet_id, id, notes).await
 }
 
@@ -114,9 +137,9 @@ pub(super) async fn arm_pending_release<S: ShieldedStore>(
 /// ([`arm_pending_release`]), the record is saved durably ([`arm_redrive_with_context`]), and
 /// only then is the row queued, under the same store write guard: a settlement or the sync
 /// pass's sweep that drops the record and fails the row takes that guard after the Pending row
-/// reached the host, so the host takes the rows in the store's order. A stop at any point before leaves
-/// no Pending row on the host, only the in-memory one, which the sync pass fails once nothing
-/// holds its notes; a stop after it leaves a record that rehydrates and resolves the row.
+/// reached the host, so the host takes the rows in the store's order. A stop at any point before
+/// leaves no Pending row on the host, only the in-memory one, which the sync pass fails once
+/// nothing holds its notes; a stop after it leaves a record that rehydrates and resolves the row.
 /// Returns whether the reservations took the anchor.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn arm_spend_record<S: ShieldedStore>(

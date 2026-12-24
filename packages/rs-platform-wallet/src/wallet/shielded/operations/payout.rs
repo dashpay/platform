@@ -384,7 +384,7 @@ where
         .await?;
         return Ok(receipt);
     }
-    write_activity_status(
+    let confirmed = write_activity_status(
         store,
         persister,
         wallet_id,
@@ -398,8 +398,13 @@ where
     .await;
     if tip.is_some() {
         // A tip's recipient is confirmed with its record before the notes are marked spent.
-        mark_transfer_executed(store, persister, wallet_id, id, &pending, &notes, tip).await;
-    } else if let Err(error) = finalize_pending(store, persister, wallet_id, id, &notes).await {
+        mark_transfer_executed(
+            store, persister, wallet_id, id, &pending, &notes, confirmed, tip,
+        )
+        .await;
+    } else if let Err(error) =
+        finalize_pending(store, persister, wallet_id, id, &notes, confirmed).await
+    {
         warn!(operation, account, %error, "Broadcast succeeded; next sync will reconcile local spent state");
     }
     info!(

@@ -2460,19 +2460,28 @@ impl NetworkShieldedCoordinator {
     /// after a completed scan whose activity deriver ran for the account. Such a row has no saved
     /// record and no reserved note, the store knows every note it spent, and none of its own
     /// output cmxs was seen. Each of its notes is then unspent, so the spend never executed, or
-    /// spent by another transition. A spent note counts only once the scan read whole every block
-    /// a scan marked a note spent in: a pass whose `covered_height` (the height of a chunk that
-    /// read the whole tree) reaches the store's [`ShieldedStore::spend_scan_height`]. A
-    /// transition's nullifiers and outputs land in one block, so a spend that executed then
-    /// shows its outputs, and the deriver confirms its row; before that, a spend whose actions
-    /// straddle chunks proved at different heights may show its nullifier and not yet its
-    /// outputs, and its row stays Pending. Such a row was left by a spend stopped before its record was
-    /// saved, by a build that handed its row to the host before the record, or by a stop between
-    /// a record's retirement and its row's flip. Only the status changes, and it reaches the host
-    /// at once, not with the pass's changeset, which a superseded pass drops. It is handed to the host
-    /// while the store's write guard is still held: a live status write saves under that guard and
-    /// queues to the host after it, so the host takes a later status of the row after the Failed one,
-    /// as the store does. The sweep holds `fan_out` across its deliveries, as the pass's own
+    /// spent by another transition. Neither counts before the scan read whole every block a scan
+    /// marked a note spent in: a pass whose `covered_height` (the height of a chunk that read the
+    /// whole tree) reaches the store's [`ShieldedStore::spend_scan_height`]. A transition's
+    /// nullifiers and outputs land in one block, so a spend that executed then shows its outputs,
+    /// and the deriver confirms its row. Before that:
+    ///
+    /// - a spent note may be the row's own: a spend whose actions straddle chunks proved at
+    ///   different heights may show its nullifier and not yet its outputs;
+    /// - an unspent note may be spent already. A scan drops a landed spend's record durably as it
+    ///   commits, and the host learns of the spend only at the end of that pass. After a stop in
+    ///   between, the host hands back the Pending row and the unspent note, and a first scan
+    ///   answered by a node behind that block sees neither the nullifier nor the outputs.
+    ///
+    /// Such a row stays Pending for a later pass. A row that qualifies was left by a spend stopped
+    /// before its record was saved, by a build that handed its row to the host before the record,
+    /// or by a stop between a record's retirement and its row's flip.
+    ///
+    /// Only the status changes, and it reaches the host at once, not with the pass's changeset,
+    /// which a superseded pass drops. It is handed to the host before any other writer gets the
+    /// store: a live status write saves under the write guard and queues to the host after it, so
+    /// the host takes a later status of the row after the Failed one, as the store does.
+    /// The sweep holds `fan_out` across its deliveries, as the pass's own
     /// changeset does, and fails rows only of accounts whose state `epoch` still holds: a purge
     /// or re-key, which installs the replacement persister and drops the old account's state
     /// under `fan_out`, lands either before the sweep reads (the account is skipped) or after its
@@ -2564,25 +2573,34 @@ impl NetworkShieldedCoordinator {
                 return;
             }
         };
-        let spends_read_whole = match store.spend_scan_height() {
-            Ok(spend_height) => {
-                spend_height > 0 && covered_height.is_some_and(|c| c >= spend_height)
-            }
+        let spend_height = match store.spend_scan_height() {
+            Ok(spend_height) => spend_height,
             Err(e) => {
                 tracing::warn!(
                     error = %e,
                     "unresolvable pending spends: the scan height of spent notes was not \
-                     read; no spent note counts"
+                     read; none is failed"
                 );
-                false
+                return;
             }
         };
+        if covered_height.unwrap_or(0) < spend_height {
+            tracing::debug!(
+                account = id.account_index,
+                ?covered_height,
+                spend_height,
+                "unresolvable pending spends: this scan did not reach the last block a note was \
+                 seen spent in; none is failed"
+            );
+            return;
+        }
         // A note the store does not know, or one a spend holds, may still be this row's.
         let settled = |nullifier: &[u8; 32]| match spent.get(nullifier) {
-            Some(true) => spends_read_whole,
+            Some(true) => spend_height > 0,
             Some(false) => free.contains(nullifier),
             None => false,
         };
+        let mut failed_rows = Vec::new();
         for row in candidates {
             if !row.spent_nullifiers.iter().all(settled)
                 || row.note_cmxs.iter().any(|cmx| seen.contains(cmx))
@@ -2604,11 +2622,15 @@ impl NetworkShieldedCoordinator {
                 entry_id = %hex::encode(row.id),
                 "a pending spend with no record, no held note and no output seen is failed"
             );
+            failed_rows.push(failed);
+        }
+        for failed in failed_rows {
+            let entry_id = failed.id;
             if !Self::deliver_failed_row(delivery, id, failed) {
                 self.undelivered_failed_rows
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert((id, row.id));
+                    .insert((id, entry_id));
             }
         }
     }
@@ -2928,8 +2950,6 @@ fn heightless_anchor_floors<S: ShieldedStore>(
     floors
 }
 
-/// What a sync pass reads before its note scan, for the steps after it that may act only on
-/// evidence from before the scan ([`NetworkShieldedCoordinator::prefetch_stranded_release`]).
 /// What [`NetworkShieldedCoordinator::pass_delivery`] hands a sync pass step: `fan_out` held,
 /// the persisters, and the watch the step judged under.
 struct PassDelivery<'a, 'e> {
@@ -2952,6 +2972,8 @@ impl PassDelivery<'_, '_> {
     }
 }
 
+/// What a sync pass reads before its note scan, for the steps after it that may act only on
+/// evidence from before the scan ([`NetworkShieldedCoordinator::prefetch_stranded_release`]).
 struct PreScanEvidence<'e> {
     /// The watch `stale` and `journal` were read under: what they judge is delivered only for
     /// accounts it still holds, even after the pass retakes its own watch.

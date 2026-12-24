@@ -1,15 +1,16 @@
 use super::*;
 
+/// Hand a changeset to the host's persister. False when the persister refused it.
 pub(in crate::wallet::shielded) fn queue_shielded_changeset(
     persister: Option<&WalletPersister>,
     wallet_id: WalletId,
     cs: ShieldedChangeSet,
-) {
+) -> bool {
     if cs.is_empty() {
-        return;
+        return true;
     }
     let Some(persister) = persister else {
-        return;
+        return true;
     };
     let full = PlatformWalletChangeSet {
         shielded: Some(cs),
@@ -21,7 +22,9 @@ pub(in crate::wallet::shielded) fn queue_shielded_changeset(
             error = %e,
             "Failed to queue shielded changeset"
         );
+        return false;
     }
+    true
 }
 
 pub(in crate::wallet::shielded) async fn queue_shielded_activity<S: ShieldedStore>(
@@ -171,6 +174,18 @@ impl ExecutionAmounts {
     }
 }
 
+/// Where a status write left a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ActivityWrite {
+    /// The store and the host hold it, or there was nothing to write.
+    Recorded,
+    /// The row was already proved failed, and was left so.
+    ProvedFailed,
+    /// The store's row was not read, or the host refused it: after a restart the host hands the
+    /// row back with the status it had before.
+    NotRecorded,
+}
+
 pub(super) async fn record_activity_status<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -179,7 +194,7 @@ pub(super) async fn record_activity_status<S: ShieldedStore>(
     entry: &Option<ShieldedActivityEntry>,
     status: ShieldedActivityStatus,
     block_height: Option<u64>,
-) {
+) -> ActivityWrite {
     write_activity_status(
         store,
         persister,
@@ -191,7 +206,7 @@ pub(super) async fn record_activity_status<S: ShieldedStore>(
         false,
         None,
     )
-    .await;
+    .await
 }
 
 pub(super) async fn confirm_unless_proved_failed<S: ShieldedStore>(
@@ -201,7 +216,7 @@ pub(super) async fn confirm_unless_proved_failed<S: ShieldedStore>(
     id: SubwalletId,
     entry: &Option<ShieldedActivityEntry>,
     execution: Option<ExecutionAmounts>,
-) -> bool {
+) -> ActivityWrite {
     write_activity_status(
         store,
         persister,
@@ -227,9 +242,9 @@ pub(super) async fn write_activity_status<S: ShieldedStore>(
     block_height: Option<u64>,
     keep_failed: bool,
     execution: Option<ExecutionAmounts>,
-) -> bool {
+) -> ActivityWrite {
     let Some(entry) = entry else {
-        return false;
+        return ActivityWrite::Recorded;
     };
     let next = {
         let mut store = store.write().await;
@@ -247,7 +262,7 @@ pub(super) async fn write_activity_status<S: ShieldedStore>(
                     "live activity status flip: get_activity_by_entry_id failed; \
                      skipping flip to avoid clobbering a richer row"
                 );
-                return false;
+                return ActivityWrite::NotRecorded;
             }
         };
         let base = stored.as_ref().unwrap_or(entry);
@@ -258,10 +273,10 @@ pub(super) async fn write_activity_status<S: ShieldedStore>(
             && base.block_height.is_some()
             && correction.is_none()
         {
-            return false;
+            return ActivityWrite::Recorded;
         }
         if keep_failed && base.status == ShieldedActivityStatus::Failed {
-            return true;
+            return ActivityWrite::ProvedFailed;
         }
         let mut next = with_status(base, status, block_height);
         if let Some(actual) = correction {
@@ -277,8 +292,11 @@ pub(super) async fn write_activity_status<S: ShieldedStore>(
         }
         next
     };
-    queue_shielded_changeset(persister, wallet_id, changeset_for_entry(id, next));
-    false
+    if queue_shielded_changeset(persister, wallet_id, changeset_for_entry(id, next)) {
+        ActivityWrite::Recorded
+    } else {
+        ActivityWrite::NotRecorded
+    }
 }
 
 pub(in crate::wallet::shielded) async fn record_activity_status_by_id<S: ShieldedStore>(

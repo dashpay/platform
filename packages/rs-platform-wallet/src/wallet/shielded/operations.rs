@@ -2767,7 +2767,7 @@ where
     match result {
         Ok((identity_id, identity)) => {
             reservation.hand_over();
-            record_activity_status(
+            let confirmed = record_activity_status(
                 store,
                 persister,
                 wallet_id,
@@ -2777,7 +2777,8 @@ where
                 None,
             )
             .await;
-            if let Err(e) = finalize_pending(store, persister, wallet_id, id, &selected_notes).await
+            if let Err(e) =
+                finalize_pending(store, persister, wallet_id, id, &selected_notes, confirmed).await
             {
                 warn!(
                     account,

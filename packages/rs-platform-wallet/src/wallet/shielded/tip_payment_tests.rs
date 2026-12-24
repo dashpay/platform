@@ -34,7 +34,9 @@ use super::{
     activity_recorder::visible_output_cmxs,
     keys::AccountViewingKeys,
     note_selection::{ShieldedSpendAmount, ShieldedSpendKind},
-    operations::{arm_tip_redrive_before_broadcast, mark_transfer_executed, shielded_actions},
+    operations::{
+        arm_tip_redrive_before_broadcast, mark_transfer_executed, shielded_actions, ActivityWrite,
+    },
     prover::CachedOrchardProver,
     shielded_identity_account_index,
     store::{PendingRedrive, ShieldedNote, ShieldedStore, SubwalletId, TipStage},
@@ -3047,6 +3049,7 @@ async fn should_confirm_a_sent_tip_on_its_transfers_success_path() {
             1_000,
         )),
         &notes,
+        ActivityWrite::Recorded,
         Some(&stage),
     )
     .await;
@@ -3079,6 +3082,51 @@ async fn should_confirm_a_sent_tip_on_its_transfers_success_path() {
     assert_eq!(
         on_file(&coordinator, &wallet, PAYER, "a11ce").await,
         Some(paid)
+    );
+}
+
+/// A sent tip whose Confirmed row the host refused keeps its record, its notes' reservations and
+/// its staged recipient: a restart finds the record, not only the host's Pending row.
+#[tokio::test]
+async fn should_keep_a_sent_tip_s_record_when_its_confirmed_row_did_not_reach_the_host() {
+    let (wallet, _seed, _id, coordinator) = tip_race_fixture("tip_row_refused").await;
+    let shielded = SubwalletId::new(wallet.wallet_id(), 0);
+    let paid = recipient(2, [5; 43]);
+    let stage = tip_stage(PAYER, "a11ce", &paid);
+    let record = transfer_record(1, vec![output_to(keys_of(16, 0).default_address, None)]);
+    let notes: Vec<ShieldedNote> = record.nullifiers.iter().map(|n| input_note(*n)).collect();
+    arm_tip(
+        &mut *coordinator.store().write().await,
+        shielded,
+        record.clone(),
+        &stage,
+    );
+
+    mark_transfer_executed(
+        coordinator.store(),
+        None,
+        wallet.wallet_id(),
+        shielded,
+        &Some(fixtures::outgoing(
+            record.activity_id,
+            super::activity::ShieldedActivityKind::Sent,
+            1_000,
+        )),
+        &notes,
+        ActivityWrite::NotRecorded,
+        Some(&stage),
+    )
+    .await;
+
+    let store = coordinator.store().read().await;
+    assert_eq!(store.pending_redrives(shielded).unwrap(), vec![record]);
+    for note in &notes {
+        assert!(!store.is_note_spent(shielded, &note.nullifier).unwrap());
+    }
+    drop(store);
+    assert_eq!(
+        staged_on_file(&coordinator, &wallet, PAYER, "a11ce").await,
+        vec![(paid, true)]
     );
 }
 

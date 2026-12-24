@@ -4648,6 +4648,112 @@ async fn should_keep_pending_a_spend_whose_note_was_seen_spent_before_its_block_
     }
 }
 
+/// A scan that sees a spend land drops its saved record as it commits, and the host learns of the
+/// spend only at the end of that pass. A stop in between leaves the host a Pending row and an
+/// unspent note, with no record. A first scan answered by a node behind the spend's block sees
+/// neither its nullifier nor its outputs, and must not fail it.
+#[tokio::test]
+async fn should_not_fail_a_landed_spend_whose_pass_stopped_before_the_host_was_told() {
+    let dir = temp_dir("landed_spend_host_not_told");
+    let (coordinator, _, id, _, row) =
+        coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::ShieldedSpend).await;
+    {
+        let mut store = coordinator.store().write().await;
+        store
+            .arm_redrive(id, saved_transfer(vec![LEFT_INPUT_NF], row.id))
+            .unwrap();
+        store.note_spend_scan_height(20).unwrap();
+        assert!(store.mark_spent(id, &LEFT_INPUT_NF).unwrap());
+    }
+    drop(coordinator);
+
+    // The restart: what the host still holds, over the same store file.
+    let (coordinator, host, id, keys, row) =
+        coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::ShieldedSpend).await;
+    {
+        let store = coordinator.store().read().await;
+        assert_eq!(store.pending_redrives(id).unwrap(), vec![]);
+        assert_eq!(store.get_unspent_notes(id).unwrap().len(), 1);
+    }
+    let subwallets = [(id, keys)];
+    for covered in [None, Some(19)] {
+        end_pass_covering(&coordinator, &subwallets, covered).await;
+        assert_eq!(
+            row_status(&coordinator, id, &row.id).await,
+            ShieldedActivityStatus::Pending,
+            "covered {covered:?}"
+        );
+        assert_eq!(host_statuses(&host, id, &row.id), vec![], "{covered:?}");
+    }
+
+    let mut change = test_note([0xB4; 32], 1, false);
+    change.cmx = LEFT_CHANGE_CMX;
+    coordinator
+        .store()
+        .write()
+        .await
+        .save_note(id, &change)
+        .unwrap();
+    end_pass_covering(&coordinator, &subwallets, Some(20)).await;
+    assert_eq!(
+        row_status(&coordinator, id, &row.id).await,
+        ShieldedActivityStatus::Confirmed
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An executed spend whose Confirmed row the host refused keeps its saved record: the host still
+/// holds the row Pending, and after a restart the record, not the reconcile, resolves it.
+#[tokio::test]
+async fn should_keep_an_executed_spend_s_record_until_its_confirmed_row_reaches_the_host() {
+    let dir = temp_dir("confirmed_row_refused");
+    let (coordinator, host, id, _, row) =
+        coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::ShieldedSpend).await;
+    let record = saved_transfer(vec![LEFT_INPUT_NF], row.id);
+    let input = {
+        let mut store = coordinator.store().write().await;
+        store.mark_pending(id, &LEFT_INPUT_NF).unwrap();
+        store.arm_redrive(id, record.clone()).unwrap();
+        store.get_note(id, &LEFT_INPUT_NF).unwrap().unwrap()
+    };
+    host.fail_next_store(crate::changeset::PersistenceErrorKind::Transient);
+    settle_affected_state_spend(
+        coordinator.store(),
+        Some(&WalletPersister::new(id.wallet_id, Arc::clone(&host) as _)),
+        id.wallet_id,
+        id,
+        &Some(row.clone()),
+        std::slice::from_ref(&input),
+        None,
+        "identity top up from shielded pool",
+    )
+    .await
+    .expect("the spend executed");
+
+    assert_eq!(host_statuses(&host, id, &row.id), vec![]);
+    let spent_on_host = host
+        .stored_changesets()
+        .into_iter()
+        .flat_map(|changeset| changeset.shielded)
+        .any(|shielded| shielded.nullifiers_spent.contains_key(&id));
+    assert!(!spent_on_host, "the host still holds the note unspent");
+    drop(coordinator);
+
+    let (coordinator, _, id, keys, row) =
+        coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::ShieldedSpend).await;
+    {
+        let store = coordinator.store().read().await;
+        assert_eq!(store.pending_redrives(id).unwrap(), vec![record]);
+        assert!(store.get_unspent_notes(id).unwrap().is_empty());
+    }
+    end_completed_pass(&coordinator, id, keys).await;
+    assert_eq!(
+        row_status(&coordinator, id, &row.id).await,
+        ShieldedActivityStatus::Pending
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn should_send_a_failed_row_again_after_the_host_refused_it() {
     let dir = temp_dir("failed_row_refused");
