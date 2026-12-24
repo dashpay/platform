@@ -22,7 +22,8 @@ Tenderdash can operate in different modes depending on the node's role in the ne
 
 Upgrade Drive and Tenderdash together. Drive uses ABCI 2.0.0 and rejects Tenderdash 2.x.
 The migration to config format `5.2.0-dev.8` replaces configured Tenderdash images,
-including custom ones. Reapply a compatible custom image after migration if needed.
+including custom ones, and clears the stored `allowUnverified` setting. If you
+reapply a compatible custom image, set `allowUnverified` again if it requires an exception.
 
 ## Witness storage
 

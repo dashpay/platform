@@ -2140,6 +2140,7 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
 
             if (tenderdash?.docker) {
               tenderdash.docker.image = 'dashpay/tenderdash:3.0.0-dev.1';
+              delete tenderdash.docker.allowUnverified;
             }
           });
 

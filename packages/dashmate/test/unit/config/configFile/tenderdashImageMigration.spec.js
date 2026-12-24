@@ -3,7 +3,9 @@ import path from 'path';
 import semver from 'semver';
 import getBaseConfigFactory from '../../../../configs/defaults/getBaseConfigFactory.js';
 import getLocalConfigFactory from '../../../../configs/defaults/getLocalConfigFactory.js';
+import getMainnetConfigFactory from '../../../../configs/defaults/getMainnetConfigFactory.js';
 import getConfigFileMigrationsFactory from '../../../../configs/getConfigFileMigrationsFactory.js';
+import Config from '../../../../src/config/Config.js';
 import InvalidOptionError from '../../../../src/config/errors/InvalidOptionError.js';
 import getConfigFormatVersion from '../../../../src/config/configFile/getConfigFormatVersion.js';
 import migrateConfigFileFactory from '../../../../src/config/configFile/migrateConfigFileFactory.js';
@@ -68,18 +70,51 @@ describe('Tenderdash image migration', () => {
     });
   }
 
-  it('should replace stock and custom images when upgrading from 5.2.0-dev.7', () => {
+  it('should clear only the Tenderdash exception when upgrading from 5.2.0-dev.6', async () => {
+    const mainnet = getMainnetConfigFactory(null, getBaseConfig)().getStoredOptions();
+    mainnet.core.docker.image = 'operator/dashd:custom';
+    mainnet.platform.drive.tenderdash.docker.image = 'operator/tenderdash:custom';
+    const configFile = {
+      configFormatVersion: '5.2.0-dev.6',
+      configs: { mainnet },
+    };
+
+    const migrated = migrateConfigFile(configFile, configFile.configFormatVersion, version);
+    const options = migrated.configs.mainnet;
+    const { docker } = options.platform.drive.tenderdash;
+    expect(docker.image).to.equal('dashpay/tenderdash:3.0.0-dev.1');
+    expect('allowUnverified' in docker).to.be.false();
+    expect(options.core.docker.allowUnverified).to.be.true();
+
+    const config = new Config('mainnet', options);
+    expect(config.get('platform.drive.tenderdash.docker.allowUnverified')).to.be.false();
+    const pins = await resolveServiceImages(config, {
+      services: [{ name: 'drive_tenderdash', image: docker.image }],
+    });
+    expect(pins.drive_tenderdash.authority).to.equal('lock');
+    expect(pins.drive_tenderdash.allowUnverifiedUnneeded ?? false).to.be.false();
+  });
+
+  it('should replace stock and custom images and clear exceptions when upgrading from 5.2.0-dev.7', () => {
     const configFile = {
       configFormatVersion: '5.2.0-dev.7',
       configs: {
         stock: { platform: { drive: { tenderdash: { docker: { image: 'dashpay/tenderdash:2.0' } } } } },
-        custom: { platform: { drive: { tenderdash: { docker: { image: 'operator/tenderdash:custom' } } } } },
+        custom: {
+          platform: {
+            drive: {
+              tenderdash: { docker: { image: 'operator/tenderdash:custom', allowUnverified: true } },
+            },
+          },
+        },
       },
     };
 
     const migrated = migrateConfigFile(configFile, configFile.configFormatVersion, version);
     for (const options of Object.values(migrated.configs)) {
-      expect(options.platform.drive.tenderdash.docker.image).to.equal('dashpay/tenderdash:3.0.0-dev.1');
+      const { docker } = options.platform.drive.tenderdash;
+      expect(docker.image).to.equal('dashpay/tenderdash:3.0.0-dev.1');
+      expect('allowUnverified' in docker).to.be.false();
     }
     expect(migrated.configFormatVersion).to.equal(getConfigFormatVersion(getMigrations(), version));
   });
