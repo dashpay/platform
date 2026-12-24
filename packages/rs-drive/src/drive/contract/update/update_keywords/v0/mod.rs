@@ -844,5 +844,14 @@ pub(super) mod tests {
         update("alpha").expect("the first keyword is added");
 
         assert!(update("bravo").is_err());
+        assert_eq!(
+            keyword_names(&keywords_indexed_by_contract_id(
+                &drive,
+                Identifier::new([7; 32]),
+                platform_version,
+            )),
+            vec!["alpha".to_string()],
+            "the index keeps the keyword it had"
+        );
     }
 }
