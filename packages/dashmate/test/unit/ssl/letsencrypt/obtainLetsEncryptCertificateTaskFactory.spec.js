@@ -354,10 +354,10 @@ describe('obtainLetsEncryptCertificateTaskFactory', () => {
      * @param {Object} [options]
      * @return {Object}
      */
-    function buildTask(sinon, { docker, validate, save } = {}) {
+    function buildTask(sinon, { docker, validate, save, prepare } = {}) {
       return obtainLetsEncryptCertificateTaskFactory(
         docker ?? getDockerMock(sinon),
-        sinon.stub().resolves(),
+        prepare ?? sinon.stub().resolves(),
         { addContainer: sinon.stub() },
         homeDir,
         validate ?? sinon.stub().resolves({ error: ERRORS.CERTIFICATE_NOT_FOUND, data: {} }),
@@ -437,7 +437,13 @@ describe('obtainLetsEncryptCertificateTaskFactory', () => {
       const docker = getDockerMock(this.sinon);
       const saveCertificateTask = this.sinon.stub().callsFake(() => new Listr([{ task: () => {} }]));
 
-      await buildTask(this.sinon, { docker, save: saveCertificateTask })(config).run({ force: true });
+      const prepare = this.sinon.stub().resolves('linux/arm64');
+      await buildTask(this.sinon, { docker, save: saveCertificateTask, prepare })(config).run({ force: true });
+
+      const options = docker.createContainer.firstCall.firstArg;
+      expect(options.Image).to.match(/^goacme\/lego@sha256:/);
+      expect(prepare).to.have.been.calledOnceWith(options.Image);
+      expect(options.platform).to.equal('linux/arm64');
 
       expect(saveCertificateTask).to.have.been.calledOnce();
       expect(config.get('platform.gateway.ssl.provider')).to.equal('letsencrypt');

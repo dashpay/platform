@@ -3009,7 +3009,8 @@ class PlatformWalletManager(
      * at validation) from the wallet's bound Orchard pool
      * ([account]) to fund
      * a new identity at [identityIndex]. [keys] are the rich registration rows
-     * (the new identity's own keys from `IdentityRegistration.newIdentityKeys`,
+     * (from `IdentityRegistration.provisionNewIdentity`, at the slot it picked,
+     * or the new identity's own keys from `IdentityRegistration.newIdentityKeys`,
      * then any rows `RegistrationKeys.buildRegistrationRows` adds), encoded to the same
      * blob every registration path uses; each row's private half must already
      * be persisted. [fallbackAddress] is the REQUIRED PlatformAddress, as its

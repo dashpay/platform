@@ -33,19 +33,24 @@ export const NODE_STATE = {
  * @param {Object} dependencies
  * @param {DockerCompose} dependencies.dockerCompose
  * @param {getConfigProfiles} dependencies.getConfigProfiles
+ * @param {AbortSignal} [dependencies.signal] - passed to every Compose read
  * @return {Promise<string|null>} one of NODE_STATE, or null
  */
-export default async function readNodeState(config, { dockerCompose, getConfigProfiles }) {
+export default async function readNodeState(config, {
+  dockerCompose, getConfigProfiles, signal,
+}) {
+  const signalOption = signal ? { signal } : {};
+
   try {
-    if (await dockerCompose.isNodeRunning(config, { serviceNames: ['gateway'] })) {
+    if (await dockerCompose.isNodeRunning(config, { serviceNames: ['gateway'], ...signalOption })) {
       return NODE_STATE.RUNNING;
     }
 
-    if (!await dockerCompose.isNodeRunning(config)) {
+    if (!await dockerCompose.isNodeRunning(config, { profiles: [], ...signalOption })) {
       return NODE_STATE.STOPPED;
     }
 
-    if (!await dockerCompose.isNodeRunning(config, { serviceNames: ['core'] })) {
+    if (!await dockerCompose.isNodeRunning(config, { serviceNames: ['core'], ...signalOption })) {
       return null;
     }
 
@@ -58,7 +63,7 @@ export default async function readNodeState(config, { dockerCompose, getConfigPr
       return null;
     }
 
-    return await dockerCompose.isNodeRunning(config, { profiles: platformProfiles })
+    return await dockerCompose.isNodeRunning(config, { profiles: platformProfiles, ...signalOption })
       ? NODE_STATE.GATEWAY_STOPPED
       : NODE_STATE.PLATFORM_STOPPED;
   } catch {

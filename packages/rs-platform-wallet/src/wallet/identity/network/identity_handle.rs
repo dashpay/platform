@@ -649,6 +649,8 @@ pub(crate) struct IdentityOperations {
     pub(crate) dpns_sync_progress:
         StdMutex<BTreeMap<Identifier, super::dpns_marketplace::DpnsMarketplaceSyncProgress>>,
     pub(crate) attached_batch_store: Arc<super::AttachedBatchStore>,
+    /// The identity slots this wallet's provisioning holds in this process.
+    pub(crate) identity_slots: Arc<super::identity_provisioning::IdentitySlotHolds>,
     #[cfg(feature = "shielded")]
     pub(crate) contact_shielded_addresses: ContactShieldedAddresses,
 }
@@ -689,6 +691,7 @@ impl IdentityWallet {
                 contact_profile_sync_turn: Default::default(),
                 dpns_sync_progress: Default::default(),
                 attached_batch_store: Default::default(),
+                identity_slots: Default::default(),
                 #[cfg(feature = "shielded")]
                 contact_shielded_addresses,
             }),

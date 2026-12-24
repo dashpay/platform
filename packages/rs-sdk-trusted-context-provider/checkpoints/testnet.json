@@ -1,7 +1,7 @@
 {
   "network": 1,
-  "height": 1598929,
-  "block_hash": "0000005d8bb30ee06820046d0d79dba1b52c976528cba37b58cd677a8711e0bb",
-  "masternode_root": "172fddf7272b064c8b3e4798bbc5c1d7b2c9949c929a9fe3d8b119eee5329208",
-  "quorum_root": "c2f3b12493d80b6f3dec2523d3e4ef5de77b08c5165c30d437af0eb2174000eb"
+  "height": 1616016,
+  "block_hash": "000000838072280a31db19fe122fff5f6e68efbe21674ead1469af7b8f102bf1",
+  "masternode_root": "6ea4d55a4e0de26b5d64ff709f904afd329560d1e1b8fe4ff550cd0e9e04d40c",
+  "quorum_root": "63ba72f2d6b564cda6f367ab95cfe5efdcde386183270ae6f1bbd7c24e606b9a"
 }

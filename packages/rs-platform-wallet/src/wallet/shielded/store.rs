@@ -42,8 +42,9 @@ pub struct ShieldedNote {
     ///
     /// This is an *observed at-or-before* bound (the tip the fetch was proven at), NOT the note's
     /// inclusion height, which the proof doesn't carry. It is a grouping key only — never surface
-    /// it as when the note was mined (scan-derived activity entries carry `block_height: None` for
-    /// exactly this reason).
+    /// it as when the note was mined. Scan-derived activity entries carry `block_height: None`
+    /// for exactly this reason, except a row dated by a sync's sighting: it takes this bound, as
+    /// a live row's confirmation does.
     pub block_height: u64,
     /// Whether the nullifier was seen on-chain (spent).
     pub is_spent: bool,
@@ -473,6 +474,17 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// Return all notes (spent and unspent) for `id`.
     fn get_all_notes(&self, id: SubwalletId) -> Result<Vec<ShieldedNote>, Self::Error>;
 
+    /// One past the highest position of any note `id` holds, spent or not (0 when it holds none).
+    /// Sync reads it every pass, so an implementation that can should not clone the notes.
+    fn held_notes_end(&self, id: SubwalletId) -> Result<u64, Self::Error> {
+        Ok(self
+            .get_all_notes(id)?
+            .iter()
+            .map(|note| note.position.saturating_add(1))
+            .max()
+            .unwrap_or(0))
+    }
+
     /// Whether `id` holds a note with `nullifier` that is already marked
     /// spent.
     fn is_note_spent(&self, id: SubwalletId, nullifier: &[u8; 32]) -> Result<bool, Self::Error> {
@@ -891,6 +903,9 @@ pub(super) struct SubwalletState {
     pub last_synced_index: u64,
     /// Session-only provenance; durable watermarks are still ordinary u64 rows.
     pub last_scanned_index: Option<u64>,
+    /// Whether a completed scan or a restored sync state set
+    /// `last_scanned_index`. Only a purge of the state removes it.
+    pub completed_a_scan: bool,
     pub balance_source: ShieldedBalanceSource,
     /// Nullifiers of notes currently being spent in an in-flight transition, mapped to the
     /// [`PendingSpend`] bookkeeping the sync reconcile needs. Excluded from `unspent_notes()` so
@@ -952,6 +967,15 @@ impl SubwalletState {
 
     pub(super) fn all_notes(&self) -> Vec<ShieldedNote> {
         self.notes.clone()
+    }
+
+    /// One past the highest position of any held note (0 when none), without cloning the notes.
+    pub(super) fn held_notes_end(&self) -> u64 {
+        self.notes
+            .iter()
+            .map(|note| note.position.saturating_add(1))
+            .max()
+            .unwrap_or(0)
     }
 
     pub(super) fn note(&self, nullifier: &[u8; 32]) -> Option<&ShieldedNote> {
@@ -1258,6 +1282,13 @@ impl ShieldedStore for InMemoryShieldedStore {
             .get(&id)
             .map(SubwalletState::all_notes)
             .unwrap_or_default())
+    }
+
+    fn held_notes_end(&self, id: SubwalletId) -> Result<u64, Self::Error> {
+        Ok(self
+            .subwallets
+            .get(&id)
+            .map_or(0, SubwalletState::held_notes_end))
     }
 
     fn is_note_spent(&self, id: SubwalletId, nullifier: &[u8; 32]) -> Result<bool, Self::Error> {
@@ -1685,6 +1716,7 @@ impl ShieldedStore for InMemoryShieldedStore {
         let state = self.subwallets.entry(id).or_default();
         state.last_synced_index = index;
         state.last_scanned_index = Some(index);
+        state.completed_a_scan = true;
         state.balance_source = ShieldedBalanceSource::ScannedThisSession;
         Ok(())
     }

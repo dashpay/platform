@@ -551,6 +551,16 @@ impl FileBackedShieldedStore {
         })
     }
 
+    /// Whether the subwallet has completed a scan: a completed pass or a
+    /// restored sync state left scan coverage. A restart of the scan keeps
+    /// this evidence, even for a scan of an empty pool that left the
+    /// watermark at 0.
+    pub(super) fn has_completed_a_scan(&self, id: SubwalletId) -> bool {
+        self.subwallets
+            .get(&id)
+            .is_some_and(|state| state.completed_a_scan || state.last_synced_index > 0)
+    }
+
     pub(super) fn restore_balance_metadata(
         &mut self,
         id: SubwalletId,
@@ -563,6 +573,7 @@ impl FileBackedShieldedStore {
         state.last_synced_index = state.last_synced_index.max(index.min(tree_size));
         if has_sync_state || index > 0 {
             state.last_scanned_index = Some(state.last_scanned_index.unwrap_or(0).max(index));
+            state.completed_a_scan = true;
         }
         if state.balance_source == ShieldedBalanceSource::NoHistory
             && (has_notes || has_sync_state || index > 0)
@@ -570,6 +581,31 @@ impl FileBackedShieldedStore {
             state.balance_source = ShieldedBalanceSource::Restored;
         }
         Ok(())
+    }
+
+    /// Whether the commitment tree holds any of `cmxs`: whether a scan has read one of these outputs
+    /// on chain. The tree is this store's own file and keeps every commitment a scan read (each is
+    /// appended marked, so none is pruned), so the answer does not rest on what a host kept. Reads
+    /// the whole tree.
+    pub(super) fn tree_holds_any(&self, cmxs: &[[u8; 32]]) -> Result<bool, FileShieldedStoreError> {
+        let unread = |e| FileShieldedStoreError::Storage(format!("search commitment tree: {e}"));
+        let conn = Self::lock_recovery(&self.pending_conn)?;
+        // A leaf is stored as its commitment's own 32 bytes.
+        let mut holds = conn
+            .prepare(
+                "SELECT EXISTS(SELECT 1 FROM commitment_tree_shards \
+                 WHERE instr(shard_data, ?1) > 0)",
+            )
+            .map_err(unread)?;
+        for cmx in cmxs {
+            if holds
+                .query_row([cmx.as_slice()], |row| row.get(0))
+                .map_err(unread)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The subwallets that have been scanned, whose hosts hold a scan position too.
@@ -1356,6 +1392,13 @@ impl ShieldedStore for FileBackedShieldedStore {
             .map_err(|e| FileShieldedStoreError::Storage(e.to_string()))
     }
 
+    fn held_notes_end(&self, id: SubwalletId) -> Result<u64, Self::Error> {
+        Ok(self
+            .subwallets
+            .get(&id)
+            .map_or(0, SubwalletState::held_notes_end))
+    }
+
     fn is_note_spent(&self, id: SubwalletId, nullifier: &[u8; 32]) -> Result<bool, Self::Error> {
         Ok(self
             .subwallets
@@ -1995,6 +2038,7 @@ impl ShieldedStore for FileBackedShieldedStore {
         let state = self.subwallets.entry(id).or_default();
         state.last_synced_index = index;
         state.last_scanned_index = Some(index);
+        state.completed_a_scan = true;
         state.balance_source = ShieldedBalanceSource::ScannedThisSession;
         Ok(())
     }

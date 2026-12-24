@@ -65,6 +65,8 @@ pub struct DriveDocumentExpirationMethodVersions {
 
 #[derive(Clone, Debug, Default)]
 pub struct DriveDocumentQueryMethodVersions {
+    /// Additional index shape check for count, sum and average query planning.
+    pub aggregate_index_shape: OptionalFeatureVersion,
     pub fetch_document_lifecycle: OptionalFeatureVersion,
     /// Reads the total a document type keeps of its summed property, which document create
     /// and replace state validation hold in range from protocol version 15.

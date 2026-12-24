@@ -62,6 +62,8 @@ use drive::drive::contract::DataContractFetchInfo;
 use drive::drive::identity::key::fetch::{
     IdentityKeysRequest, OptionalSingleIdentityPublicKeyOutcome,
 };
+use drive::error::query::QuerySyntaxError;
+use drive::error::Error as DriveError;
 use drive::query::{TransactionArg, WhereClause, WhereOperator};
 use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionAction;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionActionAccessorsV0;
@@ -209,8 +211,8 @@ pub(crate) struct RoleLeafReads {
 /// whose properties are `acted_on` and whose owner is `owner_id`: the document the leaf finds
 /// for `referenced_id` (the actor, or the id a property of the acted-on document holds) exists,
 /// is not past its `ttl` at the block's time and meets the leaf's `where`, `"$actorId"` reading
-/// the actor. A reference that does not hold
-/// is not held, whatever error it would refuse a write with; a Drive failure is an `Err`.
+/// the actor. From protocol version 16 a lookup no index can serve finds no document.
+/// The leaf is not held if the reference fails. Other Drive errors propagate.
 /// Every read is billed to `execution_context`, and kept in `reads` for the decision's other
 /// leaves. `role_name` names the role in nothing but the refusal discarded here.
 #[allow(clippy::too_many_arguments)]
@@ -823,7 +825,7 @@ impl FetchedDocuments {
 /// (registration refuses it otherwise), so the writer never moves. A
 /// reference expression (`anyOf` / `allOf`) is re-validated when any of its
 /// leaves would be, and then as a whole: which operands hold may have changed.
-fn binds_a_changed_property(
+pub(super) fn binds_a_changed_property(
     reference_target: &DocumentPropertyReferenceTarget,
     changed_fields: &BTreeSet<String>,
     writer_can_change: bool,
@@ -1535,7 +1537,7 @@ fn validate_reference_target_v2(
                             &id_value
                         }
                     };
-                    looked_up_document = fetch_document_through_lookup(
+                    looked_up_document = match fetch_document_through_lookup(
                         platform.drive,
                         referenced_contract,
                         referenced_document_type,
@@ -1550,7 +1552,13 @@ fn validate_reference_target_v2(
                         execution_context,
                         transaction,
                         platform_version,
-                    )?;
+                    ) {
+                        Err(Error::Drive(DriveError::Query(
+                            QuerySyntaxError::WhereClauseOnNonIndexedProperty(_)
+                            | QuerySyntaxError::QueryTooFarFromIndex(_),
+                        ))) => None,
+                        result => result?,
+                    };
                     looked_up_document.as_ref()
                 }
                 (None, Some(document_id)) => fetched_documents.document(
@@ -2805,7 +2813,7 @@ fn lookup_key_may_have_changed(
 /// at the same path is it, or, for a typed array, holds it. A
 /// `moderatedDocument` whose document a moderator removed resolves to its
 /// removal record for a kept value alone (see `validate_pairs_against_removal`).
-fn kept_value_changed_fields<'a>(
+pub(super) fn kept_value_changed_fields<'a>(
     changed_fields: Option<&'a BTreeSet<String>>,
     stored_values: Option<&BTreeMap<String, Value>>,
     path: &str,
@@ -2825,7 +2833,7 @@ fn kept_value_changed_fields<'a>(
 }
 
 /// Whether the write changed the property at `path`, or an object around it.
-fn is_changed_field(changed_fields: &BTreeSet<String>, path: &str) -> bool {
+pub(super) fn is_changed_field(changed_fields: &BTreeSet<String>, path: &str) -> bool {
     is_path_listed(changed_fields, path)
 }
 

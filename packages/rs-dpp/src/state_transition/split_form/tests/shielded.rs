@@ -14,6 +14,7 @@ use crate::state_transition::token_unshield_with_shielded_fee_transition::TokenU
 use crate::state_transition::{
     decode_state_transition_content_untrusted_in_version, StateTransitionSplitContent,
 };
+use platform_version::version::v15::PLATFORM_V15;
 use platform_version::version::v16::PLATFORM_V16;
 
 pub(super) fn proof(n: usize, fill: u8) -> Vec<u8> {
@@ -126,10 +127,10 @@ fn should_join_every_standalone_shielded_kind_and_retain_its_content_when_pruned
         assert_eq!(raw.transaction[35 + content.len()..], declarations);
         assert_eq!(raw.witness.as_ref().unwrap().len(), witness_len);
         assert!(matches!(
-            RawStateTransition::split(&st, None, &PLATFORM_V16),
+            RawStateTransition::split(&st, None, &PLATFORM_V15),
             Err(ProtocolError::UnsupportedVersionMismatch { .. })
         ));
-        assert!(raw.decode(None, &PLATFORM_V16).is_err());
+        assert!(raw.decode(None, &PLATFORM_V15).is_err());
 
         raw.witness = None;
         let pruned = decoded(&raw);
@@ -160,7 +161,7 @@ fn should_join_every_standalone_shielded_kind_and_retain_its_content_when_pruned
         }
         // A pruned transition cannot recreate the declaration from an absent proof.
         assert_write_error(split_signed_part(&pruned.transition, &TEST_PLATFORM_V8));
-        assert!(raw.decode(None, &PLATFORM_V16).is_err());
+        assert!(raw.decode(None, &PLATFORM_V15).is_err());
     }
     assert_eq!(
         seen,
@@ -184,8 +185,7 @@ fn should_join_every_standalone_shielded_kind_and_retain_its_content_when_pruned
 
 #[test]
 fn should_apply_the_network_generation_rules_when_split_is_enabled() {
-    let mut version = TEST_PLATFORM_V8;
-    version.protocol_version = PLATFORM_V16.protocol_version;
+    let version = PLATFORM_V16;
     for (label, mut st) in every_kind_and_generation() {
         if !matches!(st.signable_bytes().unwrap()[0], 18 | 29) {
             continue;

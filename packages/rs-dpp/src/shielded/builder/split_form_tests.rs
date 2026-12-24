@@ -1270,9 +1270,9 @@ fn should_refuse_to_build_the_split_form_where_the_protocol_has_none() {
         anchor,
         &UnreachableProver,
         [1u8; 36],
-        PlatformVersion::latest(),
+        PlatformVersion::get(15).unwrap(),
     )
-    .expect_err("no split form at the latest network version");
+    .expect_err("no split form at protocol version 15");
     assert!(
         matches!(error, ProtocolError::UnsupportedVersionMismatch { .. }),
         "{error}"

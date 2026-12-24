@@ -101,9 +101,7 @@ impl StreamTrigger {
         self.wake.notify_one();
     }
 
-    /// Run only [`SyncCoordinator::due_pass`]: the caller has marked what is due. The pass
-    /// keeps [`STREAM_FOLLOW_UP_DELAY`] from the pass before it, so wakes that come faster than
-    /// that share a pass.
+    /// Run only [`SyncCoordinator::due_pass`]: the caller has marked what is due.
     pub(crate) fn wake_for_due(&self) {
         self.due.store(true, Ordering::Release);
         self.wake.notify_one();
@@ -371,19 +369,26 @@ pub(crate) fn start_sync_loop<C: SyncCoordinator>(
 
 /// The loop itself: a whole pass at the start, at every [`SyncLoop::pace`] and on a
 /// [`StreamTrigger::wake`], and a [`SyncCoordinator::due_pass`] on a
-/// [`StreamTrigger::wake_for_due`]. Either wake is owed [`PASSES_PER_WAKE`] passes, the second
-/// [`STREAM_FOLLOW_UP_DELAY`] after the first. A due pass does not move the next whole pass.
+/// [`StreamTrigger::wake_for_due`]. Either wake is owed [`PASSES_PER_WAKE`] passes.
+///
+/// A pass a wake asked for keeps [`STREAM_FOLLOW_UP_DELAY`] from the one before it that a wake
+/// asked for: the second of a wake's two passes, and the pass of a wake that comes sooner than
+/// that. So wakes that come faster share a pass, and what is woken often still rests between
+/// its passes. A due pass does not move the next timed pass.
 async fn run_sync_loop<C: SyncCoordinator>(this: &C, cancel: &CancellationToken) {
     let sync = this.sync_loop();
     let mut owed_whole: u8 = 0;
     let mut owed_due: u8 = 0;
     let mut whole = true;
     let mut last_whole = Instant::now();
+    // When the last pass a wake asked for ended.
+    let mut last_woken: Option<Instant> = None;
     loop {
         if cancel.is_cancelled() {
             return;
         }
 
+        let woken = owed_whole > 0 || owed_due > 0;
         let swept = sync.sweeps.load(Ordering::Acquire);
         if whole {
             this.background_pass().await;
@@ -393,6 +398,9 @@ async fn run_sync_loop<C: SyncCoordinator>(this: &C, cancel: &CancellationToken)
         let pass_done = Instant::now();
         if whole {
             last_whole = pass_done;
+        }
+        if woken {
+            last_woken = Some(pass_done);
         }
         if sync.sweeps.load(Ordering::Acquire) != swept {
             // A whole pass does the due work too.
@@ -404,7 +412,9 @@ async fn run_sync_loop<C: SyncCoordinator>(this: &C, cancel: &CancellationToken)
 
         let latch_clear = sync.gate.clear_latch_if_drained(&sync.is_syncing);
         whole = loop {
-            let follow_up = pass_done + sync.interval().min(STREAM_FOLLOW_UP_DELAY);
+            let rested = last_woken.map_or(pass_done, |at| {
+                at + sync.interval().min(STREAM_FOLLOW_UP_DELAY)
+            });
             let timer = last_whole + sync.pace();
             let (at, next_is_whole) = if !latch_clear {
                 (
@@ -412,19 +422,16 @@ async fn run_sync_loop<C: SyncCoordinator>(this: &C, cancel: &CancellationToken)
                     true,
                 )
             } else if owed_whole > 0 {
-                (follow_up.min(timer), true)
-            } else if owed_due > 0 && follow_up < timer {
-                (follow_up, false)
+                (rested.min(timer), true)
+            } else if owed_due > 0 && rested < timer {
+                (rested, false)
             } else {
                 (timer, true)
             };
             tokio::select! {
                 _ = tokio::time::sleep_until(at) => break next_is_whole,
                 _ = sync.trigger.wake.notified() => match sync.trigger.take_asked() {
-                    Some(true) => {
-                        owed_whole = PASSES_PER_WAKE;
-                        break true;
-                    }
+                    Some(true) => owed_whole = PASSES_PER_WAKE,
                     Some(false) => owed_due = PASSES_PER_WAKE,
                     // A wake an earlier look already took.
                     None => {}

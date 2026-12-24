@@ -1,6 +1,6 @@
 {
   "name": "@dashevo/react-native-sdk",
-  "version": "5.1.1",
+  "version": "5.2.0-dev.1",
   "description": "React Native module over the Dash Platform Swift and Kotlin SDKs: wallets, names, profiles, shielded payments and DashPay contacts",
   "license": "MIT",
   "homepage": "https://github.com/dashpay/platform/tree/v5.2-dev/packages/react-native-sdk",

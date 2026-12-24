@@ -101,6 +101,10 @@
     "platform_address_wallet_preflight_transfer_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/platform_addresses/fee_limit.rs",
     "platform_address_wallet_withdraw_to_address_within_fee_limit_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/fee_limit.rs",
     "platform_address_wallet_withdraw_amount_to_address_within_fee_limit_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/fee_limit.rs",
+    "platform_wallet_manager_shielded_shield_within_fee_limit": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+    "platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+    "platform_wallet_manager_shielded_shield_within_fee_limit_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+    "platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_register_identity_from_account_addresses_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/identity_registration_account_addresses.rs",
     "platform_wallet_batch_list_pending": "packages/rs-platform-wallet-ffi/src/batch.rs",
     "platform_wallet_batch_resolve_pending": "packages/rs-platform-wallet-ffi/src/batch.rs",
@@ -286,6 +290,14 @@
     "platform_wallet_bip44_address_private_key": "packages/rs-platform-wallet-ffi/src/address_private_key.rs",
     "platform_wallet_find_bip44_address_path": "packages/rs-platform-wallet-ffi/src/address_private_key.rs",
     "platform_wallet_bip44_account_xpub": "packages/rs-platform-wallet-ffi/src/address_private_key.rs",
+    "platform_wallet_provision_new_identity": "packages/rs-platform-wallet-ffi/src/new_identity_keys.rs",
+    "platform_wallet_provision_new_identity_with_private_keys": "packages/rs-platform-wallet-ffi/src/new_identity_keys.rs",
+    "platform_wallet_provisioned_identity_free": "packages/rs-platform-wallet-ffi/src/new_identity_keys.rs",
+    "platform_wallet_release_provisioned_identity_slot": "packages/rs-platform-wallet-ffi/src/new_identity_keys.rs",
+    "platform_wallet_sync_key_exchanges": "packages/rs-platform-wallet-ffi/src/key_exchanges.rs",
+    "platform_wallet_get_key_exchanges": "packages/rs-platform-wallet-ffi/src/key_exchanges.rs",
+    "platform_wallet_manager_send_key_exchange": "packages/rs-platform-wallet-ffi/src/key_exchanges.rs",
+    "platform_wallet_forget_key_exchange_wrapping_key": "packages/rs-platform-wallet-ffi/src/key_exchanges.rs",
     "on_persist_asset_lock_platform_address_recipients_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
     "platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer": "packages/rs-platform-wallet-ffi/src/platform_addresses/fund_from_asset_lock.rs",
     "platform_wallet_get_asset_lock_platform_address_recipients": "packages/rs-platform-wallet-ffi/src/asset_lock/manager.rs"
@@ -1476,6 +1488,144 @@
           "file": "packages/rs-platform-wallet/src/wallet/asset_lock/funded_lock_tests.rs",
           "id": "should_refuse_resume_keys_not_derived_at_the_locks_slot_before_relaying_it",
           "command": "cargo test -p platform-wallet should_refuse_resume_keys_not_derived_at_the_locks_slot_before_relaying_it",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "identity.provision_new_identity",
+      "title": "The wallet picks a new identity's slot and decides its keys, the classical DashPay pair included where asked for and taken, for registration, invitation claim and reclaim",
+      "area": "shared_policy",
+      "shared_apis": [
+        "platform_wallet_provision_new_identity",
+        "platform_wallet_provision_new_identity_with_private_keys",
+        "platform_wallet_provisioned_identity_free",
+        "platform_wallet_release_provisioned_identity_slot"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "ManagedPlatformWallet.provisionNewIdentity(withClassicalDashPayKeys:) marshals only, over platform_wallet_provision_new_identity: platform-wallet picks the slot (the lowest one the wallet's stored identities, unconsumed registration locks and other provisionings of the process leave free and Platform holds no identity at) and holds it, and decides the keys and the classical DashPay pair; Swift hands each private key to the Keychain persister. ManagedPlatformWallet.releaseProvisionedIdentitySlot(_:) gives a slot back for an attempt that registers nothing there. SwiftExampleApp's CreateIdentityView, ClaimInvitationSheet and ReclaimInvitationSheet call it instead of picking a slot and assembling the pair themselves, run their own checks before provisioning and give the slot back on each refusal after it; a resume keeps the tracked lock's slot. Partial until TEST_PLAN ID-01, DP-13 and DP-18 are run on a simulator with this build. Restart does not apply: the hold is in memory by design, a restart picks the slot again from stored identities, tracked locks and a Platform lookup of the slot, and an interrupted registration resumes through identity.asset_lock_resume."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "IdentityRegistration.provisionNewIdentity marshals one JNI export (IdentityNative.provisionNewIdentity, descriptor (JJZ)[B) over platform_wallet_provision_new_identity_with_private_keys and decodes the slot, whether the classical DashPay pair is included, and the rows with their private keys; platform-wallet picks and holds the slot (skipping one Platform already holds an identity at) and decides the keys and the pair. IdentityRegistration.releaseProvisionedIdentitySlot (IdentityNative.releaseProvisionedIdentitySlot, (JI)Z) gives a slot back for an attempt that registers nothing there, and the wrapper gives back the slot of a set a cancelled caller never received. KotlinExampleApp's CreateIdentityScreen (Core, Platform-address and shielded funding), ClaimInvitationSheet (pair asked for) and ReclaimInvitationSheet (no pair) call it and only store each private key (NewIdentityKeyStore), giving the slot back when a store or the reclaim's marker write fails before any registration call; the app's own slot picking and DashPay pair derivation are gone, and a resume keeps the tracked lock's slot through newIdentityKeys. Partial until TEST_PLAN ID-01, DP-13 and DP-18 are run on an emulator with this build. Restart does not apply: the hold is in memory by design, a restart picks the slot again from stored identities, tracked locks and a Platform lookup of the slot, and an interrupted registration resumes through identity.asset_lock_resume."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/identity_provisioning/tests.rs",
+          "id": "should_give_concurrent_provisionings_different_slots",
+          "command": "cargo test -p platform-wallet --lib identity_provisioning",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/identity_provisioning/tests.rs",
+          "id": "should_skip_stored_identities_and_unconsumed_registration_locks",
+          "command": "cargo test -p platform-wallet --lib identity_provisioning",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/identity_provisioning/tests.rs",
+          "id": "should_end_the_hold_only_when_the_flow_sent_nothing",
+          "command": "cargo test -p platform-wallet --lib identity_provisioning",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/identity_provisioning/tests.rs",
+          "id": "should_add_the_classical_dashpay_pair_where_the_network_takes_it",
+          "command": "cargo test -p platform-wallet --lib identity_provisioning",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/new_identity_keys.rs",
+          "id": "should_provision_with_private_keys_and_the_classical_pair_before_key_exchanges",
+          "command": "cargo test -p platform-wallet-ffi --lib new_identity_keys",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/identity.rs",
+          "id": "should_encode_a_provisioned_identity_as_its_slot_and_pair_flag_before_its_keys",
+          "command": "cargo test -p rs-unified-sdk-jni --lib identity::tests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/NewIdentityKeysTests.swift",
+          "id": "testAProvisionedIdentityWithTheDashPayPairKeepsWhatRustGave",
+          "command": "swift test --package-path packages/swift-sdk --filter NewIdentityKeysTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DP-13",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/identity/ProvisionNewIdentityTest.kt",
+          "id": "should decode the slot the wallet picked and the rows with the pair as they come",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*ProvisionNewIdentityTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/services/NewIdentityKeyStoreTest.kt",
+          "id": "should store the classical pair Rust provisioned like every other key",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*NewIdentityKeyStoreTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/identity/ProvisionNewIdentityTest.kt",
+          "id": "should give the slot back when a cancelled caller never received it",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*ProvisionNewIdentityTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/services/NewIdentityKeyStoreTest.kt",
+          "id": "should give the provisioned slot back when a store fails",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*NewIdentityKeyStoreTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest.kt",
+          "id": "provisionNewIdentitySymbolBindsAndRejectsInvalidInput",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "DP-13",
           "covers_restart": false
         }
       ]
@@ -6127,7 +6277,11 @@
         "platform_address_wallet_transfer_typed_within_fee_limit_with_mnemonic_resolver",
         "platform_address_wallet_preflight_transfer_with_p2pqkh",
         "platform_address_wallet_withdraw_to_address_within_fee_limit_with_mnemonic_resolver",
-        "platform_address_wallet_withdraw_amount_to_address_within_fee_limit_with_mnemonic_resolver"
+        "platform_address_wallet_withdraw_amount_to_address_within_fee_limit_with_mnemonic_resolver",
+        "platform_wallet_manager_shielded_shield_within_fee_limit",
+        "platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit",
+        "platform_wallet_manager_shielded_shield_within_fee_limit_with_mnemonic_resolver",
+        "platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit_with_mnemonic_resolver"
       ],
       "required_persistence_capabilities": [
         "atomic_changesets"
@@ -10487,6 +10641,50 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/CoreAddressPrivateKeyRevealTest.kt",
           "id": "shouldFindTheBip44PathOfTheFirstReceiveAddressAndRevealItsKey",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.wallet.CoreAddressPrivateKeyRevealTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "dashpay.key_exchanges",
+      "title": "Key exchanges (protocol version 16): sync, list of the kept ones, shielded send, wrapping key from the host's secure store and forgotten on lock, codes 120 to 127",
+      "area": "correctness",
+      "shared_apis": [
+        "platform_wallet_sync_key_exchanges",
+        "platform_wallet_get_key_exchanges",
+        "platform_wallet_manager_send_key_exchange",
+        "platform_wallet_forget_key_exchange_wrapping_key"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "KeyExchanges.swift wraps the sync, the list, the shielded send (counted as a native manager operation) and forgetKeyExchangeWrappingKey; KeyExchangeSecretStore answers Rust's two wrapping-key callbacks from the Keychain (one this-device-only item per wallet, never derived from the mnemonic). Codes 120 to 127 are typed and pinned in ErrorHandlingTests; KeyExchangeTests cover the callbacks, the Keychain item and the marshalling. No test runs a sync or a send: both need a protocol version 16 network, and the send needs shielded funds. The persister keeps no key exchange state, so after a launch the list is empty until a sync has read the buckets again from their start. The example app calls none of it. Nothing can be written under an exchange yet: sending a privateContactRequestV2 is not built."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "No JNI wrapper calls the four exports and no Android Keystore store answers the wrapping-key callbacks. Codes 120 to 127 reach Kotlin as PlatformWallet.Generic with the integer."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/key_exchanges/tests.rs",
+          "id": "should_refuse_a_sync_with_a_null_pointer_or_an_unknown_wallet",
+          "command": "cargo test -p platform-wallet-ffi --features shielded --lib key_exchanges",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/KeyExchangeTests.swift",
+          "id": "testShouldCopyTheStoredKeyOutForTheWalletAsked",
+          "command": "swift test --package-path packages/swift-sdk --filter KeyExchangeTests",
           "covers_restart": false
         }
       ]
