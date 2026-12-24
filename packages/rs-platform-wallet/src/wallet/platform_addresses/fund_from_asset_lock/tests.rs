@@ -810,6 +810,28 @@ async fn should_refuse_a_p2pkh_recipient_before_building_an_asset_lock_on_a_netw
     assert_refused_as_deprecated_before_any_lock(&error, &address, &seen, tracked);
 }
 
+/// A network proven at a protocol version before address funding exists (it starts at 11) gets
+/// no asset lock: the transition would be refused only after the Core funds were locked.
+#[tokio::test]
+async fn should_refuse_a_recipient_before_building_an_asset_lock_on_a_network_proven_before_address_funding(
+) {
+    let (error, _address, seen, tracked) =
+        fund_own_p2pkh_address_on(cold_mock_sdk_on_network_at(10)).await;
+
+    assert!(seen.is_empty(), "no lock may be built: {seen:?}");
+    assert!(!tracked);
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    let PlatformWalletError::Sdk(source) = error.dispatched_source() else {
+        panic!("expected the SDK's consensus refusal, got {error:?}");
+    };
+    assert_matches!(
+        source.consensus_error(),
+        Some(ConsensusError::BasicError(
+            BasicError::StateTransitionNotActiveError(_)
+        ))
+    );
+}
+
 #[tokio::test]
 async fn should_build_the_asset_lock_for_a_p2pkh_recipient_on_a_network_proven_at_protocol_version_15(
 ) {
@@ -2007,7 +2029,8 @@ async fn should_refuse_old_payees_for_a_row_that_no_longer_records_them() {
 /// that reads the recipients back but drops the row's writes would report the paid lock pending
 /// after a restart. A backend allowed to fund one has the row writer (it is in the composite), so
 /// this is a host that dropped it across a restart. The refusal comes before anything is
-/// submitted and names what is missing; it is never `NotSent`, as the lock went out before.
+/// submitted, names what is missing and names the lock as held: it went out before, so it is
+/// never `NotSent`.
 #[tokio::test]
 async fn should_refuse_to_resume_an_external_payment_on_a_backend_without_a_row_writer() {
     use PersistenceCapabilities as C;
@@ -2029,7 +2052,11 @@ async fn should_refuse_to_resume_an_external_payment_on_a_backend_without_a_row_
             PlatformWalletError::Persistence(message) if message.contains("tracked_asset_locks"),
             "{refused:?}"
         );
-        assert_ne!(refused.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(
+            refused.payment_delivery(),
+            PaymentDelivery::LockHeld(fixture.out_point),
+            "{refused:?}"
+        );
         fixture.assert_untouched().await;
     }
     // An owned resume of a lock that records none needs no row writer, as before.

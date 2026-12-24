@@ -290,8 +290,8 @@ impl PlatformAddressWallet {
         }
     }
 
-    /// The class of a recorded-recipients resume refused before its lock is resolved (no
-    /// recipients recorded, the remainder's account), as the identity top-up's is. This call
+    /// The class of an external funding's resume refused before its lock is resolved (no
+    /// recipients recorded, the remainder's account, no row writer), as the identity top-up's is. This call
     /// dispatched nothing, but the lock went out before it: it is named as held while a resume
     /// can take it on, whatever the refusal's own class, and is otherwise `MaybeSent`, never a
     /// `NotSent` that invites funding another lock.
@@ -392,9 +392,16 @@ impl PlatformAddressWallet {
         let resumed = matches!(funding, AssetLockFunding::FromExistingAssetLock { .. });
         // A resumed external payment can succeed on Platform only to have its `Consumed` status
         // dropped by a backend with no asset-lock row writer: after a restart the paid lock would
-        // load as pending again. Its row must be one the backend can advance.
-        if resumed && ownership == RecipientOwnership::ExternalExplicitOutputs {
-            self.asset_locks.require_tracked_asset_lock_persistence()?;
+        // load as pending again. Its row must be one the backend can advance. The refusal names
+        // the lock as held while a resume can take it on, and is never `NotSent`.
+        if let (
+            AssetLockFunding::FromExistingAssetLock { out_point, .. },
+            RecipientOwnership::ExternalExplicitOutputs,
+        ) = (&funding, ownership)
+        {
+            if let Err(error) = self.asset_locks.require_tracked_asset_lock_persistence() {
+                return Err(self.refused_before_resume(error, *out_point).await);
+            }
         }
 
         validate_recipient_addresses(self, platform_account_index, &addresses, ownership)
