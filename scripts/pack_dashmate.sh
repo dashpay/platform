@@ -39,6 +39,20 @@ FULL_PATH=$(realpath "$0")
 DIR_PATH=$(dirname "$FULL_PATH")
 ROOT_PATH=$(dirname "$DIR_PATH")
 
+if [ "$COMMAND" = deb ]; then
+  node "$ROOT_PATH/scripts/release/lint_release_keys.mjs"
+fi
+
+node --input-type=module - "$ROOT_PATH" <<'JS'
+import {readFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+const root = process.argv[2];
+const {assertNode} = await import(pathToFileURL(root + '/scripts/release/sign_dashmate_slhdsa.mjs'));
+const pkg = JSON.parse(readFileSync(root + '/packages/dashmate/package.json'));
+assertNode();
+assertNode(pkg.oclif.update.node.version);
+JS
+
 # oclif hardcodes the deb version as `<major.minor.patch>.<git sha>-1`. That drops the
 # semver prerelease tag and makes the git sha an ordering component: dpkg orders digits
 # as equal and letters by character code, so a sha starting with a digit sorts below one
@@ -76,6 +90,8 @@ rewrite_deb_versions() {
   APT_SOURCES_TARGET="etc/apt/sources.list.d/dashmate.sources"
   APT_KEYRING_TARGET="etc/apt/keyrings/dashmate-archive-keyring.gpg"
   APT_PREFERENCES_TARGET="etc/apt/preferences.d/dashmate.pref"
+  SYSTEMD_TARGET="usr/lib/systemd/system"
+  DEB_FILES="$ROOT_PATH/packages/dashmate/deb"
 
   if ! ls "$DIST_PATH"/*.deb > /dev/null 2>&1
   then
@@ -207,42 +223,58 @@ rewrite_deb_versions() {
       exit 1
     fi
 
+    if grep -q '^Depends:' "$WORKSPACE_PATH/DEBIAN/control.rewritten"; then
+      sed -i '/^Depends:/s/^Depends: /Depends: gpgv, /' "$WORKSPACE_PATH/DEBIAN/control.rewritten"
+    else
+      printf 'Depends: gpgv\n' >> "$WORKSPACE_PATH/DEBIAN/control.rewritten"
+    fi
     mv "$WORKSPACE_PATH/DEBIAN/control.rewritten" "$WORKSPACE_PATH/DEBIAN/control"
 
     # oclif writes no conffiles, and nothing at these paths. Writing over them would silently
     # drop what oclif put there.
-    for OCLIF_PATH in DEBIAN/conffiles "$APT_SOURCES_TARGET" "$APT_KEYRING_TARGET" "$APT_PREFERENCES_TARGET"
+    for OCLIF_PATH in DEBIAN/conffiles DEBIAN/postinst DEBIAN/prerm DEBIAN/postrm \
+      "$APT_SOURCES_TARGET" "$APT_KEYRING_TARGET" "$APT_PREFERENCES_TARGET" \
+      "$SYSTEMD_TARGET/dashmate-auto-update@.timer" "$SYSTEMD_TARGET/dashmate-auto-update@.service"
     do
       if [ -e "$WORKSPACE_PATH/$OCLIF_PATH" ] || [ -L "$WORKSPACE_PATH/$OCLIF_PATH" ]
       then
-        echo "$DEB_PATH already has $OCLIF_PATH; the apt repository files would replace it"
+        echo "$DEB_PATH already has $OCLIF_PATH; the package integration files would replace it"
         exit 1
       fi
     done
 
     # A directory oclif built as a symlink would send the files outside the package, and the
     # package would be built without them. Missing directories get an explicit mode so that
-    # the build user's umask cannot reach /etc/apt; existing ones keep oclif's.
-    for APT_DIRECTORY in etc etc/apt etc/apt/keyrings etc/apt/preferences.d etc/apt/sources.list.d
+    # the build user's umask cannot reach system directories; existing ones keep oclif's.
+    for PACKAGE_DIRECTORY in etc etc/apt etc/apt/keyrings etc/apt/preferences.d etc/apt/sources.list.d \
+      usr usr/lib usr/lib/dashmate usr/lib/dashmate/release-keys usr/lib/systemd "$SYSTEMD_TARGET"
     do
-      if [ -L "$WORKSPACE_PATH/$APT_DIRECTORY" ]
+      if [ -L "$WORKSPACE_PATH/$PACKAGE_DIRECTORY" ]
       then
-        echo "$DEB_PATH has $APT_DIRECTORY as a symlink; the apt repository files would not be packaged"
+        echo "$DEB_PATH has $PACKAGE_DIRECTORY as a symlink; the package integration files would not be packaged"
         exit 1
       fi
 
-      if [ ! -d "$WORKSPACE_PATH/$APT_DIRECTORY" ]
+      if [ ! -d "$WORKSPACE_PATH/$PACKAGE_DIRECTORY" ]
       then
-        install -d -m 0755 "$WORKSPACE_PATH/$APT_DIRECTORY"
+        install -d -m 0755 "$WORKSPACE_PATH/$PACKAGE_DIRECTORY"
       fi
     done
 
+    for keyring in "$ROOT_PATH"/packages/dashmate/release-keys/*.gpg; do
+      [ -f "$keyring" ] || continue
+      install -m 0644 "$keyring" "$WORKSPACE_PATH/usr/lib/dashmate/release-keys/"
+    done
     install -m 0644 "$APT_SOURCES_PATH" "$WORKSPACE_PATH/$APT_SOURCES_TARGET"
     install -m 0644 "$APT_KEYRING_PATH" "$WORKSPACE_PATH/$APT_KEYRING_TARGET"
     install -m 0644 "$APT_PREFERENCES_PATH" "$WORKSPACE_PATH/$APT_PREFERENCES_TARGET"
     printf '/%s\n' "$APT_SOURCES_TARGET" "$APT_KEYRING_TARGET" "$APT_PREFERENCES_TARGET" \
       > "$WORKSPACE_PATH/DEBIAN/conffiles"
     chmod 0644 "$WORKSPACE_PATH/DEBIAN/conffiles"
+
+    install -m 0644 "$DEB_FILES/dashmate-auto-update@.timer" "$DEB_FILES/dashmate-auto-update@.service" \
+      "$WORKSPACE_PATH/$SYSTEMD_TARGET/"
+    install -m 0755 "$DEB_FILES/postinst" "$DEB_FILES/prerm" "$DEB_FILES/postrm" "$WORKSPACE_PATH/DEBIAN/"
 
     # oclif builds the payload as root, so restore that after extracting and rebuilding
     # it as the current user.
@@ -271,6 +303,11 @@ cd $ROOT_PATH/packages/dashmate || exit 1
 yarn pack --install-if-needed
 tar zxvf package.tgz -C .
 cd $ROOT_PATH/packages/dashmate/package || exit 1
+if [ "$COMMAND" = deb ]; then
+  cp "${DASHMATE_IMAGE_LOCK_DIR:?A verified release image lock is required for Debian packages}/image-lock.json" .
+  cp -R "$DASHMATE_IMAGE_LOCK_DIR/image-signatures" .
+  node --input-type=module -e 'import {loadImageLock} from "./src/update/images/lock.js"; if (loadImageLock().lock.flavor !== "deb") throw Error("Debian image lock required");'
+fi
 cp $ROOT_PATH/yarn.lock ./yarn.lock
 mkdir .yarn
 echo "nodeLinker: node-modules"  > .yarnrc.yml

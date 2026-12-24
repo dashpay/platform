@@ -19,6 +19,8 @@ import readSecretInput, { getReadableByOthersWarning } from '../util/readSecretI
 import isInteractiveSession from '../util/isInteractiveSession.js';
 import promptOrThrow from '../util/promptOrThrow.js';
 import renderConfigFlag from '../util/renderConfigFlag.js';
+import { getAutoUpdateActivation } from '../update/autoUpdateScheduler.js';
+import { AUTO_UPDATE_MODES } from '../update/autoUpdatePolicy.js';
 import validateIPv4 from '../listr/prompts/validators/validateIPv4.js';
 import { readCertificateFilePair } from '../listr/prompts/validators/validateCertificateFilePaths.js';
 import createPortValidators, { findPortCollision } from '../listr/prompts/validators/createPortValidators.js';
@@ -37,7 +39,7 @@ import {
 const PLATFORM_PRESETS = [PRESET_MAINNET, PRESET_TESTNET];
 
 // Flags that answer full setup's questions about the local network and Core.
-const FULL_SETUP_FLAGS = ['node-count', 'miner-interval', 'debug-logs', 'enable-tor'];
+const FULL_SETUP_FLAGS = ['node-count', 'miner-interval', 'debug-logs', 'enable-tor', 'auto-update'];
 
 // Flags that answer Platform-only setup's questions.
 const PLATFORM_SETUP_FLAGS = [
@@ -70,6 +72,10 @@ export default class SetupCommand extends BaseCommand {
     'debug-logs': Flags.boolean({ char: 'd', description: 'enable debug logs', allowNo: true }),
     'node-count': Flags.integer({ char: 'c', description: 'number of nodes to setup' }),
     'miner-interval': Flags.string({ char: 'm', description: 'interval between blocks' }),
+    'auto-update': Flags.string({
+      description: 'automatic update policy for a mainnet or testnet preset',
+      options: AUTO_UPDATE_MODES,
+    }),
     'enable-tor': Flags.boolean({ description: 'run a Tor sidecar so Core reaches onion peers and publishes an onion service (default: enabled)', allowNo: true }),
 
     platform: Flags.boolean({
@@ -165,6 +171,7 @@ export default class SetupCommand extends BaseCommand {
       setupLocalPresetTask,
       setupRegularPresetTask,
       defaultConfigs,
+      homeDir,
     });
   }
 
@@ -181,6 +188,7 @@ export default class SetupCommand extends BaseCommand {
       'debug-logs': debugLogs,
       'miner-interval': minerInterval,
       'enable-tor': enableTor,
+      'auto-update': autoUpdateMode,
       verbose: isVerbose,
     },
     {
@@ -188,11 +196,18 @@ export default class SetupCommand extends BaseCommand {
       setupLocalPresetTask,
       setupRegularPresetTask,
       defaultConfigs,
+      homeDir,
     },
   ) {
+    if (preset === PRESET_LOCAL && autoUpdateMode !== undefined) {
+      throw new Error('--auto-update is unavailable for the local preset.');
+    }
     if (nodeCount !== null && (nodeCount < 3)) {
       throw new Error('node-count flag should be not less than 3');
     }
+    const activation = autoUpdateMode !== undefined && autoUpdateMode !== 'off'
+      ? await getAutoUpdateActivation(homeDir) : undefined;
+    let invalidPresetFlag;
 
     const tasks = new Listr(
       [
@@ -213,6 +228,11 @@ export default class SetupCommand extends BaseCommand {
                   initial: PRESET_MAINNET,
                 },
               ]);
+            }
+
+            if (ctx.preset === PRESET_LOCAL && autoUpdateMode !== undefined) {
+              invalidPresetFlag = new Error('--auto-update is unavailable for the local preset.');
+              throw invalidPresetFlag;
             }
 
             let isAlreadyConfigured;
@@ -245,12 +265,20 @@ export default class SetupCommand extends BaseCommand {
           },
         },
         {
-          task: (ctx) => {
+          task: async (ctx) => {
             if (ctx.preset === PRESET_LOCAL) {
               return setupLocalPresetTask();
             }
 
-            return setupRegularPresetTask();
+            let scheduler = activation;
+            if (autoUpdateMode === undefined) {
+              try {
+                scheduler = await getAutoUpdateActivation(homeDir);
+              } catch {
+                // The prompt is available only for installations we can schedule.
+              }
+            }
+            return setupRegularPresetTask({ autoUpdateMode, activation: scheduler });
           },
         },
       ],
@@ -296,6 +324,9 @@ I will assist you with setting up a Dash node on mainnet or testnet. I can also 
         interactive: true,
       });
     } catch (e) {
+      if (e === invalidPresetFlag) {
+        throw e;
+      }
       throw new MuteOneLineError(e);
     }
   }

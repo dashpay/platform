@@ -171,3 +171,9 @@ release-scripts:
   - packages/dashmate/package.json
   - scripts/pack_dashmate.sh
   - scripts/release/**
+  - packages/dashmate/src/update/release/**
+  - packages/dashmate/src/update/installVerifiedPackage.js
+  - packages/dashmate/release-keys/**
+  - packages/dashmate/src/update/images/**
+  - packages/dashmate/image-lock.json
+  - packages/dashmate/image-keys/**

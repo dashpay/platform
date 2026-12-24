@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "flavor": "npm",
+  "images": {
+    "core_insight_ui": {
+      "ref": "dashpay/insight:4.0.11",
+      "digest": "sha256:3bd5c6c3953289f32c6d1b4631881e693545de07a986fb79ffcee290c23c04c1",
+      "stock": [
+        "dashpay/insight:latest"
+      ]
+    },
+    "core_insight": {
+      "ref": "dashpay/insight-api:4.0.10",
+      "digest": "sha256:0448c26dc16ec390e2e0d5a13e46046ff32530b740ed605f6f842eabf608e332",
+      "stock": [
+        "dashpay/insight-api:latest"
+      ]
+    },
+    "quorum_list": {
+      "ref": "dashpay/quorum-list-server:0.8.0",
+      "digest": "sha256:c72ad435fddeb022d81686ec7ac1e977398b8544f4d76483ed2889d854240ef0",
+      "stock": [
+        "dashpay/quorum-list-server:latest"
+      ]
+    },
+    "drive_tenderdash": {
+      "ref": "dashpay/tenderdash:2.0.0",
+      "digest": "sha256:702848f38ac47bf02dced560c747cbabf617f2e9cf7760f758996105fb961b05",
+      "stock": [
+        "dashpay/tenderdash:2.0"
+      ]
+    },
+    "gateway": {
+      "ref": "dashpay/envoy:1.39.0-impr.1",
+      "digest": "sha256:0c47d0223e65c15127a6a0dbab59497bae9552c3498b8ac09f2728cfb787bb11",
+      "stock": []
+    },
+    "core_tor": {
+      "ref": "osminogin/tor-simple:0.4.9.11",
+      "digest": "sha256:7aef2e7d957e2236d5fac7fca8e67c15fe65e6349eb90099da1cdc26bc4caa69",
+      "stock": [
+        "osminogin/tor-simple:0.4.9.11@sha256:7aef2e7d957e2236d5fac7fca8e67c15fe65e6349eb90099da1cdc26bc4caa69"
+      ]
+    },
+    "gateway_rate_limiter": {
+      "ref": "envoyproxy/ratelimit:3fcc3609",
+      "digest": "sha256:fd1512c311a10939b7d1cba9e6da3e66f9fdf77ca771ac6c7d72b656629a055c",
+      "stock": []
+    },
+    "gateway_rate_limiter_metrics": {
+      "ref": "prom/statsd-exporter:v0.26.1",
+      "digest": "sha256:065c4d566c4ca1f0dacdc4247c2446a2c5514d7c222972445c60d1c08482b005",
+      "stock": []
+    },
+    "gateway_rate_limiter_redis": {
+      "ref": "redis:8.12.2-alpine3.23",
+      "digest": "sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2",
+      "stock": [
+        "redis:alpine"
+      ]
+    },
+    "lego": {
+      "ref": "goacme/lego:v4.31.0",
+      "digest": "sha256:9b1cac84ffee7c9117cad9b18bf2a3e527a4eea0e439f852f56f63b351c8cb7b",
+      "stock": []
+    },
+    "utility": {
+      "ref": "alpine:3.25.0",
+      "digest": "sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc",
+      "stock": [
+        "alpine"
+      ]
+    },
+    "core": {
+      "minimum": "24.0.6"
+    }
+  }
+}

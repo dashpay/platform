@@ -1,3 +1,4 @@
+import { replicaImageState } from '../../update/pinnedImage.js';
 import ContainerIsNotPresentError from '../../docker/errors/ContainerIsNotPresentError.js';
 import { DockerStatusEnum } from '../enums/dockerStatus.js';
 /**
@@ -14,21 +15,27 @@ export default function getServicesScopeFactory(dockerCompose, getServiceList) {
    * @returns {Promise<Object>}
    */
   async function getServicesScope(config) {
-    const services = getServiceList(config);
+    const state = dockerCompose.imageState?.(config);
+    const services = getServiceList(config, { pins: state?.pins });
 
+    const counts = state && Object.keys(state.pins).length
+      ? await dockerCompose.getServiceReplicas(config).catch(() => ({})) : {};
     const scope = {};
 
     for (const { name, title, image } of services) {
       let containerId;
       let status;
+      let replicas = [];
 
       try {
+        replicas = await dockerCompose.inspectServiceReplicas(config, name);
+        const [info] = replicas;
         ({
           Id: containerId,
           State: {
             Status: status,
           },
-        } = await dockerCompose.inspectService(config, name));
+        } = info);
 
         scope[name] = {
           title,
@@ -52,6 +59,21 @@ export default function getServicesScopeFactory(dockerCompose, getServiceList) {
           image,
           status,
         };
+      }
+      if (state) {
+        const pin = state.pins[name];
+        const floor = pin?.version ? state.floors[`${pin.repository}:${pin.version.split('-')[1]?.split('.')[0] ?? 'final'}`] : null;
+        const observed = replicaImageState(replicas, pin, counts[name]);
+        Object.assign(scope[name], {
+          authority: pin?.authority ?? 'unknown',
+          digest: pin?.digest ?? null,
+          floor: floor ?? null,
+          preparedImageId: pin?.imageId ?? null,
+          runningImageId: observed.runningImageIds[0] ?? null,
+          ...observed,
+          note: pin?.note ?? null,
+          allowUnverifiedUnneeded: pin?.allowUnverifiedUnneeded ?? false,
+        });
       }
     }
 
