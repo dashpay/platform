@@ -226,12 +226,29 @@ impl TempPlatform<MockCoreRPCLike> {
 
     /// Sets Platform to genesis state.
     pub fn set_genesis_state(self) -> Self {
+        self.initialize_genesis(Default::default(), 1)
+    }
+
+    /// Sets Platform to genesis state with information that came at activation.
+    pub fn set_genesis_state_with_activation_info(
+        self,
+        genesis_time: TimestampMillis,
+        start_core_block_height: CoreBlockHeight,
+    ) -> Self {
+        self.initialize_genesis(genesis_time, start_core_block_height)
+    }
+
+    fn initialize_genesis(
+        self,
+        genesis_time: TimestampMillis,
+        start_core_block_height: CoreBlockHeight,
+    ) -> Self {
         let platform_state = self.platform.state.load();
         let version = platform_state
             .current_platform_version()
             .expect("valid test version");
         self.platform
-            .create_genesis_state(1, Default::default(), None, version)
+            .create_genesis_state(start_core_block_height, genesis_time, None, version)
             .expect("should create root tree successfully");
         // This fixture bypasses InitChain, which installs the active snapshot.
         if version.consensus.segregated_witness_active {
@@ -246,28 +263,6 @@ impl TempPlatform<MockCoreRPCLike> {
                 .value
                 .expect("commit genesis consensus parameters");
         }
-        self
-    }
-
-    /// Sets Platform to genesis state with information that came at activation.
-    pub fn set_genesis_state_with_activation_info(
-        self,
-        genesis_time: TimestampMillis,
-        start_core_block_height: CoreBlockHeight,
-    ) -> Self {
-        let platform_state = self.platform.state.load();
-        let platform_version =
-            PlatformVersion::get(platform_state.current_protocol_version_in_consensus())
-                .expect("expected to get platform version");
-        self.platform
-            .create_genesis_state(
-                start_core_block_height,
-                genesis_time,
-                None,
-                platform_version,
-            )
-            .expect("should create root tree successfully");
-
         self
     }
 
