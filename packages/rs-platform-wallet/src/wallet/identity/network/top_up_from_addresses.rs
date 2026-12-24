@@ -372,14 +372,8 @@ impl IdentityWallet {
                 }
             })?;
 
-        self.sign_top_up(
-            &identity,
-            identity.balance(),
-            inputs,
-            address_signer,
-            settings,
-        )
-        .await
+        self.sign_top_up(identity, inputs, address_signer, settings)
+            .await
     }
 
     fn removed(&self) -> PlatformWalletError {
@@ -415,8 +409,7 @@ impl IdentityWallet {
 
     async fn sign_top_up<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
-        identity: &Identity,
-        balance_before: Credits,
+        identity: Identity,
         inputs: BTreeMap<PlatformAddress, Credits>,
         address_signer: &S,
         settings: Option<PutSettings>,
@@ -434,10 +427,63 @@ impl IdentityWallet {
                 Ok((address, (next, credits)))
             })
             .collect::<Result<BTreeMap<_, _>, PlatformWalletError>>()?;
-        let submitted: BTreeMap<PlatformAddress, AddressNonce> = inputs
-            .iter()
-            .map(|(address, (nonce, _))| (*address, *nonce))
-            .collect();
+        let intent = AddressTopUp {
+            identity_id: identity.id(),
+            balance_before: identity.balance(),
+            submitted: inputs
+                .iter()
+                .map(|(address, (nonce, _))| (*address, *nonce))
+                .collect(),
+        };
+        let reservation = self.reserve_top_up(&intent, None).await?;
+        let user_fee_increase = settings
+            .as_ref()
+            .and_then(|settings| settings.user_fee_increase)
+            .unwrap_or_default();
+        let version = self.core.sdk.version();
+        let legacy = LegacyTopUp {
+            identity,
+            inputs,
+            user_fee_increase,
+        };
+        let (raw, fallback) = if split_top_up(legacy.inputs.keys(), version) {
+            let choices = legacy
+                .inputs
+                .keys()
+                .map(|address| (*address, AddressInput::P2pkh(())))
+                .collect();
+            let unsigned = unsigned_split_top_up(
+                intent.identity_id,
+                legacy.inputs.clone(),
+                user_fee_increase,
+                version,
+            )?;
+            let signed = unsigned
+                .sign_address_inputs_external_split(&choices, address_signer, version)
+                .await
+                .and_then(|signed| signed.into_transition())
+                .map_err(|e| top_up_error(e.into()))?;
+            ensure_valid_state_transition_structure(&signed, version)
+                .map_err(|e| top_up_error(e.into()))?;
+            (split_pair(&signed, version)?, Some(legacy))
+        } else {
+            (legacy.sign(address_signer, version).await?, None)
+        };
+        Ok(SignedTopUp {
+            intent,
+            raw,
+            fallback,
+            version,
+            settings,
+            reservation,
+        })
+    }
+
+    async fn reserve_top_up(
+        &self,
+        intent: &AddressTopUp,
+        refused: Option<OperationId>,
+    ) -> WalletResult<Reservation> {
         // Recorded before the host is asked to sign: from here until the record is closed, a
         // second top-up of this identity and any other spend from these addresses are refused,
         // so no second transition is signed with the nonces this one takes. Dropped unsent (the
@@ -456,72 +502,28 @@ impl IdentityWallet {
                     .await
                     .map_err(|_| self.removed())?;
             }
+            // Withdrawal also checks for a concurrent rebroadcast. Only the
+            // winner of the next reservation may ask for a legacy signature.
+            if let Some(id) = refused {
+                self.core.outbox.store().withdraw(id).map_err(|error| {
+                    unconfirmed(format!(
+                        "could not withdraw the refused split top-up: {error}"
+                    ))
+                })?;
+            }
             self.core.outbox.reserve(
                 self.core.wallet_id,
-                OperationKind::IdentityTopUpFromAddresses(AddressTopUp {
-                    identity_id: identity.id(),
-                    balance_before,
-                    submitted: submitted.clone(),
-                }),
-                top_up_intent_key(&identity.id()),
-                submitted
+                OperationKind::IdentityTopUpFromAddresses(intent.clone()),
+                top_up_intent_key(&intent.identity_id),
+                intent
+                    .submitted
                     .keys()
                     .map(|address| Gate::PlatformAddress(*address))
                     .collect(),
             )?
         };
         self.core.outbox.reached(Stage::Reserved);
-        let user_fee_increase = settings
-            .as_ref()
-            .and_then(|settings| settings.user_fee_increase)
-            .unwrap_or_default();
-        let version = self.core.sdk.version();
-        let split = split_top_up(inputs.keys(), version);
-        let state_transition = if split {
-            let choices = inputs
-                .keys()
-                .map(|address| (*address, AddressInput::P2pkh(())))
-                .collect();
-            let unsigned =
-                unsigned_split_top_up(identity.id(), inputs, user_fee_increase, version)?;
-            unsigned
-                .sign_address_inputs_external_split(&choices, address_signer, version)
-                .await
-                .and_then(|signed| signed.into_transition())
-                .map_err(|e| top_up_error(e.into()))?
-        } else {
-            IdentityTopUpFromAddressesTransition::try_from_inputs_with_signer(
-                identity,
-                inputs,
-                address_signer,
-                user_fee_increase,
-                version,
-                None,
-            )
-            .await
-            .map_err(|e| top_up_error(e.into()))?
-        };
-        ensure_valid_state_transition_structure(&state_transition, version)
-            .map_err(|e| top_up_error(e.into()))?;
-        let raw = if split {
-            split_pair(&state_transition, version)?
-        } else {
-            RawStateTransition {
-                transaction: checked_broadcast_request(&state_transition, version)
-                    .map_err(top_up_error)?
-                    .state_transition,
-                witness: None,
-            }
-        };
-        Ok(SignedTopUp {
-            identity_id: identity.id(),
-            balance_before,
-            submitted,
-            raw,
-            version,
-            settings,
-            reservation,
-        })
+        Ok(reservation)
     }
 
     /// Send a signed top-up through the wallet's pending operations
@@ -530,28 +532,82 @@ impl IdentityWallet {
     /// The transition's exact bytes are stored, and its record marked dispatched, before the
     /// first dispatch; a store that cannot write either sends nothing, and nothing is sent for a
     /// removed wallet. The send takes the wallet generation's lifecycle gate itself, so the
-    /// caller must not hold it. Any outcome short of a confirmed one leaves the record open,
+    /// caller must not hold it. An uncertain outcome leaves the record open,
     /// holding the identity's top-up and the input addresses until the outcome is found
     /// ([`PlatformWallet::settle_earlier_operations`]).
-    pub(crate) async fn send_signed_top_up(
+    pub(crate) async fn send_signed_top_up<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
         wallet: &PlatformWallet,
         signed: SignedTopUp,
+        address_signer: &S,
     ) -> Result<ConfirmedTopUp, PlatformWalletError> {
         let SignedTopUp {
-            identity_id,
-            balance_before,
-            submitted,
-            raw,
+            intent,
+            mut raw,
+            fallback,
             version,
             settings,
             reservation,
         } = signed;
+        let (mut operation, mut delivery) = self
+            .dispatch_top_up(wallet, reservation, &raw, settings, version)
+            .await?;
+        // Only an address-funded split submission carries a fallback. A
+        // replay or an ambiguous earlier dispatch rules out replacement.
+        if let (Some(legacy), BroadcastDelivery::MaybeDelivered(error)) = (fallback, &delivery) {
+            if error.is_witnesses_forbidden() {
+                let reservation = self.reserve_top_up(&intent, Some(operation)).await?;
+                raw = legacy
+                    .sign(address_signer, version)
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?;
+                (operation, delivery) = self
+                    .dispatch_top_up(wallet, reservation, &raw, settings, version)
+                    .await?;
+            }
+        }
+        let AddressTopUp {
+            identity_id,
+            balance_before,
+            submitted,
+        } = intent;
+        let (address_infos, new_balance, metadata) =
+            settle_top_up(&submitted, balance_before, delivery, || async {
+                let wait = self
+                    .core
+                    .sdk
+                    .wait_for_raw_outcome_in_version(
+                        &raw,
+                        StateTransitionProofGuarantee::AffectedState,
+                        settings,
+                        version,
+                    )
+                    .await?;
+                proved_top_up(identity_id, &submitted, wait.outcome.result())
+                    .map(|(infos, balance)| (infos, balance, wait.metadata))
+            })
+            .await?;
+        Ok(ConfirmedTopUp {
+            address_infos,
+            new_balance,
+            metadata,
+            operation,
+        })
+    }
+
+    async fn dispatch_top_up(
+        &self,
+        wallet: &PlatformWallet,
+        reservation: Reservation,
+        raw: &RawStateTransition,
+        settings: Option<PutSettings>,
+        version: &PlatformVersion,
+    ) -> WalletResult<(OperationId, BroadcastDelivery)> {
         let operation = reservation.id();
         let sent = self
             .core
             .outbox
-            .send_recorded(&self.core.sdk, wallet, reservation, &raw, settings, version)
+            .send_recorded(&self.core.sdk, wallet, reservation, raw, settings, version)
             .await;
         let delivery = match sent {
             Ok(Sent { id, hash, delivery }) => {
@@ -589,28 +645,7 @@ impl IdentityWallet {
                 BroadcastDelivery::MaybeDelivered(dash_sdk::Error::Generic(error.to_string()))
             }
         };
-        let (address_infos, new_balance, metadata) =
-            settle_top_up(&submitted, balance_before, delivery, || async {
-                let wait = self
-                    .core
-                    .sdk
-                    .wait_for_raw_outcome_in_version(
-                        &raw,
-                        StateTransitionProofGuarantee::AffectedState,
-                        settings,
-                        version,
-                    )
-                    .await?;
-                proved_top_up(identity_id, &submitted, wait.outcome.result())
-                    .map(|(infos, balance)| (infos, balance, wait.metadata))
-            })
-            .await?;
-        Ok(ConfirmedTopUp {
-            address_infos,
-            new_balance,
-            metadata,
-            operation,
-        })
+        Ok((operation, delivery))
     }
 }
 
@@ -637,16 +672,47 @@ pub(crate) struct ConfirmedTopUp {
 /// [`IdentityWallet::send_signed_top_up`]. The split lets the composite sign (the host's signer may
 /// prompt) outside the wallet generation's lifecycle gate, which the send takes itself.
 pub(crate) struct SignedTopUp {
-    identity_id: Identifier,
-    /// Platform's balance of the identity read before signing, the baseline
-    /// the proof must show growth from ([`bind_to_submitted_nonces`]).
-    balance_before: Credits,
-    submitted: BTreeMap<PlatformAddress, AddressNonce>,
+    intent: AddressTopUp,
+    fallback: Option<LegacyTopUp>,
     raw: RawStateTransition,
     version: &'static PlatformVersion,
     settings: Option<PutSettings>,
     /// The top-up's pending operation, recorded and not yet dispatched.
     reservation: Reservation,
+}
+
+/// The original funding amounts and nonces, retained until split admission.
+struct LegacyTopUp {
+    identity: Identity,
+    inputs: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
+    user_fee_increase: UserFeeIncrease,
+}
+
+impl LegacyTopUp {
+    async fn sign<S: Signer<PlatformAddress> + Send + Sync>(
+        self,
+        address_signer: &S,
+        version: &PlatformVersion,
+    ) -> WalletResult<RawStateTransition> {
+        let signed = IdentityTopUpFromAddressesTransition::try_from_inputs_with_signer(
+            &self.identity,
+            self.inputs,
+            address_signer,
+            self.user_fee_increase,
+            version,
+            None,
+        )
+        .await
+        .map_err(|e| top_up_error(e.into()))?;
+        ensure_valid_state_transition_structure(&signed, version)
+            .map_err(|e| top_up_error(e.into()))?;
+        Ok(RawStateTransition {
+            transaction: checked_broadcast_request(&signed, version)
+                .map_err(top_up_error)?
+                .state_transition,
+            witness: None,
+        })
+    }
 }
 
 fn top_up_error(e: dash_sdk::Error) -> PlatformWalletError {

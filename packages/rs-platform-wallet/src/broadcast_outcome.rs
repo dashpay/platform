@@ -289,6 +289,13 @@ where
                 None => BroadcastDelivery::NeverDelivered(error),
             });
         }
+        // A later refusal cannot rule out delivery by an earlier dispatch.
+        // Preserve that uncertainty for callers considering a legacy signature.
+        if maybe_delivered.is_some() && error.is_witnesses_forbidden() {
+            return Ok(BroadcastDelivery::MaybeDelivered(
+                dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(error)),
+            ));
+        }
         if matches!(
             error.tenderdash_code(),
             Some(TenderdashErrorCode::TxMalformed | TenderdashErrorCode::WitnessesForbidden)

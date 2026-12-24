@@ -830,10 +830,9 @@ impl PlatformWallet {
     ///
     /// With segregated witnesses active, a top-up funded entirely by P2PKH inputs signs
     /// the split form. Other inputs use the legacy form because the signer supplies
-    /// their script or key details only when it signs. Retries preserve both fields
-    /// of the original submission and waits use the transaction ID in either form.
-    /// The outbox holds one signed attempt per dispatched operation, so the wallet
-    /// does not automatically re-sign a split top-up in legacy form on `WitnessesForbidden`.
+    /// their script or key details only when it signs. A definite `WitnessesForbidden`
+    /// refusal of the split form allows one legacy signature with the same inputs
+    /// and nonces. An uncertain delivery keeps the original bytes for reconciliation.
     ///
     /// The wallet keeps a record of a top-up from before it is signed until its outcome is in the
     /// wallet's state: the exact bytes that were broadcast, the identity, and the input addresses
@@ -1003,7 +1002,11 @@ impl PlatformWallet {
                         )
                         .await
                 },
-                async |signed| self.identity().send_signed_top_up(self, signed).await,
+                async |signed| {
+                    self.identity()
+                        .send_signed_top_up(self, signed, &address_signer)
+                        .await
+                },
             )
             .await;
         match topped_up {
@@ -1104,7 +1107,11 @@ impl PlatformWallet {
                 settings,
                 scope,
             ),
-            async |signed| self.identity().send_signed_top_up(self, signed).await,
+            async |signed| {
+                self.identity()
+                    .send_signed_top_up(self, signed, address_signer)
+                    .await
+            },
         )
         .await
     }
