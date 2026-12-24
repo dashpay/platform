@@ -242,6 +242,20 @@ impl PrivateContactPayment {
     }
 }
 
+/// The recipient of a shielded tip, staged with the saved record of the
+/// transfer that pays it ([`ShieldedStore::arm_tip_redrive`]): who pays it, for
+/// which normalized DPNS name, and the identity and address it pays. Built by
+/// the tip send only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TipStage {
+    /// The paying identity or account, as `tip_recipients::payer_key` keys it.
+    pub(crate) payer: Vec<u8>,
+    /// The normalized DPNS label of the name tipped.
+    pub(crate) label: String,
+    /// The identity id and the raw Orchard address the transfer pays.
+    pub(crate) recipient: ([u8; 32], [u8; 43]),
+}
+
 /// One private contact request payment the wallet may have broadcast, as the shielded store's
 /// private payment journal keeps it: the request it pays for, the commitment of the entry it
 /// appends and the nullifiers its spend consumes.
@@ -599,6 +613,24 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// relaunches.
     fn arm_redrive(&mut self, id: SubwalletId, redrive: PendingRedrive) -> Result<(), Self::Error>;
 
+    /// [`Self::arm_redrive`] for a shielded transfer paying the tip `tip`, whose recipient is
+    /// staged with the record in one write that is durable once this returns. The staged
+    /// recipient is confirmed only once the transfer's own transition is proven executed:
+    /// [`Self::clear_redrive`], in the record's delete, by the send that saw it execute, a scan
+    /// that read its own action, or a chain confirmation. It is dropped, leaving the confirmed one,
+    /// once the transfer is proven unable to execute: [`Self::retire_undelivered_spend`],
+    /// [`Self::clear_unexecuted_redrive`], and [`Self::clear_pending`] /
+    /// [`Self::clear_pending_reserved_by`] while none of its notes is seen spent. A delete that
+    /// proves neither ([`Self::mark_spent`]: another transition may have spent the note) leaves it
+    /// undecided, read as possibly paid once its record is gone. A store that cannot keep the
+    /// recipient with the record fails, and the tip is refused before it is broadcast.
+    fn arm_tip_redrive(
+        &mut self,
+        id: SubwalletId,
+        redrive: PendingRedrive,
+        tip: &TipStage,
+    ) -> Result<(), Self::Error>;
+
     /// [`Self::arm_redrive`] for a spend paying for the DashPay private contact request `payment`,
     /// which is kept with the record and dropped with it, and the private payment journal's record
     /// of each entry the spend appends (`entries`, each with the hash of the whole entry), which
@@ -694,12 +726,23 @@ pub trait ShieldedStore: Send + Sync + 'static {
         activity_id: &[u8; 32],
     ) -> Result<u32, Self::Error>;
 
-    /// Drop the redrive record keyed by `activity_id` — the spend resolved (landed, definitively
-    /// rejected, or released by the anchor-prune backstop). Implementations also drop the record
-    /// implicitly when [`Self::mark_spent`] or [`Self::clear_pending`] resolves one of its
-    /// nullifiers, since a transition lands or dies atomically for all of its nullifiers.
+    /// Drop the redrive record keyed by `activity_id`: the spend executed (it was seen on chain).
+    /// A tip recipient staged with it is confirmed in the same write
+    /// ([`Self::arm_tip_redrive`]). Implementations also drop the record implicitly when
+    /// [`Self::mark_spent`] or [`Self::clear_pending`] resolves one of its nullifiers, since a
+    /// transition lands or dies atomically for all of its nullifiers.
     fn clear_redrive(&mut self, id: SubwalletId, activity_id: &[u8; 32])
         -> Result<(), Self::Error>;
+
+    /// Drop the redrive record keyed by `activity_id` of a spend proven unable to execute (another
+    /// transition spent one of its notes). A tip recipient staged with it is dropped in the same
+    /// write, even when the record was already gone, leaving the confirmed one as it was
+    /// ([`Self::arm_tip_redrive`]).
+    fn clear_unexecuted_redrive(
+        &mut self,
+        id: SubwalletId,
+        activity_id: &[u8; 32],
+    ) -> Result<(), Self::Error>;
 
     /// Record an outgoing (sent) note recovered via OVK for `id`.
     fn record_outgoing_note(
@@ -1362,6 +1405,18 @@ impl ShieldedStore for InMemoryShieldedStore {
         Ok(())
     }
 
+    /// Keeps no tip recipients, so a tip is refused before it is broadcast.
+    fn arm_tip_redrive(
+        &mut self,
+        _id: SubwalletId,
+        _redrive: PendingRedrive,
+        _tip: &TipStage,
+    ) -> Result<(), Self::Error> {
+        Err(InMemoryStoreError(
+            "the in-memory store keeps no tip recipients".to_string(),
+        ))
+    }
+
     fn arm_private_contact_payment(
         &mut self,
         id: SubwalletId,
@@ -1535,6 +1590,14 @@ impl ShieldedStore for InMemoryShieldedStore {
             sw.clear_redrive(activity_id);
         }
         Ok(())
+    }
+
+    fn clear_unexecuted_redrive(
+        &mut self,
+        id: SubwalletId,
+        activity_id: &[u8; 32],
+    ) -> Result<(), Self::Error> {
+        self.clear_redrive(id, activity_id)
     }
 
     fn record_outgoing_note(

@@ -446,6 +446,7 @@ CF_EXTERN_C_BEGIN
 @class SubscribeToEventsRequest_DocumentFilter;
 @class SubscribeToEventsRequest_DocumentFilter_ActionMatch;
 @class SubscribeToEventsRequest_DocumentFilter_PriceClause;
+@class SubscribeToEventsRequest_IdentityFilter;
 @class SubscribeToEventsRequest_StateTransitionFilter;
 @class SubscribeToEventsRequest_SubscribeToEventsRequestV0;
 @class SubscribeToEventsResponse_SubscribeToEventsResponseV0;
@@ -1032,7 +1033,7 @@ BOOL GetGroupActionSignersRequest_ActionStatus_IsValidValue(int32_t value);
 
 #pragma mark - Enum SubscribeToEventsRequest_Role
 
-/** Which side of a transition a watched address must be on. */
+/** Which side of a transition a watched address or identity must be on. */
 typedef GPB_ENUM(SubscribeToEventsRequest_Role) {
   /**
    * Value used if any message's field encounters a value that is not defined
@@ -1040,16 +1041,17 @@ typedef GPB_ENUM(SubscribeToEventsRequest_Role) {
    * of the field.
    **/
   SubscribeToEventsRequest_Role_GPBUnrecognizedEnumeratorValue = kGPBUnrecognizedEnumeratorValue,
-  /** Either side. */
+  /** Either side. Addresses only. */
   SubscribeToEventsRequest_Role_Any = 0,
 
-  /** An address input the transition spends from. */
+  /** An address input the transition spends from. Addresses only. */
   SubscribeToEventsRequest_Role_Sender = 1,
 
   /**
    * An address the transition names as an output or change output. It is
    * credited what execution leaves for it, which can be nothing: a shield
    * from an asset lock names where its surplus goes and may leave none.
+   * An identity: see `IdentityFilter`.
    **/
   SubscribeToEventsRequest_Role_Recipient = 2,
 };
@@ -17556,17 +17558,62 @@ int32_t SubscribeToEventsRequest_AddressFilter_Role_RawValue(SubscribeToEventsRe
  **/
 void SetSubscribeToEventsRequest_AddressFilter_Role_RawValue(SubscribeToEventsRequest_AddressFilter *message, int32_t value);
 
+#pragma mark - SubscribeToEventsRequest_IdentityFilter
+
+typedef GPB_ENUM(SubscribeToEventsRequest_IdentityFilter_FieldNumber) {
+  SubscribeToEventsRequest_IdentityFilter_FieldNumber_IdentityIdsArray = 1,
+  SubscribeToEventsRequest_IdentityFilter_FieldNumber_Role = 2,
+};
+
+/**
+ * Transitions that credit one of these identities: exactly the closed list
+ * on `role` below.
+ **/
+GPB_FINAL @interface SubscribeToEventsRequest_IdentityFilter : GPBMessage
+
+/** 32-byte identity ids. */
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<NSData*> *identityIdsArray;
+/** The number of items in @c identityIdsArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger identityIdsArray_Count;
+
+/**
+ * Only RECIPIENT is served; other roles are refused.
+ * The recipient filter matches exactly these transitions:
+ * IdentityCreditTransfer (to recipient_id), IdentityTopUp,
+ * IdentityTopUpFromAddresses, IdentityTopUpFromShieldedPool (to their
+ * identity_id). Any other change to an identity's balance (for example
+ * moderator-pot payouts, storage refunds, sale proceeds paid to a seller or
+ * contract owner, an identity's starting balance) is not reported.
+ **/
+@property(nonatomic, readwrite) SubscribeToEventsRequest_Role role;
+
+@end
+
+/**
+ * Fetches the raw value of a @c SubscribeToEventsRequest_IdentityFilter's @c role property, even
+ * if the value was not defined by the enum at the time the code was generated.
+ **/
+int32_t SubscribeToEventsRequest_IdentityFilter_Role_RawValue(SubscribeToEventsRequest_IdentityFilter *message);
+/**
+ * Sets the raw value of an @c SubscribeToEventsRequest_IdentityFilter's @c role property, allowing
+ * it to be set to a value that was not defined by the enum at the time the code
+ * was generated.
+ **/
+void SetSubscribeToEventsRequest_IdentityFilter_Role_RawValue(SubscribeToEventsRequest_IdentityFilter *message, int32_t value);
+
 #pragma mark - SubscribeToEventsRequest_StateTransitionFilter
 
 typedef GPB_ENUM(SubscribeToEventsRequest_StateTransitionFilter_FieldNumber) {
   SubscribeToEventsRequest_StateTransitionFilter_FieldNumber_Documents = 1,
   SubscribeToEventsRequest_StateTransitionFilter_FieldNumber_Addresses = 2,
+  SubscribeToEventsRequest_StateTransitionFilter_FieldNumber_Identities = 3,
 };
 
 typedef GPB_ENUM(SubscribeToEventsRequest_StateTransitionFilter_Filter_OneOfCase) {
   SubscribeToEventsRequest_StateTransitionFilter_Filter_OneOfCase_GPBUnsetOneOfCase = 0,
   SubscribeToEventsRequest_StateTransitionFilter_Filter_OneOfCase_Documents = 1,
   SubscribeToEventsRequest_StateTransitionFilter_Filter_OneOfCase_Addresses = 2,
+  SubscribeToEventsRequest_StateTransitionFilter_Filter_OneOfCase_Identities = 3,
 };
 
 GPB_FINAL @interface SubscribeToEventsRequest_StateTransitionFilter : GPBMessage
@@ -17576,6 +17623,8 @@ GPB_FINAL @interface SubscribeToEventsRequest_StateTransitionFilter : GPBMessage
 @property(nonatomic, readwrite, strong, null_resettable) SubscribeToEventsRequest_DocumentFilter *documents;
 
 @property(nonatomic, readwrite, strong, null_resettable) SubscribeToEventsRequest_AddressFilter *addresses;
+
+@property(nonatomic, readwrite, strong, null_resettable) SubscribeToEventsRequest_IdentityFilter *identities;
 
 @end
 

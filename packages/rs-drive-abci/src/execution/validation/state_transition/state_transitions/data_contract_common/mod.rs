@@ -18,4 +18,4 @@ pub(in crate::execution) mod contract_structure_test_harness;
 /// Contract transitions carrying typed definitions (protocol version 16) through `check_tx` and
 /// block processing.
 #[cfg(test)]
-mod typed_definition_tests;
+pub(super) mod typed_definition_tests;

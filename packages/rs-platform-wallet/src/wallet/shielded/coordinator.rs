@@ -2518,6 +2518,17 @@ impl NetworkShieldedCoordinator {
         if current_cmxs != existing_cmxs {
             raced = true;
         }
+        // Tips whose saved spend a note seen spent deleted undecided. Their own
+        // outputs on chain, below, prove they executed.
+        let undecided_tips = store
+            .undecided_tip_spends(id.wallet_id)
+            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+        let undecided_tips_of = |entry_id: [u8; 32]| {
+            undecided_tips
+                .iter()
+                .filter(move |(_, activity_id)| *activity_id == entry_id)
+                .map(|(owner, _)| *owner)
+        };
         let confirmations = derived.confirmations;
         for entry in derived.new_entries {
             let overlapped: std::collections::BTreeSet<[u8; 32]> = entry
@@ -2547,6 +2558,7 @@ impl NetworkShieldedCoordinator {
                     (!redrive.nullifiers.is_empty() && redrive.activity_id == entry.id)
                         .then_some(owner)
                 })
+                .chain(undecided_tips_of(entry.id))
                 .collect();
             // The clear comes before the save, or the redrive is never
             // retired: a failed clear skips only this entry, for the next
@@ -2576,6 +2588,15 @@ impl NetworkShieldedCoordinator {
                         .any(|cmx| unretired_outputs.contains(cmx))
                 })
             {
+                unsaved = true;
+                continue;
+            }
+            // Whatever the row says already: a row confirmed another way must not
+            // leave its tip reading as possibly paid.
+            if let Err(e) = undecided_tips_of(entry_id)
+                .try_for_each(|owner| store.clear_redrive(owner, &entry_id))
+            {
+                tracing::warn!(error = %e, "Settling a confirmed tip's recipient failed; retried next pass");
                 unsaved = true;
                 continue;
             }

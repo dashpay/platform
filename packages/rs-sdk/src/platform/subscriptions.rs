@@ -2,8 +2,12 @@
 //!
 //! [`Sdk::subscribe_to_events`] opens `subscribeToEvents` streams and
 //! returns a [`StateTransitionSubscription`] yielding the transitions that match any of the
-//! filters, as the nodes evaluated them, block by block, plus checkpoints. Nodes serve the
-//! stream from protocol version 16; on a network not proven to run it, subscribing is refused.
+//! filters, as the nodes evaluated them, block by block, plus checkpoints. A filter selects
+//! document transitions on one data contract, transitions naming platform addresses, or
+//! credits to identities: exactly the closed list
+//! [`StateTransitionFilter::IdentityRecipients`] states, and no other change to an identity's
+//! balance. Nodes serve the stream from protocol version 16; on a network not proven to run
+//! it, subscribing is refused.
 //!
 //! A subscription reads from several sources at once, two by default
 //! ([`SubscriptionConfig::sources`]): each is a stream, resumed on its own. A source that opens

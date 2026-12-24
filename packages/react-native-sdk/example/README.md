@@ -158,7 +158,8 @@ module refuses the call (`args.expectedRecipient is required`). A list of number
 `["a"]` reaches the module, and otherwise numbers separated by commas: `0, 1`
 is `[0, 1]`. `sendShieldedTip`'s `source` is `{ kind: 'account', account }`
 from its account field, or `{ kind: 'identity', identityId }` with the
-session's `identityId`.
+session's `identityId`; `reviewShieldedTip` passes the same `source`, so pick
+the payer before the review.
 
 **Mnemonics.** Use disposable test mnemonics only, never one that holds real
 funds: this is a development app, and the phrase crosses the JavaScript
@@ -255,7 +256,7 @@ Every element a test drives has a stable `testID`, the same on iOS
 | A call | `<call>-button`, `<call>-status` (`idle`, `running`, `ok`, `error`), `<call>-output`; `<call>-reveal-button` for a call whose result is a secret |
 | A call's field | `<call>-<field>-input`, for example `createWallet-mnemonic-input` |
 | A call's choice | `<call>-<field>-<option>`, for example `openManager-network-mainnet` or `sendShieldedTip-sourceKind-identity` |
-| Events | `events-subscribe-button`, `events-unsubscribe-button`, `events-clear-button`, `events-status` (`subscriptions: <n>`), `events-count` (`received: <n>`), `events-output` |
+| Events | `events-subscribe-button`, `events-unsubscribe-button`, `events-clear-button`, `events-status` (`subscriptions: <n>`), `events-count` (`received: <n>`), `events-types` (`types: <type> <n>, ...`), `events-output` |
 
 `<call>` is the package's function name, such as `openManager`. Each call on
 a screen is an `Action` (`src/components/Action.tsx`), which gives it these
@@ -300,8 +301,7 @@ The package's pod compiles the Swift SDK sources and links
 `DashSDKFFI.xcframework`. Neither is in git: they go in
 `packages/react-native-sdk/ios/vendor/`, from this checkout.
 
-1. Build the xcframework (`packages/swift-sdk/BUILD_GUIDE_FOR_AI.md` has the
-   details):
+1. Build the xcframework (`packages/swift-sdk/README.md` has the details):
 
    ```bash
    cd packages/swift-sdk
@@ -364,7 +364,7 @@ repository (`mavenLocal()`, for the `org.dashj` group only, in
 `android/gradle.properties`, `5.2.0-local`.
 
 1. Build the Kotlin SDK's native library and publish the SDK under that
-   version (`packages/kotlin-sdk/BUILD_GUIDE_FOR_AI.md` has the details):
+   version (`packages/kotlin-sdk/README.md` has the details):
 
    ```bash
    cd packages/kotlin-sdk
@@ -528,4 +528,6 @@ dispatch can ask for the release profile. The Android profiles keep
 `panic = unwind`, so a debug assertion that fires fails its call instead of
 ending the app. The iOS job runs on the self-hosted macOS runner and builds
 the xcframework in the release profile: `dev-ios` aborts the app on a debug
-assertion.
+assertion. On a runner without CocoaPods it installs the versions pinned in
+`e2e/cocoapods/` with `e2e/install-cocoapods.sh`, which needs neither
+Homebrew nor administrator rights.

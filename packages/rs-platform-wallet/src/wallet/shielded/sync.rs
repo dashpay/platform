@@ -1,7 +1,7 @@
 //! Shielded note synchronization with scan-based spend detection.
 
 use crate::WalletResult;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dash_sdk::platform::shielded::notes_sync::types::ShieldedChunkBatch;
@@ -673,8 +673,9 @@ where
             .map_err(PlatformWalletError::shielded_store)?;
     }
 
-    let spent_elsewhere =
-        spends_spent_elsewhere(&saved_spend_inputs(&*store, subwallets), &scanned_actions);
+    let saved_inputs = saved_spend_inputs(&*store, subwallets);
+    let spent_elsewhere = spends_spent_elsewhere(&saved_inputs, &scanned_actions);
+    let executed = spends_executed(&saved_inputs, &scanned_actions);
 
     let mut per_subwallet_new_notes: BTreeMap<SubwalletId, usize> = BTreeMap::new();
     let mut received_memos: BTreeMap<SubwalletId, BTreeMap<[u8; 32], Vec<u8>>> = BTreeMap::new();
@@ -762,6 +763,8 @@ where
         );
     }
 
+    // Before the notes' spend, which would delete these records undecided.
+    clear_executed_spends(&mut *store, &executed);
     let subwallet_ids: Vec<SubwalletId> = subwallets.iter().map(|(id, _)| *id).collect();
     let newly_spent_per_subwallet = apply_scanned_nullifier_spends(
         &mut *store,
@@ -955,6 +958,47 @@ fn spends_spent_elsewhere(
     spent_elsewhere
 }
 
+/// The saved spends whose own transition a pass read executing: an action
+/// spending one of their notes with the output commitment their own
+/// transition gives it. Seeing a note spent alone proves nothing about which
+/// transition spent it.
+fn spends_executed(
+    saved_inputs: &BTreeMap<[u8; 32], Vec<SavedSpendInput>>,
+    scanned_actions: &[ScannedAction],
+) -> BTreeSet<(SubwalletId, [u8; 32])> {
+    scanned_actions
+        .iter()
+        .filter_map(|action| Some((action, saved_inputs.get(&action.nullifier)?)))
+        .flat_map(|(action, inputs)| {
+            inputs
+                .iter()
+                .filter(move |input| input.cmx == action.cmx)
+                .map(|input| (input.id, input.record.activity_id))
+        })
+        .collect()
+}
+
+/// Resolve each saved spend whose own transition executed
+/// ([`spends_executed`]) as executed, before its notes are marked spent: its
+/// record is deleted and a tip staged with it confirmed in one write
+/// ([`ShieldedStore::clear_redrive`]). The notes' spend would delete the
+/// record without deciding the tip. A failure is logged: the notes' spend
+/// then deletes the record, and the tip reads as possibly paid.
+fn clear_executed_spends<S: ShieldedStore>(
+    store: &mut S,
+    executed: &BTreeSet<(SubwalletId, [u8; 32])>,
+) {
+    for (id, activity_id) in executed {
+        if let Err(e) = store.clear_redrive(*id, activity_id) {
+            warn!(
+                activity_id = %hex::encode(activity_id),
+                error = %e,
+                "a spend seen executed was not resolved with its tip; the tip reads as possibly paid"
+            );
+        }
+    }
+}
+
 fn saved_spend_inputs<S: ShieldedStore>(
     store: &S,
     subwallets: &[(SubwalletId, AccountViewingKeys)],
@@ -1014,7 +1058,7 @@ fn fail_spends_spent_elsewhere<S: ShieldedStore>(
     changeset: &mut ShieldedChangeSet,
 ) {
     for ((id, activity_id), spend) in spent_elsewhere {
-        if let Err(e) = store.clear_redrive(*id, activity_id) {
+        if let Err(e) = store.clear_unexecuted_redrive(*id, activity_id) {
             warn!(
                 activity_id = %hex::encode(activity_id),
                 error = %e,

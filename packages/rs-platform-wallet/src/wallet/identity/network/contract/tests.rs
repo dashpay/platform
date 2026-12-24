@@ -1,9 +1,9 @@
-use super::super::signing_key::tests::{
+use super::*;
+use crate::test_support::prelude::*;
+use crate::test_support::signing::{
     assert_sent_once_with_the_next_key, available, wallet_and_signer_disabling_key_2,
     wallet_with_signing_keys_on, MismatchedStoredKeys,
 };
-use super::*;
-use crate::test_support::prelude::*;
 use crate::PaymentDelivery;
 use dash_sdk::query_types::IdentityNonceFetcher;
 use dpp::block::block_info::BlockInfo;

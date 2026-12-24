@@ -11,14 +11,15 @@ use super::v6::DPP_VALIDATION_VERSIONS_V6;
 /// A type still held as its schema, one of a contract stored before protocol version 16, is
 /// judged by v2 as it was.
 ///
-/// v4 document-type update validation is v3, then document permissions: a type's parsed
-/// rules, with the shared roles they name, are frozen, and an update requires of a document only
-/// what those rules cover. v3 config update validation freezes the
+/// v4 document-type update validation checks new requirements against moderator field
+/// changes and immutable properties on every type after v3. A type's parsed permissions
+/// and the shared roles they name are frozen and must cover new requirements.
+/// v3 config update validation freezes the
 /// shared roles of config V3, and refuses an update sending a config of a lower version than
 /// the stored one.
 pub const DPP_VALIDATION_VERSIONS_V7: DPPValidationVersions = DPPValidationVersions {
     document_type: DocumentTypeValidationVersions {
-        validate_update: 4, // v3, then a type's permissions are frozen and cover what it requires
+        validate_update: 4, // v3, then stored document and permission checks
         ..DPP_VALIDATION_VERSIONS_V6.document_type
     },
     data_contract: DataContractValidationVersions {

@@ -417,7 +417,7 @@ unsafe fn free_parsed_data_contract(contract: &mut ParsedDataContractFFI) {
 
 /// Copies a summary into the C struct. Everything allocated is owned by the
 /// result on success; on failure nothing is left allocated.
-fn project_parsed_state_transition(
+pub(crate) fn project_parsed_state_transition(
     summary: StateTransitionSummary,
 ) -> Result<ParsedStateTransitionFFI, PlatformWalletFFIResult> {
     // Kept as owned `CString`s until nothing below can fail, so an error

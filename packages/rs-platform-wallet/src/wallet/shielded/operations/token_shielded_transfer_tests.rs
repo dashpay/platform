@@ -356,6 +356,7 @@ async fn transfer_with_outcome(
         &placeholder_transfer(),
         TOKEN_SHIELDED_TRANSFER_OPERATION,
         None,
+        None,
         || Ok(()),
         move || std::future::ready(outcome),
     )
