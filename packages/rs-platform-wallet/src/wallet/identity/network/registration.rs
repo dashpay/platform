@@ -31,6 +31,7 @@ use crate::wallet::asset_lock::orchestration::{
     out_point_from_proof, FundingResolution, ResolvedFunding,
 };
 use crate::wallet::asset_lock::sync::tracking::not_an_unbound_top_up;
+use crate::wallet::asset_lock::unfinished::LockReconciliation;
 use crate::wallet::asset_lock::{min_top_up_duffs, AssetLockBuiltObserver, AssetLockFunding};
 use crate::wallet::identity::network::key_admission::refuse_keys_the_network_refuses_now;
 use crate::wallet::identity::network::new_identity_keys::{
@@ -71,7 +72,14 @@ impl IdentityWallet {
     ///    derives at `identity_index` for its key id and type
     ///    ([`PlatformWalletError::IdentityKeysNotDerivedAtSlot`], the lock held).
     ///    A resume reads the seed through `key_seed` for that check, before
-    ///    submitting, and is refused without one.
+    ///    submitting, and is refused without one. Between the slot check and
+    ///    the key check the lock is reconciled with what Platform proves about
+    ///    it: when an earlier attempt already registered the identity, that
+    ///    identity is taken into the wallet and returned, with nothing signed or
+    ///    sent (its keys are the ones registered then, not `keys_map`), and a
+    ///    lock used up otherwise is
+    ///    [`PlatformWalletError::AssetLockAlreadyConsumed`]. A read that fails,
+    ///    or that the network does not serve, changes nothing.
     /// 2. Resolve the [`AssetLockFunding`] to an asset-lock proof +
     ///    derivation path.
     /// 3. Switch to a ChainLock proof first if its estimate fits the lock
@@ -218,6 +226,27 @@ impl IdentityWallet {
                         *consume_invitation_voucher,
                     )
                     .await?;
+                // An earlier attempt may have registered the identity with the write of it lost
+                // here: then it is taken in, and nothing is signed or sent.
+                match Box::pin(self.reconcile_unfinished_lock(out_point, key_seed)).await {
+                    Ok(LockReconciliation::Consumed {
+                        identity: Some(identity),
+                    }) => return Ok(identity),
+                    Ok(LockReconciliation::Consumed { identity: None }) => {
+                        return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point))
+                    }
+                    Ok(
+                        LockReconciliation::Unconsumed
+                        | LockReconciliation::ReadFailed
+                        | LockReconciliation::NotServed,
+                    ) => {}
+                    Err(error) => {
+                        return Err(self
+                            .asset_locks
+                            .funded_lock_error(error, Some(*out_point))
+                            .await)
+                    }
+                }
                 match self
                     .refuse_keys_not_derived_at_slot(
                         key_seed,

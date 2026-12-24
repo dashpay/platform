@@ -31,6 +31,7 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::error::{is_asset_lock_already_consumed, sdk_payment_delivery, PlatformWalletError};
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::asset_lock::sync::tracking::TrackedResumeMetadata;
+use crate::wallet::asset_lock::unfinished::LockReconciliation;
 use crate::wallet::asset_lock::AssetLockOperationContext;
 use crate::PaymentDelivery;
 
@@ -1176,6 +1177,22 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         current.identity_index,
                     )
                 };
+                // Platform may have used the lock with the write of it lost here.
+                if matches!(
+                    funding_type,
+                    AssetLockFundingType::IdentityTopUp
+                        | AssetLockFundingType::IdentityTopUpNotBound
+                ) {
+                    match Box::pin(self.reconcile_with_outpoint(&out_point)).await? {
+                        LockReconciliation::Consumed { .. } => {
+                            return Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point))
+                        }
+                        // Nothing says it is used: the resume decides, as Platform does.
+                        LockReconciliation::Unconsumed
+                        | LockReconciliation::ReadFailed
+                        | LockReconciliation::NotServed => {}
+                    }
+                }
                 on_out_point(out_point);
                 // 300s is a window for the record or a mined-height lookup to
                 // prove the lock, not a finality timeout: on expiry the caller
