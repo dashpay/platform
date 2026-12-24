@@ -54,6 +54,49 @@ mod read_total_balance;
 #[cfg(feature = "server")]
 mod notes_count;
 
+/// The layout of a note stored in a shielded pool
+#[cfg(feature = "server")]
+mod stored_note;
+
+/// Read the most recent anchor recorded for a shielded pool
+#[cfg(feature = "server")]
+mod read_latest_recorded_anchor;
+
+/// Read the anchors a shielded pool keeps
+#[cfg(feature = "server")]
+mod read_anchors;
+
+/// Read a page of the notes of a shielded pool
+#[cfg(feature = "server")]
+mod read_encrypted_notes;
+
+/// Prove the number of notes of a shielded pool
+#[cfg(feature = "server")]
+mod prove_notes_count;
+
+/// Prove the total balance of a shielded pool
+#[cfg(feature = "server")]
+mod prove_pool_state;
+
+/// Prove nullifiers spent or unspent in a shielded pool
+#[cfg(feature = "server")]
+mod prove_nullifiers;
+
+/// Prove the anchors a shielded pool keeps
+#[cfg(feature = "server")]
+mod prove_anchors;
+
+/// Prove the most recent anchor recorded for a shielded pool
+#[cfg(feature = "server")]
+mod prove_latest_recorded_anchor;
+
+/// Prove a page of the notes of a shielded pool
+#[cfg(feature = "server")]
+mod prove_encrypted_notes;
+
+#[cfg(all(test, feature = "server"))]
+mod test_pools;
+
 #[cfg(test)]
 mod tests {
     use crate::fees::op::LowLevelDriveOperation;

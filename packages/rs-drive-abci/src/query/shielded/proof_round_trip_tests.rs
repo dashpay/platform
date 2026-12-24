@@ -54,7 +54,7 @@ use std::sync::Arc;
 const TOKEN_ID: [u8; 32] = [3; 32];
 
 /// A shielded pool as a request names it: the credit pool, or a token's.
-type Pool = Option<[u8; 32]>;
+pub(super) type Pool = Option<[u8; 32]>;
 
 /// The pools a protocol version has.
 fn pools_at(platform_version: &PlatformVersion) -> Vec<Pool> {
@@ -69,10 +69,10 @@ fn pools_at(platform_version: &PlatformVersion) -> Vec<Pool> {
 }
 
 /// A platform at one protocol version, its token's pool created where the version has them.
-struct Fixture {
-    platform: TempPlatform<MockCoreRPCLike>,
-    state: Arc<PlatformState>,
-    platform_version: &'static PlatformVersion,
+pub(super) struct Fixture {
+    pub(super) platform: TempPlatform<MockCoreRPCLike>,
+    pub(super) state: Arc<PlatformState>,
+    pub(super) platform_version: &'static PlatformVersion,
 }
 
 impl Fixture {
@@ -105,18 +105,18 @@ impl Fixture {
     }
 
     /// One fixture for each protocol version that has a shielded pool.
-    fn at_every_version_with_a_pool() -> impl Iterator<Item = Self> {
+    pub(super) fn at_every_version_with_a_pool() -> impl Iterator<Item = Self> {
         PLATFORM_VERSIONS
             .iter()
             .filter(|platform_version| !pools_at(platform_version).is_empty())
             .map(Self::new)
     }
 
-    fn pools(&self) -> Vec<Pool> {
+    pub(super) fn pools(&self) -> Vec<Pool> {
         pools_at(self.platform_version)
     }
 
-    fn apply(&self, operations: Vec<LowLevelDriveOperation>) {
+    pub(super) fn apply(&self, operations: Vec<LowLevelDriveOperation>) {
         self.platform
             .drive
             .apply_batch_low_level_drive_operations(
@@ -129,7 +129,7 @@ impl Fixture {
             .expect("expected the operations to apply");
     }
 
-    fn spend(&self, pool: Pool, nullifiers: &[[u8; 32]]) {
+    pub(super) fn spend(&self, pool: Pool, nullifiers: &[[u8; 32]]) {
         self.apply(
             match pool {
                 None => self
@@ -145,7 +145,7 @@ impl Fixture {
     }
 
     /// Appends a note whose fields and ciphertext all carry `tag`.
-    fn append_note(&self, pool: Pool, tag: u8) {
+    pub(super) fn append_note(&self, pool: Pool, tag: u8) {
         let field = |field: u8| {
             let mut bytes = [0; 32];
             bytes[..2].copy_from_slice(&[tag, field]);
@@ -200,7 +200,7 @@ impl Fixture {
         ))
     }
 
-    fn describe(&self, pool: Pool) -> String {
+    pub(super) fn describe(&self, pool: Pool) -> String {
         format!(
             "protocol version {}, {}",
             self.platform_version.protocol_version,
@@ -214,7 +214,7 @@ impl Fixture {
 }
 
 /// The `token_id` a request names `pool` by.
-fn requested(pool: Pool) -> Option<Vec<u8>> {
+pub(super) fn requested(pool: Pool) -> Option<Vec<u8>> {
     pool.map(|token_id| token_id.to_vec())
 }
 

@@ -14,12 +14,8 @@ use dpp::core_subsidy::epoch_core_reward_credits_for_distribution::epoch_core_re
 use dpp::core_subsidy::NetworkCoreSubsidy;
 use dpp::validation::ValidationResult;
 use dpp::version::PlatformVersion;
-use drive::drive::balances::{
-    total_credits_in_platform_path_query, TOTAL_SYSTEM_CREDITS_STORAGE_KEY,
-};
-use drive::drive::system::misc_path;
 use drive::error::proof::ProofError;
-use drive::util::grove_operations::{DirectQueryType, GroveDBToUse};
+use drive::util::grove_operations::GroveDBToUse;
 
 impl<C> Platform<C> {
     pub(super) fn query_total_credits_in_platform_v0(
@@ -32,14 +28,9 @@ impl<C> Platform<C> {
             let unpaid_epoch =
                 Epoch::new(self.drive.get_unpaid_epoch_index(None, platform_version)?)?;
 
-            let path_query = total_credits_in_platform_path_query(&unpaid_epoch, platform_version)?;
-
-            let proof = check_validation_result_with_data!(self.drive.grove_get_proved_path_query(
-                &path_query,
-                None,
-                &mut vec![],
-                &platform_version.drive,
-            ));
+            let proof = check_validation_result_with_data!(self
+                .drive
+                .prove_total_credits_in_platform(&unpaid_epoch, platform_version));
 
             let (grovedb_used, proof) = self.response_proof(
                 platform_state,
@@ -59,17 +50,9 @@ impl<C> Platform<C> {
                 )?),
             }
         } else {
-            let path_holding_total_credits = misc_path();
             let total_credits_in_platform = self
                 .drive
-                .grove_get_raw_value_u64_from_encoded_var_vec(
-                    (&path_holding_total_credits).into(),
-                    TOTAL_SYSTEM_CREDITS_STORAGE_KEY,
-                    DirectQueryType::StatefulDirectQuery,
-                    None,
-                    &mut vec![],
-                    &platform_version.drive,
-                )?
+                .fetch_total_system_credits(None, platform_version)?
                 .unwrap_or_default(); // 0  would mean we haven't initialized yet
 
             let unpaid_epoch_index = self.drive.get_unpaid_epoch_index(None, platform_version)?;

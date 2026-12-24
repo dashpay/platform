@@ -150,11 +150,15 @@ pub struct DrivePrefundedSpecializedMethodVersions {
 
 #[derive(Clone, Debug, Default)]
 pub struct DriveBalancesMethodVersions {
+    /// Proves the total credits item with what a client adds the unpaid rewards from.
+    pub prove_total_credits_in_platform: FeatureVersion,
     pub add_to_system_credits: FeatureVersion,
     pub add_to_system_credits_operations: FeatureVersion,
     pub remove_from_system_credits: FeatureVersion,
     pub remove_from_system_credits_operations: FeatureVersion,
     pub calculate_total_credits_balance: FeatureVersion,
+    /// Reads the total credits item alone, unbilled.
+    pub fetch_total_system_credits: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

@@ -11,7 +11,6 @@ use dapi_grpc::platform::v0::get_shielded_notes_count_response::{
 use dpp::check_validation_result_with_data;
 use dpp::validation::ValidationResult;
 use dpp::version::PlatformVersion;
-use drive::drive::shielded::paths::shielded_pool_notes_count_path_query;
 use drive::util::grove_operations::GroveDBToUse;
 
 impl<C> Platform<C> {
@@ -47,14 +46,9 @@ impl<C> Platform<C> {
             // Single-key query lands on the notes CommitmentTree element
             // (no subquery), so the proof carries the serialized element
             // whose `total_count` is hashed into the root.
-            let path_query = shielded_pool_notes_count_path_query(pool.pool_path_vec());
-
-            let proof = check_validation_result_with_data!(self.drive.grove_get_proved_path_query(
-                &path_query,
-                None,
-                &mut vec![],
-                &platform_version.drive,
-            ));
+            let proof = check_validation_result_with_data!(self
+                .drive
+                .prove_shielded_pool_notes_count(pool.pool_path_vec(), platform_version));
 
             let (grovedb_used, proof) = self.response_proof(
                 platform_state,

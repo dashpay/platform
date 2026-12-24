@@ -11,7 +11,6 @@ use dapi_grpc::platform::v0::get_shielded_pool_state_response::{
 use dpp::check_validation_result_with_data;
 use dpp::validation::ValidationResult;
 use dpp::version::PlatformVersion;
-use drive::drive::shielded::paths::{shielded_pool_state_path_query, SHIELDED_TOTAL_BALANCE_KEY};
 use drive::util::grove_operations::{DirectQueryType, GroveDBToUse};
 
 impl<C> Platform<C> {
@@ -33,14 +32,9 @@ impl<C> Platform<C> {
             Err(error) => return Ok(QueryValidationResult::new_with_error(error)),
         };
         let response = if prove {
-            let path_query = shielded_pool_state_path_query(pool.pool_path_vec());
-
-            let proof = check_validation_result_with_data!(self.drive.grove_get_proved_path_query(
-                &path_query,
-                None,
-                &mut vec![],
-                &platform_version.drive,
-            ));
+            let proof = check_validation_result_with_data!(self
+                .drive
+                .prove_shielded_pool_state(pool.pool_path_vec(), platform_version));
 
             let (grovedb_used, proof) = self.response_proof(
                 platform_state,
@@ -62,19 +56,22 @@ impl<C> Platform<C> {
                 pool.validate_pool_exists(&self.drive, platform_version)?
             );
 
-            let pool_path = pool.pool_path_vec();
-
-            let total_balance = self
-                .drive
-                .grove_get_raw_value_u64_from_encoded_var_vec(
-                    pool_path.as_slice().into(),
-                    &[SHIELDED_TOTAL_BALANCE_KEY],
-                    DirectQueryType::StatefulDirectQuery,
+            let total_balance = match pool {
+                ShieldedPoolSelector::Credit => self.drive.read_shielded_pool_total_balance(
                     None,
                     &mut vec![],
-                    &platform_version.drive,
-                )?
-                .unwrap_or(0);
+                    platform_version,
+                )?,
+                ShieldedPoolSelector::Token(token_id) => {
+                    self.drive.read_token_shielded_pool_total_balance(
+                        &token_id,
+                        DirectQueryType::StatefulDirectQuery,
+                        None,
+                        &mut vec![],
+                        platform_version,
+                    )?
+                }
+            };
 
             GetShieldedPoolStateResponseV0 {
                 result: Some(get_shielded_pool_state_response_v0::Result::TotalBalance(
