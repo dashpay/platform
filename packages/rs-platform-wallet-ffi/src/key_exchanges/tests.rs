@@ -29,7 +29,7 @@ const OTHER: [u8; 32] = [0xc7; 32];
 
 /// A store that answers locked to both callbacks: it is never to be asked by these tests'
 /// calls, which stop before any exchange is wrapped.
-fn locked_store() -> *mut KeyExchangeSecretStoreHandle {
+pub(crate) fn locked_store() -> *mut KeyExchangeSecretStoreHandle {
     unsafe extern "C" fn read(_: *mut c_void, _: *const u8, _: *mut u8) -> u8 {
         KEY_EXCHANGE_SECRET_STORE_LOCKED
     }
@@ -48,7 +48,7 @@ fn locked_store() -> *mut KeyExchangeSecretStoreHandle {
 
 /// A wallet of the test resolver's mnemonic on a mock SDK, in the handle storage, holding
 /// the identity [`OWNER`] when `with_owner`. The manager keeps the wallet alive.
-fn wallet(with_owner: bool) -> (PlatformWalletManager<FFIPersister>, Handle) {
+pub(crate) fn wallet(with_owner: bool) -> (PlatformWalletManager<FFIPersister>, Handle) {
     let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the seed");
     let manager = mock_manager();
     let wallet = runtime()

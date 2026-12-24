@@ -214,6 +214,24 @@ pub unsafe extern "C" fn contact_request_get_created_at(
     PlatformWalletFFIResult::ok()
 }
 
+/// Whether the request came through a key exchange (`privateContactRequestV2`,
+/// protocol version 16; `ContactRequest::came_through_key_exchange`): it gives
+/// no Core address, so the wallet refuses a Core payment to its sender, and a
+/// host offers the shielded address the request carries instead.
+#[no_mangle]
+pub unsafe extern "C" fn contact_request_came_through_key_exchange(
+    request_handle: Handle,
+    out_through_key_exchange: *mut bool,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_through_key_exchange);
+
+    let option = CONTACT_REQUEST_STORAGE.with_item(request_handle, |request| {
+        request.came_through_key_exchange()
+    });
+    *out_through_key_exchange = unwrap_option_or_return!(option);
+    PlatformWalletFFIResult::ok()
+}
+
 /// Destroy contact request handle
 #[no_mangle]
 pub extern "C" fn contact_request_destroy(request_handle: Handle) -> PlatformWalletFFIResult {

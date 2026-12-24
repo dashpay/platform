@@ -55,7 +55,7 @@ const KEY_EXCHANGE_READ_PANIC_GUIDANCE: &str =
 /// a panic, a worker's included, becomes `ErrorWalletOperation` instead of
 /// crossing the C boundary. Each export writes its outputs' empty form first,
 /// so a panic leaves them empty.
-fn catch_key_exchange_read_panic(
+pub(crate) fn catch_key_exchange_read_panic(
     operation: &str,
     body: impl FnOnce() -> PlatformWalletFFIResult,
 ) -> PlatformWalletFFIResult {
@@ -609,4 +609,4 @@ unsafe fn send_key_exchange_inner(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
