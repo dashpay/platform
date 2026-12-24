@@ -1686,6 +1686,56 @@ async fn should_find_the_newest_exchange_whose_recipient_key_is_still_eligible()
     assert_eq!(found(stranger.identity()).await, None);
 }
 
+/// A host lists what an identity keeps: every exchange of its book, newest first, and nothing
+/// for an identity the wallet does not hold.
+#[tokio::test]
+async fn should_list_the_exchanges_an_identity_keeps_newest_first() {
+    let alice = Party::new(0xA7, &[(5, 0x45)]);
+    let xavier = Party::new(0xC7, &[(5, 0x48), (6, 0x4A)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    assert!(wallet
+        .identity()
+        .kept_key_exchanges(&alice.id)
+        .await
+        .expect("held")
+        .is_empty());
+    let older = alice.write_to(&xavier, 5, 7);
+    let newer = alice.write_to(&xavier, 6, 8);
+    source.append_exchange(&older);
+    source.append_exchange(&newer);
+    wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+
+    let kept = wallet
+        .identity()
+        .kept_key_exchanges(&alice.id)
+        .await
+        .expect("held");
+    let mut newest_first = kept.clone();
+    newest_first.sort_by_key(|exchange| {
+        std::cmp::Reverse((exchange.block_height, exchange.position, exchange.bucket))
+    });
+    assert_eq!(kept, newest_first);
+    let mut ids: Vec<[u8; 32]> = kept.iter().map(|exchange| exchange.exchange_id).collect();
+    ids.sort();
+    let mut written = vec![older.exchange_id, newer.exchange_id];
+    written.sort();
+    assert_eq!(ids, written);
+    assert!(kept
+        .iter()
+        .all(|exchange| exchange.counterparty(&alice.id) == xavier.id));
+
+    assert!(matches!(
+        wallet.identity().kept_key_exchanges(&xavier.id).await,
+        Err(PlatformWalletError::IdentityNotFound(id)) if id == xavier.id
+    ));
+}
+
 /// Neither a kept exchange nor a sent one prints its id, which links every use of the exchange.
 #[test]
 fn should_not_print_an_exchange_id() {

@@ -1173,7 +1173,6 @@ pub(crate) unsafe fn resolver_contact_crypto_provider(
 /// As [`resolver_contact_crypto_provider`]; `secret_store` must be a valid,
 /// non-destroyed handle from `dash_sdk_key_exchange_secret_store_create`,
 /// pinned for the duration of the provider's use.
-#[allow(dead_code)] // the key exchange entry points come with the hosts' sync export
 pub(crate) unsafe fn resolver_key_exchange_crypto_provider(
     core_signer_handle: *mut MnemonicResolverHandle,
     wallet_id: [u8; 32],

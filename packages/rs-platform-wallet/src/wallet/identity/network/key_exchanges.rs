@@ -1171,6 +1171,31 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .cloned())
     }
 
+    /// Every exchange `owner_id` keeps, as its book has them now, newest first (by the block
+    /// that appended it, then its position and bucket): what a host lists. Whether one still
+    /// takes new documents is [`Self::find_key_exchange`]'s to say, which reads the counterparty.
+    /// [`PlatformWalletError::IdentityNotFound`] when the wallet does not hold `owner_id`.
+    pub async fn kept_key_exchanges(
+        &self,
+        owner_id: &Identifier,
+    ) -> Result<Vec<StoredKeyExchange>, PlatformWalletError> {
+        let info = self.core.ledger().read().await?;
+        let owner = info
+            .identity_manager
+            .wallet_identity(&self.core.wallet_id, owner_id)
+            .ok_or(PlatformWalletError::IdentityNotFound(*owner_id))?;
+        let mut kept: Vec<StoredKeyExchange> = owner
+            .key_exchanges()
+            .exchanges()
+            .values()
+            .cloned()
+            .collect();
+        kept.sort_by_key(|exchange| {
+            std::cmp::Reverse((exchange.block_height, exchange.position, exchange.bucket))
+        });
+        Ok(kept)
+    }
+
     /// The secret of `exchange`, one `owner_id` keeps, unwrapped with the wallet's wrapping key.
     ///
     /// Refused as [`PlatformWalletError::WalletLocked`] when the host's secure store cannot give
