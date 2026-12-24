@@ -3,19 +3,21 @@ use std::time::{Duration, Instant};
 
 use platform_consensus::machine::{SignRequest, Signatures};
 use platform_consensus::{
-    BlockId, ConsensusError, Proposal, ProposerHeartbeat, RoundSkipVote, SignItem, SignatureScheme,
-    Time, Vote, VoteType, SECOND,
+    BlockId, BlockSeed, Commit, ConsensusError, Proposal, ProposerHeartbeat, RoundSkipVote,
+    SignItem, SignatureScheme, Time, ValidatorSet, Vote, VoteType, SECOND,
 };
 use sha2::{Digest, Sha256};
 use tracing::{debug, warn};
 
-use crate::record::{Lock, Position, Record, RecordStep, RecordStore};
+use crate::record::{Lock, Position, Record, RecordStep, RecordStore, SeedRecord, SignedSeed};
 
 /// Clocks are not trusted to be closer than this, whatever the chain says. A node that starts from a
 /// peer's state has only the peers' word for it.
 const MIN_PRECISION: i64 = SECOND / 2;
 /// The committed blocks in a row that must carry times after an earlier signer stopped.
 const LATER_BLOCKS: u8 = 2;
+/// How many seeds the guard remembers that it signed.
+const SIGNED_SEEDS: usize = 4;
 
 /// How long to wait for the signatures of a proposal or a vote, whatever time the round has for
 /// them. Without enough votes a round has no end, so a late one is better than none. Tenderdash
@@ -103,6 +105,12 @@ pub enum Refusal {
     /// The guard signed something else at this position.
     #[error("something else is signed at {0:?}")]
     Conflict(Position),
+    /// The guard signed for the seeds of later heights, and does not know whether for this one.
+    #[error("the seed of height {0} comes before those that are signed")]
+    PastSeed(i64),
+    /// The guard signed something else for the seed of this height.
+    #[error("something else is signed for the seed of height {0}")]
+    SeedConflict(i64),
     /// The vote breaks the validator's lock.
     #[error("the vote breaks the lock: {0}")]
     Lock(&'static str),
@@ -407,6 +415,9 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
                 lock,
                 pol_round,
             } => self.plan_vote(quorum, vote, lock, pol_round),
+            SignRequest::SeedShare { commit, validators } => {
+                return self.sign_seed(bls, quorum, commit, validators, timeout)
+            }
         };
         let (record, requests) = match plan {
             Ok(plan) => plan,
@@ -419,6 +430,64 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
             self.keep(record)?;
         }
         debug!(?position, digest = hex::encode(digest), "signing");
+        Ok(self.ask(bls, quorum, &requests, timeout))
+    }
+
+    /// Signs this validator's share of the seed of a decided block. It needs no record of votes: the
+    /// request names no round and holds only what the commit proves, and a block that is decided is
+    /// the only one at its height.
+    fn sign_seed(
+        &mut self,
+        bls: &dyn SignatureScheme,
+        quorum: &Quorum,
+        commit: &Commit,
+        validators: &ValidatorSet,
+        timeout: i64,
+    ) -> Result<Result<Signatures, Refusal>, GuardError> {
+        let height = commit.height;
+        if quorum.chain_id != self.chain_id || quorum.quorum_hash != validators.quorum_hash {
+            let reason = "another chain or quorum".to_string();
+            return Ok(Err(Refusal::Invalid(reason)));
+        }
+        let is_decided =
+            validators.verify_commit(bls, &self.chain_id, &commit.block_id, height, commit);
+        if let Err(error) = is_decided {
+            return Ok(Err(error.into()));
+        }
+        let item = BlockSeed::sign_item(&self.chain_id, height, &commit.block_id);
+        let requests = [quorum.request(item)];
+        let digest = digest(&requests);
+        let mut record = match self.store.load_seeds()? {
+            Some(record) => record,
+            None => SeedRecord {
+                chain_id: self.chain_id.clone(),
+                pro_tx_hash: self.pro_tx_hash,
+                signed: Vec::new(),
+            },
+        };
+        if record.chain_id != self.chain_id || record.pro_tx_hash != self.pro_tx_hash {
+            return Err(GuardError::WrongRecord);
+        }
+        let signed = &mut record.signed;
+        match signed.iter().find(|signed| signed.height == height) {
+            Some(known) if known.digest != digest => {
+                return Ok(Err(Refusal::SeedConflict(height)));
+            }
+            // The same request gives the same signature.
+            Some(_) => {}
+            None if signed.first().is_some_and(|lowest| height < lowest.height) => {
+                return Ok(Err(Refusal::PastSeed(height)));
+            }
+            None => {
+                signed.push(SignedSeed { height, digest });
+                signed.sort_by_key(|signed| signed.height);
+                if signed.len() > SIGNED_SEEDS {
+                    signed.remove(0);
+                }
+                self.store.save_seeds(&record)?;
+            }
+        }
+        debug!(height, digest = hex::encode(digest), "signing a seed");
         Ok(self.ask(bls, quorum, &requests, timeout))
     }
 

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use platform_consensus::machine::{Config, Witnessed};
 use platform_consensus::proto::abci::ResponseCheckTx;
-use platform_consensus::{is_envelope, Bls, ConsensusParams, Time, SECOND};
+use platform_consensus::{block_seed_sign_item, is_envelope, Bls, ConsensusParams, Time, SECOND};
 use platform_consensus_cli::{SharedApp, SocketApp};
 use platform_consensus_node::{
     start, Application, Chain, Checker, Genesis, GossipSettings, MemoryLogs, MempoolSettings,
@@ -40,7 +40,7 @@ pub struct LiveSettings {
     /// The nodes that only follow, until a quorum has them. The transaction `quorum1` moves on to
     /// one that leaves the first node out and has the first of these, and so on.
     pub others: usize,
-    /// The version of the consensus protocol, from 0 to 3.
+    /// The version of the consensus protocol, from 0 to 4.
     pub consensus_version: i32,
     /// How many of the nodes run Tenderdash, from the first on.
     pub tenderdash: usize,
@@ -274,6 +274,19 @@ impl LiveNetwork {
             guard,
         };
         let validator = Some((validator, Box::new(signer()) as Box<_>));
+        // What it signs depends on no step of the votes.
+        let seed_signer = Signer {
+            record: Arc::default(),
+            ..signer()
+        };
+        let seed_guard = Guard::open(
+            Box::new(disks()) as Box<_>,
+            Box::new(seed_signer) as Box<_>,
+            &self.genesis.chain.chain_id,
+            member.pro_tx_hash,
+            now(),
+        )
+        .map_err(|error| error.to_string())?;
         let state_sync =
             (self.settings.late_start == LateStart::Snapshot && has_blocks).then(|| {
                 StateSyncSettings {
@@ -346,6 +359,9 @@ impl LiveNetwork {
             store: Store::new(Arc::new(disks())),
             logs: Box::new(disks()),
             validator,
+            seed_guard: Some(seed_guard),
+            // The blocks do not wait for the seeds before them.
+            seed_window: 8,
             mempool: MempoolSettings {
                 sent_per_second: TX_SEND_RATE.into(),
                 ..MempoolSettings::default()
@@ -498,6 +514,24 @@ impl LiveNetwork {
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+    }
+
+    /// How many shares of seeds the validators signed.
+    pub fn signed_seeds(&self) -> usize {
+        let heights = 1..=lock(&self.committed).len() as i64 + 1;
+        let requests: BTreeSet<_> = heights
+            .map(|height| block_seed_sign_item("", height, &[0; 32]).request_id)
+            .collect();
+        let signed = lock(&self.signed);
+        let seeds = signed
+            .iter()
+            .filter(|given| requests.contains(&given.request));
+        seeds.count()
+    }
+
+    /// How the chain starts.
+    pub fn genesis(&self) -> &Genesis {
+        &self.genesis
     }
 
     /// Checks that the nodes have the same blocks and that nobody signed twice.

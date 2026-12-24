@@ -6,8 +6,8 @@ use platform_consensus::machine::Decided;
 use platform_consensus::proto::abci::ResponseProcessProposal;
 use platform_consensus::proto::types as pb;
 use platform_consensus::{
-    Block, BlockId, ChainState, Commit, ConsensusParams, LightBlock, Part, PartSet, PartSetHeader,
-    PreviousBlock, SignatureScheme, ValidatorSet, Witnesses,
+    Block, BlockId, BlockSeed, ChainState, Commit, ConsensusParams, LightBlock, Part, PartSet,
+    PartSetHeader, PreviousBlock, SignatureScheme, ValidatorSet, Witnesses,
 };
 use prost::Message;
 use prost_types::Timestamp;
@@ -186,6 +186,7 @@ const WITNESSES_VALIDATED: &[u8] = b"V";
 pub(crate) const RESPONSE: u8 = b'r';
 const KEPT: u8 = b't';
 const HASH: u8 = b'h';
+const BLOCK_SEED: u8 = b'b';
 /// How many heights are deleted at a time.
 const PRUNE_BATCH: usize = 500;
 
@@ -632,6 +633,27 @@ impl Store {
     }
 
     /// Follows a decision: stores the new state, then forgets what the application does not need.
+    /// Stores the seed of a block, and forgets those from before the last `window` heights.
+    pub(crate) fn save_block_seed(&self, seed: &BlockSeed, window: i64) -> io::Result<()> {
+        let first = (seed.height - window + 1).max(0);
+        let batch = vec![
+            Write::DeleteRange(key(BLOCK_SEED, 0), key(BLOCK_SEED, first)),
+            Write::Put(
+                key(BLOCK_SEED, seed.height),
+                seed.to_proto().encode_to_vec(),
+            ),
+        ];
+        self.database.write(batch, true)
+    }
+
+    /// The seed of one of the last blocks, when it is known.
+    pub fn block_seed(&self, height: i64) -> io::Result<Option<BlockSeed>> {
+        let what = "block seed";
+        self.message::<pb::BlockSeed>(&key(BLOCK_SEED, height), what)?
+            .map(|seed| BlockSeed::from_proto(&seed).map_err(|error| damaged(what, error)))
+            .transpose()
+    }
+
     pub(crate) fn follow(&self, decided: &Decided<'_>) -> io::Result<()> {
         self.save_state(decided.state)?;
         self.forget(decided.state.last_height, decided.retain_height)

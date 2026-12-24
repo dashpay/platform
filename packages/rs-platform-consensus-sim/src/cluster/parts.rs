@@ -15,13 +15,13 @@ use platform_consensus::proto::abci::{
     ResponseFinalizeBlock, ResponseInitChain, ResponseOfferSnapshot, ResponsePrepareProposal,
     ResponseProcessProposal, ResponseVerifyVoteExtension,
 };
-use platform_consensus::{BlockId, Proposal, Time, Vote, VoteType};
+use platform_consensus::{block_seed_sign_item, BlockId, Proposal, Time, Vote, VoteType};
 use platform_consensus_node::{
     AppInfo, Application, Batch, Database, LogStore, MemoryDatabase, MemoryLogs, MemoryPool,
     Transactions,
 };
 use platform_consensus_safety::{
-    QuorumSigner, Record, RecordStep, RecordStore, SignerError, SigningRequest,
+    QuorumSigner, Record, RecordStep, RecordStore, SeedRecord, SignerError, SigningRequest,
 };
 
 use super::snapshots::{self, Restoring};
@@ -83,6 +83,8 @@ pub struct Disk {
     pub logs: MemoryLogs,
     pub record: Arc<Mutex<Option<Record>>>,
     pub app: Arc<Mutex<AppDisk>>,
+    /// The record of the seeds it signed.
+    pub seeds: Arc<Mutex<Option<SeedRecord>>>,
 }
 
 /// What the application committed.
@@ -185,6 +187,17 @@ impl RecordStore for Disks {
             Ok(())
         })
     }
+
+    fn load_seeds(&mut self) -> io::Result<Option<SeedRecord>> {
+        Ok(lock(&self.disk.seeds).clone())
+    }
+
+    fn save_seeds(&mut self, record: &SeedRecord) -> io::Result<()> {
+        self.fate.run_io(|| {
+            *lock(&self.disk.seeds) = Some(record.clone());
+            Ok(())
+        })
+    }
 }
 
 /// Transactions that the network adds to from outside.
@@ -227,6 +240,8 @@ pub(super) fn check_signatures(
 ) -> Result<(), String> {
     let mut requests = BTreeMap::new();
     for height in heights {
+        let seed = block_seed_sign_item("", height, &[0; 32]);
+        requests.insert(seed.request_id, (height, 0));
         for round in 0..=last_round {
             let vote = Vote {
                 vote_type: VoteType::Prevote,

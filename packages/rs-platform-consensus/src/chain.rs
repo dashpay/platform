@@ -61,6 +61,8 @@ pub struct Changes<'a> {
     pub params: Option<&'a pb::ConsensusParams>,
     /// New validators.
     pub validators: Option<&'a ValidatorSetUpdate>,
+    /// Whether the application needs the block's seed.
+    pub seed_required: bool,
 }
 
 impl<'a> From<&'a ResponseProcessProposal> for Changes<'a> {
@@ -70,6 +72,7 @@ impl<'a> From<&'a ResponseProcessProposal> for Changes<'a> {
             tx_results: &response.tx_results,
             params: response.consensus_param_updates.as_ref(),
             validators: response.validator_set_update.as_ref(),
+            seed_required: response.seed_required,
         }
     }
 }
@@ -201,10 +204,19 @@ impl ChainState {
             Some(update) => self.params.update(update)?,
             None => self.params.clone(),
         };
+        let validators = self.validators.update(bls, changes.validators, &params)?;
+        // The quorum that signs the seed also has to decide the next block, so the seed needs no
+        // validators that the chain could do without.
+        let is_seed_due = self.params.releases_seeds() && changes.seed_required;
+        if is_seed_due && validators.quorum_hash != self.validators.quorum_hash {
+            return Err(ConsensusError::Application(
+                "a block that hands over to another quorum cannot have a seed".to_string(),
+            ));
+        }
         Ok(Outcome {
             app_hash: changes.app_hash.to_vec(),
             results_hash: digest::results_hash(changes.tx_results),
-            validators: self.validators.update(bls, changes.validators, &params)?,
+            validators,
             params,
         })
     }

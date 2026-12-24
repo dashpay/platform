@@ -17,6 +17,8 @@ const PUB_KEY_TYPES: [&str; 3] = ["bls12381", "ed25519", "secp256k1"];
 const PROPOSER_LIVENESS_VERSION: i32 = 2;
 /// The consensus version that commits to every parameter and lets transactions have witnesses.
 const WITNESS_VERSION: i32 = 3;
+/// The consensus version whose quorums release seeds of their blocks.
+const BLOCK_SEED_VERSION: i32 = 4;
 /// The latest consensus version of this engine.
 const LATEST_VERSION: i32 = WITNESS_VERSION;
 /// What a block and its witnesses may take together, so that a message can hold both.
@@ -264,6 +266,11 @@ impl ConsensusParams {
     /// Whether blocks may have witnesses beside them.
     pub fn allows_witnesses(&self) -> bool {
         self.commits_to_all() && self.max_witness_bytes > 0
+    }
+
+    /// Whether the quorum of a block releases its seed, when the application asks for one.
+    pub fn releases_seeds(&self) -> bool {
+        self.consensus_version >= BLOCK_SEED_VERSION
     }
 
     /// The most parts the witnesses of a block can have.

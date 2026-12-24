@@ -6,7 +6,7 @@ use crate::proto::abci::{
 use crate::proto::types::DuplicateVoteEvidence;
 
 use super::{Beginning, Input, Outcome};
-use crate::{Block, BlockId, ChainState, Commit, PartSet, Proposal, Time, Vote};
+use crate::{Block, BlockId, ChainState, Commit, PartSet, Proposal, Time, ValidatorSet, Vote};
 
 /// The machine cannot go on: a disk, the application or an invariant failed. The process must
 /// stop, and nothing it has not yet sent may be sent.
@@ -27,6 +27,13 @@ pub enum SignRequest<'a> {
         lock: Option<(i32, &'a BlockId)>,
         /// The earlier round whose prevotes the round's proposal rests on, or -1.
         pol_round: i32,
+    },
+    /// The seed of a block that is decided. The state machine never asks for one.
+    SeedShare {
+        /// The commit of the block, as it is stored.
+        commit: &'a Commit,
+        /// The quorum that decided it.
+        validators: &'a ValidatorSet,
     },
 }
 

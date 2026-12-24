@@ -18,6 +18,9 @@ const PROPOSAL_DOMAIN: &str = "dpproposal";
 const ROUND_SKIP_DOMAIN: &str = "dpskip";
 const HEARTBEAT_DOMAIN: &str = "dphb";
 const VOTE_EXTENSION_DOMAIN: &str = "dpevote";
+const BLOCK_SEED_DOMAIN: &str = "dpbseed";
+/// What the message of a block's seed starts with.
+const BLOCK_SEED_MESSAGE: &[u8] = b"dash-platform-block-seed-v1";
 
 /// Something to sign, as Dash Core's signing takes it: a request ID, which names the occasion,
 /// and the hash of the message. Both are in the order Dash Core prints them.
@@ -86,6 +89,23 @@ pub(crate) fn proposal_sign_item(chain_id: &str, proposal: &Proposal) -> SignIte
         request_id(PROPOSAL_DOMAIN, proposal.height, proposal.round),
         &canonical,
     )
+}
+
+/// What a validator signs for the seed of a committed block, and a quorum for the seed itself. It
+/// names no round, so a block has one seed whichever round decided it.
+pub fn block_seed_sign_item(chain_id: &str, height: i64, block_id_hash: &[u8; 32]) -> SignItem {
+    let height = height.to_le_bytes();
+    let message = [
+        BLOCK_SEED_MESSAGE,
+        &height,
+        block_id_hash,
+        // The only part whose length varies comes last.
+        chain_id.as_bytes(),
+    ];
+    SignItem {
+        request_id: sha256(&[BLOCK_SEED_DOMAIN.as_bytes(), &height].concat()),
+        message_hash: sha256(&message.concat()),
+    }
 }
 
 /// What validators sign to give up on a round whose proposer is silent.
@@ -195,10 +215,7 @@ fn vote_sign_bytes(
     let (block_hash, state_id) = if block_id.is_nil() {
         (sha256(&[]), sha256(&[]).to_vec())
     } else {
-        (
-            sha256(&canonical_block_id(block_id).encode_length_delimited_to_vec()),
-            block_id.state_id.clone(),
-        )
+        (block_id_hash(block_id), block_id.state_id.clone())
     };
     let mut bytes = Vec::with_capacity(84 + chain_id.len());
     bytes.extend_from_slice(&i32::from(vote_type).to_le_bytes());
@@ -208,6 +225,11 @@ fn vote_sign_bytes(
     bytes.extend_from_slice(&state_id);
     bytes.extend_from_slice(chain_id.as_bytes());
     bytes
+}
+
+/// The hash of a block's ID that the votes for the block hold.
+pub(crate) fn block_id_hash(block_id: &BlockId) -> [u8; 32] {
+    sha256(&canonical_block_id(block_id).encode_length_delimited_to_vec())
 }
 
 fn canonical_block_id(block_id: &BlockId) -> CanonicalBlockId {

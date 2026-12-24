@@ -105,6 +105,9 @@ message VersionParams {
     // runtime support is deferred, see spec/consensus/consensus-params-commitment.md). Segregated witness
     // activates at the same version. Proposer selection is the same as in CONSENSUS_VERSION_1.
     CONSENSUS_VERSION_3 = 3;
+    // CONSENSUS_VERSION_4 keeps CONSENSUS_VERSION_3 and adds the block seed: a threshold signature the
+    // quorum of a height releases once the height is committed, when the application asks for one.
+    CONSENSUS_VERSION_4 = 4;
   }
 }
 

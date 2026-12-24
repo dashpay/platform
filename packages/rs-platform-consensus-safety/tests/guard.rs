@@ -9,11 +9,12 @@ use std::time::{Duration, Instant};
 use platform_consensus::machine::SignRequest;
 use platform_consensus::proto::types::{VoteExtension, VoteExtensionType};
 use platform_consensus::{
-    BlockId, Bls, PartSetHeader, Proposal, QuorumKey, RoundSkipVote, Time, Vote, VoteType, SECOND,
+    BlockId, BlockSeed, Bls, Commit, PartSetHeader, Proposal, QuorumKey, RoundSkipVote,
+    SignatureScheme, Time, Validator, ValidatorSet, Vote, VoteType, SECOND, VALIDATOR_POWER,
 };
 use platform_consensus_safety::{
     CoreSigner, FileRecord, Guard, GuardError, Quorum, QuorumSigner, Record, RecordStep,
-    RecordStore, Refusal, SignerError, SigningRequest,
+    RecordStore, Refusal, SeedRecord, SignerError, SigningRequest,
 };
 
 const VALIDATOR: [u8; 32] = [9; 32];
@@ -35,7 +36,7 @@ impl QuorumSigner for Signer {
 
 /// A record in memory that outlives its guard.
 #[derive(Clone, Default)]
-struct Memory(Rc<RefCell<Option<Record>>>);
+struct Memory(Rc<RefCell<Option<Record>>>, Rc<RefCell<Option<SeedRecord>>>);
 
 impl RecordStore for Memory {
     fn load(&mut self) -> io::Result<Option<Record>> {
@@ -49,6 +50,15 @@ impl RecordStore for Memory {
 
     fn clear(&mut self) -> io::Result<()> {
         *self.0.borrow_mut() = None;
+        Ok(())
+    }
+
+    fn load_seeds(&mut self) -> io::Result<Option<SeedRecord>> {
+        Ok(self.1.borrow().clone())
+    }
+
+    fn save_seeds(&mut self, record: &SeedRecord) -> io::Result<()> {
+        *self.1.borrow_mut() = Some(record.clone());
         Ok(())
     }
 }
@@ -593,4 +603,182 @@ fn should_take_its_lock_back_from_a_vote_of_before_its_record_was_lost() {
         Err(Refusal::Lock(_))
     ));
     bench.prevote((1, 4), block(1)).unwrap();
+}
+
+impl Bench {
+    /// The quorum, whose only member has its key.
+    fn validators(&self) -> ValidatorSet {
+        ValidatorSet {
+            validators: vec![Validator {
+                pro_tx_hash: VALIDATOR,
+                public_key: Some(self.quorum.public_key.clone()),
+                voting_power: VALIDATOR_POWER,
+                node_address: String::new(),
+            }],
+            threshold_public_key: self.quorum.public_key.clone(),
+            quorum_hash: self.quorum.quorum_hash,
+            quorum_type: self.quorum.quorum_type,
+            voting_power_threshold: 0,
+            has_public_keys: true,
+        }
+    }
+
+    fn commit(&self, height: i64, round: i32, block_id: BlockId) -> Commit {
+        let mut commit = Commit {
+            height,
+            round,
+            block_id,
+            quorum_hash: self.quorum.quorum_hash.to_vec(),
+            threshold_block_signature: Vec::new(),
+            threshold_vote_extensions: Vec::new(),
+        };
+        let sign_hash = self.validators().sign_hash(&commit.sign_item("chain"));
+        commit.threshold_block_signature = self.signer.key.sign(&sign_hash).to_vec();
+        commit
+    }
+
+    fn seed(&mut self, commit: &Commit) -> Result<Vec<u8>, Refusal> {
+        let validators = self.validators();
+        let request = SignRequest::SeedShare {
+            commit,
+            validators: &validators,
+        };
+        let signed = self.guard.sign(&Bls, &self.quorum, request, SECOND);
+        signed.unwrap().map(|signatures| signatures.signature)
+    }
+}
+
+#[test]
+fn should_sign_the_seed_of_a_decided_block_after_votes_for_the_next() {
+    let mut bench = Bench::new();
+    bench
+        .vote(VoteType::Prevote, (8, 0), block(1), None, -1)
+        .unwrap();
+    let record = bench.guard.record().cloned();
+    let commit = bench.commit(7, 3, block(7));
+    let signature = bench.seed(&commit).unwrap();
+    let sign_item = BlockSeed::sign_item("chain", 7, &block(7));
+    let sign_hash = bench.validators().sign_hash(&sign_item);
+    assert!(Bls.verify(&bench.quorum.public_key, &sign_hash, &signature));
+    assert_eq!(bench.guard.record().cloned(), record);
+    // Another round that decided the same block gives the same seed.
+    let commit = bench.commit(7, 0, block(7));
+    assert_eq!(bench.seed(&commit), Ok(signature));
+}
+
+#[test]
+fn should_sign_the_same_seed_again_after_a_crash_and_never_another() {
+    let mut bench = Bench::new();
+    let commit = bench.commit(7, 0, block(7));
+    // The record is on disk, and the process dies before there is a signature.
+    struct Dead;
+    impl QuorumSigner for Dead {
+        fn sign(&mut self, _: &SigningRequest, _: i64) -> Result<Vec<u8>, SignerError> {
+            Err(SignerError::Failed("it is dead".to_string()))
+        }
+    }
+    let mut dying = Guard::open(bench.store.clone(), Dead, "chain", VALIDATOR, Time(0)).unwrap();
+    let validators = bench.validators();
+    let request = SignRequest::SeedShare {
+        commit: &commit,
+        validators: &validators,
+    };
+    let signed = dying.sign(&Bls, &bench.quorum, request, SECOND).unwrap();
+    assert!(matches!(signed, Err(Refusal::Signer(_))));
+    bench.restart();
+    let signature = bench.seed(&commit).unwrap();
+    bench.restart();
+    assert_eq!(bench.seed(&commit), Ok(signature));
+
+    // No honest quorum makes a second commit. If one does, this validator does not help it.
+    let other = bench.commit(7, 1, block(8));
+    assert_eq!(bench.seed(&other), Err(Refusal::SeedConflict(7)));
+    assert_eq!(
+        bench.signer.signed.borrow().len(),
+        2,
+        "the signer is not asked"
+    );
+}
+
+#[test]
+fn should_remember_the_seeds_of_four_heights() {
+    let mut bench = Bench::new();
+    for height in [3, 5, 6, 8, 9] {
+        let commit = bench.commit(height, 0, block(height as u8));
+        assert!(bench.seed(&commit).is_ok());
+    }
+    let mut ask = |height, byte| {
+        let commit = bench.commit(height, 0, block(byte));
+        bench.seed(&commit).map(|_| ())
+    };
+    for height in [3, 4] {
+        assert_eq!(ask(height, 1), Err(Refusal::PastSeed(height)));
+    }
+    assert_eq!(ask(5, 5), Ok(()));
+    assert_eq!(ask(5, 1), Err(Refusal::SeedConflict(5)));
+    // It would remember this one.
+    assert_eq!(ask(7, 7), Ok(()));
+    assert_eq!(ask(7, 1), Err(Refusal::SeedConflict(7)));
+    assert_eq!(ask(5, 5), Err(Refusal::PastSeed(5)));
+}
+
+#[test]
+fn should_not_sign_a_seed_without_a_good_commit() {
+    let mut bench = Bench::new();
+    let good = bench.commit(7, 0, block(7));
+    let not_signed = Commit {
+        threshold_block_signature: vec![1; 96],
+        ..good.clone()
+    };
+    let of_another_block = Commit {
+        block_id: block(8),
+        ..good.clone()
+    };
+    let of_another_quorum = Commit {
+        quorum_hash: vec![4; 32],
+        ..good.clone()
+    };
+    for bad in [not_signed, of_another_block, of_another_quorum] {
+        assert!(matches!(bench.seed(&bad), Err(Refusal::Invalid(_))));
+    }
+    assert!(bench.signer.signed.borrow().is_empty());
+    assert_eq!(bench.store.1.borrow().clone(), None);
+    assert!(bench.seed(&good).is_ok());
+}
+
+#[test]
+fn should_sign_seeds_and_no_votes_while_it_waits() {
+    let mut bench = Bench::without_record();
+    let commit = bench.commit(7, 0, block(7));
+    assert!(bench.seed(&commit).is_ok());
+    assert!(bench.guard.record().is_none());
+    assert_eq!(
+        bench.vote(VoteType::Prevote, (8, 0), block(1), None, -1),
+        Err(Refusal::NotYet { height: 8 })
+    );
+}
+
+#[test]
+fn should_keep_the_record_of_seeds_in_a_file() {
+    let directory = std::env::temp_dir().join(format!("seed-record-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("seeds.json");
+    let bench = Bench::new();
+    let sign = |byte| {
+        let store = FileRecord::open(&path).unwrap();
+        let signer = bench.signer.clone();
+        let mut guard = Guard::open(store, signer, "chain", VALIDATOR, Time(0)).unwrap();
+        let (commit, validators) = (bench.commit(7, 0, block(byte)), bench.validators());
+        let request = SignRequest::SeedShare {
+            commit: &commit,
+            validators: &validators,
+        };
+        guard.sign(&Bls, &bench.quorum, request, SECOND)
+    };
+    assert!(sign(7).unwrap().is_ok());
+    assert!(sign(7).unwrap().is_ok());
+    assert_eq!(sign(8).unwrap(), Err(Refusal::SeedConflict(7)));
+    std::fs::write(path.with_extension("seeds"), "{}").unwrap();
+    assert!(matches!(sign(7), Err(GuardError::Io(_))));
+    std::fs::remove_dir_all(&directory).unwrap();
 }

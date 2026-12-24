@@ -41,6 +41,7 @@ pub(crate) const METHODS: &[Method] = &[
     method("block_by_hash", &[("hash", true)]),
     method("block_results", HEIGHT),
     method("commit", HEIGHT),
+    method("block_seed", HEIGHT),
     transaction_method("check_tx"),
     method("block_witness", HEIGHT),
     method("remove_tx", &[("txkey", true)]),

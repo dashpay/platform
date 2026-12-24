@@ -226,3 +226,19 @@ message TxProof {
   bytes                   data      = 2;
   tendermint.crypto.Proof proof     = 3;
 }
+
+// SeedShare is a validator's share of the seed of a committed block: its quorum
+// key share's signature over the chain ID, the height and the block ID.
+message SeedShare {
+  int64 height                 = 1;
+  bytes validator_pro_tx_hash  = 2;
+  int32 validator_index        = 3;
+  bytes signature              = 4;
+}
+
+// BlockSeed is the seed of a committed block: the threshold signature its
+// quorum's seed shares recover into.
+message BlockSeed {
+  int64 height    = 1;
+  bytes signature = 2;
+}
