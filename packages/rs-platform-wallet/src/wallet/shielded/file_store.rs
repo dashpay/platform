@@ -572,6 +572,31 @@ impl FileBackedShieldedStore {
         Ok(())
     }
 
+    /// Whether the commitment tree holds any of `cmxs`: whether a scan has read one of these outputs
+    /// on chain. The tree is this store's own file and keeps every commitment a scan read (each is
+    /// appended marked, so none is pruned), so the answer does not rest on what a host kept. Reads
+    /// the whole tree.
+    pub(super) fn tree_holds_any(&self, cmxs: &[[u8; 32]]) -> Result<bool, FileShieldedStoreError> {
+        let unread = |e| FileShieldedStoreError::Storage(format!("search commitment tree: {e}"));
+        let conn = Self::lock_recovery(&self.pending_conn)?;
+        // A leaf is stored as its commitment's own 32 bytes.
+        let mut holds = conn
+            .prepare(
+                "SELECT EXISTS(SELECT 1 FROM commitment_tree_shards \
+                 WHERE instr(shard_data, ?1) > 0)",
+            )
+            .map_err(unread)?;
+        for cmx in cmxs {
+            if holds
+                .query_row([cmx.as_slice()], |row| row.get(0))
+                .map_err(unread)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The subwallets that have been scanned, whose hosts hold a scan position too.
     pub(super) fn scanned_subwallets(&self) -> Vec<SubwalletId> {
         self.subwallets

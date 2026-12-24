@@ -2473,9 +2473,17 @@ impl NetworkShieldedCoordinator {
     ///   between, the host hands back the Pending row and the unspent note, and a first scan
     ///   answered by a node behind that block sees neither the nullifier nor the outputs.
     ///
-    /// Such a row stays Pending for a later pass. A row that qualifies was left by a spend stopped
-    /// before its record was saved, by a build that handed its row to the host before the record,
-    /// or by a stop between a record's retirement and its row's flip.
+    /// Such a row stays Pending for a later pass. Notes a host hands back may also be out of date
+    /// for good: a host that refused the changeset of the pass that saw the spend land, or wrote
+    /// only part of it, is not sent it again ([`Self::deliver`]), and takes a later scan position
+    /// from the next pass. So a row is failed only when the commitment tree, which this store keeps
+    /// itself, holds none of its outputs either ([`FileBackedShieldedStore::tree_holds_any`]). A row
+    /// whose output it holds executed and stays Pending: only a restarted scan
+    /// ([`Self::restart_scan`]) reads what the host lost again, and confirms it.
+    ///
+    /// A row that qualifies was left by a spend stopped before its record was saved, by a build
+    /// that handed its row to the host before the record, or by a stop between a record's
+    /// retirement and its row's flip.
     ///
     /// Only the status changes, and it reaches the host at once, not with the pass's changeset,
     /// which a superseded pass drops. It is handed to the host before any other writer gets the
@@ -2509,7 +2517,7 @@ impl NetworkShieldedCoordinator {
 
     /// Fail, save and hand to the host each row of `id` [`Self::fail_unresolvable_pending_spends`]
     /// fails. Reads the account's notes only when a row could qualify and the scan reached far
-    /// enough to judge it.
+    /// enough to judge it, and the commitment tree only for a row nothing else keeps.
     async fn fail_unresolvable_rows(
         &self,
         delivery: &PassDelivery<'_, '_>,
@@ -2597,6 +2605,27 @@ impl NetworkShieldedCoordinator {
                 || row.note_cmxs.iter().any(|cmx| seen.contains(cmx))
             {
                 continue;
+            }
+            match store.tree_holds_any(&row.note_cmxs) {
+                Ok(false) => {}
+                Ok(true) => {
+                    tracing::warn!(
+                        account = id.account_index,
+                        entry_id = %hex::encode(row.id),
+                        "a pending spend executed, but the host lost what the scan found of it; \
+                         its row stays pending until the scan is restarted"
+                    );
+                    continue;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        entry_id = %hex::encode(row.id),
+                        error = %e,
+                        "unresolvable pending spend: the scanned outputs were not read; it stays \
+                         pending and the next pass retries"
+                    );
+                    continue;
+                }
             }
             let failed = with_status(&row, ShieldedActivityStatus::Failed, None);
             if let Err(e) = store.save_activity(id, &failed) {
