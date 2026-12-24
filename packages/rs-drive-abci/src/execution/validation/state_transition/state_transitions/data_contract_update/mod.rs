@@ -3837,6 +3837,27 @@ mod tests {
             keywords: &[&str],
             platform_version: &PlatformVersion,
         ) -> (Identifier, StateTransition) {
+            create_contract(
+                platform,
+                identity,
+                signer,
+                key,
+                |contract| set_keywords(contract, keywords),
+                platform_version,
+            )
+            .await
+        }
+
+        /// Creates the base contract with `change` made to it and commits it to Drive.
+        /// Returns `(contract_id, create_transition)`.
+        async fn create_contract(
+            platform: &mut TempPlatform<MockCoreRPCLike>,
+            identity: &Identity,
+            signer: &SimpleSigner,
+            key: &IdentityPublicKey,
+            change: impl FnOnce(&mut Value),
+            platform_version: &PlatformVersion,
+        ) -> (Identifier, StateTransition) {
             let base = json_document_to_contract_with_ids(
                 "tests/supporting_files/contract/keyword_test/keyword_base_contract.json",
                 None,
@@ -3848,12 +3869,7 @@ mod tests {
 
             let mut val = base.to_value(platform_version).expect("to_value");
 
-            val["keywords"] = Value::Array(
-                keywords
-                    .iter()
-                    .map(|k| Value::Text(k.to_string()))
-                    .collect(),
-            );
+            change(&mut val);
 
             let contract =
                 DataContract::from_value(val, true, platform_version).expect("from_value");
@@ -4408,22 +4424,25 @@ mod tests {
             }
         }
 
-        /// The paths and keys of every short description document and index entry.
-        fn short_description_trees(
+        /// The keys of every description document and index entry, short and full.
+        fn description_trees(
             platform: &TempPlatform<MockCoreRPCLike>,
             platform_version: &PlatformVersion,
         ) -> Vec<Vec<u8>> {
-            let doc_type_path = vec![
-                vec![drive::drive::RootTree::DataContractDocuments as u8],
-                SystemDataContract::KeywordSearch.id().to_vec(),
-                vec![1],
-                b"shortDescription".to_vec(),
-            ];
-            [vec![0], b"contractId".to_vec()]
+            ["shortDescription", "fullDescription"]
                 .into_iter()
-                .flat_map(|tree| {
-                    let mut path = doc_type_path.clone();
-                    path.push(tree);
+                .flat_map(|name| {
+                    [vec![0], b"contractId".to_vec()].map(|tree| {
+                        vec![
+                            vec![drive::drive::RootTree::DataContractDocuments as u8],
+                            SystemDataContract::KeywordSearch.id().to_vec(),
+                            vec![1],
+                            name.as_bytes().to_vec(),
+                            tree,
+                        ]
+                    })
+                })
+                .flat_map(|path| {
                     platform
                         .drive
                         .grove
@@ -4444,48 +4463,38 @@ mod tests {
                 .collect()
         }
 
-        /// Gives a contract a description, has its owner edit the entry with a document
-        /// replace when `edited`, and removes the description from the contract. Asserts that
-        /// the removal was charged within its estimate and left nothing, and returns the
-        /// storage refund it gave the owner.
-        async fn refund_for_removing_a_description(edited: bool) -> Credits {
+        /// Registers a contract with a description, has its owner replace the text of an entry
+        /// as `edit` says, its document type and the text, and removes the description from the
+        /// contract. Asserts that the removal was charged within its estimate and left nothing,
+        /// and returns the storage refund it gave the owner.
+        async fn refund_for_removing_a_description(edit: Option<(&str, String)>) -> Credits {
             let platform_version = PlatformVersion::latest();
             let mut platform = TestPlatformBuilder::new()
                 .build_with_mock_rpc()
                 .set_genesis_state();
             let (identity, signer, key) =
                 setup_identity(&mut platform, 958, dash_to_credits!(10.0));
-            let (cid, _) = create_contract_with_keywords(
+            let (cid, _) = create_contract(
                 &mut platform,
-                &identity,
-                &signer,
-                &key,
-                &["one"],
-                platform_version,
-            )
-            .await;
-            apply_contract_change(
-                &mut platform,
-                cid,
                 &identity,
                 &signer,
                 &key,
                 |contract| contract["description"] = Value::Text("a description".to_string()),
                 platform_version,
             )
-            .await
-            .expect("the update adds the description");
+            .await;
             assert_eq!(
-                short_description_trees(&platform, platform_version).len(),
-                2
+                description_trees(&platform, platform_version).len(),
+                4,
+                "two documents, each with an index entry"
             );
 
-            if edited {
+            if let Some((document_type_name, text)) = edit {
                 let search =
                     load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
                         .expect("load the search contract");
                 let document_type = search
-                    .document_type_for_name("shortDescription")
+                    .document_type_for_name(document_type_name)
                     .expect("the document type");
                 let mut document = platform
                     .drive
@@ -4500,10 +4509,7 @@ mod tests {
                     .documents_owned()
                     .remove(0);
                 document.bump_revision();
-                document.set(
-                    "description",
-                    Value::Text("edited by its owner".to_string()),
-                );
+                document.set("description", Value::Text(text));
                 let replace = BatchTransition::new_document_replacement_transition_from_document(
                     document,
                     document_type,
@@ -4568,8 +4574,8 @@ mod tests {
                 "estimated {estimated:?} under the charged {charged:?}"
             );
             assert!(
-                short_description_trees(&platform, platform_version).is_empty(),
-                "neither the document nor its index entry is left"
+                description_trees(&platform, platform_version).is_empty(),
+                "neither a document nor an index entry is left"
             );
             let issues = platform
                 .drive
@@ -4592,11 +4598,26 @@ mod tests {
         }
 
         /// An entry its owner has edited is stored in the owner's name, and removing it refunds
-        /// its storage to them. One that Drive wrote is stored in nobody's name.
+        /// its storage to them, up to the longest text a field may hold. One that Drive wrote is
+        /// stored in nobody's name.
         #[tokio::test]
         async fn should_refund_the_owner_for_a_removed_description_they_had_edited() {
-            assert_eq!(refund_for_removing_a_description(false).await, 0);
-            assert!(refund_for_removing_a_description(true).await > 0);
+            let longest = PlatformVersion::latest().system_limits.max_field_value_size as usize;
+
+            let unedited = refund_for_removing_a_description(None).await;
+            let short =
+                refund_for_removing_a_description(Some(("shortDescription", "e".repeat(100))))
+                    .await;
+            let full =
+                refund_for_removing_a_description(Some(("fullDescription", "e".repeat(longest))))
+                    .await;
+
+            assert_eq!(unedited, 0);
+            assert!(short > 0);
+            assert!(
+                full > short,
+                "{full} for the longest text, {short} for a short one"
+            );
         }
 
         #[tokio::test]
