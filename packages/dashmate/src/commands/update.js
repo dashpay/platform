@@ -138,6 +138,8 @@ export default class UpdateCommand extends ConfigBaseCommand {
     }),
   };
 
+  dashmateVersion = DASHMATE_VERSION;
+
   async parse(...args) {
     const parsed = await super.parse(...args);
     if (parsed.flags.json) { parsed.flags.format = OUTPUT_FORMATS.JSON; }
@@ -822,7 +824,9 @@ export default class UpdateCommand extends ConfigBaseCommand {
       const running = await listRunningContainers(docker, project, signal);
       const { core, version } = await inspectRunningVersion(running, docker, signal);
       const observations = JSON.parse(process.env.DASHMATE_AUTO_UPDATE_LOCK_IN ?? '{}');
-      const decision = await applyDecision(config, project, observations[config.getName()], docker, signal, version);
+      const decision = await applyDecision(config, project, observations[config.getName()], docker, signal, version, {
+        dashmateVersion: this.dashmateVersion,
+      });
       this.recovering = decision.recovering;
       if (!core || !version || !decision.allowed) {
         this.appliedNode = { state: 'skipped', message: 'The config no longer needs an automatic update.' };

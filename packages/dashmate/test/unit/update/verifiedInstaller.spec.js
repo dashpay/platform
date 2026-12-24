@@ -358,7 +358,7 @@ describe('verified package transaction', () => {
     const row = { mode: 'patches', lockInApplies: true, lockIn: { latest: 15, nextEpoch: 16 } };
     const timer = {
       mode: 'unattended',
-      policy: createPackagePolicy([row], { version: DASHMATE_VERSION, protocolVersion: 15 }),
+      policy: createPackagePolicy([row], { version: dashmateVersion, protocolVersion: 15 }),
       assertLock() {},
       authorize: () => ({ assertHeld() {}, release() {} }),
     };

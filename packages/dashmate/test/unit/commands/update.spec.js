@@ -703,6 +703,7 @@ describe('Update command', () => {
         const user = delegated ? 'owner' : 'root';
         const expected = manualOnly ? 'skipped' : 'restarted';
         it(`should pass the tick observation through ${user} apply and report ${expected}`, async () => {
+          command.dashmateVersion = '5.2.0';
           const tick = new AutoUpdateCommand();
           const project = 'dashmate_base';
           const driveImage = `sha256:${'a'.repeat(64)}`;

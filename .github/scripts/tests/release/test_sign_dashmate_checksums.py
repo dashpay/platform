@@ -462,6 +462,8 @@ class ReleaseFixture(unittest.TestCase):
             image_signers.append(dict(id=signer['id'], keys=[dict(pem=pem, file=keyfile.name, primary=primary)]))
         scopes = package / 'src/update/images/scopes.js'
         replace_signers(scopes, 'PLATFORM_COSIGN_SIGNERS', image_signers)
+        cls.first_signer = first
+        cls.first_image_signer = image_signers[0]
         subprocess.run(['node', cls.script.parent / 'lint_release_keys.mjs'], check=True)
         KEY, SECOND_KEY = [signer['openpgp'][0] for signer in signers]
 
@@ -595,6 +597,20 @@ esac
 
 @unittest.skipUnless(shutil.which('jq'), 'needs jq')
 class SignDashmateChecksumsTests(ReleaseFixture):
+    def test_one_enrolled_maintainer_allows_prereleases_but_blocks_final_tags(self):
+        project = self.tmp / 'one-signer'
+        shutil.copytree(self.script.parents[2], project,
+                        ignore=shutil.ignore_patterns('second.gpg', 'second.pub', 'second.pub.asc'))
+        update = project / 'packages/dashmate/src/update'
+        replace_signers(update / 'release/policy.js', 'RELEASE_SIGNERS', [self.first_signer])
+        replace_signers(update / 'images/scopes.js', 'PLATFORM_COSIGN_SIGNERS', [self.first_image_signer])
+        lint = ['node', project / 'scripts/release/lint_release_keys.mjs']
+        subprocess.run(lint, check=True)
+        subprocess.run([*lint, '--release-tag=v5.2.0-dev.9'], check=True)
+        result = subprocess.run([*lint, '--release-tag=v5.2.0'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('A final release requires two enrolled maintainers', result.stderr)
+
     def test_empty_policy_requires_explicit_validation_mode(self):
         script = self.script.parent / 'lint_release_keys.mjs'
         # This checkout has enrolled fixture keys. Test the empty policy independently of production enrollment.

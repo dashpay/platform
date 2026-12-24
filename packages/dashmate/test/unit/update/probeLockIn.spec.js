@@ -132,6 +132,7 @@ describe('local Drive probe', () => {
       const stateFile = path.join(dir, 'state.json');
       fs.writeFileSync(stateFile, JSON.stringify({ lockIn: saved }));
       const options = {
+        dashmateVersion,
         stateFile,
         docker,
         listContainers,

@@ -291,7 +291,7 @@ describe('auto-update', () => {
   it('should report off and omit stopped presets when only the opted-out node runs', async () => {
     const stateFile = path.join(directory, state.AUTO_UPDATE_STATE);
     const preset = { ...config('testnet', 'on-lock-in'), getStored: () => null };
-    const tick = await phases.applyUpdates([config('mainnet', 'off'), preset], {
+    const tick = await applyUpdates([config('mainnet', 'off'), preset], {
       stateFile,
       listContainers: async (node) => (node === preset ? [] : [{}]),
       packageResult: { outcome: 'off' },
