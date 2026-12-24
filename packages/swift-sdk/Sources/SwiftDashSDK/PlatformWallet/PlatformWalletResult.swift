@@ -914,9 +914,19 @@ public struct PlatformConsensusError: Equatable, Sendable {
     /// Which family of consensus rule refused the transition.
     public let kind: Kind
 
-    public init(code: UInt32, kind: Kind) {
+    /// Typed fields for a document permission refusal, when supplied by the node.
+    public let documentActionNotPermitted: DocumentActionNotPermitted?
+
+    public init(code: UInt32, kind: Kind, documentActionNotPermitted: DocumentActionNotPermitted? = nil) {
+        self.documentActionNotPermitted = code == DocumentActionNotPermitted.consensusCode
+            ? documentActionNotPermitted : nil
         self.code = code
         self.kind = kind
+    }
+
+    private init(code: UInt32, kind: Kind, detail: UnsafePointer<CChar>?) {
+        self.init(code: code, kind: kind, documentActionNotPermitted: code == DocumentActionNotPermitted.consensusCode
+            ? DocumentActionNotPermitted(detail: detail) : nil)
     }
 
     /// The rejection an FFI result carries, or `nil` when it carries none.
@@ -924,7 +934,7 @@ public struct PlatformConsensusError: Equatable, Sendable {
         guard ffi.consensus_code != 0, let kind = Kind(ffi: ffi.consensus_kind) else {
             return nil
         }
-        self.init(code: ffi.consensus_code, kind: kind)
+        self.init(code: ffi.consensus_code, kind: kind, detail: ffi.consensus_detail)
     }
 
     /// The rejection an rs-sdk-ffi error carries, or `nil` when it carries
@@ -933,7 +943,7 @@ public struct PlatformConsensusError: Equatable, Sendable {
         guard ffi.consensus_code != 0, let kind = Kind(ffi: ffi.consensus_kind) else {
             return nil
         }
-        self.init(code: ffi.consensus_code, kind: kind)
+        self.init(code: ffi.consensus_code, kind: kind, detail: ffi.consensus_detail)
     }
 }
 
@@ -2949,7 +2959,8 @@ extension PlatformWalletFFIResult {
                 : PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_UNKNOWN,
             held_asset_lock: OutPointFFI(),
             retryable: false,
-            platform_refusal: false
+            platform_refusal: false,
+            consensus_detail: nil
         )
     }
 
