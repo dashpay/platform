@@ -426,6 +426,48 @@ describe('verified package transaction', () => {
     assert.ok(calls.includes('apt install'));
   });
 
+  it('should resume past a failing GitHub release even when apt checks an older patch first', async function it() {
+    const unavailable = semver.inc(next, 'patch');
+    version = semver.inc(next, 'minor');
+    packageVersion = `${version}-1`;
+    const now = Date.now();
+    const clock = this.sinon.stub(Date, 'now').returns(now);
+    const { fetch, verify } = services;
+    services.resolve = async ({ below }) => {
+      if (!below) { return { installableVersion: version, packageVersion }; }
+      if (below === packageVersion) { return { installableVersion: next, packageVersion: `${next}-1` }; }
+      return { state: 'up-to-date' };
+    };
+    services.fetch = (url, opts) => {
+      if (url.endsWith('/releases.atom')) {
+        return Buffer.from(`<link href="https://github.com/dashpay/platform/releases/tag/v${unavailable}"/>`);
+      }
+      if (url.endsWith(`/v${unavailable}/SHA256SUMS`)) {
+        throw Object.assign(new Error('limited'), { nextAttempt: Date.now() + 60000 });
+      }
+      if (url.endsWith(`/v${next}/SHA256SUMS`)) { return manifestFor(next, `dashmate_${next}-1_amd64.deb`); }
+      return fetch(url, opts);
+    };
+    services.verify = (manifest) => {
+      if (manifest.includes(`_${next}-1_`)) {
+        throw Object.assign(new Error('held'), { code: 'INSUFFICIENT_SIGNATURES', approved: ['a'], required: 2 });
+      }
+      return verify(manifest);
+    };
+    const timer = {
+      mode: 'unattended',
+      policy: wide,
+      assertLock() {},
+      authorize: () => ({ assertHeld() {}, release() {} }),
+    };
+    assert.equal((await install(timer)).outcome, 'soaking');
+    clock.returns(now + 72 * 3600000);
+    assert.equal((await install(timer)).outcome, 'awaiting-signatures');
+    clock.returns(now + 78 * 3600000);
+    assert.equal((await install(timer)).version, version);
+    assert.ok(calls.includes('apt install'));
+  });
+
   it('should discard the clock when a signature disappears and ignore legacy records', async () => {
     const file = path.join(directory, 'releases.json');
     const timer = { mode: 'unattended', policy };

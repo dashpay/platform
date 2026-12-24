@@ -587,11 +587,11 @@ export async function runVerifiedTransaction(options, directory, {
     let interrupted = false;
     const pause = (version) => {
       interrupted = true;
-      // Retry the interrupted release first unless it already blocked the
-      // first check of this tick. Then step past it so the scan can wrap.
+      // Step past this release if the tick already resumed at it, even if
+      // apt checked older releases first. Otherwise retry it first next tick.
       saveHistory(stateFile, {
         ...readState(stateFile),
-        resumeBelow: cache.size === 1 && cache.has(version) ? version : semver.inc(version, 'patch'),
+        resumeBelow: resume === semver.inc(version, 'patch') ? version : semver.inc(version, 'patch'),
       });
     };
     const consider = async (version, packageVersion, rebuild, immediate) => {
