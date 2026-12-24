@@ -1041,7 +1041,7 @@ pub enum PlatformWalletFFIResultCode {
     /// Maps `PlatformWalletError::ShieldedTipNoShieldedAddress`: the identity
     /// the username resolves to has no DashPay profile, or its profile
     /// publishes no shielded address or one that is not valid, as the profile
-    /// read proved. Nothing was sent. A read that failed keeps its own code.
+    /// read proved. Nothing was sent. Never the code of a read that failed.
     /// Returned by `platform_wallet_manager_review_shielded_tip` and both tip
     /// sends.
     ErrorShieldedTipNoShieldedAddress = 96,

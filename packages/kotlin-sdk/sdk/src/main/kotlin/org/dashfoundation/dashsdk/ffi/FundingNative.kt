@@ -320,6 +320,10 @@ internal object FundingNative {
      * expects the name to belong to; Rust refuses another one with code 1086
      * (`ErrorShieldedTipRecipientMismatch`). Null when the user typed the
      * name.
+     *
+     * Code 1095 (`ErrorShieldedTipNameNotFound`) refuses a name that does not
+     * exist, and code 1096 (`ErrorShieldedTipNoShieldedAddress`) an identity
+     * for which no valid shielded address is published.
      */
     external fun reviewShieldedTip(
         managerHandle: Long,
@@ -350,7 +354,10 @@ internal object FundingNative {
      * (`ErrorShieldedTipPending`) means it was refused and nothing was sent.
      * A non-null [contactIdentityId] is the identity the caller expects the
      * name to belong to, as for [reviewShieldedTip]; code 1086 refuses
-     * another one, with nothing sent.
+     * another one, with nothing sent. Codes 1095 and 1096 refuse the name as
+     * [reviewShieldedTip] does, and code 1097
+     * (`ErrorShieldedTipRecipientChanged`) refuses a recipient that differs
+     * from the reviewed one, each with nothing sent.
      */
     @Suppress("LongParameterList")
     external fun sendShieldedTip(

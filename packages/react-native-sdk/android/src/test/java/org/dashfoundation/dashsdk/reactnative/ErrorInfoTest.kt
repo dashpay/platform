@@ -38,6 +38,15 @@ class ErrorInfoTest {
         val notSent = wallet(85, "tip pending", delivery = NOT_SENT, retryable = true)
         assertEquals(ErrorInfo("wallet", 85, null, null, "notSent", true, "tip pending"), ErrorInfo.of(notSent))
 
+        // The refusals of a tip's recipient: another identity than the contact,
+        // a missing name, a missing address, and a change since the review.
+        for (code in listOf(86, 95, 96, 97)) {
+            assertEquals(
+                ErrorInfo("wallet", code, null, null, "notSent", false, "tip refused"),
+                ErrorInfo.of(wallet(code, "tip refused", delivery = NOT_SENT, retryable = false)),
+            )
+        }
+
         val lockHeld = wallet(20, "lock held", delivery = LOCK_HELD, retryable = false)
         assertEquals("lockHeld", ErrorInfo.of(lockHeld).delivery)
 

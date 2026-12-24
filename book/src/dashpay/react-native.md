@@ -598,6 +598,11 @@ wallet's own earlier attempts to pay this recipient:
 `reviewShieldedTip`'s `unresolved` is not part of that rule: `false` does not cover a tip
 that is still being sent.
 
+**Wallet codes 86, 95, 96 and 97** refuse the recipient of a tip, also with `notSent`: the
+contact's name belongs to another identity (86), the name does not exist (95), no valid
+shielded address is published for it (96), or it no longer resolves to the reviewed
+recipient (97, from `sendShieldedTip` only: review again).
+
 ```typescript
 import { isDashSdkError, sendShieldedTip } from '@dashevo/react-native-sdk';
 

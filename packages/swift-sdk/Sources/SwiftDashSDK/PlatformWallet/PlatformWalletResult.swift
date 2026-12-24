@@ -445,8 +445,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     case errorShieldedTipNameNotFound = 95
     /// The identity a shielded tip's username resolves to has no DashPay
     /// profile, or its profile publishes no valid shielded address, as the
-    /// profile read proved. Nothing was sent. A read that failed keeps its
-    /// own code.
+    /// profile read proved. Nothing was sent. Never the code of a read that
+    /// failed.
     case errorShieldedTipNoShieldedAddress = 96
     /// A shielded tip was sent against a reviewed recipient, and the username
     /// now resolves to another one: another identity, another shielded

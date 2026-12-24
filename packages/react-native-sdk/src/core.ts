@@ -469,6 +469,10 @@ export function parseShieldedTipAmount(managerId: ManagerId, text: string): Prom
  * Moves no funds. Pass the `source` the tip will be sent from: each payer has
  * its own history, so another payer's review reads the wrong one. Pass
  * `contactIdentityId` when the tip starts from a saved contact.
+ * Rejects with wallet code 95 (`shieldedTipNameNotFound`) for a name that does
+ * not exist, 96 (`shieldedTipNoShieldedAddress`) when no valid shielded address
+ * is published for it, and 86 (`shieldedTipRecipientMismatch`) when it belongs
+ * to another identity than `contactIdentityId`.
  * `reviewShieldedTip(walletId, source, username, contactIdentityId)` in both SDKs.
  */
 export function reviewShieldedTip(
@@ -491,7 +495,9 @@ export function reviewShieldedTip(
 
 /**
  * Sends a shielded tip to the recipient {@link reviewShieldedTip} returned.
- * The SDK resolves the name again and refuses if the recipient changed.
+ * The SDK resolves the name again and refuses if the recipient changed, with
+ * wallet code 97 (`shieldedTipRecipientChanged`) and nothing sent: review
+ * again. It refuses a name as {@link reviewShieldedTip} does (86, 95, 96).
  * A rejection with `delivery: 'maybeSent'` (for example
  * `shieldedSpendUnconfirmed`) means the tip may still execute: never send it
  * again. A rejection with wallet code 85 (`shieldedTipPending`) sent nothing.

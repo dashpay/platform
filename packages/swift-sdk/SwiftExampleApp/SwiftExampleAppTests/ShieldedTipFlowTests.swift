@@ -186,7 +186,7 @@ final class ShieldedTipFlowTests: XCTestCase {
     }
 
     func testShouldShowARecipientThatChangedSinceTheReviewAsNotSent() async {
-        let error = PlatformWalletError.walletOperation("the recipient changed since the review")
+        let error = PlatformWalletError.shieldedTipRecipientChanged("the recipient changed since the review")
         let flow = makeFlow(sendError: error)
         await reviewAndSend(flow)
 
@@ -195,6 +195,24 @@ final class ShieldedTipFlowTests: XCTestCase {
         XCTAssertFalse(flow.offersShieldedSync)
         XCTAssertFalse(flow.inputsLocked)
         XCTAssertTrue(flow.canReview)
+    }
+
+    func testShouldShowAMissingNameOrAddressWithTheWalletsReasonAtReviewAndSend() async {
+        for error in [
+            PlatformWalletError.shieldedTipNameNotFound("nobody holds the name"),
+            PlatformWalletError.shieldedTipNoShieldedAddress("no address is published"),
+        ] {
+            let reviewing = makeFlow(reviewError: error)
+            reviewing.amountText = "1"
+            await reviewing.review()
+            XCTAssertEqual(reviewing.phase, .reviewFailed(error.localizedDescription))
+
+            let sending = makeFlow(sendError: error)
+            await reviewAndSend(sending)
+            XCTAssertEqual(sending.phase, .finished(.notSent(error.localizedDescription)))
+            XCTAssertFalse(sending.offersShieldedSync)
+            XCTAssertTrue(sending.canReview)
+        }
     }
 
     func testShouldShowAnyOtherErrorAsNotSentWithItsMessage() {

@@ -1215,8 +1215,8 @@ sealed class DashSdkError(
          * `ErrorShieldedTipNoShieldedAddress` (native code 96). The identity
          * a tip's username resolves to has no DashPay profile, or its profile
          * publishes no valid shielded address, as the profile read proved.
-         * Nothing was sent. Not retryable. A read that failed keeps its own
-         * code.
+         * Nothing was sent. Not retryable. Never the error of a read that
+         * failed.
          * ← Swift `PlatformWalletError.shieldedTipNoShieldedAddress`.
          */
         class ShieldedTipNoShieldedAddress(message: String, cause: Throwable? = null) :
