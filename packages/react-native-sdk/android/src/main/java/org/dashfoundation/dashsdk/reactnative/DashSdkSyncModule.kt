@@ -52,25 +52,31 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
         val start = SpvStart.of(config)
         val entry = syncEntry(managerId)
         val devnet = entry.devnet
-        val peers = if (devnet == null) {
-            start.peers
+        if (devnet == null) {
+            startSpv(entry, start, start.peers, devnetName = null)
         } else {
-            // The lookup blocks on HTTP.
-            withContext(Dispatchers.IO) {
-                start.devnetPeers(entry.spvStops::get) {
-                    Sdk.discoverActiveMasternodes(devnet.quorumUrl)?.map { it.spvPeer }
-                }
-            }
+            entry.spvStarts.startAfter(
+                lookup = {
+                    // The lookup blocks on HTTP.
+                    withContext(Dispatchers.IO) {
+                        start.devnetPeers { Sdk.discoverActiveMasternodes(devnet.quorumUrl)?.map { it.spvPeer } }
+                    }
+                },
+                start = { peers -> startSpv(entry, start, peers, devnet.name) },
+            )
         }
-        // Only what the host passed is passed: an omitted start height keeps
-        // the Kotlin SDK's default.
+        null
+    }
+
+    /** Only what the host passed is passed: an omitted start height keeps the Kotlin SDK's default. */
+    private suspend fun startSpv(entry: ManagerEntry, start: SpvStart, peers: List<String>, devnetName: String?) {
         if (start.startFromHeight == null) {
             entry.manager.startSpv(
                 dataDir = start.dataDir,
                 peers = peers,
                 userAgent = start.userAgent,
                 restrictToConfiguredPeers = start.restrictToConfiguredPeers,
-                devnetName = devnet?.name,
+                devnetName = devnetName,
             )
         } else {
             entry.manager.startSpv(
@@ -79,17 +85,15 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
                 userAgent = start.userAgent,
                 restrictToConfiguredPeers = start.restrictToConfiguredPeers,
                 startFromHeight = start.startFromHeight,
-                devnetName = devnet?.name,
+                devnetName = devnetName,
             )
         }
-        null
     }
 
     /** `PlatformWalletManager.stopSpv()`. */
     override fun stopSpv(managerId: String?, promise: Promise) = calls.run(promise) {
         val entry = syncEntry(managerId)
-        entry.spvStops.incrementAndGet()
-        entry.manager.stopSpv()
+        entry.spvStarts.stop { entry.manager.stopSpv() }
         null
     }
 

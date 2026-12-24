@@ -368,9 +368,13 @@ await startSpv(manager, {
   `'devnet'` without a name.
 - **All devnets are one network to the SDKs' stores.** One devnet manager can
   be open at a time, and the rows stored for one devnet show up when another is
-  opened. Clear the app's data before changing devnets, or on iOS give each
-  its own `iosStorePath`. Name the shielded store and the SPV folder after
-  the devnet, as above.
+  opened. Delete the devnet's wallets with `deleteWallet`, then clear the app's
+  data, before opening another devnet.
+- **A separate `iosStorePath` per devnet is not enough.** The Keychain is
+  shared, and a phrase has the same wallet id on every devnet: deleting the
+  wallet on one devnet deletes its mnemonic and keys for the others too. Never
+  use one phrase on two devnets in the same app.
+- Name the shielded store and the SPV folder after the devnet, as above.
 - Opening a devnet looks its nodes up over the network, so `openManager` can
   take several seconds, and rejects when the quorum service does not answer.
 - A `quorumUrl` with `http://` works only if the app allows cleartext traffic

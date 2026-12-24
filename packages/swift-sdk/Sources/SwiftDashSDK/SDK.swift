@@ -187,11 +187,13 @@ public final class SDK: @unchecked Sendable {
       semaphore.signal()
     }
     task.resume()
-    _ = semaphore.wait(timeout: .now() + .seconds(6))
-    guard let data = box.data else {
+    // After a timeout the handler may still be writing the box: only a
+    // signalled wait makes reading it safe.
+    guard semaphore.wait(timeout: .now() + .seconds(6)) == .success else {
       task.cancel()
       return nil
     }
+    guard let data = box.data else { return nil }
 
     struct Envelope: Decodable {
       let success: Bool

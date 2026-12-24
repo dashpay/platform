@@ -87,9 +87,14 @@ export type AndroidKeySecurityPolicy = 'authGated' | 'deviceBound';
  * The devnet {@link openManager} opens. The SDKs keep their stored rows by
  * network, and every devnet is the one network `devnet` there: rows of one
  * devnet show up when another is opened over the same store. So before
- * opening another devnet, clear the app's data, or on iOS give each devnet its
- * own `iosStorePath`. Give each its own shielded store (`configureShielded`)
- * and SPV folder (`startSpv`) as well.
+ * opening another devnet, delete this one's wallets and clear the app's data.
+ * Give each devnet its own shielded store (`configureShielded`) and SPV folder
+ * (`startSpv`).
+ *
+ * A separate `iosStorePath` per devnet does not separate the Keychain. A
+ * phrase has the same wallet id on every devnet, so deleting the wallet on one
+ * deletes its mnemonic and keys for the others: never use one phrase on two
+ * devnets in the same app.
  */
 export interface DevnetOptions {
   /**

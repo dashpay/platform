@@ -2,7 +2,6 @@ package org.dashfoundation.dashsdk.reactnative
 
 import android.content.Context
 import android.util.Log
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -41,8 +40,8 @@ internal class ManagerEntry(
     /** The devnet the manager was opened on; `null` on every other network. */
     val devnet: OpenDevnet?,
 ) {
-    /** How often `stopSpv` was called: a start still looking its peers up then gives up ([SpvStart.devnetPeers]). */
-    val spvStops = AtomicInteger()
+    /** Orders `stopSpv` with a start that is still looking its peers up. */
+    val spvStarts = PendingSpvStarts()
 
     /** Run by [KotlinSdkBackend.close], before anything of the manager is closed. */
     internal val closeHooks = CloseHooks { message, error -> Log.w(KotlinSdkBackend.TAG, message, error) }

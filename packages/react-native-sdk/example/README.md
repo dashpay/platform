@@ -166,8 +166,9 @@ the payer before the review.
 shows two more fields: `openManager-devnetName-input` (for example `mezcal`)
 and `openManager-devnetQuorumUrl-input`, left out when empty. SPV needs no
 peers typed there. The testnet faucet is not shown for a manager on another
-network. All devnets share the app's stored rows: uninstall the app, or clear
-its data, before opening another one.
+network. All devnets share the app's stored rows: delete the wallets and clear
+the app's data before opening another one, and never use one phrase on two
+devnets.
 
 **Mnemonics.** Use disposable test mnemonics only, never one that holds real
 funds: this is a development app, and the phrase crosses the JavaScript

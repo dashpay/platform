@@ -2,6 +2,9 @@ package org.dashfoundation.dashsdk.reactnative
 
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.ReadableType
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.dashfoundation.dashsdk.wallet.MasternodeSource
 import org.dashfoundation.dashsdk.wallet.MasternodeWithdrawalKeys
 import org.dashfoundation.dashsdk.wallet.MasternodeWithdrawalSigningKey
@@ -27,19 +30,10 @@ internal data class SpvStart(
      * The peers to start with on a devnet, which has no seeds of its own: the
      * ones given, else the active masternodes [discover] lists. Restricted to
      * no peers, SPV starts offline, as on every network.
-     *
-     * The SDK does not know of the start during the lookup, so a `stopSpv`
-     * then finds nothing to stop. When [stops] shows one, the start is
-     * refused instead of bringing SPV up after the stop.
      */
-    fun devnetPeers(stops: () -> Int, discover: () -> List<String>?): List<String> {
+    fun devnetPeers(discover: () -> List<String>?): List<String> {
         if (peers.isNotEmpty() || restrictToConfiguredPeers) return peers
-        val stopsBefore = stops()
-        val found = discover()
-        if (stops() != stopsBefore) {
-            throw BridgeException("SPV was stopped while the devnet's peers were looked up; it was not started")
-        }
-        return found?.takeIf { it.isNotEmpty() }
+        return discover()?.takeIf { it.isNotEmpty() }
             ?: throw BridgeException("the devnet's quorum service lists no active masternode to connect SPV to")
     }
 
@@ -56,6 +50,37 @@ internal data class SpvStart(
                 startFromHeight = args.optCount("startFromHeight"),
             )
         }
+    }
+}
+
+/**
+ * Orders a manager's `stopSpv` with a start that first looks its peers up.
+ * The SDK does not know of the start during the lookup, so a stop would find
+ * nothing to stop and return, and the start would then bring SPV up after it.
+ *
+ * A stop is counted before it waits for [lock], and a start checks the count
+ * under it: a stop either refuses the start or runs once the start is done,
+ * and never waits for a lookup.
+ */
+internal class PendingSpvStarts {
+    private val stops = AtomicInteger()
+    private val lock = Mutex()
+
+    /** Runs [lookup], then [start] with its result, unless [stop] was called since this began. */
+    suspend fun <P> startAfter(lookup: suspend () -> P, start: suspend (P) -> Unit) {
+        val stopsBefore = stops.get()
+        val found = lookup()
+        lock.withLock {
+            if (stops.get() != stopsBefore) {
+                throw BridgeException("SPV was stopped while the devnet's peers were looked up; it was not started")
+            }
+            start(found)
+        }
+    }
+
+    suspend fun stop(stop: suspend () -> Unit) {
+        stops.incrementAndGet()
+        lock.withLock { stop() }
     }
 }
 
