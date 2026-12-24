@@ -25,8 +25,12 @@ impl<C> Platform<C> {
     /// - `platform_state`: The platform state the query is answered from.
     /// - `proof`: The GroveDB proof.
     /// - `grovedb_to_use`: The GroveDB `proof` was made from, the current one or a checkpoint.
-    /// - `platform_version`: The platform version that selects the generation. A query passes the
-    ///   version of the current block, also when it is answered from a checkpoint.
+    /// - `platform_version`: The platform version that selects the generation. A query answered
+    ///   from a checkpoint passes the version of the current block, while the metadata's
+    ///   `protocol_version`, which clients verify the proof by, is the checkpoint's. Across an
+    ///   upgrade the two differ. That is harmless only while every version selects generation 0:
+    ///   whoever adds a generation has to decide which of the two selects it for a checkpoint,
+    ///   and test it.
     ///
     /// # Returns
     /// - `Ok((CheckpointUsed, Proof))`: The signed proof, and the GroveDB it was made from, which
@@ -56,8 +60,8 @@ impl<C> Platform<C> {
     /// - `platform_state`: The platform state the query is answered from.
     /// - `grovedb_used`: The GroveDB that was read. For a proved answer, the one
     ///   [`Self::response_proof`] returned.
-    /// - `platform_version`: The platform version that selects the generation. A query passes the
-    ///   version of the current block, also when it is answered from a checkpoint.
+    /// - `platform_version`: The platform version that selects the generation, the same one
+    ///   [`Self::response_proof`] was given. See there for an answer from a checkpoint.
     ///
     /// # Returns
     /// - `Ok(ResponseMetadata)`: The metadata of the last committed block of `platform_state`, or
