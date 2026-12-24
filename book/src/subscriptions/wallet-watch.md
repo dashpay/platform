@@ -100,10 +100,10 @@ match says what may have changed, and only that is read:
 | A credit transfer or a top-up to the identity | Its credit balance |
 | A batch with a document of the DashPay contract | And a DashPay pass: its profile, the contact requests it sent, its contact info |
 | A batch with a document of the DPNS contract | And a pass of the DPNS sync |
-| A batch with a token transition | And the balances of the tokens the identity watches |
+| A batch with a token transition, or a document paid for in a token | And the balances of the tokens the identity watches |
 | An identity update, or a key limits update | And its keys |
 | A credit transfer to Platform addresses | And a pass of the Platform address sync |
-| A shield from the identity | And a pass of the shielded sync |
+| A shield from the identity, or a batch that uses a token's shielded pool | And a pass of the shielded sync |
 
 A read proved below the block of the match has not seen what the match reported, so it stays
 owed until a read is proved at that block or above. Several matches of one identity before a

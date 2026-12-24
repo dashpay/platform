@@ -29,7 +29,7 @@ use dash_sdk::platform::subscriptions::{
 use dash_sdk::platform::transition::own_submissions::OwnSubmission;
 use dash_sdk::Sdk;
 use tokio::sync::Notify;
-use tokio::time::Instant;
+use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
 use self::own_identities::{changes_for_signer, OwnIdentities};
@@ -793,6 +793,9 @@ impl StateTransitionWatch {
             let start = Instant::now() + RECHECK_INTERVAL;
             let mut recheck = tokio::time::interval_at(start, RECHECK_INTERVAL);
             let mut held_check = tokio::time::interval(HELD_MATCH_CHECK_INTERVAL);
+            // It is polled only while a match is held: without this, the first one held after a
+            // quiet hour would make up for an hour of missed ticks.
+            held_check.set_missed_tick_behavior(MissedTickBehavior::Delay);
             loop {
                 tokio::select! {
                     biased;

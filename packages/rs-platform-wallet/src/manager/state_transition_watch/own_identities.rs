@@ -12,6 +12,7 @@ use dash_sdk::dpp::state_transition::batch_transition::accessors::DocumentsBatch
 use dash_sdk::dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
 use dash_sdk::dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use dash_sdk::dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
+use dash_sdk::dpp::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
 use dash_sdk::dpp::state_transition::StateTransition;
 use dash_sdk::dpp::version::PlatformVersion;
 
@@ -23,13 +24,13 @@ pub(super) struct Changes {
     pub(super) dashpay: bool,
     /// A DPNS document: a name it registered, put up for sale, bought or transferred.
     pub(super) names: bool,
-    /// A token balance.
+    /// A token balance: a token transition, or a document whose cost is paid in a token.
     pub(super) tokens: bool,
     /// Its keys or their limits.
     pub(super) keys: bool,
     /// Platform addresses it paid to, which may be the wallets' own.
     pub(super) addresses: bool,
-    /// The shielded pool, which it paid into.
+    /// A shielded pool, the credit one it paid into or a token's.
     pub(super) shielded: bool,
 }
 
@@ -40,11 +41,13 @@ pub(super) fn changes_for_signer(transition: &StateTransition) -> Changes {
         StateTransition::Batch(batch) => {
             let mut changes = Changes::default();
             for item in batch.transitions_iter() {
+                changes.shielded |= item.shielded_actions().is_some();
                 match item {
                     BatchedTransitionRef::Document(document) => {
                         let contract_id = document.base().data_contract_id();
                         changes.dashpay |= contract_id == SystemDataContract::Dashpay.id();
                         changes.names |= contract_id == SystemDataContract::DPNS.id();
+                        changes.tokens |= document.base().token_payment_info_ref().is_some();
                     }
                     BatchedTransitionRef::Token(_) => changes.tokens = true,
                 }

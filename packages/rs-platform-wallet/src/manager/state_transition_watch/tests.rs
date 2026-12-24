@@ -1038,6 +1038,44 @@ fn dpns_document_of(owner_id: Identifier) -> StateTransition {
     )
 }
 
+/// A document of an ordinary contract whose creation costs a token.
+fn document_paid_in_a_token_by(owner_id: Identifier) -> StateTransition {
+    use dash_sdk::dpp::state_transition::batch_transition::document_base_transition::v1::DocumentBaseTransitionV1;
+    use dash_sdk::dpp::tokens::token_payment_info::{v0::TokenPaymentInfoV0, TokenPaymentInfo};
+
+    batch_of(
+        owner_id,
+        DocumentTransition::Create(DocumentCreateTransition::V0(DocumentCreateTransitionV0 {
+            base: DocumentBaseTransition::V1(DocumentBaseTransitionV1 {
+                id: identifier(8u8),
+                identity_contract_nonce: 1,
+                document_type_name: "note".to_string(),
+                data_contract_id: identifier(0x60),
+                token_payment_info: Some(TokenPaymentInfo::V0(TokenPaymentInfoV0::default())),
+            }),
+            entropy: [0; 32],
+            data: BTreeMap::new(),
+            prefunded_voting_balance: None,
+        })),
+    )
+}
+
+/// Tokens moved from the identity's balance into the token's shielded pool.
+fn token_shield_by(owner_id: Identifier) -> StateTransition {
+    use dash_sdk::dpp::state_transition::batch_transition::batched_transition::token_shield_transition::{
+        TokenShieldTransition, TokenShieldTransitionV0,
+    };
+    use dash_sdk::dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransition;
+
+    StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+        owner_id,
+        transitions: vec![BatchedTransition::Token(TokenTransition::Shield(
+            TokenShieldTransition::V0(TokenShieldTransitionV0::default()),
+        ))],
+        ..Default::default()
+    }))
+}
+
 fn token_burn_by(owner_id: Identifier) -> StateTransition {
     use dash_sdk::dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransition;
     use dash_sdk::dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
@@ -1199,6 +1237,23 @@ fn should_ask_for_what_each_kind_of_transition_may_have_changed() {
             tokens: BTreeSet::from([me]),
             ..balance_of(&mine)
         }
+    );
+    assert_eq!(
+        reads_of(&document_paid_in_a_token_by(me), &mine),
+        Reads {
+            tokens: BTreeSet::from([me]),
+            ..balance_of(&mine)
+        },
+        "its cost left the token balance"
+    );
+    assert_eq!(
+        reads_of(&token_shield_by(me), &mine),
+        Reads {
+            tokens: BTreeSet::from([me]),
+            shielded: true,
+            ..balance_of(&mine)
+        },
+        "from the token balance into the token's pool"
     );
     let with_keys = Reads {
         identities: BTreeMap::from([(me, true)]),
