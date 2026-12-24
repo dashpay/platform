@@ -478,4 +478,38 @@ mod tests {
             "estimated {estimated:?} for the applied {applied:?}"
         );
     }
+
+    /// The keyword search contract v2 says its documents may leave state (v16 note 51). That
+    /// decides what may refer to one, and nothing about the entries: contracts are registered
+    /// and updated for the same fee as under v1, estimated the same, and leave the same entries.
+    #[test]
+    fn should_store_and_charge_the_same_under_both_versions_of_the_search_contract() {
+        let latest = PlatformVersion::latest();
+        let mut with_version_1 = latest.clone();
+        with_version_1.system_data_contracts.keyword_search = 1;
+        let description = Some("what the contract is for");
+        let several: &[&str] = &["alpha", "bravo", "charlie"];
+        let listings: [Listing; 7] = [
+            (several, description),
+            (several, description),
+            (&["alpha"], Some("another description")),
+            (&["delta"], None),
+            NOTHING,
+            NOTHING,
+            (several, description),
+        ];
+        let run = |platform_version: &PlatformVersion| {
+            let drive = drive_with_search_contract(platform_version);
+            let mut updated = contract(8, listings[0], platform_version);
+            listings.map(|listing| {
+                list(&mut updated, listing);
+                let fees =
+                    [false, true].map(|applied| apply(&drive, &updated, applied, platform_version));
+                updated.increment_version();
+                (fees, search_entries(&drive, ALL, platform_version))
+            })
+        };
+
+        assert_eq!(run(latest), run(&with_version_1));
+    }
 }

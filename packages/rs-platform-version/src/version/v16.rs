@@ -1228,6 +1228,16 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       configuration update included. No other contract is migrated. The `fullDescription`
 ///       is written when a contract is registered, and by no update: a contract that gets a
 ///       description again has a `shortDescription` alone.
+///     - The keyword search contract is version 2 (`SYSTEM_DATA_CONTRACT_VERSIONS_V5`), loaded
+///       at genesis from this version and written over version 1 by the upgrade to it
+///       (`transition_to_version_16`). Its three types declare `canBeDeleted:
+///       "onlyWhenConsumed"` where version 1 says `false`: owners still can not delete a
+///       document, and it may leave state, as the deletes above make it. A reference to one
+///       is then a `deletableDocument` reference, and a contract declaring a
+///       `permanentDocument` one is refused (`ReferencedDocumentTypeDeletableError`, 40122),
+///       as is a write naming one through `$self.`. A contract registered before this version
+///       with such a declaration can not be updated, and its documents can not take a new
+///       reference to an entry. The documents in state are not touched.
 ///     - The estimate of an update prices these deletes. Every other update writes the same
 ///       state for the same fee as before.
 ///
@@ -1276,7 +1286,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         state_transition_serialization_versions: STATE_TRANSITION_SERIALIZATION_VERSIONS_V5, // changed: split form 0 (note 48), a private document create of version 1 names the stores it appends to, each a bucket of a private type (note 27), and the token claim to pool builder defaults to version 1 to sign the amount (note 29)
         ..PLATFORM_V15.dpp
     },
-    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address and whose `privateContactRequestV2` goes through key exchanges (notes 22 and 26); the key exchange contract (note 25)
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address and whose `privateContactRequestV2` goes through key exchanges (notes 22 and 26); the key exchange contract (note 25); the keyword search contract v2, whose documents may leave state (note 51)
     system_limits: SYSTEM_LIMITS_V6, // changed: max_transfer_keys_read_for_withdrawal bounds destination selection (note 42); max_contract_state_transition_size is 112,000 bytes and max_state_transition_size is 65,535 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores, and max_private_document_targets_per_transition one private document create to 4 stores (note 27). max_paid_rewinds_per_block: Some(4) stays unread while the item cap is 1 (note 34); max_temporary_classical_key_lifetime_ms and max_temporary_classical_key_budget bound a temporary classical key (note 15)
 };
 
