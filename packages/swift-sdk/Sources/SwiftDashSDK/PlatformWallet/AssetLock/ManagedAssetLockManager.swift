@@ -97,6 +97,15 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
         /// `recoveredFromChain` lock, which is assigned the same way. Rust
         /// decides it; this only carries it.
         public let identityRecipientUnassigned: Bool
+        /// Whether the lock is an external Platform-address funding that
+        /// recorded the addresses it pays, which
+        /// `ManagedPlatformWallet.assetLockPlatformAddressRecipients(txid:vout:)`
+        /// returns. It resumes to exactly those, through
+        /// `ManagedPlatformAddressWallet.resumeFundFromAssetLockToRecordedRecipients`;
+        /// a resume to anyone else, the wallet included, is refused with
+        /// `assetLockRecipientMismatch`. Never offer it as a top-up of the
+        /// wallet's own address.
+        public let hasPlatformAddressRecipients: Bool
     }
 
     /// Result of building an asset lock transaction.
@@ -155,7 +164,8 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
                 identityRecipient: lock.has_identity_recipient
                     ? withUnsafeBytes(of: lock.identity_recipient_32) { Data($0) }
                     : nil,
-                identityRecipientUnassigned: lock.identity_recipient_unassigned
+                identityRecipientUnassigned: lock.identity_recipient_unassigned,
+                hasPlatformAddressRecipients: lock.has_platform_address_recipients
             )
         }
     }

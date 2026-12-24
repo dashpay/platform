@@ -1244,7 +1244,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// `TrackedAssetLock.shieldedRecipientRaw43`). Locks tracked before the
     /// recipient was recorded carry none and accept the caller's. Also an
     /// unbound identity top-up lock resumed or assigned to a different
-    /// identity than the one its row recorded.
+    /// identity than the one its row recorded, and an external Platform-address
+    /// funding (`TrackedAssetLock.hasPlatformAddressRecipients`) resumed as the
+    /// wallet's own or to other addresses than it recorded: finish it with
+    /// `ManagedPlatformAddressWallet.resumeFundFromAssetLockToRecordedRecipients`.
     ///
     /// `payment` is Rust's class; read `delivery`, not this case: `.lockHeld`
     /// supplies the tracked lock to resume with the recorded recipient;

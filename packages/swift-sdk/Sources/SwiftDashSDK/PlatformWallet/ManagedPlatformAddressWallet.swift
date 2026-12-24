@@ -1382,8 +1382,25 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     ///   - onAssetLockBuilt: Called at most once, with the new asset
     ///     lock's outpoint (`AssetLockBuiltOutPoint`), before
     ///     the lock's row is persisted or the lock is broadcast. See
-    ///     `AssetLockBuiltHandler`.
+    ///     `AssetLockBuiltHandler`. Recovery does not depend on it.
     ///   - maxFeeDuffs: as for [`fundFromAssetLock`].
+    ///
+    /// ## Recovery
+    ///
+    /// The recipients are stored with the lock, in one durable write before it
+    /// is broadcast, so the app does not have to save them itself. A store that
+    /// does not declare
+    /// `PlatformWalletPersistenceCapabilities.assetLockPlatformAddressRecipients`
+    /// with the capabilities named there is refused before anything is built.
+    /// A lock an interrupted call left behind has
+    /// `TrackedAssetLock.hasPlatformAddressRecipients`: show its payees
+    /// (`ManagedPlatformWallet.assetLockPlatformAddressRecipients(txid:vout:)`)
+    /// and finish it with
+    /// [`resumeFundFromAssetLockToRecordedRecipients`]. Resuming it to anyone
+    /// else, this wallet included, is refused with
+    /// `assetLockRecipientMismatch` before anything is submitted. After an
+    /// error, read its `payment` class before offering another payment: only
+    /// `.notSent` allows a new one.
     ///
     /// Returns `[UpdatedBalance]` for the recipients that resolved to
     /// this wallet — in practice just the remainder/change address. The
@@ -1456,15 +1473,13 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// shape) and to [`fundFromAssetLockExternal`] (same relaxed
     /// recipient rules).
     ///
-    /// The recipients are a PARAMETER, not something recovered from the
-    /// tracked lock: Rust never learns the destination of an
-    /// address-funding asset lock — it only tracks the L1 outpoint, its
-    /// status and its proof. The host is responsible for round-tripping
-    /// the intended recipient, which is what
-    /// `PersistentAssetLock.recipientPlatformAddressHash` /
-    /// `.recipientIsExternal` record. Resuming with a different
-    /// recipient set pays the new set; the asset lock is a bearer input,
-    /// not a commitment to a destination.
+    /// A lock that recorded its recipients pays exactly those: prefer
+    /// [`resumeFundFromAssetLockToRecordedRecipients`], which does not take
+    /// them. A different set is refused with `assetLockRecipientMismatch`
+    /// before anything is submitted. A lock that records none pays whatever
+    /// set you pass: it is an owned funding, or an external payment tracked
+    /// before recipients were recorded, which the wallet cannot tell apart, so
+    /// resume the latter to the payees you saved with the payment.
     ///
     /// Not admitted as a native operation of the manager, for the same
     /// reason as [`resumeFundFromAssetLock`] (#6003).
@@ -1661,10 +1676,9 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// `fundFromAssetLockExternal(amountDuffs:fundingAccountIndex:platformAccountIndex:recipients:signer:onAssetLockBuilt:maxFeeDuffs:)`;
     /// bridges `platform_address_wallet_fund_from_asset_lock_external_signer_typed`.
     ///
-    /// Same contract as the fixed-size overload (bind the persisted
-    /// recipients to the outpoint `onAssetLockBuilt` reports, and resume
-    /// with exactly that list through
-    /// `resumeFundFromAssetLockExternal(outPointTxid:outPointVout:platformAccountIndex:destinations:signer:)`),
+    /// Same contract as the fixed-size overload (the recipients are stored
+    /// with the lock, and an interrupted payment is finished with
+    /// `resumeFundFromAssetLockToRecordedRecipients(outPointTxid:outPointVout:signer:)`),
     /// except that the recipients are marshalled as in
     /// `fundFromAssetLock(amountDuffs:fundingAccountIndex:platformAccountIndex:destinations:signer:onAssetLockBuilt:maxFeeDuffs:)`
     /// with no Swift pre-flight: `platform-wallet` owns the recipient rules.
@@ -1721,8 +1735,10 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// `resumeFundFromAssetLockExternal(outPointTxid:outPointVout:platformAccountIndex:recipients:signer:)`;
     /// bridges
     /// `platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed`.
-    /// Pass exactly the list persisted before the original call. Like the
-    /// fixed-size overload, this is not admitted as a native operation of the
+    /// Prefer
+    /// `resumeFundFromAssetLockToRecordedRecipients(outPointTxid:outPointVout:signer:)`
+    /// for a lock that recorded its recipients; this one refuses any other
+    /// list for it. Like the fixed-size overload, this is not admitted as a native operation of the
     /// manager (#6003).
     ///
     /// - Parameters:
@@ -1766,6 +1782,74 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
                         &changeset
                     )
                 }
+            }
+            try result.check()
+
+            defer { platform_address_wallet_free_changeset(&changeset) }
+            return Self.decodeChangeset(&changeset)
+        }.value
+    }
+
+    /// Resume an interrupted external Platform-address funding to the
+    /// recipients its lock recorded. The caller names none, so a recovery
+    /// cannot redirect the payment or consume it into this wallet. Bridges
+    /// `platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer`;
+    /// Rust finds the platform payment account holding the recorded remainder
+    /// address.
+    ///
+    /// Refused before anything is submitted: `assetLockNotTracked` (which alone
+    /// does not establish that nothing was sent, so never fund another payment
+    /// on it), `assetLockFundingMismatch` for another funding type,
+    /// `assetLockAlreadyConsumed`, and `invalidParameter` for a lock that
+    /// records no recipients. Such a lock is an owned funding or an external
+    /// payment tracked before recipients were recorded: resume the latter to
+    /// the payees you saved with the payment, and use
+    /// [`resumeFundFromAssetLock`] only for a lock you know is this wallet's
+    /// own. On any error read its `payment` class: after `.maybeSent` reconcile
+    /// the payment instead of making another.
+    ///
+    /// Not admitted as a native operation of the manager, for the same
+    /// reason as [`resumeFundFromAssetLock`] (#6003).
+    ///
+    /// - Parameters:
+    ///   - outPointTxid: 32-byte raw txid (little-endian wire order).
+    ///   - outPointVout: Funding output index.
+    ///
+    /// Returns the updated balances of this wallet's own P2PKH addresses, in
+    /// practice the remainder; it is empty for a P2PQKH remainder and says
+    /// nothing about the payees.
+    @discardableResult
+    public func resumeFundFromAssetLockToRecordedRecipients(
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        signer: KeychainSigner
+    ) async throws -> [UpdatedBalance] {
+        guard outPointTxid.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "outPointTxid must be exactly 32 bytes (was \(outPointTxid.count))"
+            )
+        }
+        let handle = self.handle
+        let signerHandle = signer.handle
+        // Constructed on the calling actor so it lives for the entire
+        // detached Task; see `fundFromAssetLock`.
+        let coreSigner = MnemonicResolver()
+
+        return try await Task.detached(priority: .userInitiated) {
+            () -> [UpdatedBalance] in
+            var outPoint = OutPointFFI(
+                txid: Self.txidTuple(from: outPointTxid),
+                vout: outPointVout
+            )
+            var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
+            let result = withExtendedLifetime((self, signer, coreSigner)) {
+                platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer(
+                    handle,
+                    &outPoint,
+                    signerHandle,
+                    coreSigner.handle,
+                    &changeset
+                )
             }
             try result.check()
 

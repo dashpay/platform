@@ -153,6 +153,19 @@ public struct PlatformWalletPersistenceCapabilities: Equatable, Sendable {
     /// honours the declaration when both recipient slots, the asset-lock
     /// persist callback and the wallet-list restore pair are wired.
     public static let assetLockIdentityRecipients: UInt64 = 1 << 18
+    /// The Platform addresses an external Platform-address funding
+    /// (`ManagedPlatformAddressWallet.fundFromAssetLockExternal`) was built to
+    /// pay survive store and load with its row, never change once recorded,
+    /// and a row that cannot be read fails the load. Required before Rust
+    /// builds such a funding, together with atomic changesets, asset-lock
+    /// funding indices, the wallet restore and the tracked asset locks, so an
+    /// interrupted payment always resumes to its payees and never into the
+    /// wallet. Mirrors
+    /// `PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS`;
+    /// Rust only honours the declaration when both recipient slots, the
+    /// asset-lock persist callback, the wallet-list restore pair and the
+    /// changeset begin/end pair are wired and `atomicChangesets` is declared.
+    public static let assetLockPlatformAddressRecipients: UInt64 = 1 << 19
 
     public let version: UInt32
     public let bits: UInt64

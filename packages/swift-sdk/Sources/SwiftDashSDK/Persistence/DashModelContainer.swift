@@ -437,7 +437,8 @@ public enum DashSchemaV6: VersionedSchema {
 /// (`externalAccountReference`), a wallet's own post-quantum Platform
 /// addresses have a table (`PersistentPlatformP2pqkhAddress`), and an asset
 /// lock records the optional identity of its unbound identity top-up
-/// (`identityRecipient`). The wallet's pending operations are two entities
+/// (`identityRecipient`) and the optional Platform addresses its external
+/// funding pays (`platformAddressRecipients`). The wallet's pending operations are two entities
 /// of their own (`PersistentPendingOperation`,
 /// `PersistentPendingOperationGate`). The columns are optional and the
 /// tables start empty, so a lightweight migration preserves every existing

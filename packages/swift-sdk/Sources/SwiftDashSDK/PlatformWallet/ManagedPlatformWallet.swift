@@ -211,6 +211,53 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
         return ManagedAssetLockManager(handle: assetLockHandle)
     }
 
+    /// The Platform addresses the tracked asset lock at the outpoint was built
+    /// to pay by an external Platform-address funding
+    /// (`ManagedPlatformAddressWallet.fundFromAssetLockExternal`), in the order
+    /// the wallet stores them. The one entry whose `credits` is `nil` is the
+    /// remainder, which returns to this wallet. `nil` when the lock records
+    /// none or is not tracked: that does not say the lock is the wallet's own,
+    /// since an external payment tracked before recipients were recorded
+    /// records none either.
+    ///
+    /// Show them before
+    /// `ManagedPlatformAddressWallet.resumeFundFromAssetLockToRecordedRecipients`,
+    /// which pays exactly these. Bridges
+    /// `platform_wallet_get_asset_lock_platform_address_recipients`; it waits
+    /// for the wallet's in-memory state, so call it off the main actor.
+    ///
+    /// `txid` is the 32-byte raw txid (wire order).
+    public func assetLockPlatformAddressRecipients(
+        txid: Data,
+        vout: UInt32
+    ) throws -> [PlatformAddressDestinationFunding]? {
+        guard txid.count == 32 else {
+            throw PlatformWalletError.invalidParameter("txid must be 32 bytes, got \(txid.count)")
+        }
+        var txidTuple = Self.byteTuple32(txid)
+        var found = false
+        var rows: UnsafeMutablePointer<AssetLockPlatformAddressRecipientFFI>?
+        var count: UInt = 0
+        try platform_wallet_get_asset_lock_platform_address_recipients(
+            handle, &txidTuple, vout, &found, &rows, &count
+        ).check()
+        defer { platform_wallet_free_asset_lock_platform_address_recipients(rows, count) }
+        guard found else { return nil }
+        return UnsafeBufferPointer(start: rows, count: Int(count)).map(Self.recordedRecipient)
+    }
+
+    /// One recorded recipient row: the first `address_len` bytes are the
+    /// address (21 or 33 by its type), the rest is padding.
+    static func recordedRecipient(
+        _ row: AssetLockPlatformAddressRecipientFFI
+    ) -> PlatformAddressDestinationFunding {
+        let storageBytes = Swift.withUnsafeBytes(of: row.address) { Data($0.prefix(Int(row.address_len))) }
+        return PlatformAddressDestinationFunding(
+            destination: PlatformAddressDestination(storageBytes: storageBytes),
+            credits: row.has_amount ? row.amount_credits : nil
+        )
+    }
+
     // MARK: - Persistence
 
     /// Flush all queued changesets to the storage backend.
