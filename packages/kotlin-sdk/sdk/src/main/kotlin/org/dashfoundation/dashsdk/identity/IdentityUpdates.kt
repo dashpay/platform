@@ -265,6 +265,18 @@ data class IdentityPubkey(
     }
 }
 
+/** Seam over [TransactionsNative.updateIdentity], so a test can capture the call. */
+internal fun interface UpdateIdentityNativeCall {
+    fun call(
+        walletHandle: Long,
+        identityId: ByteArray,
+        addPubkeysBlob: ByteArray,
+        disablePublicKeyIds: IntArray,
+        signerHandle: Long,
+        externalKeyIds: IntArray,
+    )
+}
+
 /**
  * Identity add/disable-keys bridge — port of the identity-update slice of
  * `ManagedPlatformWallet.swift` (`updateIdentity(addPublicKeys:...)`, driven
@@ -275,6 +287,8 @@ data class IdentityPubkey(
  */
 class IdentityUpdates internal constructor(
     private val gate: org.dashfoundation.dashsdk.wallet.TeardownGate? = null,
+    private val updateIdentityNative: UpdateIdentityNativeCall =
+        UpdateIdentityNativeCall(TransactionsNative::updateIdentity),
     /**
      * The owning manager's signer handle, read inside [gate] by the key limits calls: the
      * manager closes that signer only after the gate has drained, so a call holding the gate
@@ -285,7 +299,9 @@ class IdentityUpdates internal constructor(
 
     /**
      * Add a single public key to [identityId], signed via [signerHandle].
-     * Convenience over [update] for the single-key `AddIdentityKeyView` flow.
+     * Convenience over [update] for the single-key `AddIdentityKeyView` flow,
+     * whose key the wallet derived; add any other key with [update], naming it
+     * in `externalKeyIds`.
      */
     suspend fun addKey(
         walletHandle: Long,
@@ -309,6 +325,15 @@ class IdentityUpdates internal constructor(
      * [identityId] in a single `IdentityUpdateTransition`, signed via
      * [signerHandle]. At least one of add / disable must be non-empty.
      *
+     * [externalKeyIds] names the added keys that are not the key the wallet
+     * derives at the identity's index and the key's id: a key generated or
+     * received outside the wallet, or derived at another path, such as an
+     * app's session key. They are stored without derivation coordinates; every
+     * other added key is stored as one the wallet can derive again. Rust
+     * cannot tell the two apart by itself, so name every such key. An id that
+     * names no added key is refused before anything is signed. Port of the
+     * `externalKeyIds` argument of Swift `ManagedPlatformWallet.updateIdentity`.
+     *
      * An update that completed is returned even when the caller is cancelled while it runs
      * (`opReturningCompletedResult`), so a landed update is not mistaken for one that never
      * happened and retried; the caller is still cancelled at its next suspension point.
@@ -319,6 +344,7 @@ class IdentityUpdates internal constructor(
         addPublicKeys: List<IdentityPubkey> = emptyList(),
         disablePublicKeyIds: List<Int> = emptyList(),
         signerHandle: Long,
+        externalKeyIds: List<Int> = emptyList(),
     ) = gate.opReturningCompletedResult {
         require(identityId.size == 32) {
             "identityId must be 32 bytes, got ${identityId.size}"
@@ -330,12 +356,13 @@ class IdentityUpdates internal constructor(
             "every disabled key id must be non-negative, got $disablePublicKeyIds"
         }
         mapNativeErrors {
-            TransactionsNative.updateIdentity(
+            updateIdentityNative.call(
                 walletHandle,
                 identityId,
                 IdentityPubkeyCodec.encode(addPublicKeys),
                 disablePublicKeyIds.toIntArray(),
                 signerHandle,
+                externalKeyIds.toIntArray(),
             )
         }
     }

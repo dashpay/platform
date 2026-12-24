@@ -44,6 +44,8 @@ internal object TransactionsNative {
      *   `u64 totalBudget` (bit 0) and `u64 expiresAt` (bit 1). May be empty.
      * @param disablePublicKeyIds key ids to disable; may be empty. At least
      *   one of add / disable must be non-empty.
+     * @param externalKeyIds ids of the added keys the wallet does not derive
+     *   at their slot, stored without derivation coordinates; may be empty.
      */
     external fun updateIdentity(
         walletHandle: Long,
@@ -51,6 +53,7 @@ internal object TransactionsNative {
         addPubkeysBlob: ByteArray,
         disablePublicKeyIds: IntArray,
         signerHandle: Long,
+        externalKeyIds: IntArray,
     )
 
     /**

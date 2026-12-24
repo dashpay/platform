@@ -13,8 +13,8 @@ import SwiftUI
 ///      the browser will use from it (`HKDF(loginKey, identityId, "auth")`),
 ///   2. registers `ECDSA_HASH160(authPub)` as a HIGH key carrying the
 ///      chosen `totalBudget` and `expiresAt` through
-///      `wallet.updateIdentity(addPublicKeys:)`, signed by the
-///      identity's MASTER key from the Keychain,
+///      `wallet.updateIdentity(addPublicKeys:externalKeyIds:)`, signed
+///      by the identity's MASTER key from the Keychain,
 ///   3. encrypts the login key to the browser's ephemeral public key
 ///      and exposes it on the response characteristic.
 ///
@@ -314,6 +314,8 @@ struct ShareLoginKeyView: View {
             try await wallet.updateIdentity(
                 identityId: identity.identityId,
                 addPublicKeys: [newKey],
+                // The browser's key: this wallet does not derive it.
+                externalKeyIds: [keyId],
                 signer: signer
             )
             _ = signer  // keepalive: see KeychainSigner lifetime contract.

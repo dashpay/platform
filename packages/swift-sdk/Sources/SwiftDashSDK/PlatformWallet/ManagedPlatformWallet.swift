@@ -4968,9 +4968,19 @@ extension ManagedPlatformWallet {
     /// otherwise subsequent operations that try to sign with the
     /// newly-added keys will fail. The signer here only signs the
     /// update transition itself with an existing MASTER key.
+    ///
+    /// `externalKeyIds` names the added keys that are not the key the
+    /// wallet derives at the identity's index and the key's id: a key
+    /// generated or received outside the wallet, or derived at another
+    /// path, such as an app's session key. They are stored without a
+    /// derivation path, so `KeychainSigner` does not take them for keys it
+    /// can derive; every other added key is stored with the path of its
+    /// slot. Rust cannot tell the two apart by itself, so name every such
+    /// key. An id that names no added key throws before anything is signed.
     public func updateIdentity(
         identityId: Identifier,
         addPublicKeys: [ManagedPlatformWallet.IdentityPubkey] = [],
+        externalKeyIds: [UInt32] = [],
         disablePublicKeyIds: [UInt32] = [],
         signer: KeychainSigner
     ) async throws {
@@ -4980,6 +4990,7 @@ extension ManagedPlatformWallet {
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         let addPubkeys = addPublicKeys
+        let externalIds = externalKeyIds
         let disableIds = disablePublicKeyIds
         try await Task.detached(priority: .userInitiated) {
             _ = signer
@@ -4989,31 +5000,37 @@ extension ManagedPlatformWallet {
             let pubkeyBuffers: [Data] = addPubkeys.map { $0.pubkeyBytes }
             let result = try idBytes.withUnsafeBufferPointer {
                 idBp -> PlatformWalletFFIResult in
-                try disableIds.withUnsafeBufferPointer { disableBp in
-                    if addPubkeys.isEmpty {
-                        return platform_wallet_update_identity_with_signer(
-                            handle,
-                            idBp.baseAddress!,
-                            nil,
-                            0,
-                            disableIds.isEmpty ? nil : disableBp.baseAddress,
-                            UInt(disableIds.count),
-                            signerHandle
-                        )
-                    }
-                    return try ManagedPlatformWallet.withPubkeyFFIArray(
-                        addPubkeys,
-                        buffers: pubkeyBuffers
-                    ) { ffiRowsPtr, ffiRowsCount in
-                        platform_wallet_update_identity_with_signer(
-                            handle,
-                            idBp.baseAddress!,
-                            ffiRowsPtr,
-                            UInt(ffiRowsCount),
-                            disableIds.isEmpty ? nil : disableBp.baseAddress,
-                            UInt(disableIds.count),
-                            signerHandle
-                        )
+                try externalIds.withUnsafeBufferPointer { externalBp -> PlatformWalletFFIResult in
+                    try disableIds.withUnsafeBufferPointer { disableBp -> PlatformWalletFFIResult in
+                        if addPubkeys.isEmpty {
+                            return platform_wallet_update_identity_with_signer(
+                                handle,
+                                idBp.baseAddress!,
+                                nil,
+                                0,
+                                externalIds.isEmpty ? nil : externalBp.baseAddress,
+                                UInt(externalIds.count),
+                                disableIds.isEmpty ? nil : disableBp.baseAddress,
+                                UInt(disableIds.count),
+                                signerHandle
+                            )
+                        }
+                        return try ManagedPlatformWallet.withPubkeyFFIArray(
+                            addPubkeys,
+                            buffers: pubkeyBuffers
+                        ) { ffiRowsPtr, ffiRowsCount in
+                            platform_wallet_update_identity_with_signer(
+                                handle,
+                                idBp.baseAddress!,
+                                ffiRowsPtr,
+                                UInt(ffiRowsCount),
+                                externalIds.isEmpty ? nil : externalBp.baseAddress,
+                                UInt(externalIds.count),
+                                disableIds.isEmpty ? nil : disableBp.baseAddress,
+                                UInt(disableIds.count),
+                                signerHandle
+                            )
+                        }
                     }
                 }
             }

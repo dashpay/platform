@@ -1119,6 +1119,7 @@ async fn should_report_no_usable_master_key_as_a_typed_error() {
         .update_identity_with_external_signer(
             &identity_id,
             vec![],
+            &[],
             vec![],
             &KeyFilter(|_| true),
             None,
