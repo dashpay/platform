@@ -45,7 +45,10 @@ export function describeAutoUpdate({
   if (packageOutcome === 'manual-only') {
     return `${prefix}${locked}Dashmate ${version} must be installed by hand. Read its release notes, then run dashmate update`;
   }
-  if (locked && blocker && blocker !== lockIn.project) { return `${prefix}${locked}but ${blocker} on this host holds the package back`; }
+  if (blocker && blocker !== lockIn?.project) {
+    const held = `${blocker} on this host holds the package back`;
+    return locked ? `${prefix}${locked}but ${held}` : `${summary} · ${held}`;
+  }
   if (packageOutcome === 'soaking') { return `${prefix}${locked}Dashmate ${version} installs after its waiting period`; }
   if (outcome === 'not-locked-in') { return `${prefix}protocol ${lockIn?.latest}, no newer version is locked in`; }
   return summary;

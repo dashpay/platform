@@ -182,14 +182,15 @@ describe('auto-update status', () => {
       getStored: () => image,
       get: (key) => ({ 'dashmate.autoUpdate.mode': 'on-lock-in', 'platform.enable': platform }[key]),
     });
-    const reason = (config, method = 'deb') => inactiveReason(config, null, {
-      detect: async () => ({ method }), signers: [{ id: 'first' }],
+    const reason = (config, method = 'deb', covered = true) => inactiveReason(config, null, {
+      detect: async () => ({ method }), covers: async () => covered, signers: [{ id: 'first' }],
     });
     expect(await reason(node(false), 'npm')).to.include('Debian package');
     expect(await reason(node(false))).to.include('Platform is disabled');
     expect(await reason(node(true, 'custom'))).to.include('own Drive image');
-    expect(await reason(node(true))).to.include('dashmate-auto-update@owner.timer');
-    timers.returns([{ name: 'dashmate-auto-update@owner.timer', isSymbolicLink: () => true }]);
+    expect(await reason(node(true))).to.include('dashmate-auto-update.timer');
+    timers.returns([{ name: 'dashmate-auto-update.timer', isSymbolicLink: () => true }]);
+    expect(await reason(node(true), 'deb', false)).to.include('does not cover this home');
     expect(await reason(node(true))).to.include('enrolls 1 of the 2 maintainers');
     timers.throws(Object.assign(new Error('denied'), { code: 'EACCES' }));
     expect(await reason(node(true))).to.include('could not check');
@@ -222,6 +223,11 @@ describe('auto-update status', () => {
     expect(status.blocker).to.equal(lockIn.project);
     expect(describeAutoUpdate(status)).to.include('(up to date) · package outside policy');
     expect(describeAutoUpdate({ ...status, blocker: 'dashmate_peer' })).to.include('dashmate_peer on this host');
+  });
+
+  it('should show a host blocker even when the config is not waiting on lock-in', () => {
+    const status = { mode: 'all', blocker: 'dashmate_unregistered', packageOutcome: 'off', outcome: 'up-to-date' };
+    expect(describeAutoUpdate(status)).to.include('dashmate_unregistered on this host holds the package back');
   });
 
   it('should put recovery first and explain inactive and pending defaults', () => {

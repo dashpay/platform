@@ -188,7 +188,7 @@ describe('Setup command', () => {
   });
 
   it('should print an activation command only for a chosen enabled mode with an available command', () => {
-    const activation = 'sudo systemctl enable --now dashmate-auto-update@owner.timer';
+    const activation = 'sudo systemctl enable --now dashmate-auto-update.timer';
     const output = (options) => {
       const task = {};
       regularTasks(options).at(-1).task({ config: defaultConfigs.get('mainnet'), preset: 'mainnet' }, task);
@@ -907,8 +907,8 @@ describe('Setup command', () => {
 describe('full setup automatic update prompt', () => {
   it('should ask once with on-lock-in selected by default and omit the prompt when given a policy', async function it() {
     const makeTasks = setupRegularPresetTaskFactory();
-    const activation = 'sudo systemctl enable --now dashmate-auto-update@owner.timer';
-    const prompts = makeTasks({ activation }).tasks.filter(({ title }) => title === 'Automatic updates');
+    const activation = 'sudo systemctl enable --now dashmate-auto-update.timer';
+    const prompts = makeTasks({ canSchedule: true }).tasks.filter(({ title }) => title === 'Automatic updates');
     expect(prompts).to.have.lengthOf(1);
     expect(prompts[0].enabledFn()).to.equal(true);
     const prompt = this.sinon.stub().resolves('on-lock-in');
@@ -917,7 +917,7 @@ describe('full setup automatic update prompt', () => {
     const question = prompt.firstCall.firstArg;
     expect(question).to.include({ type: 'select', initial: 'on-lock-in' });
     expect(question.choices.map(({ name }) => name)).to.deep.equal(['on-lock-in', 'off']);
-    expect(makeTasks({ activation, autoUpdateMode: 'patches' }).tasks[0].enabledFn()).to.equal(false);
+    expect(makeTasks({ canSchedule: true, activation, autoUpdateMode: 'patches' }).tasks[0].enabledFn()).to.equal(false);
     expect(makeTasks().tasks[0].enabledFn()).to.equal(false);
   });
 });

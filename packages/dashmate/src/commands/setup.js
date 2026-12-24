@@ -278,7 +278,8 @@ export default class SetupCommand extends BaseCommand {
                 // The prompt is available only for installations we can schedule.
               }
             }
-            return setupRegularPresetTask({ autoUpdateMode, activation: scheduler });
+            const canSchedule = scheduler !== undefined;
+            return setupRegularPresetTask({ autoUpdateMode, activation: scheduler, canSchedule });
           },
         },
       ],
