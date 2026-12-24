@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use blst::min_pk::{PublicKey, Signature};
@@ -49,7 +50,8 @@ impl SignatureScheme for Bls {
         verify_signature(public_key, sign_hash, signature)
     }
 
-    /// Halves what does not verify together until the bad ones are found.
+    /// Halves what does not verify together until the bad ones are found. When there are some in
+    /// both halves, one by one costs less.
     fn verify_each(&self, sign_hash: &[u8; 32], signatures: &[(&[u8], &[u8])]) -> Vec<bool> {
         match signatures {
             [] => Vec::new(),
@@ -59,12 +61,7 @@ impl SignatureScheme for Bls {
             _ if verify_together(sign_hash, signatures) == Some(true) => {
                 vec![true; signatures.len()]
             }
-            _ => {
-                let (first, second) = signatures.split_at(signatures.len() / 2);
-                let mut are_good = self.verify_each(sign_hash, first);
-                are_good.extend(self.verify_each(sign_hash, second));
-                are_good
-            }
+            _ => find_bad(sign_hash, signatures),
         }
     }
 
@@ -82,6 +79,32 @@ impl SignatureScheme for Bls {
         recover_threshold_public_key(shares)
     }
 }
+
+/// Which of some signatures that do not verify together are good.
+fn find_bad(sign_hash: &[u8; 32], signatures: &[(&[u8], &[u8])]) -> Vec<bool> {
+    let mut are_good = vec![true; signatures.len()];
+    let mut doubted = 0..signatures.len();
+    while doubted.len() > FEW {
+        let middle = doubted.start + doubted.len() / 2;
+        let is_good = |half: Range<usize>| verify_together(sign_hash, &signatures[half]);
+        doubted = match (
+            is_good(doubted.start..middle) == Some(true),
+            is_good(middle..doubted.end) == Some(true),
+        ) {
+            (true, false) => middle..doubted.end,
+            (false, true) => doubted.start..middle,
+            _ => break,
+        };
+    }
+    for index in doubted {
+        let (public_key, signature) = signatures[index];
+        are_good[index] = verify_signature(public_key, sign_hash, signature);
+    }
+    are_good
+}
+
+/// So few signatures that halving them saves nothing.
+const FEW: usize = 4;
 
 /// How many signatures to remember, at least, and how many of the bad ones.
 const REMEMBERED: usize = 1 << 14;

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use platform_consensus::decode;
+use platform_consensus::decode_from_peer;
 use platform_consensus::proto::p2p::{envelope, Envelope, NodeInfo as NodeInfoMessage, PeerInfo};
 use prost::Message;
 use tokio::io::BufReader;
@@ -703,7 +703,7 @@ async fn route(
         .acquire_many_owned(weight.clamp(MIN_WEIGHT, PEER_BUDGET))
         .await
         .map_err(broken)?;
-    let mut envelope: Envelope = decode(&bytes).map_err(broken)?;
+    let mut envelope: Envelope = decode_from_peer(&bytes).map_err(broken)?;
     drop(bytes);
     let attributes = &envelope.attributes;
     let size: usize = attributes

@@ -1145,6 +1145,7 @@ impl ConsensusTask {
                     Ok(Some(input)) => {
                         let parcel = Parcel {
                             peer: from.number(),
+                            sender: Some(from),
                             input: Box::new(input),
                             place: Some(place),
                         };

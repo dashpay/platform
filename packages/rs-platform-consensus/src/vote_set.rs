@@ -429,7 +429,8 @@ fn check_voter<'a>(
 pub struct HeightVoteSet {
     height: i64,
     round: i32,
-    rounds: BTreeMap<i32, [VoteSet; 2]>,
+    /// Views of this share them, and only a round that changes is copied.
+    rounds: BTreeMap<i32, Arc<[VoteSet; 2]>>,
     catchup_rounds: BTreeMap<[u8; 32], usize>,
     has_public_keys: bool,
 }
@@ -452,7 +453,7 @@ impl HeightVoteSet {
         let set = |vote_type| VoteSet::new(self.height, round, vote_type, validators);
         self.rounds
             .entry(round)
-            .or_insert_with(|| [set(VoteType::Prevote), set(VoteType::Precommit)]);
+            .or_insert_with(|| Arc::new([set(VoteType::Prevote), set(VoteType::Precommit)]));
     }
 
     /// Opens every round up to one.
@@ -522,7 +523,7 @@ impl HeightVoteSet {
         let Some(sets) = self.rounds.get_mut(&vote.round) else {
             return Ok(false);
         };
-        let added = sets[vote.vote_type as usize].add(electorate, vote, verified);
+        let added = Arc::make_mut(sets)[vote.vote_type as usize].add(electorate, vote, verified);
         if opened {
             if matches!(added, Ok(true)) {
                 *self.catchup_rounds.entry(vote.pro_tx_hash).or_default() += 1;
@@ -579,7 +580,7 @@ impl HeightVoteSet {
         block_id: &BlockId,
     ) -> Result<(), ConsensusError> {
         match self.rounds.get_mut(&round) {
-            Some(sets) => sets[vote_type as usize].claim(peer, block_id),
+            Some(sets) => Arc::make_mut(sets)[vote_type as usize].claim(peer, block_id),
             None => Ok(()),
         }
     }
