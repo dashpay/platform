@@ -86,6 +86,9 @@ pub struct DataContractMethodVersions {
     /// nothing there, so the shipped contract create and update and batch transformers that call
     /// it are inert.
     pub validate_no_transient_summed_property: OptionalFeatureVersion,
+    /// Registration and update require each property to appear once per index.
+    /// `None` leaves the contract unchanged.
+    pub validate_distinct_index_properties: OptionalFeatureVersion,
     /// `DataContract::validate_gained_requirements`: refuses a contract that gains an object
     /// (in a type it has, in a type an update adds, or anywhere in a contract being registered)
     /// with a `required` list no document could meet, or a type whose parsed requiredness

@@ -4318,3 +4318,51 @@ async fn should_confirm_document_restore_without_contract_in_context_provider() 
         )
     );
 }
+
+#[tokio::test]
+async fn should_refuse_an_uncheckable_moderator_value() {
+    let schema = platform_value!({
+        "type": "object",
+        "moderatorAbilities": { "changeFields": ["code"] },
+        "properties": {
+            "title": { "type": "string", "minLength": 1, "maxLength": 50, "position": 0 },
+            "code": { "type": "string", "maxLength": 16, "position": 1 }
+        },
+        "indices": [{"name":"byCode","properties":[{"code":"asc"}],"unique":true,"skipIfAbsent":true}],
+        "required": ["title"],
+        "additionalProperties": false
+    });
+    let setup = Setup::new_at_with(
+        Some(moderators_without_lists()),
+        PlatformVersion::latest(),
+        |contract| add_document_type(contract, "seal", schema),
+    )
+    .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let (seal, create) = setup
+        .create_document_of_type_with(&setup.user, "seal", |document| {
+            let properties = document.properties_mut();
+            properties.clear();
+            properties.insert("title".to_string(), Value::Text("first".to_string()));
+        })
+        .await;
+    assert_success(&setup.process(&create, &transaction));
+    setup.commit(transaction);
+
+    let change = setup
+        .moderate(
+            &setup.moderator,
+            ContractUserModerationAction::ChangeDocumentFields {
+                document_type_name: "seal".to_string(),
+                document_id: seal.id(),
+                fields: platform_value!({"code": ""})
+                    .into_btree_string_map()
+                    .unwrap(),
+                reason: ContractModerationReason::from_text("clear code"),
+            },
+        )
+        .await;
+    assert_eq!(setup.check_tx(&change)[0].code(), 10103);
+    let transaction = setup.platform.drive.grove.start_transaction();
+    assert_paid_with_code(&setup.process(&change, &transaction), 10103);
+}

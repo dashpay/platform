@@ -1424,6 +1424,20 @@ fn dpns_registration_document_type(transition: &StateTransition) -> Option<&str>
 
 #[cfg(feature = "mocks")]
 impl MockDashPlatformSdk {
+    /// Answer the retained broadcast and its default V1 wait without stubbing proof verification.
+    pub async fn expect_raw_wait(
+        &mut self,
+        raw: &RawStateTransition,
+        response: WaitForStateTransitionResultResponse,
+    ) -> Result<(), Error> {
+        let request = raw.broadcast_request_for_state_transition()?;
+        self.expect_request(&request, BroadcastStateTransitionResponse {})
+            .await?;
+        self.expect_request(&wait_request_v1(raw.id(), true), response)
+            .await?;
+        Ok(())
+    }
+
     /// Answer a legacy batch submission and its V1 wait once, a wait that asks for the state
     /// before the block as one with default settings does. A supplied snapshot stubs only the
     /// state proof. The receipt must verify against the submitted bytes.

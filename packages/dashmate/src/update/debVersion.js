@@ -54,3 +54,15 @@ export function debVersionToApplicationVersion(debVersion) {
   // The release script uses two tildes for dev builds and one for other prereleases.
   return parseVersion(upstreamVersion.replace(/~~?/, '-'));
 }
+
+/**
+ * The name a Debian package of dashmate is published under as a release asset: the version
+ * without its epoch, and with `~` written as `.`, so the name survives the upload.
+ *
+ * @param {string} debVersion
+ * @param {string} arch
+ * @return {string}
+ */
+export function debAssetName(debVersion, arch) {
+  return `dashmate_${debVersion.replace(/^\d+:/, '').replace(/~+/g, '.')}_${arch}.deb`;
+}

@@ -165,6 +165,7 @@ impl Drive {
             &request.order_clauses,
             request.limit,
             Some(request.drive_config.max_query_limit),
+            platform_version,
         )?;
         let proof = self.execute_document_sum_proof(
             contract_id,
@@ -412,6 +413,7 @@ mod tests {
             std::slice::from_ref(&color_gt_blue),
             "amount",
             &[],
+            platform_version,
         )
         .expect("byColor rangeAverageable index covers `color > blue`");
         let sum_query = DriveDocumentSumQuery {

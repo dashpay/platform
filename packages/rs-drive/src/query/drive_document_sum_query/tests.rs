@@ -21,6 +21,7 @@ use super::index_picker::{
 use crate::query::{DriveDocumentCountQuery, WhereClause, WhereOperator};
 use dpp::data_contract::document_type::{Index, IndexCountability, IndexProperty};
 use dpp::platform_value::Value;
+use dpp::version::PlatformVersion;
 use std::collections::BTreeMap;
 
 // ── Picker fixture builders ────────────────────────────────────────
@@ -130,8 +131,13 @@ fn summable_picker_matches_single_prop_exactly() {
         &["recipient"],
         Some("amount"),
     )]);
-    let found =
-        find_summable_index_for_where_clauses(&indexes, &[wc_equal("recipient")], "amount", &[]);
+    let found = find_summable_index_for_where_clauses(
+        &indexes,
+        &[wc_equal("recipient")],
+        "amount",
+        &[],
+        PlatformVersion::latest(),
+    );
     assert_eq!(found.map(|i| i.name.as_str()), Some("byRecipient"));
 }
 
@@ -140,7 +146,14 @@ fn summable_picker_rejects_partial_coverage() {
     // Two-prop index with only one of the props matched by where clauses.
     let indexes = make_index_map(vec![summable_index("byAB", &["a", "b"], Some("amount"))]);
     assert!(
-        find_summable_index_for_where_clauses(&indexes, &[wc_equal("a")], "amount", &[]).is_none(),
+        find_summable_index_for_where_clauses(
+            &indexes,
+            &[wc_equal("a")],
+            "amount",
+            &[],
+            PlatformVersion::latest()
+        )
+        .is_none(),
         "partial coverage must miss the strict picker"
     );
 }
@@ -153,10 +166,14 @@ fn summable_picker_rejects_property_mismatch() {
         &["recipient"],
         Some("amount"),
     )]);
-    assert!(
-        find_summable_index_for_where_clauses(&indexes, &[wc_equal("recipient")], "fee", &[])
-            .is_none()
-    );
+    assert!(find_summable_index_for_where_clauses(
+        &indexes,
+        &[wc_equal("recipient")],
+        "fee",
+        &[],
+        PlatformVersion::latest()
+    )
+    .is_none());
 }
 
 #[test]
@@ -167,7 +184,8 @@ fn summable_picker_rejects_non_summable_index() {
         &indexes,
         &[wc_equal("recipient")],
         "amount",
-        &[]
+        &[],
+        PlatformVersion::latest(),
     )
     .is_none());
 }
@@ -180,8 +198,14 @@ fn summable_picker_rejects_range_operator() {
         Some("amount"),
     )]);
     assert!(
-        find_summable_index_for_where_clauses(&indexes, &[wc_gt("sentAt", 0)], "amount", &[])
-            .is_none(),
+        find_summable_index_for_where_clauses(
+            &indexes,
+            &[wc_gt("sentAt", 0)],
+            "amount",
+            &[],
+            PlatformVersion::latest()
+        )
+        .is_none(),
         "any range operator disqualifies the point-lookup picker"
     );
 }
@@ -193,8 +217,13 @@ fn summable_picker_accepts_in_clause() {
         &["recipient"],
         Some("amount"),
     )]);
-    let found =
-        find_summable_index_for_where_clauses(&indexes, &[wc_in("recipient")], "amount", &[]);
+    let found = find_summable_index_for_where_clauses(
+        &indexes,
+        &[wc_in("recipient")],
+        "amount",
+        &[],
+        PlatformVersion::latest(),
+    );
     assert_eq!(found.map(|i| i.name.as_str()), Some("byRecipient"));
 }
 
@@ -209,8 +238,13 @@ fn range_summable_picker_matches_terminator_range() {
         &["sentAt"],
         "amount",
     )]);
-    let found =
-        find_range_summable_index_for_where_clauses(&indexes, &[wc_gt("sentAt", 0)], "amount", &[]);
+    let found = find_range_summable_index_for_where_clauses(
+        &indexes,
+        &[wc_gt("sentAt", 0)],
+        "amount",
+        &[],
+        PlatformVersion::latest(),
+    );
     assert_eq!(found.map(|i| i.name.as_str()), Some("bySentAt"));
 }
 
@@ -224,8 +258,13 @@ fn range_summable_picker_matches_prefix_equal_plus_terminator_range() {
         "amount",
     )]);
     let where_clauses = vec![wc_equal("recipient"), wc_gt("sentAt", 0)];
-    let found =
-        find_range_summable_index_for_where_clauses(&indexes, &where_clauses, "amount", &[]);
+    let found = find_range_summable_index_for_where_clauses(
+        &indexes,
+        &where_clauses,
+        "amount",
+        &[],
+        PlatformVersion::latest(),
+    );
     assert_eq!(found.map(|i| i.name.as_str()), Some("byRecipientTime"));
 }
 
@@ -241,7 +280,8 @@ fn range_summable_picker_rejects_property_mismatch() {
         &indexes,
         &[wc_gt("sentAt", 0)],
         "fee",
-        &[]
+        &[],
+        PlatformVersion::latest(),
     )
     .is_none());
 }
@@ -257,7 +297,8 @@ fn range_summable_picker_rejects_non_range_summable() {
         &indexes,
         &[wc_gt("sentAt", 0)],
         "amount",
-        &[]
+        &[],
+        PlatformVersion::latest(),
     )
     .is_none());
 }
@@ -272,10 +313,14 @@ fn range_summable_picker_rejects_range_not_on_terminator() {
         "amount",
     )]);
     let where_clauses = vec![wc_gt("recipient", 0)];
-    assert!(
-        find_range_summable_index_for_where_clauses(&indexes, &where_clauses, "amount", &[])
-            .is_none()
-    );
+    assert!(find_range_summable_index_for_where_clauses(
+        &indexes,
+        &where_clauses,
+        "amount",
+        &[],
+        PlatformVersion::latest()
+    )
+    .is_none());
 }
 
 // ── counts-aware pickers (average / count-and-sum) ─────────────────
@@ -303,7 +348,8 @@ fn should_keep_refusing_an_average_whose_first_regular_index_lacks_counts() {
         &indexes,
         &where_clauses,
         "amount",
-        &[]
+        &[],
+        PlatformVersion::latest(),
     )
     .is_none());
 }
@@ -315,8 +361,13 @@ fn should_pass_over_a_counter_index_without_counts_for_an_average() {
     second.countable = IndexCountability::Countable;
     let indexes = make_index_map(vec![first, second]);
     let where_clauses = vec![wc_equal("postAuthor"), wc_equal("hashtag")];
-    let found =
-        find_summable_index_with_counts_for_where_clauses(&indexes, &where_clauses, "byPost", &[]);
+    let found = find_summable_index_with_counts_for_where_clauses(
+        &indexes,
+        &where_clauses,
+        "byPost",
+        &[],
+        PlatformVersion::latest(),
+    );
     assert_eq!(found.map(|i| i.name.as_str()), Some("bByTagAuthor"));
 }
 
@@ -333,19 +384,37 @@ fn should_read_a_sum_chain_pin_for_a_sum_but_not_for_an_average_above_the_count_
     let pinned_a_b = vec![wc_equal("a"), wc_equal("b")];
 
     assert_eq!(
-        find_summable_index_for_where_clauses(&indexes, &pinned_a, "byPost", &[])
-            .map(|i| i.name.as_str()),
+        find_summable_index_for_where_clauses(
+            &indexes,
+            &pinned_a,
+            "byPost",
+            &[],
+            PlatformVersion::latest()
+        )
+        .map(|i| i.name.as_str()),
         Some("byABT"),
         "a sum reads the `a` value tree"
     );
     assert!(
-        find_summable_index_with_counts_for_where_clauses(&indexes, &pinned_a, "byPost", &[])
-            .is_none(),
+        find_summable_index_with_counts_for_where_clauses(
+            &indexes,
+            &pinned_a,
+            "byPost",
+            &[],
+            PlatformVersion::latest()
+        )
+        .is_none(),
         "the `a` value tree carries no count"
     );
     assert_eq!(
-        find_summable_index_with_counts_for_where_clauses(&indexes, &pinned_a_b, "byPost", &[])
-            .map(|i| i.name.as_str()),
+        find_summable_index_with_counts_for_where_clauses(
+            &indexes,
+            &pinned_a_b,
+            "byPost",
+            &[],
+            PlatformVersion::latest()
+        )
+        .map(|i| i.name.as_str()),
         Some("byABT"),
         "the `b` value tree carries the count"
     );
@@ -362,13 +431,20 @@ fn should_read_a_counter_index_s_last_property_tree_for_a_sum_pinned_above_it() 
     let picks = |index: &Index| {
         let indexes = make_index_map(vec![index.clone()]);
         (
-            find_summable_index_for_where_clauses(&indexes, &pinned_author, "byPost", &[])
-                .is_some(),
+            find_summable_index_for_where_clauses(
+                &indexes,
+                &pinned_author,
+                "byPost",
+                &[],
+                PlatformVersion::latest(),
+            )
+            .is_some(),
             find_summable_index_with_counts_for_where_clauses(
                 &indexes,
                 &pinned_author,
                 "byPost",
                 &[],
+                PlatformVersion::latest(),
             )
             .is_some(),
         )
@@ -412,14 +488,25 @@ fn should_read_a_sum_from_the_index_a_count_with_the_same_pins_reads() {
     let indexes = make_index_map(vec![chained, plain]);
     let pins = vec![wc_equal("postAuthor"), wc_equal("hashtag")];
     assert_eq!(
-        DriveDocumentCountQuery::find_countable_index_for_where_clauses(&indexes, &pins, &[])
-            .map(|i| i.name.as_str()),
+        DriveDocumentCountQuery::find_countable_index_for_where_clauses(
+            &indexes,
+            &pins,
+            &[],
+            PlatformVersion::latest()
+        )
+        .map(|i| i.name.as_str()),
         Some("bByTagAuthorPost"),
         "the count reads the unranked last tree"
     );
     assert_eq!(
-        find_summable_index_for_where_clauses(&indexes, &pins, "byPost", &[])
-            .map(|i| i.name.as_str()),
+        find_summable_index_for_where_clauses(
+            &indexes,
+            &pins,
+            "byPost",
+            &[],
+            PlatformVersion::latest()
+        )
+        .map(|i| i.name.as_str()),
         Some("bByTagAuthorPost"),
         "the sum reads the tree the count reads"
     );
@@ -437,7 +524,8 @@ fn should_keep_refusing_a_range_average_whose_first_regular_index_lacks_range_co
         &indexes,
         &where_clauses,
         "amount",
-        &[]
+        &[],
+        PlatformVersion::latest(),
     )
     .is_none());
 }
@@ -460,6 +548,7 @@ fn should_pass_over_a_counter_index_without_range_counts_for_a_range_average() {
         &where_clauses,
         "byPost",
         &[],
+        PlatformVersion::latest(),
     );
     assert_eq!(found.map(|i| i.name.as_str()), Some("bByTagAuthorPost"));
 }
@@ -721,6 +810,7 @@ mod limit_policy_regression {
             std::slice::from_ref(&color_gt_blue),
             "amount",
             &[],
+            platform_version,
         )
         .expect("byColor rangeSummable index covers `color > blue`");
         let sum_query = DriveDocumentSumQuery {
@@ -1100,6 +1190,7 @@ mod limit_policy_regression {
                 &where_clauses,
                 "amount",
                 &[],
+                platform_version,
             )
             .expect("byBrandColor answers the average");
             let (root_hash, entries) = DriveDocumentSumQuery {

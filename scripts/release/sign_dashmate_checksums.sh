@@ -2,16 +2,18 @@
 
 set -euo pipefail
 
-cmd_usage="Usage: scripts/release/sign_dashmate_checksums.sh --tag=<tag> --key=<fingerprint> --commit=<sha> [--upload]
+cmd_usage="Usage: scripts/release/sign_dashmate_checksums.sh --tag=<tag> --key=<fingerprint> --commit=<sha> --slh-key=<encrypted-pem> (--image-key=<encrypted-pem> | --image-piv) [--upload]
 
-Signs the SHA256SUMS of a published release with a maintainer's OpenPGP key. It first checks
+Signs the SHA256SUMS of a published release with a maintainer's OpenPGP and SLH-DSA keys. It first checks
 that the release workflow made the file from the given commit, that the dashmate jobs of its runs
 are done (the SDK builds may still run), and that the file is exactly the list of the dashmate
 packages the release serves, downloaded into a new empty directory.
 
-Without --upload the signature is made and verified, then discarded, and the command that
-attaches it is printed. With --upload every check runs again, the release is checked once
-more right before the upload, and SHA256SUMS.asc is attached and read back.
+Each first-party image is signed with the signer's enrolled ECDSA P-384 image key, either an encrypted
+PKCS#8 key on disk (--image-key) or a YubiKey holding it in PIV slot 9C (--image-piv, which needs
+yubikey-manager on the signing host). Image signatures have no Rekor entry.
+Without --upload the signatures are made and verified, then discarded. With --upload every check runs again, the release is checked once
+more right before the upload, and the per-signer assets are attached and read back before finalization.
 
   Options:
   --tag=TAG                  - release tag, e.g. v5.1.0
@@ -19,18 +21,16 @@ more right before the upload, and SHA256SUMS.asc is attached and read back.
                                allowed. gpg signs with its newest signing subkey.
   --commit=SHA               - full sha of the release PR's merge commit; the tag and the newest
                                release.yml run of the tag must both name it
-  --upload                   - attach SHA256SUMS.asc to the release
+  --slh-key=FILE             - encrypted SLH-DSA PKCS#8 private key
+  --image-key=FILE           - encrypted P-384 PKCS#8 image key; its passphrase is asked for
+                               only when an image approval is missing
+  --image-piv                - sign images with the YubiKey holding the image key in PIV slot 9C
+  --upload                   - attach both approvals and dispatch finalization
   --repo=OWNER/NAME          - repository, default dashpay/platform
   -h          --help         - show help
 "
 
-# The keys whose signatures the apt repository accepts, by primary key fingerprint. This list is
-# the one the release skill points to.
-ALLOWED_SIGNERS=(
-  19E460D55429A91B40E9E7C5EDBC0AA6BC1AA13C # Ivan Shumkov
-  556CBC89DA31CAD4928F0926D59CAD3E1BEAFEF0 # QuantumExplorer
-)
-
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 fail() {
   echo "Error: $*" >&2
   exit 1
@@ -44,6 +44,9 @@ usage_error() {
 
 TAG=""
 KEY=""
+SLH_KEY=""
+IMAGE_KEY=""
+IMAGE_PIV=false
 COMMIT=""
 UPLOAD=false
 REPO="dashpay/platform"
@@ -61,8 +64,17 @@ do
     --key=*)
       KEY="${i#*=}"
       ;;
+    --slh-key=*)
+      SLH_KEY="${i#*=}"
+      ;;
     --commit=*)
       COMMIT="${i#*=}"
+      ;;
+    --image-key=*)
+      IMAGE_KEY="${i#*=}"
+      ;;
+    --image-piv)
+      IMAGE_PIV=true
       ;;
     --upload)
       UPLOAD=true
@@ -95,17 +107,27 @@ if ! [[ "${COMMIT}" =~ ${commit_pattern} ]]; then
   usage_error "--commit must be the full sha of the release PR's merge commit, got '${COMMIT}'"
 fi
 
-# Checked first: with no accepted signer nothing can be signed, and an empty array also cannot be
-# expanded under set -u in bash 3.2.
-[ "${#ALLOWED_SIGNERS[@]}" -gt 0 ] || fail "ALLOWED_SIGNERS lists no key, so this script accepts no signature"
-
-for tool in gh gpg; do
-  command -v "${tool}" > /dev/null 2>&1 || fail "${tool} is not installed"
+for tool in gh gpg gpgv node; do
+  command -v "${tool}" > /dev/null || fail "${tool} is not installed"
 done
+[ -f "${SLH_KEY}" ] || usage_error "Pass the encrypted SLH-DSA key with --slh-key"
+if [ -n "${IMAGE_KEY}" ] && [ "${IMAGE_PIV}" = true ]; then
+  usage_error "Pass either --image-key or --image-piv, not both"
+elif [ "${IMAGE_PIV}" = true ]; then
+  IMAGE_MODE=--image-piv
+elif [ -n "${IMAGE_KEY}" ]; then
+  [ -f "${IMAGE_KEY}" ] || usage_error "--image-key must name the encrypted image key file, got '${IMAGE_KEY}'"
+  IMAGE_MODE="--image-key=${IMAGE_KEY}"
+else
+  usage_error "Pass the image key with --image-key, or sign images on a YubiKey with --image-piv"
+fi
+node --input-type=module -e 'const [major, minor] = process.versions.node.split(".").map(Number); if (major < 24 || (major === 24 && minor < 8)) throw Error("Signing requires Node >=24.8.0")'
+SIGNER="$(node "${SCRIPT_DIR}/verify_dashmate_assets.mjs" signer "${KEY}")"
+GPGV="$(command -v gpgv)"
 
 # GNU sha256sum, or shasum where it is missing. The sha256sum macOS ships is another tool,
 # which passes checks GNU's refuses.
-if sha256sum --version 2> /dev/null | grep -q 'GNU coreutils'; then
+if [[ "$(sha256sum --version 2>/dev/null)" == *'GNU coreutils'* ]]; then
   sha256=(sha256sum)
 elif command -v shasum > /dev/null 2>&1; then
   sha256=(shasum -a 256)
@@ -126,17 +148,7 @@ hash_of() {
 # One line per asset: name, state, uploader, digest, id.
 release_assets() {
   gh api --paginate "repos/${REPO}/releases/${RELEASE_ID}/assets?per_page=100" \
-    --jq '.[] | [.name, .state, .uploader.login, (.digest // ""), .id] | @tsv'
-}
-
-# A signature already on the release means another maintainer signed it, or the release was
-# rebuilt without removing the old one. Either way a person has to look.
-refuse_if_signed() {
-  local signatures
-  signatures="$(echo "$1" | awk -F'\t' '$1 ~ /^SHA256SUMS\./ {print $1}' | paste -sd ' ' -)"
-  if [ -n "${signatures}" ]; then
-    fail "${TAG} already carries ${signatures}. To sign it again, delete that asset first: gh release delete-asset ${TAG} <name> --repo ${REPO}"
-  fi
+    --jq '.[] | [.name, .state, .uploader.login, (.digest // ""), .id, .size] | @tsv'
 }
 
 # The fields of SHA256SUMS in a release_assets listing: state, uploader, digest, id.
@@ -286,39 +298,9 @@ check_published_packages() {
   fi
 }
 
-# After the upload the signature stays on the release whatever fails, so the message names it and
-# how to remove it before trying again.
-fail_attached() {
-  fail "SHA256SUMS.asc is attached to ${TAG}, but $*. Delete it before trying again: gh release delete-asset ${TAG} SHA256SUMS.asc --repo ${REPO}"
-}
-
-verify_signature() {
-  local dir="$1" status
-  if ! status="$(gpg --status-fd 1 --verify "${dir}/SHA256SUMS.asc" "${dir}/SHA256SUMS")"; then
-    fail "gpg did not verify ${dir}/SHA256SUMS.asc against ${dir}/SHA256SUMS"
-  fi
-  # More than one, for instance from a local-user line in gpg.conf, would put other keys' names
-  # on the release.
-  [ "$(echo "${status}" | grep -c '^\[GNUPG:\] NEWSIG')" = 1 ] \
-    || fail "expected exactly one signature on SHA256SUMS; check gpg.conf for local-user or default-key lines"
-  # GOODSIG only for a good signature by a key that is neither expired nor revoked.
-  echo "${status}" | grep -q '^\[GNUPG:\] GOODSIG ' || fail "gpg reported no good signature on SHA256SUMS"
-  # VALIDSIG names the signing key third and its primary key twelfth.
-  if ! echo "${status}" | awk -v key="${KEY}" '$2 == "VALIDSIG" && ($3 == key || $12 == key) {found = 1} END {exit !found}'; then
-    fail "the signature on SHA256SUMS was not made by ${KEY} but by $(echo "${status}" | awk '$2 == "VALIDSIG" {print $3 " (primary key " $12 ")"}' | paste -sd ' ' -); pass the primary key's fingerprint"
-  fi
-  local primary signer
-  primary="$(echo "${status}" | awk '$2 == "VALIDSIG" {print $12}')"
-  for signer in "${ALLOWED_SIGNERS[@]}"; do
-    [ "${primary}" != "${signer}" ] || return 0
-  done
-  fail "${primary} is not one of the signers this script accepts (ALLOWED_SIGNERS); the apt repository takes signatures from those keys only"
-}
-
 RELEASE_ID="$(gh api "repos/${REPO}/releases/tags/${TAG}" --jq '.id')" || fail "no release ${TAG} in ${REPO}"
 ASSETS="$(release_assets)" || fail "could not list the assets of ${TAG}"
 
-refuse_if_signed "${ASSETS}"
 
 SUMS="$(sums_asset "${ASSETS}")"
 [ -n "${SUMS}" ] || fail "${TAG} has no SHA256SUMS; wait for the Release Dashmate checksums job of its release.yml run"
@@ -365,6 +347,7 @@ SIGNED_DIGEST="sha256:$(hash_of "${DIR}/SHA256SUMS")"
 # are those packages downloaded, each by its name.
 check_published_packages "${ASSETS}" "${DIR}/SHA256SUMS" \
   || fail "the dashmate packages ${TAG} serves are not the ones its SHA256SUMS lists (< served, > listed)"
+node "${SCRIPT_DIR}/verify_dashmate_assets.mjs" attached "${DIR}" "${GPGV}" >/dev/null
 patterns=()
 while IFS= read -r name; do
   patterns+=(--pattern "${name}")
@@ -381,68 +364,70 @@ gh release download "${TAG}" --repo "${REPO}" "${patterns[@]}" --dir "${DIR}" \
 # Checked again before signing, since the downloads can take a while.
 check_same_run fail "the release.yml run or its Release Dashmate checksums job changed while SHA256SUMS was being signed; run this again"
 
-echo "Signing SHA256SUMS with ${KEY}"
-gpg --armor --detach-sign --local-user "${KEY}" --output "${DIR}/SHA256SUMS.asc" "${DIR}/SHA256SUMS" \
-  || fail "gpg could not sign SHA256SUMS with ${KEY}"
-verify_signature "${DIR}"
-
-echo "SHA256SUMS of ${TAG} matches its packages and is signed by ${KEY}."
-
-if [ "${UPLOAD}" != true ]; then
-  repo_option=""
-  [ "${REPO}" = dashpay/platform ] || repo_option=" --repo=${REPO}"
-  echo "Not uploaded. To attach the signature, run:"
-  echo "  scripts/release/sign_dashmate_checksums.sh --tag=${TAG} --key=${KEY} --commit=${COMMIT}${repo_option} --upload"
-  exit 0
-fi
-
-# Checked again right before the upload, since the passphrase prompt can take a while: nobody
-# signed, SHA256SUMS and the packages are still the signed ones, and, read last, the same run,
-# attempt and checksums job with the dashmate side done.
-ASSETS="$(release_assets)" || fail "could not list the assets of ${TAG}"
-refuse_if_signed "${ASSETS}"
-SUMS="$(sums_asset "${ASSETS}")"
-if [ "$(echo "${SUMS}" | cut -f3)" != "${SIGNED_DIGEST}" ] || [ "$(echo "${SUMS}" | cut -f4)" != "${RECORD_ID}" ]; then
-  fail "SHA256SUMS on ${TAG} changed while it was being signed; run this again"
-fi
-check_published_packages "${ASSETS}" "${DIR}/SHA256SUMS" \
-  || fail "the dashmate packages ${TAG} serves are not the ones its SHA256SUMS lists (< served, > listed)"
-check_same_run fail "the release.yml run or its Release Dashmate checksums job changed while SHA256SUMS was being signed; run this again"
-
-READ_BACK="${WORK_DIR}/read-back"
-mkdir "${READ_BACK}"
-
-# The upload fails when the release already carries a SHA256SUMS.asc, and a failed request can
-# still have created the asset. It goes on only when the release serves the signature made here;
-# anything else attached is left for the maintainer to inspect.
-if ! gh release upload "${TAG}" "${DIR}/SHA256SUMS.asc" --repo "${REPO}"; then
-  ASSETS="$(release_assets)" \
-    || fail "the upload of SHA256SUMS.asc to ${TAG} failed, and its assets could not be listed. Check what is attached with gh release view ${TAG} --repo ${REPO} before running this again"
-  ATTACHED="$(echo "${ASSETS}" | awk -F'\t' '$1 ~ /^SHA256SUMS\./ {print $1 " (" $2 ")"}' | paste -sd ' ' -)"
-  [ -n "${ATTACHED}" ] || fail "the upload of SHA256SUMS.asc to ${TAG} failed and nothing is attached; run this again"
-  INSPECT="Check what is attached with gh release view ${TAG} --repo ${REPO} and gpg --verify before changing anything"
-  [ "${ATTACHED}" = 'SHA256SUMS.asc (uploaded)' ] \
-    || fail "the upload of SHA256SUMS.asc to ${TAG} failed, and ${TAG} now carries ${ATTACHED} instead of a complete SHA256SUMS.asc. ${INSPECT}"
-  mkdir "${WORK_DIR}/attached"
-  gh release download "${TAG}" --repo "${REPO}" --pattern SHA256SUMS.asc --dir "${WORK_DIR}/attached" \
-    || fail "the upload of SHA256SUMS.asc to ${TAG} failed, and the SHA256SUMS.asc now attached could not be downloaded to compare it with the one signed here. ${INSPECT}"
-  cmp -s "${DIR}/SHA256SUMS.asc" "${WORK_DIR}/attached/SHA256SUMS.asc" \
-    || fail "the upload of SHA256SUMS.asc to ${TAG} failed, and ${TAG} carries a SHA256SUMS.asc that is not the one signed here. ${INSPECT}"
-  echo "The upload reported a failure, but ${TAG} serves the SHA256SUMS.asc signed here."
-fi
-
-# Read back: the release serves the files that were signed and verified.
-gh release download "${TAG}" --repo "${REPO}" --pattern SHA256SUMS --pattern SHA256SUMS.asc --dir "${READ_BACK}" \
-  || fail_attached "could not download SHA256SUMS and SHA256SUMS.asc back from it"
-for file in SHA256SUMS SHA256SUMS.asc; do
-  cmp -s "${DIR}/${file}" "${READ_BACK}/${file}" || fail_attached "${TAG} serves another ${file} than the one signed here"
+# The checksums job reports hashes only after matching native-runner KAT records.
+for arch in amd64 arm64; do
+  digest="$(awk -v arch="_${arch}.deb" 'substr($2, length($2)-length(arch)+1) == arch {print $1}' "${DIR}/SHA256SUMS")"
+  [[ "${digest}" =~ ^[0-9a-f]{64}$ ]] || fail "Expected one ${arch} package"
+  echo "${LOG}" | awk -v hash="${digest}" -v arch="${arch}" '$1 ~ /^[0-9]+-/ && NF == 8 && $2=="dashmate" && $3=="slh-dsa" && $4=="known-answer:" && $5==hash && $6==arch && $7 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ && $8=="pass" {ok++} END {exit !(ok==1)}' \
+    || fail "Missing bound SLH-DSA known-answer record for ${arch} ${digest}"
 done
-ASSETS="$(release_assets)" || fail_attached "could not list its assets"
-check_published_packages "${ASSETS}" "${DIR}/SHA256SUMS" \
-  || fail_attached "the dashmate packages it serves are not the ones its SHA256SUMS lists (< served, > listed)"
-# The tag, the newest run, its attempt or its checksums job can have changed while the signature
-# was uploaded: success only with the dashmate side still done in the same run, attempt and job,
-# still approved at --commit.
-check_same_run fail_attached "the release.yml run or its Release Dashmate checksums job changed while SHA256SUMS.asc was uploaded"
 
-echo "Attached SHA256SUMS.asc to ${TAG}; the release serves the signed SHA256SUMS and the packages it lists."
+# Validate attached approvals before reading either private key. Reuse a valid
+# partial approval on retry, since both signature schemes can produce new bytes.
+verify_remote() {
+  local dest="$1" assets file id state size
+  mkdir "${dest}"
+  cp "${DIR}/SHA256SUMS" "${dest}/SHA256SUMS"
+  assets="$(release_assets)"
+  while IFS=$'\t' read -r file id state size; do
+    [ -n "${file}" ] || continue
+    [[ "${file}" =~ ^SHA256SUMS\.([a-z0-9-]+\.(asc|slhdsa)|asc)$ ]] || fail "Unexpected signature asset"
+    [[ "${state}" == uploaded && "${size}" =~ ^[1-9][0-9]{0,4}$ && "${size}" -le 16384 ]] || fail "Invalid signature asset state or size: ${file}"
+    gh api -H 'Accept: application/octet-stream' "repos/${REPO}/releases/assets/${id}" > "${dest}/${file}"
+  done < <(echo "${assets}" | awk -F'\t' '$1 == "SHA256SUMS.asc" && $2 == "starter" && $6 == "0" {next} $1 ~ /^SHA256SUMS\./ {print $1 "\t" $5 "\t" $2 "\t" $6}')
+  node "${SCRIPT_DIR}/verify_dashmate_assets.mjs" attached "${dest}" "${GPGV}" >/dev/null
+}
+SIGNED="${WORK_DIR}/signed"
+verify_remote "${SIGNED}"
+bash "${SCRIPT_DIR}/sign_image_assets.sh" sign "${DIR}" "${TAG}" "${REPO}" "${SIGNER}" "${IMAGE_MODE}"
+stem="SHA256SUMS.${SIGNER}"
+if [ ! -e "${SIGNED}/${stem}.asc" ]; then
+  gpg --armor --detach-sign --digest-algo SHA512 --local-user "${KEY}" --output "${SIGNED}/${stem}.asc" "${SIGNED}/SHA256SUMS"
+fi
+if [ ! -e "${SIGNED}/${stem}.slhdsa" ]; then
+  if [ -t 0 ]; then
+    IFS= read -rs -p 'SLH-DSA key passphrase: ' passphrase
+  else
+    IFS= read -r passphrase
+  fi
+  echo >&2
+  printf %s "${passphrase}" | node "${SCRIPT_DIR}/sign_dashmate_slhdsa.mjs" "${SIGNED}/SHA256SUMS" "${SIGNER}" "${SLH_KEY}" "${SIGNED}/${stem}.slhdsa"
+  unset passphrase
+fi
+node "${SCRIPT_DIR}/verify_dashmate_assets.mjs" attached "${SIGNED}" "${GPGV}"
+[ "${UPLOAD}" = true ] || exit 0
+check_same_run fail "the approved build changed before upload"
+ASSETS="$(release_assets)"
+[ "$(sums_asset "${ASSETS}")" = "${SUMS}" ] || fail "Manifest asset changed"
+check_published_packages "${ASSETS}" "${DIR}/SHA256SUMS" || fail "Package set changed"
+verify_remote "${WORK_DIR}/before-upload"
+bash "${SCRIPT_DIR}/sign_image_assets.sh" upload "${DIR}" "${TAG}" "${REPO}" "${SIGNER}"
+for ext in asc slhdsa; do
+  file="${stem}.${ext}"
+  if [ -e "${WORK_DIR}/before-upload/${file}" ]; then
+    cmp "${WORK_DIR}/before-upload/${file}" "${SIGNED}/${file}" || fail "Conflicting existing approval"
+  else
+    gh release upload "${TAG}" "${SIGNED}/${file}" --repo "${REPO}"
+  fi
+done
+verify_remote "${WORK_DIR}/read-back"
+for ext in asc slhdsa; do
+  cmp "${SIGNED}/${stem}.${ext}" "${WORK_DIR}/read-back/${stem}.${ext}"
+done
+ASSETS="$(release_assets)"
+[ "$(sums_asset "${ASSETS}")" = "${SUMS}" ] || fail "Manifest changed during upload"
+check_published_packages "${ASSETS}" "${DIR}/SHA256SUMS" || fail "Package set changed during upload"
+check_same_run fail "the approved build changed during upload"
+gh workflow run release-finalize.yml --ref "${TAG}" --repo "${REPO}" \
+  -f release_id="${RELEASE_ID}" -f tag="${TAG}" -f commit="${COMMIT}" \
+  -f asset_id="${SUMS_ID}" -f sha256="${RECORD_SUM}" -f build_run="${RUN_ID}"

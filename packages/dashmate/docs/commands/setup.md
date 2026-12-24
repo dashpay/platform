@@ -23,6 +23,7 @@ dashmate setup --platform [PRESET] [OPTIONS]
 | `--no-debug-logs` | Disable debug logs | |
 | `-c, --node-count=<number>` | Number of nodes to setup (for `local` preset, minimum 3) | |
 | `-m, --miner-interval=<interval>` | Interval between blocks (for `local` preset) | |
+| `--auto-update=<mode>` | Enroll a mainnet or testnet node on supported Linux installs | `off` |
 | `-v, --verbose` | Use verbose mode for output | `false` |
 | `-p, --platform` | Set up only Platform; see [Platform-only setup](#platform-only-setup) | `false` |
 
