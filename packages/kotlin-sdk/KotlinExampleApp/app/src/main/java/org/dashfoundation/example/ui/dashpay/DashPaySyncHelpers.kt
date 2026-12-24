@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.security.WalletStorage
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
@@ -124,6 +125,28 @@ suspend fun syncPrivateContactRequests(
     throw e
 } catch (e: Exception) {
     PrivateContactRefreshNotice.notice(e)
+}
+
+/**
+ * Read the contact requests written through a key exchange (protocol version
+ * 16) for [wallet], which tracks what it finds, so the lists show it from
+ * their stored rows. Returns what the refresh should tell the user, or null.
+ * ← Swift `syncKeyExchangeContactRequests` (`ContactsView.swift`).
+ */
+suspend fun syncKeyExchangeContactRequests(
+    wallet: ManagedPlatformWallet,
+    manager: PlatformWalletManager,
+    walletStorage: WalletStorage,
+): String? = try {
+    val result = wallet.dashpay.syncKeyExchangeContactRequests(manager.mnemonicResolverHandle, walletStorage)
+    KeyExchangeContactRefreshNotice.notice(
+        secureStoreLocked = result.wrappingKeyUnavailable,
+        unpersistedIdentityCount = result.unpersistedIdentityCount,
+    )
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    KeyExchangeContactRefreshNotice.notice(e)
 }
 
 /**
