@@ -62,20 +62,42 @@ public final class DashSdkSyncImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try self.entry(input.manager)
+            let peers = try await Self.peers(
+                input.peers, restricted: input.restrict, devnet: entry.devnet)
             // `userAgent` omitted is the initializer's own `nil`; an omitted
             // `startFromHeight` keeps the initializer's value.
             var config = PlatformSpvStartConfig(
                 dataDir: input.dataDir,
                 network: entry.network,
                 userAgent: input.userAgent,
-                peers: input.peers,
-                restrictToConfiguredPeers: input.restrict)
+                peers: peers,
+                restrictToConfiguredPeers: input.restrict,
+                devnetName: entry.devnet?.name)
             if let height = input.startFromHeight {
                 config.startFromHeight = height
             }
             try await entry.manager.startSpv(config: config)
             return nil
         }
+    }
+
+    /// The peers to start SPV with. A devnet has no seeds of its own, so
+    /// when none are given there, they are the active masternodes of its
+    /// quorum service (`SDK.discoverActiveMasternodes(quorumBase:)`).
+    /// Restricted to no peers, SPV starts offline, as on every network.
+    private static func peers(
+        _ given: [String], restricted: Bool, devnet: DashSdkOpenDevnet?
+    ) async throws -> [String] {
+        guard let devnet, given.isEmpty, !restricted else { return given }
+        // The lookup blocks its thread on HTTP.
+        let active = await Task.detached(priority: .userInitiated) {
+            SDK.discoverActiveMasternodes(quorumBase: devnet.quorumURL)
+        }.value
+        guard let active, !active.isEmpty else {
+            throw DashSdkBridgeError(
+                "the devnet's quorum service lists no active masternode to connect SPV to")
+        }
+        return active.map(\.spvPeer)
     }
 
     @objc(stopSpv:resolve:reject:)

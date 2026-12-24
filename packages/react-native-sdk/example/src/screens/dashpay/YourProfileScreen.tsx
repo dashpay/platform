@@ -37,6 +37,7 @@ import { Action } from '../../components/Action';
 import { ChoiceField, Section, TextField } from '../../components/fields';
 import { optionalText, withoutOmitted } from '../../inputs';
 import { useScoped } from '../../scoped';
+import { NETWORKS } from '../../networks';
 import { useSession } from '../../session';
 import { Flow } from '../wallet/parts';
 import { QrCode } from '../wallet/QrCode';
@@ -175,7 +176,7 @@ export function YourProfileScreen() {
         <ChoiceField
           testID="paymentAddressBytes-network"
           label="network"
-          options={['testnet', 'mainnet'] as const}
+          options={NETWORKS}
           value={bytesNetwork}
           onChange={setBytesNetwork}
         />

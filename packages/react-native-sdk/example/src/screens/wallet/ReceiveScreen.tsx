@@ -72,6 +72,9 @@ export function ReceiveScreen({ params }: ScreenProps) {
   const [shielded, setShielded] = useScoped<string>(scope);
   const [faucetAddress, setFaucetAddress] = useState<string | null>(null);
   const coreAddress = core?.address ?? '';
+  // A devnet address looks like a testnet one, so the faucet would pay it, on
+  // testnet. A manager not opened here keeps the faucet: its network is not known.
+  const offersFaucet = (managerNetworks[managerId] ?? 'testnet') === 'testnet';
 
   return (
     <>
@@ -216,33 +219,43 @@ export function ReceiveScreen({ params }: ScreenProps) {
         </Section>
       ) : null}
 
-      <Action
-        call="requestTestnetFaucet"
-        note="Asks the testnet faucet for test Dash on a Core address (solves its captcha on the device)."
-        run={() => requestTestnetFaucet(faucetAddress ?? coreAddress)}
-      >
-        <TextField
-          testID="requestTestnetFaucet-address-input"
-          label="address"
-          value={faucetAddress ?? coreAddress}
-          onChangeText={setFaucetAddress}
-        />
-      </Action>
+      {offersFaucet ? (
+        <>
+          <Action
+            call="requestTestnetFaucet"
+            note="Asks the testnet faucet for test Dash on a Core address (solves its captcha on the device)."
+            run={() => requestTestnetFaucet(faucetAddress ?? coreAddress)}
+          >
+            <TextField
+              testID="requestTestnetFaucet-address-input"
+              label="address"
+              value={faucetAddress ?? coreAddress}
+              onChangeText={setFaucetAddress}
+            />
+          </Action>
 
-      {Platform.OS === 'android' ? (
+          {Platform.OS === 'android' ? (
+            <Section
+              title="Testnet faucet (web)"
+              note="Copy the Core address above, then paste it on the faucet's page."
+            >
+              <Button
+                testID="walletReceive-openFaucet-button"
+                title="Open faucet page"
+                onPress={() => {
+                  Linking.openURL(FAUCET_PAGE).catch(() => undefined);
+                }}
+              />
+            </Section>
+          ) : null}
+        </>
+      ) : (
         <Section
-          title="Testnet faucet (web)"
-          note="Copy the Core address above, then paste it on the faucet's page."
-        >
-          <Button
-            testID="walletReceive-openFaucet-button"
-            title="Open faucet page"
-            onPress={() => {
-              Linking.openURL(FAUCET_PAGE).catch(() => undefined);
-            }}
-          />
-        </Section>
-      ) : null}
+          title="Testnet faucet"
+          testID="walletReceive-noFaucet"
+          note="The faucet sends testnet coins only, and this manager is not on testnet."
+        />
+      )}
     </>
   );
 }

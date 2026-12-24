@@ -16,8 +16,12 @@
  * SDKs do, and their errors reach JavaScript as {@link DashSdkErrorInfo}.
  */
 
-/** The networks this version supports. Devnets and regtest are left out. */
-export type Network = 'mainnet' | 'testnet';
+/**
+ * The networks this version supports. Which devnet a manager opens is said by
+ * {@link OpenManagerOptions.devnet}; the calls that take a network for an
+ * address format need no more than `devnet`. Regtest is left out.
+ */
+export type Network = 'mainnet' | 'testnet' | 'devnet';
 
 /**
  * Bytes as a hexadecimal string, two characters per byte. Native always
@@ -79,10 +83,38 @@ export type ContextProvider = 'trusted' | 'adaptive';
  */
 export type AndroidKeySecurityPolicy = 'authGated' | 'deviceBound';
 
+/**
+ * The devnet {@link openManager} opens. The SDKs keep their stored rows by
+ * network, and every devnet is the one network `devnet` there: rows of one
+ * devnet show up when another is opened over the same store. So before
+ * opening another devnet, clear the app's data, or on iOS give each devnet its
+ * own `iosStorePath`. Give each its own shielded store (`configureShielded`)
+ * and SPV folder (`startSpv`) as well.
+ */
+export interface DevnetOptions {
+  /**
+   * The devnet's name, for example `mezcal` (dashd's `-devnet=<name>`). SPV
+   * announces it to the devnet's peers, which refuse a client without it. The
+   * SDK refuses a name that cannot be one, such as `mainnet`.
+   */
+  name: string;
+  /**
+   * The base URL of the devnet's quorum service, without a trailing slash. The
+   * SDK reads the quorum keys and the DAPI nodes from it. Omitted: the SDK's
+   * own URL for the name, `https://quorums.<name>.networks.dash.org`.
+   */
+  quorumUrl?: string;
+}
+
 /** Options for {@link openManager}. */
 export interface OpenManagerOptions {
   /** The network the manager is locked to. */
   network: Network;
+  /**
+   * Which devnet to open. Required with `network: 'devnet'`, refused with a
+   * `bridge` error on the other networks.
+   */
+  devnet?: DevnetOptions;
   /** Omitted: the SDK's own default, `adaptive` in both SDKs. */
   contextProvider?: ContextProvider;
   /**

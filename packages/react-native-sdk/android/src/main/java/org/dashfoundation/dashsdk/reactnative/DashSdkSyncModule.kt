@@ -3,6 +3,9 @@ package org.dashfoundation.dashsdk.reactnative
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReadableMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.wallet.lastShieldedSyncUnixSeconds
 import org.dashfoundation.dashsdk.wallet.masternodeProTxHashes
 import org.dashfoundation.dashsdk.wallet.masternodeWithdraw
@@ -41,26 +44,40 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
 
     // ── Core SPV ───────────────────────────────────────────────────────
 
-    /** `PlatformWalletManager.startSpv(dataDir, peers, userAgent, restrictToConfiguredPeers[, startFromHeight])`. */
+    /**
+     * `PlatformWalletManager.startSpv(dataDir, peers, userAgent, restrictToConfiguredPeers[, startFromHeight], devnetName)`,
+     * on a devnet with the peers of `Sdk.discoverActiveMasternodes(quorumUrl)` when none are given.
+     */
     override fun startSpv(managerId: String?, config: ReadableMap?, promise: Promise) = calls.run(promise) {
         val start = SpvStart.of(config)
-        val manager = syncManager(managerId)
+        val entry = syncEntry(managerId)
+        val devnet = entry.devnet
+        val peers = if (devnet == null) {
+            start.peers
+        } else {
+            // The lookup blocks on HTTP.
+            withContext(Dispatchers.IO) {
+                start.devnetPeers { Sdk.discoverActiveMasternodes(devnet.quorumUrl)?.map { it.spvPeer } }
+            }
+        }
         // Only what the host passed is passed: an omitted start height keeps
         // the Kotlin SDK's default.
         if (start.startFromHeight == null) {
-            manager.startSpv(
+            entry.manager.startSpv(
                 dataDir = start.dataDir,
-                peers = start.peers,
+                peers = peers,
                 userAgent = start.userAgent,
                 restrictToConfiguredPeers = start.restrictToConfiguredPeers,
+                devnetName = devnet?.name,
             )
         } else {
-            manager.startSpv(
+            entry.manager.startSpv(
                 dataDir = start.dataDir,
-                peers = start.peers,
+                peers = peers,
                 userAgent = start.userAgent,
                 restrictToConfiguredPeers = start.restrictToConfiguredPeers,
                 startFromHeight = start.startFromHeight,
+                devnetName = devnet?.name,
             )
         }
         null

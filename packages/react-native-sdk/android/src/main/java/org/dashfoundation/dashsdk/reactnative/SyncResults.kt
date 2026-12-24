@@ -23,6 +23,17 @@ internal data class SpvStart(
     /** `null`: not passed, so the Kotlin SDK's default applies. */
     val startFromHeight: Int?,
 ) {
+    /**
+     * The peers to start with on a devnet, which has no seeds of its own: the
+     * ones given, else the active masternodes [discover] lists. Restricted to
+     * no peers, SPV starts offline, as on every network.
+     */
+    fun devnetPeers(discover: () -> List<String>?): List<String> {
+        if (peers.isNotEmpty() || restrictToConfiguredPeers) return peers
+        return discover()?.takeIf { it.isNotEmpty() }
+            ?: throw BridgeException("the devnet's quorum service lists no active masternode to connect SPV to")
+    }
+
     companion object {
         /** Reads the `config` argument; a field that does not convert is a [BridgeException] naming it. */
         fun of(config: ReadableMap?): SpvStart {

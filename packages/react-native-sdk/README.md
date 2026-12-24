@@ -333,9 +333,46 @@ control or remove those paths by hand.
 
 The Swift SDK reads `useDockerSetup`, `platformDAPIAddresses` and
 `platformQuorumURL` from `UserDefaults.standard` when it is created, to point
-itself at a local network. In a host app those are the app's own defaults: do
+itself at a local network. (A devnet manager does not use them: it takes its
+quorum service from `openManager`.) In a host app those are the app's own defaults: do
 not use these three keys for anything else, or `openManager` connects
 elsewhere than the network it was given.
+
+## Devnets
+
+A devnet is opened by its name:
+
+```ts
+const manager = await openManager({ network: 'devnet', devnet: { name: 'mezcal' } });
+await startSpv(manager, {
+  dataDir: `${documentsDir}/SPV/devnet-mezcal`,
+  peers: [],
+  restrictToConfiguredPeers: false,
+});
+```
+
+- The SDK turns the name into the URL of the devnet's quorum service,
+  `https://quorums.<name>.networks.dash.org`, and takes the quorum keys and
+  the DAPI nodes from there. `devnet.quorumUrl` names another service. The
+  SDK checks the name in either case.
+- `startSpv` announces the devnet's name to its peers. With `peers` empty it
+  connects to the active masternodes the quorum service lists, since a devnet
+  has no seeds; it rejects with a `bridge` error when none are listed.
+- `network: 'devnet'` without `devnet`, or `devnet` with another network, is
+  refused with a `bridge` error.
+- The calls that take a network for an address format
+  (`validateCoreAddress`, `paymentAddressString`, `paymentAddressBytes`) take
+  `'devnet'` without a name.
+- **All devnets are one network to the SDKs' stores.** One devnet manager can
+  be open at a time, and the rows stored for one devnet show up when another is
+  opened. Clear the app's data before changing devnets, or on iOS give each
+  its own `iosStorePath`. Name the shielded store and the SPV folder after
+  the devnet, as above.
+- Opening a devnet looks its nodes up over the network, so `openManager` can
+  take several seconds, and rejects when the quorum service does not answer.
+- A `quorumUrl` with `http://` works only if the app allows cleartext traffic
+  (App Transport Security on iOS, the network security configuration on
+  Android).
 
 ## Where the mnemonic lives
 
@@ -810,8 +847,8 @@ On iOS:
   `seedShieldedPoolNotes` in `src/shielded.ts`) spend from the Core wallet
   the SDK holds for the wallet id, not from Core funds the host keeps
   elsewhere.
-- **Devnets, regtest and explicit DAPI addresses.** The Swift SDK takes no
-  DAPI configuration at construction yet.
+- **Regtest and explicit DAPI addresses.** A manager opens on mainnet, on
+  testnet or on a named devnet (see [Devnets](#devnets)).
 - **A masternode's owner and payout keys on Android.** The Kotlin SDK has
   no slot for them, so `storeMasternodeKey('owner' | 'payout')` rejects on
   Android and stores them on iOS only. Stored-key votes need only the voting

@@ -21,6 +21,9 @@ import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.dashsdk.wallet.ShieldedBalanceUpdate
 
+/** An open devnet: the name SPV announces, and the quorum service the SDK was created with. */
+internal data class OpenDevnet(val name: String, val quorumUrl: String)
+
 /**
  * One open manager: what `openManager` built, held until `closeManager` or
  * the module's teardown.
@@ -34,6 +37,8 @@ internal class ManagerEntry(
     val manager: PlatformWalletManager,
     /** Collects the manager's signals into events; cancelled on close. */
     val events: Job,
+    /** The devnet the manager was opened on; `null` on every other network. */
+    val devnet: OpenDevnet?,
 ) {
     /** Run by [KotlinSdkBackend.close], before anything of the manager is closed. */
     internal val closeHooks = CloseHooks { message, error -> Log.w(KotlinSdkBackend.TAG, message, error) }
@@ -75,7 +80,12 @@ internal class KotlinSdkBackend(private val context: Context) : ManagerBackend<W
         owner: ManagerOwner,
     ): ManagerEntry {
         val database = database()
-        val config = SdkConfig(network = options.network)
+        // The name is checked by the SDK also when a URL is given: SPV uses it.
+        val devnet = options.devnet?.let {
+            val ownUrl = Sdk.devnetQuorumBaseUrl(it.name)
+            OpenDevnet(it.name, it.quorumUrl ?: ownUrl)
+        }
+        val config = SdkConfig(network = options.network, quorumUrl = devnet?.quorumUrl)
         val provider = options.contextProvider
         val sdk = if (provider == null) Sdk.create(config) else Sdk.create(config, provider)
         val manager = try {
@@ -91,7 +101,8 @@ internal class KotlinSdkBackend(private val context: Context) : ManagerBackend<W
             runCatching { sdk.closeSuspending() }
             throw error
         }
-        return ManagerEntry(id, options.network, sdk, database, storage, manager, collectEvents(id, manager, owner))
+        val events = collectEvents(id, manager, owner)
+        return ManagerEntry(id, options.network, sdk, database, storage, manager, events, devnet)
     }
 
     /** The manager first, as it serves the SDK, then the SDK, even when the manager's teardown threw. */

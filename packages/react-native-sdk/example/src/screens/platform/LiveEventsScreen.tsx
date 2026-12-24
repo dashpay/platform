@@ -70,8 +70,8 @@ const ENDED = {
 } as const;
 
 export function LiveEventsScreen() {
-  const { managerId, walletId, managerNetworks } = useSession();
-  const network = managerNetworks[managerId] ?? 'unknown network';
+  const { managerId, walletId, managerStoreNames } = useSession();
+  const network = managerStoreNames[managerId] ?? 'unknown network';
   const [kind, setKind] = useState<LiveFilterKind>('documents');
   const [contractId, setContractId] = useState(DPNS_CONTRACT_ID);
   const [documentType, setDocumentType] = useState('');

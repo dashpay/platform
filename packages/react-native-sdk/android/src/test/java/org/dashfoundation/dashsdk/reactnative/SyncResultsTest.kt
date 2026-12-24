@@ -201,6 +201,20 @@ class SyncResultsTest {
         assertEquals(SpvStart("/data/spv", emptyList(), false, null, null), minimal)
     }
 
+    /** A devnet has no seeds: with no peers given they are the masternodes its quorum service lists. */
+    @Test
+    fun `should look devnet peers up only when none are given and SPV is not restricted to them`() {
+        fun start(peers: List<String>, restrict: Boolean) = SpvStart("/data/spv", peers, restrict, null, null)
+        val unexpected: () -> List<String>? = { throw AssertionError("must not look peers up") }
+
+        assertEquals(listOf("192.0.2.1:20001"), start(emptyList(), false).devnetPeers { listOf("192.0.2.1:20001") })
+        assertEquals(listOf("192.0.2.9:20001"), start(listOf("192.0.2.9:20001"), true).devnetPeers(unexpected))
+        assertEquals(emptyList<String>(), start(emptyList(), true).devnetPeers(unexpected))
+        for (found in listOf(null, emptyList<String>())) {
+            assertRefused("the devnet's quorum service lists no active masternode to connect SPV to") { start(emptyList(), false).devnetPeers { found } }
+        }
+    }
+
     @Test
     fun `should refuse every bad startSpv field by name`() {
         fun config(vararg overrides: Any?): JavaOnlyMap {

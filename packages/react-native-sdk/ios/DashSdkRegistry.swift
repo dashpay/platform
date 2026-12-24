@@ -2,6 +2,13 @@ import Combine
 import Foundation
 import SwiftData
 
+/// An open devnet: the name SPV announces, and the quorum service the SDK was
+/// created with.
+struct DashSdkOpenDevnet: Equatable, Sendable {
+    let name: String
+    let quorumURL: String
+}
+
 /// One manager `openManager` opened: the SDK, its `PlatformWalletManager`,
 /// the SwiftData container both were configured with, and the subscriptions
 /// that forward the manager's signals as events.
@@ -9,6 +16,8 @@ import SwiftData
 final class DashSdkManagerEntry {
     let id: String
     let network: Network
+    /// `nil` on every network but a devnet.
+    let devnet: DashSdkOpenDevnet?
     let sdk: SDK
     let manager: PlatformWalletManager
     let modelContainer: ModelContainer
@@ -17,9 +26,13 @@ final class DashSdkManagerEntry {
     /// What runs when the manager's close begins; `nil` once it has begun.
     private var closeHooks: [@MainActor () -> Void]? = []
 
-    init(id: String, network: Network, sdk: SDK, manager: PlatformWalletManager, modelContainer: ModelContainer) {
+    init(
+        id: String, network: Network, devnet: DashSdkOpenDevnet?, sdk: SDK,
+        manager: PlatformWalletManager, modelContainer: ModelContainer
+    ) {
         self.id = id
         self.network = network
+        self.devnet = devnet
         self.sdk = sdk
         self.manager = manager
         self.modelContainer = modelContainer
@@ -52,7 +65,8 @@ final class DashSdkManagerEntry {
 ///
 /// There is one manager per network per process, whichever React Native
 /// instance opened it: a second one would share the first one's SwiftData
-/// store and shielded store.
+/// store and shielded store. Every devnet is the one network `devnet` there,
+/// whatever its name.
 @MainActor
 final class DashSdkProcess {
     static let shared = DashSdkProcess()
@@ -214,6 +228,7 @@ final class DashSdkRegistry {
     /// first one's stores.
     func open(
         network: Network,
+        devnet: DashSdkDevnetOptions?,
         contextProvider: SDK.ContextProviderKind?,
         storePath: String?,
         storesPostQuantumAddresses: Bool?
@@ -222,19 +237,19 @@ final class DashSdkRegistry {
         try refuseIfInvalidated()
         try await process.refuseIfOpen(network)
         let container = try await process.modelContainer(storePath: storePath)
-        // Checked again: the container open suspended, and another open or
+        // The SDK is created off the main actor: on a devnet the Swift SDK
+        // looks the DAPI nodes up first, which blocks for seconds when the
+        // quorum service does not answer.
+        let (sdk, openDevnet) = try await Task.detached(priority: .userInitiated) {
+            try Self.createSdk(network: network, devnet: devnet, contextProvider: contextProvider)
+        }.value
+        // Checked again: the two opens above suspended, and another open or
         // close of this network, or an invalidation, may have run meanwhile.
         try await process.refuseIfOpen(network)
         try refuseIfInvalidated()
 
         // Nothing below suspends until the network is claimed, so no other
         // open of this network can interleave.
-        let sdk: SDK
-        if let contextProvider {
-            sdk = try SDK(network: network, contextProvider: contextProvider)
-        } else {
-            sdk = try SDK(network: network)
-        }
         let manager = PlatformWalletManager()
         if let storesPostQuantumAddresses {
             try manager.configure(
@@ -245,11 +260,31 @@ final class DashSdkRegistry {
 
         let id = UUID().uuidString
         let entry = DashSdkManagerEntry(
-            id: id, network: network, sdk: sdk, manager: manager, modelContainer: container)
+            id: id, network: network, devnet: openDevnet, sdk: sdk, manager: manager,
+            modelContainer: container)
         entry.subscriptions = subscribe(managerId: id, manager: manager)
         entries[id] = entry
         process.claim(entry)
         return id
+    }
+
+    /// The SDK `open` asks for. An omitted option is left out of the call, so
+    /// the Swift SDK's own default applies.
+    nonisolated private static func createSdk(
+        network: Network, devnet: DashSdkDevnetOptions?, contextProvider: SDK.ContextProviderKind?
+    ) throws -> (SDK, DashSdkOpenDevnet?) {
+        let openDevnet = try devnet.map { devnet in
+            // The name is checked by the SDK also when a URL is given: SPV
+            // uses it.
+            let ownURL = try SDK.devnetQuorumBaseURL(name: devnet.name)
+            return DashSdkOpenDevnet(name: devnet.name, quorumURL: devnet.quorumURL ?? ownURL)
+        }
+        let quorumURL = openDevnet?.quorumURL
+        if let contextProvider {
+            return (
+                try SDK(network: network, contextProvider: contextProvider, quorumURL: quorumURL), openDevnet)
+        }
+        return (try SDK(network: network, quorumURL: quorumURL), openDevnet)
     }
 
     /// Shuts the manager down and releases it. Resolves once
