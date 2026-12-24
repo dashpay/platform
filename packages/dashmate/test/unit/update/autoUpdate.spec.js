@@ -288,6 +288,18 @@ describe('auto-update', () => {
     expect(isUpdateWithinScope('5.2.0-rc.1', '5.2.0-rc.2', 'major')).to.equal(false);
   });
 
+  it('should report off and omit stopped presets when only the opted-out node runs', async () => {
+    const stateFile = path.join(directory, state.AUTO_UPDATE_STATE);
+    const preset = { ...config('testnet', 'on-lock-in'), getStored: () => null };
+    const tick = await phases.applyUpdates([config('mainnet', 'off'), preset], {
+      stateFile,
+      listContainers: async (node) => (node === preset ? [] : [{}]),
+      packageResult: { outcome: 'off' },
+    });
+    expect(tick).to.include({ mode: 'off', outcome: 'off' });
+    expect(state.readState(stateFile).configs).to.deep.equal({});
+  });
+
   it('should apply pending software despite an offline package lookup, but skip off and stopped configs', async () => {
     const stateFile = path.join(directory, state.AUTO_UPDATE_STATE);
     const node = (name, mode) => ({ ...config('testnet', mode), getName: () => name });

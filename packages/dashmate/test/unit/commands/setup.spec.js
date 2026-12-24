@@ -172,6 +172,34 @@ describe('Setup command', () => {
     fs.rmSync(secretsDir, { recursive: true, force: true });
   });
 
+  function regularTasks(options) {
+    const factory = setupRegularPresetTaskFactory(configFile, null, null, null, null, null, null, defaultConfigs);
+    return factory(options).tasks;
+  }
+
+  it('should leave the stored mode unset when no prompt or flag selected it', async function it() {
+    const node = defaultConfigs.get('mainnet');
+    this.sinon.stub(defaultConfigs, 'get').returns(node);
+    const set = this.sinon.spy(node, 'set');
+    const ctx = { preset: 'mainnet', nodeType: 'fullnode', isHP: true };
+    await regularTasks().find(({ title }) => title === 'Node type').task(ctx, {});
+    expect(set.calledWith('dashmate.autoUpdate.mode')).to.equal(false);
+    expect(ctx.config.getStored('dashmate.autoUpdate.mode')).to.equal(null);
+  });
+
+  it('should print an activation command only for a chosen enabled mode with an available command', () => {
+    const activation = 'sudo systemctl enable --now dashmate-auto-update@owner.timer';
+    const output = (options) => {
+      const task = {};
+      regularTasks(options).at(-1).task({ config: defaultConfigs.get('mainnet'), preset: 'mainnet' }, task);
+      return task.output;
+    };
+    for (const options of [{}, { activation }, { autoUpdateMode: 'all' }, { activation, autoUpdateMode: 'off' }]) {
+      expect(output(options)).not.to.match(/Activate automatic updates|undefined|systemctl/);
+    }
+    expect(output({ activation, autoUpdateMode: 'on-lock-in' })).to.include(activation);
+  });
+
   describe('flags', () => {
     it('should refuse the local network flags with --platform', async () => {
       const error = await setupPlatform({ 'node-count': 4, 'enable-tor': false });

@@ -32,7 +32,7 @@ export function releaseMetadata(version, protocol, attended) {
 }
 
 export function metadataAt(commit, version) {
-  const read = (file) => execFileSync('git', ['show', `${commit}:${file}`], { encoding: 'utf8' });
+  const read = (file) => execFileSync('git', ['show', `${commit}:${file}`], { cwd: import.meta.dirname, encoding: 'utf8' });
   const attended = JSON.parse(read('scripts/release/attended_releases.json'));
   return releaseMetadata(version, protocolVersion(read), attended);
 }

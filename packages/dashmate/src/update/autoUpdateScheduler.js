@@ -53,12 +53,12 @@ export function enabledTimerUsers() {
   return users;
 }
 
-export async function inactiveReason(config, homeDir) {
+export async function inactiveReason(config, homeDir, { detect, signers = RELEASE_SIGNERS } = {}) {
   const mode = config.get('dashmate.autoUpdate.mode');
   if (mode === 'off' || !mode) { return null; }
   let activation;
   try {
-    activation = await getAutoUpdateActivation(homeDir);
+    activation = await getAutoUpdateActivation(homeDir, detect);
   } catch {
     return 'automatic updates need the Debian package';
   }
@@ -68,12 +68,16 @@ export async function inactiveReason(config, homeDir) {
       return 'this node runs its own Drive image, which a new Dashmate does not change. Update that image yourself';
     }
   }
-  if (!enabledTimerUsers().has(os.userInfo().username)) {
-    return `no timer is enabled. Enable it with ${activation}`;
+  try {
+    if (!enabledTimerUsers().has(os.userInfo().username)) {
+      return `no timer is enabled. Enable it with ${activation}`;
+    }
+  } catch {
+    return 'could not check whether the automatic update timer is enabled';
   }
   const required = RELEASE_POLICY.unattendedThreshold;
-  if (RELEASE_SIGNERS.length < required) {
-    return `this Dashmate enrolls ${RELEASE_SIGNERS.length} of the ${required} maintainers that unattended updates need`;
+  if (signers.length < required) {
+    return `this Dashmate enrolls ${signers.length} of the ${required} maintainers that unattended updates need`;
   }
   return null;
 }

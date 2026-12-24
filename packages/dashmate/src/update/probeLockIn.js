@@ -1,6 +1,5 @@
 import { isIPv4 } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
-import dapiGrpc from '@dashevo/dapi-grpc';
 import withAbort from '../util/withAbort.js';
 import { validProtocol } from './release/metadata.js';
 
@@ -30,6 +29,7 @@ export function driveSettings(config, project) {
 }
 
 async function queryDrive(address, deadline) {
+  const { default: dapiGrpc } = await import('@dashevo/dapi-grpc');
   const { PlatformPromiseClient, GetStatusRequest } = dapiGrpc.v0;
   const client = new PlatformPromiseClient(`http://${address}:26670`, undefined, { 'grpc.enable_http_proxy': 0 });
   try {
@@ -66,7 +66,6 @@ export default async function probeLockIn({
   while (Date.now() < end) {
     signal?.throwIfAborted();
     try {
-      driveImage = null;
       const list = await withAbort(stop, () => docker.listContainers({
         all: true,
         abortSignal: stop,
@@ -89,7 +88,6 @@ export default async function probeLockIn({
         if (unchanged && validObservation(lockIn)) {
           return { driveImage, lockIn };
         }
-        if (!unchanged) { driveImage = null; }
       }
     } catch {
       signal?.throwIfAborted();

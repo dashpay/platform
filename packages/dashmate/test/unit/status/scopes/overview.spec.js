@@ -1,4 +1,7 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import { inactiveReason } from '../../../../src/update/autoUpdateScheduler.js';
+import createPackagePolicy from '../../../../src/update/packagePolicy.js';
 import HomeDir from '../../../../src/config/HomeDir.js';
 import { describeAutoUpdate } from '../../../../src/commands/status/index.js';
 import { AUTO_UPDATE_STATE, getRecoveryMessage, writeState } from '../../../../src/update/autoUpdateState.js';
@@ -160,6 +163,58 @@ describe('getOverviewScopeFactory', () => {
 });
 
 describe('auto-update status', () => {
+  it('should explain inactive installs, disabled Platform, custom images, timers and signer counts', async function it() {
+    this.sinon.stub(process, 'platform').value('linux');
+    this.sinon.stub(os, 'userInfo').returns({ username: 'owner', uid: 1000 });
+    const read = this.sinon.stub(fs, 'readdirSync').callThrough();
+    const timers = read.withArgs('/etc/systemd/system/timers.target.wants').returns([]);
+    read.withArgs('/run/systemd/system/timers.target.wants').returns([]);
+    const node = (platform, image = null) => ({
+      getStored: () => image,
+      get: (key) => ({ 'dashmate.autoUpdate.mode': 'on-lock-in', 'platform.enable': platform }[key]),
+    });
+    const reason = (config, method = 'deb') => inactiveReason(config, null, {
+      detect: async () => ({ method }), signers: [{ id: 'first' }],
+    });
+    expect(await reason(node(false), 'npm')).to.include('Debian package');
+    expect(await reason(node(false))).to.include('Platform is disabled');
+    expect(await reason(node(true, 'custom'))).to.include('own Drive image');
+    expect(await reason(node(true))).to.include('dashmate-auto-update@owner.timer');
+    timers.returns([{ name: 'dashmate-auto-update@owner.timer', isSymbolicLink: () => true }]);
+    expect(await reason(node(true))).to.include('enrolls 1 of the 2 maintainers');
+    timers.throws(Object.assign(new Error('denied'), { code: 'EACCES' }));
+    expect(await reason(node(true))).to.include('could not check');
+  });
+
+  [
+    ['failed', 'soaking', {}, '(failed) · package soaking'],
+    ['failed', 'awaiting-signatures', { approved: 1 }, '(failed) · package awaiting signatures'],
+    ['deferred', 'soaking', { message: 'Docker unavailable' }, '(deferred) · package soaking · Docker unavailable'],
+    ['lock-in-unknown', 'failed', { packageState: 'uncertain' }, 'package failed (uncertain)'],
+    ['unknown', 'soaking', {}, '(unknown) · package soaking'],
+  ].forEach(([outcome, packageOutcome, extra, expected]) => {
+    it(`should show ${outcome} when the package is ${packageOutcome}`, () => {
+      const status = { mode: 'patches', version: '5.3.0', outcome, packageOutcome, ...extra };
+      expect(describeAutoUpdate(status)).to.include(expected);
+    });
+  });
+
+  it('should name only another node as a blocker when no release advances the protocol', () => {
+    const lockIn = { project: 'dashmate_testnet', latest: 16, nextEpoch: 17 };
+    const row = { mode: 'on-lock-in', project: lockIn.project, lockInApplies: true, lockIn };
+    const policy = createPackagePolicy([row], { version: '5.2.0', protocolVersion: 16 });
+    const status = {
+      mode: row.mode,
+      lockIn,
+      outcome: 'up-to-date',
+      packageOutcome: 'outside-policy',
+      blocker: policy.blocker({ version: '5.2.1', protocolVersion: 16 }),
+    };
+    expect(status.blocker).to.equal(lockIn.project);
+    expect(describeAutoUpdate(status)).to.include('(up to date) · package outside policy');
+    expect(describeAutoUpdate({ ...status, blocker: 'dashmate_peer' })).to.include('dashmate_peer on this host');
+  });
+
   it('should put recovery first and explain inactive and pending defaults', () => {
     const status = { mode: 'on-lock-in', isDefault: true, inactive: 'no timer is enabled' };
     expect(describeAutoUpdate(status)).to.equal('on-lock-in (default) · inactive: no timer is enabled');

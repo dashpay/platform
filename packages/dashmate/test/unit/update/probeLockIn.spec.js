@@ -88,6 +88,72 @@ describe('local Drive probe', () => {
     expect(JSON.parse(output)).to.deep.equal({ driveImage: image, lockIn });
   }).timeout(6000);
 
+  it('should keep a saved observation when the probe expires in Docker and apply cannot inspect', async function it() {
+    const { docker, inspect, query } = fixture();
+    const timeout = new AbortController();
+    const timer = this.sinon.stub(AbortSignal, 'timeout').returns(timeout.signal);
+    docker.listContainers = sinon.stub().resolves([{ Id: 'a' }]);
+    docker.listContainers.onSecondCall().callsFake(() => {
+      timeout.abort();
+      return new Promise(() => {});
+    });
+    inspect.onSecondCall().resolves({ ...info, State: { StartedAt: 'later' } });
+    const saved = {
+      node: {
+        project: 'node',
+        network: row.network,
+        chainId: null,
+        driveImage: image,
+        observedAt: 100,
+        ...lockIn,
+      },
+    };
+    const listContainers = async () => ['core', 'dashmate_helper'].map((service) => ({
+      Labels: { 'com.docker.compose.service': service },
+      Image: 'dashpay/dashmate-helper:4.0.0',
+    }));
+    const { rows } = await planUpdate([config()], listContainers, {
+      docker,
+      saved,
+      probe: (settings) => probeLockIn(settings, { query, sleep: async () => {} }),
+    });
+    timer.restore();
+    expect(docker.listContainers.callCount).to.equal(2);
+    expect(rows[0].lockIn).to.deep.equal(lockIn);
+    expect(rows[0].observedAt).to.equal(100);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'silent-drive-'));
+    try {
+      const stateFile = path.join(dir, 'state.json');
+      fs.writeFileSync(stateFile, JSON.stringify({ lockIn: saved }));
+      const options = {
+        stateFile,
+        docker,
+        listContainers,
+        lock: { protocolVersion: 17 },
+        observations: { node: { ...rows[0], chainNextEpoch: 17 } },
+        packageResult: { outcome: 'up-to-date' },
+        runApply: sinon.stub().resolves({ outcome: 'deferred' }),
+      };
+      await applyUpdates([config()], options);
+      expect(options.runApply.calledOnce).to.equal(true);
+      expect(JSON.parse(fs.readFileSync(stateFile)).lockIn).to.deep.equal(saved);
+      inspect.onCall(3).rejects(new Error('Docker busy'));
+      await applyUpdates([config()], options);
+      expect(JSON.parse(fs.readFileSync(stateFile)).lockIn).to.deep.equal(saved);
+      await applyUpdates([config()], { ...options, observations: {} });
+      expect(JSON.parse(fs.readFileSync(stateFile)).lockIn).to.deep.equal(saved);
+      const offline = sinon.stub().rejects(new Error('Docker is unavailable'));
+      await applyUpdates([config()], { ...options, listContainers: offline });
+      expect(JSON.parse(fs.readFileSync(stateFile)).lockIn).to.deep.equal(saved);
+      inspect.resolves({ ...info, Image: `sha256:${'b'.repeat(64)}` });
+      await applyUpdates([config()], options);
+      expect(JSON.parse(fs.readFileSync(stateFile)).lockIn).to.deep.equal({});
+      expect(options.runApply.calledOnce).to.equal(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('should discard stale observations in the plan, under lease and at apply', async () => {
     const { docker } = fixture();
     const plan = async (node) => (await planUpdate([config()], async () => [{}], {

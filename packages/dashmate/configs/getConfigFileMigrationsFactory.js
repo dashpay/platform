@@ -2199,6 +2199,7 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
         return configFile;
       },
       '5.2.0-dev.9': (configFile) => {
+        // Development builds seeded off even when the operator never chose a mode.
         const renamed = { patch: 'patches', minor: 'all', major: 'all', off: null };
         for (const options of Object.values(configFile.configs)) {
           const autoUpdate = options.dashmate?.autoUpdate;

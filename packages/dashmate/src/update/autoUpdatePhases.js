@@ -92,9 +92,11 @@ export async function applyDecision(config, project, entry, docker, signal, vers
   const mode = config.get('dashmate.autoUpdate.mode');
   const settings = driveSettings(config, project);
   let own;
+  let identityChanged = false;
   if (settings.lockInApplies && validObservation(entry?.lockIn)) {
     const current = await probeLockIn({ ...settings, docker, signal, inspectOnly: true });
     if (sameDrive({ ...settings, ...current }, entry)) { own = entry; }
+    identityChanged = current.reason === 'other-chain' || Boolean(current.driveImage && !own);
   }
   const running = own?.lockIn.latest;
   const nextEpoch = own?.chainNextEpoch;
@@ -121,7 +123,7 @@ export async function applyDecision(config, project, entry, docker, signal, vers
   } else if (mode === 'on-lock-in' && running >= nextEpoch) {
     outcome = 'not-locked-in';
   }
-  return { allowed, recovering, own, outcome };
+  return { allowed, recovering, own, outcome, identityChanged };
 }
 
 export function combineHomePlans(plans, allowSharedPackage = false) {
@@ -188,7 +190,7 @@ export async function applyUpdates(configs, {
   signal?.throwIfAborted();
   const status = {
     lastTickAt: new Date().toISOString(),
-    mode: getEffectiveMode(configs),
+    mode: 'off',
     outcome: packageResult.outcome,
     installedVersion: dashmateVersion,
     newerOutsidePolicy: packageResult.newerOutsidePolicy ?? null,
@@ -196,14 +198,25 @@ export async function applyUpdates(configs, {
     configs: Object.create(null),
     lockIn: Object.create(null),
   };
-  if (status.outcome === 'off' && status.mode !== 'off') {
-    status.outcome = 'package-skipped';
-  }
   const previous = readState(stateFile);
   const previousConfigs = previous.configs ?? {};
   const isRecovering = (name) => Object.hasOwn(previousConfigs, name)
     && previousConfigs[name].outcome === INTERRUPTED_RESTART;
   const eligible = configs.filter((config) => isRecovering(config.getName()) || isEnrolled(config));
+  // A deadline or failed Docker call gives no evidence that a node changed.
+  // Retain its own answer for the next plan, which must recheck the image.
+  for (const config of eligible) {
+    const name = config.getName();
+    const saved = previous.lockIn?.[name];
+    if (!validObservation(saved) || !Number.isSafeInteger(saved.observedAt)) { continue; }
+    const settings = driveSettings(config, project(config));
+    const entry = observations[name];
+    const driveImage = entry?.driveImage ?? saved.driveImage;
+    if (settings.lockInApplies && entry?.reason !== 'other-chain' && sameDrive({ ...settings, driveImage }, saved)) {
+      status.lockIn[name] = saved;
+    }
+  }
+
   const start = Math.max(0, eligible.findIndex((config) => config.getName() === previous.nextConfig));
   const ordered = [...eligible.slice(start), ...eligible.slice(0, start)];
   const deferred = [];
@@ -224,6 +237,7 @@ export async function applyUpdates(configs, {
     };
 
     let apply;
+    let chainNextEpoch;
     let containers;
     const budget = preStopBudget(dryRun ? undefined : deadline, signal, now);
     try {
@@ -251,6 +265,9 @@ export async function applyUpdates(configs, {
         if (decision.own) {
           const { network, chainId, driveImage, observedAt, lockIn } = decision.own;
           status.lockIn[name] = { project: project(config), network, chainId, driveImage, observedAt, ...lockIn };
+          chainNextEpoch = decision.own.chainNextEpoch;
+        } else if (decision.identityChanged) {
+          delete status.lockIn[name];
         }
         if (!core) {
           apply = { outcome: 'not-running' };
@@ -272,12 +289,6 @@ export async function applyUpdates(configs, {
       if (error.code === AUTO_UPDATE_DEADLINE_EXCEEDED) {
         status.configs[name] = marker ?? { outcome: 'deferred', message: error.message };
         deferred.push(name);
-        // No identity check ran for these configs. Keep their own last answers
-        // for the next plan, which rechecks the container before using them.
-        for (const pending of ordered.slice(index)) {
-          const saved = previous.lockIn?.[pending.getName()];
-          if (validObservation(saved)) { status.lockIn[pending.getName()] = saved; }
-        }
         for (const pending of ordered.slice(index + 1)) {
           const pendingName = pending.getName();
           if (Object.hasOwn(previousConfigs, pendingName)) {
@@ -301,10 +312,14 @@ export async function applyUpdates(configs, {
         apply = recovery(journal[name]);
       }
     }
-    if (status.lockIn[name]) { apply.chainNextEpoch = observations[name].chainNextEpoch; }
+    if (chainNextEpoch) { apply.chainNextEpoch = chainNextEpoch; }
     status.configs[name] = apply;
   }
 
+  status.mode = getEffectiveMode(eligible.filter((config) => Object.hasOwn(status.configs, config.getName())));
+  if (status.outcome === 'off' && status.mode !== 'off') {
+    status.outcome = 'package-skipped';
+  }
   const first = ordered[0]?.getName();
   status.nextConfig = deferred.find((name) => name !== first) ?? deferred[0] ?? null;
   const outcomes = Object.values(status.configs).map(({ outcome }) => outcome);

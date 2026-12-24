@@ -22,6 +22,9 @@ export function describeAutoUpdate({
   const label = `${mode}${isDefault ? ' (default)' : ''}`;
   if (recoveryMessage) { return `${recoveryMessage} · ${label}`; }
   if (inactive) { return `${label} · inactive: ${inactive}`; }
+  const deferral = message ? ` · ${message}` : '';
+  const summary = `${label} · ${check}${status}${shared}${outside}${deferral}`;
+  if (['failed', 'deferred', 'unknown'].includes(outcome) || packageState) { return summary; }
   const next = chainNextEpoch ?? lockIn?.nextEpoch;
   const locked = lockIn?.latest < next ? `protocol ${next} is locked in, ` : '';
   const prefix = `${label} · ${check} · `;
@@ -42,11 +45,10 @@ export function describeAutoUpdate({
   if (packageOutcome === 'manual-only') {
     return `${prefix}${locked}Dashmate ${version} must be installed by hand. Read its release notes, then run dashmate update`;
   }
-  if (locked && blocker) { return `${prefix}${locked}but ${blocker} on this host holds the package back`; }
+  if (locked && blocker && blocker !== lockIn.project) { return `${prefix}${locked}but ${blocker} on this host holds the package back`; }
   if (packageOutcome === 'soaking') { return `${prefix}${locked}Dashmate ${version} installs after its waiting period`; }
   if (outcome === 'not-locked-in') { return `${prefix}protocol ${lockIn?.latest}, no newer version is locked in`; }
-  const deferral = message ? ` · ${message}` : '';
-  return `${label} · ${check}${status}${shared}${outside}${deferral}`;
+  return summary;
 }
 
 export default class StatusCommand extends ConfigBaseCommand {

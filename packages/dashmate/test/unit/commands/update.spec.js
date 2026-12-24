@@ -13,6 +13,7 @@ import lockfile from 'proper-lockfile';
 import graceful from 'node-graceful';
 import semver from 'semver';
 import restartUpdatedNode from '../../../src/update/restartUpdatedNode.js';
+import AutoUpdateCommand from '../../../src/commands/auto-update.js';
 import UpdateCommand from '../../../src/commands/update.js';
 import BaseCommand from '../../../src/oclif/command/BaseCommand.js';
 import { DASHMATE_HELPER_DOCKER_IMAGE, DASHMATE_VERSION } from '../../../src/constants.js';
@@ -697,6 +698,71 @@ describe('Update command', () => {
     });
 
     const recovering = ['drive_abci', 'drive_tenderdash'];
+    [false, true].forEach((delegated) => {
+      [false, true].forEach((manualOnly) => {
+        const user = delegated ? 'owner' : 'root';
+        const expected = manualOnly ? 'skipped' : 'restarted';
+        it(`should pass the tick observation through ${user} apply and report ${expected}`, async () => {
+          const tick = new AutoUpdateCommand();
+          const project = 'dashmate_base';
+          const driveImage = `sha256:${'a'.repeat(64)}`;
+          const row = {
+            config: config.getName(),
+            project,
+            driveImage,
+            network: 'mainnet',
+            chainId: null,
+            lockIn: { latest: 16, nextEpoch: 17 },
+            chainNextEpoch: 17,
+          };
+          Object.assign(tick, {
+            deb: true,
+            dryRun: true,
+            environment: {},
+            parsedFlags: { format: 'json' },
+            account: delegated ? { name: user, home: '/home/owner' } : null,
+          });
+          sandbox.stub(tick, 'sharedPlan').resolves({ mode: 'on-lock-in', rows: [row], ownerRows: [row] });
+          sandbox.stub(tick, 'packagePhase').resolves({ outcome: 'up-to-date' });
+          const launch = sandbox.stub(childProcess, 'spawn').callsFake(() => {
+            const child = new EventEmitter();
+            child.stdin = new PassThrough();
+            queueMicrotask(() => child.emit('close', 0));
+            return child;
+          });
+          await tick.tick();
+          const [file, args, { env }] = launch.firstCall.args;
+          expect(args).to.include('apply');
+          const key = 'DASHMATE_AUTO_UPDATE_LOCK_IN';
+          if (delegated) { expect(file).to.equal('/usr/sbin/runuser'); }
+          const payload = delegated ? args.find((arg) => arg.startsWith(`${key}=`))?.slice(key.length + 1) : env[key];
+          expect(JSON.parse(payload)).to.deep.equal({ [config.getName()]: row });
+          process.env[key] = payload;
+
+          const lock = new URL('../../../image-lock.json', import.meta.url);
+          const contents = { ...JSON.parse(fs.readFileSync(lock)), protocolVersion: 17 };
+          if (manualOnly) { contents.unattended = false; }
+          sandbox.stub(fs, 'readFileSync').callThrough()
+            .withArgs(sandbox.match((url) => url?.href === lock.href)).returns(JSON.stringify(contents));
+          deps.generateEnvs = () => ({ COMPOSE_PROJECT_NAME: project });
+          mockDocker.listContainers = async ({ all }) => (all ? [{ Id: 'drive' }] : old.map(({ Service, Image }) => ({
+            Labels: { 'com.docker.compose.service': Service }, Image,
+          })));
+          mockDocker.getContainer = () => ({ inspect: async () => ({
+            Image: driveImage, Config: { Env: ['NETWORK=mainnet', 'CHAIN_ID=devnet'] },
+          }) });
+          const looping = old.map((item) => (recovering.includes(item.Service)
+            ? { ...item, State: 'restarting' } : item));
+          dockerCompose.getContainersList.onFirstCall().resolves(looping);
+          dockerCompose.getContainersList.onSecondCall().resolves(looping);
+          process.env.DASHMATE_AUTO_UPDATE_DEADLINE = String(Date.now() + 60000);
+          const output = await apply('json', { 'auto-update': true });
+          expect(output.node.state, output.node.message).to.equal(expected);
+          expect(stop.called).to.equal(!manualOnly);
+        });
+      });
+    });
+
     const recover = () => restartUpdatedNode(config, {
       ...deps,
       dockerCompose,
@@ -716,6 +782,14 @@ describe('Update command', () => {
       });
     });
     [0, 1].forEach((check) => {
+      ['exited', 'paused', 'created'].forEach((state) => {
+        it(`should refuse a ${state} Drive during recovery at check ${check}`, async () => {
+          dockerCompose.getContainersList.onCall(check).resolves(old.map((item) => (item.Service === 'drive_abci'
+            ? { ...item, State: state } : item)));
+          await expect(recover()).to.be.rejectedWith('partially running');
+          expect(stop.called).to.equal(false);
+        });
+      });
       [...recovering, 'gateway'].forEach((service) => {
         it(`should refuse missing consensus replicas or a looping gateway at check ${check} (${service})`, async () => {
           dockerCompose.getContainersList.onCall(check).resolves(service === 'gateway'

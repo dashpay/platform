@@ -17,6 +17,21 @@ import { combineHomePlans } from '../../../src/update/autoUpdatePhases.js';
 import { INSTALL_METHODS } from '../../../src/update/detectInstallMethod.js';
 
 describe('auto-update command', () => {
+  it('should preflight a dry run before consulting any package source', async function it() {
+    const command = new AutoUpdateCommand();
+    command.dryRun = true;
+    const resolve = this.sinon.stub().rejects(new Error('unexpected resolver call'));
+    command.signers = [{ id: 'first' }, { id: 'second' }];
+    command.planRows = [{ mode: 'on-lock-in', lockInApplies: true, project: 'dashmate_testnet', lockIn: null }];
+    expect((await command.packagePhase(undefined, resolve)).outcome).to.equal('lock-in-unknown');
+    command.planRows = [{ mode: 'all' }];
+    command.signers.pop();
+    expect((await command.packagePhase(undefined, resolve)).outcome).to.equal('awaiting-signers');
+    expect(resolve.called).to.equal(false);
+    command.signers.push({ id: 'second' });
+    await expect(command.packagePhase(undefined, resolve)).to.be.rejectedWith('unexpected resolver call');
+  });
+
   it('should reject --user from an unprivileged account before reading a home or dotenv', async function it() {
     const command = new AutoUpdateCommand();
     this.sinon.stub(process, 'platform').value('linux');
@@ -292,7 +307,8 @@ parsedFlags: { format: 'json' },
         return spawn(process.execPath, ['--eval', `console.log(${JSON.stringify(plan)}); process.stdin.resume();`], opts);
       });
 
-      const candidate = { installableVersion: '1000.0.0' };
+      const metadata = { version: '1000.0.0', protocolVersion: 17 };
+      const candidate = { installableVersion: metadata.version, metadata };
       const deadline = Date.now() + 60000;
       expect(await command.authorizePackage(candidate, deadline)).to.equal(null);
       expect(runuser.firstCall.args[1]).to.include(`DASHMATE_HOME_DIR=${custom}`);
@@ -492,7 +508,11 @@ parsedFlags: { format: 'json' },
       writePolicy('all');
       expect((await command.homePlan()).mode).to.equal('all');
       const deadline = Date.now() + 60000;
-      const candidate = { installableVersion: '1000.0.0' };
+      const metadata = { version: '1000.0.0', protocolVersion: 17 };
+      const candidate = { installableVersion: metadata.version, metadata };
+      expect(await command.authorizePackage({ ...candidate, metadata: undefined }, deadline)).to.equal(null);
+      const manual = { ...candidate, metadata: { ...metadata, unattended: false } };
+      expect(await command.authorizePackage(manual, deadline)).to.equal(null);
       const { assertHeld, release } = await command.authorizePackage(candidate, deadline);
       expect(assertHeld).not.to.throw();
       const lock = homeDir.joinPath('.config.json.lock');

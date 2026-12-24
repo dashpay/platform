@@ -320,6 +320,7 @@ export default class AutoUpdateCommand extends BaseCommand {
   }
 
   async authorizePackage(candidate, deadline) {
+    if (!candidate.metadata) { return null; }
     if (this.deb && !enabledTimerUsers().has(this.account?.name ?? 'root')) {
       return null;
     }
@@ -333,7 +334,7 @@ export default class AutoUpdateCommand extends BaseCommand {
     try {
       const { mode, rows } = await this.sharedPlan({ deadline: planDeadline, signal: budget.signal, leases });
       const policy = this.packagePolicy(joinObservations(rows, this.planRows ?? []));
-      const metadata = candidate.metadata ?? { version: candidate.installableVersion };
+      const { metadata } = candidate;
       if (mode !== 'off' && policy?.permits(metadata, candidate.reason === 'package-rebuild-available')) {
         return {
           mode,
@@ -455,7 +456,7 @@ export default class AutoUpdateCommand extends BaseCommand {
     return createPackagePolicy(rows, { version: DASHMATE_VERSION, protocolVersion });
   }
 
-  async packagePhase(deadline) {
+  async packagePhase(deadline, resolve = resolveUpdateCandidate) {
     const rows = this.planRows ?? [];
     const policy = this.packagePolicy(rows);
     const blocked = preflight(policy, this.signers);
@@ -485,7 +486,7 @@ export default class AutoUpdateCommand extends BaseCommand {
         return packageFailure(error);
       }
     }
-    const candidate = await resolveUpdateCandidate({ installMethod: this.install, policy: policy.scope });
+    const candidate = await resolve({ installMethod: this.install, policy: policy.scope });
     return describe(previewPackage(candidate, policy));
   }
 

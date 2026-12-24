@@ -312,6 +312,89 @@ describe('verified package transaction', () => {
     assert.equal((await install({ mode: 'unattended', policy })).outcome, 'awaiting-signers');
   });
 
+  it('should request two approvals and recheck them after authorizing the signed metadata', async () => {
+    const approved = ['a', 'b'];
+    const thresholds = [];
+    services.verify = (manifest, signatures, { threshold }) => {
+      thresholds.push(threshold);
+      return { files: parseManifest(manifest), approved };
+    };
+    const timer = {
+      mode: 'unattended',
+      policy,
+      assertLock() {},
+      authorize: ({ metadata: signed }) => {
+        assert.equal(signed.version, next);
+        assert.equal(signed.protocolVersion, 16);
+        approved.pop();
+        return { assertHeld() {}, release() {} };
+      },
+    };
+    assert.equal((await install(timer)).outcome, 'soaking');
+    const file = path.join(directory, 'releases.json');
+    const history = JSON.parse(fs.readFileSync(file));
+    Object.values(history.approvals)[0].since -= 7 * 3600000;
+    fs.writeFileSync(file, JSON.stringify(history));
+    await assert.rejects(install(timer), /Insufficient distinct release approvals at install/);
+    assert.deepEqual(thresholds, [2, 2]);
+    assert.ok(!calls.includes('apt install'));
+    assert.ok(!fs.existsSync(path.join(directory, 'evidence')));
+  });
+
+  it('should prefer the ready lock-in release on feed page two over a patch on page one', async () => {
+    const patch = next;
+    version = semver.inc(next, 'minor');
+    packageVersion = `${version}-1`;
+    services.resolve = async () => ({ state: 'up-to-date' });
+    const { fetch } = services;
+    const feed = (v) => Buffer.from(`<link href="https://github.com/dashpay/platform/releases/tag/v${v}"/>`);
+    services.fetch = (url, opts) => {
+      if (url.endsWith('/releases.atom')) { return feed(patch); }
+      if (url.endsWith(`?after=v${patch}`)) { return feed(version); }
+      if (url.includes('?after=')) { return Buffer.from(''); }
+      if (url.endsWith(`/v${patch}/SHA256SUMS`)) { return manifestFor(patch, `dashmate_${patch}-1_amd64.deb`); }
+      return fetch(url, opts);
+    };
+    const row = { mode: 'patches', lockInApplies: true, lockIn: { latest: 15, nextEpoch: 16 } };
+    const timer = {
+      mode: 'unattended',
+      policy: createPackagePolicy([row], { version: DASHMATE_VERSION, protocolVersion: 15 }),
+      assertLock() {},
+      authorize: () => ({ assertHeld() {}, release() {} }),
+    };
+    assert.equal((await install(timer)).version, version);
+    const file = path.join(directory, 'releases.json');
+    const history = JSON.parse(fs.readFileSync(file));
+    for (const entry of Object.values(history.approvals)) { entry.since -= 73 * 3600000; }
+    fs.writeFileSync(file, JSON.stringify(history));
+    assert.equal((await install(timer)).version, version);
+    assert.ok(calls.includes('apt install'));
+  });
+
+  it('should retry the interrupted release first after a rate limit', async () => {
+    const newer = semver.inc(next, 'patch');
+    const { fetch } = services;
+    const visited = [];
+    services.resolve = async () => ({ state: 'up-to-date' });
+    services.fetch = (url, opts) => {
+      if (url.endsWith('releases.atom')) {
+        return Buffer.from([newer, next].map((v) => `<link href="https://github.com/dashpay/platform/releases/tag/v${v}"/>`).join(''));
+      }
+      if (url.endsWith('/SHA256SUMS')) {
+        const v = url.split('/download/v')[1].split('/')[0];
+        visited.push(v);
+        if (visited.length === 2) { throw Object.assign(new Error('limited'), { nextAttempt: Date.now() + 60000 }); }
+        return manifestFor(v, `dashmate_${v}-1_amd64.deb`);
+      }
+      return fetch(url, opts);
+    };
+    const timer = { mode: 'unattended', policy };
+    assert.equal((await install(timer)).outcome, 'soaking');
+    assert.deepEqual(visited, [newer, next]);
+    await install(timer);
+    assert.deepEqual(visited, [newer, next, next, newer]);
+  });
+
   it('should discard the clock when a signature disappears and ignore legacy records', async () => {
     const file = path.join(directory, 'releases.json');
     const timer = { mode: 'unattended', policy };
