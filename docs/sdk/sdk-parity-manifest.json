@@ -6,6 +6,7 @@
     "asset_lock_funding_indices",
     "asset_lock_identity_recipients",
     "asset_lock_operation_ids",
+    "asset_lock_platform_address_recipients",
     "atomic_changesets",
     "dpns_name_states",
     "invitations",
@@ -73,12 +74,14 @@
     "on_load_shielded_viewing_keys_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
     "on_load_shielded_viewing_keys_free_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
     "on_persist_address_balances_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
+    "on_persist_asset_lock_platform_address_recipients_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
     "on_persist_contacts_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
     "on_persist_dashpay_payments_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
     "on_persist_private_contact_scan_state_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
     "on_persist_shielded_viewing_keys_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
     "platform_address_wallet_addresses_with_balances": "packages/rs-platform-wallet-ffi/src/platform_addresses/wallet.rs",
     "platform_address_wallet_balance_history": "packages/rs-platform-wallet-ffi/src/platform_addresses/balance_history.rs",
+    "platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer": "packages/rs-platform-wallet-ffi/src/platform_addresses/fund_from_asset_lock.rs",
     "platform_wallet_assign_identity_top_up_recipient": "packages/rs-platform-wallet-ffi/src/identity_registration_funded_with_signer.rs",
     "platform_address_wallet_p2pqkh_addresses": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
     "platform_address_wallet_p2pqkh_balance": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
@@ -93,6 +96,7 @@
     "platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
     "platform_address_wallet_preflight_withdrawal_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
     "platform_address_wallet_preflight_withdrawal_amount_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
+    "platform_wallet_get_asset_lock_platform_address_recipients": "packages/rs-platform-wallet-ffi/src/asset_lock/manager.rs",
     "platform_wallet_manager_shielded_shield_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_shield_preflight_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
@@ -1602,6 +1606,87 @@
           "file": "packages/rs-platform-wallet-storage/tests/integration/sqlite_asset_locks_filter.rs",
           "id": "should_preserve_identity_recipient_when_later_snapshot_lacks_it_and_reject_a_change",
           "command": "cargo test -p platform-wallet-storage --test integration should_preserve_identity_recipient_when_later_snapshot_lacks_it_and_reject_a_change",
+          "covers_restart": true
+        }
+      ]
+    },
+    {
+      "id": "platform_address.external_funding_recorded_recipients",
+      "title": "Pay someone else's Platform address from the Core balance, its recorded recipients kept across restart, and resume to them",
+      "area": "recovery",
+      "shared_apis": [
+        "on_persist_asset_lock_platform_address_recipients_fn",
+        "platform_wallet_get_asset_lock_platform_address_recipients",
+        "platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer"
+      ],
+      "required_persistence_capabilities": [
+        "asset_lock_funding_indices",
+        "asset_lock_platform_address_recipients",
+        "atomic_changesets",
+        "tracked_asset_locks",
+        "wallet_restore"
+      ],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "SwiftData keeps the opaque recipient record on PersistentAssetLock.platformAddressRecipients (written with its row in the atomic changeset, never changed, carried through later snapshots, fail-closed loads) and the handler attests bit 19; ManagedPlatformWallet binds the recipients read, ManagedPlatformAddressWallet the recorded-recipients resume, and both tracked-lock lists flag such a lock. The example app lists an unfinished payment to someone else apart from the wallet's own top-ups and resumes it only to the recorded recipients, shown before submit; it has no form that starts one. Remaining gates: a funded testnet run of an external funding interrupted and resumed across process death."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "The Kotlin bindings, the Room recipients sidecar and the resume form are the Kotlin half of the dashpay/platform#5930 host port, a separate change (dashpay/platform#6273)."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/AssetLockPlatformAddressRecipientsPersistenceTests.swift",
+          "id": "testShouldHandBackTheRecordedBytesAfterAStoreReopen",
+          "command": "swift test --package-path packages/swift-sdk --filter AssetLockPlatformAddressRecipientsPersistenceTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/AssetLockPlatformAddressRecipientsPersistenceTests.swift",
+          "id": "testShouldAcceptTheSameRecordAgainAndRefuseADifferentOne",
+          "command": "swift test --package-path packages/swift-sdk --filter AssetLockPlatformAddressRecipientsPersistenceTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/AssetLockPlatformAddressRecipientsPersistenceTests.swift",
+          "id": "testShouldRestoreTheRecipientsIntoTheNativeWallet",
+          "command": "swift test --package-path packages/swift-sdk --filter AssetLockPlatformAddressRecipientsPersistenceTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/PlatformAddressLockResumeTests.swift",
+          "id": "testShouldNeverCreditARecordedPaymentToThisWallet",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/PlatformAddressLockResumeTests",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/fund_from_asset_lock/tests.rs",
+          "id": "should_resume_a_recorded_external_funding_only_to_its_recipients",
+          "command": "cargo test -p platform-wallet should_resume_a_recorded_external_funding_only_to_its_recipients",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "integration",
+          "file": "packages/rs-platform-wallet-storage/tests/integration/sqlite_asset_locks_filter.rs",
+          "id": "should_preserve_platform_address_recipients_and_reject_a_change",
+          "command": "cargo test -p platform-wallet-storage --test integration should_preserve_platform_address_recipients_and_reject_a_change",
           "covers_restart": true
         }
       ]
