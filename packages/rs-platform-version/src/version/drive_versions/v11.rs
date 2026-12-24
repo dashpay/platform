@@ -1,6 +1,7 @@
 use crate::version::drive_versions::drive_address_funds_method_versions::v3::DRIVE_ADDRESS_FUNDS_METHOD_VERSIONS_V3;
 use crate::version::drive_versions::drive_contract_method_versions::{
-    DriveContractApplyMethodVersions, DriveContractCostsMethodVersions, DriveContractMethodVersions,
+    DriveContractApplyMethodVersions, DriveContractCostsMethodVersions,
+    DriveContractMethodVersions, DriveContractUpdateMethodVersions,
 };
 use crate::version::drive_versions::drive_credit_pool_method_versions::v2::CREDIT_POOL_METHOD_VERSIONS_V2;
 use crate::version::drive_versions::drive_document_method_versions::{
@@ -102,6 +103,11 @@ use crate::version::drive_versions::{
 ///   `DRIVE_VERIFY_METHOD_VERSIONS_V5`: `verify_token_pre_programmed_distributions` 1.
 /// * **Withdrawal destination** (protocol v16 note 42): `fetch_withdrawal_destination_key`
 ///   1 selects the enabled TRANSFER key with the highest numeric id and charges for the read.
+/// * **Replacing a contract's only search keyword** (protocol v16 note 51): `contract.update`
+///   `update_keywords` 1 builds the deletes of the keywords an update drops knowing the inserts
+///   of the ones it adds, so the delete of a contract's only keyword leaves the trees of the
+///   index group the new keywords go into. Every update generation 0 can apply is written as
+///   before, for the same fee.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
@@ -133,6 +139,10 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
             costs: DriveContractCostsMethodVersions {
                 estimated_contract_fetch_cost: Some(0), // changed in v11: check tx reserves the fetch of another contract a permission role reads (note 28)
                 ..DRIVE_VERSION_V10.methods.contract.costs
+            },
+            update: DriveContractUpdateMethodVersions {
+                update_keywords: 1, // changed in v11: a contract's only search keyword can be replaced (protocol v16 note 51)
+                ..DRIVE_VERSION_V10.methods.contract.update
             },
             ..DRIVE_VERSION_V10.methods.contract
         },

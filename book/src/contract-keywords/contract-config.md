@@ -89,6 +89,8 @@ The keyword search system contract indexes each contract by its keywords and des
 - No keyword appears twice (10263).
 - A description is 3 to 100 characters (10264). Before protocol version 16 a new contract's description is counted in bytes of UTF-8 instead, which differs for text that is not ASCII; an update counts characters at every version.
 
+An update that lists keywords sets the whole list: keywords it leaves out are removed from the search index. Before protocol version 16 the only keyword of a contract cannot be replaced in one update: add one of the new keywords beside the old one, then set the whole new list in a second update. From protocol version 16 one update does it. An update that lists no keywords leaves the previous ones in the search index.
+
 ## `config`
 
 | | |
