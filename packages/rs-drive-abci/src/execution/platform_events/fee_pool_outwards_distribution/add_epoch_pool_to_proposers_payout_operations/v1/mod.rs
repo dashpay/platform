@@ -174,7 +174,14 @@ impl<C> Platform<C> {
                 )))?;
 
             let proposer_payout = if i == proposers_len - 1 {
-                remaining_payouts + masternode_payout_leftover
+                // Checked in place in this shipped generation, which changes no outcome: the
+                // leftover is at most the `total_masternode_payout` just subtracted from
+                // `remaining_payouts`, so the sum is at most what that held before.
+                remaining_payouts
+                    .checked_add(masternode_payout_leftover)
+                    .ok_or(ExecutionError::Overflow(
+                        "overflow adding the final proposer remainder",
+                    ))?
             } else {
                 masternode_payout_leftover
             };

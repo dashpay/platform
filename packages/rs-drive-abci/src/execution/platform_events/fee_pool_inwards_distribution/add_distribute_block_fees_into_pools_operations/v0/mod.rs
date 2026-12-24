@@ -1,3 +1,4 @@
+use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::block_fees::v0::BlockFeesV0Getters;
 use crate::execution::types::block_fees::BlockFees;
@@ -70,7 +71,16 @@ impl<C> Platform<C> {
                 _ => Err(e),
             })?;
 
-        let total_processing_fees = epoch_processing_fees + block_processing_fee;
+        // Both sums are checked in place in this shipped generation, which changes no outcome: a
+        // pool holds at most `i64::MAX` credits (a signed sum item), so passing the u64 maximum
+        // would take more than `i64::MAX` credits of fees in one block, over four times all the
+        // Dash that can exist. A sum between the two maximums was and is refused by the pool
+        // update operation.
+        let total_processing_fees = epoch_processing_fees
+            .checked_add(block_processing_fee)
+            .ok_or(ExecutionError::Overflow(
+                "overflow adding to the epoch processing fee pool",
+            ))?;
 
         batch.push(DriveOperation::GroveDBOperation(
             current_epoch.update_processing_fee_pool_operation(total_processing_fees)?,
@@ -84,12 +94,14 @@ impl<C> Platform<C> {
             Some(storage_fees) => storage_fees,
         };
 
-        let total_storage_fees = storage_distribution_credits_in_fee_pool + block_storage_fee;
+        let total_storage_fees = storage_distribution_credits_in_fee_pool
+            .checked_add(block_storage_fee)
+            .ok_or(ExecutionError::Overflow(
+                "overflow adding to the storage fee distribution pool",
+            ))?;
 
         batch.push(DriveOperation::GroveDBOperation(
-            update_storage_fee_distribution_pool_operation(
-                storage_distribution_credits_in_fee_pool + block_storage_fee,
-            )?,
+            update_storage_fee_distribution_pool_operation(total_storage_fees)?,
         ));
 
         Ok(FeesInPoolsV0 {
@@ -263,5 +275,116 @@ mod tests {
 
         assert_eq!(stored_processing_fee_credits, processing_fees);
         assert_eq!(stored_storage_fee_credits, storage_fees);
+    }
+
+    /// Seeds the pools of epoch 1, then adds the block fees through the dispatcher. Returns its
+    /// result and the operations it added.
+    fn add_to_seeded_pools(
+        (pool_processing_fees, pool_storage_fees): (Credits, Credits),
+        (block_processing_fee, block_storage_fee): (Credits, Credits),
+        platform_version: &PlatformVersion,
+    ) -> (Result<FeesInPoolsV0, Error>, Vec<DriveOperation<'static>>) {
+        let platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(platform_version.protocol_version)
+            .build_with_mock_rpc()
+            .set_initial_state_structure();
+        let transaction = platform.drive.grove.start_transaction();
+        let epoch = Epoch::new(1).expect("epoch");
+
+        let mut pools = GroveDbOpBatch::new();
+        epoch.add_init_current_operations(
+            1000,
+            1,
+            1,
+            1,
+            platform_version.protocol_version,
+            &mut pools,
+        );
+        pools.push(
+            epoch
+                .update_processing_fee_pool_operation(pool_processing_fees)
+                .expect("should fit the processing fee pool"),
+        );
+        pools.push(
+            update_storage_fee_distribution_pool_operation(pool_storage_fees)
+                .expect("should fit the storage fee pool"),
+        );
+        platform
+            .drive
+            .grove_apply_batch(pools, false, Some(&transaction), &platform_version.drive)
+            .expect("should apply batch");
+
+        let block_fees =
+            block_fees::v0::BlockFeesV0::from_fees(block_storage_fee, block_processing_fee).into();
+        let mut batch = vec![];
+        let result = platform.add_distribute_block_fees_into_pools_operations(
+            &epoch,
+            &block_fees,
+            None,
+            None,
+            Some(&transaction),
+            &mut batch,
+            platform_version,
+        );
+        (result, batch)
+    }
+
+    /// Generation 0 (protocol version 13), 1 (15) and 2 (latest) all run the body of v0 in a
+    /// block that does not change the epoch.
+    fn versions_running_v0() -> [&'static PlatformVersion; 3] {
+        [
+            PlatformVersion::get(13).expect("protocol version 13"),
+            PlatformVersion::get(15).expect("protocol version 15"),
+            PlatformVersion::latest(),
+        ]
+    }
+
+    #[test]
+    fn should_set_each_pool_to_its_credits_plus_the_block_fees() {
+        let expected = [
+            DriveOperation::GroveDBOperation(
+                Epoch::new(1)
+                    .expect("epoch")
+                    .update_processing_fee_pool_operation(1_030)
+                    .expect("should fit the processing fee pool"),
+            ),
+            DriveOperation::GroveDBOperation(
+                update_storage_fee_distribution_pool_operation(2_004)
+                    .expect("should fit the storage fee pool"),
+            ),
+        ];
+        for platform_version in versions_running_v0() {
+            let (result, batch) = add_to_seeded_pools((1_000, 2_000), (30, 4), platform_version);
+
+            let fees_in_pools = result.expect("should add the block fees");
+            assert_eq!(fees_in_pools.processing_fees, 1_030);
+            assert_eq!(fees_in_pools.storage_fees, 2_004);
+            // Generation 2 adds the archive pool's operation after these two.
+            assert_eq!(
+                format!("{:?}", &batch[..expected.len()]),
+                format!("{expected:?}")
+            );
+        }
+    }
+
+    #[test]
+    fn should_return_an_overflow_error_when_a_pool_sum_passes_the_u64_maximum() {
+        for platform_version in versions_running_v0() {
+            let (processing, _) = add_to_seeded_pools((1, 0), (u64::MAX, 0), platform_version);
+            assert!(matches!(
+                processing,
+                Err(Error::Execution(ExecutionError::Overflow(
+                    "overflow adding to the epoch processing fee pool"
+                )))
+            ));
+
+            let (storage, _) = add_to_seeded_pools((0, 1), (0, u64::MAX), platform_version);
+            assert!(matches!(
+                storage,
+                Err(Error::Execution(ExecutionError::Overflow(
+                    "overflow adding to the storage fee distribution pool"
+                )))
+            ));
+        }
     }
 }
