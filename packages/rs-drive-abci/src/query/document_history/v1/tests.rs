@@ -188,7 +188,9 @@ fn should_verify_signed_legacy_history_from_protocol_14_with_protocol_15_client(
         }
         .into(),
     );
-    let metadata = platform.response_metadata_v0(&state, CheckpointUsed::Current);
+    let metadata = platform
+        .response_metadata(&state, CheckpointUsed::Current, version)
+        .unwrap();
     assert_eq!(metadata.protocol_version, 14);
     let root = platform
         .drive
@@ -328,7 +330,9 @@ fn history_api_proof_round_trip(gapped: bool) {
         }
         .into(),
     );
-    let metadata = platform.response_metadata_v0(&state, CheckpointUsed::Current);
+    let metadata = platform
+        .response_metadata(&state, CheckpointUsed::Current, version)
+        .unwrap();
     let root = platform
         .drive
         .grove
@@ -821,7 +825,9 @@ fn should_derive_deleted_and_erasing_lifecycle_from_the_proof() {
             .root_hash(None, &version.drive.grove_version)
             .value
             .unwrap();
-        let metadata = platform.response_metadata_v0(&state, CheckpointUsed::Current);
+        let metadata = platform
+            .response_metadata(&state, CheckpointUsed::Current, version)
+            .unwrap();
         let signed = signed_proof(
             vec![],
             root,
@@ -1060,7 +1066,9 @@ fn should_surface_oversized_pv15_history_proof_as_unusable_verified_result_when_
         }
         .into(),
     );
-    let metadata = platform.response_metadata_v0(&state, CheckpointUsed::Current);
+    let metadata = platform
+        .response_metadata(&state, CheckpointUsed::Current, version)
+        .unwrap();
     let root = platform
         .drive
         .grove
@@ -1340,7 +1348,9 @@ fn should_surface_unreadable_migrated_revision_as_unusable_verified_result_and_p
         }
         .into(),
     );
-    let metadata = platform.response_metadata_v0(&state, CheckpointUsed::Current);
+    let metadata = platform
+        .response_metadata(&state, CheckpointUsed::Current, version)
+        .unwrap();
     let root = platform
         .drive
         .grove
@@ -1661,7 +1671,9 @@ fn should_surface_oversized_cursor_document_as_unusable_verified_result_when_sig
         }
         .into(),
     );
-    let metadata = platform.response_metadata_v0(&state, CheckpointUsed::Current);
+    let metadata = platform
+        .response_metadata(&state, CheckpointUsed::Current, version)
+        .unwrap();
     let quorum_type = platform.config.validator_set.quorum_type as u32;
     let signed = signed_proof(grovedb_proof.clone(), root, &metadata, &key, quorum_type);
     let signed_response = GetDocumentsResponse {
@@ -1956,7 +1968,9 @@ fn should_surface_oversized_merged_transfer_proof_as_unusable_verified_result_wh
         }
         .into(),
     );
-    let metadata = platform.response_metadata_v0(&state, CheckpointUsed::Current);
+    let metadata = platform
+        .response_metadata(&state, CheckpointUsed::Current, version)
+        .unwrap();
     let quorum_type = platform.config.validator_set.quorum_type as u32;
     let request = BroadcastStateTransitionRequest {
         witness: Vec::new(),

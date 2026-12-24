@@ -71,12 +71,20 @@ impl<C> Platform<C> {
                 platform_version,
             ));
 
-            let (grovedb_used, proof) =
-                self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)?;
+            let (grovedb_used, proof) = self.response_proof(
+                platform_state,
+                proof,
+                GroveDBToUse::Current,
+                platform_version,
+            )?;
 
             GetGroupActionSignersResponseV0 {
                 result: Some(get_group_action_signers_response_v0::Result::Proof(proof)),
-                metadata: Some(self.response_metadata_v0(platform_state, grovedb_used)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    grovedb_used,
+                    platform_version,
+                )?),
             }
         } else {
             let group_action_signers = self
@@ -103,7 +111,11 @@ impl<C> Platform<C> {
                         },
                     ),
                 ),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         };
 

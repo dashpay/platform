@@ -9,12 +9,14 @@ use dapi_grpc::platform::v0::get_current_quorums_info_request::GetCurrentQuorums
 use dapi_grpc::platform::v0::get_current_quorums_info_response::{
     GetCurrentQuorumsInfoResponseV0, ValidatorSetV0, ValidatorV0,
 };
+use dpp::version::PlatformVersion;
 
 impl<C> Platform<C> {
     pub(super) fn query_current_quorums_info_v0(
         &self,
         GetCurrentQuorumsInfoRequestV0 {}: GetCurrentQuorumsInfoRequestV0,
         platform_state: &PlatformState,
+        platform_version: &PlatformVersion,
     ) -> Result<QueryValidationResult<GetCurrentQuorumsInfoResponseV0>, Error> {
         // Get all validator sets sorted by core height
         let validator_sets_sorted =
@@ -59,7 +61,11 @@ impl<C> Platform<C> {
             validator_sets,
             last_block_proposer: last_committed_block_proposer_pro_tx_hash.to_vec(),
             current_quorum_hash: current_quorum_index.as_byte_array().to_vec(),
-            metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+            metadata: Some(self.response_metadata(
+                platform_state,
+                CheckpointUsed::Current,
+                platform_version,
+            )?),
         };
 
         // Return the response wrapped in a QueryValidationResult
@@ -137,12 +143,12 @@ mod tests {
         // On an initialized platform with no validator sets, the response
         // should contain empty quorum_hashes and validator_sets, with the
         // default all-zeroes current_quorum_hash.
-        let (platform, state, _version) = setup_platform(None, Network::Testnet, None);
+        let (platform, state, version) = setup_platform(None, Network::Testnet, None);
 
         let request = GetCurrentQuorumsInfoRequestV0 {};
 
         let result = platform
-            .query_current_quorums_info_v0(request, &state)
+            .query_current_quorums_info_v0(request, &state, version)
             .expect("expected query to succeed");
 
         let data = result.into_data().expect("expected data");
@@ -163,7 +169,7 @@ mod tests {
         // With a single populated validator set we exercise the `.map` branch
         // that copies members, threshold public key, quorum hash, and core
         // height into the response.
-        let (platform, _state, _version) = setup_platform(None, Network::Testnet, None);
+        let (platform, _state, version) = setup_platform(None, Network::Testnet, None);
 
         let quorum_hash = QuorumHash::from_byte_array([7u8; 32]);
         let pro_tx_hashes = vec![
@@ -181,7 +187,7 @@ mod tests {
         let state = platform.state.load_full();
 
         let result = platform
-            .query_current_quorums_info_v0(GetCurrentQuorumsInfoRequestV0 {}, &state)
+            .query_current_quorums_info_v0(GetCurrentQuorumsInfoRequestV0 {}, &state, version)
             .expect("expected query to succeed");
 
         let data = result.into_data().expect("expected data");
@@ -208,7 +214,7 @@ mod tests {
     fn test_query_current_quorums_info_multiple_sets_sorted_descending() {
         // When more than one validator set is present, the response must order
         // them by core_height descending. This covers the `sort_by_key` path.
-        let (platform, _state, _version) = setup_platform(None, Network::Testnet, None);
+        let (platform, _state, version) = setup_platform(None, Network::Testnet, None);
 
         let qh1 = QuorumHash::from_byte_array([1u8; 32]);
         let qh2 = QuorumHash::from_byte_array([2u8; 32]);
@@ -253,7 +259,7 @@ mod tests {
         let state = platform.state.load_full();
 
         let data = platform
-            .query_current_quorums_info_v0(GetCurrentQuorumsInfoRequestV0 {}, &state)
+            .query_current_quorums_info_v0(GetCurrentQuorumsInfoRequestV0 {}, &state, version)
             .expect("expected query to succeed")
             .into_data()
             .expect("expected data");
@@ -274,7 +280,7 @@ mod tests {
     fn test_query_current_quorums_info_banned_validator_propagates() {
         // Validators with `is_banned = true` should still appear in the
         // response but carry the flag through.
-        let (platform, _state, _version) = setup_platform(None, Network::Testnet, None);
+        let (platform, _state, version) = setup_platform(None, Network::Testnet, None);
 
         let quorum_hash = QuorumHash::from_byte_array([5u8; 32]);
         let pro_tx_hashes = vec![
@@ -296,7 +302,7 @@ mod tests {
         let state = platform.state.load_full();
 
         let data = platform
-            .query_current_quorums_info_v0(GetCurrentQuorumsInfoRequestV0 {}, &state)
+            .query_current_quorums_info_v0(GetCurrentQuorumsInfoRequestV0 {}, &state, version)
             .expect("expected query to succeed")
             .into_data()
             .expect("expected data");
@@ -321,7 +327,7 @@ mod tests {
     fn test_query_current_quorums_info_current_quorum_hash_not_in_sets() {
         // The response returns `current_quorum_hash` even if no set in the map
         // actually matches it. This covers a defensive read path.
-        let (platform, _state, _version) = setup_platform(None, Network::Testnet, None);
+        let (platform, _state, version) = setup_platform(None, Network::Testnet, None);
 
         let present_hash = QuorumHash::from_byte_array([8u8; 32]);
         let unrelated_current = QuorumHash::from_byte_array([99u8; 32]);
@@ -342,7 +348,7 @@ mod tests {
         let state = platform.state.load_full();
 
         let data = platform
-            .query_current_quorums_info_v0(GetCurrentQuorumsInfoRequestV0 {}, &state)
+            .query_current_quorums_info_v0(GetCurrentQuorumsInfoRequestV0 {}, &state, version)
             .expect("expected query to succeed")
             .into_data()
             .expect("expected data");
@@ -360,7 +366,7 @@ mod tests {
     fn test_query_current_quorums_info_last_block_proposer_reflected() {
         // Verify the proposer pro-tx-hash from last_committed_block_info is
         // returned verbatim as `last_block_proposer`.
-        let (platform, _state, _version) = setup_platform(None, Network::Testnet, None);
+        let (platform, _state, version) = setup_platform(None, Network::Testnet, None);
 
         let quorum_hash = QuorumHash::from_byte_array([6u8; 32]);
         let set = make_validator_set(
@@ -381,7 +387,7 @@ mod tests {
         let state = platform.state.load_full();
 
         let data = platform
-            .query_current_quorums_info_v0(GetCurrentQuorumsInfoRequestV0 {}, &state)
+            .query_current_quorums_info_v0(GetCurrentQuorumsInfoRequestV0 {}, &state, version)
             .expect("expected query to succeed")
             .into_data()
             .expect("expected data");

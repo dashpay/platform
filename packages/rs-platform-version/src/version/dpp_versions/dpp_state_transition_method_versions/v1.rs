@@ -15,4 +15,5 @@ pub const STATE_TRANSITION_METHOD_VERSIONS_V1: DPPStateTransitionMethodVersions 
         verify_identity_signed_signature: 0,
         verify_hash_signature: 0,
         verify_p2sh_witness: 0,
+        verify_token_payment_signing_key: None,
     };
