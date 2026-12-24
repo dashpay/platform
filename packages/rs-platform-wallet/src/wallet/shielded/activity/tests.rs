@@ -655,6 +655,128 @@ fn third_party_receive_stays_received() {
     assert_eq!(d[0].amount, 5_000_000_000);
 }
 
+// ── first seen after a completed scan ──────────────────────────
+
+const SEEN_AT: u64 = 1_765_000_000_000;
+
+fn note_at(cmx: u8, position: u64, height: u64, value: u64) -> ShieldedNote {
+    ShieldedNote {
+        position,
+        ..own_note(cmx, cmx.wrapping_add(0x80), height, value, false)
+    }
+}
+
+fn seen_from(from_position: u64) -> Vec<FirstSeen> {
+    vec![FirstSeen {
+        from_position,
+        at_ms: SEEN_AT,
+    }]
+}
+
+#[test]
+fn should_give_each_receive_seen_after_a_completed_scan_its_own_dated_row() {
+    let input = ScanDeriveInput {
+        notes: vec![note_at(0x10, 5, 900, 200), note_at(0x11, 6, 900, 300)],
+        outgoing: vec![],
+        own_addresses: vec![addr(0x01)],
+        ..Default::default()
+    };
+    let mut d = derive_activity_with_sightings(&input, &BTreeMap::new(), &seen_from(5)).new_entries;
+    d.sort_by_key(|e| e.amount);
+    assert_eq!(d.len(), 2, "one row per payment, not one per batch");
+    for (entry, (cmx, position, value)) in d.iter().zip([(0x10, 5, 200), (0x11, 6, 300)]) {
+        assert_eq!(entry.kind, ShieldedActivityKind::Received);
+        assert_eq!(entry.amount, value);
+        assert_eq!(entry.created_at_ms, SEEN_AT);
+        assert_eq!(entry.block_height, Some(900));
+        assert_eq!(entry.min_note_position, Some(position));
+        assert_eq!(entry.note_cmxs, vec![[cmx; 32]]);
+        assert_eq!(entry.id, compute_activity_id(&[[cmx; 32]]));
+    }
+}
+
+#[test]
+fn should_keep_notes_below_the_watermark_undated() {
+    // Notes an earlier completed pass found but no row was derived for
+    // (a derivation that failed then): restored-history treatment, each
+    // note still its own row.
+    let input = ScanDeriveInput {
+        notes: vec![note_at(0x10, 3, 800, 200), note_at(0x11, 4, 800, 300)],
+        outgoing: vec![],
+        own_addresses: vec![addr(0x01)],
+        ..Default::default()
+    };
+    let d = derive_activity_with_sightings(&input, &BTreeMap::new(), &seen_from(5)).new_entries;
+    assert_eq!(d.len(), 2);
+    assert!(d.iter().all(|e| e.created_at_ms == 0));
+}
+
+#[test]
+fn should_keep_an_outgoing_only_cluster_undated() {
+    // No received note, so no position tells when it was found.
+    let input = ScanDeriveInput {
+        notes: vec![],
+        outgoing: vec![outgoing(0x30, addr(0xEE), 900, 750, vec![])],
+        own_addresses: vec![addr(0x01)],
+        ..Default::default()
+    };
+    let d = derive_activity_with_sightings(&input, &BTreeMap::new(), &seen_from(5)).new_entries;
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].created_at_ms, 0);
+}
+
+#[test]
+fn should_not_add_rows_for_receives_already_given_their_own() {
+    // The next pass sees the batch again: its cmxs overlap the per-note
+    // rows, so it only reports sightings of them.
+    let notes = vec![note_at(0x10, 5, 900, 200), note_at(0x11, 6, 900, 300)];
+    let existing: BTreeMap<[u8; 32], [u8; 32]> = notes
+        .iter()
+        .map(|n| (n.cmx, compute_activity_id(&[n.cmx])))
+        .collect();
+    let input = ScanDeriveInput {
+        notes,
+        outgoing: vec![],
+        own_addresses: vec![addr(0x01)],
+        ..Default::default()
+    };
+    let d = derive_activity_with_sightings(&input, &existing, &seen_from(7));
+    assert!(d.new_entries.is_empty());
+    assert_eq!(d.confirmations.len(), 2);
+}
+
+#[test]
+fn should_date_each_note_by_the_pass_that_first_saw_it() {
+    // Pass N committed position 5 but derived no row (a failed
+    // derivation); pass N+1, starting at 7, found position 7. Both keep
+    // their own sighting.
+    let input = ScanDeriveInput {
+        notes: vec![note_at(0x10, 5, 900, 200), note_at(0x11, 7, 900, 300)],
+        outgoing: vec![],
+        own_addresses: vec![addr(0x01)],
+        ..Default::default()
+    };
+    let mut d = derive_activity_with_sightings(
+        &input,
+        &BTreeMap::new(),
+        &[
+            FirstSeen {
+                from_position: 5,
+                at_ms: SEEN_AT,
+            },
+            FirstSeen {
+                from_position: 7,
+                at_ms: SEEN_AT + 60_000,
+            },
+        ],
+    )
+    .new_entries;
+    d.sort_by_key(|e| e.amount);
+    assert_eq!(d.len(), 2);
+    assert_eq!(d[0].created_at_ms, SEEN_AT);
+    assert_eq!(d[1].created_at_ms, SEEN_AT + 60_000);
+}
+
 fn noted(cmx: u8, position: u64, height: u64) -> ShieldedNote {
     ShieldedNote {
         position,

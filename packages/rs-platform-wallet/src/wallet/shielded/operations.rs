@@ -407,6 +407,48 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
     signer: &Sig,
     prover: &P,
 ) -> WalletResult<()> {
+    shield_to_at_version(
+        sdk,
+        store,
+        persister,
+        wallet_id,
+        keys,
+        account,
+        recipient,
+        inputs,
+        amount,
+        memo,
+        signer,
+        prover,
+        sdk.version(),
+    )
+    .await
+}
+
+/// [`shield_to`], built and priced at `platform_version`: the version the caller chose `inputs`
+/// and their fee reserve at. A network that applies another version by the time the shield is
+/// built is refused before anything is fetched or signed, as a version that moves while it is
+/// prepared is.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn shield_to_at_version<
+    S: ShieldedStore,
+    Sig: Signer<PlatformAddress>,
+    P: OrchardProver,
+>(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
+    wallet_id: WalletId,
+    keys: &AccountViewingKeys,
+    account: u32,
+    recipient: Option<&PaymentAddress>,
+    inputs: BTreeMap<PlatformAddress, Credits>,
+    amount: u64,
+    memo: [u8; 36],
+    signer: &Sig,
+    prover: &P,
+    platform_version: &PlatformVersion,
+) -> WalletResult<()> {
     let ShieldRecipient {
         address: recipient_addr,
         counterparty: external_counterparty,
@@ -415,7 +457,7 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
     } = resolve_shield_recipient(keys, recipient).map_err(PlatformWalletError::before_dispatch)?;
     let id = SubwalletId::new(wallet_id, account);
 
-    let version = sdk.version();
+    let version = platform_version;
     ensure_plan_version_matches_network(sdk, version)
         .map_err(PlatformWalletError::before_dispatch)?;
     let base = compute_minimum_shielded_fee(SHIELD_NUM_ACTIONS, version)
@@ -490,10 +532,8 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
     trace!("Shield credits: state transition built, broadcasting...");
     let network = sdk.network;
 
-    let pending_entry = record_pending_activity(
+    let pending_entry = stage_pending_activity(
         store,
-        persister,
-        wallet_id,
         id,
         keys,
         LiveEntryParams {
@@ -507,7 +547,9 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
             spent_notes: &[],
         },
     )
-    .await;
+    .await?;
+    // A shield spends no note and saves no record: its row is the host's from the start.
+    queue_pending_row(persister, id, &pending_entry);
 
     let describe = |e: &dash_sdk::Error| -> String {
         let Some(rich) = addresses_not_enough_funds(e) else {
@@ -738,12 +780,51 @@ fn has_unresolved_identity_shield<S: ShieldedStore>(
     Ok(false)
 }
 
+/// Save ShieldFromIdentity's retry guard durably, then hand its Pending row to the host
+/// ([`queue_pending_row`]) under a store read guard, downgraded from the write guard the retry
+/// guard was saved under, so no writer gets in between. A stop before the save leaves no Pending
+/// row on the host, and a pass that settles the retry guard writes the store after the Pending row
+/// reached the host, so the host takes the rows in the store's order. A guard that is not saved
+/// fails the row: nothing was sent.
 async fn arm_identity_shield_redrive<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
     id: SubwalletId,
     pending_entry: &Option<ShieldedActivityEntry>,
     state_transition: &StateTransition,
 ) -> WalletResult<[u8; 32]> {
+    match save_identity_shield_guard(store, id, pending_entry, state_transition).await {
+        Ok((activity_id, saved)) => {
+            // Writers wait while the host persists, which keeps the order. A reader gets in as
+            // long as no writer is waiting.
+            let _saved = saved.downgrade();
+            queue_pending_row(persister, id, pending_entry);
+            Ok(activity_id)
+        }
+        Err(e) => {
+            record_activity_status(
+                store,
+                persister,
+                id.wallet_id,
+                id,
+                pending_entry,
+                ShieldedActivityStatus::Failed,
+                None,
+            )
+            .await;
+            // The row says nothing was sent, and so does the error.
+            Err(e.before_dispatch())
+        }
+    }
+}
+
+/// Returns the guard's activity id and the store write guard it was saved under.
+async fn save_identity_shield_guard<'a, S: ShieldedStore>(
+    store: &'a Arc<RwLock<S>>,
+    id: SubwalletId,
+    pending_entry: &Option<ShieldedActivityEntry>,
+    state_transition: &StateTransition,
+) -> WalletResult<([u8; 32], tokio::sync::RwLockWriteGuard<'a, S>)> {
     use dpp::serialization::PlatformSerializable;
     use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
 
@@ -762,9 +843,8 @@ async fn arm_identity_shield_redrive<S: ShieldedStore>(
             "serialize ShieldFromIdentity retry guard: {e}"
         ))
     })?;
-    store
-        .write()
-        .await
+    let mut saved = store.write().await;
+    saved
         .arm_redrive(
             id,
             PendingRedrive {
@@ -780,7 +860,7 @@ async fn arm_identity_shield_redrive<S: ShieldedStore>(
             },
         )
         .map_err(PlatformWalletError::shielded_store)?;
-    Ok(entry.id)
+    Ok((entry.id, saved))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -905,10 +985,8 @@ pub(in crate::wallet) async fn shield_from_identity_to<
 
     trace!("ShieldFromIdentity: state transition built, broadcasting...");
 
-    let pending_entry = record_pending_activity(
+    let pending_entry = stage_pending_activity(
         store,
-        persister,
-        wallet_id,
         id,
         keys,
         LiveEntryParams {
@@ -922,10 +1000,11 @@ pub(in crate::wallet) async fn shield_from_identity_to<
             spent_notes: &[],
         },
     )
-    .await;
+    .await?;
 
     let activity_id =
-        arm_identity_shield_redrive(store, id, &pending_entry, &state_transition).await?;
+        arm_identity_shield_redrive(store, persister, id, &pending_entry, &state_transition)
+            .await?;
 
     match state_transition.broadcast(sdk, None).await {
         Ok(()) => {}
@@ -1522,8 +1601,6 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
 
         pending_entry = record_pending_token_purchase(
             store,
-            persister,
-            wallet_id,
             id,
             &views,
             token_id,
@@ -1532,11 +1609,12 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
             &state_transition,
             &selected_notes,
         )
-        .await;
+        .await?;
 
         trace!("TokenPurchaseFromShieldedPool: state transition built, saving and broadcasting...");
         save_spend_then_broadcast(
             store,
+            persister,
             id,
             &pending_entry,
             anchor_bytes,
@@ -1578,8 +1656,6 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn record_pending_token_purchase<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
-    persister: Option<&WalletPersister>,
-    wallet_id: WalletId,
     id: SubwalletId,
     views: &AccountViewingKeys,
     token_id: Identifier,
@@ -1587,11 +1663,9 @@ pub(super) async fn record_pending_token_purchase<S: ShieldedStore>(
     fee: Credits,
     state_transition: &StateTransition,
     spent_notes: &[ShieldedNote],
-) -> Option<ShieldedActivityEntry> {
-    record_pending_activity(
+) -> WalletResult<Option<ShieldedActivityEntry>> {
+    stage_pending_activity(
         store,
-        persister,
-        wallet_id,
         id,
         views,
         LiveEntryParams {
@@ -1680,6 +1754,7 @@ async fn purchase_token_with_outcome<S: ShieldedStore>(
     let pending_entry = Some(pending_entry);
     let result = save_spend_then_broadcast(
         store,
+        None,
         id,
         &pending_entry,
         [7; 32],
@@ -2185,10 +2260,8 @@ where
             .into());
         }
 
-        pending_entry = record_pending_activity(
+        pending_entry = stage_pending_activity(
             store,
-            persister,
-            wallet_id,
             id,
             &views,
             LiveEntryParams {
@@ -2212,7 +2285,7 @@ where
                 spent_notes: &selected_notes,
             },
         )
-        .await;
+        .await?;
         if let Some(entry) = &pending_entry {
             token_reservation.rekey(
                 &*store.read().await,
@@ -2223,6 +2296,7 @@ where
 
         save_spend_then_broadcast(
             store,
+            persister,
             id,
             &pending_entry,
             fee_anchor.to_bytes(),
@@ -2692,15 +2766,13 @@ where
         let identity_id = build.identity_id;
         derived_identity_id = Some(identity_id);
 
-        pending_entry = record_pending_activity(
+        pending_entry = stage_pending_activity(
             store,
-            persister,
-            wallet_id,
             id,
             &views,
             identity_create_activity(&build, denomination, &selected_notes),
         )
-        .await;
+        .await?;
 
         let st = identity_create_from_shielded_pool_transition_at(
             build.public_keys,
@@ -2715,6 +2787,7 @@ where
         broadcast_identity_create_with_redrive(
             sdk,
             store,
+            persister,
             id,
             &pending_entry,
             anchor_bytes,
@@ -2739,7 +2812,7 @@ where
     match result {
         Ok((identity_id, identity)) => {
             reservation.hand_over();
-            record_activity_status(
+            let confirmed = record_activity_status(
                 store,
                 persister,
                 wallet_id,
@@ -2749,7 +2822,8 @@ where
                 None,
             )
             .await;
-            if let Err(e) = finalize_pending(store, persister, wallet_id, id, &selected_notes).await
+            if let Err(e) =
+                finalize_pending(store, persister, wallet_id, id, &selected_notes, confirmed).await
             {
                 warn!(
                     account,
@@ -2850,6 +2924,7 @@ fn identity_create_failure(
 async fn broadcast_identity_create_with_redrive<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
     id: SubwalletId,
     pending_entry: &Option<ShieldedActivityEntry>,
     anchor: [u8; 32],
@@ -2864,6 +2939,7 @@ async fn broadcast_identity_create_with_redrive<S: ShieldedStore>(
 ) -> Result<(Identifier, Identity), SpendFailure> {
     save_spend_then_broadcast(
         store,
+        persister,
         id,
         pending_entry,
         anchor,

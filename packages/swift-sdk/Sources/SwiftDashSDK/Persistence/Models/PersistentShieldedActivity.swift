@@ -77,8 +77,12 @@ public final class PersistentShieldedActivity {
     /// Exact fee in credits when `hasFee == true`; otherwise unknown.
     public var fee: UInt64
     public var hasFee: Bool
-    /// Block height when `hasBlockHeight == true`. Absent while pending
-    /// — and **permanently absent on scan-derived (restored) entries**:
+    /// Block height when `hasBlockHeight == true`. For an entry a later
+    /// sync found and dated, it is the batch's observed upper bound, not
+    /// the inclusion height: use it to order rows, not to display.
+    /// Absent while pending
+    /// — and **permanently absent on undated scan-derived entries (a first
+    /// scan or a restore)**:
     /// the note-fetch proof carries no per-note inclusion height, so
     /// the SDK models the height as unknown rather than stamping the
     /// scan-tip height (which differed between devices restoring the
@@ -86,10 +90,11 @@ public final class PersistentShieldedActivity {
     public var blockHeight: UInt64
     public var hasBlockHeight: Bool
     /// Record time in ms since the Unix epoch (display-only / sort
-    /// tiebreak). **`0` = unknown**: scan-derived (restored) entries
-    /// have no wall-clock provenance, so the SDK writes the sentinel
-    /// instead of the scan moment. Render `0` as an unknown date, never
-    /// as the epoch and never as "now".
+    /// tiebreak). **`0` = unknown**: scan-derived entries from a first
+    /// scan or a restore have no wall-clock provenance, so the SDK
+    /// writes the sentinel instead of the scan moment. A payment that a
+    /// later sync finds carries the time that sync first saw it. Render
+    /// `0` as an unknown date, never as the epoch and never as "now".
     public var createdAtMs: UInt64
 
     /// Chain-order key when `hasMinNotePosition == true`: the smallest
@@ -99,6 +104,7 @@ public final class PersistentShieldedActivity {
     /// unknown — `createdAtMs == 0`, no block height) in their true
     /// on-chain sequence, identically on every device. Absent on
     /// live-recorded entries (which order by their real `createdAtMs`).
+    /// A payment dated by the sync that first saw it keeps it too.
     /// Defaults cover rows persisted before this field existed.
     public var minNotePosition: UInt64 = 0
     public var hasMinNotePosition: Bool = false

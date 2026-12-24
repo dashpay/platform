@@ -145,7 +145,7 @@ async fn should_enforce_the_encoded_witness_entry_limit() {
 async fn should_retry_the_same_pair_after_activation_and_pause() {
     let mut p = platform();
     let (legacy, split, ..) = transfers(&mut p).await;
-    for version in [PlatformVersion::latest(), &TEST_PLATFORM_V7] {
+    for version in [PlatformVersion::get(15).unwrap(), &TEST_PLATFORM_V7] {
         unpaid(check(&p, &split, FirstTimeCheck, version));
         assert_eq!(check(&p, &legacy, FirstTimeCheck, version).code, 0);
     }

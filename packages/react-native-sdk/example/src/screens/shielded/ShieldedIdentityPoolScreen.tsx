@@ -7,38 +7,51 @@
  * denomination.
  *
  * Creation registers keys whose private halves the SDK has stored. The
- * prepare step makes them as both apps do for this funding, with the helpers
- * the invitation claim uses (`claimKeys.ts`): the typed slot or the wallet's
- * next unused one, the identity's own keys, then the classical DashPay pair
- * where the network still takes it. It fills the slot and the keys below,
- * which stay editable, for the open manager and wallet only. The step is
- * this app's, not a package call. The pool fee of a top-up is on the Prover
- * and fees screen (`identityTopUpFromPool`).
+ * prepare step makes them as both apps do for this funding, with the helper
+ * the invitation claim uses (`claimKeys.ts`): one `provisionNewIdentity`
+ * call, in which the wallet picks and holds the slot and gives the
+ * identity's own keys, then the classical DashPay pair where the network
+ * still takes it. It fills the slot and the keys below, which stay editable,
+ * for the open manager and wallet only. Preparing again replaces them, and
+ * gives their slot back first when no creation was sent at it; so does
+ * leaving the screen. A creation that sent nothing (`notSent`) clears them,
+ * as the wallet gave their slot back already. The pool fee of a top-up is on
+ * the Prover and fees screen (`identityTopUpFromPool`).
  */
 import React, { useRef, useState } from 'react';
 import {
+  isDashSdkError,
   shieldedIdentityCreateFromPool,
   shieldedIdentityTopUpFromPool,
 } from '@dashevo/react-native-sdk';
 import type { ShieldedIdentityKey } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Section, TextField } from '../../components/fields';
-import { jsonArg, numberArg, requiredNumberArg } from '../../inputs';
+import { jsonArg, requiredNumberArg } from '../../inputs';
 import { useScoped } from '../../scoped';
 import { useSession } from '../../session';
 import {
   PREPARE_NOTE,
-  holdingSlot,
-  prepareIdentityKeys,
-  useRegisteringSlots,
+  isWithdrawn,
+  markSent,
+  markSpent,
+  usePrepareIdentityKeys,
 } from '../dashpay/claimKeys';
+import type { PreparedIdentityKeys } from '../dashpay/claimKeys';
 import { SHIELDED_IDENTITY_DENOMINATIONS, shieldedIdentityKey } from './shieldedLogic';
 
 const DENOMINATIONS_NOTE = Object.entries(SHIELDED_IDENTITY_DENOMINATIONS)
   .map(([versions, values]) => `protocol version ${versions}: ${values.join(', ')}`)
   .join('; ');
 
-const NOTHING_PREPARED = { identityIndex: '', keys: '' };
+/** The creation's slot and keys as typed, and the provisioned identity they came from. */
+interface Registration {
+  identityIndex: string;
+  keys: string;
+  prepared: PreparedIdentityKeys | null;
+}
+
+const NOTHING_PREPARED: Registration = { identityIndex: '', keys: '', prepared: null };
 
 export function ShieldedIdentityPoolScreen() {
   const { managerId, walletId, identityId, setIdentityId } = useSession();
@@ -47,14 +60,17 @@ export function ShieldedIdentityPoolScreen() {
   const [topUpAmount, setTopUpAmount] = useState('');
 
   const [createAccount, setCreateAccount] = useState('0');
-  const [slot, setSlot] = useState('');
-  const [registration, setRegistration] = useScoped<{ identityIndex: string; keys: string }>(
-    `${managerId}\n${walletId}`,
-  );
-  const { identityIndex, keys } = registration ?? NOTHING_PREPARED;
+  const [scoped, setRegistration] = useScoped<Registration>(`${managerId}\n${walletId}`);
+  // Keys a creation used up are never offered again, also when useScoped
+  // brings back a wallet's earlier state.
+  const registration =
+    scoped !== null && scoped.prepared !== null && isWithdrawn(scoped.prepared) ? null : scoped;
+  const { identityIndex, keys, prepared } = registration ?? NOTHING_PREPARED;
   const shownKeys = useRef(keys);
   shownKeys.current = keys;
-  const held = useRegisteringSlots(managerId, walletId);
+  const shownPrepared = useRef(prepared);
+  shownPrepared.current = prepared;
+  const prepareKeys = usePrepareIdentityKeys();
   const [denomination, setDenomination] = useState('');
   const [fallbackAddress, setFallbackAddress] = useState('');
 
@@ -96,46 +112,70 @@ export function ShieldedIdentityPoolScreen() {
       />
       <Action
         call="prepareShieldedIdentityKeys"
-        note={`Uses managerId and walletId. ${PREPARE_NOTE} Where that key set says the network still takes it (before protocol version 16), the classical DashPay pair follows. Fills identityIndex and keys below.`}
-        run={() =>
-          prepareIdentityKeys(managerId, walletId, {
-            slot: numberArg(slot),
-            withDashPayPair: true,
-            held,
-          })
-        }
-        onSuccess={prepared =>
-          setRegistration({
-            identityIndex: String(prepared.identityIndex),
-            keys: JSON.stringify(prepared.keys.map(shieldedIdentityKey)),
-          })
-        }
-      >
-        <TextField
-          testID="prepareShieldedIdentityKeys-identityIndex-input"
-          label="identityIndex (empty: the wallet's next unused slot)"
-          value={slot}
-          onChangeText={setSlot}
-        />
-      </Action>
+        note={`Uses managerId and walletId. ${PREPARE_NOTE} With withClassicalDashPayKeys true: the wallet adds the classical DashPay pair where the network still takes it (before protocol version 16). Fills identityIndex and keys below. Pressed again, it first gives back the slot of keys no creation was sent at (releaseProvisionedIdentitySlot).`}
+        run={() => {
+          // The shown keys are replaced whatever this press gives.
+          setRegistration(null);
+          return prepareKeys(managerId, walletId, { withDashPayPair: true });
+        }}
+        onSuccess={next => {
+          // Keys a later press overtook are withdrawn, their slot given back.
+          if (!isWithdrawn(next)) {
+            setRegistration({
+              identityIndex: String(next.identityIndex),
+              keys: JSON.stringify(next.keys.map(shieldedIdentityKey)),
+              prepared: next,
+            });
+          }
+        }}
+      />
       <Action
         call="shieldedIdentityCreateFromPool"
-        note="Uses managerId and walletId. The new keys sign. Reads the stored mnemonic; proves for about 30 seconds. A maybeSent rejection may still execute: look for the identity before creating another."
+        note="Uses managerId and walletId. The new keys sign. Reads the stored mnemonic; proves for about 30 seconds. A maybeSent rejection may still execute: look for the identity before creating another. The wallet keeps holding the slot then, until the app restarts."
         run={() => {
-          const index = requiredNumberArg(identityIndex);
-          const create = () =>
-            shieldedIdentityCreateFromPool(managerId, {
-              walletId,
-              account: requiredNumberArg(createAccount),
-              identityIndex: index,
-              keys: jsonArg(keys) as ShieldedIdentityKey[],
-              denomination,
-              fallbackAddress,
-            });
-          // No slot to hold for an index the native module refuses.
-          return Number.isInteger(index)
-            ? holdingSlot(managerId, walletId, index, create, { keepIfMaybeSent: true })
-            : create();
+          const args = {
+            walletId,
+            account: requiredNumberArg(createAccount),
+            identityIndex: requiredNumberArg(identityIndex),
+            keys: jsonArg(keys) as ShieldedIdentityKey[],
+            denomination,
+            fallbackAddress,
+          };
+          // A creation at the provisioned slot ends the hold itself when it
+          // sends nothing: the slot is never given back after it. Marked
+          // only once the arguments are built. One at an edited slot leaves
+          // the provisioned slot held and its keys unsent.
+          const atProvisionedSlot =
+            prepared !== null && args.identityIndex === prepared.identityIndex;
+          if (atProvisionedSlot) {
+            markSent(prepared);
+          }
+          // The submitted preparation, used up: withdrawn by identity, so
+          // neither edited text nor a hidden wallet's state offers it again.
+          // Keys prepared again meanwhile are kept.
+          const spend = () => {
+            if (atProvisionedSlot) {
+              markSpent(prepared);
+              if (shownPrepared.current === prepared) {
+                setRegistration(null);
+              }
+            }
+          };
+          return shieldedIdentityCreateFromPool(managerId, args).then(
+            created => {
+              spend();
+              return created;
+            },
+            (error: unknown) => {
+              // Nothing was sent at the provisioned slot: the wallet gave it
+              // back. After one at an edited slot the provisioned slot is
+              // still held, and the form keeps it.
+              if (isDashSdkError(error) && error.delivery === 'notSent') {
+                spend();
+              }
+              throw error;
+            },
+          );
         }}
         onSuccess={created => {
           if (typeof created === 'string') {
@@ -155,15 +195,15 @@ export function ShieldedIdentityPoolScreen() {
         />
         <TextField
           testID="shieldedIdentityCreateFromPool-identityIndex-input"
-          label="identityIndex (the wallet's next unused index)"
+          label="identityIndex (the slot provisionNewIdentity picked)"
           value={identityIndex}
-          onChangeText={text => setRegistration({ identityIndex: text, keys })}
+          onChangeText={text => setRegistration({ identityIndex: text, keys, prepared })}
         />
         <TextField
           testID="shieldedIdentityCreateFromPool-keys-input"
           label='keys (JSON list: {"keyId","keyType","purpose","securityLevel","publicKey","readOnly", optional "contractBounds","totalBudget","expiresAt"})'
           value={keys}
-          onChangeText={text => setRegistration({ identityIndex, keys: text })}
+          onChangeText={text => setRegistration({ identityIndex, keys: text, prepared })}
         />
         <TextField
           testID="shieldedIdentityCreateFromPool-denomination-input"

@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use dpp::address_funds::PlatformAddress;
+use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::shielded::builder::OrchardProver;
 use grovedb_commitment_tree::PaymentAddress;
@@ -86,6 +87,39 @@ impl PlatformWallet {
         S: Signer<PlatformAddress> + Send + Sync,
         P: OrchardProver,
     {
+        self.shielded_shield_from_account_with_p2pqkh_seed_within_fee_limit(
+            coordinator,
+            shielded_account,
+            payment_account,
+            amount,
+            None,
+            seed,
+            other,
+            prover,
+        )
+        .await
+    }
+
+    /// [`Self::shielded_shield_from_account_with_p2pqkh_seed`], held to `max_fee_credits` as
+    /// [`Self::shielded_shield_from_account_within_fee_limit`] holds a shield to it: the
+    /// highest [`ShieldedShieldPreflight::fee_reserve_credits`] the shield may have, the
+    /// figure [`Self::shielded_shield_preflight_with_held_p2pqkh`] showed.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn shielded_shield_from_account_with_p2pqkh_seed_within_fee_limit<S, P>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        shielded_account: u32,
+        payment_account: u32,
+        amount: u64,
+        max_fee_credits: Option<Credits>,
+        seed: Option<Zeroizing<[u8; 64]>>,
+        other: &S,
+        prover: P,
+    ) -> Result<(), PlatformWalletError>
+    where
+        S: Signer<PlatformAddress> + Send + Sync,
+        P: OrchardProver,
+    {
         self.shield_from_account_with_p2pqkh_seed(
             coordinator,
             shielded_account,
@@ -93,6 +127,7 @@ impl PlatformWallet {
             None,
             amount,
             [0u8; 36], // empty memo
+            max_fee_credits,
             seed,
             other,
             prover,
@@ -124,6 +159,42 @@ impl PlatformWallet {
         S: Signer<PlatformAddress> + Send + Sync,
         P: OrchardProver,
     {
+        self.shielded_shield_from_account_to_recipient_with_p2pqkh_seed_within_fee_limit(
+            coordinator,
+            shielded_account,
+            payment_account,
+            recipient_raw_43,
+            amount,
+            memo,
+            None,
+            seed,
+            other,
+            prover,
+        )
+        .await
+    }
+
+    /// [`Self::shielded_shield_from_account_to_recipient_with_p2pqkh_seed`], held to
+    /// `max_fee_credits` as [`Self::shielded_shield_from_account_with_p2pqkh_seed_within_fee_limit`]
+    /// holds a shield to it.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn shielded_shield_from_account_to_recipient_with_p2pqkh_seed_within_fee_limit<S, P>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        shielded_account: u32,
+        payment_account: u32,
+        recipient_raw_43: &[u8; 43],
+        amount: u64,
+        memo: [u8; 36],
+        max_fee_credits: Option<Credits>,
+        seed: Option<Zeroizing<[u8; 64]>>,
+        other: &S,
+        prover: P,
+    ) -> Result<(), PlatformWalletError>
+    where
+        S: Signer<PlatformAddress> + Send + Sync,
+        P: OrchardProver,
+    {
         let recipient = Option::<PaymentAddress>::from(PaymentAddress::from_raw_address_bytes(
             recipient_raw_43,
         ))
@@ -140,6 +211,7 @@ impl PlatformWallet {
             Some(recipient),
             amount,
             memo,
+            max_fee_credits,
             seed,
             other,
             prover,
@@ -156,6 +228,7 @@ impl PlatformWallet {
         recipient: Option<PaymentAddress>,
         amount: u64,
         memo: [u8; 36],
+        max_fee_credits: Option<Credits>,
         seed: Option<Zeroizing<[u8; 64]>>,
         other: &S,
         prover: P,
@@ -174,6 +247,7 @@ impl PlatformWallet {
                     recipient,
                     amount,
                     memo,
+                    max_fee_credits,
                     other,
                     prover,
                 )
@@ -194,6 +268,7 @@ impl PlatformWallet {
             recipient,
             amount,
             memo,
+            max_fee_credits,
             &signer,
             prover,
         )

@@ -1,6 +1,6 @@
-//! How long a contract's description may be, through `check_tx` and block processing: a new
-//! contract's description is measured in bytes and an updated one's in characters, so each
-//! transition accepts a description the other refuses.
+//! How long a contract's description may be, through `check_tx` and block processing. A new
+//! contract's description is counted in bytes up to protocol version 15 and in characters from
+//! 16; an updated one's in characters at both.
 
 use super::contract_structure_test_harness::{check_and_process, Outcome};
 use crate::execution::validation::state_transition::state_transitions::tests::setup_identity;
@@ -31,7 +31,7 @@ use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::tests::fixtures::get_data_contract_fixture;
 use drive::drive::document::query::QueryDocumentsOutcomeV0Methods;
 use drive::query::DriveDocumentQuery;
-use platform_version::version::PlatformVersion;
+use platform_version::version::{PlatformVersion, ProtocolVersion};
 use simple_signer::signer::SimpleSigner;
 
 /// 40 characters taking 160 bytes: within the limits counted in characters, past them in bytes.
@@ -41,9 +41,15 @@ const FORTY_CHARACTERS_OF_160_BYTES: &str =
 /// 2 characters taking 3 bytes: short of the limits counted in characters, within them in bytes.
 const TWO_CHARACTERS_OF_3_BYTES: &str = "né";
 
-/// A platform at the latest protocol version with the identity that registers and updates the
-/// contract.
+/// The last protocol version whose new contracts have their description counted in bytes.
+const COUNTING_BYTES: ProtocolVersion = 15;
+
+/// The first that counts it in characters.
+const COUNTING_CHARACTERS: ProtocolVersion = 16;
+
+/// A platform at `platform_version` with the identity that registers and updates the contract.
 struct Owner {
+    platform_version: &'static PlatformVersion,
     platform: TempPlatform<MockCoreRPCLike>,
     identity: Identity,
     signer: SimpleSigner,
@@ -51,12 +57,15 @@ struct Owner {
 }
 
 impl Owner {
-    fn new() -> Self {
+    fn at(protocol_version: ProtocolVersion) -> Self {
         let mut platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(protocol_version)
             .build_with_mock_rpc()
             .set_genesis_state();
         let (identity, signer, key) = setup_identity(&mut platform, 5081, dash_to_credits!(3.0));
         Self {
+            platform_version: PlatformVersion::get(protocol_version)
+                .expect("expected the protocol version"),
             platform,
             identity,
             signer,
@@ -67,7 +76,7 @@ impl Owner {
     /// Registers the fixture contract with `description`, returning its id and what `check_tx`
     /// and one block made of the transition.
     async fn register(&self, description: &str) -> (Identifier, Outcome) {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = self.platform_version;
         let mut data_contract = get_data_contract_fixture(
             Some(self.identity.id()),
             1,
@@ -112,7 +121,7 @@ impl Owner {
 
     /// Updates the stored contract `contract_id` to its next version with `description`.
     async fn update(&self, contract_id: Identifier, description: &str) -> Outcome {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = self.platform_version;
         let mut data_contract = self.stored_contract(contract_id);
         data_contract.increment_version();
         data_contract.set_description(Some(description.to_string()));
@@ -162,7 +171,7 @@ impl Owner {
                 None,
                 None,
                 None,
-                PlatformVersion::latest(),
+                self.platform_version,
             )
             .value
             .expect("expected to fetch the contract")
@@ -174,7 +183,7 @@ impl Owner {
     /// The descriptions the keyword search contract's `document_type_name` documents hold.
     fn searchable_descriptions(&self, document_type_name: &str) -> Vec<String> {
         let search_contract =
-            load_system_data_contract(SystemDataContract::KeywordSearch, PlatformVersion::latest())
+            load_system_data_contract(SystemDataContract::KeywordSearch, self.platform_version)
                 .expect("expected the keyword search contract");
         let document_type = search_contract
             .document_type_for_name(document_type_name)
@@ -209,79 +218,127 @@ fn assert_accepted(outcome: &Outcome) {
     );
 }
 
-#[tokio::test]
-async fn should_measure_the_most_a_description_takes_in_bytes_at_create_and_in_characters_at_update(
-) {
-    let owner = Owner::new();
-
-    let (contract_id, outcome) = owner.register(FORTY_CHARACTERS_OF_160_BYTES).await;
+/// Asserts that `check_tx` and the block refuse to register a contract with `description` for its
+/// length, unpaid, naming the contract.
+async fn assert_registration_refused(owner: &Owner, description: &str) {
+    let (contract_id, outcome) = owner.register(description).await;
+    let refuses = |error: &ConsensusError| {
+        matches!(
+            error,
+            ConsensusError::BasicError(BasicError::InvalidDescriptionLengthError(error))
+                if *error.data_contract_id() == contract_id && error.description() == description
+        )
+    };
+    assert_matches!(outcome.check_tx.as_deref(), Ok([error]) if refuses(error));
     assert_matches!(
-        outcome.check_tx.as_deref(),
-        Ok([ConsensusError::BasicError(BasicError::InvalidDescriptionLengthError(error))])
-            if *error.data_contract_id() == contract_id
-                && error.description() == FORTY_CHARACTERS_OF_160_BYTES
-    );
-    assert_matches!(
-        outcome.block,
-        StateTransitionExecutionResult::UnpaidConsensusError(ConsensusError::BasicError(
-            BasicError::InvalidDescriptionLengthError(_)
-        ))
-    );
-
-    let (contract_id, outcome) = owner.register("a described contract").await;
-    assert_accepted(&outcome);
-    let outcome = owner
-        .update(contract_id, FORTY_CHARACTERS_OF_160_BYTES)
-        .await;
-    assert_accepted(&outcome);
-    assert_eq!(
-        owner
-            .stored_contract(contract_id)
-            .description()
-            .map(String::as_str),
-        Some(FORTY_CHARACTERS_OF_160_BYTES)
-    );
-    assert_eq!(
-        owner.searchable_descriptions("shortDescription"),
-        [FORTY_CHARACTERS_OF_160_BYTES]
+        &outcome.block,
+        StateTransitionExecutionResult::UnpaidConsensusError(error) if refuses(error)
     );
 }
 
-#[tokio::test]
-async fn should_measure_the_least_a_description_takes_in_bytes_at_create_and_in_characters_at_update(
-) {
-    let owner = Owner::new();
-
-    let (contract_id, outcome) = owner.register(TWO_CHARACTERS_OF_3_BYTES).await;
+/// Registers a contract with `description`, asserting that it is accepted and that the contract
+/// and both documents of the keyword search contract hold the description.
+async fn assert_registered(owner: &Owner, description: &str) -> (Identifier, Outcome) {
+    let (contract_id, outcome) = owner.register(description).await;
     assert_accepted(&outcome);
     assert_eq!(
         owner
             .stored_contract(contract_id)
             .description()
             .map(String::as_str),
-        Some(TWO_CHARACTERS_OF_3_BYTES)
+        Some(description)
     );
     for document_type_name in ["shortDescription", "fullDescription"] {
         assert_eq!(
             owner.searchable_descriptions(document_type_name),
-            [TWO_CHARACTERS_OF_3_BYTES]
+            [description]
+        );
+    }
+    (contract_id, outcome)
+}
+
+#[tokio::test]
+async fn should_count_a_new_contracts_description_in_bytes_at_protocol_version_15() {
+    assert_registration_refused(&Owner::at(COUNTING_BYTES), FORTY_CHARACTERS_OF_160_BYTES).await;
+    assert_registered(&Owner::at(COUNTING_BYTES), TWO_CHARACTERS_OF_3_BYTES).await;
+}
+
+#[tokio::test]
+async fn should_count_a_new_contracts_description_in_characters_at_protocol_version_16() {
+    assert_registered(
+        &Owner::at(COUNTING_CHARACTERS),
+        FORTY_CHARACTERS_OF_160_BYTES,
+    )
+    .await;
+
+    let owner = Owner::at(COUNTING_CHARACTERS);
+    assert_registration_refused(&owner, TWO_CHARACTERS_OF_3_BYTES).await;
+    assert_registration_refused(&owner, &"🦀".repeat(101)).await;
+}
+
+#[tokio::test]
+async fn should_store_charge_for_and_keep_the_longest_description_a_new_contract_takes() {
+    let owner = Owner::at(COUNTING_CHARACTERS);
+    let longest = "🦀".repeat(100);
+    assert_eq!(longest.len(), 400);
+
+    let (contract_id, outcome) = assert_registered(&owner, &longest).await;
+    let StateTransitionExecutionResult::SuccessfulExecution {
+        estimated_fees: Some(estimated),
+        fee_result: charged,
+        ..
+    } = &outcome.block
+    else {
+        panic!("expected an estimate and a fee: {:?}", outcome.block);
+    };
+    assert!(
+        estimated.storage_fee >= charged.storage_fee
+            && estimated.processing_fee >= charged.processing_fee
+            && estimated.archive_fee >= charged.archive_fee,
+        "estimated {estimated:?}, charged {charged:?}"
+    );
+
+    // An update that leaves the description alone
+    let outcome = owner.update(contract_id, &longest).await;
+    assert_accepted(&outcome);
+    let updated = owner.stored_contract(contract_id);
+    assert_eq!(updated.version(), 2);
+    assert_eq!(updated.description(), Some(&longest));
+    assert_eq!(owner.searchable_descriptions("shortDescription"), [longest]);
+}
+
+#[tokio::test]
+async fn should_count_an_updated_description_in_characters_at_protocol_versions_15_and_16() {
+    for protocol_version in [COUNTING_BYTES, COUNTING_CHARACTERS] {
+        let owner = Owner::at(protocol_version);
+        let (contract_id, _) = assert_registered(&owner, "a described contract").await;
+
+        let outcome = owner.update(contract_id, TWO_CHARACTERS_OF_3_BYTES).await;
+        assert_matches!(
+            &outcome.block,
+            StateTransitionExecutionResult::PaidConsensusError {
+                error: ConsensusError::BasicError(BasicError::InvalidDescriptionLengthError(error)),
+                ..
+            } if *error.data_contract_id() == contract_id
+                && error.description() == TWO_CHARACTERS_OF_3_BYTES
+        );
+        assert_eq!(
+            owner.searchable_descriptions("shortDescription"),
+            ["a described contract"]
         );
     }
 
-    let owner = Owner::new();
-    let (contract_id, outcome) = owner.register("a described contract").await;
-    assert_accepted(&outcome);
-    let outcome = owner.update(contract_id, TWO_CHARACTERS_OF_3_BYTES).await;
-    assert_matches!(
-        &outcome.block,
-        StateTransitionExecutionResult::PaidConsensusError {
-            error: ConsensusError::BasicError(BasicError::InvalidDescriptionLengthError(error)),
-            ..
-        } if *error.data_contract_id() == contract_id
-            && error.description() == TWO_CHARACTERS_OF_3_BYTES
-    );
-    assert_eq!(
-        owner.searchable_descriptions("shortDescription"),
-        ["a described contract"]
-    );
+    for protocol_version in [COUNTING_BYTES, COUNTING_CHARACTERS] {
+        let owner = Owner::at(protocol_version);
+        let (contract_id, _) = assert_registered(&owner, "a described contract").await;
+
+        let outcome = owner
+            .update(contract_id, FORTY_CHARACTERS_OF_160_BYTES)
+            .await;
+        assert_accepted(&outcome);
+        assert_eq!(
+            owner.searchable_descriptions("shortDescription"),
+            [FORTY_CHARACTERS_OF_160_BYTES]
+        );
+    }
 }

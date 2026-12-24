@@ -1028,7 +1028,7 @@ private struct AddViaQRSheet: View {
                 kickDashPaySync(walletManager)
                 dismiss()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = PlatformRefusalText.describe(error)
             }
         }
     }

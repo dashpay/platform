@@ -18,22 +18,26 @@ import SwiftUI
 /// first three are minted at registration time, and Owner keys
 /// belong to masternode tooling.
 ///
-/// The flow runs in three FFI-bridged steps:
-///   1. **Derive** the new keypair at the next free `keyId` slot
-///      via `wallet.deriveIdentityAuthKeyAtSlot(...)` (ECDSA-only
-///      for the moment; BLS still needs Rust derivation work).
-///   2. **Pre-persist** the 32-byte private scalar to the iOS
-///      Keychain so the `KeychainSigner` trampoline can sign the
-///      resulting transition.
+/// The flow runs in three FFI-bridged steps
+/// (`IdentityKeyAddition.prepareKeys` does the first two):
+///   1. **Derive** the key of the chosen type at the next free `keyId`
+///      slot via `wallet.deriveIdentityAuthKeyAtSlot(...)`.
+///   2. **Pre-persist** the private key to the iOS Keychain so the
+///      `KeychainSigner` trampoline can sign the resulting transition.
 ///   3. **Submit** `updateIdentity(addPublicKeys:)` with the new
 ///      `IdentityPubkey` — including its `ContractBounds` for
-///      Encryption / Decryption keys. Rust signs + broadcasts;
-///      the persister callback writes the SwiftData row when the
-///      transition lands on-chain.
+///      Encryption / Decryption keys and the optional expiry and total
+///      budget. Rust checks the key, signs and broadcasts; the persister
+///      callback writes the SwiftData row when the transition lands
+///      on-chain. When Rust reports that nothing was sent, the private
+///      key this attempt stored is removed again.
 ///
-/// Per swift-sdk/CLAUDE.md, all derivation policy lives in
-/// `rs-platform-wallet`; this view only marshals user choices into
-/// FFI calls.
+/// Which key the network takes is Rust's to say (from protocol version
+/// 16 a classical signing key only as a temporary key): the form offers
+/// the key types the wallet derives, shows the bounds Rust reports and
+/// words Rust's refusal. Per swift-sdk/CLAUDE.md, all derivation policy
+/// lives in `rs-platform-wallet`; this view only marshals user choices
+/// into FFI calls.
 struct AddIdentityKeyView: View {
     let identity: PersistentIdentity
 
@@ -49,6 +53,13 @@ struct AddIdentityKeyView: View {
     @Query(sort: \PersistentDataContract.lastAccessedAt, order: .reverse)
     private var allContracts: [PersistentDataContract]
 
+    /// The bounds Rust reports for a temporary classical key.
+    enum BoundsLoad: Equatable {
+        case loading
+        case loaded(ManagedPlatformWallet.TemporaryClassicalKeyBounds)
+        case failed(String)
+    }
+
     @State private var keyType: KeyType = .ecdsaSecp256k1
     @State private var purpose: KeyPurpose = .authentication
     @State private var authSecurityLevel: SecurityLevel = .high
@@ -60,6 +71,11 @@ struct AddIdentityKeyView: View {
     /// to `.singleContract`. A non-empty string maps to
     /// `.singleContractDocumentType`.
     @State private var boundDocumentTypeName: String = ""
+    /// Optional terms: an expiry and a total budget for the new key.
+    @State private var hasExpiry = false
+    @State private var expiry = Date().addingTimeInterval(86_400)
+    @State private var budgetText = ""
+    @State private var boundsLoad: BoundsLoad = .loading
     @State private var isSubmitting = false
     @State private var errorMessage: String?
 
@@ -69,12 +85,10 @@ struct AddIdentityKeyView: View {
         .authentication, .encryption, .decryption, .transfer,
     ]
 
-    /// Pickable key types. ECDSA covers the two variants the FFI
-    /// derives today; BLS is shown so the option's discoverable but
-    /// stays disabled until Rust BLS derivation lands.
-    private static let pickableKeyTypes: [KeyType] = [
-        .ecdsaSecp256k1, .ecdsaHash160, .bls12_381,
-    ]
+    /// Pickable key types: those the wallet derives and signs with
+    /// (`IdentityKeyAddition.offeredKeyTypes`). Not a list of what the
+    /// network accepts; Rust refuses a key it does not take.
+    private static let pickableKeyTypes = IdentityKeyAddition.offeredKeyTypes
 
     /// Security levels offered for Authentication / Encryption /
     /// Decryption keys — Master is excluded by design (only the
@@ -243,8 +257,24 @@ struct AddIdentityKeyView: View {
     }
 
     private var canSubmit: Bool {
-        !isSubmitting && effectiveKeyType != .bls12_381 && !contractBoundsMissing
+        !isSubmitting && !contractBoundsMissing && !budgetTextInvalid
     }
+
+    /// The typed budget as credits; `nil` when the field is empty or not
+    /// an amount.
+    private var totalBudget: UInt64? {
+        KeyLimitsFormatting.credits(fromDash: budgetText)
+    }
+
+    private var budgetTextInvalid: Bool {
+        !budgetText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && totalBudget == nil
+    }
+
+    /// The dates the expiry picker offers: any time from now on. The
+    /// lifetime bound Rust reports is shown next to it, not enforced here:
+    /// it binds temporary classical keys only, and which key that is, Rust
+    /// decides when it checks the update before signing.
+    private var expiryRange: PartialRangeFrom<Date> { Date()... }
 
     var body: some View {
         NavigationStack {
@@ -272,16 +302,7 @@ struct AddIdentityKeyView: View {
                         .foregroundColor(.secondary)
                 }
 
-                if effectiveKeyType == .bls12_381 {
-                    Section {
-                        Label(
-                            "BLS derivation is not yet wired through the FFI for this flow. Pick ECDSA secp256k1 or ECDSA Hash160 to add a key now.",
-                            systemImage: "exclamationmark.triangle.fill"
-                        )
-                        .font(.caption)
-                        .foregroundColor(.orange)
-                    }
-                }
+                termsSection
 
                 Section {
                     Button {
@@ -296,6 +317,7 @@ struct AddIdentityKeyView: View {
                         }
                     }
                     .disabled(!canSubmit)
+                    .accessibilityIdentifier("addIdentityKey.submit")
                 }
 
                 if let errorMessage = errorMessage {
@@ -303,6 +325,7 @@ struct AddIdentityKeyView: View {
                         Text(errorMessage)
                             .font(.caption)
                             .foregroundColor(.red)
+                            .accessibilityIdentifier("addIdentityKey.error")
                     }
                 }
             }
@@ -314,6 +337,7 @@ struct AddIdentityKeyView: View {
                         .disabled(isSubmitting)
                 }
             }
+            .task { await loadBounds() }
             .onChange(of: purpose) { _, newValue in
                 // Reset contract-bounds state if the user toggles
                 // away from Encryption / Decryption — otherwise
@@ -366,6 +390,7 @@ struct AddIdentityKeyView: View {
                     Text(type.name).tag(type)
                 }
             }
+            .accessibilityIdentifier("addIdentityKey.keyType")
         }
     }
 
@@ -451,6 +476,87 @@ struct AddIdentityKeyView: View {
         }
     }
 
+    /// Optional expiry and total budget, with what Rust reports about a
+    /// temporary classical key in the footer.
+    private var termsSection: some View {
+        Section {
+            Toggle("Expires", isOn: $hasExpiry)
+                .accessibilityIdentifier("addIdentityKey.expiresToggle")
+            if hasExpiry {
+                DatePicker(
+                    "Expiry",
+                    selection: $expiry,
+                    in: expiryRange,
+                    displayedComponents: [.date, .hourAndMinute]
+                )
+                .accessibilityIdentifier("addIdentityKey.expiryPicker")
+            }
+            TextField("Total budget (DASH)", text: $budgetText)
+                .keyboardType(.decimalPad)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("addIdentityKey.totalBudget")
+            if budgetTextInvalid {
+                Text("Enter the budget as a DASH amount, or leave it empty.")
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .accessibilityIdentifier("addIdentityKey.totalBudgetError")
+            }
+            boundsErrorRow
+        } header: {
+            Text("Terms (optional)")
+        } footer: {
+            Text(termsFooter)
+                .accessibilityIdentifier("addIdentityKey.termsFooter")
+        }
+    }
+
+    /// Shown when the bounds could not be read; the key can still be
+    /// submitted, and Rust judges it.
+    @ViewBuilder
+    private var boundsErrorRow: some View {
+        if case .failed(let message) = boundsLoad {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Could not read this network's bounds for a temporary key: \(message)")
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .accessibilityIdentifier("addIdentityKey.boundsError")
+                Button("Try again") {
+                    Task { await loadBounds() }
+                }
+                .font(.caption)
+                .accessibilityIdentifier("addIdentityKey.boundsRetry")
+            }
+        }
+    }
+
+    private var termsFooter: String {
+        var text = "From protocol version 16 the network takes a classical signing key only as a "
+            + "temporary key, with an expiry and a total budget. The wallet checks the key before "
+            + "it signs and sends nothing when the network would refuse it."
+        if case .loaded(let bounds) = boundsLoad, let sentence = TemporaryKeyBoundsText.sentence(bounds) {
+            text += " \(sentence) The lifetime counts from the block that adds the key."
+        }
+        return text
+    }
+
+    // MARK: Bounds
+
+    /// Reads the bounds Rust reports for a temporary classical key.
+    @MainActor
+    private func loadBounds() async {
+        guard let walletId = identity.wallet?.walletId,
+              let wallet = walletManager.wallet(for: walletId) else {
+            boundsLoad = .failed("Wallet not loaded in the wallet manager.")
+            return
+        }
+        boundsLoad = .loading
+        do {
+            boundsLoad = .loaded(try await wallet.temporaryClassicalKeyBounds())
+        } catch {
+            boundsLoad = .failed(PlatformRefusalText.describe(error))
+        }
+    }
+
     // MARK: Submit
 
     @MainActor
@@ -464,7 +570,6 @@ struct AddIdentityKeyView: View {
             return
         }
         let network = identity.network
-        let chosenKeyId = nextKeyId
         let chosenSecurityLevel = effectiveSecurityLevel
         // Use the effective (purpose-aware) key type so encryption /
         // decryption submissions always carry ECDSA secp256k1
@@ -489,137 +594,68 @@ struct AddIdentityKeyView: View {
             }
         }()
 
+        let expiresAt: UInt64?
+        if hasExpiry {
+            guard let millis = KeyLimitsFormatting.millis(from: expiry) else {
+                errorMessage = "The expiry is not a date the network can hold."
+                return
+            }
+            expiresAt = millis
+        } else {
+            expiresAt = nil
+        }
+        let spec = IdentityKeyAddition.KeySpec(
+            keyType: chosenKeyType,
+            purpose: purpose,
+            securityLevel: chosenSecurityLevel,
+            contractBounds: contractBounds,
+            totalBudget: totalBudget,
+            expiresAt: expiresAt
+        )
+
         isSubmitting = true
         errorMessage = nil
+        defer { isSubmitting = false }
 
+        // 1–2. Derive the key of the chosen type and store its private
+        //      key in the Keychain, where the `KeychainSigner` trampoline
+        //      finds it when Rust signs the update. The write has to come
+        //      first: a key of a signing type signs the update itself.
+        let prepared: IdentityKeyAddition.Prepared
         do {
-            // 1. Derive the new keypair via the FFI. The library does
-            //    the path build + secp256k1 derive; we get the public
-            //    bytes + the 32-byte private scalar back.
-            let preview = try wallet.deriveIdentityAuthKeyAtSlot(
-                identityIndex: identity.identityIndex,
-                keyId: chosenKeyId,
+            prepared = try IdentityKeyAddition.prepareKeys(
+                specs: [spec],
+                identity: identity,
+                wallet: wallet,
+                walletId: walletId,
                 network: network
             )
+        } catch {
+            errorMessage = PlatformRefusalText.describe(error)
+            return
+        }
 
-            // 2. Verify the derived scalar matches the returned
-            //    public key. Cheap defence against derivation drift
-            //    or bit-rot in the FFI marshalling — mismatched key
-            //    material lands as a key Drive can't sign with, and
-            //    surfaces as a mid-state-transition validation
-            //    failure that's painful to debug after-the-fact.
-            //    Validation goes against the compressed pubkey
-            //    (33 bytes) regardless of `keyType`; the HASH160
-            //    variant just stores a different on-chain payload.
-            guard
-                KeyValidation.validatePrivateKeyForPublicKey(
-                    privateKeyHex: preview.privateKeyData.toHexString(),
-                    publicKeyHex: preview.publicKeyHex,
-                    keyType: .ecdsaSecp256k1,
-                    network: network
-                )
-            else {
-                isSubmitting = false
-                errorMessage =
-                    "Derived key didn't match its public key — refusing to broadcast."
-                return
-            }
-
-            // 3. Pre-persist private bytes to Keychain under the
-            //    wallet-derived `identity_privkey.<path>` scheme so
-            //    the `KeychainSigner` trampoline can find them when
-            //    Rust signs the resulting `updateIdentity` transition.
-            //
-            //    The trampoline looks up the privkey by hex match
-            //    against `metadata.publicKey`, comparing whatever
-            //    bytes Rust ships in via the FFI. For
-            //    `ECDSA_SECP256K1` that's the 33-byte compressed
-            //    pubkey; for `ECDSA_HASH160` it's the 20-byte
-            //    HASH160. So the `metadata.publicKey` we stamp
-            //    here must match the on-chain payload shape, not
-            //    the raw derived pubkey. `publicKeyHash` is always
-            //    the HASH160 hex (kept around for the explorer UI's
-            //    cross-referencing).
-            let pubKeyHashHex =
-                SwiftDashSDK.KeychainManager.computePublicKeyHashHex(preview.publicKeyData)
-            let metadataPublicKeyHex: String =
-                chosenKeyType == .ecdsaHash160 ? pubKeyHashHex : preview.publicKeyHex
-            let metadata = IdentityPrivateKeyMetadata(
-                identityId: identity.identityIdString,
-                keyId: chosenKeyId,
-                walletId: walletId.toHexString(),
-                identityIndex: identity.identityIndex,
-                keyIndex: chosenKeyId,
-                derivationPath: preview.derivationPath,
-                publicKey: metadataPublicKeyHex,
-                publicKeyHash: pubKeyHashHex,
-                keyType: chosenKeyType.rawValue,
-                purpose: purpose.rawValue,
-                securityLevel: chosenSecurityLevel.rawValue
-            )
-            // `storeIdentityPrivateKey` returns nil on Keychain
-            // failure. Earlier revisions ignored the return, so a
-            // failed write would silently broadcast a key whose
-            // matching scalar wasn't actually persisted — the
-            // signer trampoline would then fail to sign anything
-            // for the new key. Treat the nil return as fatal.
-            guard
-                KeychainManager.shared.storeIdentityPrivateKey(
-                    preview.privateKeyData,
-                    derivationPath: preview.derivationPath,
-                    metadata: metadata
-                ) != nil
-            else {
-                isSubmitting = false
-                errorMessage =
-                    "Could not persist new key to the iOS Keychain — aborted before broadcast."
-                return
-            }
-
-            // 4. Submit `updateIdentity(addPublicKeys:)`. Rust signs
-            //    via the trampoline and broadcasts; the persister
-            //    callback writes the matching `PersistentPublicKey`
-            //    row when the transition lands on-chain.
-            //
-            //    For `ECDSA_HASH160` the on-chain payload is the
-            //    20-byte HASH160 of the compressed pubkey — not
-            //    the pubkey itself. Compute it here so the FFI row
-            //    matches the selected key type's expected byte
-            //    length.
-            let pubkeyBytesForFFI: Data
-            if chosenKeyType == .ecdsaHash160 {
-                guard let hashBytes = Data(hexString: pubKeyHashHex), hashBytes.count == 20 else {
-                    isSubmitting = false
-                    errorMessage =
-                        "Could not compute HASH160 of derived pubkey — aborted before broadcast."
-                    return
-                }
-                pubkeyBytesForFFI = hashBytes
-            } else {
-                pubkeyBytesForFFI = preview.publicKeyData
-            }
-
-            let newKey = ManagedPlatformWallet.IdentityPubkey(
-                keyId: chosenKeyId,
-                keyType: chosenKeyType,
-                purpose: purpose,
-                securityLevel: chosenSecurityLevel,
-                pubkeyBytes: pubkeyBytesForFFI,
-                contractBounds: contractBounds
-            )
-            let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+        // 3. Submit `updateIdentity(addPublicKeys:)`. Rust checks the key
+        //    before signing, signs via the trampoline and broadcasts; the
+        //    persister callback writes the matching `PersistentPublicKey`
+        //    row when the transition lands on-chain.
+        do {
+            let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
             try await wallet.updateIdentity(
                 identityId: identity.identityId,
-                addPublicKeys: [newKey],
+                addPublicKeys: prepared.rows,
                 signer: signer
             )
             _ = signer  // keepalive: see KeychainSigner lifetime contract.
-
-            isSubmitting = false
             dismiss()
         } catch {
-            isSubmitting = false
-            errorMessage = error.localizedDescription
+            // Nothing sent: the key is not on the identity, so the private
+            // key this attempt stored goes. After any other failure the
+            // key may be on the identity and its private key stays.
+            if PlatformRefusalText.sentNothing(error) {
+                IdentityKeyAddition.discard(prepared.stored)
+            }
+            errorMessage = PlatformRefusalText.describe(error)
         }
     }
 }

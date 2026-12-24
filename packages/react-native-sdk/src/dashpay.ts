@@ -292,7 +292,8 @@ export interface ClaimInvitationArgs {
   uri: string;
   /**
    * The wallet's identity slot the new identity takes, the slot `keys` were
-   * derived at; pass an unused one. A hardened derivation index: Rust refuses
+   * derived at: the `identityIndex` of `provisionNewIdentity`, or an unused
+   * one of the caller's. A hardened derivation index: Rust refuses
    * 2^31 or more, and Android refuses it first as a `bridge` error (the
    * Kotlin SDK takes a non-negative `Int`).
    */
@@ -774,7 +775,11 @@ export function invitations(managerId: ManagerId, walletId: WalletId): Promise<S
  * `sendContactRequest`.
  *
  * This call neither derives nor stores keys; preparing them is the caller's
- * step, as both SDKs' claim calls require, with the identities calls:
+ * step, as both SDKs' claim calls require. One identities call does it:
+ * `provisionNewIdentity(managerId, walletId, { withClassicalDashPayKeys: true })`,
+ * whose `identityIndex` and `keys` are passed unchanged; the wallet picks and
+ * holds the slot and adds the classical DashPay pair where the network takes
+ * it. The lower-level path, for a custom key set at a slot of the caller's:
  * - The new identity's own keys, as Rust decides them for the network's
  *   protocol version, each private key stored where the manager's signer
  *   reads it: `prepareNewIdentityKeys(managerId, walletId, identityIndex)`,

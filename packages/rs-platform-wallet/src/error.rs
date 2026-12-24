@@ -571,7 +571,7 @@ pub enum PlatformWalletError {
     #[error("asset lock fee {fee_duffs} duffs is above the approved {max_fee_duffs} duffs")]
     AssetLockFeeAboveCeiling { fee_duffs: u64, max_fee_duffs: u64 },
 
-    /// A transfer or withdrawal from Platform addresses given a fee limit would keep
+    /// A transfer, withdrawal or shield from Platform addresses given a fee limit would keep
     /// `fee_credits` for its fee, above the `max_fee_credits` the caller agreed to. Nothing was
     /// signed or sent. A host shows `fee_credits` to the user and sends again with it as the
     /// limit once they accept it.

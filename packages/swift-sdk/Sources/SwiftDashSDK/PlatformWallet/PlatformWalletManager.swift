@@ -921,6 +921,11 @@ public class PlatformWalletManager: ObservableObject {
     /// contract as [`nativeTeardownCalls`].
     internal var nativeRemoveWalletCall: RemoveWalletCall = platform_wallet_manager_remove_wallet
 
+    /// Test seam for the native call [`lockWallet`] drops the key exchange
+    /// wrapping key with; same contract as [`nativeTeardownCalls`].
+    internal var nativeForgetKeyExchangeWrappingKeyCall: (Handle) -> PlatformWalletFFIResult =
+        platform_wallet_forget_key_exchange_wrapping_key
+
     /// The Keychain [`deleteWallet`] sweeps the wallet's identity keys from.
     /// Production keeps `KeychainManager.shared`, which the key persister and
     /// `KeychainSigner` use; tests give it a Keychain of their own.
@@ -930,6 +935,12 @@ public class PlatformWalletManager: ObservableObject {
     /// and metadata from. Production keeps the app's (`WalletStorage()`);
     /// tests give it a Keychain service of their own.
     internal var walletDeletionStorage = WalletStorage()
+
+    /// The storage [`deleteWallet`] deletes the wallet's key exchange
+    /// wrapping key from. Production keeps the Keychain one a
+    /// `KeyExchangeSecretStore` uses by default; tests give it a Keychain
+    /// service of their own.
+    internal var walletDeletionWrappingKeyStorage = KeychainKeyExchangeWrappingKeyStorage()
 
     /// Test seam for the native check behind [`unlockWallet(_:mnemonic:)`];
     /// same contract as [`nativeTeardownCalls`].
@@ -1422,6 +1433,11 @@ public class PlatformWalletManager: ObservableObject {
         let manager = PlatformWalletManager()
         try! manager.configureForTesting(handle: handle, calls: calls, persistenceHandler: persistenceHandler)
         return manager
+    }
+
+    /// Test-only: show `wallet` as loaded without a native load.
+    func setWalletForTesting(_ wallet: ManagedPlatformWallet) {
+        wallets[wallet.walletId] = wallet
     }
 
     /// Test-only: drop every loaded wallet without going through
@@ -2862,10 +2878,19 @@ public class PlatformWalletManager: ObservableObject {
     /// copy. The held phrase is per process and wallet id, so this locks the
     /// wallet for every manager that has loaded it.
     ///
+    /// The key exchange wrapping key Rust holds for a wallet this manager has
+    /// loaded is dropped too, so the next key exchange sync or send asks the
+    /// secure store for it again. A wallet this manager has not loaded holds
+    /// none here.
+    ///
     /// - Returns: whether a mnemonic was held.
     @discardableResult
     public func lockWallet(walletId: Data) -> Bool {
-        heldMnemonicStorage.forgetHeldMnemonic(for: walletId)
+        if let wallet = wallets[walletId] {
+            // Fails only for a handle Rust no longer knows, which holds no key.
+            _ = nativeForgetKeyExchangeWrappingKeyCall(wallet.handle)
+        }
+        return heldMnemonicStorage.forgetHeldMnemonic(for: walletId)
     }
 
     /// Forgets the held mnemonic of every wallet this manager has loaded, as
@@ -3296,6 +3321,10 @@ public class PlatformWalletManager: ObservableObject {
 
     /// Fully wipe a wallet's Rust, SwiftData, and Keychain footprint.
     ///
+    /// The Keychain footprint includes the key exchange wrapping key that
+    /// `KeychainKeyExchangeWrappingKeyStorage` keeps. One a host keeps in a
+    /// `KeyExchangeWrappingKeyStorage` of its own is the host's to delete.
+    ///
     /// Requires the manager to have been `configure`d with a
     /// `ModelContainer` — the per-identity Keychain sweep needs the
     /// wallet's identity ids, which only the persistence handler can
@@ -3305,8 +3334,9 @@ public class PlatformWalletManager: ObservableObject {
     /// The wallet is removed in Rust before the Keychain is swept, so no
     /// new identity key of this wallet lands in the Keychain after the
     /// sweep: the removal waits for a key-storing loop
-    /// (`ManagedPlatformWallet.prePersistIdentityKeysForRegistration`) that
-    /// already started, and one that starts after it stores nothing.
+    /// (`ManagedPlatformWallet.prePersistIdentityKeysForRegistration`,
+    /// `provisionNewIdentity`) that already started, and one that starts
+    /// after it stores nothing.
     ///
     /// A stored wallet this manager cannot show is its own network's is
     /// refused before anything is deleted: a wallet id belongs to one
@@ -3436,6 +3466,10 @@ public class PlatformWalletManager: ObservableObject {
             try keychain.deleteAllKeychainItems(forIdentityId: identityId)
         }
         try keychain.deleteAllIdentityPrivateKeys(forWalletId: walletId)
+        // The key exchange wrapping key the default `KeyExchangeSecretStore`
+        // keeps for this wallet. A host that gave the store a storage of its
+        // own deletes the key there itself.
+        try walletDeletionWrappingKeyStorage.deleteWrappingKey(walletId: walletId)
 
         try persistenceHandler.deleteWalletData(walletId: walletId)
 

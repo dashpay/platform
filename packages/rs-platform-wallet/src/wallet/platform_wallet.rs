@@ -54,6 +54,8 @@ use super::persister::PrivatePaymentRestoreRetry;
 use super::persister::WalletPersister;
 #[cfg(feature = "shielded")]
 use super::platform_addresses::merge_platform_payment_candidate_addresses;
+#[cfg(feature = "shielded")]
+use super::platform_addresses::refuse_fee_above_limit;
 use super::platform_addresses::PlatformAddressWallet;
 #[cfg(feature = "shielded")]
 use super::platform_addresses::DEFAULT_P2PQKH_KEY_TYPE;
@@ -249,6 +251,8 @@ impl ShieldSizeBudget {
 #[derive(Debug, Clone)]
 struct ShieldedShieldInputPlan {
     preflight: ShieldedShieldPreflight,
+    /// The protocol version the reserve was worked out at, which the shield is built at.
+    platform_version: &'static PlatformVersion,
     usable_candidates: Vec<(PlatformAddress, Credits)>,
     min_input_amount: Credits,
 }
@@ -328,7 +332,7 @@ fn checked_credit_sum<'a>(
 #[cfg(all(test, feature = "shielded"))]
 fn plan_shield_inputs(
     candidates: Vec<(PlatformAddress, Credits)>,
-    platform_version: &PlatformVersion,
+    platform_version: &'static PlatformVersion,
 ) -> Result<ShieldedShieldInputPlan, PlatformWalletError> {
     plan_shield_inputs_of_key_types(candidates, &BTreeMap::new(), platform_version)
 }
@@ -339,7 +343,7 @@ fn plan_shield_inputs(
 fn plan_shield_inputs_of_key_types(
     mut candidates: Vec<(PlatformAddress, Credits)>,
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
-    platform_version: &PlatformVersion,
+    platform_version: &'static PlatformVersion,
 ) -> Result<ShieldedShieldInputPlan, PlatformWalletError> {
     candidates.sort_by_key(|(address, _)| *address);
     let limits = &platform_version.dpp.state_transitions;
@@ -447,6 +451,7 @@ fn plan_shield_inputs_of_key_types(
             max_shieldable_credits,
             reason,
         },
+        platform_version,
         usable_candidates,
         min_input_amount,
     })
@@ -1162,8 +1167,43 @@ impl PlatformWallet {
     /// Register a new identity funded by platform-address balances, then
     /// reconcile the spent funding addresses' local balances and nonces
     /// from the proof-attested post-spend `AddressInfos`.
+    ///
+    /// A failure with nothing sent, the automatic input selection's
+    /// included, ends the hold a provisioning keeps on `identity_index`
+    /// ([`IdentityWallet::provision_new_identity_keys`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn register_from_addresses<IS, AS>(
+        &self,
+        identity: &Identity,
+        inputs: IdentityFundingInputs,
+        output: Option<(PlatformAddress, Credits)>,
+        identity_index: u32,
+        identity_signer: &IS,
+        input_address_signer: &AS,
+        settings: Option<PutSettings>,
+    ) -> WalletResult<Identity>
+    where
+        IS: Signer<IdentityPublicKey>,
+        AS: Signer<PlatformAddress> + Send + Sync,
+    {
+        let registered = self
+            .register_from_addresses_at_slot(
+                identity,
+                inputs,
+                output,
+                identity_index,
+                identity_signer,
+                input_address_signer,
+                settings,
+            )
+            .await;
+        self.identity()
+            .settle_identity_slot(identity_index, &registered);
+        registered
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn register_from_addresses_at_slot<IS, AS>(
         &self,
         identity: &Identity,
         inputs: IdentityFundingInputs,

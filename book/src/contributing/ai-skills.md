@@ -17,6 +17,7 @@ one goes through review like any other change.
 
 | Skill | What it does | Use it when |
 | --- | --- | --- |
+| `dash-qa` | Inspects on-chain QA coverage, claims tests for a build, records verified runs and manages the test catalog. | Finding untested rows, coordinating device passes or recording results on the QA contract. |
 | `emulator-control` | Drives and inspects KotlinExampleApp on a booted Android emulator: taps, typing, screenshots, the view tree, funding, full identity and DashPay flows against testnet. | Reproducing a KotlinExampleApp bug, or checking an SDK change end to end on Android. |
 | `layer-ownership` | Places a change in the right repository, crate and module, following the [coding conventions](coding-conventions.md). Flags business logic in bindings, duplicated validation and implementation details that leak to API clients. | Planning or writing code, and reviewing a pull request for where its code lives. |
 | `pr-description` | Writes the pull request title and description for the current branch from the project's template, opening with the basic explanation. | Opening a pull request. |

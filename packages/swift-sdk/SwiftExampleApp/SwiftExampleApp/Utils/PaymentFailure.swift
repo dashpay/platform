@@ -94,7 +94,9 @@ struct PaymentFailure: Equatable {
     }
 
     let recovery: Recovery
-    /// The error's own description, shown after the class's text.
+    /// The error's wording (`PlatformRefusalText.detail(for:)`: plain words
+    /// for a typed refusal, else its own description), shown after the
+    /// class's text.
     let detail: String
     /// Whether the operation that failed created an invitation, so a held
     /// lock is the invitation's voucher: its funds come back through the
@@ -105,7 +107,7 @@ struct PaymentFailure: Equatable {
     init(_ error: Error, invitationVoucher: Bool = false) {
         self.init(
             payment: Self.paymentClass(of: error),
-            detail: error.localizedDescription,
+            detail: PlatformRefusalText.detail(for: error),
             invitationVoucher: invitationVoucher
         )
     }

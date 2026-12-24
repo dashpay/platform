@@ -435,6 +435,17 @@ pub(crate) fn exchange_document_types(
     )])
 }
 
+/// The one order of an identity's kept exchanges, newest first: by the block that appended the
+/// entry, then its position and bucket. The exchange a document is keyed by
+/// (`IdentityWallet::find_key_exchange`) and the list a host is shown
+/// (`IdentityWallet::kept_key_exchanges`) both sort by it.
+fn newest_first(
+    exchange: &impl std::borrow::Borrow<StoredKeyExchange>,
+) -> std::cmp::Reverse<(u64, u64, u8)> {
+    let exchange = exchange.borrow();
+    std::cmp::Reverse((exchange.block_height, exchange.position, exchange.bucket))
+}
+
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// Reads the key exchange buckets of this wallet's identities and keeps the exchanges
     /// written to them or by them ([`KeyExchangeBook`](crate::wallet::identity::KeyExchangeBook)):
@@ -1155,9 +1166,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .values()
             .filter(|exchange| exchange.counterparty(owner_id) == counterparty_id)
             .collect();
-        candidates.sort_by_key(|exchange| {
-            std::cmp::Reverse((exchange.block_height, exchange.position, exchange.bucket))
-        });
+        candidates.sort_by_key(newest_first);
         Ok(candidates
             .into_iter()
             .find(|exchange| {
@@ -1169,6 +1178,29 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 key_exchange_recipient_key(recipient, exchange.recipient_key_id, at_ms).is_ok()
             })
             .cloned())
+    }
+
+    /// Every exchange `owner_id` keeps, as its book has them now, newest first (by the block
+    /// that appended it, then its position and bucket): what a host lists. Whether one still
+    /// takes new documents is [`Self::find_key_exchange`]'s to say, which reads the counterparty.
+    /// [`PlatformWalletError::IdentityNotFound`] when the wallet does not hold `owner_id`.
+    pub async fn kept_key_exchanges(
+        &self,
+        owner_id: &Identifier,
+    ) -> Result<Vec<StoredKeyExchange>, PlatformWalletError> {
+        let info = self.core.ledger().read().await?;
+        let owner = info
+            .identity_manager
+            .wallet_identity(&self.core.wallet_id, owner_id)
+            .ok_or(PlatformWalletError::IdentityNotFound(*owner_id))?;
+        let mut kept: Vec<StoredKeyExchange> = owner
+            .key_exchanges()
+            .exchanges()
+            .values()
+            .cloned()
+            .collect();
+        kept.sort_by_key(newest_first);
+        Ok(kept)
     }
 
     /// The secret of `exchange`, one `owner_id` keeps, unwrapped with the wallet's wrapping key.

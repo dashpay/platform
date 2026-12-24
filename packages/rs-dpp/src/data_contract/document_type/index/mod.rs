@@ -1574,6 +1574,21 @@ impl Index {
             (None, None) => None,
         }
     }
+
+    /// The first property named a second time, comparing whole paths exactly.
+    /// An index has at most ten properties, so the scan needs no allocation.
+    pub fn repeated_property(&self) -> Option<&str> {
+        for (position, property) in self.properties.iter().enumerate() {
+            if self.properties[..position]
+                .iter()
+                .any(|earlier| earlier.name == property.name)
+            {
+                return Some(&property.name);
+            }
+        }
+        None
+    }
+
     /// The field names of the index
     pub fn property_names(&self) -> Vec<String> {
         self.properties
@@ -5127,6 +5142,20 @@ mod tests {
     // -----------------------------------------------------------------------
     // Index::property_names() tests
     // -----------------------------------------------------------------------
+
+    #[test]
+    fn should_compare_whole_paths_when_checking_index_shape() {
+        let mut index = make_index(
+            "byCity",
+            vec![("billing.city", true), ("shipping.city", true)],
+            false,
+        );
+        assert_eq!(index.repeated_property(), None);
+        index
+            .properties
+            .push(make_index_property("billing.city", true));
+        assert_eq!(index.repeated_property(), Some("billing.city"));
+    }
 
     #[test]
     fn test_property_names() {

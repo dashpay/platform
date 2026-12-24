@@ -315,7 +315,7 @@ struct FundFromAssetLockPlatformAddressView: View {
         } footer: {
             switch ownRecipient {
             case .postQuantum:
-                Text("The wallet's next unused post-quantum address on the selected platform account. From protocol version 16 only post-quantum addresses can be credited. This app cannot spend from them yet: see Post-Quantum Addresses for the balance.")
+                Text("The wallet's next unused post-quantum address on the selected platform account. From protocol version 16 only post-quantum addresses can be credited. Transfer, Withdraw, Send, identity registration and top-up, and shielding spend from them; see Post-Quantum Addresses for the balance.")
             case .classical:
                 Text("Defaults to the lowest-index unused address on the selected platform account.")
             case .asking, .unavailable:
