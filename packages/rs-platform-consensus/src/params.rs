@@ -20,7 +20,7 @@ const WITNESS_VERSION: i32 = 3;
 /// The consensus version whose quorums release seeds of their blocks.
 const BLOCK_SEED_VERSION: i32 = 4;
 /// The latest consensus version of this engine.
-const LATEST_VERSION: i32 = WITNESS_VERSION;
+const LATEST_VERSION: i32 = BLOCK_SEED_VERSION;
 /// What a block and its witnesses may take together, so that a message can hold both.
 const MAX_BLOCK_AND_WITNESSES: i64 = MAX_BLOCK_SIZE - (1 << 20);
 /// What the hash of all parameters starts with, which no hash of the older subset does.
