@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-set -e
+set -eo pipefail
 
 SCRIPT_PATH=$(realpath "$0")
 SCRIPT_DIRECTORY_PATH=$(dirname "$SCRIPT_PATH")
@@ -8,7 +8,7 @@ PROJECT_ROOT_PATH=$(dirname "$SCRIPT_DIRECTORY_PATH")
 PACKAGES_PATH="$PROJECT_ROOT_PATH/packages"
 LOGS_PATH="$PROJECT_ROOT_PATH/logs"
 
-CONFIG=local_seed
+CONFIG=$("${SCRIPT_DIRECTORY_PATH}/get_local_seed.sh")
 DAPI_PATH="${PACKAGES_PATH}"/dapi
 DRIVE_PATH="${PACKAGES_PATH}"/rs-drive-abci
 SDK_PATH="${PACKAGES_PATH}"/js-dash-sdk
@@ -23,7 +23,7 @@ WALLET_LIB_PATH="${PACKAGES_PATH}"/wallet-lib
 #   get_config core.rpc.port
 function get_config() {
     # We use `jq` because it's much faster than `yarn dashmate config get`
-    jq ".configs.${CONFIG}.$1" <"${HOME}"/.dashmate/config.json
+    jq ".configs.${CONFIG}.$1" <"${DASHMATE_HOME_DIR:-$HOME/.dashmate}/config.json"
 }
 
 touch "${LOGS_PATH}"/mint.log
@@ -32,8 +32,8 @@ touch "${LOGS_PATH}"/mint.log
 cp "${DAPI_PATH}"/.env.example "${DAPI_PATH}"/.env
 
 # JS-SDK:
-FAUCET_ADDRESS=$(grep -m 1 "Address:" "${LOGS_PATH}"/mint.log | awk '{printf $3}')
-FAUCET_PRIVATE_KEY=$(grep -m 1 "Private key:" "${LOGS_PATH}"/mint.log | awk '{printf $4}')
+FAUCET_ADDRESS=$(grep -m 1 "Address:" "${LOGS_PATH}"/mint.log | awk '{printf $3}' || true)
+FAUCET_PRIVATE_KEY=$(grep -m 1 "Private key:" "${LOGS_PATH}"/mint.log | awk '{printf $4}' || true)
 
 SDK_ENV_FILE_PATH=${SDK_PATH}/.env
 rm -f "${SDK_ENV_FILE_PATH}"

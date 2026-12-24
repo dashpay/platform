@@ -53,6 +53,8 @@ describe('migrateConfigFileFactory', () => {
         whitelist.splice(whitelist.indexOf(method), 1);
       };
 
+      if (semver.lt(release, '5.2.0-dev.10')) delete options.core.local;
+
       if (semver.lt(release, '5.2.0-dev.8')) {
         options.platform.drive.tenderdash.docker.image = 'dashpay/tenderdash:2.0';
       }
@@ -120,6 +122,15 @@ describe('migrateConfigFileFactory', () => {
   //
   // 3.0.0 is where the provider config was introduced, so it is the oldest
   // format a stored address can have come from.
+  it('should add local defaults without changing an existing instant lock quorum', () => {
+    const raw = getConfigFileDataWrittenBy('5.2.0-dev.9', null);
+    const quorum = { llmqType: 103, dkgInterval: 24, activeSigners: 2, rotation: true };
+    raw.configs.local.platform.drive.abci.instantLock.quorum = { ...quorum };
+    const { local } = migrateConfigFile(raw, '5.2.0-dev.9', '5.2.0-dev.10').configs;
+    expect(local.core.local).to.deep.equal(createConfigFile().getConfig('local').get('core.local'));
+    expect(local.platform.drive.abci.instantLock.quorum).to.deep.equal(quorum);
+  });
+
   it('should carry a configured contact address through every migration', async () => {
     const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
 

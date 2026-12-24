@@ -16,6 +16,8 @@ import { loadImageLock } from '../update/images/lock.js';
 import { resolveServiceImages, splitReference } from '../update/images/resolve.js';
 import pullMutableImagesFactory from '../update/images/pullMutableImagesFactory.js';
 
+import detectSingleNodeQuorumSupport from '../core/quorum/detectSingleNodeQuorumSupport.js';
+import assertLocalCoreCompatible from '../core/assertLocalCoreCompatible.js';
 import { PACKAGE_ROOT_DIR } from '../constants.js';
 import withAbort from '../util/withAbort.js';
 import inspectDockerImage, { imageUnavailableReason } from './inspectDockerImage.js';
@@ -85,6 +87,8 @@ export default class DockerCompose {
    */
   #dockerPull;
 
+  #configFileRepository;
+
   /**
    * @param {Docker} docker
    * @param {StartedContainers} startedContainers
@@ -92,14 +96,44 @@ export default class DockerCompose {
    * @param {generateEnvs} generateEnvs
    * @param {getServiceList} getServiceList
    * @param {dockerPull} dockerPull
+   * @param {ConfigFileJsonRepository} configFileRepository
    */
-  constructor(docker, startedContainers, homeDir, generateEnvs, getServiceList, dockerPull) {
+  constructor(docker, startedContainers, homeDir, generateEnvs, getServiceList, dockerPull, configFileRepository) {
+    this.#configFileRepository = configFileRepository;
     this.#docker = docker;
     this.#startedContainers = startedContainers;
     this.#homeDir = homeDir;
     this.#generateEnvs = generateEnvs;
     this.#getServiceList = getServiceList;
     this.#dockerPull = dockerPull;
+  }
+
+  async probeLocalCore(pin) {
+    return detectSingleNodeQuorumSupport(pin);
+  }
+
+  async guardLocalCore(config, pins, { reset = false } = {}) {
+    if (!pins.core) { return; }
+    const chain = config.options?.core?.local?.chain;
+    if (!chain?.profile || (!reset && (!chain.imageId || chain.imageId === pins.core.imageId))) { return; }
+    const image = { ...await this.probeLocalCore(pins.core), imageId: pins.core.imageId };
+    // A soft reset replaces the data but retains the quorum profile. Check
+    // support before removing anything, then record the image at setup.
+    assertLocalCoreCompatible(chain, image, { reset });
+    if (reset) { return; }
+
+    // Start and mint do not hold a command-wide config lock. Only update the
+    // chain we checked, leaving concurrent edits to other options intact.
+    const record = { ...image, profile: chain.profile };
+    this.#configFileRepository.update((file) => {
+      const node = file.getConfig(config.getName());
+      const current = node.get('core.local.chain');
+      if (current.profile !== chain.profile || current.imageId !== chain.imageId) {
+        throw new Error('Local chain changed while checking the Core image. Retry the command.');
+      }
+      node.set('core.local.chain', record);
+    });
+    config.set('core.local.chain', record);
   }
 
   /**
@@ -109,9 +143,10 @@ export default class DockerCompose {
    * @param {string} serviceName
    * @param {array} [command]
    * @param {array} [options]
+   * @param {string} [expectedImageId] - the image probed before local setup
    * @return {Promise<Container>}
    */
-  async runService(config, serviceName, command = [], options = []) {
+  async runService(config, serviceName, command = [], options = [], expectedImageId = undefined) {
     await this.throwErrorIfNotInstalled();
 
     if (await this.isServiceRunning(config, serviceName)) {
@@ -119,6 +154,10 @@ export default class DockerCompose {
     }
 
     const { pins } = await this.prepareImages(config, { serviceNames: [serviceName] });
+    if (expectedImageId && expectedImageId !== pins[serviceName].imageId) {
+      throw new Error('The prepared image changed during local chain setup');
+    }
+    await this.guardLocalCore(config, pins);
     let containerName;
 
     try {
@@ -232,8 +271,9 @@ export default class DockerCompose {
   async up(config, options) {
     await this.throwErrorIfNotInstalled();
 
+    const { pins } = options?.pins ? options : await this.prepareImages(config, options);
+    await this.guardLocalCore(config, pins);
     try {
-      const { pins } = options?.pins ? options : await this.prepareImages(config, options);
       await this.#removeDisabledTor(config, options);
       await dockerCompose.upAll({
         ...this.#createOptions(config, { ...options, pins }),

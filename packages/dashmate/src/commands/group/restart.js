@@ -88,15 +88,20 @@ export default class GroupRestartCommand extends GroupBaseCommand {
               // Every node's images must be fetched before the first node is
               // stopped, otherwise a failed pull leaves the group stopped
               title: 'Pull missing images',
-              task: (ctx, task) => {
+              task: async (ctx, task) => {
                 ctx.imagePins = new Map();
-                return dockerCompose.pullMissingImages(configGroup, {
-                prepared: ctx.imagePins,
-                onProgress: (message) => {
-                  // eslint-disable-next-line no-param-reassign
-                  task.output = message;
-                },
-              });
+                await dockerCompose.pullMissingImages(configGroup, {
+                  prepared: ctx.imagePins,
+                  onProgress: (message) => {
+                    // eslint-disable-next-line no-param-reassign
+                    task.output = message;
+                  },
+                });
+                for (const config of configGroup) {
+                  if (config.get('core.local.chain.imageId')) {
+                    await dockerCompose.guardLocalCore(config, ctx.imagePins.get(config.getName()));
+                  }
+                }
               },
             },
             {

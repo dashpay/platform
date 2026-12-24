@@ -1,0 +1,45 @@
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+
+class LocalNetworkScripts(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        for name in ('logs', 'scripts', 'bin', '.dashmate', 'packages/dapi',
+                     'packages/rs-drive-abci', 'packages/js-dash-sdk',
+                     'packages/wallet-lib', 'packages/rs-sdk/tests'):
+            (self.root / name).mkdir(parents=True)
+        for name in ('configure_dotenv.sh', 'configure_test_suite.sh', 'get_local_seed.sh'):
+            shutil.copy(Path(__file__).parents[1] / name, self.root / 'scripts')
+        (self.root / 'packages/dapi/.env.example').touch()
+        (self.root / 'packages/rs-drive-abci/.env.local').touch()
+        miner = {'group': 'local', 'core': {'miner': {'enable': True}}}
+        (self.root / '.dashmate/config.json').write_text(json.dumps({'configs': {'local_1': miner}}))
+        yarn = self.root / 'bin/yarn'
+        yarn.write_text('#!/bin/sh\nexit "${MINT_STATUS:-0}"\n')
+        yarn.chmod(0o755)
+
+    def run_script(self, script, mint_status=0):
+        env = dict(os.environ, HOME=str(self.root / 'home'), DASHMATE_HOME_DIR=str(self.root / '.dashmate'),
+                   PATH=f"{self.root}/bin:{os.environ['PATH']}", MINT_STATUS=str(mint_status))
+        return subprocess.run(['bash', f'scripts/{script}.sh'], env=env, cwd=self.root,
+                              text=True, capture_output=True)
+
+    def test_should_allow_an_empty_mint_log_when_configuring_dotenv(self):
+        result = self.run_script('configure_dotenv')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('FAUCET_ADDRESS=\n', (self.root / 'packages/js-dash-sdk/.env').read_text())
+
+    def test_should_report_missing_labels_and_propagate_failed_mints(self):
+        (self.root / 'logs/setup.log').touch()
+        result = self.run_script('configure_test_suite')
+        self.assertIn('Internal error', result.stdout)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.run_script('configure_test_suite', mint_status=17).returncode, 17)

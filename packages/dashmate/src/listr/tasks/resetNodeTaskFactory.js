@@ -409,6 +409,11 @@ export default function resetNodeTaskFactory(
    *  isHardReset, removeConfig
    */
   function assertNodeCanBeReset(config, ctx) {
+    if (config.options?.core?.local?.chain?.profile && ctx.isHardReset
+      && (ctx.keepData || ctx.isPlatformOnlyReset)) {
+      throw new Error('A single-node hard reset cannot keep the Core chain. Omit --hard with --keep-data or --platform.');
+    }
+
     // A hard Platform reset restores the Platform options from the defaults
     // of the config's preset or group. Without them there is nothing to
     // restore, so refuse before any service is touched rather than fall
@@ -589,7 +594,11 @@ export default function resetNodeTaskFactory(
             removeVolumes: !ctx.keepData,
           };
 
-          return dockerCompose.down(config, options);
+          await dockerCompose.down(config, options);
+          const chain = config.options?.core?.local?.chain;
+          if (chain?.profile && !ctx.keepData && !ctx.isHardReset) {
+            config.set('core.local.chain', { profile: chain.profile, coreVersion: null, imageId: null });
+          }
         },
       },
       {
