@@ -15,6 +15,11 @@ pub(in crate::execution) mod non_transferable_token_cost;
 #[cfg(test)]
 pub(in crate::execution) mod contract_structure_test_harness;
 
+/// The length a contract's description may have at create and at update, through `check_tx` and
+/// block processing.
+#[cfg(test)]
+mod description_measure_tests;
+
 /// Contract transitions carrying typed definitions (protocol version 16) through `check_tx` and
 /// block processing.
 #[cfg(test)]

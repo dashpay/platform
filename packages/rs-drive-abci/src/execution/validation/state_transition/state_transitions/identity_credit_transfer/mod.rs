@@ -75,7 +75,7 @@ impl StateTransitionBasicStructureValidationV0 for IdentityCreditTransferTransit
         {
             Some(0) => {
                 // There is nothing expensive here
-                self.validate_basic_structure_v0()
+                self.validate_basic_structure_v0(platform_version)
             }
             Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "identity credit transfer transition: validate_basic_structure".to_string(),

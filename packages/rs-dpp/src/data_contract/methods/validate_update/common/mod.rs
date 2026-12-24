@@ -6,17 +6,13 @@
 //! short-circuit on the first invalid result, so extraction preserves the
 //! original early-return semantics exactly.
 
-use std::collections::HashSet;
-
 use crate::block::block_info::BlockInfo;
 use crate::consensus::state::state_error::StateError;
 use crate::consensus::state::token::PreProgrammedDistributionTimestampInPastError;
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 
 use crate::consensus::basic::data_contract::{
-    DuplicateKeywordsError, IncompatibleDataContractSchemaError, InvalidDataContractVersionError,
-    InvalidDescriptionLengthError, InvalidKeywordCharacterError, InvalidKeywordLengthError,
-    TooManyKeywordsError,
+    IncompatibleDataContractSchemaError, InvalidDataContractVersionError,
 };
 use crate::consensus::state::data_contract::data_contract_update_action_not_allowed_error::DataContractUpdateActionNotAllowedError;
 use crate::consensus::state::data_contract::data_contract_update_permission_error::DataContractUpdatePermissionError;
@@ -26,6 +22,7 @@ use crate::data_contract::associated_token::token_configuration::accessors::v0::
 use crate::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Getters;
 use crate::data_contract::associated_token::token_pre_programmed_distribution::accessors::v0::TokenPreProgrammedDistributionV0Methods;
 use crate::data_contract::document_type::schema::validate_schema_compatibility;
+use crate::data_contract::methods::validate_description::DescriptionLengthMeasure;
 use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::DataContract;
 use crate::validation::SimpleConsensusValidationResult;
@@ -319,75 +316,52 @@ impl DataContract {
         SimpleConsensusValidationResult::new()
     }
 
-    /// Changed keywords must number at most 50, each between 3 and 50
-    /// visible characters, all unique.
+    /// Changed keywords must follow the rule contract create holds a new contract's to
+    /// ([`DataContract::validate_keywords`]).
     pub(super) fn validate_update_keywords(
         &self,
         new_data_contract: &DataContract,
+        platform_version: &PlatformVersion,
     ) -> SimpleConsensusValidationResult {
-        if self.keywords() != new_data_contract.keywords() {
-            // Validate there are no more than 50 contract keywords
-            if new_data_contract.keywords().len() > 50 {
-                return SimpleConsensusValidationResult::new_with_error(
-                    TooManyKeywordsError::new(self.id(), new_data_contract.keywords().len() as u8)
-                        .into(),
-                );
-            }
-
-            // Validate the keywords are all unique and between 3 and 50 characters
-            let mut seen_keywords = HashSet::new();
-            for keyword in new_data_contract.keywords() {
-                // First check keyword length
-                if keyword.len() < 3 || keyword.len() > 50 {
-                    return SimpleConsensusValidationResult::new_with_error(
-                        InvalidKeywordLengthError::new(self.id(), keyword.to_string()).into(),
-                    );
-                }
-
-                if !keyword
-                    .chars()
-                    .all(|c| !c.is_control() && !c.is_whitespace())
-                {
-                    // This would mean we have an invalid character
-                    return SimpleConsensusValidationResult::new_with_error(
-                        InvalidKeywordCharacterError::new(
-                            new_data_contract.id(),
-                            keyword.to_string(),
-                        )
-                        .into(),
-                    );
-                }
-
-                // Then check uniqueness
-                if !seen_keywords.insert(keyword) {
-                    return SimpleConsensusValidationResult::new_with_error(
-                        DuplicateKeywordsError::new(self.id(), keyword.to_string()).into(),
-                    );
-                }
-            }
+        if self.keywords() == new_data_contract.keywords() {
+            return SimpleConsensusValidationResult::new();
         }
 
-        SimpleConsensusValidationResult::new()
+        // Every table holds the limits that were written here, so no protocol version changes
+        // what it accepts
+        DataContract::validate_keywords(
+            new_data_contract.keywords(),
+            self.id(),
+            new_data_contract.id(),
+            platform_version,
+        )
     }
 
-    /// A changed description must be between 3 and 100 characters.
+    /// A changed description must be within the limits, counted in characters, where contract
+    /// create counts bytes ([`DescriptionLengthMeasure`]).
     pub(super) fn validate_update_description(
         &self,
         new_data_contract: &DataContract,
+        platform_version: &PlatformVersion,
     ) -> SimpleConsensusValidationResult {
-        if self.description() != new_data_contract.description() {
-            // Validate the description is between 3 and 100 characters
-            if let Some(description) = new_data_contract.description() {
-                let char_count = description.chars().count();
-                if !(3..=100).contains(&char_count) {
-                    return SimpleConsensusValidationResult::new_with_error(
-                        InvalidDescriptionLengthError::new(self.id(), description.to_string())
-                            .into(),
-                    );
-                }
-            }
+        if self.description() == new_data_contract.description() {
+            return SimpleConsensusValidationResult::new();
         }
 
-        SimpleConsensusValidationResult::new()
+        let Some(description) = new_data_contract.description() else {
+            return SimpleConsensusValidationResult::new();
+        };
+
+        // Every table holds the limits that were written here, so no protocol version changes
+        // what it accepts
+        DataContract::validate_description(
+            description,
+            self.id(),
+            DescriptionLengthMeasure::Characters,
+            platform_version,
+        )
     }
 }
+
+#[cfg(test)]
+mod tests;

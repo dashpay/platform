@@ -52,12 +52,12 @@ impl DataContract {
             return Ok(result);
         }
 
-        let result = self.validate_update_keywords(new_data_contract);
+        let result = self.validate_update_keywords(new_data_contract, platform_version);
         if !result.is_valid() {
             return Ok(result);
         }
 
-        Ok(self.validate_update_description(new_data_contract))
+        Ok(self.validate_update_description(new_data_contract, platform_version))
     }
 }
 
