@@ -100,6 +100,9 @@ use versioned_feature_core::FeatureVersionBounds;
 ///   generation 2 converts them to JSON first. Every document gets the same verdict and,
 ///   refused, the same error; a value with no JSON form is refused with the error of the
 ///   conversion.
+/// - `methods.validate_new_contract_description`, 1 rather than 0: the length of a new
+///   contract's description is counted in characters, as an update counts it, rather than in
+///   bytes. The limits, 3 to 100, are the same.
 /// - `schema.parse_private_document` 1: the JSON source of a system contract and the
 ///   schema a client reads back can declare the same `private.buckets` as a typed definition.
 /// - `schema.integer_type_names`, `Some(0)` rather than `None`: an integer property names the
@@ -130,6 +133,7 @@ pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
         validate_gained_requirements: Some(1),
         validate_compiled_size: 1,
         validate_document: 3,
+        validate_new_contract_description: 1,
         ..CONTRACT_VERSIONS_V7.methods
     },
     document_type_versions: DocumentTypeVersions {

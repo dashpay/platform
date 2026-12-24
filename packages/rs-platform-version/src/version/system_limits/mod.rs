@@ -500,10 +500,10 @@ pub struct SystemLimits {
     pub min_contract_keyword_length: u16,
     /// Most bytes of UTF-8 a data contract keyword takes.
     pub max_contract_keyword_length: u16,
-    /// Least length of a data contract description, counted in bytes of UTF-8 at contract
-    /// create (`validate_basic_structure` 0) and in characters at contract update
-    /// (`validate_update` 0 and later). Read by `DataContract::validate_description`, which both
-    /// run and which is given the measure.
+    /// Least length of a data contract description, counted in characters at contract update
+    /// (`validate_update` 0 and later) and, from protocol version 16, at contract create, which
+    /// counts bytes of UTF-8 before (`DataContract::validate_new_contract_description`). Read by
+    /// `DataContract::validate_description`, which both run and which is given the measure.
     pub min_contract_description_length: u16,
     /// Most length of a data contract description, counted as `min_contract_description_length`
     /// is.

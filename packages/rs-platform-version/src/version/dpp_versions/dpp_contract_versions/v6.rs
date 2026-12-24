@@ -66,6 +66,7 @@ pub const CONTRACT_VERSIONS_V6: DPPContractVersions = DPPContractVersions {
         validate_update: 1,
         schema: 0,
         validate_groups: 0,
+        validate_new_contract_description: 0,
         validate_moderation_config: 0,
         equal_ignoring_time_fields: 0,
         registration_cost: 2, // changed: charges the once-per-identity token distribution surcharge
