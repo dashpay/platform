@@ -292,7 +292,11 @@
     "platform_wallet_provision_new_identity": "packages/rs-platform-wallet-ffi/src/new_identity_keys.rs",
     "platform_wallet_provision_new_identity_with_private_keys": "packages/rs-platform-wallet-ffi/src/new_identity_keys.rs",
     "platform_wallet_provisioned_identity_free": "packages/rs-platform-wallet-ffi/src/new_identity_keys.rs",
-    "platform_wallet_release_provisioned_identity_slot": "packages/rs-platform-wallet-ffi/src/new_identity_keys.rs"
+    "platform_wallet_release_provisioned_identity_slot": "packages/rs-platform-wallet-ffi/src/new_identity_keys.rs",
+    "platform_wallet_sync_key_exchanges": "packages/rs-platform-wallet-ffi/src/key_exchanges.rs",
+    "platform_wallet_get_key_exchanges": "packages/rs-platform-wallet-ffi/src/key_exchanges.rs",
+    "platform_wallet_manager_send_key_exchange": "packages/rs-platform-wallet-ffi/src/key_exchanges.rs",
+    "platform_wallet_forget_key_exchange_wrapping_key": "packages/rs-platform-wallet-ffi/src/key_exchanges.rs"
   },
   "capabilities": [
     {
@@ -10520,6 +10524,50 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/CoreAddressPrivateKeyRevealTest.kt",
           "id": "shouldFindTheBip44PathOfTheFirstReceiveAddressAndRevealItsKey",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.wallet.CoreAddressPrivateKeyRevealTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "dashpay.key_exchanges",
+      "title": "Key exchanges (protocol version 16): sync, list of the kept ones, shielded send, wrapping key from the host's secure store and forgotten on lock, codes 120 to 127",
+      "area": "correctness",
+      "shared_apis": [
+        "platform_wallet_sync_key_exchanges",
+        "platform_wallet_get_key_exchanges",
+        "platform_wallet_manager_send_key_exchange",
+        "platform_wallet_forget_key_exchange_wrapping_key"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "KeyExchanges.swift wraps the sync, the list, the shielded send (counted as a native manager operation) and forgetKeyExchangeWrappingKey; KeyExchangeSecretStore answers Rust's two wrapping-key callbacks from the Keychain (one this-device-only item per wallet, never derived from the mnemonic). Codes 120 to 127 are typed and pinned in ErrorHandlingTests; KeyExchangeTests cover the callbacks, the Keychain item and the marshalling. No test runs a sync or a send: both need a protocol version 16 network, and the send needs shielded funds. The persister keeps no key exchange state, so after a launch the list is empty until a sync has read the buckets again from their start. The example app calls none of it. Nothing can be written under an exchange yet: sending a privateContactRequestV2 is not built."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "No JNI wrapper calls the four exports and no Android Keystore store answers the wrapping-key callbacks. Codes 120 to 127 reach Kotlin as PlatformWallet.Generic with the integer."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/key_exchanges/tests.rs",
+          "id": "should_refuse_a_sync_with_a_null_pointer_or_an_unknown_wallet",
+          "command": "cargo test -p platform-wallet-ffi --features shielded --lib key_exchanges",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/KeyExchangeTests.swift",
+          "id": "testShouldCopyTheStoredKeyOutForTheWalletAsked",
+          "command": "swift test --package-path packages/swift-sdk --filter KeyExchangeTests",
           "covers_restart": false
         }
       ]
