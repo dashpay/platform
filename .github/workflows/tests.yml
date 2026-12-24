@@ -660,6 +660,22 @@ jobs:
       batch_total: ${{ matrix.batch_total }}
       batch_index: ${{ matrix.batch_index }}
 
+  single-node-test-suite:
+    name: Single-node network
+    needs: [build-js, build-images, check-secrets]
+    secrets: inherit
+    if: >-
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      needs.check-secrets.outputs.can_build_images == 'true' &&
+      needs.build-js.result == 'success' &&
+      needs.build-images.result == 'success'
+    uses: ./.github/workflows/tests-test-suite.yml
+    with:
+      name: Single-node test suite
+      command: test
+      node_count: 1
+      mining_interval_in_seconds: 10
+
   test-functional:
     name: Packages functional tests
     needs:
@@ -750,6 +766,7 @@ jobs:
       - js-deps-versions
       - dashmate-e2e-tests
       - test-suite
+      - single-node-test-suite
       - test-functional
       - record-full-ci
     if: ${{ failure() }}

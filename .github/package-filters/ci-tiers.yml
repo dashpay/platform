@@ -137,6 +137,8 @@ e2e:
   - Dockerfile
   - packages/dapi/.env.example
   - packages/rs-drive-abci/.env.local
+  - scripts/get_local_seed.sh
+  - packages/dashmate/scripts/resolve-local-core.js
   - scripts/setup_local_network.sh
   - scripts/configure_test_suite.sh
   - scripts/configure_dotenv.sh

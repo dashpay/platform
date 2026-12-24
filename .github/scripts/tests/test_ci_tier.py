@@ -332,6 +332,23 @@ class WiringTest(unittest.TestCase):
         outputs = tier.plan("pr", "", sorted(starts & FILTER_NAMES), [])
         self.assertLessEqual({"rust", "rust-wasm", "swift-sdk-changed", "test-suites", "dashmate-e2e"}, started(outputs))
 
+    def test_should_share_core_resolution_between_network_cache_writer_and_reader(self):
+        action = (ROOT / ".github/actions/local-network/action.yaml").read_text()
+        consumer = (ROOT / ".github/workflows/tests-dashmate.yml").read_text()
+        resolver = "packages/dashmate/scripts/resolve-local-core.js"
+        for workflow in (action, consumer):
+            self.assertIn(f"yarn node {resolver}", workflow)
+            self.assertIn("${{ steps.core.outputs.digest }}", workflow)
+        self.assertLess(consumer.index(resolver), consumer.index(".images.core.override"))
+        e2e = FILTERS.split("\ne2e:\n", 1)[1].split("\n\n", 1)[0]
+        for path in ("scripts/get_local_seed.sh", resolver):
+            self.assertIn(path, e2e)
+
+    def test_should_allow_a_manual_single_node_nightly(self):
+        job = WORKFLOW.split("  single-node-test-suite:", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("github.event_name == 'schedule'", job)
+        self.assertIn("github.event_name == 'workflow_dispatch'", job)
+
     def test_should_report_a_nightly_failure_of_any_job(self):
         jobs = re.findall(r"^  ([\w-]+):$", WORKFLOW.split("\njobs:\n", 1)[1], re.MULTILINE)
         report = WORKFLOW.split("  report-nightly-failure:\n", 1)[1]
