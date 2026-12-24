@@ -18821,6 +18821,124 @@ export namespace GetOwnerTransactionsInBlockResponse {
   }
 }
 
+export class GetBlockSeedRequest extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetBlockSeedRequest.GetBlockSeedRequestV0 | undefined;
+  setV0(value?: GetBlockSeedRequest.GetBlockSeedRequestV0): void;
+
+  getVersionCase(): GetBlockSeedRequest.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetBlockSeedRequest.AsObject;
+  static toObject(includeInstance: boolean, msg: GetBlockSeedRequest): GetBlockSeedRequest.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetBlockSeedRequest, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetBlockSeedRequest;
+  static deserializeBinaryFromReader(message: GetBlockSeedRequest, reader: jspb.BinaryReader): GetBlockSeedRequest;
+}
+
+export namespace GetBlockSeedRequest {
+  export type AsObject = {
+    v0?: GetBlockSeedRequest.GetBlockSeedRequestV0.AsObject,
+  }
+
+  export class GetBlockSeedRequestV0 extends jspb.Message {
+    getHeight(): string;
+    setHeight(value: string): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetBlockSeedRequestV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetBlockSeedRequestV0): GetBlockSeedRequestV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetBlockSeedRequestV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetBlockSeedRequestV0;
+    static deserializeBinaryFromReader(message: GetBlockSeedRequestV0, reader: jspb.BinaryReader): GetBlockSeedRequestV0;
+  }
+
+  export namespace GetBlockSeedRequestV0 {
+    export type AsObject = {
+      height: string,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
+export class GetBlockSeedResponse extends jspb.Message {
+  hasV0(): boolean;
+  clearV0(): void;
+  getV0(): GetBlockSeedResponse.GetBlockSeedResponseV0 | undefined;
+  setV0(value?: GetBlockSeedResponse.GetBlockSeedResponseV0): void;
+
+  getVersionCase(): GetBlockSeedResponse.VersionCase;
+  serializeBinary(): Uint8Array;
+  toObject(includeInstance?: boolean): GetBlockSeedResponse.AsObject;
+  static toObject(includeInstance: boolean, msg: GetBlockSeedResponse): GetBlockSeedResponse.AsObject;
+  static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+  static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+  static serializeBinaryToWriter(message: GetBlockSeedResponse, writer: jspb.BinaryWriter): void;
+  static deserializeBinary(bytes: Uint8Array): GetBlockSeedResponse;
+  static deserializeBinaryFromReader(message: GetBlockSeedResponse, reader: jspb.BinaryReader): GetBlockSeedResponse;
+}
+
+export namespace GetBlockSeedResponse {
+  export type AsObject = {
+    v0?: GetBlockSeedResponse.GetBlockSeedResponseV0.AsObject,
+  }
+
+  export class GetBlockSeedResponseV0 extends jspb.Message {
+    getHeight(): string;
+    setHeight(value: string): void;
+
+    getQuorumType(): number;
+    setQuorumType(value: number): void;
+
+    getQuorumHash(): Uint8Array | string;
+    getQuorumHash_asU8(): Uint8Array;
+    getQuorumHash_asB64(): string;
+    setQuorumHash(value: Uint8Array | string): void;
+
+    getBlockIdHash(): Uint8Array | string;
+    getBlockIdHash_asU8(): Uint8Array;
+    getBlockIdHash_asB64(): string;
+    setBlockIdHash(value: Uint8Array | string): void;
+
+    getSignature(): Uint8Array | string;
+    getSignature_asU8(): Uint8Array;
+    getSignature_asB64(): string;
+    setSignature(value: Uint8Array | string): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetBlockSeedResponseV0.AsObject;
+    static toObject(includeInstance: boolean, msg: GetBlockSeedResponseV0): GetBlockSeedResponseV0.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetBlockSeedResponseV0, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetBlockSeedResponseV0;
+    static deserializeBinaryFromReader(message: GetBlockSeedResponseV0, reader: jspb.BinaryReader): GetBlockSeedResponseV0;
+  }
+
+  export namespace GetBlockSeedResponseV0 {
+    export type AsObject = {
+      height: string,
+      quorumType: number,
+      quorumHash: Uint8Array | string,
+      blockIdHash: Uint8Array | string,
+      signature: Uint8Array | string,
+    }
+  }
+
+  export enum VersionCase {
+    VERSION_NOT_SET = 0,
+    V0 = 1,
+  }
+}
+
 export class GetBlocksRequest extends jspb.Message {
   hasV0(): boolean;
   clearV0(): void;

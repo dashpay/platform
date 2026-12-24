@@ -65,7 +65,7 @@ pub use dynamic_document_reference::{
 pub use encrypted_for::{EncryptedFor, EncryptedForRecipient, EncryptionScheme};
 pub use generated_from::system_function::random::{integer_type_bounds, integer_value_for_type};
 pub use generated_from::{
-    GeneratedFrom, GenerationParam, HashFunction, RandomFunction, RandomRange,
+    GeneratedFrom, GenerationParam, HashFunction, RandomDraw, RandomFunction, RandomRange,
     StringTransformation, SystemFunction, TokenFunction,
 };
 pub use list_element_reference::ListElementReference;

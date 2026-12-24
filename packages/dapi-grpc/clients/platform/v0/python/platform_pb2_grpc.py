@@ -424,6 +424,11 @@ class PlatformStub(object):
                 request_serializer=platform__pb2.GetBlocksRequest.SerializeToString,
                 response_deserializer=platform__pb2.GetBlocksResponse.FromString,
                 )
+        self.getBlockSeed = channel.unary_unary(
+                '/org.dash.platform.dapi.v0.Platform/getBlockSeed',
+                request_serializer=platform__pb2.GetBlockSeedRequest.SerializeToString,
+                response_deserializer=platform__pb2.GetBlockSeedResponse.FromString,
+                )
         self.subscribeToStateTransitions = channel.unary_stream(
                 '/org.dash.platform.dapi.v0.Platform/subscribeToStateTransitions',
                 request_serializer=platform__pb2.SubscribeToStateTransitionsRequest.SerializeToString,
@@ -952,6 +957,16 @@ class PlatformServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def getBlockSeed(self, request, context):
+        """The seed of a committed block, which the block's quorum signs once the block
+        is final. DAPI answers it from Tenderdash. There is nothing to prove: a seed
+        is checked with the key of the quorum that signed the block. NOT_FOUND for a
+        block without a seed, or while the seed is not known.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def subscribeToStateTransitions(self, request, context):
         """Streams every committed, successfully executed state transition that matches
         one of the request's filters, block by block, from a chosen height onward.
@@ -1374,6 +1389,11 @@ def add_PlatformServicer_to_server(servicer, server):
                     servicer.getBlocks,
                     request_deserializer=platform__pb2.GetBlocksRequest.FromString,
                     response_serializer=platform__pb2.GetBlocksResponse.SerializeToString,
+            ),
+            'getBlockSeed': grpc.unary_unary_rpc_method_handler(
+                    servicer.getBlockSeed,
+                    request_deserializer=platform__pb2.GetBlockSeedRequest.FromString,
+                    response_serializer=platform__pb2.GetBlockSeedResponse.SerializeToString,
             ),
             'subscribeToStateTransitions': grpc.unary_stream_rpc_method_handler(
                     servicer.subscribeToStateTransitions,
@@ -2781,6 +2801,23 @@ class Platform(object):
         return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getBlocks',
             platform__pb2.GetBlocksRequest.SerializeToString,
             platform__pb2.GetBlocksResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def getBlockSeed(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getBlockSeed',
+            platform__pb2.GetBlockSeedRequest.SerializeToString,
+            platform__pb2.GetBlockSeedResponse.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 

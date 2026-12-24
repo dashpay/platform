@@ -748,6 +748,15 @@ Platform.getBlocks = {
   responseType: platform_pb.GetBlocksResponse
 };
 
+Platform.getBlockSeed = {
+  methodName: "getBlockSeed",
+  service: Platform,
+  requestStream: false,
+  responseStream: false,
+  requestType: platform_pb.GetBlockSeedRequest,
+  responseType: platform_pb.GetBlockSeedResponse
+};
+
 Platform.subscribeToStateTransitions = {
   methodName: "subscribeToStateTransitions",
   service: Platform,
@@ -3280,6 +3289,37 @@ PlatformClient.prototype.getBlocks = function getBlocks(requestMessage, metadata
     callback = arguments[1];
   }
   var client = grpc.unary(Platform.getBlocks, {
+    request: requestMessage,
+    host: this.serviceHost,
+    metadata: metadata,
+    transport: this.options.transport,
+    debug: this.options.debug,
+    onEnd: function (response) {
+      if (callback) {
+        if (response.status !== grpc.Code.OK) {
+          var err = new Error(response.statusMessage);
+          err.code = response.status;
+          err.metadata = response.trailers;
+          callback(err, null);
+        } else {
+          callback(null, response.message);
+        }
+      }
+    }
+  });
+  return {
+    cancel: function () {
+      callback = null;
+      client.close();
+    }
+  };
+};
+
+PlatformClient.prototype.getBlockSeed = function getBlockSeed(requestMessage, metadata, callback) {
+  if (arguments.length === 2) {
+    callback = arguments[1];
+  }
+  var client = grpc.unary(Platform.getBlockSeed, {
     request: requestMessage,
     host: this.serviceHost,
     metadata: metadata,

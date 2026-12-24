@@ -12,7 +12,8 @@
 pub mod system_function;
 
 pub use system_function::{
-    HashFunction, RandomFunction, RandomRange, StringTransformation, SystemFunction, TokenFunction,
+    HashFunction, RandomDraw, RandomFunction, RandomRange, StringTransformation, SystemFunction,
+    TokenFunction,
 };
 
 use serde::{Deserialize, Serialize};

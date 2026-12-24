@@ -28,7 +28,8 @@ use dapi_grpc::platform::v0::{
     GetAddressInfoResponse, GetAddressesBranchStateRequest, GetAddressesBranchStateResponse,
     GetAddressesInfosRequest, GetAddressesInfosResponse, GetAddressesPublicKeysRequest,
     GetAddressesPublicKeysResponse, GetAddressesTrunkStateRequest, GetAddressesTrunkStateResponse,
-    GetBlocksRequest, GetBlocksResponse, GetConsensusParamsRequest, GetConsensusParamsResponse,
+    GetBlockSeedRequest, GetBlockSeedResponse, GetBlocksRequest, GetBlocksResponse,
+    GetConsensusParamsRequest, GetConsensusParamsResponse,
     GetContestedResourceIdentityVotesRequest, GetContestedResourceIdentityVotesResponse,
     GetContestedResourceVoteStateRequest, GetContestedResourceVoteStateResponse,
     GetContestedResourceVotersForIdentityRequest, GetContestedResourceVotersForIdentityResponse,
@@ -653,6 +654,13 @@ impl PlatformService for QueryService {
         _request: Request<GetOwnerTransactionsInBlockRequest>,
     ) -> Result<Response<GetOwnerTransactionsInBlockResponse>, Status> {
         respond_with_unimplemented("get_owner_transactions_in_block")
+    }
+
+    async fn get_block_seed(
+        &self,
+        _request: Request<GetBlockSeedRequest>,
+    ) -> Result<Response<GetBlockSeedResponse>, Status> {
+        respond_with_unimplemented("get_block_seed")
     }
 
     async fn get_blocks(

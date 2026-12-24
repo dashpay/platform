@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use crate::data_contract::document_type::index::{Index, IndexProperty};
 use crate::data_contract::document_type::index_level::IndexLevel;
-use crate::document::Document;
 use crate::document::INITIAL_REVISION;
+use crate::document::{Document, DocumentV0Getters};
 use crate::prelude::{BlockHeight, CoreBlockHeight, Revision};
 use crate::validation::SimpleConsensusValidationResult;
 use crate::version::PlatformVersion;
@@ -31,8 +31,8 @@ use crate::data_contract::document_type::property_constraints::{
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::StringPropertySizes;
 use crate::data_contract::document_type::{
-    DocumentPropertyReferenceTarget, DocumentPropertyType, GeneratedFrom, SystemFunction,
-    TokenFunction,
+    integer_value_for_type, DocumentPropertyReferenceTarget, DocumentPropertyType, GeneratedFrom,
+    RandomDraw, RandomRange, SystemFunction, TokenFunction,
 };
 use crate::fee::Credits;
 use crate::voting::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePoll;
@@ -491,6 +491,94 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
             })
             .map(|(path, _)| path.as_str())
             .collect()
+    }
+
+    /// Writes into `document` each `sys.random` property it still waits for
+    /// ([`Self::pending_random_properties`]), with what `value_of` gives for its path and
+    /// range, at the property's width. Returns whether there was one.
+    ///
+    /// Fails only on a type registration does not admit.
+    fn write_pending_random_properties(
+        &self,
+        document: &mut Document,
+        value_of: impl Fn(&str, RandomRange) -> Option<i128>,
+    ) -> Result<bool, ProtocolError>
+    where
+        Self: DocumentTypeV2Getters + Sized,
+    {
+        let pending = self.pending_random_properties(document.properties());
+        for path in &pending {
+            let corrupted = |reason: &str| {
+                ProtocolError::CorruptedCodeExecution(format!(
+                    "cannot write the random value at {path} of a {}: {reason}",
+                    self.name()
+                ))
+            };
+            let property = self
+                .flattened_properties()
+                .get(*path)
+                .ok_or_else(|| corrupted("the type has no such property"))?;
+            let range = property
+                .generated_from
+                .as_ref()
+                .and_then(|generated_from| generated_from.range)
+                .ok_or_else(|| corrupted("the property has no range"))?;
+            let value = value_of(path, range)
+                .and_then(|value| integer_value_for_type(&property.property_type, value))
+                .ok_or_else(|| corrupted("the value does not fit the property"))?;
+            document
+                .properties_mut()
+                .insert_at_path(path, value)
+                .map_err(|error| corrupted(&error.to_string()))?;
+        }
+        Ok(!pending.is_empty())
+    }
+
+    /// Draws the `sys.random` properties `document` still waits for from `seed`, the seed of
+    /// the block that created it (protocol version 17), as the platform does at the start of
+    /// the next block. Returns whether there was one.
+    ///
+    /// A client that holds the document as that block left it, and a seed it has verified,
+    /// knows the values before the next block.
+    fn draw_pending_random_properties(
+        &self,
+        document: &mut Document,
+        seed: &[u8],
+        platform_version: &PlatformVersion,
+    ) -> Result<bool, ProtocolError>
+    where
+        Self: DocumentTypeV2Getters + Sized,
+    {
+        match platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .random_generated_from
+        {
+            Some(0) => {
+                let document_id = document.id();
+                self.write_pending_random_properties(document, |path, range| {
+                    RandomDraw {
+                        contract_id: self.data_contract_id(),
+                        document_type_name: self.name(),
+                        document_id,
+                        path,
+                    }
+                    .uniform_v0(seed, range)
+                })
+            }
+            None => Err(ProtocolError::UnknownVersionMismatch {
+                method: "draw_pending_random_properties (not active)".to_string(),
+                known_versions: vec![0],
+                received: 0,
+            }),
+            Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+                method: "draw_pending_random_properties".to_string(),
+                known_versions: vec![0],
+                received: version,
+            }),
+        }
     }
 
     /// The work the draw of one document of this type takes (protocol version 17): the values

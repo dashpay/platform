@@ -2557,6 +2557,37 @@ public final class PlatformGrpc {
     return getGetBlocksMethod;
   }
 
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedResponse> getGetBlockSeedMethod;
+
+  @io.grpc.stub.annotations.RpcMethod(
+      fullMethodName = SERVICE_NAME + '/' + "getBlockSeed",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedResponse.class,
+      methodType = io.grpc.MethodDescriptor.MethodType.UNARY)
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedResponse> getGetBlockSeedMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedResponse> getGetBlockSeedMethod;
+    if ((getGetBlockSeedMethod = PlatformGrpc.getGetBlockSeedMethod) == null) {
+      synchronized (PlatformGrpc.class) {
+        if ((getGetBlockSeedMethod = PlatformGrpc.getGetBlockSeedMethod) == null) {
+          PlatformGrpc.getGetBlockSeedMethod = getGetBlockSeedMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedResponse>newBuilder()
+              .setType(io.grpc.MethodDescriptor.MethodType.UNARY)
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "getBlockSeed"))
+              .setSampledToLocalTracing(true)
+              .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedRequest.getDefaultInstance()))
+              .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("getBlockSeed"))
+              .build();
+        }
+      }
+    }
+    return getGetBlockSeedMethod;
+  }
+
   private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest,
       org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse> getSubscribeToStateTransitionsMethod;
 
@@ -3268,6 +3299,19 @@ public final class PlatformGrpc {
 
     /**
      * <pre>
+     * The seed of a committed block, which the block's quorum signs once the block
+     * is final. DAPI answers it from Tenderdash. There is nothing to prove: a seed
+     * is checked with the key of the quorum that signed the block. NOT_FOUND for a
+     * block without a seed, or while the seed is not known.
+     * </pre>
+     */
+    public void getBlockSeed(org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetBlockSeedMethod(), responseObserver);
+    }
+
+    /**
+     * <pre>
      * Streams every committed, successfully executed state transition that matches
      * one of the request's filters, block by block, from a chosen height onward.
      * Served by DAPI from the Tenderdash block store; see
@@ -3855,6 +3899,13 @@ public final class PlatformGrpc {
                 org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksRequest,
                 org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksResponse>(
                   this, METHODID_GET_BLOCKS)))
+          .addMethod(
+            getGetBlockSeedMethod(),
+            io.grpc.stub.ServerCalls.asyncUnaryCall(
+              new MethodHandlers<
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedResponse>(
+                  this, METHODID_GET_BLOCK_SEED)))
           .addMethod(
             getSubscribeToStateTransitionsMethod(),
             io.grpc.stub.ServerCalls.asyncServerStreamingCall(
@@ -4594,6 +4645,20 @@ public final class PlatformGrpc {
 
     /**
      * <pre>
+     * The seed of a committed block, which the block's quorum signs once the block
+     * is final. DAPI answers it from Tenderdash. There is nothing to prove: a seed
+     * is checked with the key of the quorum that signed the block. NOT_FOUND for a
+     * block without a seed, or while the seed is not known.
+     * </pre>
+     */
+    public void getBlockSeed(org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedResponse> responseObserver) {
+      io.grpc.stub.ClientCalls.asyncUnaryCall(
+          getChannel().newCall(getGetBlockSeedMethod(), getCallOptions()), request, responseObserver);
+    }
+
+    /**
+     * <pre>
      * Streams every committed, successfully executed state transition that matches
      * one of the request's filters, block by block, from a chosen height onward.
      * Served by DAPI from the Tenderdash block store; see
@@ -5249,6 +5314,19 @@ public final class PlatformGrpc {
     public org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksResponse getBlocks(org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksRequest request) {
       return io.grpc.stub.ClientCalls.blockingUnaryCall(
           getChannel(), getGetBlocksMethod(), getCallOptions(), request);
+    }
+
+    /**
+     * <pre>
+     * The seed of a committed block, which the block's quorum signs once the block
+     * is final. DAPI answers it from Tenderdash. There is nothing to prove: a seed
+     * is checked with the key of the quorum that signed the block. NOT_FOUND for a
+     * block without a seed, or while the seed is not known.
+     * </pre>
+     */
+    public org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedResponse getBlockSeed(org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedRequest request) {
+      return io.grpc.stub.ClientCalls.blockingUnaryCall(
+          getChannel(), getGetBlockSeedMethod(), getCallOptions(), request);
     }
 
     /**
@@ -5991,6 +6069,20 @@ public final class PlatformGrpc {
       return io.grpc.stub.ClientCalls.futureUnaryCall(
           getChannel().newCall(getGetBlocksMethod(), getCallOptions()), request);
     }
+
+    /**
+     * <pre>
+     * The seed of a committed block, which the block's quorum signs once the block
+     * is final. DAPI answers it from Tenderdash. There is nothing to prove: a seed
+     * is checked with the key of the quorum that signed the block. NOT_FOUND for a
+     * block without a seed, or while the seed is not known.
+     * </pre>
+     */
+    public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedResponse> getBlockSeed(
+        org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedRequest request) {
+      return io.grpc.stub.ClientCalls.futureUnaryCall(
+          getChannel().newCall(getGetBlockSeedMethod(), getCallOptions()), request);
+    }
   }
 
   private static final int METHODID_BROADCAST_STATE_TRANSITION = 0;
@@ -6075,7 +6167,8 @@ public final class PlatformGrpc {
   private static final int METHODID_GET_PRIVATE_DOCUMENT_ENTRIES = 79;
   private static final int METHODID_GET_OWNER_TRANSACTIONS_IN_BLOCK = 80;
   private static final int METHODID_GET_BLOCKS = 81;
-  private static final int METHODID_SUBSCRIBE_TO_STATE_TRANSITIONS = 82;
+  private static final int METHODID_GET_BLOCK_SEED = 82;
+  private static final int METHODID_SUBSCRIBE_TO_STATE_TRANSITIONS = 83;
 
   private static final class MethodHandlers<Req, Resp> implements
       io.grpc.stub.ServerCalls.UnaryMethod<Req, Resp>,
@@ -6422,6 +6515,10 @@ public final class PlatformGrpc {
           serviceImpl.getBlocks((org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksRequest) request,
               (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksResponse>) responseObserver);
           break;
+        case METHODID_GET_BLOCK_SEED:
+          serviceImpl.getBlockSeed((org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetBlockSeedResponse>) responseObserver);
+          break;
         case METHODID_SUBSCRIBE_TO_STATE_TRANSITIONS:
           serviceImpl.subscribeToStateTransitions((org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsRequest) request,
               (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToStateTransitionsResponse>) responseObserver);
@@ -6569,6 +6666,7 @@ public final class PlatformGrpc {
               .addMethod(getGetPrivateDocumentEntriesMethod())
               .addMethod(getGetOwnerTransactionsInBlockMethod())
               .addMethod(getGetBlocksMethod())
+              .addMethod(getGetBlockSeedMethod())
               .addMethod(getSubscribeToStateTransitionsMethod())
               .build();
         }

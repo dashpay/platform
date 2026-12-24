@@ -69,6 +69,10 @@ GPBObjCClassDeclaration(GetAddressesTrunkStateRequest);
 GPBObjCClassDeclaration(GetAddressesTrunkStateRequest_GetAddressesTrunkStateRequestV0);
 GPBObjCClassDeclaration(GetAddressesTrunkStateResponse);
 GPBObjCClassDeclaration(GetAddressesTrunkStateResponse_GetAddressesTrunkStateResponseV0);
+GPBObjCClassDeclaration(GetBlockSeedRequest);
+GPBObjCClassDeclaration(GetBlockSeedRequest_GetBlockSeedRequestV0);
+GPBObjCClassDeclaration(GetBlockSeedResponse);
+GPBObjCClassDeclaration(GetBlockSeedResponse_GetBlockSeedResponseV0);
 GPBObjCClassDeclaration(GetBlocksRequest);
 GPBObjCClassDeclaration(GetBlocksRequest_GetBlocksRequestV0);
 GPBObjCClassDeclaration(GetBlocksResponse);
@@ -39884,6 +39888,256 @@ typedef struct GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockRe
                                    storageSize:sizeof(GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction__storage_)
                                          flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
     [localDescriptor setupContainingMessageClass:GPBObjCClass(GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetBlockSeedRequest
+
+@implementation GetBlockSeedRequest
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetBlockSeedRequest__storage_ {
+  uint32_t _has_storage_[2];
+  GetBlockSeedRequest_GetBlockSeedRequestV0 *v0;
+} GetBlockSeedRequest__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetBlockSeedRequest_GetBlockSeedRequestV0),
+        .number = GetBlockSeedRequest_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetBlockSeedRequest__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetBlockSeedRequest class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetBlockSeedRequest__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetBlockSeedRequest_ClearVersionOneOfCase(GetBlockSeedRequest *message) {
+  GPBDescriptor *descriptor = [GetBlockSeedRequest descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetBlockSeedRequest_GetBlockSeedRequestV0
+
+@implementation GetBlockSeedRequest_GetBlockSeedRequestV0
+
+@dynamic height;
+
+typedef struct GetBlockSeedRequest_GetBlockSeedRequestV0__storage_ {
+  uint32_t _has_storage_[1];
+  uint64_t height;
+} GetBlockSeedRequest_GetBlockSeedRequestV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "height",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetBlockSeedRequest_GetBlockSeedRequestV0_FieldNumber_Height,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetBlockSeedRequest_GetBlockSeedRequestV0__storage_, height),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetBlockSeedRequest_GetBlockSeedRequestV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetBlockSeedRequest_GetBlockSeedRequestV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetBlockSeedRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetBlockSeedResponse
+
+@implementation GetBlockSeedResponse
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetBlockSeedResponse__storage_ {
+  uint32_t _has_storage_[2];
+  GetBlockSeedResponse_GetBlockSeedResponseV0 *v0;
+} GetBlockSeedResponse__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetBlockSeedResponse_GetBlockSeedResponseV0),
+        .number = GetBlockSeedResponse_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetBlockSeedResponse__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetBlockSeedResponse class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetBlockSeedResponse__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetBlockSeedResponse_ClearVersionOneOfCase(GetBlockSeedResponse *message) {
+  GPBDescriptor *descriptor = [GetBlockSeedResponse descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetBlockSeedResponse_GetBlockSeedResponseV0
+
+@implementation GetBlockSeedResponse_GetBlockSeedResponseV0
+
+@dynamic height;
+@dynamic quorumType;
+@dynamic quorumHash;
+@dynamic blockIdHash;
+@dynamic signature;
+
+typedef struct GetBlockSeedResponse_GetBlockSeedResponseV0__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t quorumType;
+  NSData *quorumHash;
+  NSData *blockIdHash;
+  NSData *signature;
+  uint64_t height;
+} GetBlockSeedResponse_GetBlockSeedResponseV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "height",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetBlockSeedResponse_GetBlockSeedResponseV0_FieldNumber_Height,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetBlockSeedResponse_GetBlockSeedResponseV0__storage_, height),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt64,
+      },
+      {
+        .name = "quorumType",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetBlockSeedResponse_GetBlockSeedResponseV0_FieldNumber_QuorumType,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetBlockSeedResponse_GetBlockSeedResponseV0__storage_, quorumType),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "quorumHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetBlockSeedResponse_GetBlockSeedResponseV0_FieldNumber_QuorumHash,
+        .hasIndex = 2,
+        .offset = (uint32_t)offsetof(GetBlockSeedResponse_GetBlockSeedResponseV0__storage_, quorumHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "blockIdHash",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetBlockSeedResponse_GetBlockSeedResponseV0_FieldNumber_BlockIdHash,
+        .hasIndex = 3,
+        .offset = (uint32_t)offsetof(GetBlockSeedResponse_GetBlockSeedResponseV0__storage_, blockIdHash),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "signature",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetBlockSeedResponse_GetBlockSeedResponseV0_FieldNumber_Signature,
+        .hasIndex = 4,
+        .offset = (uint32_t)offsetof(GetBlockSeedResponse_GetBlockSeedResponseV0__storage_, signature),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetBlockSeedResponse_GetBlockSeedResponseV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetBlockSeedResponse_GetBlockSeedResponseV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetBlockSeedResponse)];
     #if defined(DEBUG) && DEBUG
       NSAssert(descriptor == nil, @"Startup recursed!");
     #endif  // DEBUG

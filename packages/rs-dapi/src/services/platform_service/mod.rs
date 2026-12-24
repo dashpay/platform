@@ -4,6 +4,7 @@
 mod block_proof;
 mod broadcast_state_transition;
 mod error_mapping;
+mod get_block_seed;
 mod get_blocks;
 mod get_owner_transactions_in_block;
 mod get_recent_state_transition_status;
@@ -18,12 +19,12 @@ mod protobuf_request_errors;
 use dapi_grpc::platform::v0::get_path_elements_request;
 use dapi_grpc::platform::v0::platform_server::Platform;
 use dapi_grpc::platform::v0::{
-    BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, GetBlocksRequest,
-    GetBlocksResponse, GetOwnerTransactionsInBlockRequest, GetOwnerTransactionsInBlockResponse,
-    GetPathElementsRequest, GetPathElementsResponse, GetRecentStateTransitionStatusRequest,
-    GetRecentStateTransitionStatusResponse, GetStatusRequest, GetStatusResponse,
-    SubscribeToStateTransitionsRequest, WaitForStateTransitionResultRequest,
-    WaitForStateTransitionResultResponse,
+    BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, GetBlockSeedRequest,
+    GetBlockSeedResponse, GetBlocksRequest, GetBlocksResponse, GetOwnerTransactionsInBlockRequest,
+    GetOwnerTransactionsInBlockResponse, GetPathElementsRequest, GetPathElementsResponse,
+    GetRecentStateTransitionStatusRequest, GetRecentStateTransitionStatusResponse,
+    GetStatusRequest, GetStatusResponse, SubscribeToStateTransitionsRequest,
+    WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
 };
 use dapi_grpc::tonic::{Request, Response, Status};
 use dpp::version::PlatformVersion;
@@ -35,7 +36,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::sleep;
-use tracing::{info, trace, warn};
+use tracing::{debug, info, trace, warn};
 
 pub use error_mapping::TenderdashStatus;
 pub use shielded_proof_failure_budget::ShieldedProofFailureBudget;
@@ -372,6 +373,28 @@ impl Platform for PlatformServiceImpl {
         match &result {
             Ok(_) => info!(method, "request succeeded"),
             Err(status) => warn!(method, error = %status, "request failed"),
+        }
+
+        result
+    }
+
+    /// Get the seed of the Tenderdash block at a height
+    ///
+    /// See [`PlatformServiceImpl::get_block_seed_impl`] for implementation details.
+    async fn get_block_seed(
+        &self,
+        request: Request<GetBlockSeedRequest>,
+    ) -> Result<Response<GetBlockSeedResponse>, Status> {
+        let method = type_name_of_val(request.get_ref());
+        trace!(method, "Received get_block_seed request");
+        let result = self
+            .get_block_seed_impl(request)
+            .await
+            .map_err(|error| error.to_status());
+
+        match &result {
+            Ok(_) => info!(method, "request succeeded"),
+            Err(status) => debug!(method, error = %status, "request failed"),
         }
 
         result

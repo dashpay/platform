@@ -23,6 +23,8 @@ use drive_proof_verifier::{DocumentSplitAverages, DocumentSplitCounts, DocumentS
 use js_sys::{BigInt, Map};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
+use std::sync::Arc;
+use std::time::Duration;
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::JsValue;
 use wasm_dpp2::data_contract::document::DocumentWasm;
@@ -1292,6 +1294,46 @@ impl WasmSdk {
             .map(|doc| DocumentWasm::new(doc, contract_id, document_type.to_string(), None));
 
         Ok(document)
+    }
+
+    /// Fetch a document with the values Platform draws for it at random (`sys.random`), as
+    /// soon as they can be known, which is before the next block writes them. Fails when they
+    /// cannot be read within `timeoutMs`.
+    #[wasm_bindgen(js_name = "waitForRandomValues")]
+    pub async fn wait_for_random_values(
+        &self,
+        #[wasm_bindgen(js_name = "dataContractId")] data_contract_id: IdentifierLikeJs,
+        #[wasm_bindgen(js_name = "documentType")] document_type: &str,
+        #[wasm_bindgen(js_name = "documentId")] document_id: IdentifierLikeJs,
+        #[wasm_bindgen(js_name = "timeoutMs")] timeout_ms: u32,
+    ) -> Result<DocumentWasm, WasmSdkError> {
+        let contract_id: Identifier = data_contract_id.try_into().map_err(|err| {
+            WasmSdkError::invalid_argument(format!("Invalid data contract ID: {}", err))
+        })?;
+
+        let doc_id: Identifier = document_id.try_into().map_err(|err| {
+            WasmSdkError::invalid_argument(format!("Invalid document ID: {}", err))
+        })?;
+
+        let data_contract = self.get_or_fetch_contract(contract_id).await?;
+
+        let document = self
+            .as_ref()
+            .wait_for_random_values(
+                Arc::new(data_contract),
+                document_type,
+                doc_id,
+                Duration::from_millis(timeout_ms.into()),
+                None,
+            )
+            .await?;
+
+        Ok(DocumentWasm::new(
+            document,
+            contract_id,
+            document_type.to_string(),
+            None,
+        ))
     }
 
     #[wasm_bindgen(

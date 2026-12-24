@@ -1,0 +1,102 @@
+[
+  {
+    "seed": "a4cb0e6ceb6d2e36f92d9e885efaec0f3ab228f26ba195fd653dc95c9618c28c224c3b9886d8b6154f3631e38622b1fe17fade20d239b907b29d795fadf8872b2e99b20a864cb387dcf70cd05244fc2d814e27d966e5b3ddc36b0fdc248103d1",
+    "contract_id": "3ac9fc8d0fa0560100692a769c9b687644dfa44042eb1245a2167e53a4c42768",
+    "document_type": "card",
+    "document_id": "3b652ed9115da9f5d9295e8873fb6ed7ba4d00d78721a7f2fcada0878aa24708",
+    "path": "rarity",
+    "minimum": "1",
+    "maximum": "100",
+    "value": "72"
+  },
+  {
+    "seed": "a5c8c417cde928a6138649cc25a0f0ae9a7112f96b34e94682626f7d596931664d00872119014876dcc6d3a246f6d0d10aa66127af38df2019e206e2d7744cee1e2f0f6f9febcd380a9c8c8599d967677cd63b6808519bcb7396bf475ed4e365",
+    "contract_id": "9424b9676197a13a245ff5046024f68723ca42b11383f5b1db81cfa4c16e3bee",
+    "document_type": "card",
+    "document_id": "97f4dcecf3a7564e2dc369d72c37ae49719bd46c3df7f11969c85bd2b52f6732",
+    "path": "rarity",
+    "minimum": "1",
+    "maximum": "100",
+    "value": "61"
+  },
+  {
+    "seed": "a1d0e411d41433971930100e259726de149d5715296b9485f90a47345606ecee43510869c05517d73c01f2a8897c608213fe0b2c24b37ba30ec142a0a94163041f422a5e5df7a76757ec821c471967998bef2f214ffd70c7da0b50c10af96387",
+    "contract_id": "fd780ad1960a22b6656ceab4b832906cac44ca8844e8c24da74de45db4852fc7",
+    "document_type": "card",
+    "document_id": "3d25808f4a532aa853c1b4a230beae6e9e0a38374ef3504ab73a4a6a869146f5",
+    "path": "stats.power",
+    "minimum": "0",
+    "maximum": "65535",
+    "value": "27399"
+  },
+  {
+    "seed": "a4cb0e6ceb6d2e36f92d9e885efaec0f3ab228f26ba195fd653dc95c9618c28c224c3b9886d8b6154f3631e38622b1fe17fade20d239b907b29d795fadf8872b2e99b20a864cb387dcf70cd05244fc2d814e27d966e5b3ddc36b0fdc248103d1",
+    "contract_id": "4f21ab93f913265451e7690591f61c1fe8291da0b345c709d86bcc653310c0b6",
+    "document_type": "roll",
+    "document_id": "c3bcc9504e401a6f9c445a31fe01a3f506114b98f01afb390c1faf79c6c3637a",
+    "path": "value",
+    "minimum": "-2",
+    "maximum": "2",
+    "value": "0"
+  },
+  {
+    "seed": "a5c8c417cde928a6138649cc25a0f0ae9a7112f96b34e94682626f7d596931664d00872119014876dcc6d3a246f6d0d10aa66127af38df2019e206e2d7744cee1e2f0f6f9febcd380a9c8c8599d967677cd63b6808519bcb7396bf475ed4e365",
+    "contract_id": "5a7ff01d3bc7e968b6716f6bcd89d43cafe8a56ef54d3b9874c9d11ae7b49ba3",
+    "document_type": "roll",
+    "document_id": "5cccc352b87071c07ee82e3b0403f268328b5d1c32722762ab2f3d2f3234fb67",
+    "path": "value",
+    "minimum": "7",
+    "maximum": "7",
+    "value": "7"
+  },
+  {
+    "seed": "a1d0e411d41433971930100e259726de149d5715296b9485f90a47345606ecee43510869c05517d73c01f2a8897c608213fe0b2c24b37ba30ec142a0a94163041f422a5e5df7a76757ec821c471967998bef2f214ffd70c7da0b50c10af96387",
+    "contract_id": "a9cd0d421f05e31ba873e98d0cc606631ddda9eb639d600a4cb8bb4366dcd872",
+    "document_type": "ticket",
+    "document_id": "415505082d979a85f6cd1011e9b30d21bebd8c1668f531a9cff294a0f29952d7",
+    "path": "number",
+    "minimum": "0",
+    "maximum": "18446744073709551615",
+    "value": "6017612324226906289"
+  },
+  {
+    "seed": "a4cb0e6ceb6d2e36f92d9e885efaec0f3ab228f26ba195fd653dc95c9618c28c224c3b9886d8b6154f3631e38622b1fe17fade20d239b907b29d795fadf8872b2e99b20a864cb387dcf70cd05244fc2d814e27d966e5b3ddc36b0fdc248103d1",
+    "contract_id": "8bc9ebd4b2a2a4c832297c03cbc0cc4c9a5968d484b57db6d7f830ffec320a5b",
+    "document_type": "ticket",
+    "document_id": "a9eac5f3c9bde0bd381342ab0558d6007a39b8e7ba60fcb879b7208024e0856e",
+    "path": "offset",
+    "minimum": "-9223372036854775808",
+    "maximum": "9223372036854775807",
+    "value": "5160773197507181717"
+  },
+  {
+    "seed": "a5c8c417cde928a6138649cc25a0f0ae9a7112f96b34e94682626f7d596931664d00872119014876dcc6d3a246f6d0d10aa66127af38df2019e206e2d7744cee1e2f0f6f9febcd380a9c8c8599d967677cd63b6808519bcb7396bf475ed4e365",
+    "contract_id": "0dcbbbe9a6ae4523812794a8d90017fc721c49147a3608306e8c969523329786",
+    "document_type": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "document_id": "afed27a396780645da8c06cb717598bb0d923d55fcb42cf4a023dd87e0ed3a3d",
+    "path": "b.c.d",
+    "minimum": "1",
+    "maximum": "6",
+    "value": "4"
+  },
+  {
+    "seed": "a1d0e411d41433971930100e259726de149d5715296b9485f90a47345606ecee43510869c05517d73c01f2a8897c608213fe0b2c24b37ba30ec142a0a94163041f422a5e5df7a76757ec821c471967998bef2f214ffd70c7da0b50c10af96387",
+    "contract_id": "a636441af50a768a85739afda15ce7de7004ed33509d4f3a3f29ca5001d62658",
+    "document_type": "card",
+    "document_id": "0dad1194cc5e0a1a140a5e74a3c793449cdfcc7fff07104c5e1ec0c8d03a6266",
+    "path": "rarity",
+    "minimum": "0",
+    "maximum": "9223372036854775808",
+    "value": "109831299219506111"
+  },
+  {
+    "seed": "a4cb0e6ceb6d2e36f92d9e885efaec0f3ab228f26ba195fd653dc95c9618c28c224c3b9886d8b6154f3631e38622b1fe17fade20d239b907b29d795fadf8872b2e99b20a864cb387dcf70cd05244fc2d814e27d966e5b3ddc36b0fdc248103d1",
+    "contract_id": "31f95f125bd88a5a34830a15141ef390d50bba6c3a6e2231422318202a72abf8",
+    "document_type": "coin",
+    "document_id": "881df749ee49e0420be0257fdc4736b6d2cbe73ff809664be07d9241af0b6b89",
+    "path": "side",
+    "minimum": "0",
+    "maximum": "1",
+    "value": "1"
+  }
+]

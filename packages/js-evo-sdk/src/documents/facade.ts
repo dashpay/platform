@@ -96,6 +96,23 @@ export class DocumentsFacade {
     return w.getDocument(contractId, type, documentId);
   }
 
+  /**
+   * Fetch a document with the values Platform draws for it at random
+   * (`generatedFrom: sys.random`), as soon as they can be known. That is
+   * before the next block writes them: the values are computed here from the
+   * seed the quorum signed, and both are verified. Call it once the document
+   * was created. Rejects when they cannot be read within `timeoutMs`.
+   */
+  async waitForRandomValues(
+    contractId: wasm.IdentifierLike,
+    type: string,
+    documentId: wasm.IdentifierLike,
+    timeoutMs: number,
+  ): Promise<wasm.Document> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.waitForRandomValues(contractId, type, documentId, timeoutMs);
+  }
+
   async getWithProof(
     contractId: wasm.IdentifierLike,
     type: string,

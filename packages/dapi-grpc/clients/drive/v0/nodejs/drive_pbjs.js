@@ -4812,6 +4812,39 @@ $root.org = (function() {
                          */
 
                         /**
+                         * Callback as used by {@link org.dash.platform.dapi.v0.Platform#getBlockSeed}.
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @typedef getBlockSeedCallback
+                         * @type {function}
+                         * @param {Error|null} error Error, if any
+                         * @param {org.dash.platform.dapi.v0.GetBlockSeedResponse} [response] GetBlockSeedResponse
+                         */
+
+                        /**
+                         * Calls getBlockSeed.
+                         * @function getBlockSeed
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @instance
+                         * @param {org.dash.platform.dapi.v0.IGetBlockSeedRequest} request GetBlockSeedRequest message or plain object
+                         * @param {org.dash.platform.dapi.v0.Platform.getBlockSeedCallback} callback Node-style callback called with the error, if any, and GetBlockSeedResponse
+                         * @returns {undefined}
+                         * @variation 1
+                         */
+                        Object.defineProperty(Platform.prototype.getBlockSeed = function getBlockSeed(request, callback) {
+                            return this.rpcCall(getBlockSeed, $root.org.dash.platform.dapi.v0.GetBlockSeedRequest, $root.org.dash.platform.dapi.v0.GetBlockSeedResponse, request, callback);
+                        }, "name", { value: "getBlockSeed" });
+
+                        /**
+                         * Calls getBlockSeed.
+                         * @function getBlockSeed
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @instance
+                         * @param {org.dash.platform.dapi.v0.IGetBlockSeedRequest} request GetBlockSeedRequest message or plain object
+                         * @returns {Promise<org.dash.platform.dapi.v0.GetBlockSeedResponse>} Promise
+                         * @variation 2
+                         */
+
+                        /**
                          * Callback as used by {@link org.dash.platform.dapi.v0.Platform#subscribeToStateTransitions}.
                          * @memberof org.dash.platform.dapi.v0.Platform
                          * @typedef subscribeToStateTransitionsCallback
@@ -147158,6 +147191,946 @@ $root.org = (function() {
                         })();
 
                         return GetOwnerTransactionsInBlockResponse;
+                    })();
+
+                    v0.GetBlockSeedRequest = (function() {
+
+                        /**
+                         * Properties of a GetBlockSeedRequest.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @interface IGetBlockSeedRequest
+                         * @property {org.dash.platform.dapi.v0.GetBlockSeedRequest.IGetBlockSeedRequestV0|null} [v0] GetBlockSeedRequest v0
+                         */
+
+                        /**
+                         * Constructs a new GetBlockSeedRequest.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @classdesc Represents a GetBlockSeedRequest.
+                         * @implements IGetBlockSeedRequest
+                         * @constructor
+                         * @param {org.dash.platform.dapi.v0.IGetBlockSeedRequest=} [properties] Properties to set
+                         */
+                        function GetBlockSeedRequest(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * GetBlockSeedRequest v0.
+                         * @member {org.dash.platform.dapi.v0.GetBlockSeedRequest.IGetBlockSeedRequestV0|null|undefined} v0
+                         * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest
+                         * @instance
+                         */
+                        GetBlockSeedRequest.prototype.v0 = null;
+
+                        // OneOf field names bound to virtual getters and setters
+                        var $oneOfFields;
+
+                        /**
+                         * GetBlockSeedRequest version.
+                         * @member {"v0"|undefined} version
+                         * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest
+                         * @instance
+                         */
+                        Object.defineProperty(GetBlockSeedRequest.prototype, "version", {
+                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            set: $util.oneOfSetter($oneOfFields)
+                        });
+
+                        /**
+                         * Creates a new GetBlockSeedRequest instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetBlockSeedRequest=} [properties] Properties to set
+                         * @returns {org.dash.platform.dapi.v0.GetBlockSeedRequest} GetBlockSeedRequest instance
+                         */
+                        GetBlockSeedRequest.create = function create(properties) {
+                            return new GetBlockSeedRequest(properties);
+                        };
+
+                        /**
+                         * Encodes the specified GetBlockSeedRequest message. Does not implicitly {@link org.dash.platform.dapi.v0.GetBlockSeedRequest.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetBlockSeedRequest} message GetBlockSeedRequest message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetBlockSeedRequest.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
+                                $root.org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified GetBlockSeedRequest message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetBlockSeedRequest.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetBlockSeedRequest} message GetBlockSeedRequest message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetBlockSeedRequest.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes a GetBlockSeedRequest message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.dapi.v0.GetBlockSeedRequest} GetBlockSeedRequest
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetBlockSeedRequest.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetBlockSeedRequest();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.v0 = $root.org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0.decode(reader, reader.uint32());
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a GetBlockSeedRequest message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.dapi.v0.GetBlockSeedRequest} GetBlockSeedRequest
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetBlockSeedRequest.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies a GetBlockSeedRequest message.
+                         * @function verify
+                         * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        GetBlockSeedRequest.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            var properties = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0.verify(message.v0);
+                                    if (error)
+                                        return "v0." + error;
+                                }
+                            }
+                            return null;
+                        };
+
+                        /**
+                         * Creates a GetBlockSeedRequest message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.dapi.v0.GetBlockSeedRequest} GetBlockSeedRequest
+                         */
+                        GetBlockSeedRequest.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.dapi.v0.GetBlockSeedRequest)
+                                return object;
+                            var message = new $root.org.dash.platform.dapi.v0.GetBlockSeedRequest();
+                            if (object.v0 != null) {
+                                if (typeof object.v0 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetBlockSeedRequest.v0: object expected");
+                                message.v0 = $root.org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0.fromObject(object.v0);
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a GetBlockSeedRequest message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.GetBlockSeedRequest} message GetBlockSeedRequest
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        GetBlockSeedRequest.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                object.v0 = $root.org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0.toObject(message.v0, options);
+                                if (options.oneofs)
+                                    object.version = "v0";
+                            }
+                            return object;
+                        };
+
+                        /**
+                         * Converts this GetBlockSeedRequest to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        GetBlockSeedRequest.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        GetBlockSeedRequest.GetBlockSeedRequestV0 = (function() {
+
+                            /**
+                             * Properties of a GetBlockSeedRequestV0.
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest
+                             * @interface IGetBlockSeedRequestV0
+                             * @property {number|Long|null} [height] GetBlockSeedRequestV0 height
+                             */
+
+                            /**
+                             * Constructs a new GetBlockSeedRequestV0.
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest
+                             * @classdesc Represents a GetBlockSeedRequestV0.
+                             * @implements IGetBlockSeedRequestV0
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetBlockSeedRequest.IGetBlockSeedRequestV0=} [properties] Properties to set
+                             */
+                            function GetBlockSeedRequestV0(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetBlockSeedRequestV0 height.
+                             * @member {number|Long} height
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0
+                             * @instance
+                             */
+                            GetBlockSeedRequestV0.prototype.height = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                            /**
+                             * Creates a new GetBlockSeedRequestV0 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetBlockSeedRequest.IGetBlockSeedRequestV0=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0} GetBlockSeedRequestV0 instance
+                             */
+                            GetBlockSeedRequestV0.create = function create(properties) {
+                                return new GetBlockSeedRequestV0(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetBlockSeedRequestV0 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetBlockSeedRequest.IGetBlockSeedRequestV0} message GetBlockSeedRequestV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetBlockSeedRequestV0.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.height != null && Object.hasOwnProperty.call(message, "height"))
+                                    writer.uint32(/* id 1, wireType 0 =*/8).uint64(message.height);
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetBlockSeedRequestV0 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetBlockSeedRequest.IGetBlockSeedRequestV0} message GetBlockSeedRequestV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetBlockSeedRequestV0.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetBlockSeedRequestV0 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0} GetBlockSeedRequestV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetBlockSeedRequestV0.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.height = reader.uint64();
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetBlockSeedRequestV0 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0} GetBlockSeedRequestV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetBlockSeedRequestV0.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetBlockSeedRequestV0 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetBlockSeedRequestV0.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.height != null && message.hasOwnProperty("height"))
+                                    if (!$util.isInteger(message.height) && !(message.height && $util.isInteger(message.height.low) && $util.isInteger(message.height.high)))
+                                        return "height: integer|Long expected";
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetBlockSeedRequestV0 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0} GetBlockSeedRequestV0
+                             */
+                            GetBlockSeedRequestV0.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0();
+                                if (object.height != null)
+                                    if ($util.Long)
+                                        (message.height = $util.Long.fromValue(object.height)).unsigned = true;
+                                    else if (typeof object.height === "string")
+                                        message.height = parseInt(object.height, 10);
+                                    else if (typeof object.height === "number")
+                                        message.height = object.height;
+                                    else if (typeof object.height === "object")
+                                        message.height = new $util.LongBits(object.height.low >>> 0, object.height.high >>> 0).toNumber(true);
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetBlockSeedRequestV0 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0} message GetBlockSeedRequestV0
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetBlockSeedRequestV0.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults)
+                                    if ($util.Long) {
+                                        var long = new $util.Long(0, 0, true);
+                                        object.height = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                                    } else
+                                        object.height = options.longs === String ? "0" : 0;
+                                if (message.height != null && message.hasOwnProperty("height"))
+                                    if (typeof message.height === "number")
+                                        object.height = options.longs === String ? String(message.height) : message.height;
+                                    else
+                                        object.height = options.longs === String ? $util.Long.prototype.toString.call(message.height) : options.longs === Number ? new $util.LongBits(message.height.low >>> 0, message.height.high >>> 0).toNumber(true) : message.height;
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetBlockSeedRequestV0 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedRequest.GetBlockSeedRequestV0
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetBlockSeedRequestV0.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return GetBlockSeedRequestV0;
+                        })();
+
+                        return GetBlockSeedRequest;
+                    })();
+
+                    v0.GetBlockSeedResponse = (function() {
+
+                        /**
+                         * Properties of a GetBlockSeedResponse.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @interface IGetBlockSeedResponse
+                         * @property {org.dash.platform.dapi.v0.GetBlockSeedResponse.IGetBlockSeedResponseV0|null} [v0] GetBlockSeedResponse v0
+                         */
+
+                        /**
+                         * Constructs a new GetBlockSeedResponse.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @classdesc Represents a GetBlockSeedResponse.
+                         * @implements IGetBlockSeedResponse
+                         * @constructor
+                         * @param {org.dash.platform.dapi.v0.IGetBlockSeedResponse=} [properties] Properties to set
+                         */
+                        function GetBlockSeedResponse(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * GetBlockSeedResponse v0.
+                         * @member {org.dash.platform.dapi.v0.GetBlockSeedResponse.IGetBlockSeedResponseV0|null|undefined} v0
+                         * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse
+                         * @instance
+                         */
+                        GetBlockSeedResponse.prototype.v0 = null;
+
+                        // OneOf field names bound to virtual getters and setters
+                        var $oneOfFields;
+
+                        /**
+                         * GetBlockSeedResponse version.
+                         * @member {"v0"|undefined} version
+                         * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse
+                         * @instance
+                         */
+                        Object.defineProperty(GetBlockSeedResponse.prototype, "version", {
+                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            set: $util.oneOfSetter($oneOfFields)
+                        });
+
+                        /**
+                         * Creates a new GetBlockSeedResponse instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetBlockSeedResponse=} [properties] Properties to set
+                         * @returns {org.dash.platform.dapi.v0.GetBlockSeedResponse} GetBlockSeedResponse instance
+                         */
+                        GetBlockSeedResponse.create = function create(properties) {
+                            return new GetBlockSeedResponse(properties);
+                        };
+
+                        /**
+                         * Encodes the specified GetBlockSeedResponse message. Does not implicitly {@link org.dash.platform.dapi.v0.GetBlockSeedResponse.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetBlockSeedResponse} message GetBlockSeedResponse message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetBlockSeedResponse.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
+                                $root.org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified GetBlockSeedResponse message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetBlockSeedResponse.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetBlockSeedResponse} message GetBlockSeedResponse message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetBlockSeedResponse.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes a GetBlockSeedResponse message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.dapi.v0.GetBlockSeedResponse} GetBlockSeedResponse
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetBlockSeedResponse.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetBlockSeedResponse();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.v0 = $root.org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0.decode(reader, reader.uint32());
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a GetBlockSeedResponse message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.dapi.v0.GetBlockSeedResponse} GetBlockSeedResponse
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetBlockSeedResponse.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies a GetBlockSeedResponse message.
+                         * @function verify
+                         * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        GetBlockSeedResponse.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            var properties = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0.verify(message.v0);
+                                    if (error)
+                                        return "v0." + error;
+                                }
+                            }
+                            return null;
+                        };
+
+                        /**
+                         * Creates a GetBlockSeedResponse message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.dapi.v0.GetBlockSeedResponse} GetBlockSeedResponse
+                         */
+                        GetBlockSeedResponse.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.dapi.v0.GetBlockSeedResponse)
+                                return object;
+                            var message = new $root.org.dash.platform.dapi.v0.GetBlockSeedResponse();
+                            if (object.v0 != null) {
+                                if (typeof object.v0 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetBlockSeedResponse.v0: object expected");
+                                message.v0 = $root.org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0.fromObject(object.v0);
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a GetBlockSeedResponse message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.GetBlockSeedResponse} message GetBlockSeedResponse
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        GetBlockSeedResponse.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                object.v0 = $root.org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0.toObject(message.v0, options);
+                                if (options.oneofs)
+                                    object.version = "v0";
+                            }
+                            return object;
+                        };
+
+                        /**
+                         * Converts this GetBlockSeedResponse to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        GetBlockSeedResponse.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        GetBlockSeedResponse.GetBlockSeedResponseV0 = (function() {
+
+                            /**
+                             * Properties of a GetBlockSeedResponseV0.
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse
+                             * @interface IGetBlockSeedResponseV0
+                             * @property {number|Long|null} [height] GetBlockSeedResponseV0 height
+                             * @property {number|null} [quorumType] GetBlockSeedResponseV0 quorumType
+                             * @property {Uint8Array|null} [quorumHash] GetBlockSeedResponseV0 quorumHash
+                             * @property {Uint8Array|null} [blockIdHash] GetBlockSeedResponseV0 blockIdHash
+                             * @property {Uint8Array|null} [signature] GetBlockSeedResponseV0 signature
+                             */
+
+                            /**
+                             * Constructs a new GetBlockSeedResponseV0.
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse
+                             * @classdesc Represents a GetBlockSeedResponseV0.
+                             * @implements IGetBlockSeedResponseV0
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetBlockSeedResponse.IGetBlockSeedResponseV0=} [properties] Properties to set
+                             */
+                            function GetBlockSeedResponseV0(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetBlockSeedResponseV0 height.
+                             * @member {number|Long} height
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0
+                             * @instance
+                             */
+                            GetBlockSeedResponseV0.prototype.height = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                            /**
+                             * GetBlockSeedResponseV0 quorumType.
+                             * @member {number} quorumType
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0
+                             * @instance
+                             */
+                            GetBlockSeedResponseV0.prototype.quorumType = 0;
+
+                            /**
+                             * GetBlockSeedResponseV0 quorumHash.
+                             * @member {Uint8Array} quorumHash
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0
+                             * @instance
+                             */
+                            GetBlockSeedResponseV0.prototype.quorumHash = $util.newBuffer([]);
+
+                            /**
+                             * GetBlockSeedResponseV0 blockIdHash.
+                             * @member {Uint8Array} blockIdHash
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0
+                             * @instance
+                             */
+                            GetBlockSeedResponseV0.prototype.blockIdHash = $util.newBuffer([]);
+
+                            /**
+                             * GetBlockSeedResponseV0 signature.
+                             * @member {Uint8Array} signature
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0
+                             * @instance
+                             */
+                            GetBlockSeedResponseV0.prototype.signature = $util.newBuffer([]);
+
+                            /**
+                             * Creates a new GetBlockSeedResponseV0 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetBlockSeedResponse.IGetBlockSeedResponseV0=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0} GetBlockSeedResponseV0 instance
+                             */
+                            GetBlockSeedResponseV0.create = function create(properties) {
+                                return new GetBlockSeedResponseV0(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetBlockSeedResponseV0 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetBlockSeedResponse.IGetBlockSeedResponseV0} message GetBlockSeedResponseV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetBlockSeedResponseV0.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.height != null && Object.hasOwnProperty.call(message, "height"))
+                                    writer.uint32(/* id 1, wireType 0 =*/8).uint64(message.height);
+                                if (message.quorumType != null && Object.hasOwnProperty.call(message, "quorumType"))
+                                    writer.uint32(/* id 2, wireType 0 =*/16).uint32(message.quorumType);
+                                if (message.quorumHash != null && Object.hasOwnProperty.call(message, "quorumHash"))
+                                    writer.uint32(/* id 3, wireType 2 =*/26).bytes(message.quorumHash);
+                                if (message.blockIdHash != null && Object.hasOwnProperty.call(message, "blockIdHash"))
+                                    writer.uint32(/* id 4, wireType 2 =*/34).bytes(message.blockIdHash);
+                                if (message.signature != null && Object.hasOwnProperty.call(message, "signature"))
+                                    writer.uint32(/* id 5, wireType 2 =*/42).bytes(message.signature);
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetBlockSeedResponseV0 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetBlockSeedResponse.IGetBlockSeedResponseV0} message GetBlockSeedResponseV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetBlockSeedResponseV0.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetBlockSeedResponseV0 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0} GetBlockSeedResponseV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetBlockSeedResponseV0.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.height = reader.uint64();
+                                        break;
+                                    case 2:
+                                        message.quorumType = reader.uint32();
+                                        break;
+                                    case 3:
+                                        message.quorumHash = reader.bytes();
+                                        break;
+                                    case 4:
+                                        message.blockIdHash = reader.bytes();
+                                        break;
+                                    case 5:
+                                        message.signature = reader.bytes();
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetBlockSeedResponseV0 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0} GetBlockSeedResponseV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetBlockSeedResponseV0.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetBlockSeedResponseV0 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetBlockSeedResponseV0.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.height != null && message.hasOwnProperty("height"))
+                                    if (!$util.isInteger(message.height) && !(message.height && $util.isInteger(message.height.low) && $util.isInteger(message.height.high)))
+                                        return "height: integer|Long expected";
+                                if (message.quorumType != null && message.hasOwnProperty("quorumType"))
+                                    if (!$util.isInteger(message.quorumType))
+                                        return "quorumType: integer expected";
+                                if (message.quorumHash != null && message.hasOwnProperty("quorumHash"))
+                                    if (!(message.quorumHash && typeof message.quorumHash.length === "number" || $util.isString(message.quorumHash)))
+                                        return "quorumHash: buffer expected";
+                                if (message.blockIdHash != null && message.hasOwnProperty("blockIdHash"))
+                                    if (!(message.blockIdHash && typeof message.blockIdHash.length === "number" || $util.isString(message.blockIdHash)))
+                                        return "blockIdHash: buffer expected";
+                                if (message.signature != null && message.hasOwnProperty("signature"))
+                                    if (!(message.signature && typeof message.signature.length === "number" || $util.isString(message.signature)))
+                                        return "signature: buffer expected";
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetBlockSeedResponseV0 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0} GetBlockSeedResponseV0
+                             */
+                            GetBlockSeedResponseV0.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0();
+                                if (object.height != null)
+                                    if ($util.Long)
+                                        (message.height = $util.Long.fromValue(object.height)).unsigned = true;
+                                    else if (typeof object.height === "string")
+                                        message.height = parseInt(object.height, 10);
+                                    else if (typeof object.height === "number")
+                                        message.height = object.height;
+                                    else if (typeof object.height === "object")
+                                        message.height = new $util.LongBits(object.height.low >>> 0, object.height.high >>> 0).toNumber(true);
+                                if (object.quorumType != null)
+                                    message.quorumType = object.quorumType >>> 0;
+                                if (object.quorumHash != null)
+                                    if (typeof object.quorumHash === "string")
+                                        $util.base64.decode(object.quorumHash, message.quorumHash = $util.newBuffer($util.base64.length(object.quorumHash)), 0);
+                                    else if (object.quorumHash.length >= 0)
+                                        message.quorumHash = object.quorumHash;
+                                if (object.blockIdHash != null)
+                                    if (typeof object.blockIdHash === "string")
+                                        $util.base64.decode(object.blockIdHash, message.blockIdHash = $util.newBuffer($util.base64.length(object.blockIdHash)), 0);
+                                    else if (object.blockIdHash.length >= 0)
+                                        message.blockIdHash = object.blockIdHash;
+                                if (object.signature != null)
+                                    if (typeof object.signature === "string")
+                                        $util.base64.decode(object.signature, message.signature = $util.newBuffer($util.base64.length(object.signature)), 0);
+                                    else if (object.signature.length >= 0)
+                                        message.signature = object.signature;
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetBlockSeedResponseV0 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0} message GetBlockSeedResponseV0
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetBlockSeedResponseV0.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults) {
+                                    if ($util.Long) {
+                                        var long = new $util.Long(0, 0, true);
+                                        object.height = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                                    } else
+                                        object.height = options.longs === String ? "0" : 0;
+                                    object.quorumType = 0;
+                                    if (options.bytes === String)
+                                        object.quorumHash = "";
+                                    else {
+                                        object.quorumHash = [];
+                                        if (options.bytes !== Array)
+                                            object.quorumHash = $util.newBuffer(object.quorumHash);
+                                    }
+                                    if (options.bytes === String)
+                                        object.blockIdHash = "";
+                                    else {
+                                        object.blockIdHash = [];
+                                        if (options.bytes !== Array)
+                                            object.blockIdHash = $util.newBuffer(object.blockIdHash);
+                                    }
+                                    if (options.bytes === String)
+                                        object.signature = "";
+                                    else {
+                                        object.signature = [];
+                                        if (options.bytes !== Array)
+                                            object.signature = $util.newBuffer(object.signature);
+                                    }
+                                }
+                                if (message.height != null && message.hasOwnProperty("height"))
+                                    if (typeof message.height === "number")
+                                        object.height = options.longs === String ? String(message.height) : message.height;
+                                    else
+                                        object.height = options.longs === String ? $util.Long.prototype.toString.call(message.height) : options.longs === Number ? new $util.LongBits(message.height.low >>> 0, message.height.high >>> 0).toNumber(true) : message.height;
+                                if (message.quorumType != null && message.hasOwnProperty("quorumType"))
+                                    object.quorumType = message.quorumType;
+                                if (message.quorumHash != null && message.hasOwnProperty("quorumHash"))
+                                    object.quorumHash = options.bytes === String ? $util.base64.encode(message.quorumHash, 0, message.quorumHash.length) : options.bytes === Array ? Array.prototype.slice.call(message.quorumHash) : message.quorumHash;
+                                if (message.blockIdHash != null && message.hasOwnProperty("blockIdHash"))
+                                    object.blockIdHash = options.bytes === String ? $util.base64.encode(message.blockIdHash, 0, message.blockIdHash.length) : options.bytes === Array ? Array.prototype.slice.call(message.blockIdHash) : message.blockIdHash;
+                                if (message.signature != null && message.hasOwnProperty("signature"))
+                                    object.signature = options.bytes === String ? $util.base64.encode(message.signature, 0, message.signature.length) : options.bytes === Array ? Array.prototype.slice.call(message.signature) : message.signature;
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetBlockSeedResponseV0 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetBlockSeedResponse.GetBlockSeedResponseV0
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetBlockSeedResponseV0.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return GetBlockSeedResponseV0;
+                        })();
+
+                        return GetBlockSeedResponse;
                     })();
 
                     v0.GetBlocksRequest = (function() {

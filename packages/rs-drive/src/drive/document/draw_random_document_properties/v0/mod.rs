@@ -18,16 +18,12 @@ use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
-use dpp::data_contract::document_type::{
-    indexes_a_random_property, integer_value_for_type, DocumentTypeRef, Index, RandomRange,
-};
+use dpp::data_contract::document_type::{indexes_a_random_property, DocumentTypeRef, Index};
 use dpp::data_contract::DataContract;
 use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::fee::fee_result::FeeResult;
-use dpp::platform_value::btreemap_extensions::BTreeValueMapInsertionPathHelper;
 use dpp::prelude::Identifier;
-use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
 use grovedb::{Element, TransactionArg};
 use grovedb_costs::storage_cost::StorageCost;
@@ -37,12 +33,6 @@ use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-
-/// The domain of a draw's seed, so a beacon never seeds anything else the same way.
-const DRAW_DOMAIN: &[u8] = b"dash-platform-random-v1";
-
-/// What a seed draws for: a document property (the only kind in this version).
-const DOCUMENT_PROPERTY_DRAW: u8 = 0;
 
 impl Drive {
     #[inline(always)]
@@ -103,7 +93,7 @@ impl Drive {
         platform_version: &PlatformVersion,
     ) -> Result<FeeResult, Error> {
         let mut drawn_document = document.clone();
-        if !write_pending_values_v0(&mut drawn_document, document_type, |_, range| {
+        if !document_type.write_pending_random_properties(&mut drawn_document, |_, range| {
             Some(range.minimum())
         })? {
             return Ok(FeeResult::default());
@@ -303,9 +293,7 @@ impl Drive {
         let mut document = Document::from_bytes(&serialized, document_type, platform_version)?;
         let storage_flags = StorageFlags::map_some_element_flags_ref(&element_flags)?;
 
-        if !write_pending_values_v0(&mut document, document_type, |path, range| {
-            draw_v0(beacon, request, path, range)
-        })? {
+        if !document_type.draw_pending_random_properties(&mut document, beacon, platform_version)? {
             return Ok(false);
         }
 
@@ -339,46 +327,6 @@ impl Drive {
     }
 }
 
-/// Writes into `document`, of `document_type`, each `sys.random` property it still waits for,
-/// with what `value_of` gives for its path and range, at the property's width. Returns whether
-/// there was one.
-fn write_pending_values_v0(
-    document: &mut Document,
-    document_type: DocumentTypeRef,
-    value_of: impl Fn(&str, RandomRange) -> Option<i128>,
-) -> Result<bool, Error> {
-    let pending = document_type.pending_random_properties(document.properties());
-    for path in &pending {
-        let property = document_type
-            .flattened_properties()
-            .get(*path)
-            .ok_or(Error::Drive(DriveError::CorruptedCodeExecution(
-                "a property drawn at random is one of its type's",
-            )))?;
-        let range = property
-            .generated_from
-            .as_ref()
-            .and_then(|generated_from| generated_from.range)
-            .ok_or(Error::Drive(DriveError::CorruptedCodeExecution(
-                "registration reads the range of a property drawn at random",
-            )))?;
-        let value = value_of(path, range)
-            .and_then(|value| integer_value_for_type(&property.property_type, value))
-            .ok_or(Error::Drive(DriveError::CorruptedCodeExecution(
-                "registration admits sys.random only on an integer type holding its range",
-            )))?;
-        document
-            .properties_mut()
-            .insert_at_path(path, value)
-            .map_err(|_| {
-                Error::Drive(DriveError::CorruptedCodeExecution(
-                    "registration requires the objects around a property drawn at random",
-                ))
-            })?;
-    }
-    Ok(!pending.is_empty())
-}
-
 /// The bytes an item takes more when its value grows from `from` to `to` bytes: the value's,
 /// and what the two lengths written beside it, the element's and the node's, may grow by. Each
 /// counts a few bytes more than the value, so it may need one byte more where the value's own
@@ -394,51 +342,6 @@ fn item_growth(from: usize, to: usize) -> u32 {
     u32::try_from(growth).unwrap_or(u32::MAX)
 }
 
-/// The value the property at `path` of the document `request` names draws from `beacon`:
-/// SHA-256 of the domain, the beacon and what the draw is for (a document property, its
-/// contract, type, document and path, each variable part prefixed by its length), whose first
-/// 16 bytes, big-endian, reduced modulo the range's size, offset the range's minimum. A range
-/// holds at most 2^64 values, so the reduction favours no value by more than 2^-64. `None`
-/// only for a part longer than a length prefix holds, which registration rules out.
-fn draw_v0(
-    beacon: &[u8],
-    request: &RandomDocumentRequest,
-    path: &str,
-    range: RandomRange,
-) -> Option<i128> {
-    let mut preimage = Vec::with_capacity(
-        DRAW_DOMAIN.len()
-            + 2
-            + beacon.len()
-            + 1
-            + 32
-            + 2
-            + request.document_type_name.len()
-            + 32
-            + 2
-            + path.len(),
-    );
-    preimage.extend_from_slice(DRAW_DOMAIN);
-    push_with_length(&mut preimage, beacon)?;
-    preimage.push(DOCUMENT_PROPERTY_DRAW);
-    preimage.extend_from_slice(request.contract_id.as_slice());
-    push_with_length(&mut preimage, request.document_type_name.as_bytes())?;
-    preimage.extend_from_slice(request.document_id.as_slice());
-    push_with_length(&mut preimage, path.as_bytes())?;
-    let seed = hash_single(&preimage);
-    let mut bits = [0u8; 16];
-    bits.copy_from_slice(&seed[..16]);
-    range.value_at(u128::from_be_bytes(bits) % range.size())
-}
-
-/// Appends `part` after its length as a big-endian `u16`.
-fn push_with_length(preimage: &mut Vec<u8>, part: &[u8]) -> Option<()> {
-    let length = u16::try_from(part.len()).ok()?;
-    preimage.extend_from_slice(&length.to_be_bytes());
-    preimage.extend_from_slice(part);
-    Some(())
-}
-
 #[cfg(test)]
 mod random_block_tests;
 
@@ -449,7 +352,9 @@ mod tests {
     use crate::query::DriveDocumentQuery;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use dpp::data_contract::document_type::{RandomDraw, RandomRange};
     use dpp::document::{DocumentV0, DocumentV0Setters};
+    use dpp::platform_value::btreemap_extensions::BTreeValueMapInsertionPathHelper;
     use dpp::platform_value::{platform_value, Value};
 
     const OWNER: [u8; 32] = [42; 32];
@@ -775,6 +680,21 @@ mod tests {
 
     fn rarity_range() -> RandomRange {
         RandomRange::new(1, 100).expect("a range")
+    }
+
+    fn draw_v0(
+        beacon: &[u8],
+        request: &RandomDocumentRequest,
+        path: &str,
+        range: RandomRange,
+    ) -> Option<i128> {
+        RandomDraw {
+            contract_id: request.contract_id,
+            document_type_name: &request.document_type_name,
+            document_id: request.document_id,
+            path,
+        }
+        .uniform_v0(beacon, range)
     }
 
     #[test]

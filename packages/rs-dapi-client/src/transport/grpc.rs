@@ -437,6 +437,10 @@ const PROTOCOL_VERSION_OF_5_1: u32 = 15;
 /// or newer, and serves the methods and request fields 5.2 added.
 const PROTOCOL_VERSION_OF_5_2: u32 = 16;
 
+/// The first protocol version of the 5.3 line: a node before it does not know the requests
+/// that line adds.
+const PROTOCOL_VERSION_OF_5_3: u32 = 17;
+
 /// A shielded pool request names a token's pool with `token_id`; a 4.x node drops it and
 /// answers for the credit pool instead.
 fn token_pool(token_id: &Option<Vec<u8>>) -> Option<u32> {
@@ -986,6 +990,17 @@ impl_transport_request_grpc!(
         ..RequestSettings::default()
     },
     get_owner_transactions_in_block
+);
+
+// rpc getBlockSeed(GetBlockSeedRequest) returns (GetBlockSeedResponse);
+impl_transport_request_grpc!(
+    // A 5.2 node does not know the method.
+    needs_protocol_version: |_| Some(PROTOCOL_VERSION_OF_5_3);
+    platform_proto::GetBlockSeedRequest,
+    platform_proto::GetBlockSeedResponse,
+    PlatformGrpcClient,
+    RequestSettings::default(),
+    get_block_seed
 );
 
 // rpc getBlocks(GetBlocksRequest) returns (GetBlocksResponse);

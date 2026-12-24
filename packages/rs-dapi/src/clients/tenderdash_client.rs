@@ -23,6 +23,10 @@ use tracing::{debug, error, info, trace, warn};
 /// Tenderdash heights are signed 64-bit integers.
 pub const MAX_TENDERDASH_HEIGHT: u64 = i64::MAX as u64;
 
+/// The JSON-RPC error of Tenderdash's `block_seed` for a block without a seed, or whose seed
+/// the node does not know.
+pub const BLOCK_SEED_NOT_AVAILABLE: i64 = -32011;
+
 /// How many bytes of a body Tenderdash answered with go into a log line. A block's answer
 /// can be megabytes long.
 const LOGGED_BODY_BYTES: usize = 512;
@@ -241,6 +245,16 @@ fn read_block_batch(body: &str, ids: Vec<BlockBatchIds>) -> DAPIResult<Vec<Block
             commit: ids.commit.map(|id| take_batch_result(&mut responses, &id)),
         })
         .collect())
+}
+
+/// The answer of Tenderdash's `block_seed`. The three byte strings are hex.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ResultBlockSeed {
+    pub quorum_type: u32,
+    pub quorum_hash: String,
+    /// The block ID hash the quorum signed.
+    pub block_id_hash: String,
+    pub signature: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1030,6 +1044,14 @@ impl TenderdashClient {
         let request = JsonRpcRequest::new("commit", BlockHeightParams { height });
 
         self.post_for_block_query(&request).await
+    }
+
+    /// Read the seed of the block at `height` ([`ResultBlockSeed`]). Tenderdash refuses a block
+    /// that has none, or whose seed it does not know, with [`BLOCK_SEED_NOT_AVAILABLE`].
+    pub async fn block_seed(&self, height: u64) -> DAPIResult<ResultBlockSeed> {
+        let request = JsonRpcRequest::new("block_seed", BlockHeightParams { height });
+
+        self.post(&request).await
     }
 
     /// Get the network's validator quorum type, which Tenderdash fixes at genesis.

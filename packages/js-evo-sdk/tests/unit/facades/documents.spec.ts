@@ -22,6 +22,7 @@ describe('DocumentsFacade', () => {
   let getDocumentHistoryStub: SinonStub;
   let getDocumentHistoryWithProofInfoStub: SinonStub;
   let getDocumentStub: SinonStub;
+  let waitForRandomValuesStub: SinonStub;
   let getDocumentWithProofInfoStub: SinonStub;
   let documentCreateStub: SinonStub;
   let getContestFundToJoinStub: SinonStub;
@@ -87,6 +88,7 @@ describe('DocumentsFacade', () => {
       metadata: {},
     });
     getDocumentStub = this.sinon.stub(wasmSdk, 'getDocument').resolves(document);
+    waitForRandomValuesStub = this.sinon.stub(wasmSdk, 'waitForRandomValues').resolves(document);
     getDocumentWithProofInfoStub = this.sinon.stub(wasmSdk, 'getDocumentWithProofInfo').resolves({
       data: document,
       proof: {},
@@ -250,6 +252,17 @@ describe('DocumentsFacade', () => {
 
       expect(getDocumentStub)
         .to.be.calledOnceWithExactly(contractId, documentTypeName, documentId);
+    });
+  });
+
+  describe('waitForRandomValues()', () => {
+    it('should forward the document and the timeout and return the document', async () => {
+      const result = await client.documents
+        .waitForRandomValues(contractId, documentTypeName, documentId, 5000);
+
+      expect(result).to.equal(document);
+      expect(waitForRandomValuesStub)
+        .to.be.calledOnceWithExactly(contractId, documentTypeName, documentId, 5000);
     });
   });
 

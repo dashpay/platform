@@ -17,6 +17,7 @@ pub mod contest_vote_state;
 pub mod document_query_sdk;
 mod fetch_bindings;
 pub mod page;
+pub mod random_values;
 pub mod transitions;
 
 pub use document_query_sdk::DocumentQuerySdk;

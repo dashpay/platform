@@ -6,6 +6,7 @@ use dash_sdk::dpp::prelude::{DataContract, Identifier};
 use dash_sdk::platform::{DocumentQuery, Fetch};
 use std::ffi::CStr;
 use std::os::raw::c_char;
+use std::time::Duration;
 
 use crate::sdk::SDKWrapper;
 use crate::types::{DataContractHandle, DocumentHandle, SDKHandle};
@@ -77,6 +78,81 @@ pub unsafe extern "C" fn dash_sdk_document_fetch_by_contract_id(
         Ok(None) => {
             // Mirror rs-sdk semantics: return success with no data when not found
             DashSDKResult::success(std::ptr::null_mut())
+        }
+        Err(e) => DashSDKResult::error(e.into()),
+    }
+}
+
+/// Fetch a document with the values Platform draws for it at random (`sys.random`), as soon
+/// as they can be known, which is before the next block writes them. Fails when they cannot
+/// be read within `timeout_ms`.
+///
+/// # Safety
+/// - `sdk_handle`, `contract_id`, `document_type`, and `document_id` must be valid, non-null pointers.
+/// - `contract_id`, `document_type` and `document_id` must point to NUL-terminated C strings valid for the duration of the call.
+/// - On success, returns a document handle that must be freed using SDK routines.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_document_wait_for_random_values(
+    sdk_handle: *const SDKHandle,
+    contract_id: *const c_char,
+    document_type: *const c_char,
+    document_id: *const c_char,
+    timeout_ms: u64,
+) -> DashSDKResult {
+    if sdk_handle.is_null()
+        || contract_id.is_null()
+        || document_type.is_null()
+        || document_id.is_null()
+    {
+        return DashSDKResult::error(DashSDKError::new(
+            DashSDKErrorCode::InvalidParameter,
+            "Invalid parameters".to_string(),
+        ));
+    }
+
+    let wrapper = &*(sdk_handle as *const SDKWrapper);
+
+    let contract_id_str = match CStr::from_ptr(contract_id).to_str() {
+        Ok(s) => s,
+        Err(e) => return DashSDKResult::error(FFIError::from(e).into()),
+    };
+
+    let document_type_str = match CStr::from_ptr(document_type).to_str() {
+        Ok(s) => s,
+        Err(e) => return DashSDKResult::error(FFIError::from(e).into()),
+    };
+
+    let document_id_str = match CStr::from_ptr(document_id).to_str() {
+        Ok(s) => s,
+        Err(e) => return DashSDKResult::error(FFIError::from(e).into()),
+    };
+
+    let result = wrapper.runtime.block_on(async {
+        let contract_id = Identifier::from_string(contract_id_str, Encoding::Base58)
+            .map_err(|e| FFIError::InternalError(format!("Invalid contract ID: {}", e)))?;
+
+        let data_contract = wrapper.data_contract(&contract_id)?;
+
+        let document_id = Identifier::from_string(document_id_str, Encoding::Base58)
+            .map_err(|e| FFIError::InternalError(format!("Invalid document ID: {}", e)))?;
+
+        wrapper
+            .sdk
+            .wait_for_random_values(
+                data_contract,
+                document_type_str,
+                document_id,
+                Duration::from_millis(timeout_ms),
+                None,
+            )
+            .await
+            .map_err(FFIError::from)
+    });
+
+    match result {
+        Ok(document) => {
+            let handle = Box::into_raw(Box::new(document)) as *mut DocumentHandle;
+            DashSDKResult::success(handle as *mut std::os::raw::c_void)
         }
         Err(e) => DashSDKResult::error(e.into()),
     }

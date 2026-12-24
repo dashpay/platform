@@ -1938,6 +1938,48 @@
              responseClass:[GetBlocksResponse class]];
 }
 
+#pragma mark getBlockSeed(GetBlockSeedRequest) returns (GetBlockSeedResponse)
+
+/**
+ * The seed of a committed block, which the block's quorum signs once the block
+ * is final. DAPI answers it from Tenderdash. There is nothing to prove: a seed
+ * is checked with the key of the quorum that signed the block. NOT_FOUND for a
+ * block without a seed, or while the seed is not known.
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getBlockSeedWithRequest:(GetBlockSeedRequest *)request handler:(void(^)(GetBlockSeedResponse *_Nullable response, NSError *_Nullable error))handler{
+  [[self RPCTogetBlockSeedWithRequest:request handler:handler] start];
+}
+// Returns a not-yet-started RPC object.
+/**
+ * The seed of a committed block, which the block's quorum signs once the block
+ * is final. DAPI answers it from Tenderdash. There is nothing to prove: a seed
+ * is checked with the key of the quorum that signed the block. NOT_FOUND for a
+ * block without a seed, or while the seed is not known.
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetBlockSeedWithRequest:(GetBlockSeedRequest *)request handler:(void(^)(GetBlockSeedResponse *_Nullable response, NSError *_Nullable error))handler{
+  return [self RPCToMethod:@"getBlockSeed"
+            requestsWriter:[GRXWriter writerWithValue:request]
+             responseClass:[GetBlockSeedResponse class]
+        responsesWriteable:[GRXWriteable writeableWithSingleHandler:handler]];
+}
+/**
+ * The seed of a committed block, which the block's quorum signs once the block
+ * is final. DAPI answers it from Tenderdash. There is nothing to prove: a seed
+ * is checked with the key of the quorum that signed the block. NOT_FOUND for a
+ * block without a seed, or while the seed is not known.
+ */
+- (GRPCUnaryProtoCall *)getBlockSeedWithMessage:(GetBlockSeedRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
+  return [self RPCToMethod:@"getBlockSeed"
+                   message:message
+           responseHandler:handler
+               callOptions:callOptions
+             responseClass:[GetBlockSeedResponse class]];
+}
+
 #pragma mark subscribeToStateTransitions(SubscribeToStateTransitionsRequest) returns (stream SubscribeToStateTransitionsResponse)
 
 /**

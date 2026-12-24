@@ -195,6 +195,11 @@ service Platform {
   // `prove` the client trusts the node. This is for looking blocks up, not for
   // syncing a chain: the gateway allows each IP very few of these requests.
   rpc getBlocks(GetBlocksRequest) returns (GetBlocksResponse);
+  // The seed of a committed block, which the block's quorum signs once the block
+  // is final. DAPI answers it from Tenderdash. There is nothing to prove: a seed
+  // is checked with the key of the quorum that signed the block. NOT_FOUND for a
+  // block without a seed, or while the seed is not known.
+  rpc getBlockSeed(GetBlockSeedRequest) returns (GetBlockSeedResponse);
   // Streams every committed, successfully executed state transition that matches
   // one of the request's filters, block by block, from a chosen height onward.
   // Served by DAPI from the Tenderdash block store; see
@@ -5035,6 +5040,26 @@ message GetOwnerTransactionsInBlockResponse {
     TenderdashBlockProof proof = 2;
   }
   oneof version { GetOwnerTransactionsInBlockResponseV0 v0 = 1; }
+}
+
+message GetBlockSeedRequest {
+  message GetBlockSeedRequestV0 {
+    uint64 height = 1 [ jstype = JS_STRING ]; // the Tenderdash block height, from 1
+  }
+  oneof version { GetBlockSeedRequestV0 v0 = 1; }
+}
+
+message GetBlockSeedResponse {
+  message GetBlockSeedResponseV0 {
+    uint64 height = 1 [ jstype = JS_STRING ]; // the requested height
+    uint32 quorum_type = 2; // the type of the quorum that signed the seed
+    bytes quorum_hash = 3;  // its hash, 32 bytes, in the byte order of a proof's quorum_hash
+    // The block ID hash the quorum signed, 32 bytes. Build the signed message
+    // with it, and with the chain ID, height and quorum of a verified proof.
+    bytes block_id_hash = 4;
+    bytes signature = 5; // the seed, a compressed BLS signature of 96 bytes
+  }
+  oneof version { GetBlockSeedResponseV0 v0 = 1; }
 }
 
 message GetBlocksRequest {

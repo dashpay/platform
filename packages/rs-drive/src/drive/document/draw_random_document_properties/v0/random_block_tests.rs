@@ -334,14 +334,9 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
 
     for (type_name, document) in &mut documents {
         let document_type = contract.document_type_for_name(type_name).expect("a type");
-        let request = requests
-            .iter()
-            .find(|request| request.document_id == document.id())
-            .expect("every document was requested");
-        write_pending_values_v0(document, document_type, |path, range| {
-            draw_v0(&[seed as u8; 96], request, path, range)
-        })
-        .expect("the values fit");
+        document_type
+            .draw_pending_random_properties(document, &[seed as u8; 96], platform_version)
+            .expect("the values fit");
         for index in document_type.indexes().values() {
             let value_of = |name: &str| document.properties().get(name).cloned();
             // The query language names top-level properties and positive numbers only, and

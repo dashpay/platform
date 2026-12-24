@@ -8,8 +8,15 @@
 //! client cannot know it, so it leaves the property out, like a property generated from state.
 
 use crate::data_contract::document_type::DocumentPropertyType;
-use platform_value::Value;
+use crate::util::hash::hash_single;
+use platform_value::{Identifier, Value};
 use serde::{Deserialize, Serialize};
+
+/// The domain of a draw, so a block seed is never hashed for anything else the same way.
+const DRAW_DOMAIN: &[u8] = b"dash-platform-random-v1";
+
+/// What a value is drawn for: a document property, the only kind in this version.
+const DOCUMENT_PROPERTY_DRAW: u8 = 0;
 
 /// A `sys.random` function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +124,51 @@ impl RandomRange {
     }
 }
 
+/// What a `sys.random` value is drawn for: one property of one document.
+#[derive(Debug, Clone, Copy)]
+pub struct RandomDraw<'a> {
+    /// The contract of the document.
+    pub contract_id: Identifier,
+    /// The name of the document's type.
+    pub document_type_name: &'a str,
+    /// The document.
+    pub document_id: Identifier,
+    /// The path of the property.
+    pub path: &'a str,
+}
+
+impl RandomDraw<'_> {
+    /// The value of `range` that `seed`, the seed of the block that created the document,
+    /// draws. Platform and clients compute it alike.
+    ///
+    /// SHA-256 of the domain, the seed and what the draw is for (its kind, the contract, type,
+    /// document and path, each variable part after its length), whose first 16 bytes,
+    /// big-endian, reduced modulo the range's size, offset the range's minimum. A range holds
+    /// at most 2^64 values, so the reduction favours no value by more than 2^-64. `None` only
+    /// for a part longer than a length prefix holds, which registration rules out.
+    pub fn uniform_v0(&self, seed: &[u8], range: RandomRange) -> Option<i128> {
+        let mut preimage = DRAW_DOMAIN.to_vec();
+        push_with_length(&mut preimage, seed)?;
+        preimage.push(DOCUMENT_PROPERTY_DRAW);
+        preimage.extend_from_slice(self.contract_id.as_slice());
+        push_with_length(&mut preimage, self.document_type_name.as_bytes())?;
+        preimage.extend_from_slice(self.document_id.as_slice());
+        push_with_length(&mut preimage, self.path.as_bytes())?;
+        let hash = hash_single(&preimage);
+        let mut bits = [0u8; 16];
+        bits.copy_from_slice(&hash[..16]);
+        range.value_at(u128::from_be_bytes(bits) % range.size())
+    }
+}
+
+/// Appends `part` after its length as a big-endian `u16`.
+fn push_with_length(preimage: &mut Vec<u8>, part: &[u8]) -> Option<()> {
+    let length = u16::try_from(part.len()).ok()?;
+    preimage.extend_from_slice(&length.to_be_bytes());
+    preimage.extend_from_slice(part);
+    Some(())
+}
+
 /// `value` as `property_type` stores it, `None` when the type is not an integer one of at most
 /// 64 bits or `value` does not fit it.
 pub fn integer_value_for_type(property_type: &DocumentPropertyType, value: i128) -> Option<Value> {
@@ -152,6 +204,46 @@ pub fn integer_type_bounds(property_type: &DocumentPropertyType) -> Option<(i128
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The draws of `random_draw_vectors.json`, which other implementations check too.
+    #[test]
+    fn should_draw_the_shared_vectors() {
+        #[derive(Deserialize)]
+        struct Vector {
+            seed: String,
+            contract_id: String,
+            document_type: String,
+            document_id: String,
+            path: String,
+            minimum: String,
+            maximum: String,
+            value: String,
+        }
+        let vectors: Vec<Vector> =
+            serde_json::from_str(include_str!("random_draw_vectors.json")).expect("vectors");
+        assert!(vectors.len() >= 8);
+        let id = |hex_id: &str| {
+            Identifier::from_bytes(&hex::decode(hex_id).expect("hex")).expect("32 bytes")
+        };
+        for vector in vectors {
+            let bound = |value: &str| value.parse::<i128>().expect("an integer");
+            let draw = RandomDraw {
+                contract_id: id(&vector.contract_id),
+                document_type_name: &vector.document_type,
+                document_id: id(&vector.document_id),
+                path: &vector.path,
+            };
+            let range =
+                RandomRange::new(bound(&vector.minimum), bound(&vector.maximum)).expect("a range");
+            assert_eq!(
+                draw.uniform_v0(&hex::decode(&vector.seed).expect("hex"), range),
+                Some(bound(&vector.value)),
+                "{} of {}",
+                vector.path,
+                vector.document_type
+            );
+        }
+    }
 
     #[test]
     fn should_count_and_index_every_value_of_the_range() {

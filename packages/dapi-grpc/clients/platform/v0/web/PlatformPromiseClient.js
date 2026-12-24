@@ -386,6 +386,20 @@ class PlatformPromiseClient {
   }
 
   /**
+   * @param {!GetBlockSeedRequest} getBlockSeedRequest
+   * @param {?Object<string, string>} metadata
+   * @return {Promise<!GetBlockSeedResponse>}
+   */
+  getBlockSeed(getBlockSeedRequest, metadata = {}) {
+    return promisify(
+      this.client.getBlockSeed.bind(this.client),
+    )(
+      getBlockSeedRequest,
+      metadata,
+    );
+  }
+
+  /**
    * What the answering node knows of a state transition, by hash, without waiting: committed,
    * pending in its mempool, or unknown. Unproved and per node: use it to decide whether waiting
    * longer makes sense, never to decide that a transition cannot execute.

@@ -81,7 +81,9 @@ const {
             GetOwnerTransactionsInBlockRequest: PBJSGetOwnerTransactionsInBlockRequest,
             GetOwnerTransactionsInBlockResponse: PBJSGetOwnerTransactionsInBlockResponse,
             GetBlocksRequest: PBJSGetBlocksRequest,
+            GetBlockSeedRequest: PBJSGetBlockSeedRequest,
             GetBlocksResponse: PBJSGetBlocksResponse,
+            GetBlockSeedResponse: PBJSGetBlockSeedResponse,
             SubscribeToStateTransitionsRequest: PBJSSubscribeToStateTransitionsRequest,
             SubscribeToStateTransitionsResponse: PBJSSubscribeToStateTransitionsResponse,
           },
@@ -120,6 +122,7 @@ const {
   GetRecentStateTransitionStatusResponse: ProtocGetRecentStateTransitionStatusResponse,
   GetOwnerTransactionsInBlockResponse: ProtocGetOwnerTransactionsInBlockResponse,
   GetBlocksResponse: ProtocGetBlocksResponse,
+  GetBlockSeedResponse: ProtocGetBlockSeedResponse,
   SubscribeToStateTransitionsResponse: ProtocSubscribeToStateTransitionsResponse,
 } = require('./platform_protoc');
 
@@ -257,6 +260,10 @@ class PlatformPromiseClient {
 
     this.client.getBlocks = promisify(
       this.client.getBlocks.bind(this.client),
+    );
+
+    this.client.getBlockSeed = promisify(
+      this.client.getBlockSeed.bind(this.client),
     );
 
     this.protocolVersion = undefined;
@@ -1203,6 +1210,46 @@ class PlatformPromiseClient {
             ),
             protobufToJsonFactory(
               PBJSGetBlocksRequest,
+            ),
+          ),
+        ],
+      },
+    );
+  }
+
+  /**
+   * @param {!GetBlockSeedRequest} getBlockSeedRequest
+   * @param {?Object<string, string>} metadata
+   * @param {CallOptions} [options={}]
+   * @return {Promise<!GetBlockSeedResponse>}
+   */
+  getBlockSeed(
+    getBlockSeedRequest,
+    metadata = {},
+    options = {},
+  ) {
+    if (!isObject(metadata)) {
+      throw new Error('metadata must be an object');
+    }
+
+    // A caller's interceptors run outside the conversion between protobuf messages and the
+    // plain objects the service sends, so they see the messages and the conversion still runs.
+    const { interceptors: callerInterceptors = [], ...callOptions } = options;
+
+    return this.client.getBlockSeed(
+      getBlockSeedRequest,
+      convertObjectToMetadata(metadata),
+      {
+        ...callOptions,
+        interceptors: [
+          ...callerInterceptors,
+          jsonToProtobufInterceptorFactory(
+            jsonToProtobufFactory(
+              ProtocGetBlockSeedResponse,
+              PBJSGetBlockSeedResponse,
+            ),
+            protobufToJsonFactory(
+              PBJSGetBlockSeedRequest,
             ),
           ),
         ],

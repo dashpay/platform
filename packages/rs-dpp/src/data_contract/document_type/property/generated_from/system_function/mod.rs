@@ -18,7 +18,7 @@ pub mod string_transformations;
 pub mod tokens;
 
 pub use hash::HashFunction;
-pub use random::{RandomFunction, RandomRange};
+pub use random::{RandomDraw, RandomFunction, RandomRange};
 pub use string_transformations::StringTransformation;
 pub use tokens::TokenFunction;
 

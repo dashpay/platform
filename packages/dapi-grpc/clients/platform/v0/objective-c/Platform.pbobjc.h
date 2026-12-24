@@ -59,6 +59,8 @@ CF_EXTERN_C_BEGIN
 @class GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry;
 @class GetAddressesTrunkStateRequest_GetAddressesTrunkStateRequestV0;
 @class GetAddressesTrunkStateResponse_GetAddressesTrunkStateResponseV0;
+@class GetBlockSeedRequest_GetBlockSeedRequestV0;
+@class GetBlockSeedResponse_GetBlockSeedResponseV0;
 @class GetBlocksRequest_GetBlocksRequestV0;
 @class GetBlocksResponse_GetBlocksResponseV0;
 @class GetBlocksResponse_GetBlocksResponseV0_Block;
@@ -16927,6 +16929,99 @@ GPB_FINAL @interface GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInB
 @property(nonatomic, readwrite, strong, null_resettable) TenderdashTransactionProof *proof;
 /** Test to see if @c proof has been set. */
 @property(nonatomic, readwrite) BOOL hasProof;
+
+@end
+
+#pragma mark - GetBlockSeedRequest
+
+typedef GPB_ENUM(GetBlockSeedRequest_FieldNumber) {
+  GetBlockSeedRequest_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetBlockSeedRequest_Version_OneOfCase) {
+  GetBlockSeedRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetBlockSeedRequest_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetBlockSeedRequest : GPBMessage
+
+@property(nonatomic, readonly) GetBlockSeedRequest_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetBlockSeedRequest_GetBlockSeedRequestV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetBlockSeedRequest_ClearVersionOneOfCase(GetBlockSeedRequest *message);
+
+#pragma mark - GetBlockSeedRequest_GetBlockSeedRequestV0
+
+typedef GPB_ENUM(GetBlockSeedRequest_GetBlockSeedRequestV0_FieldNumber) {
+  GetBlockSeedRequest_GetBlockSeedRequestV0_FieldNumber_Height = 1,
+};
+
+GPB_FINAL @interface GetBlockSeedRequest_GetBlockSeedRequestV0 : GPBMessage
+
+/** the Tenderdash block height, from 1 */
+@property(nonatomic, readwrite) uint64_t height;
+
+@end
+
+#pragma mark - GetBlockSeedResponse
+
+typedef GPB_ENUM(GetBlockSeedResponse_FieldNumber) {
+  GetBlockSeedResponse_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetBlockSeedResponse_Version_OneOfCase) {
+  GetBlockSeedResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetBlockSeedResponse_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetBlockSeedResponse : GPBMessage
+
+@property(nonatomic, readonly) GetBlockSeedResponse_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetBlockSeedResponse_GetBlockSeedResponseV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetBlockSeedResponse_ClearVersionOneOfCase(GetBlockSeedResponse *message);
+
+#pragma mark - GetBlockSeedResponse_GetBlockSeedResponseV0
+
+typedef GPB_ENUM(GetBlockSeedResponse_GetBlockSeedResponseV0_FieldNumber) {
+  GetBlockSeedResponse_GetBlockSeedResponseV0_FieldNumber_Height = 1,
+  GetBlockSeedResponse_GetBlockSeedResponseV0_FieldNumber_QuorumType = 2,
+  GetBlockSeedResponse_GetBlockSeedResponseV0_FieldNumber_QuorumHash = 3,
+  GetBlockSeedResponse_GetBlockSeedResponseV0_FieldNumber_BlockIdHash = 4,
+  GetBlockSeedResponse_GetBlockSeedResponseV0_FieldNumber_Signature = 5,
+};
+
+GPB_FINAL @interface GetBlockSeedResponse_GetBlockSeedResponseV0 : GPBMessage
+
+/** the requested height */
+@property(nonatomic, readwrite) uint64_t height;
+
+/** the type of the quorum that signed the seed */
+@property(nonatomic, readwrite) uint32_t quorumType;
+
+/** its hash, 32 bytes, in the byte order of a proof's quorum_hash */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *quorumHash;
+
+/**
+ * The block ID hash the quorum signed, 32 bytes. Build the signed message
+ * with it, and with the chain ID, height and quorum of a verified proof.
+ **/
+@property(nonatomic, readwrite, copy, null_resettable) NSData *blockIdHash;
+
+/** the seed, a compressed BLS signature of 96 bytes */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *signature;
 
 @end
 
