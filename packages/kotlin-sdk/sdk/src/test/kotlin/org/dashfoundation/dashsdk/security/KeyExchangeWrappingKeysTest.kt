@@ -37,6 +37,7 @@ class KeyExchangeWrappingKeysTest {
     private class ScriptedKeystore : KeystoreManager() {
         var refusal: (() -> Exception)? = null
         var unboundKeyExists = false
+        var unboundFails = false
         val encryptedUnder = mutableListOf<String>()
         var lastDecrypted: ByteArray? = null
 
@@ -44,7 +45,10 @@ class KeyExchangeWrappingKeysTest {
 
         override fun encrypt(plaintext: ByteArray, alias: String): EncryptedBlob {
             if (alias == MASTER_ALIAS) refusal?.let { throw it() }
-            if (alias == MASTER_ALIAS_UNBOUND) unboundKeyExists = true
+            if (alias == MASTER_ALIAS_UNBOUND) {
+                check(!unboundFails) { "the unbound alias cannot be made" }
+                unboundKeyExists = true
+            }
             encryptedUnder += alias
             return EncryptedBlob(iv = alias.encodeToByteArray(), ciphertext = flip(plaintext))
         }
@@ -124,21 +128,50 @@ class KeyExchangeWrappingKeysTest {
     }
 
     /**
-     * On a device whose Keystore denies lock-bound keys although it is
-     * unlocked, a denied read records it and the next key is written under the
-     * alias no lock state can deny.
+     * A device whose Keystore denies lock-bound keys although it is unlocked,
+     * for good: a key it can no longer read is given up, and the new one goes
+     * under the alias no lock state can deny.
      */
     @Test
-    fun `should write under the unbound alias once the false-locked defect is on record`() {
-        wrappingKeys.writeWrappingKey(walletId, key)
+    fun `should give up a key the false-locked defect keeps shut and take one it can read`() {
+        wrappingKeys.writeWrappingKey(walletId, ByteArray(32) { 9 })
         keystore.refusal = deviceLocked(genuinely = false)
-        assertEquals(STORE_LOCKED, wrappingKeys.readWrappingKey(walletId, ByteArray(32)))
 
-        assertEquals(STORE_STORED, wrappingKeys.writeWrappingKey(otherWalletId, key))
+        assertEquals(STORE_NOT_FOUND, wrappingKeys.readWrappingKey(walletId, ByteArray(32)))
+        assertEquals(STORE_STORED, wrappingKeys.writeWrappingKey(walletId, key))
 
+        assertReadsBackUnderTheUnboundAlias()
+    }
+
+    /** The wallet of a host that holds the mnemonic itself may meet the defect here first. */
+    @Test
+    fun `should write the first key under the unbound alias when the write meets the defect`() {
+        keystore.refusal = deviceLocked(genuinely = false)
+
+        assertEquals(STORE_STORED, wrappingKeys.writeWrappingKey(walletId, key))
+
+        assertReadsBackUnderTheUnboundAlias()
+        assertTrue(runBlocking { storage.isMasterKeyLockBindingDefectObserved() })
+    }
+
+    private fun assertReadsBackUnderTheUnboundAlias() {
         assertEquals(KeystoreManager.MASTER_ALIAS_UNBOUND, keystore.encryptedUnder.last())
         val out = ByteArray(32)
-        assertEquals(STORE_FOUND, wrappingKeys.readWrappingKey(otherWalletId, out))
+        assertEquals(STORE_FOUND, wrappingKeys.readWrappingKey(walletId, out))
+        assertArrayEquals(key, out)
+    }
+
+    /** Nothing is given up unless the defect is on record: the next read tries again. */
+    @Test
+    fun `should keep a denied key when the defect cannot be recorded`() {
+        wrappingKeys.writeWrappingKey(walletId, key)
+        keystore.refusal = deviceLocked(genuinely = false)
+        keystore.unboundFails = true
+        assertEquals(STORE_LOCKED, wrappingKeys.readWrappingKey(walletId, ByteArray(32)))
+        keystore.refusal = null
+
+        val out = ByteArray(32)
+        assertEquals(STORE_FOUND, wrappingKeys.readWrappingKey(walletId, out))
         assertArrayEquals(key, out)
     }
 

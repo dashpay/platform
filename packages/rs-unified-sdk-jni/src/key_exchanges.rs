@@ -32,8 +32,12 @@ use zeroize::Zeroizing;
 /// fixes them.
 const KEY_LEN: usize = 32;
 
-/// `readWrappingKey` and `writeWrappingKey` of `NativeKeyExchangeSecretStoreBridge`:
-/// the wallet id, the 32-byte key buffer, and one of the
+/// The two methods of `NativeKeyExchangeSecretStoreBridge` the trampolines
+/// call.
+const READ_METHOD: &str = "readWrappingKey";
+const WRITE_METHOD: &str = "writeWrappingKey";
+
+/// Their signature: the wallet id, the 32-byte key buffer, and one of the
 /// `KEY_EXCHANGE_SECRET_STORE_*` codes back.
 const SECRET_STORE_DESCRIPTOR: &str = "([B[B)I";
 
@@ -114,7 +118,7 @@ unsafe extern "C" fn read_trampoline(
         return KEY_EXCHANGE_SECRET_STORE_FAILED;
     }
     let mut key = Zeroizing::new([0u8; KEY_LEN]);
-    let code = ask_store(context, wallet_id, "readWrappingKey", &mut key);
+    let code = ask_store(context, wallet_id, READ_METHOD, &mut key);
     if code == KEY_EXCHANGE_SECRET_STORE_FOUND {
         ptr::copy_nonoverlapping(key.as_ptr(), out_key, KEY_LEN);
     }
@@ -131,7 +135,7 @@ unsafe extern "C" fn write_trampoline(
     }
     let mut copy = Zeroizing::new([0u8; KEY_LEN]);
     ptr::copy_nonoverlapping(key, copy.as_mut_ptr(), KEY_LEN);
-    ask_store(context, wallet_id, "writeWrappingKey", &mut copy)
+    ask_store(context, wallet_id, WRITE_METHOD, &mut copy)
 }
 
 unsafe extern "C" fn release_trampoline(context: *mut c_void) {
@@ -311,8 +315,8 @@ mod tests {
     #[test]
     fn should_declare_the_store_in_kotlin_as_the_trampolines_call_it() {
         for declaration in [
-            "abstract fun readWrappingKey(walletId: ByteArray, out: ByteArray): Int".to_string(),
-            "abstract fun writeWrappingKey(walletId: ByteArray, key: ByteArray): Int".to_string(),
+            format!("abstract fun {READ_METHOD}(walletId: ByteArray, out: ByteArray): Int"),
+            format!("abstract fun {WRITE_METHOD}(walletId: ByteArray, key: ByteArray): Int"),
             format!("const val STORE_FOUND: Int = {KEY_EXCHANGE_SECRET_STORE_FOUND}"),
             format!("const val STORE_STORED: Int = {KEY_EXCHANGE_SECRET_STORE_STORED}"),
             format!("const val STORE_NOT_FOUND: Int = {KEY_EXCHANGE_SECRET_STORE_NOT_FOUND}"),

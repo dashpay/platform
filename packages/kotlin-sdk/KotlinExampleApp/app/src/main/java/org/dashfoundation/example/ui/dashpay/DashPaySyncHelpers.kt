@@ -4,7 +4,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import org.dashfoundation.dashsdk.security.WalletStorage
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
@@ -136,9 +135,8 @@ suspend fun syncPrivateContactRequests(
 suspend fun syncKeyExchangeContactRequests(
     wallet: ManagedPlatformWallet,
     manager: PlatformWalletManager,
-    walletStorage: WalletStorage,
 ): String? = try {
-    val result = wallet.dashpay.syncKeyExchangeContactRequests(manager.mnemonicResolverHandle, walletStorage)
+    val result = manager.syncKeyExchangeContactRequests(wallet.walletId)
     KeyExchangeContactRefreshNotice.notice(
         secureStoreLocked = result.wrappingKeyUnavailable,
         unpersistedIdentityCount = result.unpersistedIdentityCount,

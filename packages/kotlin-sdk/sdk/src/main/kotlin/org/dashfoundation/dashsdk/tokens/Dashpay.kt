@@ -12,11 +12,8 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.DashpayNative
-import org.dashfoundation.dashsdk.ffi.KeyExchangesNative
 import org.dashfoundation.dashsdk.ffi.NativeCleaner
 import org.dashfoundation.dashsdk.ffi.TokensNative
-import org.dashfoundation.dashsdk.security.WalletStorage
-import org.dashfoundation.dashsdk.security.withKeyExchangeSecretStore
 
 /**
  * DashPay contact-request lifecycle + payments — the Android analog of the
@@ -464,8 +461,9 @@ class Dashpay internal constructor(private val walletHandle: Long,
     }
 
     /**
-     * What one read of the contact requests through a key exchange did, as
-     * Rust counted it. It left nothing for a later read when [entriesNotYet],
+     * What one read of the contact requests through a key exchange did
+     * ([org.dashfoundation.dashsdk.wallet.PlatformWalletManager.syncKeyExchangeContactRequests]),
+     * as Rust counted it. It left nothing for a later read when [entriesNotYet],
      * [entriesNotServed], [identitiesWaitingCount], [unpersistedIdentityCount]
      * and [identitiesReplacedCount] are all 0.
      * ← Swift `KeyExchangeContactRequestsResult`.
@@ -520,38 +518,6 @@ class Dashpay internal constructor(private val walletHandle: Long,
                 )
             }
         }
-    }
-
-    /**
-     * Read DashPay's contact requests through a key exchange (protocol version
-     * 16, the only ones that can be created from it) for every identity of
-     * this wallet, and track them as contact requests and contacts. They reach
-     * Room through the persister, as every other contact request does. Rust
-     * reads the wallet's key exchanges first.
-     *
-     * The entries are opened with keys derived inside [coreSignerHandle], the
-     * manager's `MnemonicResolverHandle`. Each exchange's secret is kept
-     * wrapped under a key that [walletStorage] keeps, encrypted by the Android
-     * Keystore. A locked Keystore ends nothing:
-     * [KeyExchangeContactSyncResult.wrappingKeyUnavailable] is set and a later
-     * read opens what this one left.
-     *
-     * Throws [DashSdkError.PlatformWallet.ProtocolVersionNotActive] below
-     * protocol version 16. What was tracked before an error stays tracked.
-     * ← Swift `ManagedPlatformWallet.syncKeyExchangeContactRequests(secretStore:)`.
-     */
-    suspend fun syncKeyExchangeContactRequests(
-        coreSignerHandle: Long,
-        walletStorage: WalletStorage,
-    ): KeyExchangeContactSyncResult = gate.op {
-        val counters = mapNativeErrors {
-            withKeyExchangeSecretStore(walletStorage) { secretStoreHandle ->
-                KeyExchangesNative.syncContactRequests(walletHandle, coreSignerHandle, secretStoreHandle)
-            }
-        }
-        KeyExchangeContactSyncResult.of(
-            checkNotNull(counters) { "native syncContactRequests returned no report" },
-        )
     }
 
     /**

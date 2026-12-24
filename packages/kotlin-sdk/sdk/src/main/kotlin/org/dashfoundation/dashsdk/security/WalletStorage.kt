@@ -637,6 +637,15 @@ class WalletStorage(
                 "still fails — a refused decrypt has no plaintext to re-encrypt.",
             denial,
         )
+        recordLockBindingDefect(denial)
+        throw denial
+    }
+
+    /**
+     * Put the false-locked defect [denial] demonstrated on record. Throws
+     * [denial] when it cannot, with the reason attached as suppressed.
+     */
+    private suspend fun recordLockBindingDefect(denial: KeystoreDeviceLockedException) {
         try {
             // Provision the device-local witness in the same breath as the
             // flag. [isMasterKeyLockBindingDefectObserved] requires BOTH, so a
@@ -651,8 +660,8 @@ class WalletStorage(
             throw e
         } catch (e: Exception) {
             denial.addSuppressed(e)
+            throw denial
         }
-        throw denial
     }
 
     /**
@@ -931,28 +940,34 @@ class WalletStorage(
      * Kept as the mnemonic is, under the alias its entry records, with the
      * same retry of a false-locked denial ([retryingFalseLockedDenial]).
      *
-     * An entry this device's Keystore did not encrypt (a backup restored to
-     * another device brings the entry but never the Keystore key) can never be
-     * read: it is removed and answered as none, so Rust makes a new key. No
-     * exchange is lost with it: Rust reads the exchange's entry again and opens
-     * it with the seed. On iOS such an entry is not restored at all.
-     * @throws KeystoreDeviceLockedException while the Keystore holds the
-     *   device to be locked; the same read succeeds after an unlock.
+     * An entry that can never be read here is removed and answered as none, so
+     * Rust makes a new key: one this device's Keystore did not encrypt (a
+     * backup restored to another device brings the entry but never the
+     * Keystore key), and one the false-locked defect keeps shut
+     * ([recordLockBindingDefect]; the new key goes under the alias no lock
+     * state can deny). No exchange is lost with it: Rust reads the exchange's
+     * entry again and opens it with the seed.
+     * @throws KeystoreDeviceLockedException while the device is locked; the
+     *   same read succeeds after an unlock.
      */
     internal suspend fun keyExchangeWrappingKey(walletId: ByteArray): ByteArray? {
         val prefs = store.data.first()
         val encoded = prefs[wrappingKeyKey(walletId)] ?: return null
         val alias = prefs[wrappingKeyAliasKey(walletId)] ?: KeystoreManager.MASTER_ALIAS
-        return try {
-            retryingFalseLockedDenial(
+        val key = try {
+            retryingFalseLockedDenial<ByteArray?>(
                 operation = "keyExchangeWrappingKey",
                 denied = "decrypt",
                 attempt = { keystore.decrypt(decode(encoded), alias) },
                 onExhausted = { denial ->
-                    recordLockBindingDefectFromDeniedRead("keyExchangeWrappingKey", denial)
+                    recordLockBindingDefect(denial)
+                    null
                 },
             )
         } catch (_: AEADBadTagException) {
+            null
+        }
+        if (key == null) {
             store.edit {
                 // Only the entry that was read: one written since is good
                 if (it[wrappingKeyKey(walletId)] == encoded) {
@@ -960,8 +975,8 @@ class WalletStorage(
                     it.remove(wrappingKeyAliasKey(walletId))
                 }
             }
-            null
         }
+        return key
     }
 
     /**
@@ -972,13 +987,13 @@ class WalletStorage(
      * wallet that was removed, whose entry nothing would delete.
      *
      * Written under the never-lock-bound alias on a device with the
-     * false-locked defect on record ([isMasterKeyLockBindingDefectObserved]),
-     * as a mnemonic is.
-     * @throws KeystoreDeviceLockedException while the Keystore holds the
-     *   device to be locked; nothing is stored then.
+     * false-locked defect, as a mnemonic is: on record already
+     * ([isMasterKeyLockBindingDefectObserved]), or demonstrated by this write.
+     * @throws KeystoreDeviceLockedException while the device is locked;
+     *   nothing is stored then.
      */
     internal suspend fun storeKeyExchangeWrappingKey(walletId: ByteArray, key: ByteArray) {
-        val alias = if (isMasterKeyLockBindingDefectObserved()) {
+        var alias = if (isMasterKeyLockBindingDefectObserved()) {
             KeystoreManager.MASTER_ALIAS_UNBOUND
         } else {
             KeystoreManager.MASTER_ALIAS
@@ -987,7 +1002,11 @@ class WalletStorage(
             operation = "storeKeyExchangeWrappingKey",
             denied = "encrypt",
             attempt = { keystore.encrypt(key, alias) },
-            onExhausted = { throw it },
+            onExhausted = { denial ->
+                recordLockBindingDefect(denial)
+                alias = KeystoreManager.MASTER_ALIAS_UNBOUND
+                keystore.encrypt(key, alias)
+            },
         )
         privateKeyMutex.withLock {
             rejectIfTombstonedLocked(walletId)

@@ -185,6 +185,9 @@ sealed class DashSdkError(
      * get dedicated types; everything else falls through to the
      * [PlatformWallet] catch-all which still carries the native code + Rust
      * message.
+     *
+     * A native code gets its own type when a host needs one, so types are
+     * added over time: keep an `else` branch in a `when` over them.
      */
     sealed class PlatformWallet(
         message: String,

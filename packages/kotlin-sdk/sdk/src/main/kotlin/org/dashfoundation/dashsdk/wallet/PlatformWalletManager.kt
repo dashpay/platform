@@ -59,7 +59,9 @@ import org.dashfoundation.dashsdk.security.MasternodeVotingKeyStore
 import org.dashfoundation.dashsdk.security.PendingIdentityKeyDelete
 import org.dashfoundation.dashsdk.security.MnemonicResolverAndPersister
 import org.dashfoundation.dashsdk.security.WalletStorage
+import org.dashfoundation.dashsdk.security.withKeyExchangeSecretStore
 import org.dashfoundation.dashsdk.tokens.ContactRequestRef
+import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.EstablishedContactRef
 import org.dashfoundation.dashsdk.voting.MasternodeVotingSigner
 import java.util.concurrent.atomic.AtomicLong
@@ -4349,6 +4351,49 @@ class PlatformWalletManager(
             handle,
             TokensNative::establishedContactDestroy,
             own = ::EstablishedContactRef,
+        )
+    }
+
+    /**
+     * Read DashPay's contact requests through a key exchange (protocol version
+     * 16, the only ones that can be created from it) for every identity of
+     * [walletId], and track them as contact requests and contacts. They reach
+     * Room through the persister, as every other contact request does. Rust
+     * reads the wallet's key exchanges first.
+     *
+     * The entries are opened with keys derived from the wallet's mnemonic,
+     * read through this manager's resolver. Each exchange's secret is kept
+     * wrapped under a key this manager's [WalletStorage] keeps, encrypted by
+     * the Android Keystore. A device that locks while the read runs ends
+     * nothing: [Dashpay.KeyExchangeContactSyncResult.wrappingKeyUnavailable]
+     * is set and a later read opens what this one left. On a device locked
+     * from the start the stored mnemonic cannot be read either, and the call
+     * throws.
+     *
+     * Throws [DashSdkError.PlatformWallet.ProtocolVersionNotActive] below
+     * protocol version 16. What was tracked before an error stays tracked.
+     * Port of Swift's
+     * `ManagedPlatformWallet.syncKeyExchangeContactRequests(secretStore:)`,
+     * here on the manager so the key is only ever kept in the storage
+     * [removeWallet] deletes it from.
+     *
+     * @throws IllegalArgumentException when this manager has not loaded [walletId].
+     */
+    suspend fun syncKeyExchangeContactRequests(
+        walletId: ByteArray,
+    ): Dashpay.KeyExchangeContactSyncResult = teardownGate.op {
+        val wallet = requireNotNull(_wallets.value[walletId.toHex()]) { "the wallet is not loaded" }
+        val counters = mapNativeErrors {
+            withKeyExchangeSecretStore(walletStorage) { secretStoreHandle ->
+                KeyExchangesNative.syncContactRequests(
+                    wallet.handle,
+                    mnemonicResolver.nativeHandle,
+                    secretStoreHandle,
+                )
+            }
+        }
+        Dashpay.KeyExchangeContactSyncResult.of(
+            checkNotNull(counters) { "native syncContactRequests returned no report" },
         )
     }
 

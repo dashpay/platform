@@ -317,7 +317,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                         wallet?.let { w ->
                             privateRefreshNotice = listOfNotNull(
                                 syncPrivateContactRequests(w, m),
-                                syncKeyExchangeContactRequests(w, m, container.walletStorage),
+                                syncKeyExchangeContactRequests(w, m),
                             ).joinToString("\n").ifEmpty { null }
                         }
                         pendingReadVersion++
