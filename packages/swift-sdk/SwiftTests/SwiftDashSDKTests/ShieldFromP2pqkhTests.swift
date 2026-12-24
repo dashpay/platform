@@ -7,7 +7,8 @@ import XCTest
 /// `shieldedShieldPreflightWithP2pqkh`. Which addresses a shield spends, what
 /// it keeps for the fee and when the mnemonic is read is tested in Rust
 /// (`shield_from_p2pqkh/tests.rs`, `shield_p2pqkh_tests.rs`); here it is that
-/// Swift hands the values and the errors over as they are.
+/// Swift hands the values, a fee limit included, and the errors over as they
+/// are.
 @MainActor
 final class ShieldFromP2pqkhTests: XCTestCase {
     private static let walletId = Data(repeating: 1, count: 32)
@@ -45,11 +46,12 @@ final class ShieldFromP2pqkhTests: XCTestCase {
         let recipient: Data?
         let amount: UInt64
         let memo: String?
+        var maxFeeCredits: UInt64? = nil
         let hasSigner: Bool
         let hasResolver: Bool
     }
 
-    /// Records the calls the two exports receive and answers each with `code`.
+    /// Records the calls the exports receive and answers each with `code`.
     private final class NativeLog: @unchecked Sendable {
         private let lock = NSLock()
         private var seen: [NativeCall] = []
@@ -67,8 +69,8 @@ final class ShieldFromP2pqkhTests: XCTestCase {
         }
     }
 
-    /// A table in which only the two exports under test answer: any other is a
-    /// wrapper reaching the wrong export, and fails the test.
+    /// A table in which only the shields from Platform addresses answer: any
+    /// other is a wrapper reaching the wrong export, and fails the test.
     private nonisolated static func calls(_ log: NativeLog) -> PlatformWalletNativeShieldedSpendCalls {
         @Sendable func unexpected(_ name: String) -> PlatformWalletFFIResult {
             XCTFail("\(name) must not be called")
@@ -80,9 +82,27 @@ final class ShieldFromP2pqkhTests: XCTestCase {
             planWithdrawal: { _, _, _, _, _, _, _, _ in unexpected("planWithdrawal") },
             transfer: { _, _, _, _, _, _, _ in unexpected("transfer") },
             transferWithPlan: { _, _, _, _, _, _, _, _ in unexpected("transferWithPlan") },
-            shield: { _, _, _, _, _, _ in unexpected("shield") },
+            shield: { handle, walletId, shielded, payment, amount, signer in
+                log.record(
+                    NativeCall(
+                        export: "shield", handle: handle,
+                        walletId: walletId.map { Data(bytes: $0, count: 32) },
+                        shieldedAccount: shielded, paymentAccount: payment, recipient: nil,
+                        amount: amount, memo: nil, hasSigner: signer != nil,
+                        hasResolver: false))
+            },
             shieldFromIdentity: { _, _, _, _, _, _, _ in unexpected("shieldFromIdentity") },
-            shieldToRecipient: { _, _, _, _, _, _, _, _ in unexpected("shieldToRecipient") },
+            shieldToRecipient: {
+                handle, walletId, shielded, payment, recipient, amount, memo, signer in
+                log.record(
+                    NativeCall(
+                        export: "shieldToRecipient", handle: handle,
+                        walletId: walletId.map { Data(bytes: $0, count: 32) },
+                        shieldedAccount: shielded, paymentAccount: payment,
+                        recipient: recipient.map { Data(bytes: $0, count: 43) },
+                        amount: amount, memo: memo.map { String(cString: $0) },
+                        hasSigner: signer != nil, hasResolver: false))
+            },
             shieldWithP2pqkh: { handle, walletId, shielded, payment, amount, signer, resolver in
                 log.record(
                     NativeCall(
@@ -102,6 +122,49 @@ final class ShieldFromP2pqkhTests: XCTestCase {
                         recipient: recipient.map { Data(bytes: $0, count: 43) },
                         amount: amount, memo: memo.map { String(cString: $0) },
                         hasSigner: signer != nil, hasResolver: resolver != nil))
+            },
+            shieldWithinFeeLimit: { handle, walletId, shielded, payment, amount, maxFee, signer in
+                log.record(
+                    NativeCall(
+                        export: "shieldWithinFeeLimit", handle: handle,
+                        walletId: walletId.map { Data(bytes: $0, count: 32) },
+                        shieldedAccount: shielded, paymentAccount: payment, recipient: nil,
+                        amount: amount, memo: nil, maxFeeCredits: maxFee,
+                        hasSigner: signer != nil, hasResolver: false))
+            },
+            shieldToRecipientWithinFeeLimit: {
+                handle, walletId, shielded, payment, recipient, amount, memo, maxFee, signer in
+                log.record(
+                    NativeCall(
+                        export: "shieldToRecipientWithinFeeLimit", handle: handle,
+                        walletId: walletId.map { Data(bytes: $0, count: 32) },
+                        shieldedAccount: shielded, paymentAccount: payment,
+                        recipient: recipient.map { Data(bytes: $0, count: 43) },
+                        amount: amount, memo: memo.map { String(cString: $0) },
+                        maxFeeCredits: maxFee, hasSigner: signer != nil, hasResolver: false))
+            },
+            shieldWithP2pqkhWithinFeeLimit: {
+                handle, walletId, shielded, payment, amount, maxFee, signer, resolver in
+                log.record(
+                    NativeCall(
+                        export: "shieldWithP2pqkhWithinFeeLimit", handle: handle,
+                        walletId: walletId.map { Data(bytes: $0, count: 32) },
+                        shieldedAccount: shielded, paymentAccount: payment, recipient: nil,
+                        amount: amount, memo: nil, maxFeeCredits: maxFee,
+                        hasSigner: signer != nil, hasResolver: resolver != nil))
+            },
+            shieldToRecipientWithP2pqkhWithinFeeLimit: {
+                handle, walletId, shielded, payment, recipient, amount, memo, maxFee, signer,
+                resolver in
+                log.record(
+                    NativeCall(
+                        export: "shieldToRecipientWithP2pqkhWithinFeeLimit", handle: handle,
+                        walletId: walletId.map { Data(bytes: $0, count: 32) },
+                        shieldedAccount: shielded, paymentAccount: payment,
+                        recipient: recipient.map { Data(bytes: $0, count: 43) },
+                        amount: amount, memo: memo.map { String(cString: $0) },
+                        maxFeeCredits: maxFee, hasSigner: signer != nil,
+                        hasResolver: resolver != nil))
             },
             unshield: { _, _, _, _, _, _ in unexpected("unshield") },
             unshieldWithPlan: { _, _, _, _, _, _, _ in unexpected("unshieldWithPlan") },
@@ -267,6 +330,52 @@ final class ShieldFromP2pqkhTests: XCTestCase {
             XCTAssertEqual(log.calls.count, 2)
             await manager.shutdown()
         }
+    }
+
+    func testShouldHandAFeeLimitToTheExportThatTakesOneAndNoneToTheOneThatDoesNot() async throws {
+        let log = NativeLog()
+        let manager = manager(handle: 0x5C03, log: log)
+        let signer = try signer()
+        let storage = CountingWalletStorage(mnemonic: "unused")
+
+        for limit in [UInt64(9), 0, nil] {
+            try await manager.shieldedShield(
+                walletId: Self.walletId, shieldedAccount: 3, paymentAccount: 4, amount: 5,
+                maxFeeCredits: limit, addressSigner: signer)
+            try await manager.shieldedShieldToRecipient(
+                walletId: Self.walletId, shieldedAccount: 3, paymentAccount: 4,
+                recipientRaw43: Self.recipient, amount: 5, memo: "hi", maxFeeCredits: limit,
+                addressSigner: signer)
+            try await manager.shieldedShieldWithP2pqkh(
+                walletId: Self.walletId, shieldedAccount: 3, paymentAccount: 4, amount: 5,
+                maxFeeCredits: limit, addressSigner: signer, storage: storage)
+            try await manager.shieldedShieldToRecipientWithP2pqkh(
+                walletId: Self.walletId, shieldedAccount: 3, paymentAccount: 4,
+                recipientRaw43: Self.recipient, amount: 5, memo: "hi", maxFeeCredits: limit,
+                addressSigner: signer, storage: storage)
+        }
+
+        let expected: (UInt64?) -> [NativeCall] = { limit in
+            let suffix = limit == nil ? "" : "WithinFeeLimit"
+            let call: (String, Bool, Bool) -> NativeCall = { export, toRecipient, resolver in
+                NativeCall(
+                    export: export + suffix, handle: 0x5C03, walletId: Self.walletId,
+                    shieldedAccount: 3, paymentAccount: 4,
+                    recipient: toRecipient ? Self.recipient : nil, amount: 5,
+                    memo: toRecipient ? "hi" : nil, maxFeeCredits: limit, hasSigner: true,
+                    hasResolver: resolver)
+            }
+            return [
+                call("shield", false, false),
+                call("shieldToRecipient", true, false),
+                call("shieldWithP2pqkh", false, true),
+                call("shieldToRecipientWithP2pqkh", true, true),
+            ]
+        }
+        // A limit of zero is a limit: only `nil` reaches the exports without one.
+        XCTAssertEqual(log.calls, expected(9) + expected(0) + expected(nil))
+        XCTAssertEqual(storage.requests, 0)
+        await manager.shutdown()
     }
 
     /// A native wallet on a mock SDK holds no credits: Rust reports no

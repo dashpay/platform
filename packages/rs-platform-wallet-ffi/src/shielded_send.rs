@@ -47,6 +47,7 @@ use std::os::raw::{c_char, c_void};
 use std::sync::Arc;
 
 use dpp::address_funds::{OrchardAddress, PlatformAddress};
+use dpp::fee::Credits;
 use dpp::prelude::Identifier;
 use dpp::shielded::ShieldedMemo;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
@@ -1141,6 +1142,10 @@ fn spend_result_code(
         // The notes moved since the spend was planned: nothing was reserved
         // or built; the host plans again and confirms the new fee.
         Err(e @ PlatformWalletError::ShieldedPlanChanged { .. }) => e.into(),
+        // A shield from Platform addresses would keep more for its fee than
+        // the limit it was given: nothing was signed, proved or sent; the
+        // host shows the fee in the JSON detail and shields again with it.
+        Err(e @ PlatformWalletError::AddressFeeAboveLimit { .. }) => e.into(),
         // More notes than one transition spends: nothing was reserved or
         // built; a smaller amount fits.
         Err(e @ PlatformWalletError::ShieldedSpendTooManyNotes { .. }) => e.into(),
@@ -1916,6 +1921,49 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield(
             shielded_account,
             payment_account,
             amount,
+            None,
+            signer_address_handle,
+            None,
+        )
+    })
+}
+
+/// [`platform_wallet_manager_shielded_shield`], refused when it would keep
+/// more for its fee than `max_fee_credits`: the highest `fee_reserve_credits`
+/// the shield may have, the figure
+/// [`platform_wallet_manager_shielded_shield_preflight`] showed.
+///
+/// The wallet plans the inputs again from the balances it holds when the
+/// shield runs, and checks the limit before anything is fetched, signed,
+/// proved or sent. A plan that changed since the fee was shown (credits
+/// arrived on another address, the network began charging the archive fee)
+/// is refused with `ErrorAddressFeeAboveLimit` (116), whose message is
+/// `{"feeCredits":<u64>,"maxFeeCredits":<u64>}`, and `payment_delivery`
+/// `NotSent`. The host shows the fee and shields again with it as the limit
+/// once the user accepts it.
+///
+/// Everything else is as on [`platform_wallet_manager_shielded_shield`].
+///
+/// # Safety
+/// As [`platform_wallet_manager_shielded_shield`].
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_within_fee_limit(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    amount: u64,
+    max_fee_credits: u64,
+    signer_address_handle: *const SignerHandle,
+) -> PlatformWalletFFIResult {
+    catch_spend_panic("shielded shield", || unsafe {
+        shielded_shield_inner(
+            handle,
+            wallet_id_bytes,
+            shielded_account,
+            payment_account,
+            amount,
+            Some(max_fee_credits),
             signer_address_handle,
             None,
         )
@@ -1976,6 +2024,49 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_with_mnemonic_r
             shielded_account,
             payment_account,
             amount,
+            None,
+            signer_address_handle,
+            Some(mnemonic_resolver_handle),
+        )
+    })
+}
+
+/// [`platform_wallet_manager_shielded_shield_with_mnemonic_resolver`], refused
+/// when it would keep more for its fee than `max_fee_credits`: the highest
+/// `fee_reserve_credits` the shield may have, the figure
+/// [`platform_wallet_manager_shielded_shield_preflight_with_p2pqkh`] showed.
+/// Refused as on [`platform_wallet_manager_shielded_shield_within_fee_limit`];
+/// a P2PQKH address that received credits since the fee was shown raises the
+/// reserve by the archive fee of its witness.
+///
+/// The mnemonic is read as on
+/// [`platform_wallet_manager_shielded_shield_with_mnemonic_resolver`], before
+/// the wallet plans the shield, so a shield refused for its fee may have read
+/// it.
+///
+/// # Safety
+/// As [`platform_wallet_manager_shielded_shield_with_mnemonic_resolver`].
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_within_fee_limit_with_mnemonic_resolver(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    amount: u64,
+    max_fee_credits: u64,
+    signer_address_handle: *const SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+) -> PlatformWalletFFIResult {
+    check_ptr!(mnemonic_resolver_handle);
+    catch_spend_panic("shielded shield", || unsafe {
+        shielded_shield_inner(
+            handle,
+            wallet_id_bytes,
+            shielded_account,
+            payment_account,
+            amount,
+            Some(max_fee_credits),
             signer_address_handle,
             Some(mnemonic_resolver_handle),
         )
@@ -2015,16 +2106,19 @@ unsafe fn shield_p2pqkh_seed(
 
 /// Body of [`platform_wallet_manager_shielded_shield`] and of
 /// [`platform_wallet_manager_shielded_shield_with_mnemonic_resolver`], which
-/// passes its `mnemonic_resolver_handle`.
+/// passes its `mnemonic_resolver_handle`, and of their `..._within_fee_limit`
+/// forms, which pass `max_fee_credits`.
 ///
 /// # Safety
 /// Identical contract to the exports that call it.
+#[allow(clippy::too_many_arguments)]
 unsafe fn shielded_shield_inner(
     handle: Handle,
     wallet_id_bytes: *const u8,
     shielded_account: u32,
     payment_account: u32,
     amount: u64,
+    max_fee_credits: Option<Credits>,
     signer_address_handle: *const SignerHandle,
     mnemonic_resolver_handle: Option<*mut MnemonicResolverHandle>,
 ) -> PlatformWalletFFIResult {
@@ -2087,11 +2181,12 @@ unsafe fn shielded_shield_inner(
             let prover = CachedOrchardProver::new();
             if signs_for_p2pqkh {
                 return wallet
-                    .shielded_shield_from_account_with_p2pqkh_seed(
+                    .shielded_shield_from_account_with_p2pqkh_seed_within_fee_limit(
                         &coordinator,
                         shielded_account,
                         payment_account,
                         amount,
+                        max_fee_credits,
                         seed,
                         address_signer,
                         &prover,
@@ -2099,11 +2194,12 @@ unsafe fn shielded_shield_inner(
                     .await;
             }
             wallet
-                .shielded_shield_from_account(
+                .shielded_shield_from_account_within_fee_limit(
                     &coordinator,
                     shielded_account,
                     payment_account,
                     amount,
+                    max_fee_credits,
                     address_signer,
                     &prover,
                 )
@@ -3172,6 +3268,11 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient(
     // `map_spend_result`'s mapping for this operation): the host reconciles the original attempt
     // before it submits another shield, since a fresh nonce could authorize a second one.
     catch_spend_panic("shielded shield to recipient", || {
+        // Blocking on the runtime may panic inside a Tokio context:
+        // refused before anything is built.
+        if let Err(result) = ensure_not_on_runtime("shielded shield to recipient") {
+            return result;
+        }
         shielded_shield_to_recipient_inner(
             handle,
             wallet_id_bytes,
@@ -3180,6 +3281,47 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient(
             recipient_raw_43,
             amount,
             memo_text,
+            None,
+            signer_address_handle,
+            None,
+        )
+    })
+}
+
+/// [`platform_wallet_manager_shielded_shield_to_recipient`], held to
+/// `max_fee_credits` as
+/// [`platform_wallet_manager_shielded_shield_within_fee_limit`] holds a shield
+/// to it, with the same refusal.
+///
+/// # Safety
+/// As [`platform_wallet_manager_shielded_shield_to_recipient`].
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    recipient_raw_43: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    max_fee_credits: u64,
+    signer_address_handle: *const SignerHandle,
+) -> PlatformWalletFFIResult {
+    // Under `catch_unwind`, as the export it follows.
+    catch_spend_panic("shielded shield to recipient", || {
+        if let Err(result) = ensure_not_on_runtime("shielded shield to recipient") {
+            return result;
+        }
+        shielded_shield_to_recipient_inner(
+            handle,
+            wallet_id_bytes,
+            shielded_account,
+            payment_account,
+            recipient_raw_43,
+            amount,
+            memo_text,
+            Some(max_fee_credits),
             signer_address_handle,
             None,
         )
@@ -3226,6 +3368,48 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient_wi
             recipient_raw_43,
             amount,
             memo_text,
+            None,
+            signer_address_handle,
+            Some(mnemonic_resolver_handle),
+        )
+    })
+}
+
+/// [`platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver`],
+/// held to `max_fee_credits` as
+/// [`platform_wallet_manager_shielded_shield_within_fee_limit_with_mnemonic_resolver`]
+/// holds a shield to it, with the same refusal.
+///
+/// # Safety
+/// As [`platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver`].
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit_with_mnemonic_resolver(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    recipient_raw_43: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    max_fee_credits: u64,
+    signer_address_handle: *const SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+) -> PlatformWalletFFIResult {
+    check_ptr!(mnemonic_resolver_handle);
+    catch_spend_panic("shielded shield to recipient", || {
+        if let Err(result) = ensure_not_on_runtime("shielded shield to recipient") {
+            return result;
+        }
+        shielded_shield_to_recipient_inner(
+            handle,
+            wallet_id_bytes,
+            shielded_account,
+            payment_account,
+            recipient_raw_43,
+            amount,
+            memo_text,
+            Some(max_fee_credits),
             signer_address_handle,
             Some(mnemonic_resolver_handle),
         )
@@ -3234,7 +3418,8 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient_wi
 
 /// Body of [`platform_wallet_manager_shielded_shield_to_recipient`] and of
 /// [`platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver`], which
-/// passes its `mnemonic_resolver_handle`, as an ordinary Rust function so a panic unwinds into
+/// passes its `mnemonic_resolver_handle`, and of their `..._within_fee_limit` forms, which pass
+/// `max_fee_credits`, as an ordinary Rust function so a panic unwinds into
 /// [`catch_spend_panic`] instead of across the C ABI.
 ///
 /// # Safety
@@ -3248,6 +3433,7 @@ unsafe fn shielded_shield_to_recipient_inner(
     recipient_raw_43: *const u8,
     amount: u64,
     memo_text: *const c_char,
+    max_fee_credits: Option<Credits>,
     signer_address_handle: *const SignerHandle,
     mnemonic_resolver_handle: Option<*mut MnemonicResolverHandle>,
 ) -> PlatformWalletFFIResult {
@@ -3321,13 +3507,14 @@ unsafe fn shielded_shield_to_recipient_inner(
         let prover = CachedOrchardProver::new();
         if signs_for_p2pqkh {
             return wallet
-                .shielded_shield_from_account_to_recipient_with_p2pqkh_seed(
+                .shielded_shield_from_account_to_recipient_with_p2pqkh_seed_within_fee_limit(
                     &coordinator,
                     shielded_account,
                     payment_account,
                     &recipient,
                     amount,
                     memo,
+                    max_fee_credits,
                     seed,
                     address_signer,
                     &prover,
@@ -3335,13 +3522,14 @@ unsafe fn shielded_shield_to_recipient_inner(
                 .await;
         }
         wallet
-            .shielded_shield_from_account_to_recipient(
+            .shielded_shield_from_account_to_recipient_within_fee_limit(
                 &coordinator,
                 shielded_account,
                 payment_account,
                 &recipient,
                 amount,
                 memo,
+                max_fee_credits,
                 address_signer,
                 &prover,
             )
