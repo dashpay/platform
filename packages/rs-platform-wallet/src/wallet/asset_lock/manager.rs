@@ -46,6 +46,9 @@ pub(super) struct AssetLockOperations {
     /// while holding the wallet manager's lock.
     pub(super) recipient_assignment_serial: tokio::sync::Mutex<()>,
     pub(super) resume_dispatch_claims: std::sync::Mutex<BTreeMap<OutPoint, usize>>,
+    /// Locks whose refund is proved and not stored yet, see
+    /// [`AssetLockManager::record_asset_lock_refund`].
+    pub(super) refunds_awaiting_storage: std::sync::Mutex<BTreeSet<OutPoint>>,
     pub(super) drain_operations:
         Arc<std::sync::Mutex<BTreeMap<[u8; 16], Arc<super::AssetLockOperationContext>>>>,
     /// Outpoints whose resume gave up on the broadcast transport and now has a readiness-deferred

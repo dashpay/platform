@@ -116,6 +116,39 @@ fn should_depend_on_the_network_version_for_every_address_type_this_build_has() 
     assert!(!validity_depends_on_network_version(&[]));
 }
 
+/// Whether a version stopped crediting an address type is a yes or a no only for a rule this
+/// build knows. An unknown generation of the rule is an error, not a payment nobody can make.
+#[test]
+fn should_not_take_an_unknown_address_rule_for_a_deprecated_address() {
+    let [p2pkh, p2sh, p2pqkh, p2pqsh] = every_address_type();
+    let latest = PlatformVersion::latest();
+    for deprecated in [&p2pkh, &p2sh] {
+        assert!(credits_a_deprecated_address(&[&p2pqkh, deprecated], latest).unwrap());
+        let before = PlatformVersion::get(15).unwrap();
+        assert!(!credits_a_deprecated_address(&[deprecated], before).unwrap());
+    }
+    assert!(!credits_a_deprecated_address(&[&p2pqkh, &p2pqsh], latest).unwrap());
+
+    let mut unknown = latest.clone();
+    unknown
+        .dpp
+        .state_transitions
+        .deprecated_output_address_types = Some(u16::MAX);
+    let error = credits_a_deprecated_address(&[&p2pkh], &unknown).unwrap_err();
+    let PlatformWalletError::Sdk(source) = &error else {
+        panic!("{error:?}");
+    };
+    assert!(
+        matches!(
+            source.consensus_error(),
+            Some(ConsensusError::BasicError(
+                BasicError::UnsupportedVersionError(_)
+            ))
+        ),
+        "{error:?}"
+    );
+}
+
 async fn decide_at(
     sdk_version: &PlatformVersion,
     credited: &[&PlatformAddress],

@@ -3,7 +3,7 @@
 use crate::broadcaster::TransactionBroadcaster;
 use crate::WalletResult;
 use dashcore::OutPoint;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::changeset::changeset::AssetLockChangeSet;
@@ -344,6 +344,64 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok(cs)
     }
 
+    /// End the lock at `out_point` as [`AssetLockStatus::Refunded`] and make that durable. Called
+    /// once a verified receipt shows that its refund executed, or again for a refund whose record
+    /// did not reach the store ([`Self::refund_awaits_storage`]).
+    ///
+    /// Nothing can show this again later: Platform then only says that the lock is used, not for
+    /// what. So the live row is final at once, which also keeps the lock from another dispatch,
+    /// and a failed store is an error the caller sees. The refund is remembered until a call
+    /// stores it.
+    pub(crate) async fn record_asset_lock_refund(&self, out_point: &OutPoint) -> WalletResult<()> {
+        let mut changes = AssetLockChangeSet::default();
+        {
+            let mut info = self.core.write_info().await?;
+            let entry = info
+                .tracked_asset_locks
+                .get_mut(out_point)
+                .ok_or(PlatformWalletError::AssetLockNotTracked(*out_point))?;
+            if !entry.status.is_consumed() {
+                entry.status = AssetLockStatus::Refunded;
+                entry.proof = None;
+            } else if entry.status != AssetLockStatus::Refunded {
+                return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
+            }
+            changes.asset_locks.insert(*out_point, (&*entry).into());
+        }
+        self.release_resume_dispatch_claims(out_point);
+        let stored = self.persister.store_durably(PlatformWalletChangeSet {
+            asset_locks: Some(changes),
+            ..Default::default()
+        });
+        let mut awaiting = self.refunds_awaiting_storage();
+        match stored {
+            Ok(()) => {
+                awaiting.remove(out_point);
+                Ok(())
+            }
+            Err(error) => {
+                awaiting.insert(*out_point);
+                Err(PlatformWalletError::Persistence(format!(
+                    "Platform refunded asset lock {out_point} to this wallet, but the record of \
+                     it could not be stored; ask for the refund again to store it, which sends \
+                     nothing: {error}"
+                )))
+            }
+        }
+    }
+
+    /// Whether a refund of the lock at `out_point` executed and its record is not stored yet.
+    pub(crate) fn refund_awaits_storage(&self, out_point: &OutPoint) -> bool {
+        self.refunds_awaiting_storage().contains(out_point)
+    }
+
+    fn refunds_awaiting_storage(&self) -> std::sync::MutexGuard<'_, BTreeSet<OutPoint>> {
+        self.operations
+            .refunds_awaiting_storage
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     pub(crate) async fn mark_asset_lock_consumption_unknown(
         &self,
         out_point: &OutPoint,
@@ -520,12 +578,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             );
             return Ok(None);
         };
-        if new_status == AssetLockStatus::DrainCompleted
+        if new_status.is_completion_receipt()
             || (entry.operation_id.is_some() && new_status == AssetLockStatus::Consumed)
         {
             return Err(PlatformWalletError::Persistence(
-                "wallet drains require authenticated completion through drain reconciliation"
-                    .into(),
+                "wallet drains and refunds require their own authenticated completion".into(),
             ));
         }
         entry.status = new_status;
@@ -565,12 +622,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         if entry.status.is_consumed() {
             return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
         }
-        if new_status == AssetLockStatus::DrainCompleted
+        if new_status.is_completion_receipt()
             || (entry.operation_id.is_some() && new_status == AssetLockStatus::Consumed)
         {
             return Err(PlatformWalletError::Persistence(
-                "wallet drains require authenticated completion through drain reconciliation"
-                    .into(),
+                "wallet drains and refunds require their own authenticated completion".into(),
             ));
         }
         if !expected(&entry.status) {

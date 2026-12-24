@@ -12,6 +12,8 @@ use crate::changeset::{AssetLockRecipient, PlatformAddressRecipients};
 use dashcore::OutPoint;
 use dpp::address_funds::{validate_credited_address_types, PlatformAddress};
 use dpp::consensus::basic::state_transition::StateTransitionNotActiveError;
+use dpp::consensus::basic::BasicError;
+use dpp::consensus::ConsensusError;
 use dpp::prelude::{AssetLockProof, Identifier};
 use dpp::state_transition::StateTransitionType;
 use dpp::validation::SimpleConsensusValidationResult;
@@ -165,7 +167,9 @@ pub(crate) enum ExistingLockAuthority {
     /// caller read from the lock's own row. Unlike an external funding that
     /// names its own payees, the row the resume claims must still record
     /// exactly these recipients: a row recreated at the outpoint by an owned
-    /// funding records none, and its funds must not go to the old payees.
+    /// funding records none, and its funds must not go to the old payees. The
+    /// refund of a payment the network can no longer make holds it too, for
+    /// the recorded recipients the user confirmed will not be paid.
     RecordedPlatformAddressRecipients,
 }
 
@@ -381,6 +385,21 @@ pub(crate) fn refuse_deprecated_addresses(
         credited.iter().copied(),
         platform_version,
     ))
+}
+
+/// Whether `platform_version` no longer credits the type of one of `credited`. A version whose
+/// rule this build does not know answers neither: it is the error DPP reports.
+pub(crate) fn credits_a_deprecated_address(
+    credited: &[&PlatformAddress],
+    platform_version: &PlatformVersion,
+) -> WalletResult<bool> {
+    let result = validate_credited_address_types(credited.iter().copied(), platform_version);
+    if let Some(ConsensusError::BasicError(BasicError::DeprecatedPlatformAddressTypeError(_))) =
+        result.errors.first()
+    {
+        return Ok(true);
+    }
+    refuse_unless_valid(result).map(|()| false)
 }
 
 pub(crate) async fn refuse_uncreditable_addresses<Fut>(
@@ -1279,8 +1298,9 @@ struct RecipientCheck<'a> {
 /// records none (rebuilt from the chain, its credit output naming no identity)
 /// is [`PlatformWalletError::AssetLockRecipientUnknown`] until a recipient is
 /// assigned. A Platform-address lock that recorded the addresses it pays (an
-/// external funding) serves only a funding to exactly those addresses:
-/// anything else is
+/// external funding) serves only an operation that names exactly those
+/// addresses, a funding of them or the refund of one that can no longer be
+/// made: anything else is
 /// [`PlatformWalletError::AssetLockPlatformAddressRecipientMismatch`]. One
 /// that records none serves any Platform-address funding that names its own
 /// payees: it is an owned funding or an external one tracked before

@@ -8508,6 +8508,7 @@ pub(crate) fn status_from_u8(b: u8) -> Result<platform_wallet::AssetLockStatus, 
         4 => AssetLockStatus::Consumed,
         5 => AssetLockStatus::RecoveredFromChain,
         6 => AssetLockStatus::DrainCompleted,
+        7 => AssetLockStatus::Refunded,
         other => {
             return Err(PersistenceError::backend(format!(
                 "tracked asset lock: unknown status discriminant {}",
@@ -15108,16 +15109,20 @@ mod tests {
     }
 
     #[test]
-    fn should_restore_proven_drain_completion_discriminant() {
+    fn should_restore_the_completion_receipt_discriminants() {
         assert_eq!(
             status_from_u8(6).unwrap(),
             platform_wallet::AssetLockStatus::DrainCompleted
         );
         assert_eq!(
+            status_from_u8(7).unwrap(),
+            platform_wallet::AssetLockStatus::Refunded
+        );
+        assert_eq!(
             status_from_u8(4).unwrap(),
             platform_wallet::AssetLockStatus::Consumed
         );
-        assert!(status_from_u8(7).is_err());
+        assert!(status_from_u8(8).is_err());
     }
 
     #[test]

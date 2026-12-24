@@ -2,15 +2,17 @@
 
 use crate::changeset::{AssetLockRecipient, PlatformAddressRecipients};
 use crate::wallet::asset_lock::orchestration::{
-    out_point_from_proof, AssetLockFunding, ExistingLockAuthority, FundingResolution,
-    ResolvedFunding,
+    credits_a_deprecated_address, out_point_from_proof, verified_network_version, AssetLockFunding,
+    ExistingLockAuthority, FundingResolution, ResolvedFunding,
 };
 use crate::wallet::asset_lock::AssetLockBuiltObserver;
+use crate::wallet::platform_addresses::DEFAULT_P2PQKH_KEY_TYPE;
 use crate::wallet::{PlatformAddressWallet, PlatformWallet};
 use crate::WalletResult;
 use crate::{PlatformAddressChangeSet, PlatformWalletError};
+use dash_sdk::platform::transition::broadcast::TypedWaitResult;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::transition::top_up_address::TopUpAddress;
+use dash_sdk::platform::transition::top_up_address::TopUpAddressWithWaitResult;
 use dash_sdk::query_types::AddressInfos;
 use dashcore::OutPoint;
 use dpp::address_funds::fee_strategy::AddressFundsFeeStrategyStep;
@@ -135,8 +137,9 @@ impl PlatformAddressWallet {
     /// recipients. Any other resume of it, through [`Self::fund_from_asset_lock`] or to other
     /// recipients, is refused before anything is submitted
     /// ([`PlatformWalletError::AssetLockPlatformAddressRecipientMismatch`]), so the payment is made
-    /// or not at all, and is never consumed back into the wallet. Resuming an external funding
-    /// needs a backend that writes the lock's row
+    /// or not at all. The lock is consumed back into the wallet only by
+    /// [`Self::refund_unpayable_external_funding`], once Platform no longer credits a recorded address.
+    /// Resuming an external funding needs a backend that writes the lock's row
     /// ([`TRACKED_ASSET_LOCKS`](crate::changeset::PersistenceCapabilities::TRACKED_ASSET_LOCKS)).
     ///
     /// [`TrackedAssetLock::platform_address_recipients`]: crate::wallet::asset_lock::tracked::TrackedAssetLock::platform_address_recipients
@@ -202,32 +205,7 @@ impl PlatformAddressWallet {
         S: Signer<PlatformAddress> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
-        let lock = self
-            .asset_locks
-            .tracked_resume_metadata(&out_point)
-            .await
-            .ok_or(PlatformWalletError::AssetLockNotTracked(out_point))?;
-        if lock.funding_type != AssetLockFundingType::AssetLockAddressTopUp {
-            return Err(PlatformWalletError::AssetLockFundingMismatch {
-                out_point,
-                expected_funding_type: AssetLockFundingType::AssetLockAddressTopUp,
-                expected_identity_index: 0,
-                actual_funding_type: lock.funding_type,
-                actual_identity_index: lock.identity_index,
-            });
-        }
-        if lock.status.is_consumed() {
-            return Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point));
-        }
-        let Some(recipients) = lock.platform_address_recipients else {
-            let error = PlatformWalletError::InvalidParameter(format!(
-                "asset lock {out_point} records no recipients: resume it to the payees \
-                 saved with the payment if it was an external payment tracked before \
-                 recipients were recorded, and as an owned funding only if it is known \
-                 to fund the wallet's own Platform addresses"
-            ));
-            return Err(self.refused_before_resume(error, out_point).await);
-        };
+        let recipients = self.recorded_external_recipients(out_point).await?;
         let platform_account_index = match self
             .account_holding_remainder(&out_point, &recipients)
             .await
@@ -253,6 +231,199 @@ impl PlatformAddressWallet {
             ExistingLockAuthority::RecordedPlatformAddressRecipients,
         )
         .await
+    }
+
+    /// The recorded recipients of the external funding at `out_point`, when the network can no
+    /// longer make that payment: at the protocol version it is proved to run now, Platform no
+    /// longer credits the type of a recorded address. `None` while the payment can still be made,
+    /// so the lock is to be resumed
+    /// ([`Self::resume_platform_address_funding_to_recorded_recipients`]).
+    ///
+    /// An app shows these payees and asks the user to confirm that they will not be paid before
+    /// it calls [`Self::refund_unpayable_external_funding`] with them. Nothing is submitted.
+    ///
+    /// The remainder counts too: a resume credits exactly the recorded map. An address type the
+    /// network does not have *yet* does not count: that payment can be made later.
+    ///
+    /// Refused as the resume is for a lock that is not tracked, of another funding type,
+    /// consumed, or recording no recipients, and with the SDK's error when the network's version
+    /// could not be asked.
+    pub async fn unpayable_external_funding_recipients(
+        &self,
+        out_point: OutPoint,
+    ) -> WalletResult<Option<PlatformAddressRecipients>> {
+        let (recipients, payable) = self.recorded_recipients_and_payable(out_point).await?;
+        Ok((!payable).then_some(recipients))
+    }
+
+    /// The recorded recipients of the external funding at `out_point`, and whether Platform
+    /// still credits, or will credit, every one of them.
+    async fn recorded_recipients_and_payable(
+        &self,
+        out_point: OutPoint,
+    ) -> WalletResult<(PlatformAddressRecipients, bool)> {
+        let recipients = self.recorded_external_recipients(out_point).await?;
+        let credited: Vec<&PlatformAddress> = recipients.as_map().keys().collect();
+        let deprecated = verified_network_version(|| self.sdk.network_protocol_version_now())
+            .await
+            .and_then(|version| credits_a_deprecated_address(&credited, version));
+        match deprecated {
+            Ok(deprecated) => Ok((recipients, !deprecated)),
+            Err(error) => Err(self.refused_before_resume(error, out_point).await),
+        }
+    }
+
+    /// Take back an interrupted external funding whose payment the network can no longer make
+    /// ([`Self::unpayable_external_funding_recipients`]): credit the whole value of its lock,
+    /// less the fee, to an address of this wallet. **The recorded payees are not paid.**
+    ///
+    /// `confirmed_recipients` are the recorded recipients the user was shown and confirmed will
+    /// not be paid. A caller must ask: the wallet cannot know that they did.
+    ///
+    /// The wallet picks the address: the next unused post-quantum receive address
+    /// ([`Self::p2pqkh_receive_address`]) of the platform payment account that holds the recorded
+    /// remainder, whose balances the refund updates. Which address is credited is not the
+    /// caller's choice, so a refund cannot redirect the payment to a third one.
+    ///
+    /// Platform takes each lock once. When an earlier attempt did pay the recorded payees, the
+    /// refund is refused with [`PlatformWalletError::AssetLockAlreadyConsumed`] and nothing is
+    /// credited twice.
+    ///
+    /// The refunded lock keeps its recorded recipients and becomes
+    /// [`Refunded`](crate::AssetLockStatus::Refunded), which a paid one never does: after a
+    /// restart its row still says that those recipients were not paid.
+    ///
+    /// The lock is given up only on evidence that this refund executed. The proof of an address
+    /// funding shows balances, which another payment to the same address could have made, so a
+    /// verified receipt has to show the transition executed. Without one the call fails as maybe
+    /// sent ([`dash_sdk::Error::ExecutionNotProved`]) and the lock stays as it was: a retry
+    /// either refunds it or learns that Platform already used it.
+    ///
+    /// A refund that executed and could not be stored fails with
+    /// [`PlatformWalletError::Persistence`], also as maybe sent. The lock is final in memory;
+    /// calling again in this session stores the record and submits nothing.
+    ///
+    /// A lock whose Core transaction was never sent (`Built`) is sent by the refund, as by a
+    /// resume: an earlier attempt may have sent it without the wallet learning so.
+    ///
+    /// # Errors
+    ///
+    /// Refused before anything is submitted, and named as held while a resume can take the lock
+    /// on:
+    /// - [`PlatformWalletError::AssetLockPlatformAddressRecipientMismatch`] while the payment can
+    ///   still be made, or when the lock records other recipients than `confirmed_recipients`;
+    /// - [`PlatformWalletError::AddressNotFound`] when the wallet holds no unused post-quantum
+    ///   address in that account: hand it its seed ([`Self::derive_p2pqkh_addresses`]) and call
+    ///   again;
+    /// - [`PlatformWalletError::P2pqkhAddressStorageUnsupported`] when the backend stores no such
+    ///   addresses, so the seed would not help;
+    /// - every refusal of [`Self::unpayable_external_funding_recipients`], and of a backend that
+    ///   does not write the lock's row, as for a resume.
+    ///
+    /// The submission, ChainLock wait and cancellation rules are those of
+    /// [`Self::fund_from_asset_lock`].
+    pub async fn refund_unpayable_external_funding<S, AS>(
+        &self,
+        out_point: OutPoint,
+        confirmed_recipients: &PlatformAddressRecipients,
+        address_signer: &S,
+        asset_lock_signer: &AS,
+        settings: Option<PutSettings>,
+    ) -> WalletResult<PlatformAddressChangeSet>
+    where
+        S: Signer<PlatformAddress> + Send + Sync,
+        AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
+    {
+        if self.asset_locks.refund_awaits_storage(&out_point) {
+            self.asset_locks
+                .record_asset_lock_refund(&out_point)
+                .await
+                .map_err(PlatformWalletError::after_dispatch)?;
+            return Ok(PlatformAddressChangeSet::default());
+        }
+        let (recorded, payable) = self.recorded_recipients_and_payable(out_point).await?;
+        if payable || recorded != *confirmed_recipients {
+            let error = PlatformWalletError::AssetLockPlatformAddressRecipientMismatch {
+                out_point,
+                recorded: Box::new(recorded),
+            };
+            return Err(self.refused_before_resume(error, out_point).await);
+        }
+        let (platform_account_index, refund_address) = match self
+            .refund_destination(&out_point, confirmed_recipients)
+            .await
+        {
+            Ok(destination) => destination,
+            Err(error) => return Err(self.refused_before_resume(error, out_point).await),
+        };
+        self.fund_from_asset_lock_inner(
+            AssetLockFunding::FromExistingAssetLock {
+                out_point,
+                consume_invitation_voucher: false,
+            },
+            platform_account_index,
+            BTreeMap::from([(refund_address, None)]),
+            address_signer,
+            asset_lock_signer,
+            settings,
+            RecipientOwnership::RefundOf(confirmed_recipients),
+            None,
+            ExistingLockAuthority::RecordedPlatformAddressRecipients,
+        )
+        .await
+    }
+
+    /// Where a refund of the lock at `out_point` goes: the platform payment account holding the
+    /// recorded remainder, and its next unused post-quantum address.
+    async fn refund_destination(
+        &self,
+        out_point: &OutPoint,
+        recipients: &PlatformAddressRecipients,
+    ) -> WalletResult<(u32, PlatformAddress)> {
+        let account_index = self
+            .account_holding_remainder(out_point, recipients)
+            .await?;
+        self.require_p2pqkh_address_storage()?;
+        let address = self
+            .p2pqkh_receive_address(account_index, DEFAULT_P2PQKH_KEY_TYPE)
+            .await?;
+        Ok((account_index, address))
+    }
+
+    /// The recipients the unconsumed external funding tracked at `out_point` recorded.
+    async fn recorded_external_recipients(
+        &self,
+        out_point: OutPoint,
+    ) -> WalletResult<PlatformAddressRecipients> {
+        let lock = self
+            .asset_locks
+            .tracked_resume_metadata(&out_point)
+            .await
+            .ok_or(PlatformWalletError::AssetLockNotTracked(out_point))?;
+        if lock.funding_type != AssetLockFundingType::AssetLockAddressTopUp {
+            return Err(PlatformWalletError::AssetLockFundingMismatch {
+                out_point,
+                expected_funding_type: AssetLockFundingType::AssetLockAddressTopUp,
+                expected_identity_index: 0,
+                actual_funding_type: lock.funding_type,
+                actual_identity_index: lock.identity_index,
+            });
+        }
+        if lock.status.is_consumed() {
+            return Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point));
+        }
+        match lock.platform_address_recipients {
+            Some(recipients) => Ok(recipients),
+            None => {
+                let error = PlatformWalletError::InvalidParameter(format!(
+                    "asset lock {out_point} records no recipients: resume it to the payees \
+                     saved with the payment if it was an external payment tracked before \
+                     recipients were recorded, and as an owned funding only if it is known \
+                     to fund the wallet's own Platform addresses"
+                ));
+                Err(self.refused_before_resume(error, out_point).await)
+            }
+        }
     }
 
     /// The index of the platform payment account holding the remainder address of
@@ -319,7 +490,7 @@ impl PlatformAddressWallet {
     /// | `AssetLockAddressTopUp` | accepted | accepted |
     /// | any other (including `IdentityInvitation`) | refused | refused |
     ///
-    /// A consumed lock (`Consumed` or `DrainCompleted`) is refused with `AssetLockAlreadyConsumed`.
+    /// A consumed lock (`Consumed`, `DrainCompleted` or `Refunded`) is refused with `AssetLockAlreadyConsumed`.
     /// A lock that belongs to a wallet drain (it carries an operation id) is refused with
     /// `AssetLockFundingMismatch`: only the drain's own flow settles it. So is a lock this wallet
     /// did not build itself (its row records no shielded recipient: one reconstructed from the
@@ -381,7 +552,7 @@ impl PlatformAddressWallet {
         address_signer: &S,
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
-        ownership: RecipientOwnership,
+        ownership: RecipientOwnership<'_>,
         on_asset_lock_built: Option<&AssetLockBuiltObserver<'_>>,
         authority: ExistingLockAuthority,
     ) -> WalletResult<PlatformAddressChangeSet>
@@ -390,13 +561,14 @@ impl PlatformAddressWallet {
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
         let resumed = matches!(funding, AssetLockFunding::FromExistingAssetLock { .. });
-        // A resumed external payment can succeed on Platform only to have its `Consumed` status
-        // dropped by a backend with no asset-lock row writer: after a restart the paid lock would
-        // load as pending again. Its row must be one the backend can advance. The refusal names
-        // the lock as held while a resume can take it on, and is never `NotSent`.
+        // A resumed external payment, or its refund, can succeed on Platform only to have its
+        // `Consumed` status dropped by a backend with no asset-lock row writer: after a restart
+        // the used lock would load as pending again. Its row must be one the backend can advance.
+        // The refusal names the lock as held while a resume can take it on, and is never
+        // `NotSent`.
         if let (
             AssetLockFunding::FromExistingAssetLock { out_point, .. },
-            RecipientOwnership::ExternalExplicitOutputs,
+            RecipientOwnership::ExternalExplicitOutputs | RecipientOwnership::RefundOf(_),
         ) = (&funding, ownership)
         {
             if let Err(error) = self.asset_locks.require_tracked_asset_lock_persistence() {
@@ -436,10 +608,12 @@ impl PlatformAddressWallet {
 
         // An external funding records its recipients with the lock before the lock is sent, and
         // a resume must name the same ones. The resolver refuses any other resume of such a
-        // lock, the owned path included, so a lock built to pay a third party pays it or no one,
-        // and is never consumed back into the wallet. An owned funding records nothing.
+        // lock, the owned path included, so a lock built to pay a third party pays it or no one.
+        // Only a refund consumes it back into the wallet, and it names the recorded recipients
+        // too: the ones the user confirmed will not be paid. An owned funding records nothing.
         let requested = match ownership {
             RecipientOwnership::AllOwned => None,
+            RecipientOwnership::RefundOf(recorded) => Some(recorded.clone()),
             RecipientOwnership::ExternalExplicitOutputs => Some(
                 PlatformAddressRecipients::new(addresses.clone()).map_err(|error| {
                     funding.refused_before_funding(PlatformWalletError::AddressOperation(format!(
@@ -527,7 +701,7 @@ impl PlatformAddressWallet {
         };
 
         let proof_out_point = out_point_from_proof(&proof);
-        let (address_infos, proof_height) = self
+        let waited = self
             .asset_locks
             .with_funded_lock(tracked_out_point, async {
                 // A large InstantSend proof can eat into the explicit outputs.
@@ -548,7 +722,7 @@ impl PlatformAddressWallet {
                         None,
                         "platform-address top-up",
                         |proof, s| {
-                            addresses.top_up_with_signers(
+                            addresses.top_up_with_signers_with_wait_result(
                                 &self.sdk,
                                 proof,
                                 &path,
@@ -571,16 +745,52 @@ impl PlatformAddressWallet {
             })
             .await?;
 
-        validate_address_infos_complete(&addresses, &address_infos)
+        self.settle_address_funding(ownership, tracked_out_point, &addresses, waited)
+            .await
+    }
+
+    /// Records what an accepted address funding established: the proved balances, then the end
+    /// of the lock that paid for it, `Consumed` or, for a refund, `Refunded`. A refund that no
+    /// evidence shows executed keeps its lock and fails as maybe sent.
+    async fn settle_address_funding(
+        &self,
+        ownership: RecipientOwnership<'_>,
+        tracked_out_point: Option<OutPoint>,
+        addresses: &BTreeMap<PlatformAddress, Option<Credits>>,
+        waited: TypedWaitResult<AddressInfos>,
+    ) -> WalletResult<PlatformAddressChangeSet> {
+        validate_address_infos_complete(addresses, &waited.value)
             .map_err(PlatformWalletError::after_dispatch)?;
 
         let (cs, persisted) = self
             .reconcile_address_infos_with_persistence(
-                &address_infos,
-                proof_height,
+                &waited.value,
+                waited.metadata.height,
                 "fund from asset lock",
             )
             .await;
+
+        if matches!(ownership, RecipientOwnership::RefundOf(_)) {
+            if !waited.is_execution_proved() {
+                return Err(
+                    PlatformWalletError::Sdk(dash_sdk::Error::ExecutionNotProved(
+                        "the balance of the refund address is proved, and nothing shows that the \
+                     refund itself executed; the asset lock is kept"
+                            .to_string(),
+                    ))
+                    .after_dispatch(),
+                );
+            }
+            // Recorded also when the balance was not stored. A sync reads the balance again;
+            // nothing shows a second time what the lock was used for.
+            if let Some(out_point) = tracked_out_point {
+                self.asset_locks
+                    .record_asset_lock_refund(&out_point)
+                    .await
+                    .map_err(PlatformWalletError::after_dispatch)?;
+            }
+            return Ok(cs);
+        }
 
         if let Some(out_point) = tracked_out_point {
             if !persisted {
@@ -623,7 +833,7 @@ impl PlatformAddressWallet {
 /// Which recipient outputs must belong to the sender's own managed
 /// platform account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum RecipientOwnership {
+pub(super) enum RecipientOwnership<'a> {
     /// Every recipient — explicit-amount outputs and the remainder alike — must be a member of the
     /// platform-payment account. This is the legacy "fund my own addresses" behaviour.
     AllOwned,
@@ -631,6 +841,10 @@ pub(super) enum RecipientOwnership {
     /// including addresses this wallet knows nothing about. The single remainder (`None`) output
     /// must still be owned, because it is the change.
     ExternalExplicitOutputs,
+    /// Every recipient must be the wallet's own, as for [`Self::AllOwned`], and the lock is an
+    /// external funding that recorded these recipients, none of whom is paid: the refund of a
+    /// payment the network can no longer make.
+    RefundOf(&'a PlatformAddressRecipients),
 }
 
 fn remainder_fee_strategy(
@@ -885,7 +1099,7 @@ async fn validate_recipient_addresses(
     wallet: &PlatformAddressWallet,
     platform_account_index: u32,
     addresses: &BTreeMap<PlatformAddress, Option<Credits>>,
-    ownership: RecipientOwnership,
+    ownership: RecipientOwnership<'_>,
 ) -> WalletResult<()> {
     validate_recipient_shape(addresses)?;
 
@@ -962,7 +1176,7 @@ fn funds_address_type(address: &PlatformAddress) -> bool {
 
 fn validate_recipient_map<F>(
     addresses: &BTreeMap<PlatformAddress, Option<Credits>>,
-    ownership: RecipientOwnership,
+    ownership: RecipientOwnership<'_>,
     platform_account_index: u32,
     is_owned: F,
 ) -> WalletResult<()>
@@ -973,7 +1187,11 @@ where
 
     for (addr, amount) in addresses {
         let is_remainder = amount.is_none();
-        let must_be_owned = is_remainder || ownership == RecipientOwnership::AllOwned;
+        let must_be_owned = is_remainder
+            || match ownership {
+                RecipientOwnership::AllOwned | RecipientOwnership::RefundOf(_) => true,
+                RecipientOwnership::ExternalExplicitOutputs => false,
+            };
         if must_be_owned && !is_owned(addr) {
             return Err(PlatformWalletError::AddressNotFound(if is_remainder {
                 format!(
