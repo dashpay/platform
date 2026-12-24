@@ -38,7 +38,11 @@ const DOCUMENT_OPTIONS_TS: &str = r#"
  * Options for creating a new Document.
  */
 export interface DocumentOptions {
-  /** Document properties/data */
+  /**
+   * Document properties/data. Write an integer as a `bigint` or a `number` (a `number` only up
+   * to `Number.MAX_SAFE_INTEGER`), bytes as a `Uint8Array`, and an identifier as an
+   * `Identifier` or its base58 string.
+   */
   properties: Record<string, unknown>;
   /** Document type name from the data contract */
   documentTypeName: string;
@@ -759,7 +763,14 @@ impl DocumentWasm {
         // equivalent. `platform_version` stays in the JS API for SDK
         // consistency.
         use dpp::serialization::JsonConvertible;
-        let mut json_value = self.document.to_json()?;
+        // The system fields write a large integer as a string themselves. The properties are
+        // plain values and do not, and JSON with an integer past the safe range has no JS form.
+        let mut document = self.document.clone();
+        document
+            .properties_mut()
+            .values_mut()
+            .for_each(serialization::stringify_unsafe_integers);
+        let mut json_value = document.to_json()?;
 
         // Serialize wrapper fields using serde and merge into document JSON
         let wrapper_json =

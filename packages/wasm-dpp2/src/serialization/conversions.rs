@@ -15,6 +15,8 @@
 //! - [`js_value_to_json`] - JsValue → serde_json::Value (handles BigInt, WASM objects)
 //! - [`json_to_js_value`] - serde_json::Value → JsValue
 //! - [`js_value_to_platform_value`] - JsValue → platform_value::Value
+//! - [`js_input_to_platform_value`] - JsValue a caller wrote (document properties and the
+//!   like) → platform_value::Value
 //!
 //! For platform_value specifically:
 //! - [`platform_value_to_object`] / [`platform_value_from_object`] - Binary format
@@ -30,6 +32,9 @@ use serde_json::Value as JsonValue;
 use std::collections::BTreeMap;
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::*;
+
+/// `Number.MAX_SAFE_INTEGER`, the largest integer a JS `number` holds exactly.
+pub(crate) const MAX_SAFE_INTEGER: i128 = (1 << 53) - 1;
 
 /// Try to call toJSON() on a WASM object if it has one.
 ///
@@ -592,30 +597,9 @@ pub fn js_value_to_platform_value(value: &JsValue) -> WasmDppResult<platform_val
 
     // BigInt - convert to appropriate integer type
     if value.is_bigint() {
-        let bigint: js_sys::BigInt = value.clone().into();
-        // Get string representation and parse
-        let bigint_str: String = bigint
-            .to_string(10)
-            .map(|s| s.into())
-            .unwrap_or_else(|_| "0".to_string());
-
-        // Try parsing as u64 first (most common for revision, timestamps, etc.)
-        if let Ok(val) = bigint_str.parse::<u64>() {
-            return Ok(platform_value::Value::U64(val));
-        }
-        // Try i64 for negative values
-        if let Ok(val) = bigint_str.parse::<i64>() {
-            return Ok(platform_value::Value::I64(val));
-        }
-        // Try u128/i128 for larger values
-        if let Ok(val) = bigint_str.parse::<u128>() {
-            return Ok(platform_value::Value::U128(val));
-        }
-        if let Ok(val) = bigint_str.parse::<i128>() {
-            return Ok(platform_value::Value::I128(val));
-        }
+        let decimal = bigint_to_decimal(value);
         // Fall back to string if it doesn't fit
-        return Ok(platform_value::Value::Text(bigint_str));
+        return Ok(integer_from_decimal(&decimal).unwrap_or(platform_value::Value::Text(decimal)));
     }
 
     // String
@@ -669,6 +653,142 @@ pub fn js_value_to_platform_value(value: &JsValue) -> WasmDppResult<platform_val
     Err(WasmDppError::serialization(
         "Unsupported JsValue type for platform_value conversion".to_string(),
     ))
+}
+
+/// The decimal digits of a JS `bigint`.
+fn bigint_to_decimal(value: &JsValue) -> String {
+    let bigint: js_sys::BigInt = value.clone().into();
+    bigint
+        .to_string(10)
+        .map(|s| s.into())
+        .unwrap_or_else(|_| "0".to_string())
+}
+
+/// The integer `decimal` writes, at the first of `u64`, `i64`, `u128` and `i128` that holds it,
+/// the widths a JSON number gives too. `None` past them all.
+fn integer_from_decimal(decimal: &str) -> Option<platform_value::Value> {
+    use dpp::platform_value::Value;
+    decimal
+        .parse()
+        .map(Value::U64)
+        .or_else(|_| decimal.parse().map(Value::I64))
+        .or_else(|_| decimal.parse().map(Value::U128))
+        .or_else(|_| decimal.parse().map(Value::I128))
+        .ok()
+}
+
+/// Convert a value a caller wrote in JavaScript, such as a document's properties, to a
+/// platform_value::Value of the same kind.
+///
+/// - A `bigint` is an integer, over the whole range a `Value` holds (`i128::MIN` to `u128::MAX`).
+///   One past it is refused.
+/// - A `Uint8Array` is bytes, in the variant `sanitize_document_properties` gives the same bytes
+///   written as a string.
+/// - An object with a `toJSON` method is what that returns: an `Identifier` its base58 string, a
+///   `Date` its ISO string.
+/// - A `Map` is the object with its entries.
+/// - Any other scalar is what [`js_value_to_json`] reads it as.
+///
+/// [`js_value_to_platform_value`] reads what `toObject()` writes instead: 32 bytes are an
+/// identifier there, and a class instance is an object of its fields.
+pub fn js_input_to_platform_value(value: &JsValue) -> WasmDppResult<platform_value::Value> {
+    use dpp::platform_value::Value;
+
+    if value.is_bigint() {
+        let decimal = bigint_to_decimal(value);
+        return integer_from_decimal(&decimal).ok_or_else(|| {
+            WasmDppError::invalid_argument(format!(
+                "the bigint {decimal} is outside the range of integers, {} to {}",
+                i128::MIN,
+                u128::MAX
+            ))
+        });
+    }
+
+    if let Some(bytes) = value.dyn_ref::<js_sys::Uint8Array>() {
+        return Ok(bytes_to_value(bytes.to_vec()));
+    }
+
+    if let Some(map) = value.dyn_ref::<js_sys::Map>() {
+        let object = Object::new();
+        for entry in js_sys::Array::from(map).iter() {
+            let entry = js_sys::Array::from(&entry);
+            define_own_property(&object, &map_key_to_string(&entry.get(0)), entry.get(1))?;
+        }
+        return object_to_platform_value(&object);
+    }
+
+    if js_sys::Array::is_array(value) {
+        return js_sys::Array::from(value)
+            .iter()
+            .map(|item| js_input_to_platform_value(&item))
+            .collect::<WasmDppResult<_>>()
+            .map(Value::Array);
+    }
+
+    if value.is_object() {
+        return match try_call_to_json(value) {
+            Some(json) => js_input_to_platform_value(&json),
+            None => object_to_platform_value(value.unchecked_ref()),
+        };
+    }
+
+    Ok(js_value_to_json(value)?.into())
+}
+
+/// An object's own enumerable properties, each converted by [`js_input_to_platform_value`].
+fn object_to_platform_value(object: &Object) -> WasmDppResult<platform_value::Value> {
+    Object::keys(object)
+        .iter()
+        .map(|key| {
+            let property = js_sys::Reflect::get(object, &key).map_err(|e| {
+                WasmDppError::serialization(format!("Failed to get property: {:?}", e))
+            })?;
+            Ok((
+                platform_value::Value::Text(key.as_string().unwrap_or_default()),
+                js_input_to_platform_value(&property)?,
+            ))
+        })
+        .collect::<WasmDppResult<_>>()
+        .map(platform_value::Value::Map)
+}
+
+/// Bytes in the variant of their length, as a document read from its bytes holds them.
+fn bytes_to_value(bytes: Vec<u8>) -> platform_value::Value {
+    use dpp::platform_value::Value;
+    if let Ok(bytes) = bytes.as_slice().try_into() {
+        Value::Bytes20(bytes)
+    } else if let Ok(bytes) = bytes.as_slice().try_into() {
+        Value::Bytes32(bytes)
+    } else if let Ok(bytes) = bytes.as_slice().try_into() {
+        Value::Bytes36(bytes)
+    } else {
+        Value::Bytes(bytes)
+    }
+}
+
+/// Write every integer in `value` that a JS `number` cannot hold exactly as its decimal digits,
+/// the JSON form of a large integer (see "Object vs JSON" in `CONVENTIONS.md`).
+///
+/// For document properties, which are plain values. Not for a contract: a literal of its schema
+/// written as a string would read back as another schema.
+pub(crate) fn stringify_unsafe_integers(value: &mut platform_value::Value) {
+    use dpp::platform_value::Value;
+    let safe = -MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER;
+    let digits = match value {
+        Value::Array(items) => return items.iter_mut().for_each(stringify_unsafe_integers),
+        Value::Map(entries) => {
+            return entries
+                .iter_mut()
+                .for_each(|(_, entry)| stringify_unsafe_integers(entry));
+        }
+        Value::U64(integer) if !safe.contains(&i128::from(*integer)) => integer.to_string(),
+        Value::I64(integer) if !safe.contains(&i128::from(*integer)) => integer.to_string(),
+        Value::I128(integer) if !safe.contains(integer) => integer.to_string(),
+        Value::U128(integer) if *integer > MAX_SAFE_INTEGER as u128 => integer.to_string(),
+        _ => return,
+    };
+    *value = Value::Text(digits);
 }
 
 /// Test helper: Convert a JsValue to a JSON-compatible JsValue.
