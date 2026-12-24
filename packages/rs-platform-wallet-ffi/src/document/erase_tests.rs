@@ -1,5 +1,7 @@
 use super::*;
 use crate::platform_wallet_ffi_result_free;
+use dash_sdk::platform::transition::broadcast::default_wait_request;
+use std::ffi::CString;
 use std::sync::Arc;
 
 use dash_sdk::dapi_client::mock::MockResult;
@@ -147,9 +149,7 @@ async fn should_preserve_signer_unavailable_and_unknown_submission_through_the_e
             .await
             .unwrap();
             let broadcast = transition.broadcast_request_for_state_transition().unwrap();
-            let wait = transition
-                .wait_for_state_transition_result_request()
-                .unwrap();
+            let wait = default_wait_request(transition.transaction_id().unwrap(), version);
             let directory = tempfile::tempdir().unwrap();
             save(
                 &directory,

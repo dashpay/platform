@@ -1,0 +1,27 @@
+{
+  "keyExchange": {
+    "type": "object",
+    "description": "A private exchange of one secret between two identities",
+    "private": {
+      "entrySize": 1371,
+      "buckets": 256
+    },
+    "documentsMutable": false,
+    "canBeDeleted": false,
+    "requiresIdentityDecryptionBoundedKey": 2,
+    "properties": {
+      "exchangeId": {
+        "type": "array",
+        "byteArray": true,
+        "minItems": 32,
+        "maxItems": 32,
+        "description": "Derived from the exchange's secret and not stored in the entry: docs/protocol/key-exchange.md defines the entry format, not the generic private-document encoding",
+        "position": 0
+      }
+    },
+    "required": [
+      "exchangeId"
+    ],
+    "additionalProperties": false
+  }
+}

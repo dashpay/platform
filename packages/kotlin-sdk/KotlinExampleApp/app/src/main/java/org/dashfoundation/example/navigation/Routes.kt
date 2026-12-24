@@ -53,7 +53,8 @@ import kotlinx.serialization.Serializable
 @Serializable data class WalletTransactions(val walletIdHex: String)
 
 /**
- * One transaction's fields (← `TransactionDetailView.swift`).
+ * One transaction as the wallet [walletIdHex] sees it
+ * (← `TransactionDetailView.swift`).
  *
  * [assetLockAmountDuffs] carries the linked asset-lock burn amount from the
  * list row (← the iOS view's `assetLockAmountDuffs` init parameter) — nav
@@ -61,6 +62,7 @@ import kotlinx.serialization.Serializable
  * "none/unknown".
  */
 @Serializable data class WalletTransactionDetail(
+    val walletIdHex: String,
     val txidHex: String,
     val assetLockAmountDuffs: Long = AMOUNT_ABSENT,
 ) {
@@ -395,6 +397,8 @@ import kotlinx.serialization.Serializable
 /** Identity-scoped balances + network token list (← `TokensView.swift`). */
 @Serializable object TokensHome
 
+@Serializable data class BatchTransactions(val identityIdHex: String, val walletIdHex: String, val network: Int)
+
 /** Search + capability filter chips (← `TokenSearchView.swift`). */
 @Serializable object TokenSearch
 
@@ -449,11 +453,10 @@ import kotlinx.serialization.Serializable
 // ── Diagnostics graph (← OptionsView's Data + Platform sections) ───────
 
 /**
- * Address balance/nonce queries (← `AddressQueriesView.swift`). The
- * backing reads (`dash_sdk_address_fetch_info`,
- * `dash_sdk_addresses_fetch_infos`) are not bridged yet; the screen
- * renders the forms plus the locally-synced Platform addresses and
- * name-defers execution.
+ * Address balance/nonce queries (← `AddressQueriesView.swift`), through
+ * `Sdk.addresses.fetchInfo` / `fetchInfos` (`dash_sdk_address_fetch_info`,
+ * `dash_sdk_addresses_fetch_infos`) for an address of any type, as bech32m
+ * or hex, plus the locally-synced Platform addresses.
  */
 @Serializable object AddressQueries
 
@@ -507,6 +510,13 @@ import kotlinx.serialization.Serializable
 @Serializable data class DecisionProposalDetail(val proposalId: String)
 
 /**
+ * Where every emergency switch stands, read-only (protocol version 16)
+ * (← `EmergencySwitchesView.swift`). Reached from the Platform Queries list, beside
+ * [DecisionProposalsList].
+ */
+@Serializable object EmergencySwitchesList
+
+/**
  * Multiple choice proposal listings: a local identity's and the newest
  * (← `MultipleChoiceProposalsView.swift`). Reached from the Platform Queries list, beside
  * [DecisionProposalsList].
@@ -555,6 +565,13 @@ import kotlinx.serialization.Serializable
  * protocol version 15). Reached from the Platform Queries list.
  */
 @Serializable object TransitionStatusCheck
+
+/**
+ * Subscribe to committed state transitions and watch them arrive, with the resume height saved
+ * per filter (← `LiveEventsView.swift`, protocol version 16). Reached from the Platform Queries
+ * list.
+ */
+@Serializable object LiveEvents
 
 /** Query test-runner + environment snapshot (← `DiagnosticsView.swift`). */
 @Serializable object Diagnostics

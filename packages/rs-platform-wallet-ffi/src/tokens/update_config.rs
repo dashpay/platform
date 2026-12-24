@@ -225,6 +225,104 @@ unsafe fn decode_change_item(
     }
 }
 
+/// The `change_item_tag` and payload JSON text [`decode_change_item`] reads
+/// back as `item`: what a host passes to
+/// `platform_wallet_token_update_config_and_refresh` to co-sign a proposal of
+/// `item`. Platform refuses a co-signature whose item differs from the
+/// proposed one, so the two functions stay inverses.
+///
+/// `None` for `TokenConfigurationNoChange`, the one item without a tag.
+pub(super) fn encode_change_item(
+    item: &TokenConfigurationChangeItem,
+) -> Result<Option<(u8, String)>, serde_json::Error> {
+    let (tag, payload) = match item {
+        TokenConfigurationChangeItem::TokenConfigurationNoChange => return Ok(None),
+        TokenConfigurationChangeItem::MaxSupply(max_supply) => (
+            TAG_MAX_SUPPLY,
+            json!({ "newMaxSupply": max_supply.map(|amount| amount.to_string()) }).to_string(),
+        ),
+        TokenConfigurationChangeItem::MarketplaceTradeMode(mode) => (
+            TAG_MARKETPLACE_TRADE_MODE,
+            json!({ "tradeMode": serde_json::to_value(mode)? }).to_string(),
+        ),
+        TokenConfigurationChangeItem::NewTokensDestinationIdentity(identity) => (
+            TAG_NEW_TOKENS_DESTINATION_IDENTITY,
+            json!({ "identityId": serde_json::to_value(identity)? }).to_string(),
+        ),
+        TokenConfigurationChangeItem::MintingAllowChoosingDestination(allow) => (
+            TAG_MINTING_ALLOW_CHOOSING_DESTINATION,
+            json!({ "allow": allow }).to_string(),
+        ),
+        TokenConfigurationChangeItem::MainControlGroup(position) => (
+            TAG_MAIN_CONTROL_GROUP,
+            json!({ "groupPosition": position }).to_string(),
+        ),
+        TokenConfigurationChangeItem::MinimumPoolNotesForOutgoing(minimum) => (
+            TAG_MINIMUM_POOL_NOTES_FOR_OUTGOING,
+            json!({ "minimumPoolNotes": minimum.to_string() }).to_string(),
+        ),
+        // The tagged values go in as the text dpp writes, like the decoder
+        // reads them.
+        TokenConfigurationChangeItem::Conventions(conventions) => (
+            TAG_CONVENTIONS,
+            format!(
+                r#"{{"conventions":{}}}"#,
+                serde_json::to_string(conventions)?
+            ),
+        ),
+        TokenConfigurationChangeItem::PerpetualDistribution(distribution) => (
+            TAG_PERPETUAL_DISTRIBUTION,
+            format!(
+                r#"{{"perpetualDistribution":{}}}"#,
+                serde_json::to_string(distribution)?
+            ),
+        ),
+        TokenConfigurationChangeItem::ConventionsControlGroup(takers)
+        | TokenConfigurationChangeItem::ConventionsAdminGroup(takers)
+        | TokenConfigurationChangeItem::MaxSupplyControlGroup(takers)
+        | TokenConfigurationChangeItem::MaxSupplyAdminGroup(takers)
+        | TokenConfigurationChangeItem::PerpetualDistributionControlGroup(takers)
+        | TokenConfigurationChangeItem::PerpetualDistributionAdminGroup(takers)
+        | TokenConfigurationChangeItem::NewTokensDestinationIdentityControlGroup(takers)
+        | TokenConfigurationChangeItem::NewTokensDestinationIdentityAdminGroup(takers)
+        | TokenConfigurationChangeItem::MintingAllowChoosingDestinationControlGroup(takers)
+        | TokenConfigurationChangeItem::MintingAllowChoosingDestinationAdminGroup(takers)
+        | TokenConfigurationChangeItem::ManualMinting(takers)
+        | TokenConfigurationChangeItem::ManualMintingAdminGroup(takers)
+        | TokenConfigurationChangeItem::ManualBurning(takers)
+        | TokenConfigurationChangeItem::ManualBurningAdminGroup(takers)
+        | TokenConfigurationChangeItem::Freeze(takers)
+        | TokenConfigurationChangeItem::FreezeAdminGroup(takers)
+        | TokenConfigurationChangeItem::Unfreeze(takers)
+        | TokenConfigurationChangeItem::UnfreezeAdminGroup(takers)
+        | TokenConfigurationChangeItem::DestroyFrozenFunds(takers)
+        | TokenConfigurationChangeItem::DestroyFrozenFundsAdminGroup(takers)
+        | TokenConfigurationChangeItem::EmergencyAction(takers)
+        | TokenConfigurationChangeItem::EmergencyActionAdminGroup(takers)
+        | TokenConfigurationChangeItem::MarketplaceTradeModeControlGroup(takers)
+        | TokenConfigurationChangeItem::MarketplaceTradeModeAdminGroup(takers)
+        | TokenConfigurationChangeItem::MinimumPoolNotesForOutgoingControlGroup(takers)
+        | TokenConfigurationChangeItem::MinimumPoolNotesForOutgoingAdminGroup(takers) => {
+            // The tag comes from the item's place in `ACTION_TAKERS_ITEMS`,
+            // the one list the decoder reads too.
+            let index = ACTION_TAKERS_ITEMS
+                .iter()
+                .position(|(_, variant)| variant(*takers) == *item);
+            let Some(tag) = index
+                .and_then(|index| u8::try_from(index).ok())
+                .and_then(|index| TAG_FIRST_ACTION_TAKERS_ITEM.checked_add(index))
+            else {
+                return Ok(None);
+            };
+            (
+                tag,
+                format!(r#"{{"actionTakers":{}}}"#, serde_json::to_string(takers)?),
+            )
+        }
+    };
+    Ok(Some((tag, payload)))
+}
+
 /// Decode `{"actionTakers":<takers>}` for change item `item`, where
 /// `<takers>` is dpp's JSON form of an `AuthorizedActionTakers`:
 /// `{"$type":"noOne"}`, `{"$type":"contractOwner"}`, `{"$type":"mainGroup"}`,
@@ -408,14 +506,18 @@ fn outcome_json(
             let format: DataContractInSerializationFormat = contract
                 .try_into_platform_versioned(platform_version)
                 .map_err(|e| {
-                    PlatformWalletFFIResult::err(
+                    PlatformWalletFFIResult::handback_failure(
                         PlatformWalletFFIResultCode::ErrorSerialization,
                         format!("Failed to convert the contract to its serialization format: {e}"),
                     )
                 })?;
             json!({
                 "outcome": "applied",
-                "contract": serde_json::to_value(&format)?,
+                "contract": paid_output(
+                    serde_json::to_value(&format),
+                    PlatformWalletFFIResultCode::ErrorSerialization,
+                    "Failed to write the contract as JSON",
+                )?,
                 "serializationHex": hex::encode(serialization),
             })
         }
@@ -535,10 +637,18 @@ pub unsafe extern "C" fn platform_wallet_token_update_config_and_refresh(
             .await
     });
     let outcome = unwrap_result_or_return!(result);
+    // The update already went through: every failure to hand its outcome
+    // back is a handback failure (`outcome_json` too).
     let value = unwrap_result_or_return!(outcome_json(outcome, platform_version));
-    let serialized = unwrap_result_or_return!(serde_json::to_string(&value));
-    let cstring = unwrap_result_or_return!(std::ffi::CString::new(serialized));
-    *out_json = cstring.into_raw();
+    let serialized = unwrap_result_or_return!(paid_output(
+        serde_json::to_string(&value),
+        PlatformWalletFFIResultCode::ErrorSerialization,
+        "Failed to serialize the update outcome"
+    ));
+    *out_json = unwrap_result_or_return!(paid_output_c_string(
+        serialized,
+        "The update outcome JSON contained an interior NUL"
+    ));
     PlatformWalletFFIResult::ok()
 }
 
@@ -1263,6 +1373,88 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `item` through the encoder and back through the decoder.
+    fn encoded_and_decoded(item: &TokenConfigurationChangeItem) -> TokenConfigurationChangeItem {
+        let (tag, payload) = encode_change_item(item)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{item:?} has no tag"));
+        let c_payload = cstr(&payload);
+        unsafe { decode_change_item(tag, c_payload.as_ptr()) }
+            .unwrap_or_else(|e| panic!("{item:?} as tag {tag} {payload}: {e:?}"))
+    }
+
+    #[test]
+    fn should_encode_every_change_item_so_the_decoder_returns_it() {
+        let identity = Identifier::from([7u8; 32]);
+        let mut items = vec![
+            TokenConfigurationChangeItem::MaxSupply(Some(u64::MAX)),
+            TokenConfigurationChangeItem::MaxSupply(None),
+            TokenConfigurationChangeItem::MarketplaceTradeMode(TokenTradeMode::NotTradeable),
+            TokenConfigurationChangeItem::MarketplaceTradeMode(TokenTradeMode::Tradeable),
+            TokenConfigurationChangeItem::NewTokensDestinationIdentity(Some(identity)),
+            TokenConfigurationChangeItem::NewTokensDestinationIdentity(None),
+            TokenConfigurationChangeItem::MintingAllowChoosingDestination(true),
+            TokenConfigurationChangeItem::MintingAllowChoosingDestination(false),
+            TokenConfigurationChangeItem::MainControlGroup(Some(u16::MAX)),
+            TokenConfigurationChangeItem::MainControlGroup(None),
+            TokenConfigurationChangeItem::MinimumPoolNotesForOutgoing(u64::MAX),
+            TokenConfigurationChangeItem::Conventions(conventions()),
+            TokenConfigurationChangeItem::PerpetualDistribution(None),
+        ];
+        for function in distribution_functions() {
+            items.push(TokenConfigurationChangeItem::PerpetualDistribution(Some(
+                TokenPerpetualDistribution::V0(TokenPerpetualDistributionV0 {
+                    distribution_type: RewardDistributionType::BlockBasedDistribution {
+                        interval: 1000,
+                        function,
+                    },
+                    distribution_recipient: TokenDistributionRecipient::Identity(identity),
+                }),
+            )));
+        }
+        for (_, variant) in ACTION_TAKERS_ITEMS {
+            for takers in [
+                AuthorizedActionTakers::NoOne,
+                AuthorizedActionTakers::ContractOwner,
+                AuthorizedActionTakers::MainGroup,
+                AuthorizedActionTakers::Identity(identity),
+                AuthorizedActionTakers::Group(u16::MAX),
+            ] {
+                items.push(variant(takers));
+            }
+        }
+        for item in &items {
+            assert_eq!(&encoded_and_decoded(item), item);
+        }
+    }
+
+    #[test]
+    fn should_encode_an_item_as_the_payload_the_hosts_send() {
+        // The texts `TokenConfigChange.payloadJSON()` writes in the Swift SDK.
+        assert_eq!(
+            encode_change_item(&TokenConfigurationChangeItem::MaxSupply(Some(5000))).unwrap(),
+            Some((0, r#"{"newMaxSupply":"5000"}"#.to_string()))
+        );
+        assert_eq!(
+            encode_change_item(&TokenConfigurationChangeItem::Freeze(
+                AuthorizedActionTakers::Group(3)
+            ))
+            .unwrap(),
+            Some((
+                TAG_FIRST_ACTION_TAKERS_ITEM + 14,
+                r#"{"actionTakers":{"$type":"group","position":3}}"#.to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn should_give_no_tag_to_an_item_that_changes_nothing() {
+        assert_eq!(
+            encode_change_item(&TokenConfigurationChangeItem::TokenConfigurationNoChange).unwrap(),
+            None
+        );
     }
 
     #[test]

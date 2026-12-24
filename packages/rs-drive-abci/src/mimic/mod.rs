@@ -51,6 +51,8 @@ pub const CHAIN_ID: &str = "strategy_tests";
 
 /// The outcome struct when mimicking block execution
 pub struct MimicExecuteBlockOutcome {
+    /// Sum of the archive fees charged in this proposal.
+    pub archive_fees: u64,
     /// Consensus parameter update emitted by both proposal handlers.
     pub consensus_param_updates: Option<ConsensusParams>,
     /// state transaction results
@@ -148,6 +150,8 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
         // PREPARE (also processes internally)
 
         let request_prepare_proposal = RequestPrepareProposal {
+            witnesses: vec![],
+            max_witness_bytes: 0,
             max_tx_bytes: options.max_tx_bytes_per_block as i64,
             txs: serialized_state_transitions.clone(),
             local_last_commit: None,
@@ -174,6 +178,14 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
                     block_info.height, block_info.time_ms, e
                 )
             });
+        let archive_fees = self
+            .block_execution_context
+            .read()
+            .unwrap()
+            .as_ref()
+            .and_then(|context| context.proposer_results())
+            .expect("a prepared proposal has execution results")
+            .archive_fees;
         let ResponsePrepareProposal {
             tx_records,
             app_hash,
@@ -283,6 +295,9 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
             .expect("cannot hash block id");
 
         let request_process_proposal = RequestProcessProposal {
+            witnesses: vec![],
+            witnesses_omitted: false,
+            witness_part_set_header: None,
             txs: state_transactions_to_process.clone(),
             proposed_last_commit: None,
             misbehavior: vec![],
@@ -601,6 +616,7 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
             .unwrap_or(current_quorum.quorum_hash.to_byte_array().to_vec());
 
         let block = Block {
+            witness_part_set_header: None,
             header: Some(Header {
                 version: Some(Consensus {
                     block: 0, //todo
@@ -679,6 +695,7 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
         }
 
         Ok(MimicExecuteBlockOutcome {
+            archive_fees,
             consensus_param_updates,
             state_transaction_results,
             app_version,

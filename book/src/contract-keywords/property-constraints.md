@@ -17,12 +17,12 @@
 "order": {
   "type": "object",
   "properties": {
-    "price": { "type": "integer", "minimum": 0, "maximum": 1000000000, "position": 0 },
-    "fee": { "type": "integer", "minimum": 0, "maximum": 1000000, "position": 1 },
-    "quantity": { "type": "integer", "minimum": 1, "maximum": 10000, "position": 2 },
-    "deposit": { "type": "integer", "minimum": 0, "position": 3 },
+    "price": { "type": "u32", "minimum": 0, "maximum": 1000000000, "position": 0 },
+    "fee": { "type": "u32", "minimum": 0, "maximum": 1000000, "position": 1 },
+    "quantity": { "type": "u16", "minimum": 1, "maximum": 10000, "position": 2 },
+    "deposit": { "type": "u64", "minimum": 0, "position": 3 },
     "status": { "type": "string", "enum": ["open", "pending", "closed"], "position": 4 },
-    "closedAt": { "type": "integer", "minimum": 0, "position": 5 }
+    "closedAt": { "type": "u64", "minimum": 0, "position": 5 }
   },
   "required": ["price", "quantity", "deposit", "status"],
   "propertyConstraints": {
@@ -49,13 +49,13 @@
 
 - **Create and replace.** The rules run after the JSON schema validation of the document's properties (and after [maxBytes](max-bytes.md)), so every value a rule reads has passed its property's schema. A replace is judged on the whole new document, not only on what changed, with the document it replaces under `$old.`; a create has none.
 - **Name order, first failure.** Rules are checked in the order of their names, and the first rule the document breaks refuses the transition with `DocumentPropertyConstraintViolatedError` (10422). The error names the document type, the rule, and why it failed (below).
-- **Transfer and purchase.** These change only the owner, the transfer's time and heights, and `$revision`. Rules that read `$ownerId`, `$transferredAt…`, `$revision` or a total that depends on the owner, of the document or of the stored version under `$old.`, are judged again, against the stored document with its new owner and transfer values, `$old.` reading it as it was before; other rules are not, since nothing they read changed. A transfer or purchase that would break such a rule is refused with 10422. A rule reading a referenced document is never among them (see [Values of a referenced document](#values-of-a-referenced-document)).
-- **Price updates** change only the update's time and heights and `$revision`, so the rules that read `$updatedAt…` or `$revision`, of either version, are judged again the same way; other rules are not.
-- **Moderator field changes.** A moderator's change of the fields the type keeps for its moderators (see [moderatorAbilities.changeFields](moderator-abilities.md#changefields)) is judged as a replace is, with the document it changes under `$old.`, but only against the rules that read a field it changes, of either version, `$revision`, which it moves, or a total, and never against a rule reading a referenced document, which registration keeps from reading anything the change can break. It keeps the document's owner, times and heights. The other rules read only what the owner last wrote, and gave their verdict then.
-- **Moderator restores.** The rules of the restored type that read a total are judged on the retained document, with its original owner, times, heights and revision, and `$old.` reading the retained document itself, except a rule reading a referenced document: a restore checks no reference, and registration keeps such a rule from reading any total on a type whose moderators' deletions keep records. Totals include the restored document as an insertion into the live trees; its removal record is not counted. Another write while it was deleted may make a cap, lower bound or cross-type prerequisite fail. The other rules read only what the document held when it was last written, and gave their verdict then: a type's rules never change once it is registered. Uniqueness is checked first. A refusal in a block charges the moderator and consumes its nonce, while the document stays deleted and its removal record stays unrestored. Mempool admission refuses the same invalid restore without persisting fees or a nonce change. Restore does not revalidate the full property schema or judge `deleteConstraints`.
+- **Transfer and purchase.** These change only the owner, the transfer's time and heights, and `$revision`. The rules that read what they change are judged again, against the stored document with its new owner and transfer values, `$old.` reading it as it was before; other rules are not, since nothing they read changed. Which rules those are, for this and every other write, is in the table under [The stored version](#the-stored-version-old). A transfer or purchase that would break such a rule is refused with 10422. A rule reading a referenced document is never among them (see [Values of a referenced document](#values-of-a-referenced-document)).
+- **Price updates** change only the update's time and heights and `$revision`, so the rules that read what they change are judged again the same way (see the table); other rules are not.
+- **Moderator field changes.** A moderator's change of the fields the type keeps for its moderators (see [moderatorAbilities.changeFields](moderator-abilities.md#changefields)) is judged as a replace is, with the document it changes under `$old.`, but only against the rules the table lists for it, and never against a rule reading a referenced document, which registration keeps from reading anything the change can break. It keeps the document's owner, times and heights. The other rules read only what the owner last wrote, and gave their verdict then.
+- **Moderator restores.** The rules of the restored type the table lists for a restore are judged on the retained document, with its original owner, times, heights and revision, and `$old.` reading the retained document itself, except a rule reading a referenced document: a restore checks no reference, and registration keeps such a rule from reading any total on a type whose moderators' deletions keep records. Totals include the restored document as an insertion into the live trees; its removal record is not counted. Another write while it was deleted may make a cap, lower bound or cross-type prerequisite fail. The other rules read only what the document held when it was last written, and gave their verdict then: a type's rules never change once it is registered. Uniqueness is checked first. A refusal in a block charges the moderator and consumes its nonce, while the document stays deleted and its removal record stays unrestored. Mempool admission refuses the same invalid restore without persisting fees or a nonce change. Restore does not revalidate the full property schema or judge `deleteConstraints`.
 - **Immutable properties.** The same grammar is the condition of an [`immutable`](mutability.md#immutable) entry, which freezes a property while it holds. It reads the stored document through `$old.` as a rule does.
 - **Deletes** are not judged, with one exception: a delete of an [index-only](index-only.md) document carries the row's values, which are validated like a create's, rules included. The delete carries neither the owner nor any time, height or revision, which is why an index-only type may not have a rule reading `$ownerId`, a system time or height, `$revision` or `$old.`. What may be deleted is the job of [`deleteConstraints`](deletion.md#deleteconstraints), rules in this grammar the stored document must meet for its owner to delete it, which read it by their plain paths.
-- **State and fees.** A rule reads the document, its owner, its times, heights and revision, and the stored version the write replaces, which the write has already fetched; a `countOf` or `sumOf` reads a total from state. Each such total is a state read billed with the write; nothing else a rule does adds a fee, and it changes nothing stored. A value of a referenced document comes from the read the reference's check makes. The limits below bound its cost. SDKs that validate a document before sending it apply the same rules, except those reading a total or a referenced document, which they cannot read, those reading a property [generated from state](generated-from.md#functions-that-read-state), which the transition builders leave out, and those reading the stored version when they are not given it (see [The stored version](#the-stored-version-old)).
+- **State and fees.** A rule reads the document, its owner, its times, heights and revision, and the stored version the write replaces, which the write has already fetched; a `countOf` or `sumOf` reads a total from state. Each such total is a state read billed with the write; nothing else a rule does adds a fee, and it changes nothing stored. A value of a referenced document comes from the read the reference's check makes. The limits below bound its cost. SDKs that validate a document before sending it apply the same rules, except those reading a total or a referenced document, which they cannot read, those reading a property [generated from state](generated-from.md#functions-that-read-state), which the transition builders leave out, those reading the stored version when they are not given it (see [The stored version](#the-stored-version-old)), and, from protocol version 16, those reading `$actorId` when they cannot tell who will sign: they judge `$actorId` as the identity they sign the write as, the owner on a create, and leave the rule unjudged when that depends on a write they are not told of.
 
 Why a rule fails, as the error reports it:
 
@@ -65,7 +65,7 @@ Why a rule fails, as the error reports it:
 | overflow | A value it reads, or a result it computes on the way, does not fit a 128-bit signed integer |
 | division by zero | A `divide` or `modulo` whose divisor evaluates to 0 |
 | negative exponent | A `power` whose exponent evaluates to a negative number |
-| not an integer | A value it reads for an integer property is a float with no fractional part, such as `5.0`, which the schema's `integer` type admits but an integer property cannot store |
+| not an integer | A value it reads for an integer property is a float with no fractional part, such as `5.0`, which an integer property cannot store. The `integer` type of a contract kept as it was registered before protocol version 16 admits it; a property that names its integer type refuses it as a value of the wrong `type` first |
 
 ## Conditions
 
@@ -131,10 +131,10 @@ Two more forms appear only in string and identifier comparisons, never inside ar
 
 | Form | Meaning |
 |---|---|
-| `{ "const": "closed" }` | A string constant, or, compared with an identifier property or `$ownerId`, a base58 identifier, or, tested against a byte array property, hex digits |
+| `{ "const": "closed" }` | A string constant, or, compared with an identifier property, `$ownerId` or `$actorId`, a base58 identifier, or, tested against a byte array property, hex digits |
 | `{ "ifAbsent": ["status", "open"] }` | A string property, read as the given string when the document leaves it out |
 
-A bare JSON string is always a path and a bare JSON number always a value, so a constant string needs `{ "const": ... }`. The values an `in` lists are literals and need no wrapper. A path is a property name, or names joined by dots for a nested property (`"rewardSplit.leader"`); the only `$` names a rule accepts are `$ownerId`, the times and heights below, `$revision`, a path or any of those after `$old.`, which reads the stored version (see [The stored version](#the-stored-version-old)), and, as the value a [total's filter](#totals-of-other-documents) matches by, `$id`. A `{ "referenced": [reference, field] }` stands wherever a path does.
+A bare JSON string is always a path and a bare JSON number always a value, so a constant string needs `{ "const": ... }`. The values an `in` lists are literals and need no wrapper. A path is a property name, or names joined by dots for a nested property (`"rewardSplit.leader"`); the only `$` names a rule accepts are `$ownerId`, from protocol version 16 `$actorId` (compared as an identifier, never after `$old.`; see [Identifiers](#identifiers-and-ownerid)), the times and heights below, `$revision`, a path or any of those after `$old.`, which reads the stored version (see [The stored version](#the-stored-version-old)), and, as the value a [total's filter](#totals-of-other-documents) matches by, `$id`. A `{ "referenced": [reference, field] }` stands wherever a path does.
 
 A `number` property (a float) cannot be read by a rule, which keeps every result exact.
 
@@ -159,7 +159,16 @@ An identifier property compares in the same three ways: `{ "equal": ["paymentTok
 - `{ "equal": ["authorId", "$ownerId"] }` holds the `authorId` property to the owner.
 - `{ "in": ["$ownerId", ["<base58>", "<base58>"]] }` lets only the listed identities own a document of the type.
 
-It is not a property: `present`, `absent` and integer expressions refuse it, and comparing it with itself is refused. On create and replace it is the writer. A transfer or purchase is judged with the new owner, as described in [How it works](#how-it-works). An [index-only](index-only.md) type may not declare a rule that reads it.
+It is not a property: `present`, `absent` and integer expressions refuse it, and comparing it with itself is refused. On create it is the writer; on replace it is the stored owner, who on a type with [`permissions`](permissions.md) may not be the identity signing (`$actorId`). A transfer or purchase is judged with the new owner, as described in [How it works](#how-it-works). An [index-only](index-only.md) type may not declare a rule that reads it.
+
+From protocol version 16, `$actorId`, the identity that signs the write, is an identifier operand of the same comparisons, and the needle of `contains` over an identifier array:
+
+- `{ "equal": ["$actorId", "reviewerId"] }` holds the signer to the `reviewerId` the write submits.
+- `{ "contains": ["members", "$actorId"] }` holds the signer to the `members` the write submits.
+
+On a create it is the owner. On a replace, a delete or a price update it is the identity signing it. On a transfer it is the sender, while `$ownerId` is the recipient the document goes to, and on a purchase it is the buyer. It is not a property either, is never read through `$old.` (no stored version holds who signs a later write), and an index-only type reads it nowhere, nor does a `retractedWhen` condition. A moderator's change of fields and a moderator's restore are decided by moderation's own authority: no rule reading `$actorId` is judged on them, its totals included. A cap that must hold on a restore therefore belongs in a rule of its own that reads no `$actorId`, not beside an actor comparison in one `allOf`.
+
+A bare path reads the document being written, so on a replace the two examples above check the new values: a signer the rest of the rules let replace the document may name itself in the same edit and pass. To hold a replace's signer to the reviewer or members the document already named, read the stored version: `{ "equal": ["$actorId", "$old.reviewerId"] }` or `{ "contains": ["$old.members", "$actorId"] }`. A create has no stored version, so `$old.reviewerId` equals no identifier and such a rule refuses every create; a type that admits creates gives them their own policy, for example an `anyOf` whose other branch is `{ "equal": ["$old.$revision", 0] }`, which holds only on a create.
 
 ## Byte arrays
 
@@ -244,16 +253,16 @@ A path under `$old.` reads the stored version of the document a write replaces i
 
 `counterNeverDrops` lets a counter rise or stay, from any value at or above 0 on a create. `closedStaysClosed` keeps a closed order closed. `editsAnHourApart` spaces a document's replaces, and its price updates, an hour apart. `noResaleWithinADay` refuses a transfer or a purchase less than a day after the last one. `statusChangesOnlyWithoutDisputes` lets the status change only while no dispute points at the document. `editsCounted` starts `edits` at 0 and moves it by one on each replace, a count of edits that, unlike `$revision`, transfers and price updates leave alone. Unlike an [`immutable`](mutability.md#immutable) condition, which refuses a replace with 40128 naming the property, each of these refuses the write with 10422 naming the rule, and can read a total.
 
-What `$old.` reads on each write, and which rules the write is judged against:
+`$actorId` has no stored version: it is who signs this write, and `$old.$actorId` is refused. What `$old.` reads on each write, and which rules the write is judged against:
 
 | Write | `$old.<property>` | `$old.$ownerId`, a stored time, height or `$old.$revision` | Rules judged |
 |---|---|---|---|
 | Create | Nothing: it reads as a property the document leaves out does (0 or its `ifAbsent` value in an integer expression, absent to `present`, equal to no string or identifier) | No owner, which equals no identifier; 0 | Every rule |
-| Replace | The stored document's | The stored document's: its owner (the writer), the previous update's time and heights, the previous revision | Every rule |
-| Transfer, purchase | The stored document's, which are the document's | The previous owner, the previous transfer's time and heights, the previous revision | Those reading the owner, a transfer time or height, `$revision`, or a total depending on the owner, of either version |
-| Price update | The stored document's, which are the document's | The previous update's time and heights, the previous revision | Those reading an update time or height or `$revision`, of either version |
-| Moderator field change | The stored document's | The stored document's | Those reading a field it changes, of either version, `$revision`, or a total |
-| Moderator restore | The restored document's own | The restored document's own | Those reading a total |
+| Replace | The stored document's | The stored document's: its owner (the writer on a type without permissions), the previous update's time and heights, the previous revision | Every rule |
+| Transfer, purchase | The stored document's, which are the document's | The previous owner, the previous transfer's time and heights, the previous revision | Those reading the owner, a transfer time or height, `$revision`, or a total depending on the owner, of either version, or `$actorId` |
+| Price update | The stored document's, which are the document's | The previous update's time and heights, the previous revision | Those reading an update time or height or `$revision`, of either version, or `$actorId` |
+| Moderator field change | The stored document's | The stored document's | Those reading a field it changes, of either version, `$revision`, or a total, and not `$actorId` |
+| Moderator restore | The restored document's own | The restored document's own | Those reading a total and not `$actorId` |
 
 A write that changes no property is not judged against a rule that compares properties alone: it would compare each with itself, and a rule demanding a change, such as `{ "greaterThan": ["counter", "$old.counter"] }`, would refuse every transfer.
 
@@ -274,7 +283,7 @@ A write that changes no property is not judged against a rule that compares prop
 | `{ "sumOf": ["pledge", "amount"] }` | The total `amount` over every `pledge` | `documentsSummable: "amount"` |
 | `{ "sumOf": ["pledge", "amount", { "campaignId": "campaignRef" }] }` | The total over those matching the filter | An index with `summable: "amount"` whose properties are exactly the filter's keys |
 
-A filter maps each key, a property of the counted type or `$ownerId`, to the value it must take, read from the document being written: one of its properties (`"campaignRef"`), `$ownerId`, `$id` (its own id, for an identifier key), an integer, or a `{ "const": ... }` string or base58 identifier. From protocol version 15 a key may also be a byte array property, matched by a byte array property of the document: `{ "countOf": ["preorder", { "nameHash": "nameHash" }] }` counts the preorders holding the same hash as the one being written. The counted type may be the rule's own. `$id` counts the documents pointing at this one: `{ "countOf": ["vote", { "pollId": "$id" }] }` is how many votes name the poll being written.
+A filter maps each key, a property of the counted type or `$ownerId`, to the value it must take, read from the document being written (never `$actorId`: a total does not depend on who signs, though a rule may compare one beside an actor comparison): one of its properties (`"campaignRef"`), `$ownerId`, `$id` (its own id, for an identifier key), an integer, or a `{ "const": ... }` string or base58 identifier. From protocol version 15 a key may also be a byte array property, matched by a byte array property of the document: `{ "countOf": ["preorder", { "nameHash": "nameHash" }] }` counts the preorders holding the same hash as the one being written. The counted type may be the rule's own. `$id` counts the documents pointing at this one: `{ "countOf": ["vote", { "pollId": "$id" }] }` is how many votes name the poll being written.
 
 From protocol version 15 a key may instead match **any element** of a [typed array](typed-arrays.md) of the document being written, with `{ "in": "<array property>" }`. The total is then over the counted documents whose key is one of the list's distinct elements: for a `countOf`, how many of them there are. A list the document leaves out, or an empty one, matches nothing and reads 0, and a list holding an element twice counts its documents once.
 
@@ -332,7 +341,7 @@ A bid meets its auction's reserve price, a review names an order that was delive
 
 **When it is judged.** A rule reading a referenced document is judged once the type's references hold, with the documents their checks read, after the type's other rules; a missing target refuses the write with `ReferencedEntityNotFoundError` (40120) before it. A broken rule is `DocumentPropertyConstraintViolatedError` (10422), as any rule. Every replace judges every rule, so a reference a rule reads through is [checked again on every replace](refers-to.md#on-replace), its `where` included, and the rule reads the document as it is at the replace: a `permanentDocument` target replaced since is read with its new values. Each such check costs the read the reference's first check made, billed the same way. A kept `moderatedDocument` reference whose document a moderator removed is read from the removal record.
 
-Transfers, purchases, price updates, a moderator's change of fields and a moderator's restore check no reference, and do not judge such a rule. Registration keeps that sound by refusing a rule reading a referenced document that one of those writes could break. On a type whose documents can be transferred or traded, it may not read what a transfer or purchase changes: `$ownerId`, `$transferredAt` and its heights or `$revision`, of either version, or a total depending on the owner. On a type whose prices can be set, it may not read what a price update changes: `$updatedAt` and its heights or `$revision`, of either version. On a type with fields its [moderators change](moderator-abilities.md#changefields), it may not read anything their change can break: one of those fields or `$revision`, of either version, or any `countOf` or `sumOf`, since a total may have moved since the document was last written. On a type whose moderators' deletions keep records, so that a restore can bring a document back, it may read no `countOf` or `sumOf` at all.
+Transfers, purchases, price updates, a moderator's change of fields and a moderator's restore check no reference, and do not judge such a rule. Registration keeps that sound by refusing a rule reading a referenced document that one of those writes could break. On a type whose documents can be transferred or traded, it may not read what a transfer or purchase changes: `$ownerId`, `$transferredAt` and its heights or `$revision`, of either version, or a total depending on the owner. On a type whose prices can be set, it may not read what a price update changes: `$updatedAt` and its heights or `$revision`, of either version. On a type with fields its [moderators change](moderator-abilities.md#changefields), it may not read anything their change can break: one of those fields or `$revision`, of either version, or any `countOf` or `sumOf`, since a total may have moved since the document was last written. On a type whose moderators' deletions keep records, so that a restore can bring a document back, it may read no `countOf` or `sumOf` at all. From protocol version 16, a rule that also reads `$actorId` is held differently: it may not be declared at all on a type whose documents can be transferred, traded or repriced, and it is not held to the two moderation limits above, since a moderator's change and a restore judge no rule reading the actor. On a type with moderator fields it may read those fields, `$revision` and totals, and on a type whose moderators' deletions keep records it may read totals.
 
 **Time against a referenced value.** A create records its block for every time and height; a replace keeps the stored creation and transfer and records its block as the update. So `$createdAt` below a referenced `endsAt` holds the create to the deadline and lets a later replace through, while `$updatedAt` holds every write to it: a vote that may be changed only while its poll is open reads `$updatedAt`. On a type whose documents are never replaced the two are the same.
 
@@ -387,7 +396,7 @@ The meta-schema checks the shape (`JsonSchemaError`, 10101):
 - every condition and every operator object has exactly one key;
 - a comparison, `subtract`, `divide`, `modulo` and `power` take exactly two operands; `add` and `multiply` two or more; `anyOf` and `allOf` two or more conditions, no two alike; an `in` two or more distinct values, all integers or all strings; a `countPresent` two or more distinct paths;
 - no `anyOf` or `allOf` holds its own kind directly, and no `not` holds a `not` or a `notIn`;
-- a path matches `$ownerId`, `$revision`, one of the nine [times and heights](#times-and-heights), or dotted names of 1 to 64 letters, digits or underscores, any of them optionally after `$old.`, so `$id` and other system properties are refused; a `referenced` lists a property name, then a dotted path, `$id`, `$ownerId`, `$creatorId` or a time or height;
+- a path matches `$ownerId`, `$revision`, one of the nine [times and heights](#times-and-heights), or dotted names of 1 to 64 letters, digits or underscores, any of them optionally after `$old.`, or, from protocol version 16, `$actorId`, which never follows `$old.`; so `$id`, `$old.$actorId` and other system properties are refused; a `referenced` lists a property name, then a dotted path, `$id`, `$ownerId`, `$creatorId` or a time or height;
 - a `byteAt` lists a path and an integer index from 0 to 65535;
 - a `countOf` lists a type name and optionally a filter, and a `sumOf` a type name, a property and optionally a filter; a filter has one or more keys, each `$ownerId` or a dotted path, and each value is a path, `$ownerId`, `$id`, an integer, a `{ "const": ... }` string or, from protocol version 15, `{ "in": path }`, at most one of them in a filter.
 
@@ -400,7 +409,8 @@ The parser then checks the rules against the document type (`InvalidContractStru
 - string constants and `ifAbsent` defaults are in the property's `enum` when it has one; identifier constants are base58 identifiers of 32 bytes;
 - no literal divisor is 0 and no literal exponent is negative;
 - every time or height a rule reads, of either version, is one the type lists in `required`, and takes no `ifAbsent` default, nor does `$revision`;
-- `present`, `absent` and `countPresent` do not name `$ownerId`, a time, a height or `$revision`, of either version, and an index-only type has no rule reading any of them or anything under `$old.`;
+- `present`, `absent` and `countPresent` do not name `$ownerId`, `$actorId`, a time, a height or `$revision`, of either version, and an index-only type has no rule reading any of them or anything under `$old.`;
+- from protocol version 16, `$actorId` is compared only as an identifier (with `equal`, `notEqual`, `in`, `notIn` or as the needle of `contains`), never under `$old.`, never in `retractedWhen`, and on no index-only type; before 16 no rule reads it;
 - a rule reads `$revision`, or anything under `$old.`, only on a type that keeps a revision: its documents are mutable, transferable, sold at a price their owner sets, or keep fields for their moderators. On any other a create is the only write a rule judges, with no stored version and the first revision;
 - no `countOf` or `sumOf` filter takes a value under `$old.`;
 - no `anyOf` or `allOf` lists two conditions that parse alike, such as `1` and `1.0`, or two `in` conditions listing the same values in another order, and no `ifThen` or `ifThenElse` holds two alike conditions;
@@ -409,7 +419,7 @@ The parser then checks the rules against the document type (`InvalidContractStru
 - every key of a filter is `$ownerId` or an integer, string or identifier property of the counted type, or from protocol version 15 a byte array property, and its value is of the same kind (`$ownerId` and `$id` are identifiers, and a byte array key takes a byte array property, never a constant); a string constant is in the key's `enum` when it has one, and an identifier constant is base58;
 - an `{ "in": path }` names a typed array property of the declaring type whose elements are integers, strings or identifiers, of the same kind as its key, and never stands in a total of the rule's own type, which matches every key by a single value. The array may be optional, unlike a property a key is bound to;
 - every property a filter value reads is listed in `required`, with every object around it, so a write always has the value; an index-only type has no rule reading a total;
-- a `referenced` reads through a property of the type holding one reference to one document, as set out in [Values of a referenced document](#values-of-a-referenced-document), only in `propertyConstraints` (not `deleteConstraints`, an `immutable` condition or `retractedWhen`, whose writes check no reference), not on an index-only type, and not beside what a write checking no reference changes: what a transfer or purchase of the type changes (`$ownerId`, `$transferredAt` and its heights or `$revision`, of either version, or a total depending on the owner), what a price update of the type changes (`$updatedAt` and its heights or `$revision`, of either version), on a type keeping fields for its moderators one of those fields or `$revision`, of either version, or any total, and, on a type whose moderators' deletions keep records, any total;
+- a `referenced` reads through a property of the type holding one reference to one document, as set out in [Values of a referenced document](#values-of-a-referenced-document), only in `propertyConstraints` (not `deleteConstraints`, an `immutable` condition or `retractedWhen`, whose writes check no reference), not on an index-only type, and not beside what a write checking no reference changes: what a transfer or purchase of the type changes (`$ownerId`, `$transferredAt` and its heights or `$revision`, of either version, or a total depending on the owner), what a price update of the type changes (`$updatedAt` and its heights or `$revision`, of either version), on a type keeping fields for its moderators one of those fields or `$revision`, of either version, or any total, and, on a type whose moderators' deletions keep records, any total. From protocol version 16 a rule reading a referenced document that also reads `$actorId` is refused on a type whose documents can be transferred, traded or repriced, and is exempt from the two moderation limits, since a moderator's change and a restore judge no rule reading the actor;
 - once every document type of the contract is parsed, what a rule reads of a referenced type of the same contract is a field that type gives it: one it has, stored, of the kind the rule reads, a time or height it records, a `$creatorId` it records, a constant its `enum` lists, and through a `moderatedDocument` reference a field its removal record keeps. A referenced type of another contract is checked at registration against the stored contract, refused with `ReferencedDocumentRuleReadInvalidError` (40148).
 
 Three limits come from the protocol version 14 `SystemLimits`, and a rule over one is refused the same way:
@@ -557,6 +567,30 @@ Four nodes: the `in`, the `byteAt` and two values. An address starting with `0x0
 }
 ```
 
+When no admitted type byte is 0, the short form no longer lets a profile leave the address out, because the missing byte reads as 0. The rule then tests for the property first. From protocol version 16 the DashPay `profile` holds its post-quantum Platform address, whose type byte is `0x02` or `0x03`, this way:
+
+```json
+"postQuantumPlatformPaymentAddressType": {
+  "ifThen": [
+    { "present": "postQuantumPlatformPaymentAddress" },
+    { "in": [{ "byteAt": ["postQuantumPlatformPaymentAddress", 0] }, [2, 3]] }
+  ]
+}
+```
+
+**A value that may stay but not be set.** The same contract retires the 21-byte `platformPaymentAddress` of earlier versions, an address that can no longer be paid, without touching the profiles that hold one:
+
+```json
+"platformPaymentAddressKept": {
+  "anyOf": [
+    { "absent": "platformPaymentAddress" },
+    { "startsWith": ["platformPaymentAddress", "$old.platformPaymentAddress"] }
+  ]
+}
+```
+
+The property has one fixed size, so the new array starts with the stored one only when the two are the same bytes. A replace that keeps the address as stored, or leaves it out, passes. A replace that adds or changes one does not, and neither does a create, which has nothing under `$old.`. The property keeps its name, so software built with this contract still reads and writes the profiles of a network running the earlier one.
+
 `startsWith` is the one to reach for when a run of bytes is checked: `{ "startsWith": ["content", { "const": "1220" }] }` holds a multihash of a SHA-256 digest in 3 nodes, where two `byteAt` comparisons in an `allOf` take 7.
 
 **A vote on a poll.** A single-choice ballot names its poll and an option by index. The poll holds two to three options, may close at `endsAt`, and may take several choices from one voter (`multiChoice`):
@@ -571,7 +605,7 @@ Four nodes: the `in`, the `byteAt` and two values. An address starting with `0x0
       "refersTo": { "type": "deletableDocument", "documentType": "poll" },
       "position": 0
     },
-    "choice": { "type": "integer", "minimum": 0, "maximum": 9, "position": 1 }
+    "choice": { "type": "u8", "minimum": 0, "maximum": 9, "position": 1 }
   },
   "required": ["pollId", "choice", "$createdAt"],
   "propertyConstraints": {

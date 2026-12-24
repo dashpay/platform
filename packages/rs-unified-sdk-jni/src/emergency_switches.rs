@@ -17,18 +17,20 @@ use crate::decision_proposals::{
 };
 use crate::results::take_error;
 use crate::support::{guard, net_from_ord};
+use crate::wait_result::WaitResultOut;
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jint, jlong, jstring};
 use jni::JNIEnv;
 use rs_sdk_ffi::{
-    dash_sdk_emergency_switch_flips_get, dash_sdk_emergency_switch_vote,
-    dash_sdk_emergency_switch_vote_with_signer, dash_sdk_emergency_switches_get, SDKHandle,
+    dash_sdk_emergency_switch_flips_get,
+    dash_sdk_emergency_switch_vote_with_signer_with_wait_result,
+    dash_sdk_emergency_switch_vote_with_wait_result, dash_sdk_emergency_switches_get, SDKHandle,
     SignerHandle,
 };
 use std::ptr;
 
-/// Where every emergency switch stands, as a JSON array (`dash_sdk_emergency_switches_get`).
-/// Null after throwing.
+/// Where every emergency switch stands, as the JSON snapshot object
+/// (`dash_sdk_emergency_switches_get`). Null after throwing.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_EmergencySwitchesNative_getSwitches(
     mut env: JNIEnv,
@@ -103,30 +105,36 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_EmergencySwitchesNati
     voter_pro_tx_hash: JByteArray,
     voting_private_key: JByteArray,
     network_ord: jint,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(name) = read_cstring(env, &switch_name, "switchName") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(pro_tx_hash) = read_bytes32(env, &voter_pro_tx_hash, "voterProTxHash") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(voting_key) = read_key32_zeroizing(env, &voting_private_key, "votingPrivateKey")
         else {
-            return;
+            return ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::new();
         let result = unsafe {
-            dash_sdk_emergency_switch_vote(
+            dash_sdk_emergency_switch_vote_with_wait_result(
                 sdk as *const SDKHandle,
                 name.as_ptr(),
                 flipped != 0,
                 pro_tx_hash.as_ptr(),
                 voting_key.as_ptr(),
                 net_from_ord(network_ord),
+                evidence.slot(want_wait_result),
             )
         };
-        // Success carries no payload; take_error throws and frees on error.
-        unsafe { take_error(env, &result) };
+        // take_error throws and frees on error.
+        if unsafe { take_error(env, &result) } {
+            return ptr::null_mut();
+        }
+        evidence.to_jstring(env)
     })
 }
 
@@ -150,29 +158,35 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_EmergencySwitchesNati
     voter_pro_tx_hash: JByteArray,
     voting_address: JByteArray,
     signer_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+    want_wait_result: jboolean,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
         let Some(name) = read_cstring(env, &switch_name, "switchName") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(pro_tx_hash) = read_bytes32(env, &voter_pro_tx_hash, "voterProTxHash") else {
-            return;
+            return ptr::null_mut();
         };
         let Some(address) = read_fixed_bytes::<20>(env, &voting_address, "votingAddress") else {
-            return;
+            return ptr::null_mut();
         };
+        let mut evidence = WaitResultOut::new();
         let result = unsafe {
-            dash_sdk_emergency_switch_vote_with_signer(
+            dash_sdk_emergency_switch_vote_with_signer_with_wait_result(
                 sdk as *const SDKHandle,
                 name.as_ptr(),
                 flipped != 0,
                 pro_tx_hash.as_ptr(),
                 address.as_ptr(),
                 signer_handle as *const SignerHandle,
+                evidence.slot(want_wait_result),
             )
         };
-        // Success carries no payload; take_error throws and frees on error.
-        unsafe { take_error(env, &result) };
+        // take_error throws and frees on error.
+        if unsafe { take_error(env, &result) } {
+            return ptr::null_mut();
+        }
+        evidence.to_jstring(env)
     })
 }
 
@@ -211,8 +225,16 @@ mod tests {
         assert_eq!(
             kotlin_signature("vote"),
             (
-                types(&["Long", "String", "Boolean", "ByteArray", "ByteArray", "Int"]),
-                "Unit".to_string()
+                types(&[
+                    "Long",
+                    "String",
+                    "Boolean",
+                    "ByteArray",
+                    "ByteArray",
+                    "Int",
+                    "Boolean"
+                ]),
+                "String?".to_string()
             )
         );
         assert_eq!(
@@ -224,9 +246,10 @@ mod tests {
                     "Boolean",
                     "ByteArray",
                     "ByteArray",
-                    "Long"
+                    "Long",
+                    "Boolean"
                 ]),
-                "Unit".to_string()
+                "String?".to_string()
             )
         );
     }

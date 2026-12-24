@@ -36,6 +36,11 @@ use std::os::raw::c_char;
 ///
 /// Free tx bytes with `asset_lock_manager_free_tx_bytes`.
 ///
+/// `funding_type` 2 (`IdentityTopUpNotBound`) is refused with
+/// `ErrorInvalidParameter` (2): an unbound top-up lock pays only the
+/// identity its tracked row records, and this export tracks nothing. Build
+/// it with `platform_wallet_top_up_external_identity_with_funding_signer`.
+///
 /// # Safety
 /// - `core_signer_handle` must be a valid, non-destroyed
 ///   `*mut MnemonicResolverHandle` produced by
@@ -89,13 +94,15 @@ pub unsafe extern "C" fn asset_lock_manager_build_transaction(
     let result = unwrap_option_or_return!(option);
     let (tx, path) = unwrap_result_or_return!(result);
 
+    // Every fallible step comes before the first out-param write, so an
+    // error leaves nothing allocated for the caller to free.
+    let path_c = unwrap_result_or_return!(CString::new(path.to_string()));
     let serialized = dashcore::consensus::serialize(&tx);
     let len = serialized.len();
     let boxed = serialized.into_boxed_slice();
 
     *out_tx_bytes = Box::into_raw(boxed) as *mut u8;
     *out_tx_len = len;
-    let path_c = unwrap_result_or_return!(CString::new(path.to_string()));
     *out_derivation_path = path_c.into_raw();
 
     PlatformWalletFFIResult::ok()
@@ -112,6 +119,12 @@ pub unsafe extern "C" fn asset_lock_manager_build_transaction(
 /// - `out_txid`: 32-byte transaction ID
 ///
 /// Free proof bytes with `asset_lock_manager_free_proof_bytes`.
+///
+/// `funding_type` 2 (`IdentityTopUpNotBound`) is refused with
+/// `ErrorInvalidParameter` (2): this export takes no identity for the lock
+/// to record, and an unbound top-up lock pays only the identity its row
+/// records. Build it with
+/// `platform_wallet_top_up_external_identity_with_funding_signer`.
 ///
 /// # Safety
 /// - `core_signer_handle` must be a valid, non-destroyed

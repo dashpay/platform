@@ -163,6 +163,20 @@ pub enum WalletStorageError {
         source: bincode::error::DecodeError,
     },
 
+    /// A changeset names, for a `P2pqkh` address slot the store already
+    /// holds, another address than the stored one. A slot's address is
+    /// derived from the wallet's seed and never changes, so the entry was
+    /// derived from another seed or the row is corrupt; nothing of the
+    /// changeset is written.
+    #[error(
+        "the P2PQKH address stored at index {address_index} of platform payment account \
+         {account_index} is not the one the changeset names"
+    )]
+    P2pqkhAddressConflict {
+        account_index: u32,
+        address_index: u32,
+    },
+
     /// A typed-column decode failed (e.g. outpoint had the wrong
     /// length, or a column held a value the schema doesn't recognise).
     #[error("blob/column decode failed: {reason}")]
@@ -198,6 +212,15 @@ pub enum WalletStorageError {
     AddressDecode {
         #[source]
         source: dashcore::address::Error,
+    },
+
+    /// A stored `asset_locks.platform_address_recipients` record did not
+    /// decode. Carries the decoder's reason (unknown format, truncation,
+    /// ordering, …) so a failed restore can be told apart.
+    #[error("stored asset-lock Platform-address recipients are malformed")]
+    PlatformAddressRecipientsDecode {
+        #[source]
+        source: platform_wallet::changeset::PlatformAddressRecipientsDecodeError,
     },
 
     /// The CLI's `backup` subcommand refuses to overwrite an existing
@@ -755,6 +778,7 @@ impl WalletStorageError {
             | Self::HashDecode { .. }
             | Self::ConsensusCodec { .. }
             | Self::AddressDecode { .. }
+            | Self::PlatformAddressRecipientsDecode { .. }
             | Self::BackupDestinationExists { .. }
             | Self::ForeignKeysNotEnforced
             | Self::JournalModeNotApplied { .. }
@@ -774,6 +798,7 @@ impl WalletStorageError {
             | Self::ProviderKeyAccountEntryMismatch
             | Self::ProviderKeyAccountConflict { .. }
             | Self::TypedPoolKeyConflict { .. }
+            | Self::P2pqkhAddressConflict { .. }
             | Self::AccountRecordInvalid { .. }
             | Self::MissingAccount { .. }
             | Self::AccountRejected { .. }
@@ -870,6 +895,7 @@ impl WalletStorageError {
             | Self::HashDecode { .. }
             | Self::ConsensusCodec { .. }
             | Self::AddressDecode { .. }
+            | Self::PlatformAddressRecipientsDecode { .. }
             | Self::BackupDestinationExists { .. }
             | Self::ForeignKeysNotEnforced
             | Self::JournalModeNotApplied { .. }
@@ -886,6 +912,7 @@ impl WalletStorageError {
             | Self::ProviderKeyAccountEntryMismatch
             | Self::ProviderKeyAccountConflict { .. }
             | Self::TypedPoolKeyConflict { .. }
+            | Self::P2pqkhAddressConflict { .. }
             | Self::AccountRecordInvalid { .. }
             | Self::MissingAccount { .. }
             | Self::AccountRejected { .. }
@@ -949,6 +976,7 @@ impl WalletStorageError {
             Self::HashDecode { .. } => "hash_decode",
             Self::ConsensusCodec { .. } => "consensus_codec",
             Self::AddressDecode { .. } => "address_decode",
+            Self::PlatformAddressRecipientsDecode { .. } => "platform_address_recipients_decode",
             Self::WalletRehydrationFailed { .. } => "wallet_rehydration_failed",
             Self::BackupDestinationExists { .. } => "backup_destination_exists",
             Self::ForeignKeysNotEnforced => "foreign_keys_not_enforced",
@@ -971,6 +999,7 @@ impl WalletStorageError {
             Self::ProviderKeyAccountEntryMismatch => "provider_key_account_entry_mismatch",
             Self::ProviderKeyAccountConflict { .. } => "provider_key_account_conflict",
             Self::TypedPoolKeyConflict { .. } => "typed_pool_key_conflict",
+            Self::P2pqkhAddressConflict { .. } => "p2pqkh_address_conflict",
             Self::AssetLockEntryMismatch { .. } => "asset_lock_entry_mismatch",
             Self::AssetLockStatusMismatch { .. } => "asset_lock_status_mismatch",
             Self::CoreTransactionEntryMismatch { .. } => "core_transaction_entry_mismatch",

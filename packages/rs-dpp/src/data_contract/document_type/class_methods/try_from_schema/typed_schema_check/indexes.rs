@@ -20,13 +20,38 @@ pub(super) fn check(place: &Place<'_>, indices: &[Index]) -> Checked {
     Ok(())
 }
 
+/// Refuses the first of a document type's `indices` that lists more properties than an index
+/// may, as [`check`] refuses that index: the one rule of it a reader needs before it builds
+/// the document type without validation, since the index structure of a document type is as
+/// deep as its longest index. An index listing no property is left to [`check`].
+pub(super) fn check_no_index_lists_too_many_properties(
+    place: &Place<'_>,
+    indices: &[Index],
+) -> Checked {
+    for (position, index) in indices.iter().enumerate() {
+        if index.lists_too_many_properties() {
+            place.at(position, |place| {
+                place.at("properties", |place| {
+                    check_properties_count(place, index.properties_count())
+                })
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// An index lists 1 to 10 properties.
+fn check_properties_count(place: &Place<'_>, count: usize) -> Checked {
+    place.count(count, 1, Some(MAX_INDEX_PROPERTIES))
+}
+
 fn check_index(place: &Place<'_>, index: &Index) -> Checked {
     place.at("name", |place| {
         place.text_length(&index.name, 1, Some(MAX_INDEX_NAME_CHARS))
     })?;
     if let Some(properties) = &index.properties {
         place.at("properties", |place| {
-            place.count(properties.len(), 1, Some(MAX_INDEX_PROPERTIES))?;
+            check_properties_count(place, properties.len())?;
             let maximum = place.max_index_property_name_bytes();
             for (position, property) in properties.iter().enumerate() {
                 place.at(position, |place| {

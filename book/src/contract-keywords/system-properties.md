@@ -1,6 +1,6 @@
 # System Properties
 
-Every document carries a few values the platform manages rather than the writer: its id, its owner, and, on some types, its revision, its creator, the times it was created, updated and transferred, and who last moderated it and when. Their names start with `$`. A document type does not declare them in `properties`. It names them where it wants to use them: in `required`, to have a timestamp recorded, in `indices`, to query by them, and in the keywords that accept one, such as a reference's `where`.
+Every document carries a few values the platform manages rather than the writer: its id, its owner, and, on some types, its revision, its creator, the times it was created, updated and transferred, and who last moderated it and when. Their names start with `$`. A document type does not declare them in `properties`, and one with [`permissions`](permissions.md#rules-at-registration) that does is refused. It names them where it wants to use them: in `required`, to have a timestamp recorded, in `indices`, to query by them, and in the keywords that accept one, such as a reference's `where`.
 
 | Property | Holds | Recorded |
 |---|---|---|
@@ -11,6 +11,7 @@ Every document carries a few values the platform manages rather than the writer:
 | [`$createdAtBlockHeight` and the other heights](#block-heights) | Platform and Core block heights of the same events | when listed in `required` |
 | [`$creatorId`](#creatorid) | the identity that created the document | on types whose documents can be transferred or sold |
 | [`$moderatedAt`, `$moderatedBy`](#moderatedat-and-moderatedby) | the block time and the moderator of the last write of the fields only moderators write | on types that keep such fields, once a moderator writes them |
+| [`$editorId`](#editorid) | the identity other than the stored owner that wrote a replace, price update or transfer | on types with `permissions`, on such a revision |
 
 ## Example
 
@@ -56,9 +57,9 @@ Documents are already stored by id, so an index may not name `$id`. A reference'
 | **Value** | An identifier: the id of an identity |
 | **Recorded** | Always |
 | **Since** | protocol version 1 |
-| **Errors** | `DocumentOwnerIdMismatchError` (40102): a replace, transfer, price update or delete signed by an identity that does not own the document |
+| **Errors** | `DocumentOwnerIdMismatchError` (40102): a replace, transfer, price update or delete signed by an identity that does not own the document, on a type without [`permissions`](permissions.md) |
 
-The owner is the identity that created the document, until a transfer or a purchase hands it to another. Only the owner may replace, transfer, reprice or delete it with a document transition. A document can also leave by other paths, a moderators' deletion or an expired [`ttl`](ttl.md); see [Deletion](deletion.md).
+The owner is the identity that created the document, until a transfer or a purchase hands it to another. On a type without [`permissions`](permissions.md) only the owner may replace, transfer, reprice or delete it with a document transition; on a type with permissions its rules decide, and a refusal is `DocumentActionNotPermittedError` (40156). A document can also leave by other paths, a moderators' deletion or an expired [`ttl`](ttl.md); see [Deletion](deletion.md).
 
 `$ownerId` may be indexed, and several keywords read it, where it usually stands for the writer of the document:
 
@@ -153,7 +154,7 @@ The two record the last time a moderator wrote the fields only moderators write,
 | A create that sets such a field, by a document owner who moderates the contract | to the block's time and the owner |
 | A replace that changes, adds or removes such a field, by an owner who moderates | to the block's time and the owner |
 
-Nothing else moves them: a replace that leaves those fields as they were, a transfer, a purchase and a price update keep them, and a restore puts them back as they were. They do not change `$updatedAt`, which stays the owner's. A document no moderator has written carries neither, and a type that keeps no fields for its moderators never records them.
+Nothing else moves them: a replace that leaves those fields as they were, a transfer, a purchase and a price update keep them, and a restore puts them back as they were. They do not change `$updatedAt`, which a replace or a price update moves, whoever signs it. A document no moderator has written carries neither, and a type that keeps no fields for its moderators never records them.
 
 Both may be indexed, on a type that lists `changeFields`, so an application can find what its moderators handled, by whom and in what order:
 
@@ -164,6 +165,26 @@ Both may be indexed, on a type that lists `changeFields`, so an application can 
 ```
 
 A unique index may not name them: a moderator's change would be refused because another document holds the same stamp. They are not written in `required` or `properties`, and no other keyword reads them.
+
+## `$editorId`
+
+| | |
+|---|---|
+| **Where** | Documents of a type with `permissions` |
+| **Value** | An identifier: the non-owner who replaced, repriced or transferred the document in the stored owner's name |
+| **Recorded** | Set on such a write, cleared by an owner's write or a purchase, and kept by a moderator's field change |
+| **Since** | protocol version 16 |
+
+A type's permissions may let an identity other than the owner write a document in the owner's name. The revision records who did:
+
+| Write | `$editorId` |
+|---|---|
+| A replace, a price update or a transfer by an identity other than the stored owner | that identity |
+| The same by the owner | none |
+| A purchase | none: the buyer becomes the owner |
+| A moderator's field change (`changeDocumentFields`) | kept as it was |
+
+A document write sets or clears it every time, so it never passes into a revision it did not write; only a moderator's field change, which is not the document's writer, keeps the one before it, and `$moderatedBy` names the moderator. So it is not the author of every revision: an absent value does not say the current owner signed, since after an owner's transfer the owner is the recipient, who signed nothing. Each revision a type keeping its history retains keeps its own. It cannot be indexed, and no rule or condition reads it.
 
 ## See also
 

@@ -707,7 +707,7 @@ mod tests {
                         "position": 0,
                     },
                     "newProp": {
-                        "type": "integer",
+                        "type": "u64",
                         "minimum": 0,
                         "position": 1,
                     }
@@ -830,9 +830,15 @@ mod tests {
                 .expect("expected to get data contract");
 
         contract_not_restricted_to_owner.set_owner_id(identity.id());
-        // Upgrade config to V1 (required since protocol version 12)
+        // Upgrade config to V1 (required since protocol version 12), with the document types
+        // built from it, as the contract registered above was parsed again under it: a client
+        // does not build a transition of a contract holding types of another config
         contract_not_restricted_to_owner
-            .set_config(DataContractConfig::default_for_version(platform_version).unwrap());
+            .set_config_and_rebuild_document_types(
+                DataContractConfig::default_for_version(platform_version).unwrap(),
+                platform_version,
+            )
+            .expect("expected the config to be set");
 
         contract_not_restricted_to_owner.set_version(2);
 

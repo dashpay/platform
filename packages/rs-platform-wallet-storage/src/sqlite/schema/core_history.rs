@@ -7,7 +7,7 @@ use key_wallet::managed_account::transaction_record::{
     InputDetail, OutputDetail, OutputRole, TransactionRecord,
 };
 use key_wallet::transaction_checking::TransactionContext;
-use platform_wallet::changeset::{is_owned, wallet_accounting, CoreChangeSet};
+use platform_wallet::changeset::{is_owned, wallet_accounting, wallet_fee, CoreChangeSet};
 use platform_wallet::wallet::platform_wallet::WalletId;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
@@ -281,6 +281,10 @@ fn repair_record(
         }
     };
     record.direction = direction;
+    // A record re-sent without its details (a restored stand-in whose context
+    // changed) arrives without a fee; the details merged back above give it
+    // one again.
+    record.fee = wallet_fee(&record);
     let repaired = blob::encode(&record)?;
     if repaired != original {
         // Append-only: the first pre-repair blob is kept verbatim and never
@@ -307,6 +311,7 @@ fn repair_record(
 mod tests {
     use dashcore::TxOut;
     use key_wallet::account::{AccountType, StandardAccountType};
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::transaction_record::TransactionDirection;
     use key_wallet::transaction_checking::{BlockInfo, TransactionType};
     use platform_wallet::changeset::wallet_direction;
@@ -364,7 +369,7 @@ mod tests {
         TransactionRecord::new(
             body,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::Mempool,
@@ -502,10 +507,10 @@ mod tests {
         );
     }
 
-    /// Shared with the Swift SDK's `TransactionAccountingTests` direction
-    /// table; pins the rule repair takes from `platform_wallet`.
+    /// Direction case table; pins the rule repair takes from `platform_wallet`,
+    /// the same one the live projection and the host-history backfill use.
     #[test]
-    fn should_classify_repaired_direction_like_the_swift_sdk() {
+    fn should_classify_repaired_direction_like_the_live_projection() {
         use TransactionDirection::{CoinJoin, Incoming, Internal, Outgoing};
         use TransactionType::{AssetLock, Standard};
         // (type, spends ours, has owned output, has external output, expected)
@@ -534,7 +539,7 @@ mod tests {
 
     fn bip44() -> AccountType {
         AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         }
     }
@@ -650,7 +655,7 @@ mod tests {
         );
         let mut transfer_receiver = transfer.clone();
         transfer_receiver.account_type = AccountType::Standard {
-            index: 1,
+            index: ChildIndex::new_const(1),
             standard_account_type: StandardAccountType::BIP44Account,
         };
         transfer_receiver.direction = TransactionDirection::Incoming;
@@ -697,6 +702,9 @@ mod tests {
             let live = &records[0];
             assert_eq!(live.direction, direction, "{name}: live direction");
             assert_eq!(live.net_amount, net, "{name}: live net");
+            // Every case spends one wallet coin of FUNDING into outputs worth
+            // FUNDING - LOCK_FEE.
+            assert_eq!(live.fee, Some(LOCK_FEE), "{name}: live fee");
 
             let mut conn = wallet_db("testnet");
             store(&conn, live);
@@ -709,6 +717,55 @@ mod tests {
                 "{name}: repaired direction"
             );
             assert_eq!(repaired.net_amount, live.net_amount, "{name}: repaired net");
+            assert_eq!(repaired.fee, live.fee, "{name}: repaired fee");
         }
+    }
+
+    /// A record the wallet re-sends with only a new context (a stand-in
+    /// restored at load, then confirmed) carries no details and no fee. The
+    /// stored details give the row its accounting back, fee included.
+    #[test]
+    fn should_keep_the_fee_of_a_stored_payment_re_sent_without_details() {
+        let mut records = vec![funding_slice(
+            TransactionType::Standard,
+            &[(
+                address(3).script_pubkey(),
+                FUNDING - LOCK_FEE,
+                OutputRole::Sent,
+            )],
+        )];
+        fold_wallet_records(&mut records);
+        let live = records.remove(0);
+        assert_eq!(live.fee, Some(LOCK_FEE));
+        let stand_in = TransactionRecord::new(
+            live.transaction.clone(),
+            bip44(),
+            TransactionContext::InBlock(BlockInfo::new(101, dashcore::BlockHash::all_zeros(), 7)),
+            TransactionType::Standard,
+            TransactionDirection::Internal,
+            Vec::new(),
+            Vec::new(),
+            0,
+        );
+        let mut conn = wallet_db("testnet");
+        let tx = conn.transaction().unwrap();
+
+        for record in [&live, &stand_in] {
+            core_state::apply(
+                &tx,
+                &WALLET_ID,
+                &CoreChangeSet {
+                    records: vec![record.clone()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+
+        let stored = prior_record(&tx, &WALLET_ID, &live.txid).unwrap().unwrap();
+        assert_eq!(stored.context, stand_in.context);
+        assert_eq!(stored.direction, live.direction);
+        assert_eq!(stored.net_amount, live.net_amount);
+        assert_eq!(stored.fee, Some(LOCK_FEE));
     }
 }

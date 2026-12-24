@@ -17,12 +17,14 @@ pub(crate) mod core_history;
 pub mod core_pool;
 pub mod core_state;
 pub mod dashpay;
+pub mod dashpay_backfill;
 pub mod dpns_name_states;
 pub mod identities;
 pub mod identity_keys;
 pub mod identity_profile_encoding;
 pub mod identity_scan_states;
 pub mod invitations;
+pub mod key_exchanges;
 pub mod pending_contact_crypto;
 pub mod platform_addrs;
 #[cfg(feature = "shielded")]

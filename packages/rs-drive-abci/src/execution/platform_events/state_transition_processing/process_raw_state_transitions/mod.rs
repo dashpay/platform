@@ -1,11 +1,14 @@
 mod v0;
+mod v1;
 
 #[cfg(test)]
 pub(crate) use v0::test_fault_injection;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::types::batch_phase::BatchPhase;
 use crate::metrics::HistogramTiming;
+use crate::platform_types::block_proposal::BlockTransactions;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::platform_types::state_transitions_processing_result::StateTransitionsProcessingResult;
@@ -40,9 +43,9 @@ where
     /// This function may return an `Error` variant if there is a problem with deserializing the raw
     /// state transitions, processing state transitions, or executing events.
     #[allow(clippy::too_many_arguments)]
-    pub fn process_raw_state_transitions(
+    pub fn process_raw_state_transitions<'a>(
         &self,
-        raw_state_transitions: &[Vec<u8>],
+        raw_state_transitions: impl Into<BlockTransactions<'a>>,
         block_platform_state: &PlatformState,
         block_info: &BlockInfo,
         transaction: &Transaction,
@@ -50,6 +53,7 @@ where
         proposing_state_transitions: bool,
         timer: Option<&HistogramTiming>,
     ) -> Result<StateTransitionsProcessingResult, Error> {
+        let raw_state_transitions = raw_state_transitions.into();
         match platform_version
             .drive_abci
             .methods
@@ -57,17 +61,26 @@ where
             .process_raw_state_transitions
         {
             0 => self.process_raw_state_transitions_v0(
-                raw_state_transitions,
+                raw_state_transitions.txs,
                 block_platform_state,
                 block_info,
                 transaction,
+                BatchPhase::from_block(raw_state_transitions, proposing_state_transitions),
+                timer,
                 platform_version,
+            ),
+            1 => self.process_raw_state_transitions_v1(
+                raw_state_transitions,
+                block_platform_state,
+                block_info,
                 proposing_state_transitions,
                 timer,
+                transaction,
+                platform_version,
             ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "process_raw_state_transitions".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

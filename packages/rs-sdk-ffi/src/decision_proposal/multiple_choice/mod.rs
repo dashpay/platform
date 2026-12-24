@@ -38,6 +38,7 @@ use super::queries::page;
 use super::{json_result, optional_identifier, required_identifier, sdk_wrapper, string_result};
 use crate::types::{FFINetwork, SDKHandle, SignerHandle};
 use crate::voting::masternode_vote::{pro_tx_hash_from_wire_order, MasternodeVoter};
+use crate::wait_result::{with_wait_result, WaitEvidence};
 use crate::{DashSDKResult, FFIError};
 use dash_sdk::dpp::identity::signer::Signer;
 use dash_sdk::dpp::prelude::IdentityPublicKey;
@@ -500,9 +501,69 @@ pub unsafe extern "C" fn dash_sdk_multiple_choice_proposal_cast_vote(
     voting_private_key: *const u8,
     network: FFINetwork,
 ) -> DashSDKResult {
-    match cast_vote_inner(sdk_handle, proposal_id, vote_choice, choice_id, || {
-        MasternodeVoter::from_raw(voter_pro_tx_hash, voting_private_key, network)
-    }) {
+    multiple_choice_proposal_cast_vote(
+        sdk_handle,
+        proposal_id,
+        vote_choice,
+        choice_id,
+        voter_pro_tx_hash,
+        voting_private_key,
+        network,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_multiple_choice_proposal_cast_vote`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// # Safety
+/// - As for [`dash_sdk_multiple_choice_proposal_cast_vote`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_multiple_choice_proposal_cast_vote_with_wait_result(
+    sdk_handle: *const SDKHandle,
+    proposal_id: *const c_char,
+    vote_choice: u8,
+    choice_id: *const c_char,
+    voter_pro_tx_hash: *const u8,
+    voting_private_key: *const u8,
+    network: FFINetwork,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        multiple_choice_proposal_cast_vote(
+            sdk_handle,
+            proposal_id,
+            vote_choice,
+            choice_id,
+            voter_pro_tx_hash,
+            voting_private_key,
+            network,
+            evidence,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn multiple_choice_proposal_cast_vote(
+    sdk_handle: *const SDKHandle,
+    proposal_id: *const c_char,
+    vote_choice: u8,
+    choice_id: *const c_char,
+    voter_pro_tx_hash: *const u8,
+    voting_private_key: *const u8,
+    network: FFINetwork,
+    evidence: &mut WaitEvidence,
+) -> DashSDKResult {
+    match cast_vote_inner(
+        sdk_handle,
+        proposal_id,
+        vote_choice,
+        choice_id,
+        evidence,
+        || MasternodeVoter::from_raw(voter_pro_tx_hash, voting_private_key, network),
+    ) {
         Ok(()) => DashSDKResult::success(std::ptr::null_mut()),
         Err(error) => DashSDKResult::error(error.into()),
     }
@@ -555,9 +616,69 @@ pub unsafe extern "C" fn dash_sdk_multiple_choice_proposal_cast_vote_with_signer
     voting_address: *const u8,
     signer_handle: *const SignerHandle,
 ) -> DashSDKResult {
-    match cast_vote_inner(sdk_handle, proposal_id, vote_choice, choice_id, || {
-        MasternodeVoter::from_signer_handle(voter_pro_tx_hash, voting_address, signer_handle)
-    }) {
+    multiple_choice_proposal_cast_vote_with_signer(
+        sdk_handle,
+        proposal_id,
+        vote_choice,
+        choice_id,
+        voter_pro_tx_hash,
+        voting_address,
+        signer_handle,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_multiple_choice_proposal_cast_vote_with_signer`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// # Safety
+/// - As for [`dash_sdk_multiple_choice_proposal_cast_vote_with_signer`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_multiple_choice_proposal_cast_vote_with_signer_with_wait_result(
+    sdk_handle: *const SDKHandle,
+    proposal_id: *const c_char,
+    vote_choice: u8,
+    choice_id: *const c_char,
+    voter_pro_tx_hash: *const u8,
+    voting_address: *const u8,
+    signer_handle: *const SignerHandle,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        multiple_choice_proposal_cast_vote_with_signer(
+            sdk_handle,
+            proposal_id,
+            vote_choice,
+            choice_id,
+            voter_pro_tx_hash,
+            voting_address,
+            signer_handle,
+            evidence,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn multiple_choice_proposal_cast_vote_with_signer(
+    sdk_handle: *const SDKHandle,
+    proposal_id: *const c_char,
+    vote_choice: u8,
+    choice_id: *const c_char,
+    voter_pro_tx_hash: *const u8,
+    voting_address: *const u8,
+    signer_handle: *const SignerHandle,
+    evidence: &mut WaitEvidence,
+) -> DashSDKResult {
+    match cast_vote_inner(
+        sdk_handle,
+        proposal_id,
+        vote_choice,
+        choice_id,
+        evidence,
+        || MasternodeVoter::from_signer_handle(voter_pro_tx_hash, voting_address, signer_handle),
+    ) {
         Ok(()) => DashSDKResult::success(std::ptr::null_mut()),
         Err(error) => DashSDKResult::error(error.into()),
     }
@@ -571,6 +692,7 @@ unsafe fn cast_vote_inner<S, F>(
     proposal_id: *const c_char,
     vote_choice: u8,
     choice_id: *const c_char,
+    evidence: &mut WaitEvidence,
     read_voter: F,
 ) -> Result<(), FFIError>
 where
@@ -584,7 +706,7 @@ where
     let vote = multiple_choice_proposal_vote(proposal_id, vote_choice);
     wrapper
         .runtime
-        .block_on(voter.put_vote(&wrapper.sdk, &vote))
+        .block_on(voter.put_vote(&wrapper.sdk, &vote, evidence))
 }
 
 #[cfg(test)]

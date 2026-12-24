@@ -5,10 +5,11 @@
 //! carried contract before it is parsed, each held to the error it gives schemas at protocol
 //! version 15.
 
+mod size_limits;
+
 use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::{
     add_ref_dag_document_type, assert_refused_unpaid_as_not_active, check_and_process,
-    edit_carried_schemas,
-    one_pattern_too_many, patterned_schema, resign_with_contract, Outcome, SMALL_PATTERN,
+    edit_carried_schemas, one_pattern_too_many, patterned_schema, resign_with_contract, Outcome, SMALL_PATTERN,
 };
 use crate::execution::validation::state_transition::state_transitions::tests::setup_identity;
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
@@ -90,6 +91,7 @@ fn platform_with_identity(
     let mut platform = TestPlatformBuilder::new()
         .with_initial_protocol_version(protocol_version)
         .build_with_mock_rpc()
+        .with_no_core_masternodes()
         .set_genesis_state();
     let (identity, signer, key) = setup_identity(&mut platform, seed, balance);
     (platform, identity, signer, key)
@@ -571,7 +573,9 @@ async fn register_shorthand_contract_at_15() -> RegisteredFromSchemas {
 }
 
 /// Moves the platform to protocol version 16, as the first block of that version does.
-fn upgrade_to_16(platform: &TempPlatform<MockCoreRPCLike>) {
+pub(in crate::execution::validation::state_transition::state_transitions) fn upgrade_to_16(
+    platform: &TempPlatform<MockCoreRPCLike>,
+) {
     let version_16 = platform_version(DEFINITIONS_VERSION);
     let mut upgraded_state = platform.state.load().as_ref().clone();
     upgraded_state.set_current_protocol_version_in_consensus(DEFINITIONS_VERSION);
@@ -1070,6 +1074,212 @@ async fn should_refuse_an_invalid_contested_pattern_in_check_tx_as_in_a_block() 
     assert!(refused_pattern(&error), "{error:?}");
 }
 
+/// A document type of `count` properties and one index listing them all.
+fn schema_indexed_by(count: u64) -> Value {
+    let properties: Vec<(Value, Value)> = (0..count)
+        .map(|position| {
+            (
+                Value::Text(format!("p{position}")),
+                platform_value!({ "type": "string", "maxLength": 63u64, "position": position }),
+            )
+        })
+        .collect();
+    let listed: Vec<Value> = (0..count)
+        .map(|position| {
+            Value::Map(vec![(
+                Value::Text(format!("p{position}")),
+                Value::Text("asc".to_string()),
+            )])
+        })
+        .collect();
+    platform_value!({
+        "type": "object",
+        "properties": Value::Map(properties),
+        "indices": [{ "name": "all", "properties": Value::Array(listed) }],
+        "additionalProperties": false,
+    })
+}
+
+/// A create carrying a definition whose index lists more properties than an index may is
+/// refused in `check_tx` before its non-validating parse builds the document type, with the
+/// error the block refuses it with and charges for. The most an index may list registers.
+#[tokio::test]
+async fn should_refuse_an_index_listing_too_many_properties_in_check_tx_as_in_a_block() {
+    let create_indexed_by = |count: u64| {
+        create_at(
+            DEFINITIONS_VERSION,
+            |owner_id| fixture_contract(owner_id, DEFINITIONS_VERSION),
+            vec![],
+            move |carried| {
+                edit_carried_schemas(
+                    carried,
+                    |schemas, _| {
+                        schemas.insert("item".to_string(), schema_indexed_by(count));
+                    },
+                    platform_version(DEFINITIONS_VERSION),
+                )
+            },
+        )
+    };
+
+    let within = create_indexed_by(10).await;
+    assert!(carries_definitions(&within.carried));
+    assert_matches!(
+        within.outcome.check_tx.as_deref(),
+        Ok([]),
+        "check_tx: {:?}",
+        within.outcome.check_tx
+    );
+    assert_matches!(
+        within.outcome.block,
+        StateTransitionExecutionResult::SuccessfulExecution { .. }
+    );
+
+    let past = create_indexed_by(11).await;
+    assert!(carries_definitions(&past.carried));
+    let refused_index = |error: &ConsensusError| {
+        let message = error.to_string();
+        message.contains("indices.0.properties") && message.contains("11 entries are not 1 to 10")
+    };
+    assert_matches!(
+        past.outcome.check_tx.as_deref(),
+        Ok([error]) if refused_index(error),
+        "check_tx: {:?}",
+        past.outcome.check_tx
+    );
+    // The block refuses it with the same error, and charges for it
+    let (paid, error) = refusal_of(&past.outcome);
+    assert!(paid);
+    assert!(refused_index(&error), "{error:?}");
+}
+
+/// A create whose document types each refer to one definition of 100 properties expands, every
+/// reference written out, to more than `max_expanded_definitions_size` with 400 of them, a few
+/// kilobytes carried: it is refused before any document type is built, in `check_tx`, and in a
+/// block with the same error, unpaid: `check_tx` refuses it from the transition alone, so no
+/// proposer is paid to include it. 50 of them register. The owner holds enough to pay for
+/// registering 400 document types, so the cap is what refuses them.
+#[tokio::test]
+async fn should_refuse_definitions_expanding_past_the_cap_in_check_tx_as_in_a_block() {
+    let create_referring = |types: u64| {
+        create_with_balance_at(
+            DEFINITIONS_VERSION,
+            dash_to_credits!(100.0),
+            |owner_id| fixture_contract(owner_id, DEFINITIONS_VERSION),
+            vec![],
+            move |carried| refer_to_a_wide_definition(carried, types),
+        )
+    };
+
+    let within = create_referring(50).await;
+    assert!(carries_definitions(&within.carried));
+    assert_matches!(
+        within.outcome.check_tx.as_deref(),
+        Ok([]),
+        "check_tx: {:?}",
+        within.outcome.check_tx
+    );
+    assert_matches!(
+        within.outcome.block,
+        StateTransitionExecutionResult::SuccessfulExecution { .. }
+    );
+
+    let past = create_referring(400).await;
+    assert!(carries_definitions(&past.carried));
+    let max_expanded_size = platform_version(DEFINITIONS_VERSION)
+        .system_limits
+        .max_expanded_definitions_size
+        .expect("expected protocol version 16 to cap expanded definitions");
+    let expanded_past_the_cap = |error: &ConsensusError| {
+        matches!(
+            error,
+            ConsensusError::BasicError(
+                BasicError::DataContractExpandedDefinitionsSizeExceededError(error)
+            ) if error.max_expanded_size() == max_expanded_size
+                && error.expanded_size() > u64::from(max_expanded_size)
+        )
+    };
+    assert_matches!(
+        past.outcome.check_tx.as_deref(),
+        Ok([error]) if expanded_past_the_cap(error),
+        "check_tx: {:?}",
+        past.outcome.check_tx
+    );
+    // The block refuses it with the same error, unpaid
+    let (paid, error) = refusal_of(&past.outcome);
+    assert!(!paid);
+    assert!(expanded_past_the_cap(&error), "{error:?}");
+    assert_eq!(past.outcome.nonce_before, past.outcome.nonce_after);
+    assert_eq!(past.outcome.balance_before, past.outcome.balance_after);
+}
+
+/// Adds to `carried` a definition `wide` of 100 integer properties, and `types` document types
+/// each holding one member that refers to it.
+fn refer_to_a_wide_definition(carried: &mut DataContractInSerializationFormat, types: u64) {
+    edit_carried_schemas(
+        carried,
+        |schemas, schema_defs| {
+            let properties = Value::Map(
+                (0..100u64)
+                    .map(|position| {
+                        (
+                            Value::Text(format!("p{position}")),
+                            platform_value!({ "type": "integer", "position": position }),
+                        )
+                    })
+                    .collect(),
+            );
+            schema_defs.get_or_insert_with(BTreeMap::new).insert(
+                "wide".to_string(),
+                platform_value!({
+                    "type": "object",
+                    "properties": properties,
+                    "additionalProperties": false,
+                }),
+            );
+            for index in 0..types {
+                schemas.insert(
+                    format!("referring{index}"),
+                    platform_value!({
+                        "type": "object",
+                        "properties": {
+                            "v": { "$ref": "#/$defs/wide", "position": 0 },
+                        },
+                        "additionalProperties": false,
+                    }),
+                );
+            }
+        },
+        platform_version(DEFINITIONS_VERSION),
+    )
+}
+
+/// An update adding 400 document types that each refer to a definition of 100 properties is
+/// refused as the create is: in `check_tx`, and in a block with the same error, unpaid.
+#[tokio::test]
+async fn should_refuse_an_update_expanding_past_the_cap_unpaid_as_a_create_is() {
+    let outcome = update_at_16_with(|carried| refer_to_a_wide_definition(carried, 400), true).await;
+    let expanded_past_the_cap = |error: &ConsensusError| {
+        matches!(
+            error,
+            ConsensusError::BasicError(
+                BasicError::DataContractExpandedDefinitionsSizeExceededError(_)
+            )
+        )
+    };
+    assert_matches!(
+        outcome.check_tx.as_deref(),
+        Ok([error]) if expanded_past_the_cap(error),
+        "check_tx: {:?}",
+        outcome.check_tx
+    );
+    let (paid, error) = refusal_of(&outcome);
+    assert!(!paid);
+    assert!(expanded_past_the_cap(&error), "{error:?}");
+    assert_eq!(outcome.nonce_before, outcome.nonce_after);
+    assert_eq!(outcome.balance_before, outcome.balance_after);
+}
+
 /// The stack the deep contracts below are checked on: a test thread's 2 MiB is less than an
 /// unoptimized build takes to read, write and check a definition nested this deep, where a
 /// node's workers have 8 MiB and an optimized build.
@@ -1447,7 +1657,7 @@ fn should_give_the_same_depth_verdict_in_check_tx_and_a_block_for_a_contract_of_
                 "w",
                 platform_value!({
                     "type": "array",
-                    "items": { "type": "integer" },
+                    "items": { "type": "i64" },
                     "contains": { "$ref": "#/$defs/missing" },
                     "maxItems": 5,
                 }),
@@ -1472,7 +1682,7 @@ fn should_give_the_same_depth_verdict_in_check_tx_and_a_block_for_a_contract_of_
         assert_matches!(
             verdict_of(vec![(
                 "d",
-                nested_objects(127, platform_value!({ "type": "integer", "position": 0 })),
+                nested_objects(127, platform_value!({ "type": "i64", "position": 0 })),
             )])
             .await,
             Verdict::Refused {
@@ -1504,7 +1714,7 @@ fn should_give_the_same_first_error_in_check_tx_and_a_block_for_a_contract_of_de
                         "w",
                         platform_value!({
                             "type": "array",
-                            "items": { "type": "integer" },
+                            "items": { "type": "i64" },
                             "contains": { "$ref": "#/$defs/missing" },
                             "maxItems": 5,
                         }),
@@ -1610,6 +1820,7 @@ fn stored_definitions_size(carried: &DataContractInSerializationFormat) -> usize
 /// Drive held a contract to before it stored definitions.
 fn schema_form_size(carried: &DataContractInSerializationFormat) -> usize {
     registered_at_16(carried)
+        .into_schema_holding()
         .serialize_to_bytes_with_platform_version(platform_version(DEFINITIONS_VERSION))
         .expect("expected the contract in schema form")
         .len()
@@ -1643,7 +1854,7 @@ fn add_dense_document_types_over_the_schema_form_cap(
         wire_size + 1_000
             < platform_version(DEFINITIONS_VERSION)
                 .system_limits
-                .max_state_transition_size,
+                .max_contract_state_transition_size,
         "the transition carries {wire_size} bytes"
     );
 }
@@ -1667,6 +1878,76 @@ fn assert_admitted(outcome: &Outcome) {
 /// A create at 16 carrying the fixture contract with dense document types added, by an identity
 /// that can pay for a contract of that size.
 async fn create_dense_at_16() -> Outcome {
+    create_at_16_with(add_dense_document_types_over_the_schema_form_cap).await
+}
+
+/// Adds dense document types to `carried` while its typed definitions stay within
+/// `max_wire_size` bytes, and returns the bytes they take.
+fn add_dense_document_types_within(
+    carried: &mut DataContractInSerializationFormat,
+    max_wire_size: u64,
+) -> u64 {
+    let mut properties = 0;
+    loop {
+        let mut candidate = carried.clone();
+        add_dense_document_types(&mut candidate, properties + 100);
+        if encoded_size(&candidate) > max_wire_size {
+            break;
+        }
+        properties += 100;
+    }
+    add_dense_document_types(carried, properties);
+    encoded_size(carried)
+}
+
+/// The most bytes a contract transition takes at protocol version `protocol_version`.
+fn max_contract_state_transition_size(protocol_version: ProtocolVersion) -> u64 {
+    platform_version(protocol_version)
+        .system_limits
+        .max_contract_state_transition_size
+}
+
+/// Adds dense document types to `carried` up to the size Drive stores a contract at, less the
+/// room a node's time fields take: more definitions than a transition of protocol version 15
+/// was large enough to carry.
+fn add_dense_document_types_up_to_the_stored_size_cap(
+    carried: &mut DataContractInSerializationFormat,
+) {
+    let wire_size = add_dense_document_types_within(carried, max_serialized_size() as u64 - 100);
+    assert!(
+        wire_size > max_contract_state_transition_size(SCHEMAS_VERSION),
+        "the definitions take {wire_size} bytes"
+    );
+    let stored_size = stored_definitions_size(carried);
+    assert!(
+        stored_size <= max_serialized_size(),
+        "its definitions are stored in {stored_size} bytes"
+    );
+}
+
+/// Adds dense document types to `carried` until its typed definitions take more bytes than
+/// Drive stores a contract in, which a transition is large enough to carry from protocol
+/// version 16.
+fn add_dense_document_types_over_the_stored_size_cap(
+    carried: &mut DataContractInSerializationFormat,
+) {
+    add_dense_document_types_within(carried, max_serialized_size() as u64);
+    let DataContractInSerializationFormat::V3(v3) = &mut *carried else {
+        panic!("expected typed definitions");
+    };
+    v3.document_definitions
+        .insert("denseLast".to_string(), dense_definition(100));
+    let wire_size = encoded_size(carried);
+    assert!(wire_size > max_serialized_size() as u64);
+    assert!(
+        wire_size < max_contract_state_transition_size(DEFINITIONS_VERSION),
+        "the transition carries {wire_size} bytes"
+    );
+}
+
+/// A create at 16 carrying the fixture contract edited by `edit`, by an identity that can pay
+/// for a contract of the size the edit gives it.
+async fn create_at_16_with(edit: impl FnOnce(&mut DataContractInSerializationFormat)) -> Outcome {
     let version_16 = platform_version(DEFINITIONS_VERSION);
     let (platform, owner, signer, key) =
         platform_with_identity(DEFINITIONS_VERSION, 7104, dash_to_credits!(100.0));
@@ -1681,13 +1962,7 @@ async fn create_dense_at_16() -> Outcome {
     )
     .await
     .expect("expected to build the create transition");
-    let bytes = resign_with_contract(
-        &mut state_transition,
-        add_dense_document_types_over_the_schema_form_cap,
-        &key,
-        &signer,
-    )
-    .await;
+    let bytes = resign_with_contract(&mut state_transition, edit, &key, &signer).await;
     let owner_id = owner.id();
     check_and_process(
         &platform,
@@ -1819,13 +2094,43 @@ fn stored_format_version(platform: &TempPlatform<MockCoreRPCLike>, contract_id: 
 /// version 16 Drive stores a contract registered from definitions as them and holds those to
 /// `max_serialized_size`, so a create within the size of a transition is admitted and stored,
 /// alike in `check_tx` and a block, though its schemas would take more than that cap: no
-/// schema is stored. The refusal of definitions over the cap, which no transition is large
-/// enough to carry, is held where the cap can be lowered (`validate_compiled_size` in dpp, and
-/// Drive's `serialize_contract_for_storage`).
+/// schema is stored. The refusal of definitions over the cap is
+/// `should_refuse_a_create_carrying_more_definitions_than_drive_stores_a_contract_in`.
 #[tokio::test]
 async fn should_register_a_create_whose_schemas_would_be_over_the_size_drive_stores_a_contract_at()
 {
     assert_admitted(&create_dense_at_16().await);
+}
+
+/// The contract transition limit leaves room for a signature around a full contract.
+#[tokio::test]
+async fn should_register_a_create_carrying_definitions_up_to_the_size_drive_stores_a_contract_at() {
+    let outcome = create_at_16_with(add_dense_document_types_up_to_the_stored_size_cap).await;
+    assert_admitted(&outcome);
+}
+
+/// A create carrying more definitions than Drive stores a contract in fits a transition from
+/// protocol version 16. `check_tx` refuses it and a block refuses it with a fee, with the error
+/// of the cap: the contract never reaches Drive, which would refuse to store it.
+#[tokio::test]
+async fn should_refuse_a_create_carrying_more_definitions_than_drive_stores_a_contract_in() {
+    let outcome = create_at_16_with(add_dense_document_types_over_the_stored_size_cap).await;
+    assert_matches!(
+        outcome.check_tx.as_deref(),
+        Ok([ConsensusError::BasicError(
+            BasicError::DataContractMaxSerializedSizeExceededError(_)
+        )]),
+        "check_tx: {:?}",
+        outcome.check_tx
+    );
+    let (paid, error) = refusal_of(&outcome);
+    assert!(paid);
+    assert_matches!(
+        error,
+        ConsensusError::BasicError(BasicError::DataContractMaxSerializedSizeExceededError(e))
+            if e.serialized_size() > max_serialized_size() as u64
+                && e.max_serialized_size() as usize == max_serialized_size()
+    );
 }
 
 /// As a create, an update at 16 adding document types whose schemas would be over the size

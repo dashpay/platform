@@ -7,11 +7,11 @@ import XCTest
 ///
 /// A completion event is snapshotted with the current generation on the FFI
 /// callback thread, then re-dispatched onto the main actor. `stopPlatformAddressSync`
-/// / `resetPlatformAddressSyncState` (the Clear path) bump the generation
+/// / `resetPlatformAddressSyncState` bump the generation
 /// counter, so a trailing event the main actor delivers *after* the stop/reset
 /// must be dropped — otherwise it repaints chain-tip height, last-sync time, and
 /// metrics over the just-cleared sync-status UI (the exact bug a generation-less
-/// platform path had, which Shielded Clear already guards against).
+/// platform path had).
 ///
 /// `handlePlatformAddressSyncCompleted` does not touch the FFI handle — it only
 /// reads `platformAddressSyncGeneration` and assigns `lastPlatformAddressSyncEvent`
@@ -20,7 +20,7 @@ import XCTest
 final class PlatformAddressSyncGenerationTests: XCTestCase {
 
     private func makeEvent(syncUnixSeconds: UInt64) -> PlatformAddressSyncEvent {
-        PlatformAddressSyncEvent(syncUnixSeconds: syncUnixSeconds, walletResults: [])
+        PlatformAddressSyncEvent(syncUnixSeconds: syncUnixSeconds, passId: 1, walletResults: [])
     }
 
     /// The exact race Clear closes: a completion captured under generation N is

@@ -30,6 +30,17 @@ public struct PlatformAddressWalletSyncResult: Sendable {
 
 public struct PlatformAddressSyncEvent: Sendable {
     public let syncUnixSeconds: UInt64
+    /// The id of this pass. The manager numbers its passes from 1, in the
+    /// order they are admitted (the background loop's and
+    /// `syncPlatformAddressNow()`'s alike), and never reuses a number, a
+    /// reset of the sync state included. `syncPlatformAddressNow()` returns
+    /// the id of the pass it ran, the one this event carries for that pass,
+    /// so a host that resets the sync state and then runs a pass can drop
+    /// every event whose id is below the one that call returned: such an
+    /// event comes from a pass that began before the reset and ended after
+    /// it. An event the SDK delivers never has id `0`, because only a pass
+    /// that ran sends one.
+    public let passId: UInt64
     public let walletResults: [PlatformAddressWalletSyncResult]
 
     public func result(for walletId: Data) -> PlatformAddressWalletSyncResult? {
@@ -69,7 +80,10 @@ final class PlatformWalletEventHandler: @unchecked Sendable {
             guard let context else { return }
             Unmanaged<PlatformWalletEventHandler>.fromOpaque(context).release()
         }
-        callbacks.on_platform_address_sync_completed_fn = platformAddressSyncCompletedCallback
+        // `on_platform_address_sync_completed_fn` stays nil: platform-address
+        // sync passes arrive through the extension's
+        // `on_platform_address_sync_pass_completed_fn`, which carries the
+        // pass id (see `makeCallbacksExtension()`).
         callbacks.on_shielded_sync_completed_fn = shieldedSyncCompletedCallback
         callbacks.on_shielded_sync_progress_fn = shieldedSyncProgressCallback
         callbacks.on_shielded_tree_progress_fn = shieldedTreeProgressCallback
@@ -87,15 +101,23 @@ final class PlatformWalletEventHandler: @unchecked Sendable {
         callbacks.reserved = 0
         callbacks.on_dpns_marketplace_sync_completed_fn = dpnsMarketplaceSyncCompletedCallback
         callbacks.on_shielded_balance_changed_fn = shieldedBalanceChangedCallback
+        callbacks.on_platform_address_sync_pass_completed_fn =
+            platformAddressSyncPassCompletedCallback
+        callbacks.on_pending_operation_resolved_fn = pendingOperationResolvedCallback
         return callbacks
     }
 }
 
-private func platformAddressSyncCompletedCallback(
+/// C trampoline for
+/// `EventHandlerCallbacksExtension.on_platform_address_sync_pass_completed_fn`.
+/// Rust owns the rows and their error strings only for this call, so they are
+/// copied before hopping to the main actor.
+func platformAddressSyncPassCompletedCallback(
     context: UnsafeMutableRawPointer?,
     resultsPtr: UnsafePointer<PlatformAddressSyncWalletResultFFI>?,
     count: UInt,
-    syncUnixSeconds: UInt64
+    syncUnixSeconds: UInt64,
+    passId: UInt64
 ) {
     guard let context else { return }
 
@@ -113,6 +135,7 @@ private func platformAddressSyncCompletedCallback(
 
     let event = PlatformAddressSyncEvent(
         syncUnixSeconds: syncUnixSeconds,
+        passId: passId,
         walletResults: results
     )
 
@@ -289,7 +312,18 @@ extension PlatformWalletManager {
         }
     }
 
-    public func syncPlatformAddressNow() async throws {
+    /// Run one platform-address sync pass across every registered wallet and
+    /// return its id, the `passId` its `PlatformAddressSyncEvent` carries.
+    ///
+    /// The manager numbers its passes from 1, in the order they are admitted
+    /// (the background loop's and this call's alike), and never reuses a
+    /// number, a reset of the sync state included: after
+    /// `resetPlatformAddressSyncState()`, an event whose `passId` is below the
+    /// id this call returns comes from a pass that began before the reset.
+    /// Returns `0` when no pass ran, because one was already in flight or the
+    /// manager was quiescing (a reset or a teardown under way).
+    @discardableResult
+    public func syncPlatformAddressNow() async throws -> UInt64 {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(
                 "PlatformWalletManager not configured"
@@ -297,21 +331,30 @@ extension PlatformWalletManager {
         }
 
         let handle = self.handle
-        try await Task.detached(priority: .userInitiated) {
-            try platform_wallet_manager_platform_address_sync_sync_now(handle).check()
+        return try await Task.detached(priority: .userInitiated) {
+            var passId: UInt64 = 0
+            try platform_wallet_manager_platform_address_sync_sync_now_with_pass_id(handle, &passId).check()
+            return passId
         }.value
     }
 
     /// Reset the platform-address (BLAST/DIP-17) incremental-sync
     /// watermark and drop every cached balance across all registered
-    /// wallets, forcing a full rescan on the next sync. Backs the
-    /// SwiftExampleApp Platform Sync "Clear" button.
+    /// wallets, forcing a full rescan on the next sync. For a host that
+    /// deletes its own platform-address rows afterwards; to recover a wallet
+    /// without deleting anything use `resyncWallet(walletId:)`.
     ///
     /// Quiesces the background sync loop before resetting (so no
     /// in-flight pass re-writes the watermark) and leaves it stopped —
     /// callers re-arm via `startPlatformAddressSync` or one-shot
     /// `syncPlatformAddressNow`. Runs off the main actor because the
     /// quiesce drains any in-flight pass.
+    ///
+    /// Resets the wallets in memory and changes no stored row: the host
+    /// clears those itself once this returns, or the old balances are back
+    /// after a restart. Of the network's `PersistentPlatformP2pqkhAddress`
+    /// rows it clears the proven state (`clearProvenState()`) and keeps the
+    /// rows, which hold the addresses and which of them were used.
     public func resetPlatformAddressSyncState() async throws {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(

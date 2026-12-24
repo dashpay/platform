@@ -20,7 +20,6 @@ repos:
         exclude: |
           (?x)^(
               .*tsconfig.*\.json$|
-              .*devcontainer.*\.json$|
               .*/AI_QA/.*\.json$|
               .*/tests/fixtures/.*\.json$
           )$

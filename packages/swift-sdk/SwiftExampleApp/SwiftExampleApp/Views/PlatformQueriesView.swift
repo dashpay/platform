@@ -142,6 +142,19 @@ struct QueryCategoryDetailView: View {
                             .padding(.vertical, 4)
                         }
                         .accessibilityIdentifier("systemQueries.checkTransitionStatusLink")
+                    } else if query.name == "liveEvents" {
+                        NavigationLink(destination: LiveEventsView()) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(query.label)
+                                    .font(.headline)
+                                Text(query.description)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(2)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        .accessibilityIdentifier("systemQueries.liveEventsLink")
                     } else if query.name == "decisionProposals" {
                         NavigationLink(destination: DecisionProposalsView()) {
                             VStack(alignment: .leading, spacing: 4) {
@@ -168,6 +181,19 @@ struct QueryCategoryDetailView: View {
                             .padding(.vertical, 4)
                         }
                         .accessibilityIdentifier("votingQueries.multipleChoiceProposalsLink")
+                    } else if query.name == "emergencySwitches" {
+                        NavigationLink(destination: EmergencySwitchesView()) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(query.label)
+                                    .font(.headline)
+                                Text(query.description)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(2)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        .accessibilityIdentifier("votingQueries.emergencySwitchesLink")
                     } else if query.name == "testDPNSQueries" {
                         NavigationLink(destination: DPNSTestView()) {
                             VStack(alignment: .leading, spacing: 4) {
@@ -256,6 +282,7 @@ struct QueryCategoryDetailView: View {
             return [
                 QueryDefinition(name: "decisionProposals", label: "Decision Proposals", description: "Browse, file, edit and vote on yes/no questions put to the masternodes (protocol version 15)"),
                 QueryDefinition(name: "multipleChoiceProposals", label: "Multiple Choice Proposals", description: "Browse, file, edit, enter choices for and vote on questions with several answers (protocol version 15)"),
+                QueryDefinition(name: "emergencySwitches", label: "Emergency Switches", description: "Where each evonode-voted switch that pauses or turns off a Platform feature stands (protocol version 16)"),
                 QueryDefinition(name: "getContestedResources", label: "Get Contested Resources", description: "Get list of contested resources"),
                 QueryDefinition(name: "getContestedResourceVoteState", label: "Get Contested Resource Vote State", description: "Get the current vote state for a contested resource"),
                 QueryDefinition(name: "getContestedResourceVotersForIdentity", label: "Get Contested Resource Voters for Identity", description: "Get voters who voted for a specific identity in a contested resource. Live votes only: an ended contest returns none, so empty does not mean nobody voted"),
@@ -312,6 +339,7 @@ struct QueryCategoryDetailView: View {
                 QueryDefinition(name: "getPrefundedSpecializedBalance", label: "Get Prefunded Specialized Balance", description: "Get balance of a prefunded specialized account"),
                 QueryDefinition(name: "getPathElements", label: "Get GroveDB Path Elements", description: "Fetch raw GroveDB elements by path and keys (diagnostic)"),
                 QueryDefinition(name: "checkTransitionStatus", label: "Transition Status Checker", description: "Public transitions only: the hash goes to the app's nodes. Paste a state transition hash to see whether a proved block holds it, with its result (protocol version 15)"),
+                QueryDefinition(name: "liveEvents", label: "Live Events", description: "Subscribe to committed state transitions on a contract or the active wallet's platform addresses, and resume from a saved height (protocol version 16)"),
                 QueryDefinition(name: "getRecentStateTransitionStatus", label: "Get Recent State Transition Status (unproved)", description: "Public transitions only: the hash goes to the app's nodes. What one node says of a transition hash: committed, pending or unknown. Unproved, one node's word (protocol version 15)"),
                 QueryDefinition(name: "getStateTransitionStatusByHash", label: "Check State Transition Status", description: "Public transitions only: the hash goes to the app's nodes. A transition hash's status, proved by its block when the node says committed; otherwise the node's unproved word (protocol version 15)")
             ]
@@ -321,7 +349,8 @@ struct QueryCategoryDetailView: View {
             // dedicated `AddressQueriesView`, which lists every address query.
             return [
                 QueryDefinition(name: "getAddressInfo", label: "Get Address Info", description: "Fetch balance and nonce for a single Platform address"),
-                QueryDefinition(name: "getAddressesInfos", label: "Get Addresses Infos", description: "Fetch balance and nonce for multiple Platform addresses")
+                QueryDefinition(name: "getAddressesInfos", label: "Get Addresses Infos", description: "Fetch balance and nonce for multiple Platform addresses"),
+                QueryDefinition(name: "getAddressesPublicKeys", label: "Get Addresses Public Keys", description: "Fetch the public keys Platform addresses have stored (protocol version 16)")
             ]
 
         case .diagnostics:

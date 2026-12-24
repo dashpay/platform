@@ -89,7 +89,9 @@ describe('documentTypeLayout()', () => {
       ownerId,
       identityNonce: BigInt(1),
       schemas,
-      fullValidation: true,
+      // Built to be used, not judged: the SDK's bundle makes no full validation of a contract at
+      // protocol versions 1 to 14, and refuses a request for one there
+      fullValidation: false,
       platformVersion: new sdk.PlatformVersion(14),
     });
   });

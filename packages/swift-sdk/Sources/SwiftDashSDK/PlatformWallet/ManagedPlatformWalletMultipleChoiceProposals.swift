@@ -91,7 +91,7 @@ extension ManagedPlatformWallet {
             guard let jsonPtr = documentJsonPtr else {
                 throw PlatformWalletError.walletOperation(
                     "multiple_choice_proposal_create returned no canonical document JSON",
-                    payment: .maybeSent
+                    payment: .handbackFailure
                 )
             }
             return (Data(proposalIdBytes), String(cString: jsonPtr))
@@ -173,7 +173,7 @@ extension ManagedPlatformWallet {
             guard let jsonPtr = documentJsonPtr else {
                 throw PlatformWalletError.walletOperation(
                     "multiple_choice_proposal_edit returned no canonical document JSON",
-                    payment: .maybeSent
+                    payment: .handbackFailure
                 )
             }
             return String(cString: jsonPtr)
@@ -255,7 +255,7 @@ extension ManagedPlatformWallet {
             guard let jsonPtr = documentJsonPtr else {
                 throw PlatformWalletError.walletOperation(
                     "multiple_choice_proposal_enter_choice returned no canonical document JSON",
-                    payment: .maybeSent
+                    payment: .handbackFailure
                 )
             }
             return (Data(choiceIdBytes), String(cString: jsonPtr))

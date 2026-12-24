@@ -54,18 +54,20 @@ struct SendTransactionView: View {
     /// credits".
     @Query private var syncStates: [PersistentPlatformAddressesSyncState]
 
-    init(wallet: PersistentWallet) {
+    /// The network this screen signs on: the wallet's own, or the app's
+    /// when the wallet row has none.
+    private let network: Network
+
+    init(wallet: PersistentWallet, network: Network) {
         self.wallet = wallet
-        _viewModel = StateObject(wrappedValue: SendViewModel(network: wallet.network ?? .testnet))
+        self.network = network
+        _viewModel = StateObject(wrappedValue: SendViewModel(network: network))
         let walletId = wallet.walletId
-        let walletNetworkRaw = (wallet.network ?? .testnet).rawValue
         _addressBalances = Query(
             filter: #Predicate<PersistentPlatformAddress> { $0.walletId == walletId }
         )
         _syncStates = Query(
-            filter: #Predicate<PersistentPlatformAddressesSyncState> {
-                $0.networkRaw == walletNetworkRaw
-            }
+            filter: #Predicate<PersistentPlatformAddressesSyncState> { $0.walletId == walletId }
         )
     }
 
@@ -343,6 +345,21 @@ struct SendTransactionView: View {
                         .foregroundColor(.secondary)
                 }
             }
+
+            if flow == .shieldedToCore {
+                // The withdrawal pays the SDK's default Core fee rate (Rust
+                // owns the value); from protocol version 14 that Core fee
+                // comes out of the amount, so the L1 payout is lower.
+                HStack {
+                    Text("Core fee rate:")
+                    Spacer()
+                    Text("\(WithdrawalFees.defaultCoreFeePerByte) duffs/byte")
+                        .foregroundColor(.secondary)
+                }
+                Text("From protocol version 14 the Core fee comes out of the amount.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
         }
     }
 
@@ -373,13 +390,12 @@ struct SendTransactionView: View {
 
     @ViewBuilder
     private var qrScannerSheet: some View {
-        // Same network the view model was built with
-        // (`wallet.network ?? .testnet`) so the scanner validates
-        // against the wallet's chain. Assigning `recipientAddress`
-        // triggers the view model's `didSet` address-type
-        // detection; the amount is only adopted when the user
-        // hasn't already typed one.
-        QRScannerView(network: wallet.network ?? .testnet) { payment in
+        // Same network the view model was built with (`network`), so
+        // the scanner validates against the wallet's chain. Assigning
+        // `recipientAddress` triggers the view model's `didSet`
+        // address-type detection; the amount is only adopted when the
+        // user hasn't already typed one.
+        QRScannerView(network: network) { payment in
             viewModel.recipientAddress = payment.address
             if let amount = payment.amount, viewModel.amountString.isEmpty {
                 viewModel.amountString = amount
@@ -457,7 +473,8 @@ struct SendTransactionView: View {
             // source addresses in the credit-balance model),
             // so there's no change address to pick here.
             let signer = KeychainSigner(
-                modelContainer: modelContext.container
+                modelContainer: modelContext.container,
+                network: network
             )
             await viewModel.executeSend(
                 sdk: sdk,
@@ -590,7 +607,7 @@ struct SendTransactionView: View {
             ForEach($viewModel.additionalCoreRecipients) { $recipient in
                 CoreRecipientRow(
                     recipient: $recipient,
-                    network: wallet.network ?? .testnet,
+                    network: network,
                     onRemove: { viewModel.removeCoreRecipient(recipient.id) }
                 )
             }
@@ -697,9 +714,7 @@ struct SendTransactionView: View {
     /// Display only: the Platform send source uses `platformAddressBalance`.
     private var platformBalance: UInt64 {
         let blastBalance = platformAddressBalance
-        let hasSynced = syncStates.first.map { $0.syncHeight > 0 || $0.syncTimestamp > 0 }
-            ?? false
-        if blastBalance > 0 || hasSynced {
+        if blastBalance > 0 || !syncStates.isEmpty {
             return blastBalance
         }
         return wallet.identities.reduce(UInt64(0)) { $0 + UInt64(bitPattern: $1.balance) }

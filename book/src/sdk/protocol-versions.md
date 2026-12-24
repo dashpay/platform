@@ -128,6 +128,13 @@ block came, which is seconds while blocks are made, and longer after a halt acro
 start. Then a request may be refused after the network has moved to a newer version, until the
 next verified answer or the end of the hold.
 
+So the hold answers `Sdk::network_proven_below`, which saves a query, but not a caller about
+to do what it cannot undo and what only some versions accept, such as a wallet locking Core
+funds for a transition. `Sdk::network_protocol_version_now` asks the network with the probe
+past the hold, pinned SDK or not, and returns the version the verified answer shows; it fails
+with the probe's error. It holds no later probe. A mock SDK asks nothing and returns the version
+a test set with `Sdk::mock_verified_protocol_version`.
+
 Nothing is held when the epoch cannot be proven: when the answer comes from the genesis epoch,
 or when the epoch query fails or proves another epoch current. The next request that needs more
 asks again.

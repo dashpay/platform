@@ -66,6 +66,7 @@
 
 use crate::signer::{VTableSigner, VTableSignerRef};
 use crate::types::{FFINetwork, Network, SignerHandle};
+use crate::wait_result::WaitEvidence;
 use crate::{DashSDKResult, FFIError};
 use dash_sdk::dpp::dashcore::ProTxHash;
 use dash_sdk::dpp::identity::signer::Signer;
@@ -74,7 +75,7 @@ use dash_sdk::dpp::platform_value::Identifier;
 use dash_sdk::dpp::prelude::IdentityPublicKey;
 use dash_sdk::dpp::voting::votes::Vote;
 use dash_sdk::platform::transition::masternode_vote_keys::{
-    put_masternode_vote, MasternodeVoteFailure, VotingKeyProblem,
+    put_masternode_vote_with_wait_result, MasternodeVoteFailure, VotingKeyProblem,
 };
 use dash_sdk::Sdk;
 use simple_signer::SingleKeySigner;
@@ -159,9 +160,14 @@ impl<S: Signer<IdentityPublicKey>> MasternodeVoter<S> {
     /// Signs `vote` with the voting key, broadcasts it and waits for the response, through
     /// rs-sdk's [`put_masternode_vote`], which builds the voting key from the voting address,
     /// asks the signer to sign with it, and explains a refused voting key. This only words
-    /// the failure for the host.
-    pub(crate) async fn put_vote(&self, sdk: &Sdk, vote: &Vote) -> Result<(), FFIError> {
-        put_masternode_vote(
+    /// the failure for the host. The evidence of the wait goes to `evidence`.
+    pub(crate) async fn put_vote(
+        &self,
+        sdk: &Sdk,
+        vote: &Vote,
+        evidence: &mut WaitEvidence,
+    ) -> Result<(), FFIError> {
+        put_masternode_vote_with_wait_result(
             sdk,
             vote,
             ProTxHash::from_byte_array(self.pro_tx_hash),
@@ -170,7 +176,9 @@ impl<S: Signer<IdentityPublicKey>> MasternodeVoter<S> {
             None,
         )
         .await
-        .map(|_| ())
+        .map(|waited| {
+            evidence.keep(waited);
+        })
         .map_err(|failure| match failure {
             MasternodeVoteFailure::VotingKey(problem) => describe_voting_key_problem(problem),
             MasternodeVoteFailure::Broadcast(error) => FFIError::from(*error),

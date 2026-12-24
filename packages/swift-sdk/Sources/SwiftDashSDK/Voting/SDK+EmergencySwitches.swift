@@ -20,17 +20,20 @@ extension SDK {
 
     // MARK: - Reads
 
-    /// Where every emergency switch that exists at the SDK's protocol
-    /// version stands, in id order; empty below protocol version 16
-    /// (`dash_sdk_emergency_switches_get`). A switch nobody has voted on is
-    /// listed with the default status.
-    public nonisolated func emergencySwitches() async throws -> [EmergencySwitchStatus] {
+    /// Where every emergency switch stands, as of the block that answered
+    /// (`dash_sdk_emergency_switches_get`): that block's height, time and
+    /// protocol version, and every switch that exists at that version, in id
+    /// order (or, when that version is newer than this SDK knows, the
+    /// switches of the newest version it knows). A switch nobody has voted
+    /// on is listed with the default status. Throws on a network below
+    /// protocol version 16, which refuses the query.
+    public nonisolated func emergencySwitches() async throws -> EmergencySwitchSnapshot {
         try await performBlockingQuery { handle in
             let result = dash_sdk_emergency_switches_get(handle)
             guard let json = try DecisionProposalFFI.consumeString(result) else {
                 throw SDKError.internalError("dash_sdk_emergency_switches_get returned no data")
             }
-            return try DecisionProposalJSON.decode([EmergencySwitchStatus].self, from: json)
+            return try DecisionProposalJSON.decode(EmergencySwitchSnapshot.self, from: json)
         }
     }
 
@@ -106,6 +109,31 @@ extension SDK {
         proTxHash: Data,
         votingPrivateKey: Data
     ) async throws {
+        try await castEmergencySwitchVote(
+            emergencySwitch: emergencySwitch, flipped: flipped, proTxHash: proTxHash,
+            votingPrivateKey: votingPrivateKey, waitEvidence: .discard)
+    }
+
+    /// ``castEmergencySwitchVote(emergencySwitch:flipped:proTxHash:votingPrivateKey:)``
+    /// with the evidence of its wait: what Rust verified about the vote.
+    public nonisolated func castEmergencySwitchVoteWithWaitResult(
+        emergencySwitch: String,
+        flipped: Bool,
+        proTxHash: Data,
+        votingPrivateKey: Data
+    ) async throws -> WaitEvidence {
+        try await castEmergencySwitchVote(
+            emergencySwitch: emergencySwitch, flipped: flipped, proTxHash: proTxHash,
+            votingPrivateKey: votingPrivateKey, waitEvidence: .keep)
+    }
+
+    private nonisolated func castEmergencySwitchVote<Evidence>(
+        emergencySwitch: String,
+        flipped: Bool,
+        proTxHash: Data,
+        votingPrivateKey: Data,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         // The FFI reads exactly 32 bytes through each pointer.
         guard proTxHash.count == 32 else {
             throw SDKError.invalidParameter("proTxHash must be exactly 32 bytes")
@@ -115,25 +143,31 @@ extension SDK {
         }
         let networkValue = network.ffiValue
 
-        try await performBlockingQuery { handle in
-            let result = try proTxHash.withUnsafeBytes { proTxPtr in
-                try votingPrivateKey.withUnsafeBytes { keyPtr in
-                    try withDecisionProposalCString(
-                        emergencySwitch, field: "emergencySwitch", invalid: SDKError.invalidParameter
-                    ) { switchPtr in
-                        dash_sdk_emergency_switch_vote(
-                            handle,
-                            switchPtr,
-                            flipped,
-                            proTxPtr.bindMemory(to: UInt8.self).baseAddress,
-                            keyPtr.bindMemory(to: UInt8.self).baseAddress,
-                            networkValue
-                        )
+        return try await performBlockingQuery { handle in
+            var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+            defer { dash_sdk_string_free(waitEvidenceJSON) }
+            let result = try waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                try proTxHash.withUnsafeBytes { proTxPtr in
+                    try votingPrivateKey.withUnsafeBytes { keyPtr in
+                        try withDecisionProposalCString(
+                            emergencySwitch, field: "emergencySwitch", invalid: SDKError.invalidParameter
+                        ) { switchPtr in
+                            dash_sdk_emergency_switch_vote_with_wait_result(
+                                handle,
+                                switchPtr,
+                                flipped,
+                                proTxPtr.bindMemory(to: UInt8.self).baseAddress,
+                                keyPtr.bindMemory(to: UInt8.self).baseAddress,
+                                networkValue,
+                                waitResultOut
+                            )
+                        }
                     }
                 }
             }
             // No data on success.
             _ = try DecisionProposalFFI.consumeString(result)
+            return try waitEvidence.read(waitEvidenceJSON)
         }
     }
 
@@ -163,6 +197,33 @@ extension SDK {
         votingAddress: Data,
         signer: KeychainSigner
     ) async throws {
+        try await castEmergencySwitchVote(
+            emergencySwitch: emergencySwitch, flipped: flipped, proTxHash: proTxHash,
+            votingAddress: votingAddress, signer: signer, waitEvidence: .discard)
+    }
+
+    /// ``castEmergencySwitchVote(emergencySwitch:flipped:proTxHash:votingAddress:signer:)``
+    /// with the evidence of its wait: what Rust verified about the vote.
+    public nonisolated func castEmergencySwitchVoteWithWaitResult(
+        emergencySwitch: String,
+        flipped: Bool,
+        proTxHash: Data,
+        votingAddress: Data,
+        signer: KeychainSigner
+    ) async throws -> WaitEvidence {
+        try await castEmergencySwitchVote(
+            emergencySwitch: emergencySwitch, flipped: flipped, proTxHash: proTxHash,
+            votingAddress: votingAddress, signer: signer, waitEvidence: .keep)
+    }
+
+    private nonisolated func castEmergencySwitchVote<Evidence>(
+        emergencySwitch: String,
+        flipped: Bool,
+        proTxHash: Data,
+        votingAddress: Data,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         // The FFI reads exactly 32 and 20 bytes through these pointers.
         guard proTxHash.count == 32 else {
             throw SDKError.invalidParameter("proTxHash must be exactly 32 bytes")
@@ -171,30 +232,36 @@ extension SDK {
             throw SDKError.invalidParameter("votingAddress must be exactly 20 bytes")
         }
 
-        try await performBlockingQuery { handle in
+        return try await performBlockingQuery { handle in
+            var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+            defer { dash_sdk_string_free(waitEvidenceJSON) }
             // The signer's FFI handle holds an unretained pointer to
             // `signer`, so pin it for the whole call (see the lifetime
             // contract on `KeychainSigner`).
             let result = try withExtendedLifetime(signer) {
-                try proTxHash.withUnsafeBytes { proTxPtr in
-                    try votingAddress.withUnsafeBytes { addressPtr in
-                        try withDecisionProposalCString(
-                            emergencySwitch, field: "emergencySwitch", invalid: SDKError.invalidParameter
-                        ) { switchPtr in
-                            dash_sdk_emergency_switch_vote_with_signer(
-                                handle,
-                                switchPtr,
-                                flipped,
-                                proTxPtr.bindMemory(to: UInt8.self).baseAddress,
-                                addressPtr.bindMemory(to: UInt8.self).baseAddress,
-                                signer.handle
-                            )
+                try waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                    try proTxHash.withUnsafeBytes { proTxPtr in
+                        try votingAddress.withUnsafeBytes { addressPtr in
+                            try withDecisionProposalCString(
+                                emergencySwitch, field: "emergencySwitch", invalid: SDKError.invalidParameter
+                            ) { switchPtr in
+                                dash_sdk_emergency_switch_vote_with_signer_with_wait_result(
+                                    handle,
+                                    switchPtr,
+                                    flipped,
+                                    proTxPtr.bindMemory(to: UInt8.self).baseAddress,
+                                    addressPtr.bindMemory(to: UInt8.self).baseAddress,
+                                    signer.handle,
+                                    waitResultOut
+                                )
+                            }
                         }
                     }
                 }
             }
             // No data on success.
             _ = try DecisionProposalFFI.consumeString(result)
+            return try waitEvidence.read(waitEvidenceJSON)
         }
     }
 }

@@ -185,7 +185,7 @@ struct ContractUserModerationSheet: View {
             ? UInt64(max(0, suspendUntil.timeIntervalSince1970) * 1000)
             : nil
         // Fresh `KeychainSigner` per moderation, as `CreateDocumentView` does.
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: appState.currentNetwork)
         isSending = true
         errorText = nil
         result = nil

@@ -18,7 +18,6 @@ use std::str::FromStr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::StateTransition;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
@@ -33,6 +32,7 @@ use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTr
 use dpp::state_transition::shield_transition::ShieldTransition;
 use dpp::state_transition::shielded_transfer_transition::ShieldedTransferTransition;
 use dpp::state_transition::shielded_withdrawal_transition::ShieldedWithdrawalTransition;
+use dpp::state_transition::split_form::decode_for_metering;
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
 use dpp::state_transition::token_shielded_transfer_with_shielded_fee_transition::TokenShieldedTransferWithShieldedFeeTransition;
 use dpp::state_transition::token_unshield_with_shielded_fee_transition::TokenUnshieldWithShieldedFeeTransition;
@@ -145,10 +145,9 @@ pub(super) fn bundle_action_limit(active_version: Option<&PlatformVersion>) -> u
 pub(super) fn orchard_action_count(
     state_transition_bytes: &[u8],
     bundle_action_limit: u16,
+    platform_version: &PlatformVersion,
 ) -> usize {
-    let Ok(state_transition) =
-        StateTransition::deserialize_from_bytes_untrusted(state_transition_bytes)
-    else {
+    let Ok(state_transition) = decode_for_metering(state_transition_bytes, platform_version) else {
         return 0;
     };
     let bundle = |actions: usize| actions.min(usize::from(bundle_action_limit));
@@ -179,6 +178,9 @@ pub(super) fn orchard_action_count(
         StateTransition::PrivateDocumentCreateFromShieldedPool(
             PrivateDocumentCreateFromShieldedPoolTransition::V0(v0),
         ) => bundle(v0.actions.len()),
+        StateTransition::PrivateDocumentCreateFromShieldedPool(
+            PrivateDocumentCreateFromShieldedPoolTransition::V1(v1),
+        ) => bundle(v1.actions.len()),
         // A token pool transition carries two bundles, one against the token's
         // pool and one paying the fee from the credit shielded pool; Drive
         // verifies both.
@@ -376,6 +378,17 @@ impl ShieldedProofFailureBudget {
         if proof_failed {
             entry.debt_until = entry.debt_until.max(now) + self.drain_interval * actions;
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn source_debt(&self, source: SourceKey) -> Duration {
+        let sources = self
+            .sources
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        sources
+            .get(&source)
+            .map_or(Duration::ZERO, |entry| entry.debt(Instant::now()))
     }
 }
 
@@ -622,7 +635,11 @@ mod tests {
                 binding_signature: [0; 64],
             },
         ));
-        let count = orchard_action_count(&oversized.serialize_to_bytes().unwrap(), limit);
+        let count = orchard_action_count(
+            &oversized.serialize_to_bytes().unwrap(),
+            limit,
+            PlatformVersion::latest(),
+        );
         assert_eq!(count, usize::from(limit));
         broadcast(&budget, SOURCE, count, true, now).expect("a clean source is admitted");
         assert_eq!(
@@ -671,11 +688,22 @@ mod tests {
         .serialize_to_bytes()
         .unwrap();
         assert_eq!(
-            orchard_action_count(&bundle, bundle_action_limit(Some(&active))),
+            orchard_action_count(
+                &bundle,
+                bundle_action_limit(Some(&active)),
+                PlatformVersion::latest()
+            ),
             8,
             "Drive refuses the ninth action under the active version before proof work"
         );
-        assert_eq!(orchard_action_count(&bundle, bundle_action_limit(None)), 9);
+        assert_eq!(
+            orchard_action_count(
+                &bundle,
+                bundle_action_limit(None),
+                PlatformVersion::latest()
+            ),
+            9
+        );
     }
 
     /// Drive bounds each bundle of a token pool transition on its own, so two
@@ -705,6 +733,7 @@ mod tests {
         let count = orchard_action_count(
             &transition.serialize_to_bytes().unwrap(),
             MAX_SHIELDED_ACTIONS,
+            PlatformVersion::latest(),
         );
         assert_eq!(count, 2 * largest);
 
@@ -834,8 +863,18 @@ mod tests {
             },
         ));
         let bytes = transfer.serialize_to_bytes().unwrap();
-        assert_eq!(orchard_action_count(&bytes, MAX_SHIELDED_ACTIONS), 3);
-        assert_eq!(orchard_action_count(&[0xff, 0x00], MAX_SHIELDED_ACTIONS), 0);
+        assert_eq!(
+            orchard_action_count(&bytes, MAX_SHIELDED_ACTIONS, PlatformVersion::latest()),
+            3
+        );
+        assert_eq!(
+            orchard_action_count(
+                &[0xff, 0x00],
+                MAX_SHIELDED_ACTIONS,
+                PlatformVersion::latest()
+            ),
+            0
+        );
     }
 
     /// A private document create is verified unpaid like the other pool-paid spends, so a
@@ -866,8 +905,11 @@ mod tests {
                 },
             ),
         );
-        let actions =
-            orchard_action_count(&create.serialize_to_bytes().unwrap(), MAX_SHIELDED_ACTIONS);
+        let actions = orchard_action_count(
+            &create.serialize_to_bytes().unwrap(),
+            MAX_SHIELDED_ACTIONS,
+            PlatformVersion::latest(),
+        );
         assert_eq!(actions, 2);
 
         let budget = budget();
@@ -903,6 +945,7 @@ mod tests {
         let actions = orchard_action_count(
             &transition.serialize_to_bytes().unwrap(),
             MAX_SHIELDED_ACTIONS,
+            PlatformVersion::latest(),
         );
         assert_eq!(actions, 5, "the token bundle and the fee bundle both count");
 
@@ -1001,7 +1044,11 @@ mod tests {
             },
         ));
         assert_eq!(
-            orchard_action_count(&shield.serialize_to_bytes().unwrap(), MAX_SHIELDED_ACTIONS),
+            orchard_action_count(
+                &shield.serialize_to_bytes().unwrap(),
+                MAX_SHIELDED_ACTIONS,
+                PlatformVersion::latest()
+            ),
             2
         );
     }
@@ -1063,7 +1110,11 @@ mod tests {
                 signature_public_key_id: 0,
                 signature: BinaryData::default(),
             }));
-            orchard_action_count(&batch.serialize_to_bytes().unwrap(), MAX_SHIELDED_ACTIONS)
+            orchard_action_count(
+                &batch.serialize_to_bytes().unwrap(),
+                MAX_SHIELDED_ACTIONS,
+                PlatformVersion::latest(),
+            )
         };
 
         assert_eq!(

@@ -1,3 +1,4 @@
+pub use classical_identity_public_key_not_allowed_error::*;
 pub use contract_group_bound_key_not_allowed_in_shielded_identity_creation_error::*;
 pub use data_contract_bounds_not_present_error::*;
 pub use disabling_key_id_also_being_added_in_same_transition_error::*;
@@ -36,6 +37,7 @@ pub use invalid_instant_asset_lock_proof_signature_error::*;
 pub use invalid_key_purpose_for_contract_bounds_error::*;
 pub use missing_master_public_key_error::*;
 pub use not_implemented_credit_withdrawal_transition_pooling_error::*;
+pub use temporary_identity_public_key_budget_error::*;
 pub use too_many_master_public_key_error::*;
 pub use withdrawal_output_script_not_allowed_when_signing_with_owner_key::*;
 
@@ -48,6 +50,7 @@ mod identity_asset_lock_transaction_is_not_found_error;
 mod identity_asset_lock_transaction_out_point_already_consumed_error;
 mod identity_asset_lock_transaction_too_many_inputs_error;
 
+mod classical_identity_public_key_not_allowed_error;
 mod contract_group_bound_key_not_allowed_in_shielded_identity_creation_error;
 mod identity_asset_lock_state_transition_replay_error;
 mod identity_asset_lock_transaction_out_point_not_enough_balance_error;
@@ -78,5 +81,6 @@ mod invalid_instant_asset_lock_proof_signature_error;
 mod invalid_key_purpose_for_contract_bounds_error;
 mod missing_master_public_key_error;
 mod not_implemented_credit_withdrawal_transition_pooling_error;
+mod temporary_identity_public_key_budget_error;
 mod too_many_master_public_key_error;
 mod withdrawal_output_script_not_allowed_when_signing_with_owner_key;

@@ -43,6 +43,7 @@ import org.dashfoundation.dashsdk.dpns.DpnsMarketplaceName
 import org.dashfoundation.dashsdk.dpns.DpnsNameHistoryEvent
 import org.dashfoundation.dashsdk.persistence.entities.DpnsNameEntity
 import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.ReleasePaymentHoldButton
@@ -69,12 +70,15 @@ private sealed interface MarketplaceAction {
 @Composable
 fun DpnsMarketplaceScreen(identityIdHex: String, navController: NavHostController) {
     val container = LocalAppContainer.current
+    val network by LocalAppState.current.currentNetwork.collectAsStateWithLifecycle()
     val identityId = remember(identityIdHex) { identityIdHex.hexToBytes() }
     val identity by remember(identityId) {
         container.database.identityDao().observeByIdentityId(identityId)
     }.collectEachAsStateWithLifecycle(initialValue = null)
-    val durableNames by container.database.dpnsNameDao().observeMarketplaceByIdentity(identityId)
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+    // The names of the selected network only: the database is shared by every network.
+    val durableNames by remember(identityId, network) {
+        container.database.dpnsNameDao().observeMarketplaceByIdentity(identityId, network.ffiValue)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val manager by container.walletManagerStore.activeManager.collectAsStateWithLifecycle()
     val wallet = identity?.walletId?.let { manager?.wallet(it) }
     val scope = rememberCoroutineScope()

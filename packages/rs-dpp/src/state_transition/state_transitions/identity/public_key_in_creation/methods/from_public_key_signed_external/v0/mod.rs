@@ -1,6 +1,6 @@
 use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use crate::identity::signer::Signer;
-use crate::identity::{IdentityPublicKey, KeyType};
+use crate::identity::IdentityPublicKey;
 use crate::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Setters;
 use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use crate::ProtocolError;
@@ -12,14 +12,13 @@ impl IdentityPublicKeyInCreation {
         signer: &S,
     ) -> Result<Self, ProtocolError> {
         let mut public_key_with_witness: Self = public_key.clone().into();
-        match public_key.key_type() {
-            KeyType::ECDSA_SECP256K1 | KeyType::BLS12_381 | KeyType::ML_DSA_65 => {
-                public_key_with_witness
-                    .set_signature(signer.sign(&public_key, state_transition_bytes).await?);
-            }
-            KeyType::ECDSA_HASH160 | KeyType::BIP13_SCRIPT_HASH | KeyType::EDDSA_25519_HASH160 => {
-                // don't sign (on purpose)
-            }
+        // Only a key of a unique type is registered with a proof of possession: it signs, and
+        // it belongs to one identity. A hash key is registered without one on purpose, and an
+        // ML-KEM key cannot sign. `from_public_key_signed_with_private_key` follows the same
+        // rule.
+        if public_key.key_type().is_unique_key_type() {
+            public_key_with_witness
+                .set_signature(signer.sign(&public_key, state_transition_bytes).await?);
         }
         // dbg!(format!("signed signature {} data {} public key {}",hex::encode(public_key_with_witness.signature.as_slice()),  hex::encode(data), hex::encode(public_key.data.as_slice())));
         Ok(public_key_with_witness)

@@ -6,6 +6,7 @@ members = [
     "packages/dapi-grpc",
     "packages/rs-dash-platform-macros",
     "packages/rs-dpp",
+    "packages/rs-dpp-default-features-tests",
     "packages/rs-drive",
     "packages/rs-platform-value",
     "packages/rs-platform-serialization",
@@ -30,6 +31,8 @@ members = [
     "packages/rs-dash-async",
     "packages/dash-platform-queries",
     "packages/rs-sdk",
+    "packages/rs-sdk-address-scan-tests",
+    "packages/rs-platform-wallet-admission-tests",
     "packages/strategy-tests",
     "packages/simple-signer",
     "packages/rs-json-schema-compatibility-validator",
@@ -42,6 +45,7 @@ members = [
     "packages/moderation-charters-contract",
     "packages/decision-proposals-contract",
     "packages/token-market-contract",
+    "packages/key-exchange-contract",
     "packages/rs-sdk-ffi",
     "packages/rs-sdk-cxx",
     "packages/wasm-drive-verify",
@@ -61,23 +65,23 @@ members = [
 [workspace.dependencies]
 secp256k1 = { version = "=0.33.1", features = ["rand", "serde", "recovery"] }
 bincode = { package = "grovedb-bincode", version = "=2.1.0" }
-grovedb = { git = "https://github.com/dashpay/grovedb", tag = "v7.0.0", default-features = false }
-grovedb-costs = { git = "https://github.com/dashpay/grovedb", tag = "v7.0.0" }
-grovedb-merk = { git = "https://github.com/dashpay/grovedb", tag = "v7.0.0", default-features = false }
-grovedb-path = { git = "https://github.com/dashpay/grovedb", tag = "v7.0.0" }
-grovedb-query = { git = "https://github.com/dashpay/grovedb", tag = "v7.0.0" }
-grovedb-storage = { git = "https://github.com/dashpay/grovedb", tag = "v7.0.0" }
-grovedb-version = { git = "https://github.com/dashpay/grovedb", tag = "v7.0.0" }
-grovedb-epoch-based-storage-flags = { git = "https://github.com/dashpay/grovedb", tag = "v7.0.0" }
-grovedb-commitment-tree = { git = "https://github.com/dashpay/grovedb", tag = "v7.0.0" }
-dashcore = { git = "https://github.com/dashpay/rust-dashcore", rev = "b963b5264cfacee3cf1bdade910b3b191f4277fb" }
-dash-network-seeds = { git = "https://github.com/dashpay/rust-dashcore", rev = "b963b5264cfacee3cf1bdade910b3b191f4277fb" }
-dash-spv = { git = "https://github.com/dashpay/rust-dashcore", rev = "b963b5264cfacee3cf1bdade910b3b191f4277fb" }
-key-wallet = { git = "https://github.com/dashpay/rust-dashcore", rev = "b963b5264cfacee3cf1bdade910b3b191f4277fb" }
-key-wallet-manager = { git = "https://github.com/dashpay/rust-dashcore", rev = "b963b5264cfacee3cf1bdade910b3b191f4277fb" }
-dash-network = { git = "https://github.com/dashpay/rust-dashcore", rev = "b963b5264cfacee3cf1bdade910b3b191f4277fb" }
-dashcore-rpc = { git = "https://github.com/dashpay/rust-dashcore", rev = "b963b5264cfacee3cf1bdade910b3b191f4277fb" }
-dashcore-crypto = { git = "https://github.com/dashpay/rust-dashcore", rev = "b963b5264cfacee3cf1bdade910b3b191f4277fb" }
+grovedb = { git = "https://github.com/dashpay/grovedb", rev = "e15cdacb69e45fae7a59e4f1072b84e37fa23505", default-features = false }
+grovedb-costs = { git = "https://github.com/dashpay/grovedb", rev = "e15cdacb69e45fae7a59e4f1072b84e37fa23505" }
+grovedb-merk = { git = "https://github.com/dashpay/grovedb", rev = "e15cdacb69e45fae7a59e4f1072b84e37fa23505", default-features = false }
+grovedb-path = { git = "https://github.com/dashpay/grovedb", rev = "e15cdacb69e45fae7a59e4f1072b84e37fa23505" }
+grovedb-query = { git = "https://github.com/dashpay/grovedb", rev = "e15cdacb69e45fae7a59e4f1072b84e37fa23505" }
+grovedb-storage = { git = "https://github.com/dashpay/grovedb", rev = "e15cdacb69e45fae7a59e4f1072b84e37fa23505" }
+grovedb-version = { git = "https://github.com/dashpay/grovedb", rev = "e15cdacb69e45fae7a59e4f1072b84e37fa23505" }
+grovedb-epoch-based-storage-flags = { git = "https://github.com/dashpay/grovedb", rev = "e15cdacb69e45fae7a59e4f1072b84e37fa23505" }
+grovedb-commitment-tree = { git = "https://github.com/dashpay/grovedb", rev = "e15cdacb69e45fae7a59e4f1072b84e37fa23505" }
+dashcore = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
+dash-network-seeds = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
+dash-spv = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
+key-wallet = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
+key-wallet-manager = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
+dash-network = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
+dashcore-rpc = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
+dashcore-crypto = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
 tokio = { version = "1.54.1", default-features = false }
 tokio-metrics = "0.5"
 
@@ -149,6 +153,27 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.bitcoin-internals]
 opt-level = 3
+# The post-quantum signature schemes (`dashcore-crypto`, with the crates it builds ML-DSA,
+# SLH-DSA and P-384 from) are optimized in dev and test builds too, for their stack use first:
+# a wasm32 module has 1 MiB of stack, and unoptimized, where every move of an expanded key is a
+# copy in a slot of its own, deriving an ML-DSA-65 + ECDSA P-384 key takes all of it and traps
+# with "memory access out of bounds" (1,022 KiB measured, against 388 KiB optimized). The
+# wasm32 test builds are dev builds. It also makes SLH-DSA signing, some hundred times an ECDSA
+# signature, take seconds less in every test that signs with it.
+# These are this workspace's profiles: another workspace that builds dpp gets none of it. The
+# copies are the library's to remove (dashpay/rust-dashcore#1623), after which this can go.
+[profile.dev.package.dashcore-crypto]
+opt-level = 3
+[profile.dev.package.ml-dsa]
+opt-level = 3
+[profile.dev.package.module-lattice]
+opt-level = 3
+[profile.dev.package.slh-dsa]
+opt-level = 3
+[profile.dev.package.p384]
+opt-level = 3
+[profile.dev.package.primeorder]
+opt-level = 3
 
 [profile.test.package.halo2_proofs]
 opt-level = 3
@@ -171,6 +196,18 @@ opt-level = 3
 [profile.test.package.dashcore]
 opt-level = 3
 [profile.test.package.bitcoin-internals]
+opt-level = 3
+[profile.test.package.dashcore-crypto]
+opt-level = 3
+[profile.test.package.ml-dsa]
+opt-level = 3
+[profile.test.package.module-lattice]
+opt-level = 3
+[profile.test.package.slh-dsa]
+opt-level = 3
+[profile.test.package.p384]
+opt-level = 3
+[profile.test.package.primeorder]
 opt-level = 3
 
 [workspace.package]

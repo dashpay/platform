@@ -23,13 +23,16 @@
 //! the requests it sent from the store alone.
 
 use super::contact_request::{recipient_key_purpose_is_valid, sender_key_purpose_is_valid};
-use crate::error::StaleNodeError;
 use crate::platform::private_document_entries::private_document_entries_requirement;
 use crate::platform::private_document_scan::{
     validate_private_document_properties, PrivateDocumentScan, PrivateDocumentScanKeys,
     ReceivedPrivateDocumentEntry, SentPrivateDocumentEntry,
 };
-use crate::platform::{Fetch, Identifier};
+pub use crate::platform::proved_identity::ProvedIdentity;
+use crate::platform::proved_identity::{
+    fetch_proved_identities, fetch_proved_identity, stale_identity,
+};
+use crate::platform::Identifier;
 use crate::{Error, Sdk};
 use dpp::dashcore::key::rand::rngs::StdRng;
 use dpp::dashcore::key::rand::{RngCore, SeedableRng};
@@ -48,13 +51,13 @@ use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, Securi
 use dpp::platform_value::{BinaryData, Value};
 use dpp::util::hash::ripemd160_sha256;
 use dpp::version::PlatformVersion;
-use futures::{StreamExt, TryStreamExt};
 use platform_encryption::{
     private_document_outgoing_viewing_key, private_document_signing_data,
     recover_private_document_signer, seal_private_document_entry, OpenedPrivateDocumentEntry,
     PrivateDocumentAuthMode, PrivateDocumentEnvelopeError, PrivateDocumentRecipient,
     PrivateDocumentSender, PrivateDocumentTarget, COMPACT_XPUB_LEN,
 };
+use rs_dapi_client::RequestSettings;
 use secp256k1::{PublicKey, SecretKey};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -849,73 +852,6 @@ impl PrivateContactRequestScan {
     }
 }
 
-/// An identity a scan's entries are checked against, as fetched: `None` when it does not exist,
-/// and the height of the block its proof is of. An entry is checked against a snapshot proved
-/// at or after the block that appended it, so a key disabled in that block shows as disabled.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ProvedIdentity {
-    /// The identity, `None` when the proof shows it does not exist.
-    pub identity: Option<Identity>,
-    /// The height of the block the proof is of.
-    pub proved_at_height: u64,
-}
-
-/// The error for an identity proved at `received_height`, before the block `expected_height` of
-/// an entry it checks: the node's snapshot is older than the entry, so fetching it again, from
-/// another node or later, may succeed ([`StaleNodeError::Height`], which `can_retry` takes as
-/// retryable).
-fn stale_identity(expected_height: u64, received_height: u64) -> Error {
-    Error::StaleNode(StaleNodeError::Height {
-        expected_height,
-        received_height,
-        tolerance_blocks: 0,
-    })
-}
-
-/// How many identities [`Sdk::fetch_private_contact_request_identities`] fetches at once.
-const PRIVATE_CONTACT_REQUEST_IDENTITY_FETCHES: usize = 4;
-
-/// [`Sdk::fetch_private_contact_request_identities`] with `fetch` proving one identity: each
-/// identity `needed` lists is fetched, a few at a time, until proved at or after its height,
-/// twice at most. A stale second proof fails the whole fetch with the retryable
-/// `Error::StaleNode(StaleNodeError::Height)`, and a failed fetch with its own error.
-async fn fetch_proved_identities<F, Fut>(
-    needed: &BTreeMap<Identifier, u64>,
-    fetch: F,
-) -> Result<BTreeMap<Identifier, ProvedIdentity>, Error>
-where
-    F: Fn(Identifier) -> Fut + Sync,
-    Fut: std::future::Future<Output = Result<ProvedIdentity, Error>> + Send,
-{
-    let fetch = &fetch;
-    // Owned pairs: a future borrowing the map's entries through the stream's closure is not
-    // `Send` (rust-lang/rust#100013), and hosts spawn this one.
-    let needed: Vec<(Identifier, u64)> = needed
-        .iter()
-        .map(|(identity_id, height)| (*identity_id, *height))
-        .collect();
-    futures::stream::iter(needed)
-        .map(|(identity_id, height)| async move {
-            let mut proved = fetch(identity_id).await?;
-            if proved.proved_at_height < height {
-                proved = fetch(identity_id).await?;
-            }
-            if proved.proved_at_height < height {
-                tracing::debug!(
-                    identity = %identity_id,
-                    proved_at = proved.proved_at_height,
-                    needed = height,
-                    "an identity was proved twice before the block of an entry it checks"
-                );
-                return Err(stale_identity(height, proved.proved_at_height));
-            }
-            Ok((identity_id, proved))
-        })
-        .buffer_unordered(PRIVATE_CONTACT_REQUEST_IDENTITY_FETCHES)
-        .try_collect()
-        .await
-}
-
 /// The identities whose keys [`private_contact_requests_from_scan`] checks the entries of
 /// `scan` against, each with the height of the latest block whose entry it checks: a snapshot
 /// of it must be proved at or after that block. They are the senders signed received entries
@@ -1403,13 +1339,23 @@ impl Sdk {
         &self,
         needed: &BTreeMap<Identifier, u64>,
     ) -> Result<BTreeMap<Identifier, ProvedIdentity>, Error> {
-        fetch_proved_identities(needed, |identity_id| async move {
-            let (identity, metadata) =
-                Identity::fetch_with_metadata(self, identity_id, None).await?;
-            Ok(ProvedIdentity {
-                identity,
-                proved_at_height: metadata.height,
-            })
+        self.fetch_private_contact_request_identities_with_settings(needed, None)
+            .await
+    }
+
+    /// [`Self::fetch_private_contact_request_identities`], with `settings` over the SDK's for
+    /// every fetch. A wallet fetching the recipient of a request it sent may set
+    /// [`RequestSettings::outside_active_set`], which makes it less likely that a node taking its
+    /// other requests, such as its payment and its read of the store, also answers which
+    /// identity it looked up. It does not rule that out, as the setting says: with no other live
+    /// node the lookup goes to the active set, and the set changes over time.
+    pub async fn fetch_private_contact_request_identities_with_settings(
+        &self,
+        needed: &BTreeMap<Identifier, u64>,
+        settings: Option<RequestSettings>,
+    ) -> Result<BTreeMap<Identifier, ProvedIdentity>, Error> {
+        fetch_proved_identities(needed, |identity_id| {
+            fetch_proved_identity(self, identity_id, settings)
         })
         .await
     }
@@ -1453,6 +1399,7 @@ impl Sdk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::StaleNodeError;
     use crate::platform::private_document_entries::{PrivateDocumentEntries, PrivateDocumentEntry};
     use dpp::address_funds::AddressWitness;
     use dpp::data_contract::accessors::v0::DataContractV0Setters;
@@ -3390,91 +3337,6 @@ mod tests {
             PlatformVersion::latest()
         )
         .is_err());
-    }
-
-    /// The fetch of a scan's identities refetches a stale proof once, keeps the second, fails
-    /// on two stale proofs or a failed fetch, and keeps a proof that the identity does not
-    /// exist.
-    #[tokio::test]
-    async fn should_fetch_identities_proved_after_their_entries() {
-        let id = Identifier::from(SENDER_ID);
-        let needed = BTreeMap::from([(id, 10)]);
-        let scripted = |answers: Vec<Result<ProvedIdentity, Error>>| {
-            let answers = std::sync::Mutex::new(answers.into_iter());
-            move |_| {
-                let answer = answers
-                    .lock()
-                    .expect("answers")
-                    .next()
-                    .expect("no more fetches than answers");
-                async move { answer }
-            }
-        };
-        let proved = |identity: Option<Identity>, height| {
-            Ok(ProvedIdentity {
-                identity,
-                proved_at_height: height,
-            })
-        };
-
-        let fetched = fetch_proved_identities(
-            &needed,
-            scripted(vec![
-                proved(None, 9),
-                proved(Some(sender_identity(None)), 10),
-            ]),
-        )
-        .await
-        .expect("the second proof is recent enough");
-        assert_eq!(
-            fetched.get(&id),
-            Some(&ProvedIdentity {
-                identity: Some(sender_identity(None)),
-                proved_at_height: 10,
-            })
-        );
-        let twice_stale = fetch_proved_identities(
-            &needed,
-            scripted(vec![
-                proved(Some(sender_identity(None)), 9),
-                proved(Some(sender_identity(None)), 9),
-            ]),
-        )
-        .await
-        .expect_err("two stale proofs");
-        assert!(
-            matches!(
-                twice_stale,
-                Error::StaleNode(StaleNodeError::Height {
-                    expected_height: 10,
-                    received_height: 9,
-                    tolerance_blocks: 0,
-                })
-            ),
-            "{twice_stale:?}"
-        );
-        assert!(
-            twice_stale.can_retry(),
-            "a later fetch may be recent enough"
-        );
-        assert!(fetch_proved_identities(
-            &needed,
-            scripted(vec![Err(Error::Generic("unreachable".to_string()))]),
-        )
-        .await
-        .is_err());
-        assert_eq!(
-            fetch_proved_identities(&needed, scripted(vec![proved(None, 11)]))
-                .await
-                .expect("a recent proof of absence"),
-            BTreeMap::from([(
-                id,
-                ProvedIdentity {
-                    identity: None,
-                    proved_at_height: 11,
-                },
-            )])
-        );
     }
 
     /// The scan's futures are `Send`, so a host can spawn them.

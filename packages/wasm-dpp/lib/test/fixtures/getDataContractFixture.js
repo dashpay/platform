@@ -8,9 +8,16 @@ let randomOwnerId = null;
 /**
  *
  * @param {Buffer} [ownerId]
+ * @param {number} [protocolVersion] - the protocol version the contract is built at,
+ *   the latest one when omitted. A test that builds a contract transition at an older
+ *   version passes that version: a transition is refused when its version's format
+ *   cannot carry everything the contract declares (`sizedIntegerTypes`, for one).
  * @return {Promise<DataContract>}
  */
-module.exports = async function getDataContractFixture(ownerId = randomOwnerId) {
+module.exports = async function getDataContractFixture(
+  ownerId = randomOwnerId,
+  protocolVersion = undefined,
+) {
   await loadWasmDpp();
 
   if (!randomOwnerId) {
@@ -268,7 +275,7 @@ module.exports = async function getDataContractFixture(ownerId = randomOwnerId) 
     },
   };
   const factory = new DataContractFactory(
-    getLatestProtocolVersion(),
+    protocolVersion === undefined ? getLatestProtocolVersion() : protocolVersion,
     entropyGenerator,
   );
 

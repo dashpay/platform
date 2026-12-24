@@ -1,12 +1,15 @@
 //! Generation 0 of building a document type from its definition, for protocol version 16.
 //!
 //! The document type a definition builds is the one its schema builds through generation 4 of
-//! the schema parser, the generation protocol version 16 registers schemas with. This
-//! generation reaches that by sections: what it reads from the definition's typed fields it
-//! hands to the stages that apply it, and what it does not read yet it reads from the schema
-//! the definition writes back, with the parser. Each section moved from the second kind to the
-//! first is held to the parser by the tests beside this module, which build every document
-//! type both ways.
+//! the schema parser, which the tables selecting this generation register schemas with (a test
+//! over the tables pins the pairing). A definition declaring `permissions`, which generation 4
+//! does not read, is refused on every read: registration refuses the schema it writes back, and
+//! no read builds a type that dropped the rules the definition holds. Generation 1 builds
+//! through generation 5, which reads them. This generation reaches its build by sections: what
+//! it reads from the definition's typed fields it hands to the stages that apply it, and what it
+//! does not read yet it reads from the schema the definition writes back, with the parser. Each
+//! section moved from the second kind to the first is held to the parser by the tests beside
+//! this module, which build every document type both ways.
 //!
 //! Read from the definition's typed fields so far, the type-level keywords
 //! (`try_from_schema/typed_keywords.rs`, and the readers it hands on to):
@@ -87,8 +90,10 @@
 //! type once the parse is done, and the contract keeps its definitions (`DataContractV1` from
 //! format version 3). A reader of the schema is given the one the definition writes back to,
 //! written when first asked for (`HeldDefinition`); nothing a node runs on such a contract asks
-//! for it. Here the definition and the contract's definitions are written back only for their
-//! refusal of a definition that does not write back, and what they write is dropped.
+//! for it. Here the definition and the contract's definitions are held to writing back, for
+//! the refusal of a definition that does not, and no schema is written
+//! (`DocumentTypeDefinition::ensure_writes_as_schema`,
+//! `SchemaDefinitions::ensure_write_as_schema_defs`).
 //!
 //! The validator of documents is built from the definition: at registration
 //! (`ValidationSchema::try_from_definition`), and, for a document type built without full
@@ -101,8 +106,13 @@
 
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
+#[cfg(test)]
+use crate::data_contract::document_type::class_methods::shared_validation::testing::{
+    SIZES, WRITE_BACK,
+};
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
+use crate::data_contract::errors::DataContractError;
 use crate::data_contract::{TokenConfiguration, TokenContractPosition};
 use crate::validation::operations::ProtocolValidationOperation;
 use crate::version::PlatformVersion;
@@ -130,55 +140,33 @@ impl DocumentType {
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
         let DocumentTypeDefinition::V0(definition_v0) = definition;
-        // A definition whose schema nests deeper than a schema registers does not write: a
-        // refusal of the contract, as the depth check of the schema parse is. Registration
-        // records the size of the definition it was given all the same, as that depth check
-        // records the size it measured before it refuses
-        //
-        // The contract's definitions are written back here under the rules of registration
-        // only, where the order of its refusals is this one. A build without them is run for
-        // every document type of a contract each time a node reads the contract from its
-        // state, and writing every definition of the contract back once per document type
-        // would cost it the number of document types times the size of the definitions: the
-        // build of the contract writes them back once, after its document types
-        // (`create_document_types_from_definitions`), and a caller building one document type
-        // without those rules vouches for the definitions it passes
-        let written = definition.to_schema(platform_version).and_then(|schema| {
-            let schema_defs = if full_validation {
-                schema_definitions
-                    .map(|definitions| definitions.to_schema_defs(platform_version))
-                    .transpose()?
-            } else {
-                None
-            };
-            Ok((schema, schema_defs))
-        });
-        // The definition and the contract's definitions are written back for the refusal of
-        // those that do not write: nothing reads what they write, and nothing keeps it
-        match written {
-            Ok(_written) => {}
-            Err(error) => {
-                if full_validation {
-                    // A definition too deep to encode has no size to record
-                    if let Ok(size) = registered_size(definition, schema_definitions) {
-                        validation_operations.extend(std::iter::once(
-                            ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size),
-                        ));
-                    }
-                }
-                return Err(refusal_of_the_contract(error));
+        let size = held_to_writing_back(
+            definition,
+            schema_definitions,
+            &mut None,
+            full_validation,
+            validation_operations,
+            platform_version,
+        )?;
+        // Generation 4 of the schema parser, which this generation builds through, reads no
+        // `permissions`. Registration refuses a schema declaring them once its depth check has
+        // recorded the size; without its rules the build would pass the keyword over and build a
+        // type without the rules the definition holds, so they are refused on every read,
+        // registration recording the size first
+        if definition_v0.permissions.is_some() {
+            if full_validation {
+                validation_operations.extend(std::iter::once(
+                    ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size),
+                ));
             }
+            return Err(consensus_or_protocol_data_contract_error(
+                DataContractError::InvalidContractStructure(format!(
+                    "document type \"{name}\" declares permissions, which protocol version {} \
+                     does not read",
+                    platform_version.protocol_version
+                )),
+            ));
         }
-        // Only registration records the size it read
-        let size = if full_validation {
-            registered_size(definition, schema_definitions)?
-        } else {
-            0
-        };
-        let mut validation_operations = DefinitionSizeBilling {
-            operations: validation_operations,
-            size,
-        };
         DocumentType::try_from_definition_through_generation_4(
             data_contract_id,
             data_contract_system_version,
@@ -190,9 +178,76 @@ impl DocumentType {
             data_contact_config,
             full_validation,
             contested_patterns,
-            &mut validation_operations,
+            &mut DefinitionSizeBilling::new(validation_operations, size),
             platform_version,
         )
+    }
+}
+
+/// Holds `definition` and the contract's `schema_definitions` to writing back as a schema, the
+/// way a build of a definition starts, and returns the size registration bills for them: the
+/// bytes the two encode to under the rules of registration (`full_validation`), nothing
+/// otherwise. `written_size` holds the encoded size of the shared definitions once they
+/// have passed the write-back check. Each type is still billed for the full size.
+/// A definition that does not write is a refusal of the contract, billed first under
+/// the rules of registration, as the depth check of a schema bills the size it measured before
+/// it refuses.
+pub(super) fn held_to_writing_back(
+    definition: &DocumentTypeDefinition,
+    schema_definitions: Option<&SchemaDefinitions>,
+    written_size: &mut Option<u64>,
+    full_validation: bool,
+    validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+    platform_version: &PlatformVersion,
+) -> Result<u64, ProtocolError> {
+    // A definition whose schema nests deeper than a schema registers does not write: a
+    // refusal of the contract, as the depth check of the schema parse is. Registration
+    // records the size of the definition it was given all the same, as that depth check
+    // records the size it measured before it refuses
+    //
+    // The contract's definitions are held to writing back here under the rules of
+    // registration only, where the order of its refusals is this one. A build without
+    // them is run for every document type of a contract each time a node reads the
+    // contract from its state, and going through every definition of the contract once
+    // per document type would cost it the number of document types times the size of the
+    // definitions: the build of the contract holds them to it once, after its document
+    // types (`create_document_types_from_definitions`), and a caller building one
+    // document type without those rules vouches for the definitions it passes
+    //
+    // Neither is written: nothing reads the schema a definition writes back to, so the
+    // build asks only whether it would write (`ensure_writes_as_schema`)
+    let writes = definition
+        .ensure_writes_as_schema(platform_version)
+        .and_then(|()| match schema_definitions {
+            Some(definitions) if full_validation && written_size.is_none() => {
+                #[cfg(test)]
+                WRITE_BACK.set(WRITE_BACK.get() + 1);
+                definitions.ensure_write_as_schema_defs(platform_version)
+            }
+            _ => Ok(()),
+        });
+    match writes {
+        Ok(()) => {}
+        Err(error) => {
+            if full_validation {
+                // A definition too deep to encode has no size to record
+                let mut size_on_refusal = *written_size;
+                if let Ok(size) =
+                    registered_size(definition, schema_definitions, &mut size_on_refusal)
+                {
+                    validation_operations.extend(std::iter::once(
+                        ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size),
+                    ));
+                }
+            }
+            return Err(refusal_of_the_contract(error));
+        }
+    }
+    // Only registration records the size it read
+    if full_validation {
+        registered_size(definition, schema_definitions, written_size)
+    } else {
+        Ok(0)
     }
 }
 
@@ -201,13 +256,23 @@ impl DocumentType {
 fn registered_size(
     definition: &DocumentTypeDefinition,
     schema_definitions: Option<&SchemaDefinitions>,
+    written_size: &mut Option<u64>,
 ) -> Result<u64, ProtocolError> {
-    Ok(encoded_size(definition)?.saturating_add(
-        schema_definitions
-            .map(encoded_size)
-            .transpose()?
-            .unwrap_or_default(),
-    ))
+    let size = encoded_size(definition)?;
+    let Some(definitions) = schema_definitions else {
+        return Ok(size);
+    };
+    let shared = match *written_size {
+        Some(bytes) => bytes,
+        None => {
+            #[cfg(test)]
+            SIZES.set(SIZES.get() + 1);
+            let bytes = encoded_size(definitions)?;
+            *written_size = Some(bytes);
+            bytes
+        }
+    };
+    Ok(size.saturating_add(shared))
 }
 
 /// The bytes `value` encodes to, counted without writing them.

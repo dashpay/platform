@@ -5,11 +5,14 @@ use crate::data_contract::document_type::accessors::{
 use crate::data_contract::document_type::class_methods::apply_required_since::{
     apply_declared_required_since, apply_required_since,
 };
+use crate::data_contract::document_type::class_methods::compile_role::RoleCompilations;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::class_methods::parse_typed_array::parse_typed_array;
+use crate::data_contract::document_type::class_methods::validate_permissions::validate_declared_roles;
 use crate::data_contract::document_type::definition::v0::property::{
     names_no_definition, referred_definition_name, EncryptedFor as DefinedEncryptedFor,
-    Literal as DefinedLiteral, Property as DefinedProperty, ValueTypes as DefinedValueTypes,
+    Literal as DefinedLiteral, Property as DefinedProperty, ValueType as DefinedValueType,
+    ValueTypes as DefinedValueTypes,
 };
 use crate::data_contract::document_type::definition::v0::support::Number as DefinedNumber;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
@@ -18,16 +21,17 @@ use crate::data_contract::document_type::definition::{
 };
 use crate::data_contract::document_type::held_definition::DeclaredRef;
 use crate::data_contract::document_type::methods::DocumentTypeBasicMethods;
+use crate::data_contract::document_type::permissions::{RoleTarget, ACTOR_ID};
 use crate::data_contract::document_type::property::reference_where::{
     WHERE_CONST, WHERE_CONTAINS, WHERE_CONTAINS_ALL, WHERE_IN, WHERE_NOT_EQUAL,
 };
 use crate::data_contract::document_type::property_constraints::typed as typed_rules;
 use crate::data_contract::document_type::property_constraints::{
-    either_version_path, parse_delete_constraints, parse_property_constraints, referenced_path,
-    referenced_read, stored_version_path, whole_integer, AffixPosition, AggregateBinding,
-    AggregateKind, AggregateRead, ElementKind, EqualityKind, PropertyConstraint, PropertyRead,
-    SystemChange, SystemProperty, SystemRead, SystemValue, REFERENCED_DOCUMENT_PREFIX,
-    STORED_DOCUMENT_PREFIX, STORED_OWNER_ID,
+    actor_operand_parsed, either_version_path, parse_delete_constraints,
+    parse_property_constraints, referenced_path, referenced_read, stored_version_path,
+    whole_integer, AffixPosition, AggregateBinding, AggregateKind, AggregateRead, ElementKind,
+    EqualityKind, PropertyConstraint, PropertyRead, SystemChange, SystemProperty, SystemRead,
+    SystemValue, REFERENCED_DOCUMENT_PREFIX, STORED_DOCUMENT_PREFIX, STORED_OWNER_ID,
 };
 use crate::data_contract::document_type::reference_lookup::{
     clearable_once_its_document_is_deleted, owner_can_change,
@@ -39,17 +43,17 @@ use crate::data_contract::document_type::v1::DocumentTypeV1;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::{
     is_path_listed, is_referenced_system_agreement_property,
-    is_referring_system_agreement_property, is_transient, property_at_path, property_names,
-    ChooseFirstOrder, ContestedPatterns, ContractReferenceModeration, ContractReferenceOwner,
-    ContractReferenceRequirements, ContractSchemaDefinitions, DistinctFrom, DocumentProperty,
-    DocumentPropertyReferenceTarget, DocumentPropertyType, DocumentPropertyTypeParsingOptions,
-    DocumentReferenceDeclaration, DocumentReferenceKind, DocumentReferenceLookup, DocumentType,
-    DocumentTypeRef, EncryptedFor, EncryptedForRecipient, EncryptionScheme, GeneratedFrom,
-    GenerationParam, IdentityKeyReferenceRequirements, KeyIdReference,
-    KeyReferenceIdentityProperty, ListElementReference, LookupChooseFirst, LookupHashKey,
-    LookupKeySource, PropertyReference, ReferenceCombinator, ReferenceOperands, SystemFunction,
-    TokenFunction, WhereBoundRead, WhereCondition, WhereContainsBound, WhereLiteral,
-    WhereLiteralKind, WhereNotEqualBound, WhereOrdering, WhereOrderingBound,
+    is_referring_system_agreement_property, is_transient, names_the_writer, property_at_path,
+    property_names, ChooseFirstOrder, ContestedPatterns, ContractReferenceModeration,
+    ContractReferenceOwner, ContractReferenceRequirements, ContractSchemaDefinitions, DistinctFrom,
+    DocumentProperty, DocumentPropertyReferenceTarget, DocumentPropertyType,
+    DocumentPropertyTypeParsingOptions, DocumentReferenceDeclaration, DocumentReferenceKind,
+    DocumentReferenceLookup, DocumentType, DocumentTypeRef, EncryptedFor, EncryptedForRecipient,
+    EncryptionScheme, GeneratedFrom, GenerationParam, IdentityKeyReferenceRequirements,
+    KeyIdReference, KeyReferenceIdentityProperty, ListElementReference, LookupChooseFirst,
+    LookupHashKey, LookupKeySource, PropertyReference, ReferenceCombinator, ReferenceOperands,
+    SystemFunction, TokenFunction, WhereBoundRead, WhereCondition, WhereContainsBound,
+    WhereLiteral, WhereLiteralKind, WhereNotEqualBound, WhereOrdering, WhereOrderingBound,
     COMBINABLE_REFERENCE_TARGET_TYPES,
 };
 use crate::data_contract::errors::DataContractError;
@@ -68,6 +72,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use typed_properties::TypedProperty;
 use typed_properties::TypedSource;
 
+mod actor_reference;
 mod common;
 #[cfg(feature = "validation")]
 pub(in crate::data_contract::document_type::class_methods) use common::validate_definition_depth_and_account_for_size;
@@ -86,15 +91,20 @@ mod v1;
 mod v2;
 mod v3;
 mod v4;
+pub(in crate::data_contract::document_type::class_methods) mod v5;
 #[cfg(test)]
 pub(crate) mod written_back_decoy;
 
-#[cfg(all(test, feature = "validation"))]
-pub(in crate::data_contract) use native_schema::DOCUMENT_SCHEMA_ROOT_KEYS;
 #[cfg(feature = "validation")]
 pub(in crate::data_contract) use native_schema::{
     first_repeated_key_of_definitions, first_repeated_key_of_schema,
 };
+#[cfg(all(test, feature = "validation"))]
+pub(in crate::data_contract) use native_schema::{
+    DOCUMENT_SCHEMA_ROOT_KEYS, DOCUMENT_SCHEMA_ROOT_KEYS_WITH_PERMISSIONS,
+};
+#[cfg(feature = "validation")]
+pub(in crate::data_contract) use typed_schema_check::first_index_listing_too_many_properties;
 pub(in crate::data_contract) use v3::{
     resolve_derived_index_properties, validate_preallocated_indexes_kept_on_removal,
     validate_summable_off_count_indexes_lossless,
@@ -125,6 +135,47 @@ impl DocumentType {
         schema_defs: Option<&BTreeMap<String, Value>>,
         token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
         data_contact_config: &DataContractConfig,
+        full_validation: bool,
+        validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        // A type built on its own holds the roles its contract declares to the limits judged
+        // before any role is compiled, as the build of a contract does once for all its types.
+        // Versioned on `validate_permissions`, `None` wherever no parser reads permissions
+        if full_validation {
+            validate_declared_roles(data_contact_config, platform_version)?;
+        }
+        Self::try_from_schema_in_contract(
+            data_contract_id,
+            data_contract_system_version,
+            contract_config_version,
+            name,
+            schema,
+            schema_defs,
+            token_configurations,
+            data_contact_config,
+            &mut RoleCompilations::default(),
+            full_validation,
+            validation_operations,
+            platform_version,
+        )
+    }
+
+    /// [`Self::try_from_schema`] for a document type built with the others of its contract:
+    /// `roles` holds the shared roles the build has compiled, which a generation reading
+    /// permissions (5) takes a role from, compiling it only where no type before named it. The
+    /// generations before it read no role.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::data_contract::document_type::class_methods) fn try_from_schema_in_contract(
+        data_contract_id: Identifier,
+        data_contract_system_version: u16,
+        contract_config_version: u16,
+        name: &str,
+        schema: Value,
+        schema_defs: Option<&BTreeMap<String, Value>>,
+        token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
+        data_contact_config: &DataContractConfig,
+        roles: &mut RoleCompilations,
         full_validation: bool,
         validation_operations: &mut impl Extend<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
@@ -202,9 +253,23 @@ impl DocumentType {
                 validation_operations,
                 platform_version,
             ),
+            5 => DocumentType::try_from_schema_v5(
+                data_contract_id,
+                data_contract_system_version,
+                contract_config_version,
+                name,
+                schema,
+                schema_defs,
+                token_configurations,
+                data_contact_config,
+                roles,
+                full_validation,
+                validation_operations,
+                platform_version,
+            ),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "try_from_schema".to_string(),
-                known_versions: vec![0, 1, 2, 3, 4],
+                known_versions: vec![0, 1, 2, 3, 4, 5],
                 received: version,
             }),
         }
@@ -253,7 +318,7 @@ fn insert_values(
             platform_version,
         )?;
 
-        let options: DocumentPropertyTypeParsingOptions = config.into();
+        let options = DocumentPropertyTypeParsingOptions::of_contract(config, platform_version)?;
         let property_type = match parse_typed_array(&inner_properties, &options, platform_version)?
         {
             Some(typed_array) => typed_array,
@@ -383,7 +448,7 @@ fn insert_values_nested(
         platform_version,
     )?;
 
-    let options: DocumentPropertyTypeParsingOptions = config.into();
+    let options = DocumentPropertyTypeParsingOptions::of_contract(config, platform_version)?;
     let property_type = match parse_typed_array(&inner_properties, &options, platform_version)? {
         Some(typed_array) => typed_array,
         None => DocumentPropertyType::try_from_value_map(&inner_properties, &options)?,
@@ -515,7 +580,6 @@ fn insert_defined_values(
     known_transient: &BTreeSet<String>,
     property_key: String,
     typed: TypedProperty<'_>,
-    config: &DataContractConfig,
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
     let mut to_visit: Vec<DefinedPropertyToVisit<'_>> =
@@ -539,10 +603,9 @@ fn insert_defined_values(
             platform_version,
         )?;
 
-        let options: DocumentPropertyTypeParsingOptions = config.into();
-        let property_type = match typed.typed_array(&options, platform_version)? {
+        let property_type = match typed.typed_array(platform_version)? {
             Some(typed_array) => typed_array,
-            None => typed.property_type(&options)?,
+            None => typed.property_type()?,
         };
 
         match property_type {
@@ -591,7 +654,6 @@ fn insert_defined_values_nested<'d>(
     property_key: String,
     typed: TypedProperty<'d>,
     referred_on_the_way: &mut Vec<&'d str>,
-    config: &DataContractConfig,
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
     let referred_on_the_way_len = referred_on_the_way.len();
@@ -606,10 +668,9 @@ fn insert_defined_values_nested<'d>(
         platform_version,
     )?;
 
-    let options: DocumentPropertyTypeParsingOptions = config.into();
-    let property_type = match typed.typed_array(&options, platform_version)? {
+    let property_type = match typed.typed_array(platform_version)? {
         Some(typed_array) => typed_array,
-        None => typed.property_type(&options)?,
+        None => typed.property_type()?,
     };
 
     let property_type = match property_type {
@@ -629,7 +690,6 @@ fn insert_defined_values_nested<'d>(
                         member_name.to_string(),
                         member,
                         referred_on_the_way,
-                        config,
                         platform_version,
                     )?;
                 }
@@ -1114,9 +1174,36 @@ pub(in crate::data_contract::document_type::class_methods) fn apply_property_ref
         None => Ok(property_type),
         Some(0) => apply_property_reference_v0(inner_properties, property_type),
         Some(1) => apply_property_reference_v1(inner_properties, property_type, platform_version),
+        Some(2) => apply_property_reference_v2(inner_properties, property_type, platform_version),
         Some(version) => Err(DataContractError::Unsupported(format!(
             "apply_property_reference version {version} is not supported"
         ))),
+    }
+}
+
+/// Version 2 (protocol version 16): version 1 reading `"$actorId"`, the identity that signs the
+/// transition, wherever version 1 reads the writer as `"$ownerId"` (see [`actor_reference`]).
+fn apply_property_reference_v2(
+    inner_properties: &BTreeMap<String, &Value>,
+    property_type: DocumentPropertyType,
+    platform_version: &PlatformVersion,
+) -> Result<DocumentPropertyType, DataContractError> {
+    let read = inner_properties
+        .get(property_names::REFERS_TO)
+        .map(|declaration| actor_reference::actor_read_as_writer(declaration))
+        .transpose()?
+        .flatten();
+    let Some((declaration, actor_reads)) = read else {
+        return apply_property_reference_v1(inner_properties, property_type, platform_version);
+    };
+    let mut rewritten = inner_properties.clone();
+    rewritten.insert(property_names::REFERS_TO.to_string(), &declaration);
+    match apply_property_reference_v1(&rewritten, property_type, platform_version)? {
+        DocumentPropertyType::IdentifierWithReference(target) => Ok(
+            DocumentPropertyType::IdentifierWithReference(actor_reads.restore(target)?),
+        ),
+        // A string or byte array keeps its type: its reference is the revealed one
+        property_type => Ok(property_type),
     }
 }
 
@@ -1273,23 +1360,43 @@ fn apply_revealed_reference(
     {
         None => Ok(None),
         Some(0) => apply_revealed_reference_v0(inner_properties, property_type),
-        // Version 1 reads a dynamic target on an identifier property alone
-        Some(1) => {
-            dynamic_reference::refuse_dynamic_target(
-                inner_properties
-                    .get(property_names::REFERS_TO)
-                    .copied()
-                    .filter(|refers_to_value| {
-                        is_revealed_declaration(property_type, refers_to_value)
-                    }),
-                "on a string or byte array property",
-            )?;
-            apply_revealed_reference_v0(inner_properties, property_type)
+        Some(1) => apply_revealed_reference_v1(inner_properties, property_type),
+        Some(2) => {
+            let read = inner_properties
+                .get(property_names::REFERS_TO)
+                .filter(|refers_to_value| is_revealed_declaration(property_type, refers_to_value))
+                .map(|declaration| actor_reference::actor_read_as_writer(declaration))
+                .transpose()?
+                .flatten();
+            let Some((declaration, actor_reads)) = read else {
+                return apply_revealed_reference_v1(inner_properties, property_type);
+            };
+            let mut rewritten = inner_properties.clone();
+            rewritten.insert(property_names::REFERS_TO.to_string(), &declaration);
+            apply_revealed_reference_v1(&rewritten, property_type)?
+                .map(|target| actor_reads.restore(target))
+                .transpose()
         }
         Some(version) => Err(DataContractError::Unsupported(format!(
             "apply_property_reference version {version} is not supported"
         ))),
     }
+}
+
+/// Version 1 of [`apply_revealed_reference`]: version 0, refusing a dynamic target, which
+/// version 1 reads on an identifier property alone.
+fn apply_revealed_reference_v1(
+    inner_properties: &BTreeMap<String, &Value>,
+    property_type: &DocumentPropertyType,
+) -> Result<Option<DocumentPropertyReferenceTarget>, DataContractError> {
+    dynamic_reference::refuse_dynamic_target(
+        inner_properties
+            .get(property_names::REFERS_TO)
+            .copied()
+            .filter(|refers_to_value| is_revealed_declaration(property_type, refers_to_value)),
+        "on a string or byte array property",
+    )?;
+    apply_revealed_reference_v0(inner_properties, property_type)
 }
 
 /// Whether `property_type` carrying `refers_to_value` is a revealed reference:
@@ -2416,18 +2523,42 @@ pub(in crate::data_contract::document_type::class_methods) fn apply_element_refe
     {
         None => Ok(element_type),
         Some(0) => apply_element_reference_v0(items, element_type),
-        // Version 1 reads a dynamic target on an identifier property alone
-        Some(1) => {
-            dynamic_reference::refuse_dynamic_target(
-                items.get(property_names::REFERS_TO).copied(),
-                "on the elements of a typed array",
-            )?;
-            apply_element_reference_v0(items, element_type)
+        Some(1) => apply_element_reference_v1(items, element_type),
+        Some(2) => {
+            let read = items
+                .get(property_names::REFERS_TO)
+                .map(|declaration| actor_reference::actor_read_as_writer(declaration))
+                .transpose()?
+                .flatten();
+            let Some((declaration, actor_reads)) = read else {
+                return apply_element_reference_v1(items, element_type);
+            };
+            let mut rewritten = items.clone();
+            rewritten.insert(property_names::REFERS_TO.to_string(), &declaration);
+            match apply_element_reference_v1(&rewritten, element_type)? {
+                DocumentPropertyType::IdentifierWithReference(target) => Ok(
+                    DocumentPropertyType::IdentifierWithReference(actor_reads.restore(target)?),
+                ),
+                element_type => Ok(element_type),
+            }
         }
         Some(version) => Err(DataContractError::Unsupported(format!(
             "apply_element_reference version {version} is not supported"
         ))),
     }
+}
+
+/// Version 1 of [`apply_element_reference`]: version 0, refusing a dynamic target, which
+/// version 1 reads on an identifier property alone.
+fn apply_element_reference_v1(
+    items: &BTreeMap<String, &Value>,
+    element_type: DocumentPropertyType,
+) -> Result<DocumentPropertyType, DataContractError> {
+    dynamic_reference::refuse_dynamic_target(
+        items.get(property_names::REFERS_TO).copied(),
+        "on the elements of a typed array",
+    )?;
+    apply_element_reference_v0(items, element_type)
 }
 
 fn apply_element_reference_v0(
@@ -2499,16 +2630,17 @@ pub(super) fn parse_doctype_reference(
     let Some(declaration) = schema_map.get_optional_key(keyword) else {
         return Ok(None);
     };
-    // Version 1 (protocol version 15) reads a dynamic target on an identifier property
-    // alone; version 0 cannot read one at all
-    if platform_version
-        .dpp
-        .contract_versions
-        .document_type_versions
-        .schema
-        .apply_property_reference
-        == Some(1)
-    {
+    // Version 1 (protocol version 15) and version 2 read a dynamic target on an identifier
+    // property alone; version 0 cannot read one at all
+    if matches!(
+        platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .apply_property_reference,
+        Some(1) | Some(2)
+    ) {
         dynamic_reference::refuse_dynamic_target(Some(declaration), &format!("in {keyword}"))?;
     }
 
@@ -3049,7 +3181,7 @@ fn choose_first_declaration_error(
         .property_agreement
         .iter()
         .find(|(referring, referenced)| {
-            referring.as_str() != OWNER_ID || referenced.as_str() != OWNER_ID
+            !names_the_writer(referring) || referenced.as_str() != OWNER_ID
         })
         .map(|(referring, referenced)| {
             format!(
@@ -3090,7 +3222,8 @@ fn age_or_consume_error(
 /// * every `where` entry beside the function reads a referring property that
 ///   is transient or fixed once written, since no replace checks the entry
 ///   again, the property an equality compares and the one a condition is
-///   bounded by alike. `"$ownerId"` is exempt: it names the writer of the
+///   bounded by alike. The writer is exempt, by either name (`"$ownerId"`, or
+///   `"$actorId"` where the reference parse reads it): it is the writer of the
 ///   create, whose own commitment the reveal is.
 fn create_only_leaf_error(
     document_type: DocumentTypeRef,
@@ -3114,7 +3247,7 @@ fn create_only_leaf_error(
     }
     declaration
         .where_referring_properties()
-        .filter(|referring| *referring != OWNER_ID)
+        .filter(|referring| !names_the_writer(referring))
         .find(|referring| {
             !is_transient(document_type, referring)
                 && (!schema_property_is_fixed_once_written(document_type, referring)
@@ -3131,7 +3264,7 @@ fn create_only_leaf_error(
         })
         .or_else(|| {
             // A time or height a later write changes, which no replace reads
-            // again here; the writer, `$ownerId`, is admitted as above
+            // again here; the writer, by either name, is admitted as above
             declaration
                 .where_conditions
                 .values()
@@ -4294,8 +4427,10 @@ pub(super) fn apply_property_constraints(
         // (`aggregate_binding_kind`), and `validate_property_constraint_aggregates` admits a
         // byte array key bound to one; and a filter may match a key by the elements of an
         // array (`aggregate_elements_parsed`), which `validate_rule_limits` counts as the
-        // state reads it makes
-        Some(0) | Some(1) => apply_property_constraints_v0(
+        // state reads it makes. Version 2 (protocol version 16) also differs in the parse
+        // alone: a rule reads the actor (`actor_operand_parsed`), which the reads checked here
+        // admit as no property of the type (`validate_property_constraint_reads`)
+        Some(0) | Some(1) | Some(2) => apply_property_constraints_v0(
             document_type,
             typed,
             schema_defs,
@@ -4351,6 +4486,7 @@ fn apply_property_constraints_v0(
             true,
             true,
             &structure_error,
+            platform_version,
         )?;
     }
 
@@ -4437,7 +4573,7 @@ fn validate_rule_limits(
 /// ([`AggregateRead::elements_path`]), one per element the array may hold, its
 /// `maxItems`. A path naming no typed array counts as one here and is refused
 /// where the rule's reads are checked.
-fn aggregate_state_reads(
+pub(in crate::data_contract::document_type::class_methods) fn aggregate_state_reads(
     read: &AggregateRead,
     flattened_properties: &IndexMap<String, DocumentProperty>,
 ) -> usize {
@@ -4538,6 +4674,7 @@ fn apply_delete_constraints_v0(
             false,
             false,
             &structure_error,
+            platform_version,
         )?;
     }
 
@@ -4561,7 +4698,7 @@ fn apply_delete_constraints_v0(
 /// where a string or an identifier belongs. A byte array property is
 /// `EqualityKind::Bytes`, which only a `startsWith` or an `endsWith` tests; a
 /// typed array of byte arrays compares as nothing does.
-pub(super) fn property_equality_kind(
+pub(in crate::data_contract::document_type::class_methods) fn property_equality_kind(
     flattened_properties: &IndexMap<String, DocumentProperty>,
     path: &str,
 ) -> Option<EqualityKind> {
@@ -4963,7 +5100,11 @@ pub(super) fn property_read_error(
 /// `referenced` operand may read a document one of the type's references
 /// points at: what it reads is checked against the referenced type once it is
 /// in hand ([`referenced_reads_error`]), and which reference it reads through
-/// by [`validate_referencing_rules`].
+/// by [`validate_referencing_rules`]. Where the grammar reads the actor
+/// (`parse_property_constraints` 2), `$actorId` compared as an identifier is no
+/// property of the document but the identity signing the write, which an
+/// indexOnly type reads nowhere; read any other way, or through `$old.`, it
+/// names a property no type has, refused as such.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn validate_property_constraint_reads(
     document_type: &DocumentTypeV2,
@@ -4974,6 +5115,7 @@ pub(super) fn validate_property_constraint_reads(
     allow_stored_reads: bool,
     allow_referenced_reads: bool,
     structure_error: &dyn Fn(String) -> DataContractError,
+    platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
     // What a rule reads of a referenced document is checked with its reference
     if !allow_referenced_reads && constraint.reads_referenced() {
@@ -4982,7 +5124,12 @@ pub(super) fn validate_property_constraint_reads(
              propertyConstraints rule does: its writes are the ones that check the references"
         )));
     }
+    let reads_the_actor = actor_operand_parsed(platform_version)
+        .map_err(|error| structure_error(format!("{subject} {error}")))?;
     for (path, read) in constraint.own_property_reads() {
+        if reads_the_actor && path == ACTOR_ID && read == PropertyRead::Identifier {
+            continue;
+        }
         let lookup = stored_path(path, subject, allow_stored_reads).map_err(structure_error)?;
         if let Some(error) = property_read_error(
             DocumentTypeRef::V2(document_type),
@@ -5017,6 +5164,14 @@ pub(super) fn validate_property_constraint_reads(
         return Err(structure_error(format!(
             "{subject} compares $ownerId, which a delete of an indexOnly document \
              does not carry"
+        )));
+    }
+    // Nor who signs it: the delete judges the row it carries, as the create wrote it. Only
+    // reached where the actor is read, since the loop above refuses `$actorId` elsewhere
+    if document_type.index_only && constraint.reads_actor() {
+        return Err(structure_error(format!(
+            "{subject} compares {ACTOR_ID}, which a delete of an indexOnly document judges its \
+             row without"
         )));
     }
     for read in constraint.system_reads() {
@@ -5116,18 +5271,20 @@ pub(super) fn validate_property_constraint_reads(
 ///   the rules but checks no reference;
 /// * on a type whose documents can be transferred or traded, the rule does not
 ///   read what a transfer or a purchase changes, nor, on a type whose prices
-///   can be set, what a price update changes: those writes check no reference,
-///   so they could not judge it;
-/// * on a type keeping fields for its moderators to change, it reads nothing
-///   their change can break, which their change is judged against
-///   ([`PropertyConstraint::reads_changed_fields`]): such a field, of either
-///   version, `$revision`, or any total, which may have moved since the
-///   document was last written; their change checks no reference either;
-/// * on a type whose moderators' deletions keep records, it reads no total: a
-///   moderator's restore is judged against every rule reading one
-///   ([`PropertyConstraint::reads_change`]), the totals having perhaps moved
-///   while the document was gone, and checks no reference, so it could not
-///   judge the rule.
+///   can be set, what a price update changes, nor `$actorId`: those writes
+///   check no reference, so they could not judge it;
+/// * on a type keeping fields for its moderators to change, a rule not reading
+///   `$actorId` reads nothing their change can break, which their change is
+///   judged against ([`PropertyConstraint::reads_changed_fields`]): such a
+///   field, of either version, `$revision`, or any total, which may have moved
+///   since the document was last written; their change checks no reference
+///   either. Their change, which moderation decides, judges no rule reading
+///   `$actorId`;
+/// * on a type whose moderators' deletions keep records, a rule not reading
+///   `$actorId` reads no total: a moderator's restore is judged against every
+///   such rule reading one ([`PropertyConstraint::reads_change`]), the totals
+///   having perhaps moved while the document was gone, and checks no
+///   reference, so it could not judge the rule.
 ///
 /// What it reads of the referenced type is checked once that type is in hand
 /// ([`referenced_reads_error`]). Registration only, like the rest of a rule's
@@ -5163,6 +5320,19 @@ pub(super) fn validate_referencing_rules(
                 return Err(error(format!("reads through \"{reference}\", {reason}")));
             }
         }
+        // A rule reading the actor is judged on every document write, each signed by its own
+        // actor, but not on a moderator's change or restore, which moderation decides. Only
+        // `parse_property_constraints` 2 reads it, so this refuses nothing a type registered
+        // under an earlier generation declares
+        let moderator_fields = document_type.moderator_changeable_fields();
+        if constraint.reads_actor() && (can_change_owner || can_change_price) {
+            return Err(error(format!(
+                "reads a document a reference points at and {ACTOR_ID}, the identity signing \
+                 each write, which a transfer, a purchase and a price update of the type's \
+                 documents are judged with too: they check no reference, so they could not \
+                 judge the rule"
+            )));
+        }
         if can_change_owner && constraint.reads_change(SystemChange::Transfer) {
             return Err(error(
                 "reads a document a reference points at and what a transfer or a purchase \
@@ -5184,8 +5354,11 @@ pub(super) fn validate_referencing_rules(
         // judged against, the reason named as precisely as the rule allows: a
         // field it reads, of either version, or keys a total over the type's
         // own documents by, `$revision`, or a total
-        let moderator_fields = document_type.moderator_changeable_fields();
-        if !moderator_fields.is_empty() && constraint.reads_changed_fields(moderator_fields) {
+        // A moderator's change judges no rule reading the actor
+        if !moderator_fields.is_empty()
+            && !constraint.reads_actor()
+            && constraint.reads_changed_fields(moderator_fields)
+        {
             let moderated_field = constraint
                 .own_property_reads()
                 .into_iter()
@@ -5220,7 +5393,11 @@ pub(super) fn validate_referencing_rules(
                  reference, so it could not judge the rule"
             )));
         }
-        if can_restore && constraint.reads_change(SystemChange::Restore) {
+        // Nor does a restore
+        if can_restore
+            && !constraint.reads_actor()
+            && constraint.reads_change(SystemChange::Restore)
+        {
             return Err(error(
                 "reads a document a reference points at and a total, which a moderator's \
                  restore is judged against, since it may have moved while the document was \
@@ -6092,6 +6269,9 @@ impl AggregateKeyKind {
 /// count or sum tree does not keep. Registration only: the index and property
 /// settings it relies on do not change on a contract update. `schema_defs`,
 /// the contract's `$defs`, resolves a filter key declared through a `$ref`.
+/// `rules_of` reads the rules of each document type to check: the contract's
+/// build passes [`own_aggregate_rules`], the type's own `propertyConstraints`
+/// and `deleteConstraints`, and the permission checks the `when` of each rule.
 ///
 /// Versioned on `parse_property_constraints`, the version that parsed the rules:
 /// 1 (protocol version 15) also admits a byte array key bound to a byte array
@@ -6103,6 +6283,7 @@ pub(in crate::data_contract::document_type::class_methods) fn validate_property_
     document_types: &BTreeMap<String, DocumentType>,
     schema_defs: Option<&BTreeMap<String, Value>>,
     typed: Option<ContractDefinitions<'_>>,
+    rules_of: &dyn for<'d> Fn(&'d DocumentType) -> AggregateRules<'d>,
     platform_version: &PlatformVersion,
 ) -> Result<(), DataContractError> {
     match platform_version
@@ -6117,12 +6298,15 @@ pub(in crate::data_contract::document_type::class_methods) fn validate_property_
             schema_defs,
             typed,
             &AGGREGATE_KEY_GRAMMAR_V0,
+            rules_of,
         ),
-        Some(1) => validate_property_constraint_aggregates_with(
+        // Version 2 reads the actor in a rule, which no filter key takes
+        Some(1) | Some(2) => validate_property_constraint_aggregates_with(
             document_types,
             schema_defs,
             typed,
             &AGGREGATE_KEY_GRAMMAR_V1,
+            rules_of,
         ),
         Some(version) => Err(DataContractError::Unsupported(format!(
             "parse_property_constraints version {version} is not supported"
@@ -6161,29 +6345,44 @@ const AGGREGATE_KEY_GRAMMAR_V1: AggregateKeyGrammar = AggregateKeyGrammar {
              $ownerId, $id, an integer or a { \"const\": ... }",
 };
 
-/// [`validate_property_constraint_aggregates`] with the keys and values `grammar` admits.
+/// The rules of a document type an aggregate check reads: each with the keyword declaring it,
+/// whether it judges writes, and its name and condition.
+pub(in crate::data_contract::document_type::class_methods) type AggregateRules<'d> =
+    Vec<(&'static str, bool, (&'d String, &'d PropertyConstraint))>;
+
+/// The rules a document type declares itself: its `propertyConstraints`, which judge writes,
+/// and its `deleteConstraints`.
+pub(in crate::data_contract::document_type::class_methods) fn own_aggregate_rules(
+    declaring: &DocumentType,
+) -> AggregateRules<'_> {
+    // A delete rule judges a total as it stands at the delete, which a document
+    // a contest awarded is in like any other, so it may total a contested type's
+    // own documents
+    declaring
+        .property_constraints()
+        .iter()
+        .map(|rule| (property_names::PROPERTY_CONSTRAINTS, true, rule))
+        .chain(
+            declaring
+                .delete_constraints()
+                .iter()
+                .map(|rule| (property_names::DELETE_CONSTRAINTS, false, rule)),
+        )
+        .collect()
+}
+
+/// [`validate_property_constraint_aggregates`] with the keys and values `grammar` admits, over
+/// the rules `rules_of` reads of each document type.
 fn validate_property_constraint_aggregates_with(
     document_types: &BTreeMap<String, DocumentType>,
     schema_defs: Option<&BTreeMap<String, Value>>,
     typed: Option<ContractDefinitions<'_>>,
     grammar: &AggregateKeyGrammar,
+    rules_of: &dyn for<'d> Fn(&'d DocumentType) -> AggregateRules<'d>,
 ) -> Result<(), DataContractError> {
     for (type_name, document_type) in document_types {
         let declaring = document_type.as_ref();
-        // A delete rule judges a total as it stands at the delete, which a document
-        // a contest awarded is in like any other, so it may total a contested type's
-        // own documents
-        let rules = declaring
-            .property_constraints()
-            .iter()
-            .map(|rule| (property_names::PROPERTY_CONSTRAINTS, true, rule))
-            .chain(
-                declaring
-                    .delete_constraints()
-                    .iter()
-                    .map(|rule| (property_names::DELETE_CONSTRAINTS, false, rule)),
-            );
-        for (keyword, judges_writes, (rule, constraint)) in rules {
+        for (keyword, judges_writes, (rule, constraint)) in rules_of(document_type) {
             let error = |message: String| {
                 DataContractError::InvalidContractStructure(format!(
                     "document type \"{type_name}\" {keyword} rule \"{rule}\" {message}"
@@ -6713,7 +6912,13 @@ fn is_key_id_property(source: TypedSource<'_>, path: &str) -> Result<bool, DataC
 
 /// Whether the keywords of a property schema, `current`, make it a property holding a key id.
 fn holds_a_key_id(current: &BTreeMap<String, &Value>) -> Result<bool, DataContractError> {
-    let is_integer = current.get_optional_str(property_names::TYPE)? == Some("integer");
+    // A whole number: `integer`, or the name of the integer type the property is stored as.
+    // Before protocol version 16 no schema that parses names one
+    let is_integer = current
+        .get_optional_str(property_names::TYPE)?
+        .is_some_and(|value_type| {
+            value_type == "integer" || DefinedValueType::integer_type_named(value_type).is_some()
+        });
     let minimum = current.get_optional_integer::<i64>(property_names::MINIMUM)?;
     let maximum = current.get_optional_integer::<i64>(property_names::MAXIMUM)?;
     Ok(is_integer
@@ -6892,6 +7097,43 @@ fn parse_contract_reference_true(field: &str, value: &Value) -> Result<bool, Dat
         Err(DataContractError::InvalidContractStructure(format!(
             "contract refersTo contractRequirements {field} must be true"
         )))
+    }
+}
+
+/// Why the document type `declaring`, named `type_name`, would refuse to name the role `role`,
+/// compiled as `target`, `None` when it would name it: the checks a role meets against each type
+/// naming it, as the parser generation `platform_version` selects makes them
+/// (`try_from_schema`). A generation before 5 parses no permissions and names no role. Read by
+/// the access view of a shortcut type, which derives a role registration must take.
+pub(in crate::data_contract) fn role_naming_refusal(
+    declaring: &DocumentTypeV2,
+    type_name: &str,
+    role: &str,
+    target: &RoleTarget,
+    platform_version: &PlatformVersion,
+) -> Result<Option<String>, ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .class_method_versions
+        .try_from_schema
+    {
+        0..=4 => Ok(Some(format!(
+            "protocol version {} parses no document permissions, so no type names a role",
+            platform_version.protocol_version
+        ))),
+        5 => Ok(v5::parse_role(declaring, type_name, role, target)
+            .err()
+            .map(|error| match error {
+                DataContractError::InvalidContractStructure(message) => message,
+                error => error.to_string(),
+            })),
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "role_naming_refusal".to_string(),
+            known_versions: vec![0, 1, 2, 3, 4, 5],
+            received: version,
+        }),
     }
 }
 

@@ -22,6 +22,9 @@
 '@dashevo/token-market-contract':
   - packages/token-market-contract/**
 
+'@dashevo/key-exchange-contract':
+  - packages/key-exchange-contract/**
+
 '@dashevo/dashpay-contract':
   - packages/dashpay-contract/**
 
@@ -72,3 +75,6 @@ dashmate:
 
 '@dashevo/evo-sdk':
   - packages/js-evo-sdk/**
+
+wasm-drive-verify:
+  - packages/wasm-drive-verify/**

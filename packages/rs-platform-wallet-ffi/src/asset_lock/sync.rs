@@ -4,6 +4,7 @@ use crate::error::*;
 use crate::handle::*;
 use crate::runtime::{run_on_big_stack_thread, runtime};
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
+use platform_wallet::wallet::asset_lock::AssetLockCatchUpReport;
 use platform_wallet::PlatformWalletError;
 use std::ffi::CString;
 use std::os::raw::c_char;
@@ -109,8 +110,8 @@ fn resume_on_big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> std::io::Result
 
 /// Pass-through that records the bound under `cfg(test)`.
 ///
-/// It stands **in the argument position** of the `resume_asset_lock` calls
-/// below rather than beside them, and that placement is the whole point: a
+/// It stands **in the argument position** of the `resume_asset_lock` and
+/// `catch_up_asset_lock` calls below rather than beside them, and that placement is the whole point: a
 /// recording statement next to the call still records the right value when
 /// the call itself is handed a different one, so the pin passes while the
 /// clamp is gone. Being the argument, what is recorded is what is consumed
@@ -312,7 +313,7 @@ unsafe fn asset_lock_manager_resume_inner(
 /// Fire-and-forget variant of [`asset_lock_manager_resume`] for the
 /// app-launch / app-foreground catch-up flow.
 ///
-/// Calls `resume_asset_lock` internally and drops the returned
+/// Calls `catch_up_asset_lock` internally and drops the returned
 /// `(proof, derivation_path)` tuple — the chain-lock cascade that
 /// `wait_for_proof` drives also queues an `AssetLockChangeSet` via
 /// `advance_asset_lock_status` that writes `statusRaw = 3 +
@@ -320,11 +321,22 @@ unsafe fn asset_lock_manager_resume_inner(
 /// needs. There's no proof or path to plumb out, so the FFI surface
 /// stays free of out-params (and the matching free callbacks).
 ///
-/// Returns `ok` on a successful proof resolution, an error on
-/// timeout / wait failure. The Swift caller is expected to schedule
-/// this on a background queue: the calling thread blocks for the
-/// duration of the wait while the resume is polled on a big-stack
-/// thread.
+/// `catch_up_asset_lock` is `resume_asset_lock` except where that resume
+/// would broadcast the lock's Core transaction for a payment Platform may
+/// refuse at the protocol version the network runs, asked afresh, or where
+/// that version cannot be read: such a lock is left as it is, nothing sent,
+/// for the next catch-up or an explicit resume. This entry point returns
+/// `ok` for it.
+///
+/// Returns `ok` on a successful proof resolution or for such a lock left
+/// as it is, an error on timeout / wait failure. The Swift caller is
+/// expected to schedule this on a background queue: the calling thread
+/// blocks for the duration of the wait while the resume is polled on a
+/// big-stack thread.
+///
+/// `out_report`, when not NULL, receives how a host that runs one catch-up
+/// per stuck lock reports this result ([`AssetLockCatchUpReportFFI`]). The
+/// wallet decides it; this export hands it over.
 ///
 /// # Timeouts
 ///
@@ -355,12 +367,30 @@ pub unsafe extern "C" fn asset_lock_manager_catch_up_blocking(
     txid: *const [u8; 32],
     vout: u32,
     timeout_secs: u64,
+    out_report: *mut AssetLockCatchUpReportFFI,
 ) -> PlatformWalletFFIResult {
+    // Until the wallet has answered, the class is the one of a failure of
+    // this binding: a NULL `txid`, an invalid handle, a worker that could not
+    // start and a panic all leave it in place.
+    write_catch_up_report(out_report, AssetLockCatchUpReport::AfterPassLast);
     // A panic must not unwind across this `extern "C"` frame: it can strike after the
     // asset lock reached the wire, so it becomes the ambiguous funding result.
     catch_funding_panic("asset-lock catch-up", || {
-        asset_lock_manager_catch_up_blocking_inner(handle, txid, vout, timeout_secs)
+        asset_lock_manager_catch_up_blocking_inner(handle, txid, vout, timeout_secs, out_report)
     })
+}
+
+/// Hand `report` to the host through `out_report`, when it asked for it.
+///
+/// # Safety
+/// `out_report` must be NULL or valid for a write.
+unsafe fn write_catch_up_report(
+    out_report: *mut AssetLockCatchUpReportFFI,
+    report: AssetLockCatchUpReport,
+) {
+    if !out_report.is_null() {
+        out_report.write(report.into());
+    }
 }
 
 /// Body of [`asset_lock_manager_catch_up_blocking`].
@@ -375,6 +405,7 @@ unsafe fn asset_lock_manager_catch_up_blocking_inner(
     txid: *const [u8; 32],
     vout: u32,
     timeout_secs: u64,
+    out_report: *mut AssetLockCatchUpReportFFI,
 ) -> PlatformWalletFFIResult {
     check_ptr!(txid);
 
@@ -397,7 +428,7 @@ unsafe fn asset_lock_manager_catch_up_blocking_inner(
         // `block_on_worker` because the future borrows `manager` and
         // `out_point`, so it is not `'static`.
         resume_on_big_stack(|| {
-            runtime().block_on(manager.resume_asset_lock(&out_point, forwarded(timeout)))
+            runtime().block_on(manager.catch_up_asset_lock(&out_point, forwarded(timeout)))
         })
     });
     let spawned = match option {
@@ -428,11 +459,20 @@ unsafe fn asset_lock_manager_catch_up_blocking_inner(
         }
     };
     match result {
-        Ok(_) => {
+        Ok(Some(_)) => {
             tracing::info!(
                 outpoint = %out_point,
                 "asset_lock_manager_catch_up_blocking: resume_asset_lock succeeded"
             );
+            write_catch_up_report(out_report, AssetLockCatchUpReport::NotReported);
+            PlatformWalletFFIResult::ok()
+        }
+        Ok(None) => {
+            tracing::info!(
+                outpoint = %out_point,
+                "asset_lock_manager_catch_up_blocking: lock left as it is for an explicit resume"
+            );
+            write_catch_up_report(out_report, AssetLockCatchUpReport::NotReported);
             PlatformWalletFFIResult::ok()
         }
         Err(e) => {
@@ -441,6 +481,7 @@ unsafe fn asset_lock_manager_catch_up_blocking_inner(
                 error = %e,
                 "asset_lock_manager_catch_up_blocking: resume_asset_lock failed"
             );
+            write_catch_up_report(out_report, AssetLockCatchUpReport::of_failure(&e));
             catch_up_error_result(e)
         }
     }
@@ -508,9 +549,48 @@ pub unsafe extern "C" fn asset_lock_manager_recover(
     PlatformWalletFFIResult::ok()
 }
 
-/// The result a failed catch-up resume reports: the double-spend verdicts and
-/// the input-cap refusal keep their typed codes, everything else folds into
-/// `ErrorWalletOperation`; every arm keeps the error's payment class.
+/// How a host reports the result of one catch-up when it runs a pass of them
+/// (one per stuck lock) and has a single place to show an error: the mirror
+/// of the wallet's [`AssetLockCatchUpReport`], which decides it.
+///
+/// The host shows the first [`Self::AtOnce`] result when it arrives. If the
+/// pass ends with none shown, it shows one held-back result: the one with the
+/// lowest value, the earliest of them on a tie.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssetLockCatchUpReportFFI {
+    /// Nothing to show: the catch-up succeeded, or the wallet reports
+    /// nothing for its failure (the ordinary one: the lock is still waiting
+    /// for its proof, stays tracked, and the next pass resumes it).
+    NotReported = 0,
+    /// Shown as soon as it arrives (a double-spend verdict).
+    AtOnce = 1,
+    /// Held back to the end of the pass (the input-cap refusal).
+    AfterPass = 2,
+    /// Held back behind [`Self::AfterPass`]. Also the class of a failure of
+    /// this binding that no wallet error stands behind.
+    AfterPassLast = 3,
+}
+
+impl From<AssetLockCatchUpReport> for AssetLockCatchUpReportFFI {
+    fn from(report: AssetLockCatchUpReport) -> Self {
+        match report {
+            AssetLockCatchUpReport::NotReported => Self::NotReported,
+            AssetLockCatchUpReport::AtOnce => Self::AtOnce,
+            AssetLockCatchUpReport::AfterPass => Self::AfterPass,
+            AssetLockCatchUpReport::AfterPassLast => Self::AfterPassLast,
+        }
+    }
+}
+
+/// The result a failed catch-up resume reports: the double-spend verdicts,
+/// the input-cap refusal and a broadcast whose outcome is unknown keep their
+/// typed codes, everything else folds into `ErrorWalletOperation`; every arm
+/// keeps the error's payment class.
+///
+/// Whether and when a host shows the result is not read from this code: the
+/// wallet decides it from the error ([`AssetLockCatchUpReport::of_failure`]),
+/// and the catch-up export hands it over beside the result.
 fn catch_up_error_result(e: PlatformWalletError) -> PlatformWalletFFIResult {
     // Read through the payment-class wrapper: a contested lock the
     // resume names no held lock for keeps its typed code.
@@ -534,6 +614,13 @@ fn catch_up_error_result(e: PlatformWalletError) -> PlatformWalletFFIResult {
         PlatformWalletError::AssetLockInputConflict { .. }
         | PlatformWalletError::AssetLockInputContested { .. }
         | PlatformWalletError::AssetLockTooManyInputs { .. } => e.into(),
+        // The lock could not be sent again, or was sent with no answer
+        // (no peers after the readiness wait, a re-broadcast refused before
+        // dispatch), and an earlier attempt may still be on the network.
+        // That is not a proof wait that merely ran out: folded into
+        // ErrorWalletOperation it would read as one, and the host would
+        // show nothing for a registration or top-up that is not moving.
+        PlatformWalletError::TransactionBroadcastUnconfirmed(..) => e.into(),
         // The fold keeps the error's payment-delivery class, so a
         // proof wait that timed out still names the lock it holds.
         _ => PlatformWalletFFIResult::err_from_wallet_error(
@@ -631,8 +718,15 @@ mod tests {
         let _ = timeout_probe::take();
         let txid = [7u8; 32];
 
-        let result =
-            unsafe { asset_lock_manager_catch_up_blocking(handle, &txid, 0, timeout_secs) };
+        let result = unsafe {
+            asset_lock_manager_catch_up_blocking(
+                handle,
+                &txid,
+                0,
+                timeout_secs,
+                std::ptr::null_mut(),
+            )
+        };
 
         (result.code, timeout_probe::take())
     }
@@ -733,6 +827,80 @@ mod tests {
         );
     }
 
+    /// The export hands the wallet's report class over beside the result:
+    /// the input-cap refusal of a restored lock is held back to the end of
+    /// the pass, and a failure with no wallet error behind it (an invalid
+    /// handle) is reported last.
+    #[test]
+    fn should_hand_the_wallets_report_class_over_with_the_catch_up_result() {
+        use super::AssetLockCatchUpReportFFI as Report;
+        let txid = [7u8; 32];
+        let mut report = Report::NotReported;
+        let mut invalid =
+            unsafe { asset_lock_manager_catch_up_blocking(Handle::MAX, &txid, 0, 1, &mut report) };
+        assert_eq!(
+            invalid.code,
+            PlatformWalletFFIResultCode::ErrorInvalidHandle
+        );
+        assert_eq!(report, Report::AfterPassLast);
+        unsafe { crate::error::platform_wallet_ffi_result_free(&mut invalid) };
+    }
+
+    /// A host orders held-back results by the mirror's numeric value, so the
+    /// values must keep the wallet's order.
+    #[test]
+    fn should_keep_the_wallets_report_order_in_the_mirrors_values() {
+        use super::{AssetLockCatchUpReport, AssetLockCatchUpReportFFI as Mirror};
+        let ranked = [
+            AssetLockCatchUpReport::NotReported,
+            AssetLockCatchUpReport::AtOnce,
+            AssetLockCatchUpReport::AfterPass,
+            AssetLockCatchUpReport::AfterPassLast,
+        ];
+        assert!(ranked.windows(2).all(|pair| pair[0] < pair[1]));
+        let values: Vec<u32> = ranked
+            .iter()
+            .map(|report| Mirror::from(*report) as u32)
+            .collect();
+        assert!(values.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    /// A lock that could not be re-broadcast after a restart must not read
+    /// as an ordinary proof wait: the host leaves that one unreported.
+    #[test]
+    fn should_keep_an_unconfirmed_broadcast_typed_in_the_catch_up_result() {
+        use platform_wallet::PlatformWalletError;
+        let result = catch_up_error_result(PlatformWalletError::TransactionBroadcastUnconfirmed(
+            "no peers".to_string(),
+        ));
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed
+        );
+        assert_eq!(
+            result.payment_delivery,
+            crate::error::PlatformWalletFFIPaymentDelivery::MaybeSent
+        );
+    }
+
+    /// The ordinary end of a catch-up, a proof wait that reached its
+    /// deadline, keeps the shared code a host may leave unreported, and
+    /// still names the lock it holds.
+    #[test]
+    fn should_fold_a_proof_deadline_into_the_wallet_operation_code() {
+        use platform_wallet::PlatformWalletError;
+        let out_point = OutPoint::new(Txid::from_byte_array([4u8; 32]), 0);
+        let result = catch_up_error_result(PlatformWalletError::FinalityTimeout(out_point));
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
+        assert_eq!(
+            result.payment_delivery,
+            crate::error::PlatformWalletFFIPaymentDelivery::LockHeld
+        );
+    }
+
     #[test]
     fn should_keep_the_input_cap_refusal_typed_through_the_exported_catch_up() {
         let (manager, handle) = live_manager_handle();
@@ -767,14 +935,21 @@ mod tests {
             None,
         );
 
+        let mut report = super::AssetLockCatchUpReportFFI::NotReported;
         let result = unsafe {
             asset_lock_manager_catch_up_blocking(
                 handle,
                 &out_point.txid.to_byte_array(),
                 out_point.vout,
                 1,
+                &mut report,
             )
         };
+        assert_eq!(
+            report,
+            super::AssetLockCatchUpReportFFI::AfterPass,
+            "the wallet holds the input-cap refusal back to the end of the pass"
+        );
 
         assert_eq!(
             result.code,

@@ -253,6 +253,31 @@ extension SDK {
         proTxHash: Data,
         votingPrivateKey: Data
     ) async throws {
+        try await castDecisionProposalVote(
+            proposalId: proposalId, choice: choice, proTxHash: proTxHash,
+            votingPrivateKey: votingPrivateKey, waitEvidence: .discard)
+    }
+
+    /// ``castDecisionProposalVote(proposalId:choice:proTxHash:votingPrivateKey:)``
+    /// with the evidence of its wait: what Rust verified about the vote.
+    public nonisolated func castDecisionProposalVoteWithWaitResult(
+        proposalId: String,
+        choice: YesNoAbstainVoteChoice,
+        proTxHash: Data,
+        votingPrivateKey: Data
+    ) async throws -> WaitEvidence {
+        try await castDecisionProposalVote(
+            proposalId: proposalId, choice: choice, proTxHash: proTxHash,
+            votingPrivateKey: votingPrivateKey, waitEvidence: .keep)
+    }
+
+    private nonisolated func castDecisionProposalVote<Evidence>(
+        proposalId: String,
+        choice: YesNoAbstainVoteChoice,
+        proTxHash: Data,
+        votingPrivateKey: Data,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         // The FFI reads exactly 32 bytes through each pointer.
         guard proTxHash.count == 32 else {
             throw SDKError.invalidParameter("proTxHash must be exactly 32 bytes")
@@ -263,25 +288,31 @@ extension SDK {
         let voteChoice = choice.ffiTag
         let networkValue = network.ffiValue
 
-        try await performBlockingQuery { handle in
-            let result = try proTxHash.withUnsafeBytes { proTxPtr in
-                try votingPrivateKey.withUnsafeBytes { keyPtr in
-                    try withDecisionProposalCString(
-                        proposalId, field: "proposalId", invalid: SDKError.invalidParameter
-                    ) { idPtr in
-                        dash_sdk_decision_proposal_cast_vote(
-                            handle,
-                            idPtr,
-                            voteChoice,
-                            proTxPtr.bindMemory(to: UInt8.self).baseAddress,
-                            keyPtr.bindMemory(to: UInt8.self).baseAddress,
-                            networkValue
-                        )
+        return try await performBlockingQuery { handle in
+            var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+            defer { dash_sdk_string_free(waitEvidenceJSON) }
+            let result = try waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                try proTxHash.withUnsafeBytes { proTxPtr in
+                    try votingPrivateKey.withUnsafeBytes { keyPtr in
+                        try withDecisionProposalCString(
+                            proposalId, field: "proposalId", invalid: SDKError.invalidParameter
+                        ) { idPtr in
+                            dash_sdk_decision_proposal_cast_vote_with_wait_result(
+                                handle,
+                                idPtr,
+                                voteChoice,
+                                proTxPtr.bindMemory(to: UInt8.self).baseAddress,
+                                keyPtr.bindMemory(to: UInt8.self).baseAddress,
+                                networkValue,
+                                waitResultOut
+                            )
+                        }
                     }
                 }
             }
             // No data on success.
             _ = try DecisionProposalFFI.consumeString(result)
+            return try waitEvidence.read(waitEvidenceJSON)
         }
     }
 
@@ -313,6 +344,33 @@ extension SDK {
         votingAddress: Data,
         signer: KeychainSigner
     ) async throws {
+        try await castDecisionProposalVote(
+            proposalId: proposalId, choice: choice, proTxHash: proTxHash,
+            votingAddress: votingAddress, signer: signer, waitEvidence: .discard)
+    }
+
+    /// ``castDecisionProposalVote(proposalId:choice:proTxHash:votingAddress:signer:)``
+    /// with the evidence of its wait: what Rust verified about the vote.
+    public nonisolated func castDecisionProposalVoteWithWaitResult(
+        proposalId: String,
+        choice: YesNoAbstainVoteChoice,
+        proTxHash: Data,
+        votingAddress: Data,
+        signer: KeychainSigner
+    ) async throws -> WaitEvidence {
+        try await castDecisionProposalVote(
+            proposalId: proposalId, choice: choice, proTxHash: proTxHash,
+            votingAddress: votingAddress, signer: signer, waitEvidence: .keep)
+    }
+
+    private nonisolated func castDecisionProposalVote<Evidence>(
+        proposalId: String,
+        choice: YesNoAbstainVoteChoice,
+        proTxHash: Data,
+        votingAddress: Data,
+        signer: KeychainSigner,
+        waitEvidence: WaitEvidenceRequest<Evidence>
+    ) async throws -> Evidence {
         // The FFI reads exactly 32 and 20 bytes through these pointers.
         guard proTxHash.count == 32 else {
             throw SDKError.invalidParameter("proTxHash must be exactly 32 bytes")
@@ -322,30 +380,36 @@ extension SDK {
         }
         let voteChoice = choice.ffiTag
 
-        try await performBlockingQuery { handle in
+        return try await performBlockingQuery { handle in
+            var waitEvidenceJSON: UnsafeMutablePointer<CChar>?
+            defer { dash_sdk_string_free(waitEvidenceJSON) }
             // The signer's FFI handle holds an unretained pointer to
             // `signer`, so pin it for the whole call (see the lifetime
             // contract on `KeychainSigner`).
             let result = try withExtendedLifetime(signer) {
-                try proTxHash.withUnsafeBytes { proTxPtr in
-                    try votingAddress.withUnsafeBytes { addressPtr in
-                        try withDecisionProposalCString(
-                            proposalId, field: "proposalId", invalid: SDKError.invalidParameter
-                        ) { idPtr in
-                            dash_sdk_decision_proposal_cast_vote_with_signer(
-                                handle,
-                                idPtr,
-                                voteChoice,
-                                proTxPtr.bindMemory(to: UInt8.self).baseAddress,
-                                addressPtr.bindMemory(to: UInt8.self).baseAddress,
-                                signer.handle
-                            )
+                try waitEvidence.passing(&waitEvidenceJSON) { waitResultOut in
+                    try proTxHash.withUnsafeBytes { proTxPtr in
+                        try votingAddress.withUnsafeBytes { addressPtr in
+                            try withDecisionProposalCString(
+                                proposalId, field: "proposalId", invalid: SDKError.invalidParameter
+                            ) { idPtr in
+                                dash_sdk_decision_proposal_cast_vote_with_signer_with_wait_result(
+                                    handle,
+                                    idPtr,
+                                    voteChoice,
+                                    proTxPtr.bindMemory(to: UInt8.self).baseAddress,
+                                    addressPtr.bindMemory(to: UInt8.self).baseAddress,
+                                    signer.handle,
+                                    waitResultOut
+                                )
+                            }
                         }
                     }
                 }
             }
             // No data on success.
             _ = try DecisionProposalFFI.consumeString(result)
+            return try waitEvidence.read(waitEvidenceJSON)
         }
     }
 }

@@ -365,6 +365,34 @@ describe('ConfigFileJsonRepository', () => {
       expect(saved.configs.base.platform.drive.tenderdash.p2p.seeds).to.deep.equal(seeds);
     });
 
+    [
+      ['5.1.1', 1073741824, 104857600],
+      ['5.2.0-dev.1', 1073741824, 104857600],
+      ['5.2.0-dev.2', 104857600, 104857600],
+      ['5.2.0-dev.2', 150000000, 150000000],
+    ].forEach(([version, previousBudget, expectedBudget]) => {
+      it(`should re-render Tenderdash from ${version} with a mempool budget of ${expectedBudget}`, () => {
+        const data = JSON.parse(seedConfigFile());
+        data.configFormatVersion = version;
+        data.configs.base.platform.drive.tenderdash.mempool.maxTxsBytes = previousBudget;
+        fs.writeFileSync(configFilePath, JSON.stringify(data));
+
+        const repository = createMigratingRepository();
+        const render = renderServiceTemplatesFactory(renderTemplateFactory());
+        let rendered;
+        const { configFile } = repository.readAndMigrate({}, ([config]) => {
+          rendered = render(config)['platform/drive/tenderdash/config.toml'];
+        });
+
+        expect(rendered?.split('\n')).to.include('max-tx-bytes = 113024');
+        expect(rendered?.split('\n')).to.include(`max-txs-bytes = ${expectedBudget}`);
+        expect(semver.gte(configFile.getConfigFormatVersion(), '5.2.0-dev.3')).to.equal(true);
+        const saved = JSON.parse(fs.readFileSync(configFilePath, 'utf8'));
+        expect(saved.configs.base.platform.drive.tenderdash.mempool.maxTxsBytes)
+          .to.equal(expectedBudget);
+      });
+    });
+
     it('should render a migrated config without seeds on a forced hard reset', () => {
       const data = JSON.parse(seedConfigFile());
       data.configFormatVersion = '5.1.0-rc.2';
@@ -855,6 +883,21 @@ describe('ConfigFileJsonRepository', () => {
       repository.release();
 
       expect(fs.existsSync(lockPath)).to.be.false();
+    });
+
+    it('should refuse a contended lease on the first attempt when waiting is disabled', function it() {
+      seedConfigFile();
+      const repository = new ConfigFileJsonRepository(identityMigration, homeDir, createDefaults);
+      const lock = this.sinon.stub(lockfile, 'lockSync');
+      lock.onFirstCall().throws(Object.assign(new Error('already locked'), { code: 'ELOCKED' }));
+      lock.onSecondCall().returns(() => {});
+
+      try {
+        expect(() => repository.acquire({ wait: false })).to.throw('configuration lock');
+        expect(lock).to.have.been.calledOnce();
+      } finally {
+        repository.release();
+      }
     });
 
     // Release runs from several exit paths - normal finish, command failure and

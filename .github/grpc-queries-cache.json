@@ -159,6 +159,9 @@
     "getAddressesInfos": {
       "status": "implemented"
     },
+    "getAddressesPublicKeys": {
+      "status": "implemented"
+    },
     "getAddressesTrunkState": {
       "status": "implemented"
     },
@@ -192,7 +195,7 @@
     "getShieldedNotesCount": {
       "status": "implemented"
     },
-    "subscribeToStateTransitions": {
+    "subscribeToEvents": {
       "status": "implemented"
     }
   }

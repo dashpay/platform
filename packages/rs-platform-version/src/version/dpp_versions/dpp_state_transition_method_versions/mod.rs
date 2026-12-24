@@ -3,6 +3,7 @@ use versioned_feature_core::FeatureVersion;
 pub mod v1;
 pub mod v2;
 pub mod v3;
+pub mod v4;
 
 #[derive(Clone, Debug, Default)]
 pub struct DPPStateTransitionMethodVersions {
@@ -17,6 +18,15 @@ pub struct DPPStateTransitionMethodVersions {
     /// names an uncompressed key, each of which any third party can derive from a valid
     /// signature, 1 refuses both.
     pub verify_hash_signature: FeatureVersion,
+    /// `PlatformAddress::verify_bytes_against_witness` for a P2SH witness: 0 skips the empty
+    /// and `[0x00]` entries of `signatures` and accepts any number of entries of any size
+    /// after the `threshold` that verify, each of which a third party can add to a signed
+    /// transition; 1 takes exactly `threshold` entries, each a 65-byte compact signature whose
+    /// header names a compressed key and the recovery id of the key it verifies with, and
+    /// whose S is low, so the witness of a script whose keys are distinct has one encoding (a
+    /// script naming one key twice, only ever funded before protocol version 16, keeps a few
+    /// orderings of its signatures, each walk trying at most the script's keys).
+    pub verify_p2sh_witness: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
