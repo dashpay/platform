@@ -36,7 +36,7 @@ You run a QA pass of <SwiftExampleApp | KotlinExampleApp> against the <network> 
 ## What to test, in this order
 1. Connect and load: the app reaches the network, the wallet restores and syncs, the identity shows its balance, keys, names, tokens and shielded balance. Everything already on chain must read correctly.
 2. <The selected rows, by test plan id, most important first.>
-3. With time left, continue through the remaining rows in plan order.
+3. With time left, continue through the remaining assigned rows in plan order.
 
 For each row follow the plan's steps in the UI, then confirm the result independently: a proved read with a read-only script (SDK of the network's protocol version, in `$QA_HOME/reports/<app>/tools/`), or the app's stored data. A row is PASS only when you saw the expected result. Otherwise FAIL (what happened: screenshot, log lines, consensus error code), BLOCKED (by what), or NOT RUN.
 
@@ -48,7 +48,8 @@ For each row follow the plan's steps in the UI, then confirm the result independ
 ## Report
 Keep `$QA_HOME/reports/<app>.md` up to date as you go, from the first row, so a partial run still leaves a record. Append a section "## Pass on <ref> <sha> (<date>)":
 - commit tested, how the app was built and pointed at the network;
-- a table of every row you touched: id, title, time (UTC), result, evidence;
+- progress lines with the current row id and time (UTC) at the start of every row and at least every 15 minutes during a long row;
+- a table of every assigned row: id, title, time (UTC), verdict (including NOT RUN with a reason), evidence;
 - counts per result;
 - each failure in detail: steps to reproduce, the exact error text, the file and line if you traced the cause, and your judgement of where it belongs (the app, an SDK or FFI layer, the wallet, the chain, a fixture, or the test plan);
 - the state of the wallet that this run changed.
@@ -88,7 +89,7 @@ Device: <name>, running the build of <previous sha> with <wallets> loaded. Insta
 <Known leftovers that were deliberately not fixed: "do not retest; do not report as new".>
 
 ## Record
-Append "## Retest on <base> <sha>" to `$QA_HOME/reports/<app>.md`. Append only. A table: item, time (UTC), result (PASS / FAIL / NOT RUN), evidence. Then one line listing the wallet state this run changed.
+Append "## Retest on <base> <sha>" to `$QA_HOME/reports/<app>.md`. Append a progress line with the current row id and time (UTC) when each row starts and at least every 15 minutes during a long row. Give each assigned item a verdict in the table: item, time (UTC), result (PASS / FAIL / NOT RUN), evidence or reason. Then one line listing the wallet state this run changed.
 
 ## Final message
 Per item: PASS, FAIL or NOT RUN with one line of evidence and the proved read behind each write. Any new defect with exact steps, error text, and file and line if traced. Whether the in-place update kept the data. What you verified on chain, what you only saw in the UI, and what you could not check.
@@ -160,10 +161,14 @@ Evidence: `$QA_HOME/reports/<app>.md`, section "Retest on <base> <sha>"; screens
 
 ## The scheduled tick
 
-The prompt of the scheduled check, bound to the coordinator's thread, every 20 to 30 minutes.
+The prompt of the scheduled check, bound to the coordinator's thread, every 20 minutes.
 
 ```markdown
 /qa-fix-loop tick
 
-QA home: <path>. Run the ledger's `sync` and `next`, and act on each line as the skill's step 6 says. Reply with one line per item that changed state since the last tick, and nothing for the others. When `next` prints DONE, do step 9 and delete this scheduled check.
+QA home: <path>.
+
+Apply the renewal rules for each pass's phase and progress. Run `sync` and `next` and handle every due action. For a returned or failed pass, verify and record its results or document each deliberate omission. Finish its session as completed or abandoned as appropriate and confirm the status before marking the pass closed. Skip the on-chain steps for an offline pass. If finish is uncertain, leave the pass open and check its status. Run step 9 and remove the shared schedule only when a fresh `next` prints `DONE`.
+
+Reply with one line per item that changed state since the last tick.
 ```
