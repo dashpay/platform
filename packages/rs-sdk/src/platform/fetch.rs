@@ -243,6 +243,7 @@ pub(super) async fn fetch_proved<T: Fetch + Send, Q: Query<<T as Fetch>::Query>>
 ) -> Result<(Option<T>, ResponseMetadata, Proof), Error> {
     let mut settings = sdk.query_settings();
     let mut owned_rich: <T as Fetch>::Query = query.query(&settings)?;
+    ensure_asks_for_proof::<_, <T as Fetch>::Request, T>(&owned_rich, settings.protocol_version)?;
     // INTENTIONAL(#3711): For the common case `T::Query = T::Request`,
     // the blanket `Query<T> for T` impl turns the `query.query(settings)` step into a
     // pure clone of the same owned request. Real but micro-cost (~63 impls hit
@@ -314,6 +315,27 @@ pub(super) async fn fetch_proved<T: Fetch + Send, Q: Query<<T as Fetch>::Query>>
     retry(sdk.address_list(), retry_settings, fut)
         .await
         .into_inner()
+}
+
+/// Refuse, before anything is sent, a query that asks for no proof, which `O` is read from
+/// ([`Query::asks_for_no_proof`]): the caller turned proofs off, or built the request so.
+///
+/// A verifier that refuses such a request itself ([`FromProof::check_request`]) says what the
+/// read needs, so its refusal goes first.
+pub(super) fn ensure_asks_for_proof<R, T: Mockable, O: FromProof<R>>(
+    request: &O::Request,
+    platform_version: &PlatformVersion,
+) -> Result<(), Error>
+where
+    O::Request: Query<T>,
+{
+    if request.asks_for_no_proof() {
+        check_before_sending::<R, O>(request, platform_version)?;
+        return Err(Error::Config(
+            "unproved queries are not supported for this query; enable proofs".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// Refuse, before it is sent, a request that no node serves, or that `O` cannot be
