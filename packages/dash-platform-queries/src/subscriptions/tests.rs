@@ -157,7 +157,7 @@ use dpp::tests::fixtures::get_data_contract_fixture;
 use dpp::version::{FeatureVersionBounds, PlatformVersion};
 use drive::query::{ValueClause, WhereClause, WhereOperator};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 fn id(byte: u8) -> Identifier {
@@ -1287,8 +1287,33 @@ fn should_decode_a_committed_transition_by_the_generation_its_block_decoded_with
     }
 }
 
+fn identity_filter(identity_ids: &[Identifier], role: Role) -> StateTransitionFilter {
+    StateTransitionFilter::Identities {
+        identity_ids: identity_ids.to_vec(),
+        role,
+    }
+}
+
 fn identity_recipients(identity_ids: &[Identifier]) -> StateTransitionFilter {
-    StateTransitionFilter::IdentityRecipients(identity_ids.to_vec())
+    identity_filter(identity_ids, Role::Recipient)
+}
+
+/// The identities among `candidates` that a filter with `role` matches in `state_transition`,
+/// each watched on its own.
+fn matching_identities(
+    state_transition: &StateTransition,
+    candidates: &[Identifier],
+    role: Role,
+    contract: &Arc<DataContract>,
+) -> BTreeSet<Identifier> {
+    candidates
+        .iter()
+        .copied()
+        .filter(|candidate| {
+            let filters = resolve(vec![identity_filter(&[*candidate], role)], contract).unwrap();
+            matches(&filters, state_transition).is_some()
+        })
+        .collect()
 }
 
 fn credit_transfer(sender: Identifier, recipient: Identifier) -> StateTransition {
@@ -1367,10 +1392,49 @@ fn should_match_the_identity_each_crediting_variant_names_as_recipient() {
 }
 
 #[test]
-fn should_not_match_the_sender_of_a_credit_transfer_as_recipient() {
+fn should_match_each_side_of_a_credit_transfer_by_role() {
     let contract = contract();
-    let filters = resolve(vec![identity_recipients(&[id(1)])], &contract).unwrap();
-    assert!(matches(&filters, &credit_transfer(id(1), id(2))).is_none());
+    let (sender, recipient) = (id(1), id(2));
+    let transfer = credit_transfer(sender, recipient);
+    for (role, expected) in [
+        (Role::Sender, BTreeSet::from([sender])),
+        (Role::Recipient, BTreeSet::from([recipient])),
+        (Role::Any, BTreeSet::from([sender, recipient])),
+    ] {
+        assert_eq!(
+            matching_identities(&transfer, &[sender, recipient, id(3)], role, &contract),
+            expected,
+            "{role:?}"
+        );
+    }
+}
+
+/// An asset lock, addresses or the shielded pool pay for a top-up, and anyone can send one:
+/// the identity it credits did nothing.
+#[test]
+fn should_never_match_a_top_up_as_sender() {
+    let contract = contract();
+    let identity = id(7);
+    let top_ups: Vec<_> = identity_credits(identity)
+        .into_iter()
+        .filter(|(_, state_transition)| {
+            state_transition.state_transition_type() != StateTransitionType::IdentityCreditTransfer
+        })
+        .collect();
+    assert_eq!(top_ups.len(), 3);
+    for (name, top_up) in top_ups {
+        for (role, expected) in [
+            (Role::Sender, BTreeSet::new()),
+            (Role::Recipient, BTreeSet::from([identity])),
+            (Role::Any, BTreeSet::from([identity])),
+        ] {
+            assert_eq!(
+                matching_identities(&top_up, &[identity], role, &contract),
+                expected,
+                "{name}: {role:?}"
+            );
+        }
+    }
 }
 
 /// A moderation-charters document (`addedModerator` or `removedModerator`) naming `member`.
@@ -1419,7 +1483,7 @@ fn token_direct_purchase(data_contract_id: Identifier) -> BatchedTransition {
     ))
 }
 
-/// The identity that signs the batches of [`batched_cases`].
+/// The identity that signs the batches of [`cases_of`].
 const BATCH_SIGNER: Identifier = Identifier(IdentifierBytes32([1; 32]));
 
 /// One batched kind: a document or a token action.
@@ -1770,8 +1834,8 @@ fn batched_cases(
 }
 
 /// The transitions of type `kind` the closed-list test runs, each with the identities it
-/// watches: the one a crediting transition credits, and for every other transition each
-/// identity it names or credits. A sale's proceeds go to a seller or contract owner the
+/// watches besides the ones it expects to match: the one a crediting transition credits, and
+/// for every other transition each identity it names or credits. A sale's proceeds go to a seller or contract owner the
 /// transition does not name; the case watches them too. The match is exhaustive, so a new
 /// type does not compile until it has a case.
 fn cases_of(
@@ -1873,9 +1937,9 @@ fn cases_of(
         StateTransitionType::Batch => vec![
             (
                 "added moderator".into(),
-                vec![identity, member],
+                vec![BATCH_SIGNER, member],
                 batch(
-                    identity,
+                    BATCH_SIGNER,
                     vec![moderator_document(
                         ADDED_MODERATOR_DOCUMENT_TYPE_NAME,
                         member,
@@ -1884,9 +1948,9 @@ fn cases_of(
             ),
             (
                 "removed moderator".into(),
-                vec![identity, member],
+                vec![BATCH_SIGNER, member],
                 batch(
-                    identity,
+                    BATCH_SIGNER,
                     vec![moderator_document(
                         REMOVED_MODERATOR_DOCUMENT_TYPE_NAME,
                         member,
@@ -1895,8 +1959,8 @@ fn cases_of(
             ),
             (
                 "removed moderator undone".into(),
-                vec![identity, member],
-                batch(identity, vec![removed_moderator_undo()]),
+                vec![BATCH_SIGNER, member],
+                batch(BATCH_SIGNER, vec![removed_moderator_undo()]),
             ),
         ]
         .into_iter()
@@ -2058,10 +2122,10 @@ fn cases_of(
         )],
         StateTransitionType::MasternodeVote => vec![(
             "masternode vote".into(),
-            vec![identity],
+            vec![identity, id(52)],
             StateTransition::MasternodeVote(MasternodeVoteTransition::V0(
                 MasternodeVoteTransitionV0 {
-                    pro_tx_hash: identity,
+                    pro_tx_hash: id(52),
                     voter_identity_id: identity,
                     ..Default::default()
                 },
@@ -2167,33 +2231,110 @@ fn cases_of(
     }
 }
 
-/// The recipient filter matches exactly credit transfers and the three top-ups. Every
-/// state transition type has a case; any other transition is not reported, even one that
-/// changes the balance of an identity it names or that its sale pays.
+/// The identities an identity filter matches in one of the cases of [`cases_of`].
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ExpectedSides {
+    sender: Option<Identifier>,
+    recipient: Option<Identifier>,
+}
+
+/// Which identities each role matches in the cases of type `kind`, written out per type rather
+/// than read from the transition. The match is exhaustive, so a new type does not compile until
+/// it is classified here.
+fn expected_sides(kind: StateTransitionType, contract: &DataContract) -> ExpectedSides {
+    let identity = id(7);
+    let signed_by = |sender| ExpectedSides {
+        sender: Some(sender),
+        recipient: None,
+    };
+    match kind {
+        StateTransitionType::IdentityCreditTransfer => ExpectedSides {
+            sender: Some(id(1)),
+            recipient: Some(identity),
+        },
+        // Credited, and signed by no identity.
+        StateTransitionType::IdentityTopUp
+        | StateTransitionType::IdentityTopUpFromAddresses
+        | StateTransitionType::IdentityTopUpFromShieldedPool => ExpectedSides {
+            sender: None,
+            recipient: Some(identity),
+        },
+        StateTransitionType::DataContractCreate | StateTransitionType::DataContractUpdate => {
+            signed_by(contract.owner_id())
+        }
+        StateTransitionType::Batch => signed_by(BATCH_SIGNER),
+        StateTransitionType::ContractUserModeration
+        | StateTransitionType::ContractFeeClaim
+        | StateTransitionType::IdentityCreditWithdrawal
+        | StateTransitionType::IdentityUpdate
+        | StateTransitionType::IdentityKeyLimitsUpdate
+        | StateTransitionType::IdentityCreditTransferToAddresses
+        | StateTransitionType::ShieldFromIdentity
+        | StateTransitionType::MasternodeVote => signed_by(identity),
+        // Nobody: an asset lock, addresses or the shielded pool authorize these, and they credit
+        // no identity but one they create.
+        StateTransitionType::IdentityCreate
+        | StateTransitionType::IdentityCreateFromAddresses
+        | StateTransitionType::IdentityCreateFromShieldedPool
+        | StateTransitionType::AddressFundsTransfer
+        | StateTransitionType::AddressFundingFromAssetLock
+        | StateTransitionType::AddressCreditWithdrawal
+        | StateTransitionType::Shield
+        | StateTransitionType::ShieldFromAssetLock
+        | StateTransitionType::Unshield
+        | StateTransitionType::ShieldedTransfer
+        | StateTransitionType::ShieldedWithdrawal
+        | StateTransitionType::TokenShieldedTransferWithShieldedFee
+        | StateTransitionType::TokenPurchaseFromShieldedPool
+        | StateTransitionType::TokenUnshieldWithShieldedFee
+        | StateTransitionType::PrivateDocumentCreateFromShieldedPool => ExpectedSides::default(),
+    }
+}
+
+/// Each role matches exactly its closed list, and in each transition exactly the identity on
+/// that side: not the others it names, and none whose balance it changes without naming the
+/// credit. Every state transition type and every batched action has a case.
 #[test]
-fn should_match_exactly_the_closed_list_of_crediting_types() {
+fn should_match_exactly_the_closed_list_of_each_role() {
     let contract = contract();
-    let crediting = [
-        StateTransitionType::IdentityCreditTransfer,
-        StateTransitionType::IdentityTopUp,
-        StateTransitionType::IdentityTopUpFromAddresses,
-        StateTransitionType::IdentityTopUpFromShieldedPool,
-    ];
     let kinds: Vec<StateTransitionType> = (0..=u8::MAX)
         .filter_map(|n| StateTransitionType::try_from(n).ok())
         .collect();
     assert_eq!(kinds.len(), 30, "every state transition type is covered");
     for kind in kinds {
+        let ExpectedSides { sender, recipient } = expected_sides(kind, &contract);
         let cases = cases_of(kind, &contract);
         assert!(!cases.is_empty(), "{kind:?} has a case");
-        for (name, watched, state_transition) in cases {
+        for (name, mut candidates, state_transition) in cases {
             assert_eq!(state_transition.state_transition_type(), kind, "{name}");
-            let filters = resolve(vec![identity_recipients(&watched)], &contract).unwrap();
-            assert_eq!(
-                matches(&filters, &state_transition).is_some(),
-                crediting.contains(&kind),
-                "{name}"
-            );
+            candidates.extend(sender);
+            candidates.extend(recipient);
+            for (role, expected) in [
+                (Role::Sender, sender.into_iter().collect()),
+                (Role::Recipient, recipient.into_iter().collect()),
+                (Role::Any, sender.into_iter().chain(recipient).collect()),
+            ] {
+                assert_eq!(
+                    matching_identities(&state_transition, &candidates, role, &contract),
+                    expected,
+                    "{name}: {role:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The sender list agrees with the node: an identity signs exactly the transitions that carry
+/// the id of an identity key, and it is the one whose key the signature is checked with.
+#[test]
+fn should_match_as_sender_the_identity_whose_key_signs() {
+    let contract = contract();
+    for kind in (0..=u8::MAX).filter_map(|n| StateTransitionType::try_from(n).ok()) {
+        for (name, _, state_transition) in cases_of(kind, &contract) {
+            let signer = state_transition
+                .signature_public_key_id()
+                .and_then(|_| state_transition.owner_id());
+            assert_eq!(expected_sides(kind, &contract).sender, signer, "{name}");
         }
     }
 }
@@ -2242,17 +2383,37 @@ fn should_enforce_identity_filter_limits() {
 
 #[test]
 fn should_round_trip_an_identity_filter_through_its_wire_form() {
-    let filter = identity_recipients(&[id(1), id(2)]);
-    let wire = filter.to_proto().unwrap();
-    let Some(state_transition_filter::Filter::Identities(identities)) = &wire.filter else {
-        panic!("expected an identity filter, got {wire:?}");
-    };
-    assert_eq!(identities.role, ProtoRole::Recipient as i32);
-    assert_eq!(over_the_wire(&filter), filter);
+    for (role, wire_role) in [
+        (Role::Any, ProtoRole::Any),
+        (Role::Sender, ProtoRole::Sender),
+        (Role::Recipient, ProtoRole::Recipient),
+    ] {
+        let filter = identity_filter(&[id(1), id(2)], role);
+        let wire = filter.to_proto().unwrap();
+        let Some(state_transition_filter::Filter::Identities(identities)) = &wire.filter else {
+            panic!("expected an identity filter, got {wire:?}");
+        };
+        assert_eq!(identities.role, wire_role as i32);
+        assert_eq!(over_the_wire(&filter), filter);
+    }
 }
 
-/// Only the recipient side is served; any other role is refused, not read as it, so it can be
-/// given a meaning later.
+#[test]
+fn should_read_an_unset_identity_role_as_either_side() {
+    let wire = ProtoStateTransitionFilter {
+        filter: Some(state_transition_filter::Filter::Identities(
+            ProtoIdentityFilter {
+                identity_ids: vec![id(1).to_vec()],
+                ..Default::default()
+            },
+        )),
+    };
+    assert_eq!(
+        StateTransitionFilter::from_proto(0, wire).unwrap(),
+        identity_filter(&[id(1)], Role::Any)
+    );
+}
+
 #[test]
 fn should_reject_malformed_wire_identity_filters() {
     let wire = |identity_ids: Vec<Vec<u8>>, role: i32| ProtoStateTransitionFilter {
@@ -2260,32 +2421,20 @@ fn should_reject_malformed_wire_identity_filters() {
             ProtoIdentityFilter { identity_ids, role },
         )),
     };
-    let valid = vec![id(1).to_vec()];
-    assert!(
-        StateTransitionFilter::from_proto(0, wire(valid.clone(), ProtoRole::Recipient as i32))
-            .is_ok()
-    );
-    for (role, named) in [
-        (ProtoRole::Any, "got ANY (the default"),
-        (ProtoRole::Sender, "got SENDER"),
+    let any = ProtoRole::Any as i32;
+    assert!(StateTransitionFilter::from_proto(0, wire(vec![id(1).to_vec()], any)).is_ok());
+    for (malformed, reason) in [
+        (wire(vec![id(1).to_vec()], 7), "unknown role 7"),
+        (wire(vec![vec![1; 20]], any), "32-byte identifier"),
     ] {
-        let error = StateTransitionFilter::from_proto(0, wire(valid.clone(), role as i32))
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains(named), "{error}");
-    }
-    for role in [ProtoRole::Any as i32, ProtoRole::Sender as i32, 7] {
+        let error = StateTransitionFilter::from_proto(3, malformed).unwrap_err();
         assert!(
             matches!(
-                StateTransitionFilter::from_proto(3, wire(valid.clone(), role)),
-                Err(SubscriptionFilterError::InvalidFilter { index: 3, .. })
+                &error,
+                SubscriptionFilterError::InvalidFilter { index: 3, message }
+                    if message.contains(reason)
             ),
-            "role {role}"
+            "{error}"
         );
     }
-    assert!(StateTransitionFilter::from_proto(
-        0,
-        wire(vec![vec![1; 20]], ProtoRole::Recipient as i32)
-    )
-    .is_err());
 }
