@@ -228,7 +228,8 @@ mod transfer_tests {
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+10_100 in fees), and a transfer for looking its
             // recipient up (+10_000).
-            3401800, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // One storage refund recipient balance read (+10_000).
+            3411800, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
         .await;
     }
@@ -520,7 +521,8 @@ mod transfer_tests {
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+10_100 in fees), and a transfer for looking its
             // recipient up (+10_000).
-            3664700, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // One storage refund recipient balance read (+10_000).
+            3674700, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
         .await;
     }
@@ -824,7 +826,8 @@ mod transfer_tests {
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+10_100 in fees), and a transfer for looking its
             // recipient up (+10_000).
-            3401800, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // One storage refund recipient balance read (+10_000).
+            3411800, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
         .await;
     }
@@ -1531,7 +1534,8 @@ mod transfer_tests {
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+10_100 in fees), and a transfer for looking its
             // recipient up (+10_000).
-            4025560, // v14: stamped documents (see transferable baseline note)
+            // One storage refund recipient balance read (+10_000).
+            4035560, // v14: stamped documents (see transferable baseline note)
         )
         .await;
     }

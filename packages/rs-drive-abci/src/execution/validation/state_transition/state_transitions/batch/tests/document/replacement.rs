@@ -536,7 +536,8 @@ mod replacement_tests {
             // makes its billed reads larger (+2_360).
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+30_100 in fees).
-            1540160,
+            // One storage refund recipient balance read (+10_000).
+            1550160,
         )
         .await;
     }

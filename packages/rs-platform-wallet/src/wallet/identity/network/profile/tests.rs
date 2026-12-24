@@ -1,4 +1,3 @@
-use super::super::signing_key::tests::KeyFilter;
 use super::*;
 use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::DurableCursors;
@@ -6,6 +5,7 @@ use crate::events::PlatformEventManager;
 use crate::spv::SpvRuntime;
 use crate::test_support::funded_wallet_manager;
 use crate::test_support::prelude::*;
+use crate::test_support::signing::KeyFilter;
 use dpp::document::DocumentV0;
 use std::sync::atomic::AtomicBool;
 use tokio::sync::Notify;
@@ -29,7 +29,7 @@ fn identity_with_key(key: IdentityPublicKeyV0) -> Identity {
 
 #[tokio::test]
 async fn should_send_a_profile_write_once_signed_with_the_next_key() {
-    use super::super::signing_key::tests::{
+    use crate::test_support::signing::{
         assert_sent_once_with_the_next_key, wallet_with_signing_keys_on, MismatchedStoredKeys,
     };
     use crate::wallet::persister::NoPlatformPersistence;
@@ -112,7 +112,7 @@ async fn should_send_a_profile_write_once_signed_with_the_next_key() {
 
 #[tokio::test]
 async fn should_choose_a_profile_key_of_a_type_no_emergency_switch_stops() {
-    use super::super::signing_key::tests::{sdk_stopping, wallet_with_identity_on};
+    use crate::test_support::signing::{sdk_stopping, wallet_with_identity_on};
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 
     let identity = || {
@@ -153,7 +153,7 @@ async fn should_choose_a_profile_key_of_a_type_no_emergency_switch_stops() {
 
 #[tokio::test]
 async fn should_not_choose_a_profile_key_disabled_while_the_host_was_signing() {
-    use super::super::signing_key::tests::wallet_and_signer_disabling_key_2;
+    use crate::test_support::signing::wallet_and_signer_disabling_key_2;
     use dash_sdk::query_types::IdentityContractNonceFetcher;
 
     let owner = Identifier::default();

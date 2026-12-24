@@ -112,8 +112,13 @@ impl<C> Platform<C> {
                 platform_version,
             )?;
             get_identity_keys_response_v1::Result::Proof(
-                self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)
-                    .map(|(_, proof)| proof)?,
+                self.response_proof(
+                    platform_state,
+                    proof,
+                    GroveDBToUse::Current,
+                    platform_version,
+                )
+                .map(|(_, proof)| proof)?,
             )
         } else {
             let maybe_identity = self.drive.fetch_identity_with_keys(
@@ -141,7 +146,11 @@ impl<C> Platform<C> {
         Ok(QueryValidationResult::new_with_data(
             GetIdentityKeysResponseV1 {
                 result: Some(result),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             },
         ))
     }

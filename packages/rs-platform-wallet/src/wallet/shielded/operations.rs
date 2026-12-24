@@ -18,7 +18,7 @@ use super::note_selection::{
 };
 use super::store::{
     PendingRedrive, PrivateContactPayment, PrivatePaymentEntry, ShieldedNote, ShieldedStore,
-    SpendContext, SubwalletId,
+    SpendContext, SubwalletId, TipStage,
 };
 use super::token_pool::{self, reserve_token_notes, TokenNoteReservation, TokenPoolConnection};
 use crate::broadcast_outcome::{
@@ -412,11 +412,12 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
         counterparty: external_counterparty,
         kind,
         direction,
-    } = resolve_shield_recipient(keys, recipient)?;
+    } = resolve_shield_recipient(keys, recipient).map_err(PlatformWalletError::before_dispatch)?;
     let id = SubwalletId::new(wallet_id, account);
 
     let version = sdk.version();
-    ensure_plan_version_matches_network(sdk, version)?;
+    ensure_plan_version_matches_network(sdk, version)
+        .map_err(PlatformWalletError::before_dispatch)?;
     let base = compute_minimum_shielded_fee(SHIELD_NUM_ACTIONS, version)
         .map_err(PlatformWalletError::shielded_build)?;
     // For caller-supplied script or PQ addresses only the signer knows
@@ -438,7 +439,7 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
         .await
         .map_err(|error| map_shield_input_fetch_error(&error))?;
 
-    ensure_version_unchanged(sdk, version, None)?;
+    ensure_version_unchanged(sdk, version, None).map_err(PlatformWalletError::before_dispatch)?;
     let mut inputs_with_nonce: BTreeMap<PlatformAddress, (u32, Credits)> = BTreeMap::new();
     for (addr, (nonce, credits)) in fetched {
         let next_nonce = nonce.checked_add(1).ok_or_else(|| {
@@ -806,7 +807,7 @@ pub(in crate::wallet) async fn shield_from_identity_to<
         counterparty: external_counterparty,
         kind,
         direction,
-    } = resolve_shield_recipient(keys, recipient)?;
+    } = resolve_shield_recipient(keys, recipient).map_err(PlatformWalletError::before_dispatch)?;
     let id = SubwalletId::new(wallet_id, account);
     let identity_id = identity.id();
 
@@ -1263,7 +1264,7 @@ pub(in crate::wallet) async fn identity_top_up_from_pool_with_metadata<
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
 ) -> WalletResult<(Option<Credits>, ResponseMetadata)> {
-    ensure_positive_amount(amount)?;
+    ensure_positive_amount(amount).map_err(PlatformWalletError::before_dispatch)?;
     sdk.ensure_protocol_requirement(identity_top_up_from_shielded_pool_requirement())
         .await?;
     let ProvedSpend {
@@ -1280,6 +1281,7 @@ pub(in crate::wallet) async fn identity_top_up_from_pool_with_metadata<
         prover,
         expected_plan,
         || async { Ok(()) },
+        None,
     )
     .await?;
     let proven_balance = match proof {
@@ -1481,7 +1483,8 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
             max_notes,
             platform_version,
         )
-        .await?;
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
 
     info!(account, token = %token_id, "TokenPurchaseFromShieldedPool: notes reserved, building");
 
@@ -1542,6 +1545,7 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
             &mut reservation,
             &state_transition,
             TOKEN_PURCHASE_OPERATION,
+            None,
             None,
             || Ok(()),
             || {
@@ -1684,6 +1688,7 @@ async fn purchase_token_with_outcome<S: ShieldedStore>(
         &mut reservation,
         &state_transition,
         TOKEN_PURCHASE_OPERATION,
+        None,
         None,
         || Ok(()),
         move || std::future::ready(outcome),
@@ -2008,7 +2013,7 @@ where
 {
     let kind = target.kind();
     let operation = target.operation();
-    ensure_positive_amount(amount)?;
+    ensure_positive_amount(amount).map_err(PlatformWalletError::before_dispatch)?;
     if kind == TokenPoolSpendKind::Unshield {
         ensure_token_unshield_amount(amount)?;
     }
@@ -2034,7 +2039,8 @@ where
     let id = SubwalletId::new(wallet_id, account);
 
     let (token_notes, mut token_reservation) =
-        reserve_token_notes(&*store.read().await, id, token_id, amount, max_token_notes)?;
+        reserve_token_notes(&*store.read().await, id, token_id, amount, max_token_notes)
+            .map_err(PlatformWalletError::before_dispatch)?;
     let token_actions = token_pool_spend_token_actions(token_notes.len());
     let max_fee_notes = kind
         .max_fee_notes(token_actions, platform_version)
@@ -2058,7 +2064,7 @@ where
         Ok(reserved) => reserved,
         Err(e) => {
             token_reservation.release(&*store.read().await);
-            return Err(e);
+            return Err(e.before_dispatch());
         }
     };
 
@@ -2226,6 +2232,7 @@ where
             &state_transition,
             operation,
             None,
+            None,
             || Ok(()),
             || {
                 broadcast_shielded_spend_classified(
@@ -2384,6 +2391,7 @@ pub async fn unshield_with_plan<S: ShieldedStore, P: OrchardProver>(
         prover,
         expected_plan,
         || async { Ok(()) },
+        None,
     )
     .await
     .map(drop)
@@ -2454,10 +2462,17 @@ pub async fn transfer_with_plan<S: ShieldedStore, P: OrchardProver>(
         prover,
         expected_plan,
         || async { Ok(()) },
+        None,
     )
     .await
 }
 
+/// A plan that no longer holds is refused at the reservation, before any note is claimed;
+/// `once_claimed` then runs all the same, and its refusal is returned instead, so the plan is the
+/// last check either way.
+///
+/// `tip`, for a transfer that pays a tip, is staged with the transfer's record
+/// ([`ShieldedStore::arm_tip_redrive`]), and decided with it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn transfer_once_claimed<S, P, C, CFut>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -2473,6 +2488,7 @@ pub(crate) async fn transfer_once_claimed<S, P, C, CFut>(
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
     once_claimed: C,
+    tip: Option<&TipStage>,
 ) -> WalletResult<()>
 where
     S: ShieldedStore,
@@ -2494,6 +2510,7 @@ where
         prover,
         expected_plan,
         once_claimed,
+        tip,
     )
     .await
     .map(drop)
@@ -2564,6 +2581,7 @@ pub async fn withdraw_with_plan<S: ShieldedStore, P: OrchardProver>(
         prover,
         expected_plan,
         || async { Ok(()) },
+        None,
     )
     .await
     .map(drop)
@@ -2593,7 +2611,8 @@ where
     if public_keys.is_empty() {
         return Err(PlatformWalletError::ShieldedBuildError(
             "identity-create-from-shielded-pool requires at least one public key".to_string(),
-        ));
+        )
+        .before_dispatch());
     }
     let submitted_public_keys = submitted_identity_create_keys(&public_keys)?;
     let views = keys.viewing_keys();
@@ -2615,7 +2634,8 @@ where
             send_to_address_on_creation_failure,
             platform_version,
         )
-        .await?;
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
 
     info!(
         account,
@@ -2852,6 +2872,7 @@ async fn broadcast_identity_create_with_redrive<S: ShieldedStore>(
         reservation,
         st,
         IDENTITY_CREATE_OPERATION,
+        None,
         Some(SpendContext::capture(
             sdk,
             ShieldedFeeKind::IdentityCreate {
@@ -2928,7 +2949,50 @@ async fn broadcast_identity_create(
     .await
 }
 
+/// [`read_created_identity`], for the identity this create made only: one that does not hold
+/// each of the submitted keys was made by another transition.
+///
+/// The id commits to the spent nullifiers, not to the keys. A bundle of two or more notes has
+/// no padding, so another device with the same seed that spends the same notes makes the same
+/// id, for its own identity slot and keys. When its create executes first, this one's wait
+/// returns that identity. Recorded at this create's slot, the slot's keys cannot sign for it,
+/// and the slot whose keys it holds looks free.
+///
+/// The create reads as unconfirmed: its notes and record stay for the scan, which settles
+/// them, and an identity discovery finds the identity at its own slot.
 async fn await_identity_create(
+    sdk: &Arc<dash_sdk::Sdk>,
+    endpoint: Option<&dash_sdk::sdk::Address>,
+    st: &StateTransition,
+    identity_id: Identifier,
+    submitted_public_keys: BTreeMap<u32, IdentityPublicKey>,
+) -> Result<(Identifier, Identity), SpendFailure> {
+    let submitted = submitted_public_keys.clone();
+    let (id, identity) =
+        read_created_identity(sdk, endpoint, st, identity_id, submitted_public_keys).await?;
+    let own = submitted.iter().all(|(key_id, key)| {
+        (identity.public_keys().get(key_id))
+            .is_some_and(|held| held.key_type() == key.key_type() && held.data() == key.data())
+    });
+    if own {
+        return Ok((id, identity));
+    }
+    warn!(
+        derived_id = %identity_id,
+        "IdentityCreateFromShieldedPool: the identity on chain holds other keys than the ones \
+         submitted; another transition spending the same notes created it"
+    );
+    Err(SpendFailure::from(
+        PlatformWalletError::ShieldedBroadcastUnconfirmed {
+            identity_id,
+            reason: "the identity holds other keys than the ones submitted: another transition \
+                     spending the same notes created it"
+                .to_string(),
+        },
+    ))
+}
+
+async fn read_created_identity(
     sdk: &Arc<dash_sdk::Sdk>,
     endpoint: Option<&dash_sdk::sdk::Address>,
     st: &StateTransition,

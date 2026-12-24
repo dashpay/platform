@@ -94,8 +94,8 @@ export interface IdentityTokenSyncSnapshot {
 
 /**
  * A token row the SDK stores (iOS `PersistentToken`, Android `TokenEntity`),
- * read as it is. The SDKs write these rows when a contract with tokens is
- * stored; capability flags are true when the token has the rule.
+ * read as it is. `saveDataContract` writes these rows when it saves a contract
+ * with tokens; capability flags are true when the token has the rule.
  */
 export interface StoredToken {
   /**

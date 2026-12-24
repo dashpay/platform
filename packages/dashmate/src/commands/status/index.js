@@ -109,11 +109,11 @@ export default class StatusCommand extends ConfigBaseCommand {
 
       plain['Platform Enabled'] = platform.enabled || 'n/a';
 
-      const platformStatus = platform.tenderdash.serviceStatus !== ServiceStatusEnum.up
-        ? platform.tenderdash.serviceStatus
-        : platform.drive.serviceStatus;
-
       if (platform.enabled) {
+        const platformStatus = platform.tenderdash.serviceStatus !== ServiceStatusEnum.up
+          ? platform.tenderdash.serviceStatus
+          : platform.drive.serviceStatus;
+
         plain['Platform Status'] = colors.status(platformStatus)(platformStatus) || 'n/a';
 
         if (platform.tenderdash.serviceStatus === ServiceStatusEnum.up) {

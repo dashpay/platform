@@ -142,8 +142,8 @@ const _: [u8; 8] = [0u8; std::mem::align_of::<PersistKeyArgs>()];
 
 /// Function pointer type for the per-key persist callback.
 ///
-/// Returns a non-zero `u8` on a successful persist, `0` on
-/// failure. On failure the Rust derivation loop aborts with an
+/// Returns [`PERSIST_KEY_SUCCESS`] (`1`) on a successful persist; any
+/// other value is a failure. On failure the Rust derivation loop aborts with an
 /// `ErrorWalletOperation` and the partial state is the caller's
 /// responsibility (in practice the Swift side either succeeds or
 /// throws, not both).
@@ -164,8 +164,8 @@ const _: [u8; 8] = [0u8; std::mem::align_of::<PersistKeyArgs>()];
 pub type PersistKeyCallback =
     unsafe extern "C" fn(ctx: *const c_void, args: *const PersistKeyArgs) -> u8;
 
-/// Persist-callback success / failure tags. Mirrors a boolean
-/// but in `u8` form so it crosses Swift's `@convention(c)` cleanly.
+/// Persist-callback success / failure tags, in `u8` form so they cross
+/// Swift's `@convention(c)` cleanly. Callers accept only `1` as success.
 pub const PERSIST_KEY_SUCCESS: u8 = 1;
 pub const PERSIST_KEY_FAILURE: u8 = 0;
 

@@ -59,6 +59,7 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.identity.DataContractUpdatePreview
 import org.dashfoundation.dashsdk.identity.DataContractUpdateSource
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
+import org.dashfoundation.dashsdk.persistence.saveDataContract
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.AccessiblePicker
@@ -502,7 +503,7 @@ fun UpdateContractScreen(
         val sdk = appState.sdk.value ?: return@refresh "the SDK is not initialized"
         val id = contractIdBytes ?: return@refresh "no contract id"
         try {
-            ContractDownloader.refreshPersistedContract(id, sdk, container.database, network, floor)
+            sdk.saveDataContract(container.database, Base58.encode(id), minimumVersion = floor.toUInt())
             null
         } catch (e: CancellationException) {
             throw e

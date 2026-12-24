@@ -6,12 +6,16 @@
  * wallet's notes, and creating an identity funded by one note of a fixed
  * denomination.
  *
- * Creation takes the new identity's keys as the SDK prepared them (their
- * private halves stored): paste the key rows the identity area's key
- * preparation returns, as JSON. The pool fee of a top-up is on the Prover
+ * Creation registers keys whose private halves the SDK has stored. The
+ * prepare step makes them as both apps do for this funding, with the helpers
+ * the invitation claim uses (`claimKeys.ts`): the typed slot or the wallet's
+ * next unused one, the identity's own keys, then the classical DashPay pair
+ * where the network still takes it. It fills the slot and the keys below,
+ * which stay editable, for the open manager and wallet only. The step is
+ * this app's, not a package call. The pool fee of a top-up is on the Prover
  * and fees screen (`identityTopUpFromPool`).
  */
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   shieldedIdentityCreateFromPool,
   shieldedIdentityTopUpFromPool,
@@ -19,13 +23,22 @@ import {
 import type { ShieldedIdentityKey } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Section, TextField } from '../../components/fields';
-import { jsonArg, requiredNumberArg } from '../../inputs';
+import { jsonArg, numberArg, requiredNumberArg } from '../../inputs';
+import { useScoped } from '../../scoped';
 import { useSession } from '../../session';
-import { SHIELDED_IDENTITY_DENOMINATIONS } from './shieldedLogic';
+import {
+  PREPARE_NOTE,
+  holdingSlot,
+  prepareIdentityKeys,
+  useRegisteringSlots,
+} from '../dashpay/claimKeys';
+import { SHIELDED_IDENTITY_DENOMINATIONS, shieldedIdentityKey } from './shieldedLogic';
 
 const DENOMINATIONS_NOTE = Object.entries(SHIELDED_IDENTITY_DENOMINATIONS)
   .map(([versions, values]) => `protocol version ${versions}: ${values.join(', ')}`)
   .join('; ');
+
+const NOTHING_PREPARED = { identityIndex: '', keys: '' };
 
 export function ShieldedIdentityPoolScreen() {
   const { managerId, walletId, identityId, setIdentityId } = useSession();
@@ -34,8 +47,14 @@ export function ShieldedIdentityPoolScreen() {
   const [topUpAmount, setTopUpAmount] = useState('');
 
   const [createAccount, setCreateAccount] = useState('0');
-  const [identityIndex, setIdentityIndex] = useState('');
-  const [keys, setKeys] = useState('');
+  const [slot, setSlot] = useState('');
+  const [registration, setRegistration] = useScoped<{ identityIndex: string; keys: string }>(
+    `${managerId}\n${walletId}`,
+  );
+  const { identityIndex, keys } = registration ?? NOTHING_PREPARED;
+  const shownKeys = useRef(keys);
+  shownKeys.current = keys;
+  const held = useRegisteringSlots(managerId, walletId);
   const [denomination, setDenomination] = useState('');
   const [fallbackAddress, setFallbackAddress] = useState('');
 
@@ -76,21 +95,55 @@ export function ShieldedIdentityPoolScreen() {
         note={`Spends one note of a fixed denomination, in credits (${DENOMINATIONS_NOTE}). The fallback Platform address gets the value less a penalty if the creation fails a stateful check. Sets the session's identityId to the new identity.`}
       />
       <Action
-        call="shieldedIdentityCreateFromPool"
-        note="Uses managerId and walletId. The new keys sign. Reads the stored mnemonic; proves for about 30 seconds."
+        call="prepareShieldedIdentityKeys"
+        note={`Uses managerId and walletId. ${PREPARE_NOTE} Where that key set says the network still takes it (before protocol version 16), the classical DashPay pair follows. Fills identityIndex and keys below.`}
         run={() =>
-          shieldedIdentityCreateFromPool(managerId, {
-            walletId,
-            account: requiredNumberArg(createAccount),
-            identityIndex: requiredNumberArg(identityIndex),
-            keys: jsonArg(keys) as ShieldedIdentityKey[],
-            denomination,
-            fallbackAddress,
+          prepareIdentityKeys(managerId, walletId, {
+            slot: numberArg(slot),
+            withDashPayPair: true,
+            held,
           })
         }
+        onSuccess={prepared =>
+          setRegistration({
+            identityIndex: String(prepared.identityIndex),
+            keys: JSON.stringify(prepared.keys.map(shieldedIdentityKey)),
+          })
+        }
+      >
+        <TextField
+          testID="prepareShieldedIdentityKeys-identityIndex-input"
+          label="identityIndex (empty: the wallet's next unused slot)"
+          value={slot}
+          onChangeText={setSlot}
+        />
+      </Action>
+      <Action
+        call="shieldedIdentityCreateFromPool"
+        note="Uses managerId and walletId. The new keys sign. Reads the stored mnemonic; proves for about 30 seconds. A maybeSent rejection may still execute: look for the identity before creating another."
+        run={() => {
+          const index = requiredNumberArg(identityIndex);
+          const create = () =>
+            shieldedIdentityCreateFromPool(managerId, {
+              walletId,
+              account: requiredNumberArg(createAccount),
+              identityIndex: index,
+              keys: jsonArg(keys) as ShieldedIdentityKey[],
+              denomination,
+              fallbackAddress,
+            });
+          // No slot to hold for an index the native module refuses.
+          return Number.isInteger(index)
+            ? holdingSlot(managerId, walletId, index, create, { keepIfMaybeSent: true })
+            : create();
+        }}
         onSuccess={created => {
           if (typeof created === 'string') {
             setIdentityId(created);
+          }
+          // The slot is used now; keys prepared again meanwhile are kept.
+          if (shownKeys.current === keys) {
+            setRegistration(null);
           }
         }}
       >
@@ -104,13 +157,13 @@ export function ShieldedIdentityPoolScreen() {
           testID="shieldedIdentityCreateFromPool-identityIndex-input"
           label="identityIndex (the wallet's next unused index)"
           value={identityIndex}
-          onChangeText={setIdentityIndex}
+          onChangeText={text => setRegistration({ identityIndex: text, keys })}
         />
         <TextField
           testID="shieldedIdentityCreateFromPool-keys-input"
           label='keys (JSON list: {"keyId","keyType","purpose","securityLevel","publicKey","readOnly", optional "contractBounds","totalBudget","expiresAt"})'
           value={keys}
-          onChangeText={setKeys}
+          onChangeText={text => setRegistration({ identityIndex, keys: text })}
         />
         <TextField
           testID="shieldedIdentityCreateFromPool-denomination-input"

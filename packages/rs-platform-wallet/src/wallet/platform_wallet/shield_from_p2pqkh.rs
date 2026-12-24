@@ -131,6 +131,7 @@ impl PlatformWallet {
             PlatformWalletError::ShieldedBuildError(
                 "invalid Orchard payment address bytes".to_string(),
             )
+            .before_dispatch()
         })?;
         self.shield_from_account_with_p2pqkh_seed(
             coordinator,

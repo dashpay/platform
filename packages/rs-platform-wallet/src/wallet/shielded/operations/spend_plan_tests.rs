@@ -3,8 +3,15 @@ use super::*;
 use crate::{
     test_support::prelude::*, wallet::shielded::store::InMemoryShieldedStore, PaymentDelivery,
 };
+use dash_sdk::{
+    platform::{types::epoch::EpochQuery, LimitQuery},
+    query_types::ExtendedEpochInfos,
+};
+use dpp::block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo};
 use dpp::shielded::compute_minimum_shielded_fee;
 use grovedb_commitment_tree::ProvingKey;
+use std::sync::{OnceLock, Weak};
+use std::task::{Context, Poll, Waker};
 
 const NOTE: u64 = 100_000_000_000;
 const WALLET_ID: WalletId = [0x71; 32];
@@ -39,6 +46,9 @@ async fn should_refuse_an_unshield_to_an_address_type_its_version_lacks_before_s
             .build()
             .unwrap(),
     );
+    // The network accepts this type, but the SDK is pinned below activation.
+    sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .unwrap();
     let store = store_with(&[]).await;
     let keys = fixtures::orchard_keys(&[0x42; 32], 0);
     let error = unshield_with_plan(
@@ -56,13 +66,16 @@ async fn should_refuse_an_unshield_to_an_address_type_its_version_lacks_before_s
     )
     .await
     .unwrap_err();
-    assert_matches!(&error, PlatformWalletError::ShieldedBuildError(message)
-            if message.contains("protocol version 15 does not have"));
+    assert_matches!(&error, PlatformWalletError::RefusedBeforeDispatch { source }
+            if matches!(&**source, PlatformWalletError::ShieldedBuildError(message)
+                if message.contains("protocol version 15 does not have")));
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert_eq!(unspent(&store).await, 0);
 }
 
 async fn unshield_at(
     version: u32,
+    verified: Option<u32>,
     store: &Arc<RwLock<InMemoryShieldedStore>>,
     to_address: &PlatformAddress,
 ) -> PlatformWalletError {
@@ -72,8 +85,19 @@ async fn unshield_at(
             .build()
             .unwrap(),
     );
+    if let Some(network) = verified {
+        sdk.mock_verified_protocol_version(network).unwrap();
+    }
+    unshield_on(&sdk, store, to_address).await
+}
+
+async fn unshield_on(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &Arc<RwLock<InMemoryShieldedStore>>,
+    to_address: &PlatformAddress,
+) -> PlatformWalletError {
     unshield_with_plan(
-        &sdk,
+        sdk,
         store,
         &RecordedAnchorCache::new(),
         None,
@@ -89,6 +113,123 @@ async fn unshield_at(
     .unwrap_err()
 }
 
+async fn cold_sdk_on_network_at(network: u32) -> Arc<dash_sdk::Sdk> {
+    let mut sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_initial_version(PlatformVersion::get(14).unwrap())
+        .build()
+        .unwrap();
+    let epoch = ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
+        index: 0,
+        first_block_time: 0,
+        first_block_height: 0,
+        first_core_block_height: 0,
+        fee_multiplier_permille: 0,
+        protocol_version: network,
+    });
+    let mut mock = sdk.mock();
+    mock.set_response_protocol_version(network);
+    mock.expect_fetch::<ExtendedEpochInfo, _>(
+        LimitQuery {
+            query: EpochQuery::genesis(),
+            limit: Some(1),
+            start_info: None,
+        },
+        Some(epoch.clone()),
+    )
+    .await
+    .unwrap();
+    mock.expect_fetch_many::<_, ExtendedEpochInfo, _, ExtendedEpochInfos>(
+        LimitQuery {
+            query: EpochQuery::ascending_from(0),
+            limit: Some(2),
+            start_info: None,
+        },
+        Some(ExtendedEpochInfos::from_iter([(0, Some(epoch))])),
+    )
+    .await
+    .unwrap();
+    drop(mock);
+    Arc::new(sdk)
+}
+
+fn assert_inactive_unshield_address(
+    refused: &PlatformWalletError,
+    address: &PlatformAddress,
+    network: u32,
+) {
+    let PlatformWalletError::ShieldedBuildError(message) = refused.dispatched_source() else {
+        panic!("expected an inactive address refusal, got {refused:?}");
+    };
+    let expected =
+        check_unshield_output_address(address, PlatformVersion::get(network).unwrap()).unwrap_err();
+    assert_eq!(message, &expected.to_string());
+    assert!(message.contains(address.type_name()));
+    assert!(message.contains(&format!("protocol version {network} does not have")));
+    assert!(message.contains(&format!(
+        "protocol version {} or later",
+        address.initial_protocol_version()
+    )));
+}
+
+#[tokio::test]
+async fn should_refresh_a_cold_sdk_before_checking_an_unplanned_post_quantum_unshield() {
+    for address in [
+        PlatformAddress::P2pqkh([9; 32]),
+        PlatformAddress::P2pqsh([9; 32]),
+    ] {
+        let since = address.initial_protocol_version();
+        for network in [PlatformVersion::latest().protocol_version, since - 1] {
+            let sdk = cold_sdk_on_network_at(network).await;
+            assert_eq!(sdk.protocol_version_number(), 14);
+            // A real proved query advances the unpinned SDK. A mock version
+            // alone cannot do that, so let its epoch responses advance it.
+            let result = payout::unshield_version(&sdk, &address, None, || async {
+                assert_eq!(sdk.refresh_protocol_version().await?, network);
+                Ok(network)
+            })
+            .await;
+            assert_eq!(sdk.protocol_version_number(), network);
+            if network >= since {
+                assert_eq!(result.unwrap().protocol_version, network);
+            } else {
+                let refused = result.unwrap_err();
+                assert_inactive_unshield_address(&refused, &address, network);
+                assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn should_preserve_a_failed_unshield_version_lookup_before_reserving_any_notes() {
+    let store = store_with(&[note(0, 10 * NOTE)]).await;
+    let held = store.read().await;
+    for address in [
+        PlatformAddress::P2pkh([9; 20]),
+        PlatformAddress::P2sh([9; 20]),
+        PlatformAddress::P2pqkh([9; 32]),
+        PlatformAddress::P2pqsh([9; 32]),
+    ] {
+        let cold = Arc::new(
+            dash_sdk::SdkBuilder::new_mock()
+                .with_initial_version(PlatformVersion::get(14).unwrap())
+                .build()
+                .unwrap(),
+        );
+        let mut spend = Box::pin(unshield_on(&cold, &store, &address));
+        let Poll::Ready(refused) = spend.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+        else {
+            panic!("unshield to {address} waited for the store without a verified answer");
+        };
+        assert_matches!(
+            refused.dispatched_source(),
+            PlatformWalletError::Sdk(dash_sdk::Error::Config(_))
+        );
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(held.get_unspent_notes(ID).unwrap().len(), 1);
+    }
+}
+
 #[tokio::test]
 async fn should_refuse_an_unshield_to_a_deprecated_address_before_reserving_notes() {
     let latest = PlatformVersion::latest().protocol_version;
@@ -99,11 +240,125 @@ async fn should_refuse_an_unshield_to_a_deprecated_address_before_reserving_note
         // No note to select: a refusal made after the selection would name the missing funds.
         let store = store_with(&[]).await;
 
-        let refused = unshield_at(latest, &store, &address).await;
+        let refused = unshield_at(latest, None, &store, &address).await;
 
         assert_eq!(deprecated_address(&refused), Some(&address), "{refused:?}");
         assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     }
+}
+
+#[tokio::test]
+async fn should_refuse_an_unplanned_unshield_to_an_address_deprecated_by_either_version() {
+    let latest = PlatformVersion::latest().protocol_version;
+    let p2pkh = PlatformAddress::P2pkh([9; 20]);
+    let p2sh = PlatformAddress::P2sh([9; 20]);
+    for (pinned, network, address) in [
+        (15, latest, p2pkh),
+        (15, latest, p2sh),
+        (latest, 15, p2pkh),
+        (latest, 15, p2sh),
+    ] {
+        let store = store_with(&[note(0, 10 * NOTE)]).await;
+        // Holding the read lock exposes even a reservation that would later be released.
+        let held = store.read().await;
+        let mut spend = Box::pin(unshield_at(pinned, Some(network), &store, &address));
+        let Poll::Ready(refused) = spend.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+        else {
+            panic!("unshield to {address} waited for the store to reserve notes");
+        };
+
+        assert_eq!(deprecated_address(&refused), Some(&address), "{refused:?}");
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(held.get_unspent_notes(ID).unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn should_recheck_an_older_observation_before_crediting_a_classical_address() {
+    let build = PlatformVersion::get(15).unwrap();
+    for address in [
+        PlatformAddress::P2pkh([9; 20]),
+        PlatformAddress::P2sh([9; 20]),
+    ] {
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(build)
+            .build()
+            .unwrap();
+        sdk.mock_verified_protocol_version(build.protocol_version)
+            .unwrap();
+        payout::unshield_version(&sdk, &address, None, || sdk.network_protocol_version_now())
+            .await
+            .expect("a classical destination is still credited at version 15");
+        let refused = payout::unshield_version(&sdk, &address, None, || async {
+            sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)?;
+            sdk.network_protocol_version_now().await
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(deprecated_address(&refused), Some(&address), "{refused:?}");
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    }
+}
+
+#[tokio::test]
+async fn should_recheck_a_pre_activation_observation_before_a_post_quantum_unshield() {
+    let latest = PlatformVersion::latest();
+    let unconfirmed = sdk();
+    let store = store_with(&[]).await;
+    for address in [
+        PlatformAddress::P2pqkh([9; 32]),
+        PlatformAddress::P2pqsh([9; 32]),
+    ] {
+        let since = address.initial_protocol_version();
+        unconfirmed
+            .mock_verified_protocol_version(since - 1)
+            .unwrap();
+        let unavailable = payout::unshield_version(&unconfirmed, &address, None, || async {
+            Err(dash_sdk::Error::Config("no fresh answer".into()))
+        })
+        .await
+        .unwrap_err();
+        assert_matches!(
+            unavailable.dispatched_source(),
+            PlatformWalletError::Sdk(dash_sdk::Error::Config(_))
+        );
+        assert_eq!(unavailable.payment_delivery(), PaymentDelivery::NotSent);
+
+        let activated = sdk();
+        activated.mock_verified_protocol_version(since - 1).unwrap();
+        payout::unshield_version(&activated, &address, None, || async {
+            activated.mock_verified_protocol_version(since)?;
+            activated.network_protocol_version_now().await
+        })
+        .await
+        .expect("a new proof of activation supersedes the earlier observation");
+
+        let refused = unshield_at(latest.protocol_version, Some(since - 1), &store, &address).await;
+        assert_inactive_unshield_address(&refused, &address, since - 1);
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    }
+}
+
+#[tokio::test]
+async fn should_report_an_unsupported_version_learned_after_the_unshield_observation() {
+    let latest = PlatformVersion::latest();
+    let sdk = sdk();
+    let address = PlatformAddress::P2pqkh([9; 32]);
+    let observed = address.initial_protocol_version() - 1;
+    let unsupported = latest.protocol_version + 1;
+    sdk.mock_verified_protocol_version(observed).unwrap();
+
+    let refused = payout::unshield_version(&sdk, &address, None, || async {
+        sdk.mock_verified_protocol_version(unsupported)?;
+        sdk.network_protocol_version_now().await
+    })
+    .await
+    .unwrap_err();
+
+    assert_matches!(&refused, PlatformWalletError::NetworkProtocolVersionUnsupported {
+        network, ..
+    } if *network == unsupported);
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
 }
 
 #[tokio::test]
@@ -113,10 +368,11 @@ async fn should_let_an_unshield_past_the_address_check_to_a_type_its_version_cre
         (15, PlatformAddress::P2pkh([9; 20])),
         (15, PlatformAddress::P2sh([9; 20])),
         (latest, PlatformAddress::P2pqkh([9; 32])),
+        (latest, PlatformAddress::P2pqsh([9; 32])),
     ] {
         let store = store_with(&[]).await;
 
-        let error = unshield_at(version, &store, &address).await;
+        let error = unshield_at(version, Some(version), &store, &address).await;
 
         assert_matches!(
             &error,
@@ -694,7 +950,18 @@ impl VersionMovesDuringAnchorFetch {
         let store = Arc::new(RwLock::new(store));
 
         let start = PlatformVersion::get(start_version(kind)).unwrap();
-        let builder = dash_sdk::SdkBuilder::new_mock();
+        // A mock response advances the build version alone. Model a proved
+        // anchor response by advancing the unshield preflight's observation
+        // with it, without keeping the SDK alive through its observer.
+        let network = Arc::new(OnceLock::<Weak<dash_sdk::Sdk>>::new());
+        let observed = Arc::clone(&network);
+        let builder = dash_sdk::SdkBuilder::new_mock().with_protocol_version_observer(Arc::new(
+            move |version| {
+                if let Some(sdk) = observed.get().and_then(Weak::upgrade) {
+                    sdk.mock_verified_protocol_version(version).unwrap();
+                }
+            },
+        ));
         let mut sdk = if pinned {
             builder.with_version(start)
         } else {
@@ -709,6 +976,11 @@ impl VersionMovesDuringAnchorFetch {
             .await
             .unwrap();
         let sdk = Arc::new(sdk);
+        if matches!(kind, ShieldedSpendKind::Unshield) {
+            sdk.mock_verified_protocol_version(start.protocol_version)
+                .unwrap();
+            network.set(Arc::downgrade(&sdk)).unwrap();
+        }
         let plan = plan_spend(
             &sdk,
             &store,
@@ -891,7 +1163,9 @@ async fn should_refuse_a_spend_when_the_protocol_version_moved_during_the_anchor
                         "a moved version quotes no selection it did not make ({kind:?})"
                     )
                 }
-                (false, Err(PlatformWalletError::ShieldedBuildError(message))) => {
+                (false, Err(error @ PlatformWalletError::RefusedBeforeDispatch { source })) => {
+                    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+                    let message = source.to_string();
                     assert!(
                         message.contains(&start_version(kind).to_string())
                             && message

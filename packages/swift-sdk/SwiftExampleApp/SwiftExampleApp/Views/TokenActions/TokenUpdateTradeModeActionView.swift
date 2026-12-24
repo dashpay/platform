@@ -157,6 +157,7 @@ struct TokenUpdateTradeModeActionView: View {
         let gen = submitGeneration
         let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         let identityId = identity.identityId
+        let network = identity.network
         let contractId = token.contractId
         let change = TokenConfigChange.marketplaceTradeMode(newTradeMode)
         let note = publicNote.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -181,6 +182,7 @@ struct TokenUpdateTradeModeActionView: View {
                     if let reason = ContractDownloader.storeConfigUpdateOutcome(
                         outcome,
                         contractId: contractId,
+                        network: network,
                         modelContext: modelContext
                     ) {
                         self.refreshNotice = .init(

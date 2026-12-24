@@ -51,14 +51,15 @@ public struct DataContractParser {
                 existingContract.ownerId = ownerIdData
             }
 
-            // Contract configuration
-            if let canBeDeleted = contractData["canBeDeleted"] as? Bool {
+            // Contract configuration, which rs-dpp writes under `config`
+            let config = contractData["config"] as? [String: Any] ?? contractData
+            if let canBeDeleted = config["canBeDeleted"] as? Bool {
                 existingContract.canBeDeleted = canBeDeleted
             }
-            if let readonly = contractData["readonly"] as? Bool {
+            if let readonly = config["readonly"] as? Bool {
                 existingContract.readonly = readonly
             }
-            if let keepsHistory = contractData["keepsHistory"] as? Bool {
+            if let keepsHistory = config["keepsHistory"] as? Bool {
                 existingContract.keepsHistory = keepsHistory
             }
             if let schemaDefs = contractData["schemaDefs"] as? Int {
@@ -66,13 +67,13 @@ public struct DataContractParser {
             }
 
             // Document defaults
-            if let documentsKeepHistoryContractDefault = contractData["documentsKeepHistoryContractDefault"] as? Bool {
+            if let documentsKeepHistoryContractDefault = config["documentsKeepHistoryContractDefault"] as? Bool {
                 existingContract.documentsKeepHistoryContractDefault = documentsKeepHistoryContractDefault
             }
-            if let documentsMutableContractDefault = contractData["documentsMutableContractDefault"] as? Bool {
+            if let documentsMutableContractDefault = config["documentsMutableContractDefault"] as? Bool {
                 existingContract.documentsMutableContractDefault = documentsMutableContractDefault
             }
-            if let documentsCanBeDeletedContractDefault = contractData["documentsCanBeDeletedContractDefault"] as? Bool {
+            if let documentsCanBeDeletedContractDefault = config["documentsCanBeDeletedContractDefault"] as? Bool {
                 existingContract.documentsCanBeDeletedContractDefault = documentsCanBeDeletedContractDefault
             }
 
@@ -145,7 +146,6 @@ public struct DataContractParser {
                 continue
             }
 
-            // Extract token name (might be in different places)
             let tokenName = extractTokenName(from: tokenDict, position: position)
 
             // Extract base supply
@@ -748,13 +748,16 @@ public struct DataContractParser {
         return definitions[String(reference.dropFirst(prefix.count))] as? [String: Any]
     }
 
+    /// A token configuration has no name of its own: the token is called by
+    /// its English singular form, else its description, else its position.
     private static func extractTokenName(from tokenDict: [String: Any], position: Int) -> String {
-        // Try different possible locations for the name
-        if let name = tokenDict["name"] as? String { return name }
-        if let conventions = tokenDict["conventions"] as? [String: Any],
-           let name = conventions["name"] as? String { return name }
-        if let description = tokenDict["description"] as? String { return description }
-        return "Token \(position)"
+        let conventions = tokenDict["conventions"] as? [String: Any]
+        let localizations = conventions?["localizations"] as? [String: Any]
+        let english = localizations?["en"] as? [String: Any]
+        return english?["singularForm"] as? String
+            ?? english?["singular"] as? String
+            ?? tokenDict["description"] as? String
+            ?? "Token \(position)"
     }
 
     private static func extractTokenSupply(from tokenDict: [String: Any], key: String) -> String {
@@ -1136,9 +1139,7 @@ public struct DataContractParser {
             token.mainControlGroupPosition = mainControlGroup
         }
 
-        if let canModify = tokenDict["mainControlGroupCanBeModified"] as? String {
-            token.mainControlGroupCanBeModified = canModify
-        }
+        token.mainControlGroupCanBeModified = parseAuthorizedActionTakers(tokenDict["mainControlGroupCanBeModified"])
     }
 
     private static func parseChangeControlRule(_ ruleData: Any?) -> ChangeControlRules? {

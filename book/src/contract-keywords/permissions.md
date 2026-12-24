@@ -147,7 +147,7 @@ The rules are fixed when the type is created, but its properties are not: an upd
 | a top-level [`generatedFrom`](generated-from.md) property | whatever covers its params, since the writer does not choose its value |
 
 - **A `["*"]` rule widens by itself.** It covers every top-level property added later, so whoever holds it may write the new property though no rule changed. Give `["*"]` only to subjects you would trust with properties you have not thought of yet.
-- **An optional property may always be added**, but one no rule covers can never be written: a create or a replace setting it is refused (`DocumentActionNotPermittedError`, 40156). To be of use it needs a create or a replace rule that covers it.
+- **An optional property needs no permission to be added**, but one no rule covers can never be written. A create or a replace setting it is refused (`DocumentActionNotPermittedError`, 40156). The [rules for immutable properties](required-since.md#rules-at-registration) still apply if a required input forces a generated value to be present.
 - **A required property needs rules that cover it**, or the update is refused (`DataContractInvalidRequiredFieldsUpdateError`, 10276). A document stored before has to gain the property on its next replace ([requiredSince](required-since.md)): without this check a replace leaving the property out would break the schema, one setting it would be refused by the rules, and no later update could repair either.
 
 What a required addition needs, for each of the two actions:
@@ -165,11 +165,11 @@ An addition can also turn the `when` of a covering rule false for good, so a rul
 - for a required member, whether its object, or anything in it, is `present` or `absent`, or counted by `countPresent`. Reading the value of another member is fine;
 - for a required [`generatedFrom`](generated-from.md) property or member whose param is a new member of an object the type has, anything in that top-level object, since a write may then have to set what it could leave out.
 
-An action no rule grants is not judged, since the update takes nothing away: a locked type (`{}`) gains any property, and a type no rule replaces needs only its create rules to cover it. Nor is a create rule that already leaves out a required property. Documents stored before stay valid without the new one.
+The permission check skips an action no rule grants and a create rule that already leaves out a required property. A type with no replace rule needs only its create rules to cover an addition. Even a locked type (`{}`) must still meet the [update rules for `changeFields` and `immutable`](required-since.md#rules-at-registration).
 
 Who holds the covering rule is not judged, so give the `["*"]` replace rule to someone who will act.
 
-The fields the type's moderators change (`moderatorAbilities.changeFields`) are covered by no rule, and none of them can become required: the list is fixed, it names only optional properties, and in a type declaring one an object gains members only as optional.
+No rule covers the fields listed in [`moderatorAbilities.changeFields`](moderator-abilities.md#changefields). The list is fixed and names only optional properties. A type declaring it can gain only optional top-level properties and only optional members of existing objects. For example, the [`report` type](permissions-by-example.md) cannot gain a required property even though its create rule covers `["*"]` and it has no replace rule. A moderator changing the status must still satisfy the whole schema on an older report.
 
 For example, an `item` type with these rules:
 
@@ -189,7 +189,7 @@ can never gain a required `category`: no replace rule covers it, so the update i
 
 the update would be accepted. The contract owner sets `category` on each item stored before, and from then on the owner and the editors edit that item as they did.
 
-**If a type may ever need a new required property**, create it with a `["*"]` replace rule without a `when` for a subject you trust, and with `["*"]` in every create rule. A create rule may have a `when` to hold what a creator sets. Otherwise add the property as optional where a rule covers it, or add a new document type.
+**If a type may ever need a new required property**, leave out `moderatorAbilities.changeFields` when creating it. Give a subject you trust a `["*"]` replace rule without a `when`, and use `["*"]` in every create rule. A create rule may have a `when` to hold what a creator sets. Otherwise add the property as optional where a rule covers it, or add a new document type.
 
 ## `config.roles`
 

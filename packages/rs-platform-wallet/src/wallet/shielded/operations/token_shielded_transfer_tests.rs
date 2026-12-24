@@ -204,12 +204,26 @@ async fn assert_nothing_held(store: &Arc<RwLock<FileBackedShieldedStore>>, credi
 }
 
 #[tokio::test]
-async fn should_refuse_a_zero_token_transfer_before_any_request() {
+async fn should_refuse_a_zero_token_spend_as_not_sent_before_any_request() {
     let dir = tempfile::tempdir().unwrap();
     let sdk = Arc::new(SdkBuilder::new_mock().build().unwrap());
     let store = store_with(&dir, &[], &[]).await;
-    let err = transfer(&sdk, &store, 0).await.unwrap_err();
-    assert_matches!(err, PlatformWalletError::ShieldedBuildError(_));
+    for refused in [
+        transfer(&sdk, &store, 0).await,
+        unshield(&sdk, &store, 0).await,
+    ] {
+        let err = refused.unwrap_err();
+        assert_matches!(
+            err.dispatched_source(),
+            PlatformWalletError::ShieldedBuildError(message) if message == "amount must be > 0"
+        );
+        assert_eq!(
+            err.payment_delivery(),
+            crate::error::PaymentDelivery::NotSent
+        );
+        assert!(!err.is_retryable());
+    }
+    assert_nothing_held(&store, 0).await;
 }
 
 #[tokio::test]
@@ -341,6 +355,7 @@ async fn transfer_with_outcome(
         &mut reservation,
         &placeholder_transfer(),
         TOKEN_SHIELDED_TRANSFER_OPERATION,
+        None,
         None,
         || Ok(()),
         move || std::future::ready(outcome),

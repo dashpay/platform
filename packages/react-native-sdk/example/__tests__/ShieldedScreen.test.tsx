@@ -7,12 +7,15 @@
  */
 
 import { NATIVE_ERROR_CODE } from '@dashevo/react-native-sdk';
+import { Action } from '../src/components/Action';
 import {
+  appRoot,
   inputValue,
   open,
   output,
   press,
   renderApp,
+  settle,
   text,
   type,
   unmountApp,
@@ -145,6 +148,7 @@ test('a tip: the parsed amount and the reviewed recipient fill the send form, wh
   await press('parseShieldedTipAmount-button');
   expect(inputValue('sendShieldedTip-amount-input')).toBe('50000000000');
 
+  await type('sendShieldedTip-sourceAccount-input', '0');
   await type('reviewShieldedTip-username-input', 'alice');
   await press('reviewShieldedTip-button');
   expect(
@@ -152,12 +156,11 @@ test('a tip: the parsed amount and the reviewed recipient fill the send form, wh
   ).toStrictEqual(RECIPIENT);
 
   await type('sendShieldedTip-username-input', 'alice');
-  await type('sendShieldedTip-sourceAccount-input', '0');
   await press('sendShieldedTip-button');
 
   expect(nativeCalls()).toStrictEqual({
     parseShieldedTipAmount: [['m', '0.5']],
-    reviewShieldedTip: [['m', 'w', 'alice', null]],
+    reviewShieldedTip: [['m', 'w', { kind: 'account', account: 0 }, 'alice', null]],
     sendShieldedTip: [
       [
         'm',
@@ -185,11 +188,11 @@ test('a tip from an identity, with every optional field and edited values, reach
     unresolved: true,
   });
 
+  await press('sendShieldedTip-sourceKind-identity');
   await type('reviewShieldedTip-username-input', 'Alice.dash');
   await type('reviewShieldedTip-contactIdentityId-input', 'c');
   await press('reviewShieldedTip-button');
 
-  await press('sendShieldedTip-sourceKind-identity');
   await type('sendShieldedTip-sourceAccount-input', '5');
   await type('sendShieldedTip-username-input', '');
   await type('sendShieldedTip-expectedRecipient-input', 'not json');
@@ -204,7 +207,7 @@ test('a tip from an identity, with every optional field and edited values, reach
   await press('sendShieldedTip-button');
 
   expect(nativeCalls()).toStrictEqual({
-    reviewShieldedTip: [['m', 'w', 'Alice.dash', 'c']],
+    reviewShieldedTip: [['m', 'w', { kind: 'identity', identityId: 'i' }, 'Alice.dash', 'c']],
     sendShieldedTip: [
       [
         'm',
@@ -231,6 +234,44 @@ test('a tip from an identity, with every optional field and edited values, reach
       ],
     ],
   });
+});
+
+test('another payer drops the review, the recipient it filled and a review still running', async () => {
+  const review = {
+    recipient: RECIPIENT,
+    change: { kind: 'maybePaid', recipient: RECIPIENT },
+    unresolved: false,
+  };
+  nativeModule.reviewShieldedTip.mockResolvedValueOnce(review);
+  await type('sendShieldedTip-sourceAccount-input', '0');
+  await type('reviewShieldedTip-username-input', 'alice');
+  await press('reviewShieldedTip-button');
+  expect(inputValue('sendShieldedTip-expectedRecipient-input')).not.toBe('');
+
+  // The epoch moves with the payer, not with the next render: `Action.test`
+  // shows a call that settles in between is dropped.
+  const epoch = () =>
+    appRoot().find(
+      node => node.type === Action && node.props.call === 'reviewShieldedTip',
+    ).props.clearEpoch.current;
+  const before = epoch();
+  await type('sendShieldedTip-sourceAccount-input', '1');
+  expect(epoch()).toBe(before + 1);
+  expect(text('reviewShieldedTip-status')).toBe('idle');
+  expect(text('reviewShieldedTip-output')).toBe('');
+  expect(inputValue('sendShieldedTip-expectedRecipient-input')).toBe('');
+
+  let finish: (value: unknown) => void = () => {};
+  nativeModule.reviewShieldedTip.mockReturnValueOnce(
+    new Promise(resolve => {
+      finish = resolve;
+    }),
+  );
+  await press('reviewShieldedTip-button');
+  await press('sendShieldedTip-sourceKind-identity');
+  await settle(() => finish(review));
+  expect(text('reviewShieldedTip-output')).toBe('');
+  expect(inputValue('sendShieldedTip-expectedRecipient-input')).toBe('');
 });
 
 test('a maybeSent tip rejection shows every raw field', async () => {

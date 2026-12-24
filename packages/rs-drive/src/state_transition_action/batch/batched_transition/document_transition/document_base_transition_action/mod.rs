@@ -11,6 +11,7 @@ use dpp::balances::credits::TokenAmount;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 
 use dpp::data_contract::document_type::DocumentTypeRef;
+use dpp::data_contract::TokenContractPosition;
 use dpp::prelude::IdentityNonce;
 use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
 use dpp::tokens::token_amount_on_contract_token::DocumentActionTokenEffect;
@@ -112,6 +113,12 @@ impl DocumentBaseTransitionActionAccessorsV0 for DocumentBaseTransitionAction {
     fn shielded_token_payment(&self) -> Option<&DocumentShieldedTokenPayment> {
         match self {
             DocumentBaseTransitionAction::V0(v0) => v0.shielded_token_payment.as_deref(),
+        }
+    }
+
+    fn external_token_payment(&self) -> Option<(Identifier, TokenContractPosition)> {
+        match self {
+            DocumentBaseTransitionAction::V0(v0) => v0.external_token_payment.as_deref().copied(),
         }
     }
 

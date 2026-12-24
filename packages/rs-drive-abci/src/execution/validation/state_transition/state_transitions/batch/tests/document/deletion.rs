@@ -31,7 +31,8 @@ mod deletion_tests {
             // makes its billed reads larger (+2_360).
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+5_100 in fees).
-            1786460,
+            // One storage refund recipient balance read (+10_000).
+            1796460,
         )
         .await;
     }
@@ -710,7 +711,8 @@ mod deletion_tests {
             PlatformVersion::latest().protocol_version,
             // From protocol version 16 an identity signature also pays for hashing the
             // transition's signable bytes (+5_100 in fees).
-            2784540, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // One storage refund recipient balance read (+10_000).
+            2794540, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
         .await;
     }

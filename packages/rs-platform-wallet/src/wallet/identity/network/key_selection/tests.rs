@@ -1,5 +1,5 @@
-use super::super::signing_key::tests::{available, KeyFilter};
 use super::*;
+use crate::test_support::signing::{available, KeyFilter};
 use crate::wallet::identity::network::new_identity_keys;
 use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, test_support::prelude::*, util::now_ms};
 use dpp::{

@@ -54,6 +54,12 @@ impl StateTransitionFilter {
                     role: role_to_proto(*role) as i32,
                 })
             }
+            StateTransitionFilter::Identities { identity_ids, role } => {
+                state_transition_filter::Filter::Identities(proto::IdentityFilter {
+                    identity_ids: identity_ids.iter().map(Identifier::to_vec).collect(),
+                    role: role_to_proto(*role) as i32,
+                })
+            }
         };
         Ok(proto::StateTransitionFilter {
             filter: Some(filter),
@@ -82,6 +88,16 @@ impl StateTransitionFilter {
                             PlatformAddress::from_bytes(bytes)
                                 .map_err(|e| invalid(format!("invalid platform address: {e}")))
                         })
+                        .collect::<Result<_, _>>()?,
+                    role: role_from_proto(filter.role).map_err(invalid)?,
+                }
+            }
+            state_transition_filter::Filter::Identities(filter) => {
+                StateTransitionFilter::Identities {
+                    identity_ids: filter
+                        .identity_ids
+                        .iter()
+                        .map(|bytes| identifier(bytes).map_err(invalid))
                         .collect::<Result<_, _>>()?,
                     role: role_from_proto(filter.role).map_err(invalid)?,
                 }

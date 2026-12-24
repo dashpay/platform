@@ -21,6 +21,9 @@ interface StorageCountsDao {
     @Query("SELECT COUNT(*) FROM transaction_account_involvements")
     fun countTransactionAccountInvolvements(): Flow<Long>
 
+    @Query("SELECT COUNT(*) FROM transaction_accounting")
+    fun countTransactionAccounting(): Flow<Long>
+
     @Query("SELECT COUNT(*) FROM txos") fun countTxos(): Flow<Long>
 
     @Query("SELECT COUNT(*) FROM core_addresses") fun countCoreAddresses(): Flow<Long>

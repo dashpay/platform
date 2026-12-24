@@ -20,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 179;
+const VARIANT_COUNT: usize = 181;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -204,10 +204,14 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::KeyExchangeSigningTurnedOff { .. } => 176,
         E::InvitationVoucherTooSmall { .. } => 177,
         E::NewIdentityKeysRefused(_) => 178,
+        E::DocumentTypeClosedToNewDocuments { .. } => 179,
+        E::IdentityKeysUpdateRefused(_) => 180,
     }
 }
 
-fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
+/// One row at least for every variant, with the delivery class it has. The tests of the other
+/// per-variant answers (resume refusal, catch-up report) run over the same rows.
+pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
     use PaymentDelivery::{LockHeld, MaybeSent, NotSent};
     use PlatformWalletError as E;
 
@@ -258,6 +262,14 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             NotSent,
         ),
         (E::NewIdentityKeysRefused(s()), NotSent),
+        (E::IdentityKeysUpdateRefused(s()), NotSent),
+        (
+            E::DocumentTypeClosedToNewDocuments {
+                contract_id: id(),
+                document_type_name: s(),
+            },
+            NotSent,
+        ),
         (
             E::NewIdentityClassicalDashPayKeys {
                 key_ids: vec![4, 5],
@@ -1223,6 +1235,56 @@ fn should_report_a_refusal_proven_before_dispatch_as_not_sent() {
         dispatched.before_dispatch().payment_delivery(),
         PaymentDelivery::MaybeSent
     );
+}
+
+/// The errors whose retry answer comes from their data, in the shape that allows the retry.
+fn retryable_by_data() -> Vec<PlatformWalletError> {
+    use crate::changeset::PersistenceErrorKind as Kind;
+    use PlatformWalletError as E;
+
+    let transient =
+        || PersistenceError::backend_with_kind(Kind::Transient, std::io::Error::other("db"));
+    vec![
+        E::PersisterLoad(transient()),
+        E::PersisterStore(transient()),
+        E::AssetLockAbandonedBeforeSend {
+            out_point: out_point(),
+            reason: "row not durable".into(),
+            retryable: true,
+        },
+    ]
+}
+
+/// A retry is offered only where the payment never left the wallet: no variant, no data in one,
+/// and no payment-class wrapper around one makes a possibly sent or lock-holding failure
+/// retryable.
+#[test]
+fn should_never_allow_a_retry_unless_the_payment_was_not_sent() {
+    type Wrap = fn(PlatformWalletError) -> PlatformWalletError;
+    let wraps: [Wrap; 4] = [
+        |error| error,
+        PlatformWalletError::before_dispatch,
+        PlatformWalletError::after_dispatch,
+        PlatformWalletError::without_held_lock,
+    ];
+    let mut retryable = 0;
+    for wrap in wraps {
+        let errors = table()
+            .into_iter()
+            .map(|(error, _)| error)
+            .chain(retryable_by_data());
+        for error in errors.map(wrap) {
+            if error.is_retryable() {
+                retryable += 1;
+                assert_eq!(
+                    error.payment_delivery(),
+                    PaymentDelivery::NotSent,
+                    "{error:?}"
+                );
+            }
+        }
+    }
+    assert!(retryable > 0);
 }
 
 #[test]

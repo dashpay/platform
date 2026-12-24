@@ -1064,6 +1064,14 @@ impl ManagedIdentity {
         self.dashpay.sent_sweep_completed = true;
     }
 
+    /// [`Self::mark_sent_sweep_completed`] for downstream storage tests (via
+    /// `test-utils`) that seed contacts without running a DashPay sync, so
+    /// `reconcile_dashpay_rescan` stops deferring them as a sync would.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn mark_sent_sweep_completed_for_test(&mut self) {
+        self.mark_sent_sweep_completed();
+    }
+
     pub(crate) fn note_sent_request_core_height(
         &mut self,
         recipient: Identifier,

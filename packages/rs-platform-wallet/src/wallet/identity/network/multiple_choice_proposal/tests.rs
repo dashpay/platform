@@ -1,13 +1,11 @@
-use super::super::{
-    decision_proposal::tests::{
-        owner, proposals_contract, proposals_sdk, FixedSignatureSigner, STORED_NONCE,
-    },
-    signing_key::tests::{
-        assert_sent_once_with_the_next_key, available, identity, lock_checking_signer,
-        wallet_with_signing_keys_on, MismatchedStoredKeys,
-    },
+use super::super::decision_proposal::tests::{
+    owner, proposals_contract, proposals_sdk, FixedSignatureSigner, STORED_NONCE,
 };
 use super::*;
+use crate::test_support::signing::{
+    assert_sent_once_with_the_next_key, available, identity, lock_checking_signer,
+    wallet_with_signing_keys_on, MismatchedStoredKeys,
+};
 use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, test_support::prelude::*};
 use dash_sdk::{
     dapi_grpc::platform::v0::{GetContestedResourceVoteStateRequest, GetDocumentsRequest},

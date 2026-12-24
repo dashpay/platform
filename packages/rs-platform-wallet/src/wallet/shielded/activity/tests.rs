@@ -142,13 +142,101 @@ fn classifies_sent_when_outgoing_to_external_address() {
 }
 
 #[test]
+fn should_preserve_receipts_beside_recorded_and_reconstructed_sends() {
+    let own = addr(1);
+    let input = ScanDeriveInput {
+        notes: vec![
+            own_note(1, 11, 100, 7000, true),
+            own_note(2, 12, 100, 3000, false),
+            own_note_with_rho(3, 13, 100, 1900, [11; 32]),
+        ],
+        outgoing: vec![
+            outgoing(4, addr(2), 100, 5000, vec![]),
+            outgoing(3, own.clone(), 100, 1900, vec![]),
+        ],
+        own_addresses: vec![own],
+        received_memos: BTreeMap::new(),
+    };
+    let send_id = compute_activity_id(&[[3; 32], [4; 32]]);
+    let rows = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+    assert_eq!(rows.len(), 3);
+    let send = rows.iter().find(|row| row.id == send_id).unwrap();
+    assert_eq!(send.kind, ShieldedActivityKind::Sent);
+    assert_eq!((send.amount, send.fee), (5000, None));
+
+    let mut existing = BTreeMap::from([([3; 32], send_id), ([4; 32], send_id)]);
+    let derived = derive_activity_from_scan_data(&input, &existing);
+    assert_eq!(derived.confirmations, [(send_id, 100)]);
+    assert_eq!(derived.new_entries.len(), 2);
+    for receipt in &derived.new_entries {
+        let note = input
+            .notes
+            .iter()
+            .find(|note| receipt.note_cmxs == [note.cmx])
+            .expect("receipt note");
+        assert_eq!(receipt.kind, ShieldedActivityKind::Received);
+        assert_eq!(receipt.id, compute_activity_id(&[note.cmx]));
+        assert_eq!(receipt.amount, note.value);
+        assert!(rows.contains(receipt));
+        existing.insert(note.cmx, receipt.id);
+    }
+    assert!(derive_activity_from_scan_data(&input, &existing)
+        .new_entries
+        .is_empty());
+}
+
+#[test]
+fn should_exclude_padding_and_rho_linked_change_even_without_ovk_recovery() {
+    let input = ScanDeriveInput {
+        notes: vec![
+            own_note(1, 11, 100, 7000, true),
+            own_note(2, 12, 100, 0, false),
+            own_note_with_rho(3, 13, 100, 1900, [11; 32]),
+        ],
+        ..Default::default()
+    };
+    let rows = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+    assert_eq!(rows.len(), 2);
+    assert!(rows
+        .iter()
+        .any(|row| row.kind == ShieldedActivityKind::ShieldedSpend && row.amount == 5100));
+    assert!(rows
+        .iter()
+        .any(|row| row.kind == ShieldedActivityKind::Received && row.amount == 7000));
+}
+
+#[test]
+fn should_preserve_a_new_receipt_at_an_already_seen_height() {
+    let input = ScanDeriveInput {
+        notes: vec![
+            own_note(1, 11, 100, 7000, false),
+            own_note(2, 12, 100, 3000, false),
+        ],
+        ..Default::default()
+    };
+    let first = compute_activity_id(&[[1; 32]]);
+    let derived = derive_activity_from_scan_data(&input, &BTreeMap::from([([1; 32], first)]));
+    assert_eq!(derived.confirmations, [(first, 100)]);
+    assert_eq!(derived.new_entries.len(), 1);
+    assert_eq!(derived.new_entries[0].amount, 3000);
+    assert_eq!(derived.new_entries[0].id, compute_activity_id(&[[2; 32]]));
+    let existing = BTreeMap::from([([1; 32], first), ([2; 32], first)]);
+    let both = derive_activity_from_scan_data(&input, &existing);
+    assert!(both.new_entries.is_empty());
+    assert_eq!(both.confirmations, [(first, 100), (first, 100)]);
+}
+
+#[test]
 fn sent_with_own_change_in_same_cluster_excludes_change_from_amount() {
     // A send that also produced an own change note at the same height:
     // the change receipt must NOT inflate the amount, and the cluster
     // classifies as Sent (not Received).
     let input = ScanDeriveInput {
         notes: vec![own_note(0x40, 0x41, 300, 9_999, false)], // change
-        outgoing: vec![outgoing(0x42, addr(0xEE), 300, 600, vec![])], // payment
+        outgoing: vec![
+            outgoing(0x42, addr(0xEE), 300, 600, vec![]),
+            outgoing(0x40, addr(0x01), 300, 9_999, vec![]),
+        ],
         own_addresses: vec![addr(0x01)],
         ..Default::default()
     };
@@ -456,7 +544,34 @@ fn rho_linked_change_classifies_as_spend_with_exact_amount() {
 }
 
 #[test]
-fn rho_linked_external_send_recovers_exact_fee() {
+fn should_not_count_an_unshield_in_the_same_batch_as_a_send_fee() {
+    let own = addr(1);
+    let input = ScanDeriveInput {
+        notes: vec![
+            own_note(1, 11, 10, 7_000, true),
+            own_note(2, 12, 10, 20_000, true),
+            own_note_with_rho(3, 13, 20, 1_900, [11; 32]),
+            own_note_with_rho(4, 14, 20, 4_900, [12; 32]),
+        ],
+        outgoing: vec![
+            outgoing(5, addr(2), 20, 5_000, vec![]),
+            outgoing(3, own.clone(), 20, 1_900, vec![]),
+            outgoing(4, own.clone(), 20, 4_900, vec![]),
+        ],
+        own_addresses: vec![own],
+        received_memos: BTreeMap::new(),
+    };
+    let rows = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+    let sent = rows
+        .iter()
+        .find(|row| row.kind == ShieldedActivityKind::Sent)
+        .unwrap();
+    assert_eq!(sent.amount, 5_000);
+    assert_eq!(sent.fee, None);
+}
+
+#[test]
+fn should_recover_the_spent_note_but_not_assume_a_payment_fee_from_rho() {
     let own = addr(0xAA);
     let foreign = addr(0xBB);
     let spent = own_note(1, 7, 10, 50_000_000_000, true);
@@ -476,7 +591,8 @@ fn rho_linked_external_send_recovers_exact_fee() {
         .find(|e| e.kind == ShieldedActivityKind::Sent)
         .unwrap();
     assert_eq!(sent.amount, 10_000_000_000);
-    assert_eq!(sent.fee, Some(100_000_000));
+    assert_eq!(sent.spent_nullifiers, [[7; 32]]);
+    assert_eq!(sent.fee, None);
     assert_eq!(sent.counterparty.as_deref(), Some(foreign.as_slice()));
 }
 
@@ -569,18 +685,50 @@ fn should_give_a_receipt_the_memo_its_note_carries() {
 
 #[test]
 fn should_give_a_receipt_of_several_notes_the_memo_of_the_first_in_tree_order() {
+    let own = addr(1);
     let first = text_memo("first");
     let input = ScanDeriveInput {
         notes: vec![noted(0x71, 9, 80), noted(0x72, 3, 80), noted(0x73, 1, 80)],
+        outgoing: [0x71, 0x72, 0x73]
+            .into_iter()
+            .map(|cmx| outgoing(cmx, own.clone(), 80, 1_000, vec![]))
+            .collect(),
+        own_addresses: vec![own],
         received_memos: BTreeMap::from([
             ([0x71; 32], text_memo("later")),
             ([0x72; 32], first.clone()),
         ]),
-        ..Default::default()
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     assert_eq!(d.len(), 1);
+    assert_eq!(d[0].kind, ShieldedActivityKind::Received);
     assert_eq!(d[0].memo, Some(first));
+}
+
+#[test]
+fn should_give_each_receipt_at_one_height_the_memo_of_its_own_note() {
+    let input = ScanDeriveInput {
+        notes: vec![noted(0x71, 9, 80), noted(0x72, 3, 80), noted(0x73, 1, 80)],
+        received_memos: BTreeMap::from([
+            ([0x71; 32], text_memo("later")),
+            ([0x72; 32], text_memo("first")),
+        ]),
+        ..Default::default()
+    };
+    let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+    let memos: BTreeMap<_, _> = d
+        .iter()
+        .map(|row| (row.note_cmxs[0][0], row.memo.clone()))
+        .collect();
+    assert_eq!(d.len(), 3);
+    assert_eq!(
+        memos,
+        BTreeMap::from([
+            (0x71, Some(text_memo("later"))),
+            (0x72, Some(text_memo("first"))),
+            (0x73, None),
+        ])
+    );
 }
 
 #[test]

@@ -46,37 +46,47 @@ impl<C> Platform<C> {
             "contract_group_id"
         ));
 
-        let response = if prove {
-            let proof = check_validation_result_with_data!(self.drive.prove_contract_group_info(
-                contract_group_id,
-                None,
-                platform_version
-            ));
+        let response =
+            if prove {
+                let proof = check_validation_result_with_data!(self
+                    .drive
+                    .prove_contract_group_info(contract_group_id, None, platform_version));
 
-            GetContractGroupInfoResponseV0 {
-                result: Some(get_contract_group_info_response_v0::Result::Proof(
-                    self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)
+                GetContractGroupInfoResponseV0 {
+                    result: Some(get_contract_group_info_response_v0::Result::Proof(
+                        self.response_proof(
+                            platform_state,
+                            proof,
+                            GroveDBToUse::Current,
+                            platform_version,
+                        )
                         .map(|(_, proof)| proof)?,
-                )),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
-            }
-        } else {
-            let result = check_validation_result_with_data!(self.drive.fetch_contract_group_info(
-                contract_group_id,
-                None,
-                platform_version
-            ))
-            .map(|info| {
-                get_contract_group_info_response_v0::Result::ContractGroupInfo(
-                    contract_group_info_to_proto(&info),
-                )
-            });
+                    )),
+                    metadata: Some(self.response_metadata(
+                        platform_state,
+                        CheckpointUsed::Current,
+                        platform_version,
+                    )?),
+                }
+            } else {
+                let result = check_validation_result_with_data!(self
+                    .drive
+                    .fetch_contract_group_info(contract_group_id, None, platform_version))
+                .map(|info| {
+                    get_contract_group_info_response_v0::Result::ContractGroupInfo(
+                        contract_group_info_to_proto(&info),
+                    )
+                });
 
-            GetContractGroupInfoResponseV0 {
-                result,
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
-            }
-        };
+                GetContractGroupInfoResponseV0 {
+                    result,
+                    metadata: Some(self.response_metadata(
+                        platform_state,
+                        CheckpointUsed::Current,
+                        platform_version,
+                    )?),
+                }
+            };
 
         Ok(QueryValidationResult::new_with_data(response))
     }

@@ -17,7 +17,8 @@ import SwiftDashSDK
 @MainActor
 final class AddressFundFromAssetLockCoordinator: ObservableObject {
     /// Composite key — needs `Hashable` so the map can index by it.
-    /// `walletId` is 32 raw bytes; `recipientHash` is 20 raw bytes;
+    /// `walletId` is 32 raw bytes; `recipientHash` is 20 raw bytes
+    /// (P2PKH) or 32 (P2PQKH);
     /// `platformAccountIndex` is the DIP-17 account that owns the
     /// recipient address.
     struct SlotKey: Hashable {
@@ -100,7 +101,7 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
         recipientHash: Data,
         recipientType: UInt8,
         resuming: AssetLockBuiltOutPoint? = nil,
-        body: @escaping () async throws -> UInt64
+        body: @escaping () async throws -> UInt64?
     ) -> AddressFundFromAssetLockController {
         let key = SlotKey(
             walletId: walletId,

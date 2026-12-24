@@ -27,6 +27,7 @@ import { Button, ChoiceField, Section, TextField } from '../../components/fields
 import { jsonArg, requiredNumberArg } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
+import { StartSpv } from '../sync/StartSpv';
 import { Link } from './rows';
 import { RegistrationsList } from './RegistrationsList';
 import {
@@ -156,6 +157,8 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
           }}
         />
       </Section>
+
+      <StartSpv name="identity-create" managerId={managerId} />
 
       <Action
         call="registerIdentityWithFunding"

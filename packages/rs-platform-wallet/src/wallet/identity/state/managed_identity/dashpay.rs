@@ -35,6 +35,10 @@ pub(crate) struct PendingPrivateReply {
 /// outcome no proof settled yet ([`DashPayState::public_contact_request_unconfirmed`]): the signed
 /// transition, which a retry broadcasts again, and what recording the request takes once it is
 /// proved on Platform. Only the attempt that held it settles it.
+///
+/// Held in memory only: a restart, or removing the wallet, drops it. After a restart nothing holds
+/// back a private request to the pair while this one may still execute and publish it. One that
+/// never lands and whose nonce is never used holds the pair, and the sender's removal, until then.
 #[derive(Debug, Clone)]
 pub(crate) struct UnconfirmedPublicRequest {
     pub(crate) attempt: u64,

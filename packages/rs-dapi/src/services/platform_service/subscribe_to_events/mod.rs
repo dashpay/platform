@@ -74,7 +74,8 @@ impl PlatformServiceImpl {
                 contracts.insert(data_contract_id, Arc::new(contract));
             }
         }
-        // Without document filters no contract is read, and address filters are not versioned.
+        // Without document filters no contract is read. Only document filters are versioned:
+        // address and identity filters read nothing that depends on the platform version.
         let platform_version = platform_version.unwrap_or_else(PlatformVersion::latest);
         let filters =
             ResolvedFilters::resolve(filters, |id| contracts.get(id).cloned(), platform_version)

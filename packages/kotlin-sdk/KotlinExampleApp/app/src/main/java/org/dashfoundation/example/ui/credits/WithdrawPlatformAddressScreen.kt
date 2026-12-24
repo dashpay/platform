@@ -41,11 +41,13 @@ import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.WithdrawalFees
 import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
-import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.DashAddress
+import org.dashfoundation.example.util.DashAddressType
 import org.dashfoundation.example.util.formatCredits
 import org.dashfoundation.example.util.hexToBytes
 
@@ -54,7 +56,7 @@ import org.dashfoundation.example.util.hexToBytes
  * L1 address — port of `WithdrawPlatformAddressView.swift` (ADDR-04). Drives
  * [ManagedPlatformWallet.withdrawCredits] with the wallet's platform-address
  * signer. Full-account-balance AUTO withdrawal (no amount field); the Core
- * address is network-checked Rust-side.
+ * address is checked with Rust's `Address.validate` for the active network.
  *
  * Submit is gated on a [ManagedPlatformWallet.preflightWithdrawal] whose
  * `canWithdraw` flag is authoritative — the preflight re-reads on-chain
@@ -68,6 +70,7 @@ import org.dashfoundation.example.util.hexToBytes
 fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostController) {
     val walletId = remember(walletIdHex) { walletIdHex.hexToBytes() }
     val container = LocalAppContainer.current
+    val network by LocalAppState.current.currentNetwork.collectAsStateWithLifecycle()
     val manager by container.walletManagerStore.activeManager.collectAsStateWithLifecycle()
     val wallet = rememberManagedWalletFor(walletId)
     val scope = rememberCoroutineScope()
@@ -123,9 +126,10 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
     }
 
     val trimmedAddr = toAddress.trim()
-    // Light L1 validation (base58check payload = 25 bytes); the network-aware
-    // check runs Rust-side inside the FFI.
-    val addressLooksValid = trimmedAddr.isNotEmpty() && Base58.decode(trimmedAddr)?.size == 25
+    // Rust checks the checksum and the network (← Address.validate).
+    val addressLooksValid = remember(trimmedAddr, network) {
+        DashAddress.parse(trimmedAddr, network) is DashAddressType.Core
+    }
     val canSubmit = wallet != null && manager != null && sourceAccountIndex != null &&
         addressLooksValid && preflight?.canWithdraw == true
 

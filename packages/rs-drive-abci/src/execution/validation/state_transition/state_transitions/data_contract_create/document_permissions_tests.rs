@@ -3,6 +3,8 @@
 //! version and are refused at protocol version 15, which admits neither `permissions` nor
 //! `config.roles`.
 
+mod find_by_index;
+
 use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::{
     assert_paid_contract_structure_error, assert_paid_contract_structure_error_in_block,
     assert_refused_unpaid_as_not_active, check_and_process, resign_with_contract, Outcome,
@@ -50,7 +52,7 @@ use dpp::state_transition::data_contract_update_transition::methods::DataContrac
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
 use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::document_permissions::{
-    as_operand, club, dpns_like, forum, grants, marketplace, versioned_role,
+    as_operand, club, grants, role_classification_at_step_bound, versioned_role, worked_examples,
 };
 use platform_version::version::PlatformVersion;
 use platform_version::DefaultForPlatformVersion;
@@ -69,6 +71,7 @@ fn owner_at(protocol_version: u32) -> Owner {
     let mut platform = TestPlatformBuilder::new()
         .with_initial_protocol_version(protocol_version)
         .build_with_mock_rpc()
+        .with_no_core_masternodes()
         .set_genesis_state();
     let (identity, signer, key) = setup_identity(&mut platform, 6431, dash_to_credits!(10.0));
     Owner {
@@ -94,9 +97,18 @@ async fn create_transition(
     contract: DataContract,
     built_at: &PlatformVersion,
 ) -> (StateTransition, Identifier) {
+    create_at_nonce(owner, contract, 1, built_at).await
+}
+
+async fn create_at_nonce(
+    owner: &Owner,
+    contract: DataContract,
+    nonce: u64,
+    built_at: &PlatformVersion,
+) -> (StateTransition, Identifier) {
     let state_transition = DataContractCreateTransition::new_from_data_contract(
         contract,
-        1,
+        nonce,
         &owner.identity.clone().into_partial_identity_info(),
         owner.key.id(),
         &owner.signer,
@@ -236,21 +248,9 @@ fn assert_executed(outcome: &Outcome, what: &str) {
     );
 }
 
-/// The worked examples of the forum, the public grants, the collectible marketplace, the
-/// DPNS-like registry and the club.
-fn examples() -> [(&'static str, Value); 5] {
-    [
-        ("forum", forum()),
-        ("grants", grants()),
-        ("marketplace", marketplace()),
-        ("dpns", dpns_like()),
-        ("club", club()),
-    ]
-}
-
 #[tokio::test]
 async fn should_register_the_worked_examples_with_their_permissions() {
-    for (name, example) in examples() {
+    for (name, example) in worked_examples() {
         let owner = owner_at(PlatformVersion::latest().protocol_version);
         let contract = parsed(&example);
         let (state_transition, id) =
@@ -289,7 +289,7 @@ async fn should_register_the_worked_examples_with_their_permissions() {
 #[tokio::test]
 async fn should_refuse_the_worked_examples_at_protocol_version_15() {
     let protocol_version_15 = PlatformVersion::get(15).expect("protocol version 15");
-    for (name, example) in examples() {
+    for (name, example) in worked_examples() {
         let owner = owner_at(protocol_version_15.protocol_version);
         let built_at_15 = DataContractCreateTransition::new_from_data_contract(
             parsed(&example),
@@ -444,6 +444,245 @@ async fn should_update_a_contract_only_keeping_its_permissions() {
     assert_executed(&outcome, "the update adding a type with permissions");
 }
 
+/// The contract whose role classification takes every step the bound allows is within every
+/// limit of a contract create: it registers through `check_tx` and the block.
+#[tokio::test]
+async fn should_register_a_contract_whose_role_classification_reaches_the_step_bound() {
+    let platform_version = PlatformVersion::latest();
+    let owner = owner_at(platform_version.protocol_version);
+    let (state_transition, _) = create_transition(
+        &owner,
+        parsed(&role_classification_at_step_bound()),
+        platform_version,
+    )
+    .await;
+    let outcome = process_create(&owner, bytes_of(&state_transition), platform_version);
+    assert_executed(&outcome, "the contract at the step bound");
+}
+
+/// The updates one worked example is sent, and what each of its types with permissions takes.
+struct ExampleUpdates {
+    example: &'static str,
+    /// The type the next version gives an optional property.
+    extended: &'static str,
+    /// The type the next version adds a second one of, under the name `sequel`.
+    copied: &'static str,
+    /// Types whose rules leave a new required property uncovered or whose moderators
+    /// change fields and cannot supply it on older documents.
+    refusing: &'static [&'static str],
+    /// Types that can gain a required property.
+    covering: &'static [&'static str],
+}
+
+const EXAMPLE_UPDATES: [ExampleUpdates; 8] = [
+    ExampleUpdates {
+        example: "forum",
+        extended: "posts",
+        copied: "posts",
+        // The report's create rule covers every field, but moderators change status and resolution.
+        refusing: &["members", "posts", "report"],
+        covering: &[],
+    },
+    ExampleUpdates {
+        example: "grants",
+        extended: "award",
+        copied: "award",
+        refusing: &["award"],
+        covering: &["boardMember"],
+    },
+    ExampleUpdates {
+        example: "marketplace",
+        extended: "item",
+        copied: "item",
+        refusing: &["item"],
+        covering: &["curators"],
+    },
+    ExampleUpdates {
+        example: "tasks",
+        extended: "task",
+        copied: "task",
+        refusing: &["task"],
+        covering: &["membership"],
+    },
+    // The editors' rule of `page` names `text`, but the author's `["*"]` covers what is added
+    ExampleUpdates {
+        example: "wiki",
+        extended: "page",
+        copied: "page",
+        refusing: &[],
+        covering: &["editor", "page"],
+    },
+    ExampleUpdates {
+        example: "club",
+        extended: "member",
+        copied: "event",
+        refusing: &["member"],
+        covering: &["admin", "event"],
+    },
+    ExampleUpdates {
+        example: "forge",
+        extended: "issue",
+        copied: "issue",
+        refusing: &["issue"],
+        covering: &["maintainer", "repository"],
+    },
+    ExampleUpdates {
+        example: "dpns",
+        extended: "preorder",
+        copied: "preorder",
+        refusing: &[],
+        covering: &["domain", "preorder"],
+    },
+];
+
+/// Gives the type `type_name` of `contract` the string property `property`, after its last one,
+/// required from the version `required_since` on where one is given.
+fn add_property(
+    contract: &mut Value,
+    type_name: &str,
+    property: &str,
+    required_since: Option<u32>,
+) {
+    let schema = &mut contract["documentSchemas"][type_name];
+    let position = schema["properties"]
+        .as_object()
+        .expect("the type has properties")
+        .values()
+        .filter_map(|property| property["position"].as_u64())
+        .max()
+        .map_or(0, |last| last + 1);
+    let mut added = json!({ "type": "string", "maxLength": 63, "position": position });
+    if let Some(version) = required_since {
+        added["requiredSince"] = json!(version);
+        schema["required"]
+            .as_array_mut()
+            .expect("the type requires properties")
+            .push(json!(property));
+    }
+    schema["properties"][property] = added;
+}
+
+/// The contract registered as `id` by `owner`, at the version `contract` describes.
+fn next_version(owner: &Owner, id: Identifier, contract: &Value) -> DataContract {
+    let mut next = parsed(contract);
+    next.set_id(id);
+    next.set_owner_id(owner.identity.id());
+    next
+}
+
+/// The version and document type names of the contract `id` as it is stored.
+fn stored_version_and_types(owner: &Owner, id: Identifier) -> (u32, Vec<String>) {
+    let fetched = owner
+        .platform
+        .drive
+        .get_contract_with_fetch_info(id.to_buffer(), true, None, PlatformVersion::latest())
+        .expect("the contract is read")
+        .expect("the contract is stored");
+    (
+        fetched.contract.version(),
+        fetched.contract.document_types().keys().cloned().collect(),
+    )
+}
+
+/// Each worked example registers and is then updated as a contract is in use: a type gains an
+/// optional property and a type naming the same roles is added. A required property is refused,
+/// paid, on a type whose rules leave it uncovered or whose moderators change fields, and
+/// taken by every other type with permissions.
+#[tokio::test]
+async fn should_update_every_worked_example() {
+    for (name, example) in worked_examples() {
+        let update = EXAMPLE_UPDATES
+            .iter()
+            .find(|update| update.example == name)
+            .unwrap_or_else(|| panic!("{name}: every worked example needs its updates"));
+
+        // Every type with permissions is expected either to refuse or to take the property
+        let mut expected: Vec<&str> = [update.refusing, update.covering].concat();
+        expected.sort_unstable();
+        let with_permissions: Vec<String> = parsed(&example)
+            .document_types()
+            .iter()
+            .filter(|(_, document_type)| document_type.as_ref().permissions().is_some())
+            .map(|(type_name, _)| type_name.clone())
+            .collect();
+        assert_eq!(with_permissions, expected, "{name}");
+
+        let owner = owner_at(PlatformVersion::latest().protocol_version);
+        let (state_transition, id) =
+            create_transition(&owner, parsed(&example), PlatformVersion::latest()).await;
+        assert_executed(
+            &process_create(
+                &owner,
+                bytes_of(&state_transition),
+                PlatformVersion::latest(),
+            ),
+            name,
+        );
+        // Each update spends the next identity contract nonce, a refused one too
+        let mut nonces = 2u64..;
+
+        for type_name in update.refusing {
+            let mut requiring = example.clone();
+            requiring["version"] = json!(2);
+            add_property(&mut requiring, type_name, "category", Some(2));
+            let outcome = process_update(
+                &owner,
+                next_version(&owner, id, &requiring),
+                nonces.next().expect("a nonce"),
+            )
+            .await;
+            match &outcome.block {
+                StateTransitionExecutionResult::PaidConsensusError { error, .. } => {
+                    assert_eq!(error.code(), 10276, "{name}: {type_name}: {error}");
+                    assert!(
+                        error
+                            .to_string()
+                            .contains("new required field 'category' can not be added"),
+                        "{name}: {type_name}: {error}"
+                    );
+                }
+                result => panic!("{name}: {type_name}: expected a paid refusal, got {result:?}"),
+            }
+            assert_eq!(stored_version_and_types(&owner, id).0, 1, "{name}");
+        }
+
+        let mut extended = example.clone();
+        extended["version"] = json!(2);
+        add_property(&mut extended, update.extended, "note", None);
+        extended["documentSchemas"]["sequel"] = example["documentSchemas"][update.copied].clone();
+        let outcome = process_update(
+            &owner,
+            next_version(&owner, id, &extended),
+            nonces.next().expect("a nonce"),
+        )
+        .await;
+        assert_executed(&outcome, &format!("{name}: the next version"));
+        let (version, types) = stored_version_and_types(&owner, id);
+        assert_eq!(version, 2, "{name}");
+        assert!(
+            types.iter().any(|type_name| type_name == "sequel"),
+            "{name}"
+        );
+
+        if update.covering.is_empty() {
+            continue;
+        }
+        let mut requiring = extended;
+        requiring["version"] = json!(3);
+        for type_name in update.covering {
+            add_property(&mut requiring, type_name, "category", Some(3));
+        }
+        let outcome = process_update(
+            &owner,
+            next_version(&owner, id, &requiring),
+            nonces.next().expect("a nonce"),
+        )
+        .await;
+        assert_executed(&outcome, &format!("{name}: the required properties"));
+        assert_eq!(stored_version_and_types(&owner, id).0, 3, "{name}");
+    }
+}
+
 /// The club whose `event`, a type with permissions, declares a property named `$updatedAt`, as
 /// a transition carries it: a client refuses to build it.
 fn club_declaring_a_system_name(version: u32) -> DataContract {
@@ -521,22 +760,7 @@ async fn create_transition_with_nonce(
     contract: DataContract,
     nonce: u64,
 ) -> (StateTransition, Identifier) {
-    let state_transition = DataContractCreateTransition::new_from_data_contract(
-        contract,
-        nonce,
-        &owner.identity.clone().into_partial_identity_info(),
-        owner.key.id(),
-        &owner.signer,
-        PlatformVersion::latest(),
-        None,
-    )
-    .await
-    .expect("the create transition is built");
-    let StateTransition::DataContractCreate(create) = &state_transition else {
-        panic!("expected a contract create transition");
-    };
-    let id = create.data_contract().id();
-    (state_transition, id)
+    create_at_nonce(owner, contract, nonce, PlatformVersion::latest()).await
 }
 
 /// Another contract the club's roles may name: profiles one per owner, badges whose holder may

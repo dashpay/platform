@@ -60,7 +60,7 @@ sequenceDiagram
 ## Filters
 
 A subscription carries 1 to 16 filters. A transition is delivered when it matches **any** of
-them, and every constraint inside one filter must hold. A filter is one of two kinds.
+them, and every constraint inside one filter must hold. A filter is one of three kinds.
 
 **Documents** match document transitions, inside batch transitions, on one data contract:
 
@@ -91,6 +91,25 @@ address it names as an output or change output). A recipient is credited what ex
 leaves for it, which can be nothing: a shield from an asset lock names where its surplus goes
 and may leave none.
 
+**Identities** match transitions that one of up to 64 identities is part of, on one side, with
+the same roles as addresses. Each side is a closed list:
+
+| Role | Matches | Transitions |
+|---|---|---|
+| `sender` | The identity that signed the transition | `Batch` (every document and token action), `DataContractCreate`, `DataContractUpdate`, `ContractUserModeration`, `ContractFeeClaim`, `IdentityCreditWithdrawal`, `IdentityUpdate`, `IdentityKeyLimitsUpdate`, `IdentityCreditTransfer`, `IdentityCreditTransferToAddresses`, `ShieldFromIdentity`, `MasternodeVote` (the voter identity) |
+| `recipient` | The identity the transition credits | `IdentityCreditTransfer` (its `recipient_id`), `IdentityTopUp`, `IdentityTopUpFromAddresses` and `IdentityTopUpFromShieldedPool` (their `identity_id`) |
+| `any` (the default) | Either side | Both lists |
+
+With `any`, a wallet hears that one of its identities did something on another device, or was
+sent credits. It does not hear of everything that changes an identity:
+[What matching can see](#what-matching-can-see) lists what stays unseen.
+
+[`subscribeToEvents`](https://github.com/dashpay/platform/blob/v5.2-dev/packages/dapi/doc/endpoints/streams/subscribeToEvents.md)
+says which credited amounts can be computed from the transition, and how: all but an
+asset-lock top-up's, which carries neither its fee nor what is left of the lock. So far only the
+Rust SDK builds this filter. The other SDKs refuse it, and adding it to them is tracked in
+[#7429](https://github.com/dashpay/platform/issues/7429).
+
 A node checks the filters once, against the contracts it holds when the subscription starts,
 and refuses a malformed one, or one whose answer a transition cannot show, with
 `INVALID_ARGUMENT`, and an unknown contract with `NOT_FOUND`. A filter is bound to the
@@ -112,6 +131,15 @@ asked:
   balance of an address it names: the fee taken from an address input, or the address
   credited when an identity cannot be created from the shielded pool. A wallet learns of
   those from `getRecentAddressBalanceChanges` or a proved balance read, not from the stream.
+  A failed transition can also cost the identity that signed it a fee, which only a proved
+  read of its balance shows.
+- **Identities a transition does not sign for or credit by name.** An identity filter does not
+  report the creation of an identity or its starting balance, moderator-pot payouts, storage
+  refunds, sale proceeds paid to a seller or contract owner, or what a gas sponsor (the
+  contract owner who pays the gas of someone else's batch) pays. Nor does it report who paid
+  for a top-up, or an identity that someone else's transition names without crediting it, such
+  as the recipient of a document or of tokens. On a contract the client knows, a document
+  filter with `ownerIds` covers the documents.
 
 ## The stream
 
@@ -182,8 +210,8 @@ its node skips. The SDK tries to put each source on a node of its own, but it dr
 its rotation of nodes, so with few live nodes, sources share one.
 
 **Privacy.** Each stream sends its node the whole list of filters, so every node read from
-learns what the client watches together: which contract and identity, or which addresses
-belong to one wallet.
+learns what the client watches together: which contract and identity, or which addresses and
+identities belong to one wallet.
 
 A transition the quorum signed that the SDK cannot decode ends the subscription: no node can
 send one this SDK reads, so the SDK must be upgraded.

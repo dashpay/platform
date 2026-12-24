@@ -44,6 +44,7 @@ import type {
   ShieldedBalanceUpdate,
   ShieldedIdentityBalance,
   ShieldedTipReview,
+  ShieldedTipSource,
   ShieldedTransferArgs,
   ShieldFromIdentityArgs,
   ShieldFromPlatformAddressArgs,
@@ -464,13 +465,16 @@ export function parseShieldedTipAmount(managerId: ManagerId, text: string): Prom
 /**
  * Resolves `username` with proof for the user to confirm a shielded tip:
  * whom it pays, how that compares with the recipient last confirmed for the
- * name, and whether an earlier payment to it is unresolved. Moves no funds.
- * Pass `contactIdentityId` when the tip starts from a saved contact.
- * `reviewShieldedTip(walletId, username, contactIdentityId)` in both SDKs.
+ * name from `source`, and whether an earlier payment to it is unresolved.
+ * Moves no funds. Pass the `source` the tip will be sent from: each payer has
+ * its own history, so another payer's review reads the wrong one. Pass
+ * `contactIdentityId` when the tip starts from a saved contact.
+ * `reviewShieldedTip(walletId, source, username, contactIdentityId)` in both SDKs.
  */
 export function reviewShieldedTip(
   managerId: ManagerId,
   walletId: WalletId,
+  source: ShieldedTipSource,
   username: string,
   contactIdentityId?: IdentityId,
 ): Promise<ShieldedTipReview> {
@@ -478,6 +482,7 @@ export function reviewShieldedTip(
     () => NativeDashSdk.reviewShieldedTip(
       managerId,
       walletId,
+      source,
       username,
       contactIdentityId ?? null,
     ) as Promise<ShieldedTipReview>,

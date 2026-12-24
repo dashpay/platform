@@ -20,6 +20,7 @@ use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersi
 use crate::tests::fixtures::document_permissions::{
     as_operand, base58, club, contract_json, dpns_like, find_by_identity, forge, forum, grants,
     marketplace, membership_type, tasks, versioned_role, without_document_permissions,
+    worked_examples,
 };
 use crate::tests::fixtures::get_data_contract_fixture;
 use crate::util::hash::hash_single;
@@ -194,14 +195,7 @@ fn refused_from_schemas_only(contract: &Value, fragment: &str) {
 
 #[test]
 fn should_register_every_worked_example() {
-    for (name, contract) in [
-        ("forum", forum()),
-        ("grants", grants()),
-        ("marketplace", marketplace()),
-        ("tasks", tasks()),
-        ("club", club()),
-        ("dpns", dpns_like()),
-    ] {
+    for (name, contract) in worked_examples() {
         if let Err(error) = register(&contract) {
             panic!("the {name} example should register: {error}");
         }

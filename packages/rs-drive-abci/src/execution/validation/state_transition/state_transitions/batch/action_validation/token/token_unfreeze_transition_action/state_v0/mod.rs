@@ -120,7 +120,7 @@ impl TokenUnfreezeTransitionActionStateValidationV0 for TokenUnfreezeTransitionA
             platform_version,
         )?;
         execution_context.add_operation(ValidationOperation::PrecalculatedOperation(fee_result));
-        if info.is_none() || !info.unwrap().frozen() {
+        if !info.is_some_and(|info| info.frozen()) {
             return Ok(SimpleConsensusValidationResult::new_with_error(
                 ConsensusError::StateError(StateError::IdentityTokenAccountNotFrozenError(
                     IdentityTokenAccountNotFrozenError::new(

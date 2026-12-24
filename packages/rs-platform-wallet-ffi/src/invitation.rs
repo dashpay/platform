@@ -1013,6 +1013,7 @@ mod tests {
                         shielded_recipient: None,
                         identity_recipient: None,
                         minimum_recipient_credits: None,
+                        platform_address_recipients: None,
                         out_point: tracked,
                         transaction: dashcore::Transaction {
                             version: 3,

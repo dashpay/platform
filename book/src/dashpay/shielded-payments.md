@@ -47,14 +47,20 @@ the user, so a wallet built on them shows what they return and decides nothing i
 
 1. **Parse the amount.** `parseShieldedTipAmount(text)` turns what the user typed, in DASH,
    into credits. Show the parsed amount in the confirmation, not the typed text.
-2. **Review.** `reviewShieldedTip(walletId, username)` resolves the name and reads the
-   profile, both with proof, and returns:
+2. **Review.** `reviewShieldedTip(walletId, source, username)` resolves the name and reads
+   the profile, both with proof, and returns, for the account that will pay (`source`, as
+   for the send):
    - `recipient`: the identity id and the 43-byte address;
-   - `change`, against the recipient the user last confirmed for this name: `new` when
-     there is none, `unchanged`, or `changed(previous)` when the name now points at
-     another identity or publishes another address. The SDK records the recipient when a
-     send starts, so a send that then failed (for too little balance, say) still counts:
-     `unchanged` does not mean the name was paid before;
+   - `change`, against the recipient this payer last confirmed for this name: `new` when
+     there is none, `unchanged`, `changed(previous)` when the name now points at another
+     identity or publishes another address (`previous` can also be one an earlier tip may
+     have paid, which does not prove it was), or `maybePaid(recipient)` when an earlier tip
+     to the name may have been paid and the wallet can no longer tell whether it was (its
+     saved transfer is gone without its outcome being known). The SDK confirms a recipient once
+     the tip to it executed, whether the send saw it or a later shielded sync did, also
+     after the app was stopped; a tip that could not execute leaves the recipient on file
+     as it was. For `maybePaid`, show that the earlier tip may have gone and send again
+     only if the user confirms;
    - `unresolved`: an earlier payment to this recipient may still execute, so a send now
      would be refused.
 
@@ -76,10 +82,9 @@ mismatch and sends nothing.
 A memo is optional: up to 32 bytes of UTF-8 text, readable only by the two parties.
 
 The full call signatures, the balance states to show and every error are in the
-[Swift](https://github.com/dashpay/platform/blob/v5.2-dev/packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/README.md#shielded-tips)
-and
-[Kotlin](https://github.com/dashpay/platform/blob/v5.2-dev/packages/kotlin-sdk/README.md#shielded-tips)
-guides. In Rust the same three steps are `PlatformWallet::review_shielded_tip` and
+[Swift doc comments](https://github.com/dashpay/platform/blob/v5.2-dev/packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/PlatformWalletManagerShieldedTips.swift)
+and the
+[Kotlin guide](https://github.com/dashpay/platform/blob/v5.2-dev/packages/kotlin-sdk/README.md#shielded-tips). In Rust the same three steps are `PlatformWallet::review_shielded_tip` and
 `PlatformWallet::send_shielded_tip` in the `platform-wallet` crate, with
 `resolve_shielded_tip` for the lookup alone.
 

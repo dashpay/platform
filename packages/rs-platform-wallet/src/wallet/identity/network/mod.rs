@@ -10,7 +10,12 @@ pub(crate) const DPNS_USERNAMES_PAGE_LIMIT: u32 = DEFAULT_MAX_QUERY_LIMIT as u32
 /// and is merged, never used to drop names — see `ManagedIdentity::apply_fetched_dpns_names`.
 pub(crate) const DPNS_USERNAMES_MAX_PAGES: usize = 10;
 
+mod app_transition;
 mod balance;
+pub use app_transition::{
+    AppTransitionError, AppTransitionOutcome, AppTransitionReview, AppTransitionSigningKey,
+    SignedAppTransition,
+};
 mod batch;
 #[cfg(test)]
 mod test_versions;
@@ -29,6 +34,8 @@ mod contract_fee_claim;
 pub use contract_fee_claim::{
     contract_fee_claim_eligibility, ContractFeeClaimEligibility, ModeratorsPotTeam,
 };
+mod contract_save;
+pub use contract_save::{plan_contract_save, ContractSaveChange, ContractSavePlan, StoredContract};
 mod contract_update_source;
 mod contract_user_moderation;
 pub use contract_update_source::{split_contract_update_source, ContractUpdateSource};
@@ -69,12 +76,14 @@ pub use new_identity_keys::{
 mod register_from_addresses;
 pub use register_from_addresses::IdentityFundingInputs;
 pub(crate) use register_from_addresses::{
-    identity_create_size_for_inputs, identity_funding_fee_for_inputs, stored_input_key_refusal,
+    identity_create_size_for_inputs, identity_funding_counted_archive_for_inputs,
+    identity_funding_fee_for_inputs, identity_funding_fee_for_selection, stored_input_key_refusal,
     NoStoredKeyAddressSigner,
 };
 mod registration;
 pub use crate::wallet::asset_lock::min_top_up_duffs;
 mod state_transition_summary;
+mod temporary_key_bounds;
 mod top_up;
 mod top_up_from_addresses;
 pub(crate) use top_up_from_addresses::{
@@ -184,6 +193,7 @@ pub use contact_requests::{
     AutoAcceptProofSource, ContactCryptoProvider, ContactInfoOpened, ContactInfoSealed,
     ContactSyncReport,
 };
+pub use contacts::{ExternalAccountRegistration, RegisterExternalError};
 pub use dashpay_view::DashPayView;
 pub use discovery::IdentityDiscoveryOptions;
 pub use dpns::{ContestContender, ContestVoteState, ContestWinner};
@@ -208,6 +218,7 @@ pub use state_transition_summary::{
     BatchedTransitionSummary, BatchedTransitionTarget, DataContractSummary, StateTransitionSummary,
     StateTransitionSummaryKind,
 };
+pub use temporary_key_bounds::TemporaryClassicalKeyBounds;
 
 pub(crate) fn dashpay_contract(
 ) -> Result<std::sync::Arc<dpp::prelude::DataContract>, crate::error::PlatformWalletError> {

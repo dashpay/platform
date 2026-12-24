@@ -1,4 +1,5 @@
 use crate::changeset::SHIELDED_RECIPIENT_SIZE;
+use crate::error::payment_delivery_tests::table;
 use crate::wallet::core::WalletGeneration;
 use crate::{test_support::prelude::*, WalletResult};
 use dashcore::ephemerealdata::instant_lock::InstantLock;
@@ -206,6 +207,7 @@ async fn should_refuse_to_resume_through_a_manager_of_a_replaced_generation() {
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 identity_recipient: None,
@@ -303,6 +305,36 @@ fn should_rank_catch_up_failures_for_a_host_with_one_error_slot() {
     assert!(Report::AtOnce < Report::AfterPass && Report::AfterPass < Report::AfterPassLast);
 }
 
+/// Pins the report class of every variant: the four listed are shown, every other one is not.
+/// The class is that of the error a payment-class wrapper carries.
+#[test]
+fn should_report_exactly_the_listed_catch_up_failures() {
+    use super::AssetLockCatchUpReport as Report;
+    use PlatformWalletError as E;
+    let mut reported = 0;
+    for (error, _) in table() {
+        let source = error.dispatched_source();
+        let expected = if matches!(
+            source,
+            E::AssetLockInputConflict { .. } | E::AssetLockInputContested { .. }
+        ) {
+            Report::AtOnce
+        } else if matches!(source, E::AssetLockTooManyInputs { .. }) {
+            Report::AfterPass
+        } else if matches!(source, E::TransactionBroadcastUnconfirmed(_)) {
+            Report::AfterPassLast
+        } else {
+            Report::NotReported
+        };
+        assert_eq!(Report::of_failure(&error), expected, "{error:?}");
+        if expected != Report::NotReported {
+            reported += 1;
+        }
+    }
+    // The input-cap refusal has two rows (a new build and a resume).
+    assert_eq!(reported, 5);
+}
+
 #[tokio::test]
 async fn built_resume_rebroadcasts_original_and_typed_failures_do_not_broadcast() {
     let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
@@ -336,6 +368,7 @@ async fn built_resume_rebroadcasts_original_and_typed_failures_do_not_broadcast(
             out_point,
             TrackedAssetLock {
                 identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 minimum_recipient_credits: None,
@@ -439,6 +472,7 @@ async fn resume_built_lock_with(
             out_point,
             TrackedAssetLock {
                 identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 minimum_recipient_credits: None,
@@ -581,6 +615,7 @@ async fn topup_credit_output_path_rederives_after_restart() {
     let out_point = OutPoint::new(tx.txid(), 0);
     let lock = TrackedAssetLock {
         identity_recipient: None,
+        platform_address_recipients: None,
         operation_id: None,
         shielded_recipient: None,
         minimum_recipient_credits: None,
@@ -806,6 +841,7 @@ impl ConflictFixture {
             self.out_point,
             TrackedAssetLock {
                 identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 minimum_recipient_credits: None,
@@ -1793,6 +1829,7 @@ async fn tracked_lock_with(
             out_point,
             TrackedAssetLock {
                 identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 minimum_recipient_credits: None,
@@ -2448,6 +2485,7 @@ async fn definite_rejection_on_a_broadcast_lock_yields_the_local_proof() {
             out_point,
             TrackedAssetLock {
                 identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 minimum_recipient_credits: None,
@@ -2533,6 +2571,7 @@ async fn definite_rejection_on_a_built_lock_yields_the_local_proof() {
             out_point,
             TrackedAssetLock {
                 identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 minimum_recipient_credits: None,
@@ -2868,6 +2907,7 @@ async fn offline_broadcast_resume_refreshes_finality_before_reporting_a_conflict
             out_point,
             TrackedAssetLock {
                 identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 minimum_recipient_credits: None,
@@ -2952,6 +2992,7 @@ async fn offline_broadcast_resume_preserves_wallet_removal_during_refresh() {
             out_point,
             TrackedAssetLock {
                 identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 minimum_recipient_credits: None,
@@ -3143,6 +3184,7 @@ async fn locally_final_resume_over_a_down_transport(
             out_point,
             TrackedAssetLock {
                 identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 minimum_recipient_credits: None,
@@ -3258,6 +3300,7 @@ async fn finality_landing_in_the_transport_wait_completes_the_resume(status: Ass
             out_point,
             TrackedAssetLock {
                 identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 minimum_recipient_credits: None,
@@ -3397,6 +3440,7 @@ impl SmallCoinRow {
                 out_point,
                 TrackedAssetLock {
                     identity_recipient: None,
+                    platform_address_recipients: None,
                     operation_id: None,
                     out_point,
                     transaction: transaction.clone(),

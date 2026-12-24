@@ -120,6 +120,7 @@ impl StateTransitionAdvancedStructureValidationForIdentityUpdateTransition
                 signable_bytes.into_owned(),
                 identity,
                 execution_context,
+                platform_version,
             ),
             Some(2) => self.validate_identity_update_state_transition_signatures_v2(
                 &signable_bytes,

@@ -540,6 +540,8 @@ async fn should_invalidate_the_cache_when_a_spend_fails() {
         100,
     );
 
+    sdk.mock_verified_protocol_version(sdk.protocol_version_number())
+        .unwrap();
     let to = PlatformAddress::P2pkh([0x22; 20]);
     let prover = CachedOrchardProver::new();
     let result = unshield(
@@ -580,6 +582,9 @@ async fn should_keep_another_sdks_cached_set_when_a_spend_fails() {
     );
 
     let other = fixtures::mock_sdk();
+    other
+        .mock_verified_protocol_version(other.protocol_version_number())
+        .unwrap();
     let to = PlatformAddress::P2pkh([0x22; 20]);
     let prover = CachedOrchardProver::new();
     let result = unshield(

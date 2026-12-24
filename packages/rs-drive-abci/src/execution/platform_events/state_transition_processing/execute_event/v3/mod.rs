@@ -1,5 +1,7 @@
 pub(in crate::execution::platform_events::state_transition_processing) mod batch;
+mod refunds;
 
+use self::refunds::filter_storage_refunds;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::platform_events::state_transition_processing::record_added_balance_outputs::AddedBalanceOutputsOrigin;
@@ -35,12 +37,66 @@ use drive::util::batch::DriveOperation;
 
 #[cfg(test)]
 use crate::execution::platform_events::state_transition_processing::test_fault_injection::inject_metered_overrun;
+#[cfg(test)]
+use crate::execution::platform_events::state_transition_processing::validate_fees_of_event::v2::refund_read_reservation;
 use std::collections::BTreeMap;
 
 impl<C> Platform<C>
 where
     C: CoreRPCLike,
 {
+    /// Meter and filter each write set before its refunds enter payer totals.
+    pub(in crate::execution::platform_events::state_transition_processing) fn apply_writes_with_refunds_v3(
+        &self,
+        operations: Vec<DriveOperation>,
+        block_info: &BlockInfo,
+        transaction: &Transaction,
+        platform_version: &PlatformVersion,
+    ) -> Result<FeeResult, Error> {
+        #[cfg(test)]
+        let reserved = refund_read_reservation(
+            &self.drive,
+            &operations,
+            block_info,
+            Some(transaction),
+            platform_version,
+        )?;
+        let mut fee = self
+            .drive
+            .apply_drive_operations(
+                operations,
+                true,
+                block_info,
+                Some(transaction),
+                platform_version,
+            )
+            .map_err(Error::Drive)?;
+
+        #[cfg(test)]
+        let before_refund_reads = fee.processing_fee;
+        filter_storage_refunds(
+            &mut fee,
+            |id| {
+                Ok(self
+                    .drive
+                    .fetch_identity_balance(id, Some(transaction), platform_version)?
+                    .is_some())
+            },
+            platform_version,
+        )?;
+
+        #[cfg(test)]
+        {
+            let charged = fee.processing_fee - before_refund_reads;
+            assert!(
+                charged <= reserved,
+                "storage refund reads cost {charged} credits but admission reserved {reserved}"
+            );
+        }
+
+        Ok(fee)
+    }
+
     /// Apply the writes and meter them once. A sponsored batch bills the signer's
     /// bid separately, before any fixed or archive charge enters the fee.
     #[allow(clippy::too_many_arguments)]
@@ -58,17 +114,12 @@ where
         platform_version: &PlatformVersion,
     ) -> Result<(FeeResult, Credits), Error> {
         let credit_mints = DriveOperation::credit_mints(&operations);
-        let mut fee = self
-            .drive
-            .apply_drive_operations(
-                operations,
-                true,
-                block_info,
-                Some(transaction),
-                platform_version,
-            )
-            .map_err(Error::Drive)?;
-
+        let mut fee = self.apply_writes_with_refunds_v3(
+            operations,
+            block_info,
+            transaction,
+            platform_version,
+        )?;
         *block_credit_mints = block_credit_mints
             .checked_add(credit_mints)
             .ok_or(ProtocolError::Overflow("block credit mints"))?;

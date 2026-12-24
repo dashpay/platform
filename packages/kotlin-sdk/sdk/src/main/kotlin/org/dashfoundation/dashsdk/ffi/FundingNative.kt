@@ -306,10 +306,15 @@ internal object FundingNative {
      *
      * Returns the C `ShieldedTipReviewFFI` as one BLOB in its field order:
      * `u8[32] recipientIdentityId, u8[43] recipientAddress, u8 change
-     * (0 new, 1 unchanged, 2 changed), u8[32] previousIdentityId,
-     * u8[43] previousAddress` (both zero unless changed), `u8 unresolved`
-     * (0 or 1). Decoded by
+     * (0 new, 1 unchanged, 2 changed, 3 maybe paid), u8[32] previousIdentityId,
+     * u8[43] previousAddress` (both zero unless changed or maybe paid),
+     * `u8 unresolved` (0 or 1). Decoded by
      * [org.dashfoundation.dashsdk.wallet.decodeShieldedTipReview].
+     *
+     * The payer is named as for [sendShieldedTip], and must be the one the
+     * send will name: a non-null [sourceIdentityId] (32 bytes) is that wallet
+     * identity and [sourceAccount] is ignored; a null one is account
+     * [sourceAccount].
      *
      * A non-null [contactIdentityId] (32 bytes) is the identity the caller
      * expects the name to belong to; Rust refuses another one with code 1086
@@ -319,6 +324,8 @@ internal object FundingNative {
     external fun reviewShieldedTip(
         managerHandle: Long,
         walletId: ByteArray,
+        sourceIdentityId: ByteArray?,
+        sourceAccount: Int,
         username: String,
         contactIdentityId: ByteArray?,
     ): ByteArray
@@ -358,6 +365,29 @@ internal object FundingNative {
         contactIdentityId: ByteArray?,
         amount: Long,
         memoText: String?,
+    )
+
+    /**
+     * [sendShieldedTip] against a plan (bridges
+     * `platform_wallet_manager_send_shielded_tip_with_plan`). [planDigest] is
+     * the 32-byte digest of a transfer plan of the paying account; code 1077
+     * (`ErrorShieldedPlanChanged`) refuses a plan that no longer holds, with
+     * nothing reserved or sent.
+     */
+    @Suppress("LongParameterList")
+    external fun sendShieldedTipWithPlan(
+        managerHandle: Long,
+        walletId: ByteArray,
+        resolverHandle: Long,
+        sourceIdentityId: ByteArray?,
+        sourceAccount: Int,
+        username: String,
+        expectedIdentityId: ByteArray,
+        expectedAddress: ByteArray,
+        contactIdentityId: ByteArray?,
+        amount: Long,
+        memoText: String?,
+        planDigest: ByteArray,
     )
 
     /**
@@ -456,6 +486,103 @@ internal object FundingNative {
         toCoreAddress: String,
         amount: Long,
         coreFeePerByte: Int,
+    )
+
+    // ── Shielded spend plans (#5865) ──────────────────────────────────
+    //
+    // Plan a spend before it is confirmed, then run exactly that plan: each
+    // `…WithPlan` call takes its plain sibling's parameters plus the plan's
+    // 32-byte digest, and Rust refuses with `ErrorShieldedPlanChanged` (77)
+    // before anything is reserved when the notes no longer select it.
+
+    /**
+     * Plan a shielded spend (bridges
+     * `platform_wallet_manager_shielded_plan_spend`). [kind] is the FFI's
+     * kind byte (0 transfer, 1 unshield, 2 withdrawal, 4 identity top-up);
+     * a sweep passes [amount] 0 and [sweepAll] true; [coreFeePerByte] is the
+     * withdrawal's rate, 0 for the other kinds; a withdrawal is priced for
+     * a P2PKH destination (see [shieldedPlanWithdrawal]). Reads the shielded
+     * store only: nothing is reserved or sent.
+     */
+    external fun shieldedPlanSpend(
+        managerHandle: Long,
+        walletId: ByteArray,
+        account: Int,
+        kind: Int,
+        amount: Long,
+        sweepAll: Boolean,
+        coreFeePerByte: Int,
+    ): ShieldedSpendPlanData
+
+    /**
+     * Plan a withdrawal priced for [toCoreAddress]'s Core script (bridges
+     * `platform_wallet_manager_shielded_plan_withdrawal`); Rust parses the
+     * address. A sweep passes [amount] 0 and [sweepAll] true. Reads the
+     * shielded store only: nothing is reserved or sent.
+     */
+    external fun shieldedPlanWithdrawal(
+        managerHandle: Long,
+        walletId: ByteArray,
+        account: Int,
+        toCoreAddress: String,
+        amount: Long,
+        sweepAll: Boolean,
+        coreFeePerByte: Int,
+    ): ShieldedSpendPlanData
+
+    /** [shieldedTransfer] against a plan (bridges `…_shielded_transfer_with_plan`). */
+    external fun shieldedTransferWithPlan(
+        managerHandle: Long,
+        walletId: ByteArray,
+        resolverHandle: Long,
+        account: Int,
+        recipientRaw43: ByteArray,
+        amount: Long,
+        memoText: String?,
+        planDigest: ByteArray,
+    )
+
+    /** [shieldedUnshield] against a plan (bridges `…_shielded_unshield_with_plan`). */
+    external fun shieldedUnshieldWithPlan(
+        managerHandle: Long,
+        walletId: ByteArray,
+        resolverHandle: Long,
+        account: Int,
+        toPlatformAddress: String,
+        amount: Long,
+        planDigest: ByteArray,
+    )
+
+    /**
+     * [shieldedIdentityTopUpFromPool] against a plan (bridges
+     * `…_shielded_identity_top_up_from_pool_with_plan`).
+     */
+    external fun shieldedIdentityTopUpFromPoolWithPlan(
+        managerHandle: Long,
+        walletId: ByteArray,
+        resolverHandle: Long,
+        account: Int,
+        identityId: ByteArray,
+        amount: Long,
+        planDigest: ByteArray,
+    )
+
+    /**
+     * [shieldedWithdraw] against a plan (bridges
+     * `…_shielded_withdraw_with_plan`). [coreFeePerByte] must be the plan's
+     * rate: another valid rate is refused with `ErrorShieldedPlanChanged`, an
+     * invalid one by Rust's withdrawal preflight. Zero [amount] and
+     * [coreFeePerByte] are Rust's to refuse on the plan calls.
+     */
+    external fun shieldedWithdrawWithPlan(
+        managerHandle: Long,
+        walletId: ByteArray,
+        resolverHandle: Long,
+        account: Int,
+        toCoreAddress: String,
+        amount: Long,
+        coreFeePerByte: Int,
+        planDigest: ByteArray,
     )
 }
 

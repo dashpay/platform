@@ -128,20 +128,31 @@ enum ShieldedTipPresentation {
             return "Same recipient as the one last confirmed for this name from this wallet."
         case .changed:
             return "This name now pays a different identity or shielded address than the one "
-                + "last confirmed for it from this wallet. Check with the recipient before sending."
+                + "last confirmed, or possibly paid, for it from this wallet. Check with the "
+                + "recipient before sending."
+        case .maybePaid:
+            return "An earlier tip to this name from this identity may already have been paid, "
+                + "and the wallet can no longer tell whether it was. Check shielded activity "
+                + "before sending again."
         }
     }
 
     /// Whether the change is shown as a warning.
     static func changeIsWarning(_ change: ShieldedTipRecipientChange) -> Bool {
-        if case .changed = change { return true }
-        return false
+        switch change {
+        case .new, .unchanged: return false
+        case .changed, .maybePaid: return true
+        }
     }
 
-    /// The recipient last confirmed for the name, when it changed.
+    /// The recipient last confirmed for the name, when it changed, or the one
+    /// an earlier tip may have paid.
     static func previousRecipient(_ change: ShieldedTipRecipientChange) -> ShieldedTipRecipient? {
-        if case .changed(let previous) = change { return previous }
-        return nil
+        switch change {
+        case .new, .unchanged: return nil
+        case .changed(let previous): return previous
+        case .maybePaid(let recipient): return recipient
+        }
     }
 
     /// Why nothing can be sent while an earlier payment to the recipient is
@@ -296,8 +307,9 @@ final class ShieldedTipFlow: ObservableObject {
     struct Actions {
         /// `PlatformWalletManager.parseShieldedTipAmount`.
         var parseAmount: @MainActor (String) throws -> UInt64
-        /// `PlatformWalletManager.reviewShieldedTip` for the wallet, with the
-        /// username and the contact's identity id (nil for a typed name).
+        /// `PlatformWalletManager.reviewShieldedTip` for the wallet and the
+        /// identity the user acts as, with the username and the contact's
+        /// identity id (nil for a typed name).
         var review: @MainActor (String, Data?) async throws -> ShieldedTipReview
         /// `PlatformWalletManager.sendShieldedTip` from the identity the
         /// user acts as, with the reviewed recipient.

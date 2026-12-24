@@ -1,11 +1,9 @@
 //! Giving up a DPNS name: what a holder is offered, what is refused before anything is
 //! signed, and that the wallet forgets a name only once the network confirmed it gone.
 
-use super::super::{
-    super::signing_key::tests::KeyFilter,
-    give_up::{DpnsGiveUpTarget, DpnsOperationGate, HoldWhenSigned},
-};
+use super::super::give_up::{DpnsGiveUpTarget, DpnsOperationGate, HoldWhenSigned};
 use super::*;
+use crate::test_support::signing::{KeyFilter, MismatchedStoredKeys};
 use dash_sdk::{query_types::Documents, Sdk, SdkBuilder};
 use dpp::{data_contracts::SystemDataContract, system_data_contracts::load_system_data_contract};
 
@@ -1038,9 +1036,7 @@ async fn should_give_up_with_an_ecdsa_hash160_key() {
 
 #[tokio::test]
 async fn should_give_up_a_name_with_the_next_key_the_signer_holds() {
-    use super::super::super::signing_key::tests::{
-        assert_sent_once_with_the_next_key, MismatchedStoredKeys,
-    };
+    use crate::test_support::signing::{assert_sent_once_with_the_next_key, MismatchedStoredKeys};
 
     let owner = Identifier::from(OWNER);
     for method in [
@@ -1090,7 +1086,7 @@ async fn should_give_up_a_name_with_the_next_key_the_signer_holds() {
 /// deletes the name and registers it again: once it refused, the mock answers the name's
 /// domain with `replacement`.
 struct ReRegisteredWhileRefusing {
-    keys: super::super::super::signing_key::tests::MismatchedStoredKeys,
+    keys: MismatchedStoredKeys,
     sdk: std::sync::Mutex<Option<Sdk>>,
     replacement: Document,
 }
@@ -1149,7 +1145,7 @@ impl Signer<IdentityPublicKey> for ReRegisteredWhileRefusing {
 
 #[tokio::test]
 async fn should_not_tombstone_a_name_registered_again_while_the_first_key_was_refused() {
-    use super::super::super::signing_key::tests::MismatchedStoredKeys;
+    use crate::test_support::signing::MismatchedStoredKeys;
 
     let owner = Identifier::from(OWNER);
     let mut sdk = sdk_holding(
@@ -1194,7 +1190,7 @@ async fn should_not_tombstone_a_name_registered_again_while_the_first_key_was_re
 
 #[tokio::test]
 async fn should_hold_a_give_up_signed_by_the_next_key_while_it_is_unconfirmed() {
-    use super::super::super::signing_key::tests::MismatchedStoredKeys;
+    use crate::test_support::signing::MismatchedStoredKeys;
     use dash_sdk::dapi_client::mock::MockResult;
     use dash_sdk::dapi_client::transport::TransportRequest;
     use dash_sdk::dapi_client::{DumpData, ExecutionResponse};

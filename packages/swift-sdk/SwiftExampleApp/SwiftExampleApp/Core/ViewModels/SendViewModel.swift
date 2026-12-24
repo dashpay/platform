@@ -272,20 +272,23 @@ class SendViewModel: ObservableObject {
     /// .platform`). `nil` for every other address type or a malformed
     /// payload.
     ///
-    /// This is the SAME already-decoded payload `executeSend`'s
-    /// `.platformToPlatform` branch reads — `detectedAddressType` is
-    /// populated by `DashAddress.parse` (via the `recipientAddress` `didSet`),
-    /// and the 21-byte platform payload is `[type byte] + [20-byte hash]`
-    /// (see rs-dpp/src/address_funds/platform_address.rs). We slice the hash
-    /// out here rather than re-running any address decoding, so the view can
-    /// exclude an own-wallet recipient that collides with a candidate source
-    /// input — mirroring `TransferPlatformAddressView.sourceInputHashes` and
-    /// the Rust Auto selector, which forbid an address being both an input
-    /// and an output of the same transfer.
+    /// These are the SAME already-decoded storage bytes `executeSend`'s
+    /// `.platformToPlatform` branch hands to Rust — `detectedAddressType` is
+    /// populated by `DashAddress.parse` (via the `recipientAddress` `didSet`).
+    /// The hash is sliced out here rather than re-running any address
+    /// decoding, so the view can exclude an own-wallet recipient that
+    /// collides with a candidate source input — mirroring
+    /// `TransferPlatformAddressView.sourceInputHashes` and the Rust Auto
+    /// selector, which forbid an address being both an input and an output of
+    /// the same transfer.
+    ///
+    /// Only a P2PKH recipient (storage type 0, 21 bytes) can collide: the
+    /// source rows this is matched against are P2PKH addresses. `nil` for
+    /// every other type, which excludes nothing.
     var platformRecipientHash: Data? {
-        guard case .platform(let payload) = detectedAddressType,
-              payload.count == 21 else { return nil }
-        return payload.subdata(in: 1..<21)
+        guard case .platform(let storageBytes) = detectedAddressType,
+              storageBytes.count == 21, storageBytes.first == 0 else { return nil }
+        return storageBytes.subdata(in: 1..<21)
     }
 
     // MARK: - Multi-recipient (coreToCore only)
@@ -835,51 +838,29 @@ class SendViewModel: ObservableObject {
                     error = "Signer not available"
                     return
                 }
-                guard case .platform(let payload) = detectedAddressType else {
+                guard case .platform(let storageBytes) = detectedAddressType else {
                     error = "Recipient is not a platform address"
-                    return
-                }
-                guard payload.count == 21 else {
-                    error = "Platform address must be 21 bytes (got \(payload.count))"
                     return
                 }
                 guard let credits = amountCredits else {
                     error = "Invalid amount"
                     return
                 }
-                // Map bech32m wire byte → FFI storage discriminant.
-                // See rs-dpp/src/address_funds/platform_address.rs:41-47.
-                let bech32mByte = payload[0]
-                let ffiAddressType: UInt8
-                switch bech32mByte {
-                case 0xb0: ffiAddressType = 0  // P2PKH
-                case 0x80: ffiAddressType = 1  // P2SH
-                default:
-                    error = "Unknown platform address type byte 0x\(String(bech32mByte, radix: 16))"
-                    return
-                }
-                // The Rust FFI's `PlatformAddressFFI → PlatformAddress`
-                // conversion (rs-platform-wallet-ffi/src/platform_address_types.rs,
-                // `impl TryFrom<PlatformAddressFFI>`) accepts P2PKH only;
-                // sending to a P2SH platform address would surface a
-                // P2SH-specific rejection from Rust. Fail fast here with a
-                // user-readable message instead.
-                guard ffiAddressType == 0 else {
-                    error = "P2SH platform addresses aren't supported yet. Use a P2PKH recipient."
-                    return
-                }
-                let hash = payload.subdata(in: 1..<21)
-                let output = ManagedPlatformAddressWallet.TransferOutput(
-                    addressType: ffiAddressType,
-                    hash: hash,
-                    credits: credits
-                )
+                // The typed transfer pays an address of any type. Which types
+                // the network credits is Rust's decision: below protocol
+                // version 16 it refuses a post-quantum recipient, from 16 a
+                // P2PKH or P2SH one, in both cases before anything is sent.
                 // Input selection, fee strategy, and the surplus (left on
                 // the source addresses in the credit-balance model) are all
                 // owned by the Rust Auto path — no change address to pass.
                 let updated = try await addressWallet.transfer(
                     accountIndex: senderAccountIndex,
-                    outputs: [output],
+                    destinations: [
+                        PlatformAddressDestinationCredit(
+                            destination: PlatformAddressDestination(storageBytes: storageBytes),
+                            credits: credits
+                        )
+                    ],
                     signer: signer
                 )
 

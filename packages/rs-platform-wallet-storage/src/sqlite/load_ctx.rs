@@ -81,7 +81,10 @@ pub enum LoadSite {
     PoolRowBeyondDerivationBudget,
     /// External contact rows whose address differs from the current key's child.
     StaleContactPoolRow,
-    /// Unspent outputs on those addresses that no funds account derives; withheld from balances.
+    /// Unspent outputs on those addresses that no funds account derives; withheld from balances
+    /// only while the stale row survives. The next payment to the contact overwrites the row, and
+    /// the load after it counts the coin in the first funds account ([`Self::UnresolvedUtxoAddress`]),
+    /// which cannot sign for it.
     StaleContactUtxo,
     /// A stored address reservation was taken back by no restored pool: its
     /// row matches no account of the wallet, or was left out above. Counted

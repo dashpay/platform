@@ -68,6 +68,7 @@ test('every tab renders, the Sync home shows the event log, and each screen its 
     'events-clear-button',
     'events-status',
     'events-count',
+    'events-types',
     'events-output',
   ]) {
     expect(shownTestIds().has(id)).toBe(true);
@@ -759,6 +760,7 @@ test('the event log on the Sync home subscribes, shows events as they came, and 
 
   await settle(() => emitNativeEvent(event));
   expect(text('events-count')).toBe('received: 1');
+  expect(text('events-types')).toBe('types: dashPaySyncing 1');
   expect(JSON.parse(text('events-output'))).toEqual([
     { received: 1, subscription: 1, event },
   ]);
@@ -771,5 +773,6 @@ test('the event log on the Sync home subscribes, shows events as they came, and 
 
   await press('events-clear-button');
   expect(text('events-count')).toBe('received: 0');
+  expect(text('events-types')).toBe('types: ');
   expect(text('events-output')).toBe('');
 });

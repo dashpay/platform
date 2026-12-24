@@ -2254,6 +2254,8 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         .replace(", bar: None", "")
         // The editor a revision records, which no write on a type without permissions records
         .replace(", editor_id: None", "")
+        // The token of another contract a cost is paid in, which no case here pays
+        .replace(", external_token_payment: None", "")
         // A document type built from a schema holds no typed definition
         .replace(", definition: None", "")
         .replace(&parsed_under_debug_field(version), "")

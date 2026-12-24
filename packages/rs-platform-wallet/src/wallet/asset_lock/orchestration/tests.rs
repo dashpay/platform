@@ -1,6 +1,9 @@
 use super::*;
+use crate::error::payment_delivery_tests::table;
 use crate::test_support::prelude::*;
 use dashcore::Txid;
+use std::collections::HashSet;
+use std::mem::discriminant;
 
 #[test]
 fn should_read_a_resume_refusal_through_the_payment_class_wrappers() {
@@ -18,6 +21,33 @@ fn should_read_a_resume_refusal_through_the_payment_class_wrappers() {
         }
     ));
     assert!(!refuses_resume(&PlatformWalletError::WalletLocked));
+}
+
+/// Pins the resume refusal of every variant: the nine listed refuse, every other one does not.
+/// The answer is that of the error a payment-class wrapper carries.
+#[test]
+fn should_refuse_a_resume_for_exactly_the_listed_variants() {
+    use PlatformWalletError as E;
+    let mut refusing = HashSet::new();
+    for (error, _) in table() {
+        let expected = matches!(
+            error.dispatched_source(),
+            E::AssetLockNotTracked(_)
+                | E::AssetLockAlreadyConsumed(_)
+                | E::AssetLockFundingMismatch { .. }
+                | E::AssetLockRegistrationSlotMismatch { .. }
+                | E::AssetLockInputConflict { .. }
+                | E::AssetLockTooManyInputs { .. }
+                | E::AssetLockRecipientUnknown(_)
+                | E::AssetLockConsumptionUnknown(_)
+                | E::AssetLockAbandonedBeforeSend { .. }
+        );
+        assert_eq!(refuses_resume(&error), expected, "{error:?}");
+        if expected {
+            refusing.insert(discriminant(&error));
+        }
+    }
+    assert_eq!(refusing.len(), 9);
 }
 
 /// A new identity's keys refused by the check made again before submitting (the classical
@@ -483,6 +513,7 @@ fn should_admit_a_shielded_remainder_only_on_a_row_built_here_for_no_wallet_drai
             shielded_recipient,
             identity_recipient: None,
             minimum_recipient_credits: None,
+            platform_address_recipients: None,
             out_point: OutPoint::null(),
             transaction: dashcore::Transaction {
                 version: 3,
@@ -680,6 +711,7 @@ impl TrackedLockContext {
                     operation_id: None,
                     shielded_recipient: None,
                     minimum_recipient_credits: None,
+                    platform_address_recipients: None,
                     out_point,
                     transaction,
                     account_index: 0,
@@ -935,6 +967,7 @@ async fn instant_reconciliation_context_with(
             out_point,
             TrackedAssetLock {
                 identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 minimum_recipient_credits: None,

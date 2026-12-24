@@ -330,6 +330,7 @@ where
             selected_notes.iter().map(|note| note.nullifier).collect(),
             &state_transition,
             "private document create from shielded pool",
+            None,
             private_contact,
             Some(payment_started),
             anchor_height,

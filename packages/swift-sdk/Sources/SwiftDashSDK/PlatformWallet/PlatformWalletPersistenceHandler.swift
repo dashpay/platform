@@ -94,8 +94,9 @@ public enum PlatformWalletPersistRC {
 //
 // Known coverage deviation: the deferred contact-crypto queue
 // (`PlatformWalletChangeSet.pending_contact_crypto_added/_cleared`) has no
-// persister vtable slot, so it is NOT durable on this host — a restart
-// before a signer-backed drain relies on the recurring sweep to re-enqueue.
+// persister vtable slot, so it is NOT durable on this host. After a restart
+// Rust queues the account builds missing for the restored contacts again when
+// it loads the wallet; every other entry waits for the recurring sweep.
 public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     static func shouldRestoreProviderSpecialTransaction(
         walletId: Data,
@@ -1012,10 +1013,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         onQueue {
             // A fetch failure on any row drops that mutation; report it so the
             // round rolls back rather than half-committing. The commit itself is
-            // the shared changeset `save()` in `endChangeset`; the file-wide
-            // `try?`-on-save convention (asset locks, identities, txs, …) is
-            // intentionally left unchanged here — repo-wide persistence-error
-            // telemetry is a separate follow-up.
+            // the shared changeset `save()` in `endChangeset`, which reports a
+            // failed save as a failed round; nothing is saved here.
             var allPersisted = true
             for entry in upserts {
                 let outPointHex = entry.outPointHex
@@ -1564,10 +1563,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     ///
     /// Returns `false` when the round could not be applied, which the C shim
     /// forwards to Rust so `store()` rolls the round back instead of treating
-    /// it as durable. Everything this method itself applies is additive, so
-    /// only a failed wallet lookup reports it here; the round's subtractive
-    /// part arrives through `persistWalletChangesetSweeps` below, with its
-    /// own failure path.
+    /// it as durable. Only a failed wallet lookup reports it here: the rows
+    /// this method upserts, marks spent or deletes (drained pending inputs)
+    /// have no failure path of their own. The round's sweep removals arrive
+    /// through `persistWalletChangesetSweeps` below, which has one.
     @discardableResult
     func persistWalletChangeset(
         walletId: Data,
@@ -7185,7 +7184,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // Scope to the handler's bound network so a per-network
             // manager never rehydrates another network's shielded notes
             // (the commitment tree DB is network-scoped). `nil` ids =>
-            // no in-network wallets => nothing to restore.
+            // no bound network => no filtering.
             if let inNetworkIds = self.inNetworkWalletIds() {
                 rows = rows.filter { inNetworkIds.contains($0.walletId) }
             }
@@ -7298,7 +7297,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // Scope to the handler's bound network so a per-network
             // manager never rehydrates another network's send history
             // (the commitment tree DB is network-scoped). `nil` ids =>
-            // no in-network wallets => nothing to restore.
+            // no bound network => no filtering.
             if let inNetworkIds = self.inNetworkWalletIds() {
                 rows = rows.filter { inNetworkIds.contains($0.walletId) }
             }
@@ -9176,8 +9175,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// tracked on `allocation` so `loadWalletListFree` releases them.
     /// Rows whose `outPointHex` doesn't parse back to 36 bytes are
     /// skipped — the model writes them in a known shape, so a
-    /// mismatch indicates corruption that would crash Rust's decoder
-    /// anyway.
+    /// mismatch indicates corruption, and there is no valid outpoint
+    /// to hand to Rust.
     private func buildAssetLockRestoreBuffer(
         rows: [AssetLockEntrySnapshot],
         allocation: LoadAllocation
@@ -10686,9 +10685,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// `txid`, when an in-block / chain-locked row is missing its
     /// `blockHash` (treated as miss rather than fabricating a zero
     /// hash that would round-trip back to Rust as a real block id),
-    /// or when the row has no `transactionData` (the FFI write path
-    /// always populates it, so a missing one signals a corrupt row
-    /// the Rust side can't decode anyway). Throws when the fetch
+    /// or when the row's `transactionData` is empty (the UTXO upsert
+    /// path inserts a stub row with empty bytes until the transaction
+    /// itself arrives, and Rust can't decode those). Throws when the fetch
     /// itself fails: that is not a miss, and Rust's accounting
     /// backfill must not read it as one.
     ///

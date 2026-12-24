@@ -154,6 +154,31 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }
     }
 
+    /// `SDK.saveDataContract(id:name:minimumVersion:in:)` into the manager's
+    /// main context, as SwiftExampleApp passes its main `ModelContext`.
+    @objc(saveDataContract:contractId:options:resolve:reject:)
+    public func saveDataContract(
+        _ managerId: Any?, contractId: Any?, options: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let given = try DashSdkContractsObject.optional(options, "options")
+            return (
+                manager: try Self.manager(managerId),
+                contract: try DashSdkArguments.string(contractId, "contractId"),
+                name: try given?.optionalString("name"),
+                minimumVersion: try given?.optionalNumber("minimumVersion"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.manager)
+            // `minimumVersion` left out is the SDK's own default, 0.
+            let saved = try await entry.sdk.saveDataContract(
+                id: input.contract, name: input.name, minimumVersion: input.minimumVersion ?? 0,
+                in: entry.modelContainer.mainContext)
+            return DashSdkContractsMarshal.savedContract(saved)
+        }
+    }
+
     @objc(fetchDataContractHistory:contractId:options:resolve:reject:)
     public func fetchDataContractHistory(
         _ managerId: Any?, contractId: Any?, options: Any?,

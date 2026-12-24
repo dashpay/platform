@@ -96,6 +96,7 @@ mod moderated_document_reference;
 mod moderator_fields;
 mod preallocated_through_moderated_reference;
 mod referenced_rules;
+mod refund_without_balance;
 mod restore_constraints;
 mod retraction;
 mod seated_team;

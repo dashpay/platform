@@ -86,7 +86,7 @@ These endpoints provide real-time streaming data from the Dash network, includin
 **Main streaming endpoints:**
 - [`subscribeToBlockHeadersWithChainLocks`](./streams/subscribeToBlockHeadersWithChainLocks.md) - Stream block headers and chain locks
 - [`subscribeToTransactionsWithProofs`](./streams/subscribeToTransactionsWithProofs.md) - Stream transactions matching a bloom filter
-- [`subscribeToEvents`](./streams/subscribeToEvents.md) - Stream committed Platform state transitions matching document filters (by contract, type, action and clauses) or address filters
+- [`subscribeToEvents`](./streams/subscribeToEvents.md) - Stream committed Platform state transitions matching document filters (by contract, type, action and clauses), address filters or identity filters (transitions an identity signed or that credit it, exactly those listed under [`identities`](./streams/subscribeToEvents.md#client-api))
 
 ### 4. JSON-RPC Endpoints
 

@@ -4,7 +4,7 @@ use dashcore::{OutPoint, Transaction};
 use dpp::prelude::AssetLockProof;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
-use crate::changeset::{AssetLockEntry, ShieldedRecipientRaw};
+use crate::changeset::{AssetLockEntry, PlatformAddressRecipients, ShieldedRecipientRaw};
 use dpp::prelude::Identifier;
 
 /// Asset lock status on Core chain.
@@ -138,6 +138,16 @@ pub struct TrackedAssetLock {
     pub identity_recipient: Option<Identifier>,
     /// Minimum payout confirmed when building a wallet drain. Absent for legacy and other locks.
     pub minimum_recipient_credits: Option<u64>,
+    /// The Platform addresses an external Platform-address funding
+    /// (`fund_from_asset_lock_external`) was built to pay, recorded with the
+    /// row before the lock is dispatched and immutable afterwards, so a
+    /// resume can tell a lock built to pay a third party from an owned one.
+    /// `None` for every other
+    /// funding, for an owned Platform-address funding, and for a
+    /// Platform-address lock tracked before recipients were recorded or
+    /// rebuilt from the chain (the wallet cannot tell those
+    /// from an owned funding, so the caller names the payees).
+    pub platform_address_recipients: Option<PlatformAddressRecipients>,
 }
 
 impl TrackedAssetLock {
@@ -179,6 +189,7 @@ impl From<&TrackedAssetLock> for AssetLockEntry {
             shielded_recipient: lock.shielded_recipient,
             identity_recipient: lock.identity_recipient,
             minimum_recipient_credits: lock.minimum_recipient_credits,
+            platform_address_recipients: lock.platform_address_recipients.clone(),
         }
     }
 }

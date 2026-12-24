@@ -260,7 +260,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ///
     /// Should the abandoned operation execute after all, the wallet's
     /// ordinary sync shows its effect on the balances; its record stays
-    /// closed.
+    /// closed. An operation a host's storage holds in a form this build
+    /// cannot decode at all (a later build wrote it) is removed from the
+    /// storage instead of closed.
     pub fn abandon_pending_operation(
         &self,
         wallet_id: &WalletId,
