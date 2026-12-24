@@ -74,7 +74,9 @@ pub unsafe extern "C" fn platform_wallet_locked_outpoints_free(
 /// locked before.
 ///
 /// The lock is persisted before this returns. On a persistence error the
-/// wallet still holds the lock in memory, but it does not survive a restart.
+/// wallet still holds the lock in memory. After `ErrorPersisterStoreTransient`
+/// the wallet stores it later by itself; after any other it does not survive a
+/// restart unless this is called again.
 ///
 /// # Safety
 /// `outpoint` must be readable and `out_changed` writable. `handle` must
@@ -94,7 +96,9 @@ pub unsafe extern "C" fn platform_wallet_lock_outpoint(
 /// was locked.
 ///
 /// The unlock is persisted before this returns. On a persistence error the
-/// outpoint is unlocked in memory but comes back locked after a restart.
+/// outpoint is unlocked in memory, and stored later or not as for
+/// [`platform_wallet_lock_outpoint`]: one that is not stored comes back locked
+/// after a restart.
 ///
 /// # Safety
 /// As [`platform_wallet_lock_outpoint`].

@@ -612,7 +612,7 @@ impl ContactSweep {
             wm.clone(),
             generation,
             Arc::new(tokio::sync::Notify::new()),
-            persister,
+            Arc::new(crate::changeset::CommitQueue::new(persister)),
             Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
             crate::changeset::DurableCursors::default(),

@@ -592,8 +592,9 @@ pub enum PlatformWalletFFIResultCode {
     /// [`Transient`](platform_wallet::changeset::PersistenceErrorKind::Transient):
     /// a busy or momentarily unavailable store rejected the write.
     ///
-    /// **Nothing was applied or retained**, so the operation is safe to issue
-    /// again. A callback host's transient store failure gets this code only when
+    /// **Nothing was applied to the store**, so the operation is safe to issue
+    /// again. A change the wallet keeps in memory despite the error (an outpoint
+    /// lock) it also stores again by itself. A callback host's transient store failure gets this code only when
     /// the host attests atomic changesets; without that it maps to
     /// `ErrorPersisterStoreFatal`.
     ///

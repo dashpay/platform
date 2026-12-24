@@ -162,8 +162,7 @@ pub(super) fn queue_pending_row(
         warn!(
             entry_id = %hex::encode(entry.id),
             error = %e,
-            "a spend's pending row was not queued to the host; its saved record still resolves \
-             the spend and a scan derives its row"
+            "the host refused a spend's pending row; its saved record still resolves the spend"
         );
     }
 }

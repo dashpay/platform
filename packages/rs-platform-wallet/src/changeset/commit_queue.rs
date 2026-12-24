@@ -13,7 +13,13 @@ use crate::wallet::platform_wallet::WalletId;
 pub(crate) struct CommitQueue {
     backend: Arc<dyn PlatformWalletPersistence>,
     wallets: Mutex<BTreeMap<WalletId, Arc<WalletCommits>>>,
+    /// Per wallet id, held while a store of it runs. Kept when the wallet is removed, so a store
+    /// that outlives its registration still comes before those of the next one, and is still seen
+    /// by [`Self::settle_all`].
+    turns: Mutex<BTreeMap<WalletId, Turn>>,
 }
+
+type Turn = Arc<Mutex<()>>;
 
 /// Commits one registration's changes to the backend, holding the ones it owes.
 ///
@@ -31,10 +37,11 @@ pub(crate) struct CommitQueue {
 pub(crate) struct WalletCommits {
     wallet_id: WalletId,
     backend: Arc<dyn PlatformWalletPersistence>,
+    turn: Turn,
     /// Set when the wallet is removed: no store starts after it. One already in the backend still
     /// lands.
     retired: AtomicBool,
-    /// Oldest first. Held across each write, which is what keeps them in order.
+    /// Oldest first. Taken with the turn held.
     owed: Mutex<VecDeque<PlatformWalletChangeSet>>,
 }
 
@@ -58,6 +65,7 @@ impl CommitQueue {
         Self {
             backend,
             wallets: Mutex::default(),
+            turns: Mutex::default(),
         }
     }
 
@@ -84,17 +92,28 @@ impl CommitQueue {
         WalletCommits {
             wallet_id,
             backend: Arc::clone(&self.backend),
+            turn: Arc::clone(locked(&self.turns).entry(wallet_id).or_default()),
             retired: AtomicBool::new(false),
             owed: Mutex::default(),
         }
     }
 
-    /// [`WalletCommits::try_settle`] every wallet, and answer with the worst outcome.
+    /// [`WalletCommits::try_settle`] every wallet, and answer with the worst outcome. A store of a
+    /// removed wallet that has not returned counts too.
     pub(crate) fn settle_all(&self) -> Settlement {
-        let wallets: Vec<_> = locked(&self.wallets).values().map(Arc::clone).collect();
-        wallets
+        let turns: Vec<_> = locked(&self.turns)
             .iter()
-            .map(|commits| commits.try_settle())
+            .map(|(wallet_id, turn)| (*wallet_id, Arc::clone(turn)))
+            .collect();
+        turns
+            .iter()
+            .map(|(wallet_id, turn)| match self.registered(wallet_id) {
+                Some(commits) => commits.try_settle(),
+                None if matches!(turn.try_lock(), Err(TryLockError::WouldBlock)) => {
+                    Settlement::Running
+                }
+                None => Settlement::Stored,
+            })
             .max()
             .unwrap_or(Settlement::Stored)
     }
@@ -141,6 +160,7 @@ impl WalletCommits {
         changeset: PlatformWalletChangeSet,
         part: impl FnOnce(PlatformWalletChangeSet) -> PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
+        let _turn = locked(&self.turn);
         let mut owed = locked(&self.owed);
         let refused = self.write_owed(&mut owed).and_then(|()| {
             self.refuse_once_retired()?;
@@ -161,6 +181,7 @@ impl WalletCommits {
         &self,
         write: impl FnOnce(&dyn PlatformWalletPersistence) -> Result<(), PersistenceError>,
     ) -> Result<(), PersistenceError> {
+        let _turn = locked(&self.turn);
         let mut owed = locked(&self.owed);
         self.write_owed(&mut owed)?;
         self.refuse_once_retired()?;
@@ -174,8 +195,8 @@ impl WalletCommits {
 
     /// [`Self::settle`] without waiting for a store that is running, logging what stays owed.
     pub(crate) fn try_settle(&self) -> Settlement {
-        let mut owed = match self.owed.try_lock() {
-            Ok(owed) => owed,
+        let _turn = match self.turn.try_lock() {
+            Ok(turn) => turn,
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(TryLockError::WouldBlock) => {
                 tracing::error!(
@@ -185,6 +206,7 @@ impl WalletCommits {
                 return Settlement::Running;
             }
         };
+        let mut owed = locked(&self.owed);
         match self.write_owed(&mut owed) {
             Ok(()) => Settlement::Stored,
             Err(error) => {

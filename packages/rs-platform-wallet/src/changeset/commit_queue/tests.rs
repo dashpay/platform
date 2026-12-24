@@ -249,3 +249,30 @@ fn should_owe_only_the_part_that_stays_true() {
     assert_eq!(heights(&backend, &WALLET), [1]);
     assert_eq!(backend.committed(&WALLET).len(), 1);
 }
+
+/// A store that outlives its registration is still a store of that id: the next registration's
+/// rows must land on top of it, and a shutdown must not call it finished.
+#[test]
+fn should_keep_a_removed_wallets_running_store_in_order_and_in_sight() {
+    let backend = Arc::new(GatedPersister::new(RecordingPersister::new()));
+    let gate = backend.gate();
+    let queue = CommitQueue::new(Arc::clone(&backend) as Arc<dyn PlatformWalletPersistence>);
+    let store = |height| {
+        let commits = queue.register(WALLET);
+        std::thread::spawn(move || commits.commit(at(height)))
+    };
+    gate.close();
+    let removed = store(1);
+    gate.wait_for_held(1);
+    queue.retire(&WALLET);
+    assert_eq!(queue.settle_all(), Settlement::Running);
+
+    let next = store(2);
+    assert_eq!(queue.settle_all(), Settlement::Running);
+
+    gate.open();
+    removed.join().unwrap().unwrap();
+    next.join().unwrap().unwrap();
+    assert_eq!(heights(backend.inner(), &WALLET), [1, 2]);
+    assert_eq!(queue.settle_all(), Settlement::Stored);
+}

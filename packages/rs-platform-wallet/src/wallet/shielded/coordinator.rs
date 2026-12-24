@@ -2746,7 +2746,7 @@ impl NetworkShieldedCoordinator {
     ///
     /// Such a row stays Pending for a later pass. Notes a host hands back may also be out of date
     /// for good: a host that refused the changeset of the pass that saw the spend land, or wrote
-    /// only part of it, is not sent it again ([`Self::deliver`]), and takes a later scan position
+    /// only part of it, may not be sent it again ([`Self::deliver`]), and takes a later scan position
     /// from the next pass. So a row is failed only when the commitment tree, which this store keeps
     /// itself, holds none of its outputs either ([`FileBackedShieldedStore::tree_holds_any`]). A row
     /// whose output it holds executed and stays Pending: only a restarted scan
