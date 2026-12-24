@@ -234,11 +234,16 @@ final class SendViewModelIdentityShieldTests: XCTestCase {
     }
 
     func test_identityGate_doesNotAffectOtherShieldedFlows() {
-        // Platform to shielded keeps its own `amount > 0` gate.
+        // Platform to shielded keeps its own gate: an amount and Rust's
+        // preflight, without which nothing is sent.
         let vm = makeViewModel(recipient: orchardAddress)
         vm.amountString = "0.001"
         offerAndPick(.platform, on: vm, balances: balances(platformAddresses: 1, largestIdentity: 1))
         XCTAssertEqual(vm.detectedFlow, .platformToShielded)
+        XCTAssertFalse(vm.canSend)
+        vm.applyPlatformShieldQuote(PlatformShieldQuote(
+            paymentAccount: SendViewModel.platformShieldPaymentAccount, canShield: true,
+            feeReserveCredits: 1, maxShieldableCredits: .max))
         XCTAssertTrue(vm.canSend)
     }
 
@@ -489,6 +494,9 @@ final class SendViewModelIdentityShieldTests: XCTestCase {
         let vm = makeViewModel(recipient: orchardAddress)
         vm.amountString = "0.000000000019"
         offerAndPick(.platform, on: vm, balances: balances(platformAddresses: 1, largestIdentity: 1))
+        vm.applyPlatformShieldQuote(PlatformShieldQuote(
+            paymentAccount: SendViewModel.platformShieldPaymentAccount, canShield: true,
+            feeReserveCredits: 1, maxShieldableCredits: .max))
         XCTAssertEqual(vm.detectedFlow, .platformToShielded)
         XCTAssertTrue(vm.canSend)
     }

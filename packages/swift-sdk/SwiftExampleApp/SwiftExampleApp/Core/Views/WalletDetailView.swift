@@ -1398,8 +1398,8 @@ struct BalanceCardView: View {
                 )
 
                 // Credits at the wallet's post-quantum addresses, shown
-                // apart: the send screens do not spend from them, so they
-                // are not part of the Platform Balance above.
+                // apart from the Platform Balance above, which counts the
+                // classical addresses. The send screens spend both.
                 if !postQuantum.isKnownZero {
                     WalletBalanceRow(
                         label: "Post-Quantum Addresses",
@@ -1409,8 +1409,8 @@ struct BalanceCardView: View {
                     )
                     .accessibilityIdentifier("balanceCard.postQuantumBalance")
                     Text(postQuantum.isComplete
-                         ? "These credits are separate from the spendable Platform Balance."
-                         : "Some balances are unknown. Only proven credits are shown, separately from the spendable Platform Balance.")
+                         ? "These credits are counted apart from the Platform Balance above. Transfer, Withdraw and Send spend both."
+                         : "Some balances are unknown. Only proven credits are shown, apart from the Platform Balance above.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
