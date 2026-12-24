@@ -910,8 +910,14 @@ export function identityWithdrawals(
 
 /**
  * Adds keys to the identity and disables keys of it in one identity update,
- * signed by its MASTER key. Each added key's private key must already be
- * stored ({@link deriveAndStoreIdentityKey}).
+ * signed by its MASTER key.
+ *
+ * An added key of a type that signs, such as `ECDSA_SECP256K1`, signs the
+ * update too, to prove who holds it. Its private key must already be stored
+ * ({@link deriveAndStoreIdentityKey}), also when `externalKeyIds` names it. A
+ * key of a hash type, such as the `ECDSA_HASH160` login key of a browser, or of
+ * an encryption type proves nothing: the wallet needs its private key only to
+ * use the key later.
  *
  * iOS: `ManagedPlatformWallet.updateIdentity(identityId:addPublicKeys:externalKeyIds:disablePublicKeyIds:signer:)`.
  * Android: `identityUpdates.update(walletHandle, identityId, addPublicKeys,

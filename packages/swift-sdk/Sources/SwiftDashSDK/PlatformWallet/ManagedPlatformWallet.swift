@@ -4963,11 +4963,13 @@ extension ManagedPlatformWallet {
     /// `IdentityUpdateTransition` with the identity's MASTER auth key
     /// via the supplied `KeychainSigner`.
     ///
-    /// `addPublicKeys` rows MUST already have their matching private
-    /// material persisted to the signer's store BEFORE calling this —
-    /// otherwise subsequent operations that try to sign with the
-    /// newly-added keys will fail. The signer here only signs the
-    /// update transition itself with an existing MASTER key.
+    /// An added key of a type that signs, such as `ecdsaSecp256k1`, signs
+    /// the update too, to prove who holds it. Its private key MUST already
+    /// be in the signer's store BEFORE calling this, also when
+    /// `externalKeyIds` names it. A key of a hash type, such as the
+    /// `ecdsaHash160` login key of a browser, or of an encryption type
+    /// proves nothing: store its private key only if this wallet is to use
+    /// the key later.
     ///
     /// `externalKeyIds` names the added keys that are not the key the
     /// wallet derives at the identity's index and the key's id: a key

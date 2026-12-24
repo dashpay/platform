@@ -202,10 +202,15 @@ sealed class ContractBounds {
 /**
  * One public key to add to an identity — Kotlin mirror of Swift's
  * `ManagedPlatformWallet.IdentityPubkey` (built by
- * `AddIdentityKeyView.submit` / `IdentityKeyAddition.prepareKeys`). The
- * private half must already be derived + persisted to the Keystore BEFORE
- * the update is submitted (the signer only signs the update transition with
- * an existing MASTER key).
+ * `AddIdentityKeyView.submit` / `IdentityKeyAddition.prepareKeys`).
+ *
+ * A key of a type that signs, such as [KeyType.ECDSA_SECP256K1], signs the
+ * update too, to prove who holds it. Its private half must already be
+ * persisted to the Keystore BEFORE the update is submitted, also when
+ * `externalKeyIds` names it. A key of a hash type, such as the
+ * [KeyType.ECDSA_HASH160] login key of a browser, or of an encryption type
+ * proves nothing: store its private half only if this wallet is to use the
+ * key later.
  *
  * @property pubkeyBytes the on-chain public payload — the 33-byte compressed
  *   pubkey, or the 20-byte HASH160 for an [KeyType.ECDSA_HASH160] key.
