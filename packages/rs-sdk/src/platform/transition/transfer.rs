@@ -224,6 +224,7 @@ mod wait_result_tests {
     };
     use dpp::version::PlatformVersion;
     use drive_proof_verifier::types::IdentityNonceFetcher;
+    use platform_version::version::mocks::v7_test::TEST_PLATFORM_V7;
 
     const AMOUNT: u64 = 1_000_000;
     const SENDER_BEFORE: u64 = 10_000_000;
@@ -250,7 +251,8 @@ mod wait_result_tests {
     /// An SDK whose nonce cache is empty and whose sender has used no nonce yet.
     async fn sdk(identity: &Identity) -> Sdk {
         let mut sdk = SdkBuilder::new_mock()
-            .with_version(PlatformVersion::latest())
+            // expect_executed binds its receipt to legacy bytes while proving PV16 state.
+            .with_version(&TEST_PLATFORM_V7)
             .build()
             .expect("a mock sdk");
         sdk.mock()

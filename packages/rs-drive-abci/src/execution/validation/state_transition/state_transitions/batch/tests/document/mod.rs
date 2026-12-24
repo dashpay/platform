@@ -41,6 +41,7 @@ mod property_constraints;
 mod property_type_shorthands;
 mod ranked_group_drain;
 mod reference_expression;
+mod reference_lookup_index;
 mod reference_test_setup;
 mod referenced_rules;
 mod repeated_properties_update;

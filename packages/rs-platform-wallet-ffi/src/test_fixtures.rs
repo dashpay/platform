@@ -51,6 +51,17 @@ pub(crate) fn noop_persister() -> FFIPersister {
 /// `PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES` needs, takes every
 /// write and holds no wallet to restore.
 pub(crate) fn p2pqkh_storing_persister() -> FFIPersister {
+    p2pqkh_storing_persister_keeping(false)
+}
+
+/// [`p2pqkh_storing_persister`] of a host that also keeps shielded viewing
+/// keys, so a wallet on it can bind its shielded keys.
+#[cfg(feature = "shielded")]
+pub(crate) fn p2pqkh_and_viewing_key_storing_persister() -> FFIPersister {
+    p2pqkh_storing_persister_keeping(true)
+}
+
+fn p2pqkh_storing_persister_keeping(viewing_keys: bool) -> FFIPersister {
     unsafe extern "C" fn begin(_: *mut c_void, _: *const u8) -> i32 {
         0
     }
@@ -109,18 +120,39 @@ pub(crate) fn p2pqkh_storing_persister() -> FFIPersister {
     }
     unsafe extern "C" fn free_addresses(_: *mut c_void, _: *const P2pqkhAddressEntryFFI, _: usize) {
     }
+    #[allow(unused_mut)]
+    let mut callbacks = PersistenceCallbacks {
+        on_changeset_begin_fn: Some(begin),
+        on_changeset_end_fn: Some(end),
+        on_persist_wallet_metadata_fn: Some(wallet_metadata),
+        on_persist_account_registrations_fn: Some(account_registrations),
+        on_load_wallet_list_fn: Some(no_wallets),
+        on_load_wallet_list_free_fn: Some(free_no_wallets),
+        ..Default::default()
+    };
+    #[allow(unused_mut)]
+    let mut capabilities = PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES
+        .union(PersistenceCapabilities::ATOMIC_CHANGESETS);
+    #[cfg(feature = "shielded")]
+    if viewing_keys {
+        unsafe extern "C" fn persist_viewing_keys(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const crate::shielded_persistence::ShieldedViewingKeyFFI,
+            _: usize,
+        ) -> i32 {
+            0
+        }
+        callbacks.on_persist_shielded_viewing_keys_fn = Some(persist_viewing_keys);
+        callbacks.on_load_shielded_viewing_keys_fn = Some(noop_load_viewing_keys);
+        callbacks.on_load_shielded_viewing_keys_free_fn = Some(noop_free_viewing_keys);
+        capabilities = capabilities.union(PersistenceCapabilities::SHIELDED_VIEWING_KEYS);
+    }
+    #[cfg(not(feature = "shielded"))]
+    let _ = viewing_keys;
     FFIPersister::new_with_persistence_capabilities_and_extensions(
-        PersistenceCallbacks {
-            on_changeset_begin_fn: Some(begin),
-            on_changeset_end_fn: Some(end),
-            on_persist_wallet_metadata_fn: Some(wallet_metadata),
-            on_persist_account_registrations_fn: Some(account_registrations),
-            on_load_wallet_list_fn: Some(no_wallets),
-            on_load_wallet_list_free_fn: Some(free_no_wallets),
-            ..Default::default()
-        },
-        PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES
-            .union(PersistenceCapabilities::ATOMIC_CHANGESETS),
+        callbacks,
+        capabilities,
         PersistenceExtensionCallbacks {
             persist_p2pqkh_addresses: Some(persist_addresses),
             load_wallet_p2pqkh_addresses: Some(load_addresses),

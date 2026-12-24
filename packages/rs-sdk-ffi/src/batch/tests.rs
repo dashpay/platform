@@ -874,9 +874,8 @@ fn should_free_a_string_result_and_its_error_once() {
     unsafe { dash_sdk_string_free(ptr::null_mut()) };
 }
 
-/// A test protocol version: the latest one with room for a few items, as the cap will be
-/// once it is raised. The SDK reads its version tables by number, so the version is
-/// registered with the test versions.
+/// Allow several items and keep the legacy wire form for the signed-batch error response.
+/// Register the version because the SDK reads its version tables by number.
 pub(crate) fn batch_version() -> &'static dash_sdk::dpp::version::PlatformVersion {
     use dash_sdk::dpp::version::PlatformVersion;
     use platform_version::version::mocks::{
@@ -889,6 +888,7 @@ pub(crate) fn batch_version() -> &'static dash_sdk::dpp::version::PlatformVersio
             let mut version = PlatformVersion::latest().clone();
             version.protocol_version = BATCH_TEST_PROTOCOL_VERSION;
             version.system_limits.max_transitions_in_documents_batch = 6;
+            version.consensus = PlatformVersion::get(15).unwrap().consensus.clone();
             vec![version, TEST_PLATFORM_V8]
         })
         .iter()
