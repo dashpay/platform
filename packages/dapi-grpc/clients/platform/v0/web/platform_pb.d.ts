@@ -19414,6 +19414,34 @@ export namespace SubscribeToEventsRequest {
     }
   }
 
+  export class IdentityFilter extends jspb.Message {
+    clearIdentityIdsList(): void;
+    getIdentityIdsList(): Array<Uint8Array | string>;
+    getIdentityIdsList_asU8(): Array<Uint8Array>;
+    getIdentityIdsList_asB64(): Array<string>;
+    setIdentityIdsList(value: Array<Uint8Array | string>): void;
+    addIdentityIds(value: Uint8Array | string, index?: number): Uint8Array | string;
+
+    getRole(): SubscribeToEventsRequest.RoleMap[keyof SubscribeToEventsRequest.RoleMap];
+    setRole(value: SubscribeToEventsRequest.RoleMap[keyof SubscribeToEventsRequest.RoleMap]): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): IdentityFilter.AsObject;
+    static toObject(includeInstance: boolean, msg: IdentityFilter): IdentityFilter.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: IdentityFilter, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): IdentityFilter;
+    static deserializeBinaryFromReader(message: IdentityFilter, reader: jspb.BinaryReader): IdentityFilter;
+  }
+
+  export namespace IdentityFilter {
+    export type AsObject = {
+      identityIdsList: Array<Uint8Array | string>,
+      role: SubscribeToEventsRequest.RoleMap[keyof SubscribeToEventsRequest.RoleMap],
+    }
+  }
+
   export class StateTransitionFilter extends jspb.Message {
     hasDocuments(): boolean;
     clearDocuments(): void;
@@ -19424,6 +19452,11 @@ export namespace SubscribeToEventsRequest {
     clearAddresses(): void;
     getAddresses(): SubscribeToEventsRequest.AddressFilter | undefined;
     setAddresses(value?: SubscribeToEventsRequest.AddressFilter): void;
+
+    hasIdentities(): boolean;
+    clearIdentities(): void;
+    getIdentities(): SubscribeToEventsRequest.IdentityFilter | undefined;
+    setIdentities(value?: SubscribeToEventsRequest.IdentityFilter): void;
 
     getFilterCase(): StateTransitionFilter.FilterCase;
     serializeBinary(): Uint8Array;
@@ -19440,12 +19473,14 @@ export namespace SubscribeToEventsRequest {
     export type AsObject = {
       documents?: SubscribeToEventsRequest.DocumentFilter.AsObject,
       addresses?: SubscribeToEventsRequest.AddressFilter.AsObject,
+      identities?: SubscribeToEventsRequest.IdentityFilter.AsObject,
     }
 
     export enum FilterCase {
       FILTER_NOT_SET = 0,
       DOCUMENTS = 1,
       ADDRESSES = 2,
+      IDENTITIES = 3,
     }
   }
 

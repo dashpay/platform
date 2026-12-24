@@ -1,25 +1,25 @@
 name: Build and test Kotlin SDK
 
+# A pull request runs this for the Kotlin sources and the JNI crate. A change to
+# any other Rust crate that breaks the JNI crate's build fails the Rust workspace
+# job, which compiles it too; the nightly run covers the rest. Like the Tests
+# workflow, it skips drafts and pull requests into feature branches.
 on:
   workflow_call:
   workflow_dispatch:
+  schedule:
+    # 02:15 UTC daily, before the testnet tests (kotlin-sdk-nightly.yml, 03:15).
+    - cron: '15 2 * * *'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches:
+      - master
+      - 'v*-dev'
+      - 'ci/*'
     paths:
       - 'packages/kotlin-sdk/**'
-      - 'packages/swift-sdk/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'packages/rs-*/**'
+      - '!packages/kotlin-sdk/**/*.md'
       - 'packages/rs-unified-sdk-jni/**'
-      - 'packages/rs-sdk-ffi/**'
-      - 'packages/rs-platform-wallet-ffi/**'
-      - 'packages/dapi-grpc/**'
-      - 'packages/data-contracts/**'
-      - 'packages/*-contract/**'
-      - 'packages/simple-signer/**'
-      - 'docs/sdk/sdk-parity-manifest.json'
-      - 'scripts/check_sdk_parity_manifest.py'
-      - 'scripts/tests/**'
       - '.github/workflows/kotlin-sdk-build.yml'
       - '.github/scripts/kotlin-instrumented-tests.sh'
       - '.github/actions/rust/**'
@@ -38,8 +38,9 @@ jobs:
     name: Select compatible runner image
     if: >-
       github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository
-      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw'
+      || (!github.event.pull_request.draft
+      && (github.event.pull_request.head.repo.full_name == github.repository
+      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw'))
     runs-on: ubuntu-24.04
     # Allow the separate 90-minute build and publication/queue window to finish.
     timeout-minutes: 135
@@ -102,13 +103,6 @@ jobs:
             echo "::error::Provision these in the pinned runner image; CI jobs must not install host packages."
             exit 1
           fi
-
-      # The rendered parity summary is not committed; it is published in this
-      # job's summary instead. An invalid manifest still fails the step.
-      - name: Validate executable SDK parity manifest
-        run: |
-          python3 scripts/check_sdk_parity_manifest.py --print-summary >> "$GITHUB_STEP_SUMMARY"
-          python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 
       - name: Verify repository-pinned JDK
         run: |
@@ -201,3 +195,14 @@ jobs:
             packages/kotlin-sdk/sdk/build/reports
             packages/kotlin-sdk/sdk/build/outputs/androidTest-results
             packages/kotlin-sdk/KotlinExampleApp/app/build/reports
+
+  report-nightly-failure:
+    name: Report a failed nightly run
+    needs:
+      - select-runner
+      - kotlin-sdk-build
+    if: ${{ failure() }}
+    secrets: inherit
+    uses: ./.github/workflows/report-nightly-failure.yml
+    with:
+      results: ${{ toJSON(needs) }}

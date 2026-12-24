@@ -60,7 +60,7 @@ sequenceDiagram
 ## Filters
 
 A subscription carries 1 to 16 filters. A transition is delivered when it matches **any** of
-them, and every constraint inside one filter must hold. A filter is one of two kinds.
+them, and every constraint inside one filter must hold. A filter is one of three kinds.
 
 **Documents** match document transitions, inside batch transitions, on one data contract:
 
@@ -90,6 +90,18 @@ one.
 address it names as an output or change output). A recipient is credited what execution
 leaves for it, which can be nothing: a shield from an asset lock names where its surplus goes
 and may leave none.
+
+**Identities** match transitions that credit one of up to 64 identities. The only role is
+`recipient`, and a node refuses any other. The filter matches exactly these transitions:
+an `IdentityCreditTransfer` to the identity (its `recipient_id`), and an `IdentityTopUp`,
+`IdentityTopUpFromAddresses` or `IdentityTopUpFromShieldedPool` of it (its `identity_id`). No
+other change to an identity's balance is reported: moderator-pot payouts, storage refunds,
+sale proceeds paid to a seller or contract owner, and an identity's starting balance all go
+unseen. [`subscribeToEvents`](https://github.com/dashpay/platform/blob/v5.2-dev/packages/dapi/doc/endpoints/streams/subscribeToEvents.md)
+says which credited amounts can be computed from the transition, and how: all but an
+asset-lock top-up's, which carries neither its fee nor what is left of the lock. So far only the
+Rust SDK builds this filter. The other SDKs refuse it, and adding it to them is tracked in
+[#7429](https://github.com/dashpay/platform/issues/7429).
 
 A node checks the filters once, against the contracts it holds when the subscription starts,
 and refuses a malformed one, or one whose answer a transition cannot show, with

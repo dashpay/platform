@@ -13,6 +13,7 @@ use refinery_core::error::WrapMigrationError;
 mod legacy_v008;
 mod v022;
 mod v024;
+mod v032;
 
 #[cfg(any(test, feature = "__test-helpers"))]
 pub use v024::encode_legacy_contact_request;
@@ -58,6 +59,7 @@ fn run_with_runner(
         pool_sql: hook_sql(11),
         accounting_sql: hook_sql(22),
         contact_requests_sql: hook_sql(24),
+        instant_locks_sql: hook_sql(32),
         policy,
     };
     // Grouped reports never claim that rolled-back migrations were applied.
@@ -75,6 +77,7 @@ struct MigrationTransaction<'conn> {
     pool_sql: String,
     accounting_sql: String,
     contact_requests_sql: String,
+    instant_locks_sql: String,
     policy: LoadPolicy,
 }
 
@@ -96,6 +99,8 @@ impl refinery_core::traits::sync::Transaction for MigrationTransaction<'_> {
                 v022::backfill_accounting(&self.tx, self.policy)?;
             } else if query == self.contact_requests_sql {
                 v024::convert_requests(&self.tx, self.policy)?;
+            } else if query == self.instant_locks_sql {
+                v032::reopen_instant_send_records(&self.tx, self.policy)?;
             }
             count += 1;
         }
@@ -448,7 +453,9 @@ pub fn embedded_migrations_sql() -> Vec<String> {
 /// lost, so only a database with no contact requests rewinds without loss.
 /// The `P2pqkh` addresses of V025, the key exchange books of V026 and the
 /// pending operations of V029 are lost with their tables too, along with the
-/// asset lock recipient, minimum payout and Platform-address recipient columns.
+/// asset lock recipient and minimum payout columns, V031's DashPay
+/// backfill, outbound-account marker and contact shielded address columns
+/// and V033's Platform-address recipient column.
 #[cfg(test)]
 pub(crate) fn rewind_to_v021(conn: &rusqlite::Connection) {
     use crate::sqlite::schema::contacts::RequestSide;
@@ -473,6 +480,11 @@ pub(crate) fn rewind_to_v021(conn: &rusqlite::Connection) {
          DROP TABLE key_exchange_cursors; DROP TABLE key_exchanges; \
          DROP TRIGGER cascade_outbox_on_wallet_delete; \
          DROP TABLE outbox_attempts; DROP TABLE outbox_gates; DROP TABLE outbox_operations; \
+         ALTER TABLE core_sync_state DROP COLUMN dashpay_backfill_rewound_from; \
+         ALTER TABLE core_sync_state DROP COLUMN dashpay_backfill_floor; \
+         ALTER TABLE account_registrations DROP COLUMN dashpay_covered_from; \
+         ALTER TABLE contacts DROP COLUMN external_account_reference; \
+         ALTER TABLE contacts DROP COLUMN contact_shielded_address; \
          {request_columns}\
          DELETE FROM refinery_schema_history WHERE version >= 22;",
     ))
@@ -576,14 +588,14 @@ mod tests {
         assert_eq!(row, (None, vec![0xca, 0xfe]));
     }
 
-    /// V031 over a populated V030 database: the row reads back with no
+    /// V033 over a populated V032 database: the row reads back with no
     /// recipients and keeps what the earlier columns hold; the column then
     /// takes only a 1..=8192-byte blob, and a stored record never changes.
     #[test]
     fn should_migrate_existing_asset_locks_without_platform_address_recipients() {
         let mut conn = Connection::open_in_memory().unwrap();
         runner()
-            .set_target(refinery::Target::Version(30))
+            .set_target(refinery::Target::Version(32))
             .run(&mut conn)
             .unwrap();
         let wallet = [1u8; 32];

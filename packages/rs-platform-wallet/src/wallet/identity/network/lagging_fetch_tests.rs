@@ -35,10 +35,10 @@ use super::{
     super::{
         identity_handle::{derive_ecdsa_identity_auth_keypair_from_master, MASTER_KEY_INDEX},
         master_key_lookup::test_support::expect_index_lookups,
-        signing_key::tests::{CapturingStore, MismatchedStoredKeys},
     },
     IdentityWallet,
 };
+use crate::test_support::signing::{CapturingStore, MismatchedStoredKeys};
 use crate::{changeset::Merge, events::EventHandler, BlockTime};
 
 const SEED: [u8; 64] = [7; 64];

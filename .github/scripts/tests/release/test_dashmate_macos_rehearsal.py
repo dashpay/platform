@@ -9,7 +9,7 @@ import tempfile
 import textwrap
 import unittest
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 WORKFLOW = ROOT / '.github/workflows/release-dashmate-macos-rehearsal.yml'
 RELEASE = ROOT / '.github/workflows/release.yml'
 ACTION = ROOT / '.github/actions/macos-sign-notarize/action.yaml'

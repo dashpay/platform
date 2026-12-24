@@ -1,5 +1,5 @@
-use super::super::signing_key::tests::wallet_with_signing_keys_on;
 use super::*;
+use crate::test_support::signing::wallet_with_signing_keys_on;
 use crate::test_support::RecordingPersister;
 
 use crate::PaymentDelivery;

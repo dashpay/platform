@@ -111,6 +111,10 @@ internal object Results {
                 "kind" to "changed",
                 "previous" to tipRecipient(change.previous),
             )
+            is ShieldedTipRecipientChange.MaybePaid -> mapOf(
+                "kind" to "maybePaid",
+                "recipient" to tipRecipient(change.recipient),
+            )
         },
         "unresolved" to review.unresolved,
     )

@@ -249,7 +249,7 @@ pub fn check_document_type_name(name: &str) -> WalletResult<()> {
     }
 }
 
-fn summarize(
+pub(super) fn summarize(
     transition: &StateTransition,
     serialized: Vec<u8>,
 ) -> WalletResult<StateTransitionSummary> {
