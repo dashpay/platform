@@ -12,6 +12,9 @@ mod fetch;
 #[cfg(feature = "server")]
 mod erase_refund_recipient_cost;
 
+#[cfg(feature = "server")]
+mod has_document_history;
+
 #[cfg(all(test, feature = "server", feature = "verify"))]
 mod tests;
 

@@ -20,7 +20,6 @@ use dpp::voting::vote_polls::yes_no_vote_poll::{
     VotingPower, YesNoMinimumVotingPower, YesNoVotePoll,
 };
 use dpp::voting::vote_polls::VotePoll;
-use drive::drive::votes::paths::vote_end_date_queries_tree_path_vec;
 use drive::drive::votes::resolved::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePollWithContractInfo;
 use drive::drive::votes::resolved::vote_polls::resolve::VotePollResolver;
 use drive::drive::votes::resolved::vote_polls::{ResolvedVotePoll, ResolvedVotePollWithVotes};
@@ -28,7 +27,6 @@ use drive::error::drive::DriveError;
 use drive::error::Error as DriveCrateError;
 use drive::grovedb::TransactionArg;
 use drive::query::VotePollsByEndDateDriveQuery;
-use drive::util::common::encode::encode_u64;
 use itertools::Itertools;
 use std::collections::BTreeMap;
 
@@ -154,22 +152,14 @@ where
         // An end date with no vote poll under it ends nothing yet takes a slot of the read
         // below, so enough of them due before every vote poll would stall them all. Those among
         // the first due go before the read; the read then reaches the vote polls behind them.
-        for empty_end_time in VotePollsByEndDateDriveQuery::execute_no_proof_empty_end_times(
+        // Moved into Drive unchanged, so protocol versions 14 and 15, which run this body too,
+        // delete the same end dates as they did, one by one in the same order.
+        self.drive.remove_empty_vote_poll_end_dates(
             distribute_after_time,
             maximum_vote_polls_to_process,
-            &self.drive,
             transaction,
-            &mut vec![],
             platform_version,
-        )? {
-            self.drive.grove_delete(
-                vote_end_date_queries_tree_path_vec().as_slice().into(),
-                encode_u64(empty_end_time).as_slice(),
-                transaction,
-                &mut vec![],
-                &platform_version.drive,
-            )?;
-        }
+        )?;
         let vote_polls_by_timestamp =
             VotePollsByEndDateDriveQuery::execute_no_proof_for_specialized_end_time_query(
                 distribute_after_time,

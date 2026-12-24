@@ -65,6 +65,9 @@ pub struct DriveVoteFetchMethodVersions {
     /// `None` before protocol version 15, where a contested create names its poll as the
     /// block's protocol version writes its index values, whatever version opened the contest.
     pub fetch_contest_opening_protocol_version: OptionalFeatureVersion,
+    /// Tells whether a vote poll is listed under the end date of the polls their end left open.
+    /// `None` (not active) before protocol version 15, which is the first to leave one open.
+    pub is_vote_poll_left_open: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -93,6 +96,9 @@ pub struct DriveVoteCleanupMethodVersions {
     /// Removes finished polls of every kind from the end date index. `None` (not active) before
     /// protocol version 15.
     pub remove_vote_poll_end_date_query_operations: OptionalFeatureVersion,
+    /// Removes the end dates that list no vote poll. `None` (not active) before protocol version
+    /// 14, which is the first to remove them.
+    pub remove_empty_vote_poll_end_dates: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

@@ -19,6 +19,9 @@ mod remove_from_system_credits_operations;
 #[cfg(feature = "server")]
 mod calculate_total_credits_balance;
 
+#[cfg(feature = "server")]
+mod fetch_total_system_credits;
+
 use crate::drive::credit_pools::epochs::epoch_key_constants::KEY_START_BLOCK_CORE_HEIGHT;
 use crate::drive::credit_pools::epochs::epochs_root_tree_key_constants::KEY_UNPAID_EPOCH_INDEX;
 use crate::drive::credit_pools::epochs::paths::EpochProposers;

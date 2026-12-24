@@ -6,12 +6,7 @@ use dpp::block::block_info::BlockInfo;
 
 use dpp::version::PlatformVersion;
 use dpp::withdrawal::core_credit_pool_unlock_limit::core_credit_pool_window_blocks;
-use drive::drive::identity::withdrawals::paths::{
-    get_withdrawal_core_credit_pool_balances_path_vec,
-    get_withdrawal_credit_inflows_sum_tree_path_vec, get_withdrawal_transactions_sum_tree_path_vec,
-};
-use drive::grovedb::{MaybeTree, PathQuery, QueryItem, Transaction};
-use drive::util::grove_operations::BatchDeleteApplyType;
+use drive::grovedb::Transaction;
 
 impl<C> Platform<C>
 where
@@ -49,56 +44,17 @@ where
                     platform_version,
                 )?);
 
-        // Each tree with the key its expired entries sort below: the reservations and the
-        // credit inflows by the block time they stop counting, the recorded Core credit pool
-        // balances by Core height.
-        let expired_below = [
-            Some((
-                get_withdrawal_transactions_sum_tree_path_vec(),
-                block_info.time_ms.to_be_bytes().to_vec(),
-            )),
-            Some((
-                get_withdrawal_credit_inflows_sum_tree_path_vec(),
-                block_info.time_ms.to_be_bytes().to_vec(),
-            )),
-            oldest_read_core_height.map(|core_height| {
-                (
-                    get_withdrawal_core_credit_pool_balances_path_vec(),
-                    core_height.to_be_bytes().to_vec(),
-                )
-            }),
-        ];
-
-        let mut batch_operations = vec![];
-
-        for (path, before_key) in expired_below.into_iter().flatten() {
-            let mut path_query =
-                PathQuery::new_single_query_item(path, QueryItem::RangeTo(..before_key));
-
-            path_query.query.limit = Some(limit);
-
-            self.drive.batch_delete_items_in_path_query(
-                &path_query,
-                true,
-                // we know that we are not deleting a subtree
-                BatchDeleteApplyType::StatefulBatchDelete {
-                    is_known_to_be_subtree_with_sum: Some(MaybeTree::NotTree),
-                },
+        // Moved into Drive unchanged, so protocol versions 14 and 15, which select this generation
+        // too, delete the same entries as they did, in the same order and in one batch
+        self.drive
+            .remove_expired_withdrawal_limit_entries(
+                block_info.time_ms,
+                oldest_read_core_height,
+                limit,
                 Some(transaction),
-                &mut batch_operations,
-                &platform_version.drive,
-            )?;
-        }
-
-        self.drive.apply_batch_low_level_drive_operations(
-            None,
-            Some(transaction),
-            batch_operations,
-            &mut vec![],
-            &platform_version.drive,
-        )?;
-
-        Ok(())
+                platform_version,
+            )
+            .map_err(Error::Drive)
     }
 }
 

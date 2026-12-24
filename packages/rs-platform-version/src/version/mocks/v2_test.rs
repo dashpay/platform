@@ -91,6 +91,7 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
                 remove_from_system_credits: 0,
                 remove_from_system_credits_operations: 0,
                 calculate_total_credits_balance: 0,
+                fetch_total_system_credits: 0,
             },
             document: DRIVE_DOCUMENT_METHOD_VERSIONS_V1,
             vote: DRIVE_VOTE_METHOD_VERSIONS_V1,

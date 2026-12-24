@@ -36,6 +36,7 @@ use std::borrow::Cow;
 
 const FAMILY_HISTORY_CONTRACT: &str =
     "tests/supporting_files/contract/family/family-contract-with-history.json";
+const FAMILY_CONTRACT: &str = "tests/supporting_files/contract/family/family-contract.json";
 const PERSON: &str = "tests/supporting_files/contract/family/person0.json";
 
 fn latest() -> &'static PlatformVersion {
@@ -718,6 +719,76 @@ fn should_report_a_document_with_no_lifecycle_tree_as_absent() {
         lifecycle_of(&drive, &contract, unknown),
         DocumentLifecycleState::Absent
     ));
+}
+
+/// The id of a document that keeps history is taken while the document is current and while its
+/// revisions are retained after a delete, and free again once they are erased.
+#[test]
+fn should_tell_whether_a_document_id_has_history() {
+    let owner = [21u8; 32];
+    let (drive, contract, id) = setup_history(2, owner);
+    let has_history = |document_id: Identifier, version: &PlatformVersion| {
+        drive
+            .has_document_history(
+                &contract,
+                document_type_of(&contract),
+                document_id,
+                None,
+                version,
+            )
+            .expect("expected to read whether the document has history")
+    };
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+
+    for version in [version_15, latest()] {
+        assert!(has_history(id, version), "a current document");
+        assert!(!has_history(Identifier::new([99; 32]), version));
+    }
+
+    delete(&drive, &contract, id, Identifier::new(owner), 5_000);
+    for version in [version_15, latest()] {
+        assert!(has_history(id, version), "a deleted document");
+    }
+
+    erase(&drive, &contract, id, 6_000);
+    for version in [version_15, latest()] {
+        assert!(!has_history(id, version), "an erased document");
+    }
+}
+
+#[test]
+fn should_find_no_history_for_a_document_of_a_type_that_keeps_none() {
+    let version = latest();
+    let drive = setup_drive_with_initial_state_structure(None);
+    let contract = json_document_to_contract(FAMILY_CONTRACT, false, version)
+        .expect("expected the family contract");
+    drive
+        .apply_contract(&contract, BlockInfo::default(), true, None, None, version)
+        .expect("expected to apply the contract");
+    let document_type = document_type_of(&contract);
+    let document = json_document_to_document(PERSON, Some([22; 32].into()), document_type, version)
+        .expect("expected a person document");
+    drive
+        .add_document_for_contract(
+            DocumentAndContractInfo {
+                owned_document_info: OwnedDocumentInfo {
+                    document_info: DocumentInfo::DocumentRefInfo((&document, None)),
+                    owner_id: None,
+                },
+                contract: &contract,
+                document_type,
+            },
+            false,
+            BlockInfo::default(),
+            true,
+            None,
+            version,
+        )
+        .expect("expected to add the document");
+
+    assert!(!drive
+        .has_document_history(&contract, document_type, document.id(), None, version)
+        .expect("expected to read whether the document has history"));
 }
 
 #[test]
