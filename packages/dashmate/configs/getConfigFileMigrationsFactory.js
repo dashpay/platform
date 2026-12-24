@@ -2106,7 +2106,6 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
           core_tor: 'osminogin/tor-simple:0.4.9.11@sha256:7aef2e7d957e2236d5fac7fca8e67c15fe65e6349eb90099da1cdc26bc4caa69',
           core_insight: 'dashpay/insight-api:latest',
           core_insight_ui: 'dashpay/insight:latest',
-          drive_tenderdash: 'dashpay/tenderdash:2.0',
           quorum_list: 'dashpay/quorum-list-server:latest',
           gateway: 'dashpay/envoy:1.39.0-impr.1',
           gateway_rate_limiter: 'envoyproxy/ratelimit:3fcc3609',
@@ -2115,6 +2114,8 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
         for (const [name, options] of Object.entries(configFile.configs)) {
           const allowed = [];
           for (const [key, basePath] of Object.entries(servicePaths)) {
+            // The next entry replaces every Tenderdash image, so none is preserved here.
+            if (key === 'drive_tenderdash') { continue; }
             const block = lodash.get(options, `${basePath}.docker`);
             if (!block || !Object.hasOwn(block, 'image')) { continue; }
             // Store only explicit exceptions. The effective default follows the network.
@@ -2133,15 +2134,30 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
         return configFile;
       },
       // Drive requires ABCI 2.0, so a pinned Tenderdash 2 image cannot start with it.
+      // An operator who loses an image of their own is told so.
       '5.2.0-dev.8': (configFile) => {
-        Object.entries(configFile.configs)
-          .forEach(([, options]) => {
-            const tenderdash = options.platform?.drive?.tenderdash;
+        const image = 'dashpay/tenderdash:3.0.0-dev.1';
+        // The 5.1.0-rc.3 entry moved every older config to 2.0, and 5.1.3 ships 2.1.
+        const stockImages = ['dashpay/tenderdash:2.0', 'dashpay/tenderdash:2.1', image];
 
-            if (tenderdash?.docker) {
-              tenderdash.docker.image = 'dashpay/tenderdash:3.0.0-dev.1';
-              delete tenderdash.docker.allowUnverified;
+        Object.entries(configFile.configs)
+          .forEach(([name, options]) => {
+            const docker = options.platform?.drive?.tenderdash?.docker;
+
+            if (!docker) {
+              return;
             }
+
+            if (docker.image && !stockImages.includes(docker.image)) {
+              process.stderr.write(
+                `Replaced custom Tenderdash image on ${name}: '${docker.image}' is now '${image}', `
+                + 'because Drive 5.2 needs Tenderdash 3. To use your own Tenderdash 3 image, '
+                + 'set platform.drive.tenderdash.docker.image again.\n',
+              );
+            }
+
+            docker.image = image;
+            delete docker.allowUnverified;
           });
 
         return configFile;
