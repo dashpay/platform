@@ -17,8 +17,9 @@ use dpp::version::PlatformVersion;
 ///
 /// Returns what a permitted replace does to the document's price (`NotListed` for every other
 /// action), or the refusal: `DocumentActionNotPermittedError`, or the bar itself for a barred
-/// actor acting on a document it does not own. A failure of Drive, or a request that does not
-/// describe its action, is an `Err`, never a refusal.
+/// actor acting on a document it does not own. From protocol version 16 a lookup no index
+/// can serve finds no document, so the actor does not hold a role that requires it.
+/// Other Drive errors and requests that do not describe their action return an `Err`.
 pub(crate) fn judge_document_action(
     permissions: &DocumentPermissions,
     document_id: Identifier,

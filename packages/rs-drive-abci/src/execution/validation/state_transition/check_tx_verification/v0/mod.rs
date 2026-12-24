@@ -33,7 +33,6 @@ use crate::execution::validation::state_transition::authorization::TransitionFor
 use crate::execution::validation::state_transition::batch::choose_first_reservation;
 use crate::execution::validation::state_transition::batch::erase_refund_recipient_reservation;
 use crate::execution::validation::state_transition::batch::permission_reservation;
-use crate::execution::validation::state_transition::batch::reference_lookup_index::check_reference_lookup_indexes;
 use crate::execution::validation::state_transition::batch::reference_lookup_reservation;
 use crate::execution::validation::state_transition::batch::transfer_recipient_reservation;
 use crate::execution::validation::state_transition::common::asset_lock::proof::verify_is_not_spent::AssetLockProofVerifyIsNotSpent;
@@ -655,13 +654,6 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                     return Ok(ConsensusValidationResult::new_with_errors(result.errors));
                 }
 
-                // Mempool only, before a sponsored batch can enter state validation.
-                if let Some(error) =
-                    check_reference_lookup_indexes(&action, platform.drive, platform_version)?
-                {
-                    return Ok(ConsensusValidationResult::new_with_errors(vec![error]));
-                }
-
                 // Check duplicate public key hashes after asset-lock / address-witness and
                 // proof-of-possession authorization so dry-run fee estimation never returns an
                 // internal `UniqueKeyAlreadyExists` error.
@@ -1109,13 +1101,6 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                     ));
                 }
                 let action = state_transition_action_result.into_data()?;
-
-                // Recheck uses the same admission rule as the first check.
-                if let Some(error) =
-                    check_reference_lookup_indexes(&action, platform.drive, platform_version)?
-                {
-                    return Ok(ConsensusValidationResult::new_with_errors(vec![error]));
-                }
 
                 // IdentityCreateFromShieldedPool re-runs dry-run fee estimation on Recheck via
                 // `PaidFromShieldedPoolToNewIdentity`, so evict stale duplicate public keys as a

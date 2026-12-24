@@ -62,6 +62,8 @@ use drive::drive::contract::DataContractFetchInfo;
 use drive::drive::identity::key::fetch::{
     IdentityKeysRequest, OptionalSingleIdentityPublicKeyOutcome,
 };
+use drive::error::query::QuerySyntaxError;
+use drive::error::Error as DriveError;
 use drive::query::{TransactionArg, WhereClause, WhereOperator};
 use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionAction;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionActionAccessorsV0;
@@ -71,7 +73,6 @@ use dpp::fee::fee_result::FeeResult;
 use crate::error::execution::ExecutionError;
 use dpp::data_contract::document_type::permissions::ACTOR_ID;
 use crate::error::Error;
-use crate::execution::validation::state_transition::batch::reference_lookup_index::no_matching_index;
 use crate::execution::validation::state_transition::common::document_reference_kind::document_reference_kind_mismatch;
 use dpp::data_contract::document_type::methods::{read_data_at_path, RepeatedKey};
 use crate::execution::types::execution_operation::{RetrieveIdentityInfo, ValidationOperation};
@@ -210,8 +211,8 @@ pub(crate) struct RoleLeafReads {
 /// whose properties are `acted_on` and whose owner is `owner_id`: the document the leaf finds
 /// for `referenced_id` (the actor, or the id a property of the acted-on document holds) exists,
 /// is not past its `ttl` at the block's time and meets the leaf's `where`, `"$actorId"` reading
-/// the actor. A reference that does not hold
-/// is not held, whatever error it would refuse a write with; a Drive failure is an `Err`.
+/// the actor. From protocol version 16 a lookup no index can serve finds no document.
+/// The leaf is not held if the reference fails. Other Drive errors propagate.
 /// Every read is billed to `execution_context`, and kept in `reads` for the decision's other
 /// leaves. `role_name` names the role in nothing but the refusal discarded here.
 #[allow(clippy::too_many_arguments)]
@@ -1552,8 +1553,10 @@ fn validate_reference_target_v2(
                         transaction,
                         platform_version,
                     ) {
-                        // An index miss fails this operand. An anyOf can still hold.
-                        Err(Error::Drive(error)) if no_matching_index(&error) => None,
+                        Err(Error::Drive(DriveError::Query(
+                            QuerySyntaxError::WhereClauseOnNonIndexedProperty(_)
+                            | QuerySyntaxError::QueryTooFarFromIndex(_),
+                        ))) => None,
                         result => result?,
                     };
                     looked_up_document.as_ref()

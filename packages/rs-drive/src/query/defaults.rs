@@ -1,4 +1,5 @@
 /// Max index difference constant
+/// From protocol version 16 this limit affects block validation, so changes need a version gate.
 pub(crate) const MAX_INDEX_DIFFERENCE: u16 = 2;
 
 /// Maximum product of `In` clause list sizes in a single document query.
