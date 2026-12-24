@@ -3,6 +3,9 @@ use crate::version::drive_versions::drive_contract_method_versions::{
     DriveContractApplyMethodVersions, DriveContractCostsMethodVersions, DriveContractMethodVersions,
 };
 use crate::version::drive_versions::drive_credit_pool_method_versions::v2::CREDIT_POOL_METHOD_VERSIONS_V2;
+use crate::version::drive_versions::drive_document_method_versions::{
+    DriveDocumentIndexUniquenessMethodVersions, DriveDocumentMethodVersions,
+};
 use crate::version::drive_versions::drive_identity_method_versions::{
     DriveIdentityFetchFullIdentityMethodVersions, DriveIdentityFetchMethodVersions,
     DriveIdentityKeyHashesToIdentityInsertMethodVersions, DriveIdentityKeysFetchMethodVersions,
@@ -131,6 +134,13 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
                 ..DRIVE_VERSION_V10.methods.contract.costs
             },
             ..DRIVE_VERSION_V10.methods.contract
+        },
+        document: DriveDocumentMethodVersions {
+            index_uniqueness: DriveDocumentIndexUniquenessMethodVersions {
+                validate_uniqueness_of_data: 3, // check every position of a stored unique index (note 50)
+                ..DRIVE_VERSION_V10.methods.document.index_uniqueness
+            },
+            ..DRIVE_VERSION_V10.methods.document
         },
         identity: DriveIdentityMethodVersions {
             keys: DriveIdentityKeysMethodVersions {

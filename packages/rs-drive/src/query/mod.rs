@@ -1464,6 +1464,18 @@ pub fn index_admissible_for_query(
         && index_admissible_for_skip_if_absent(index, skip_bindings)
 }
 
+/// Count and sum queries match a set of fields to index positions. Each
+/// position must account for a different field, even in a prefix.
+#[cfg(any(feature = "server", feature = "verify"))]
+fn aggregate_index_admissible_for_query(
+    index: &Index,
+    resolved_time_ranges: &[ResolvedTimeRange],
+    skip_bindings: &[SkipIfAbsentBinding<'_>],
+) -> bool {
+    index.repeated_property().is_none()
+        && index_admissible_for_query(index, resolved_time_ranges, skip_bindings)
+}
+
 /// [`index_admissible_for_query`] for a picker reading documents through the
 /// index's entries: a `summableOffCountIndex` index keeps none (its source
 /// serves the documents it counts), so it never serves such a read.

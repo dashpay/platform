@@ -25,6 +25,7 @@ mod id_reuse;
 mod immutable;
 mod immutable_conditions;
 mod index_only;
+mod index_shape;
 mod integer_type_names;
 mod keep_history;
 mod lifecycle_contracts;

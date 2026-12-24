@@ -1,6 +1,5 @@
 //! Generation 0, for protocol version 16: the steps of
-//! `create_document_types_from_document_schemas_v1`, the generation protocol version 16 builds
-//! schemas with, taken by definitions.
+//! `create_document_types_from_document_schemas_v2` taken by definitions.
 
 use crate::consensus::basic::data_contract::DocumentTypesAreMissingError;
 #[cfg(feature = "validation")]
@@ -198,7 +197,7 @@ impl DocumentType {
         // The checks across document types read each type's definition and the contract's
         // definitions, and are handed no `$defs`
         let (_, not_read_defs) = schema_not_read();
-        DocumentType::finish_contract_document_types_v1(
+        let types = DocumentType::finish_contract_document_types_v1(
             contract_document_types,
             data_contract_id,
             data_contract_system_version,
@@ -212,7 +211,11 @@ impl DocumentType {
             }),
             full_validation,
             platform_version,
-        )
+        )?;
+        if full_validation {
+            Self::validate_index_properties(&types)?;
+        }
+        Ok(types)
     }
 }
 

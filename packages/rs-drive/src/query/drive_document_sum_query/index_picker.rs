@@ -24,7 +24,8 @@
 use crate::query::drive_document_sum_query::{is_indexable_for_sum, is_range_operator};
 use crate::query::ResolvedTimeRange;
 use crate::query::{
-    index_admissible_for_query, pins_reach_chain, SkipIfAbsentBinding, WhereClause, WhereOperator,
+    aggregate_index_admissible_for_query, pins_reach_chain, SkipIfAbsentBinding, WhereClause,
+    WhereOperator,
 };
 use dpp::data_contract::document_type::Index;
 use std::collections::{BTreeMap, BTreeSet};
@@ -132,7 +133,7 @@ fn find_summable_index_accepted_by<'b>(
         // every document unless the query pins a single bucket, and only a
         // resolution-produced equality does that. Conversely a raw clause
         // must never bind to bucket keys.
-        if !index_admissible_for_query(index, resolved_time_ranges, &skip_bindings) {
+        if !aggregate_index_admissible_for_query(index, resolved_time_ranges, &skip_bindings) {
             continue;
         }
         // Skip if not summable OR if summable property doesn't match. A
@@ -173,7 +174,7 @@ fn find_summable_index_accepted_by<'b>(
     let pin_depth = indexable_fields.len();
     let first_leading_cover = |form: &dyn Fn(&Index, usize) -> bool| {
         indexes.values().find(|index| {
-            index_admissible_for_query(index, resolved_time_ranges, &skip_bindings)
+            aggregate_index_admissible_for_query(index, resolved_time_ranges, &skip_bindings)
                 && index.summed_value_name() == Some(sum_property)
                 && form(index, pin_depth)
                 && index.properties[..pin_depth]
@@ -340,7 +341,7 @@ fn find_range_summable_index_accepted_by<'b>(
         // indexes store one entry per containing bucket, so only a query
         // pinned to a single bucket by a resolution-produced equality may
         // walk them, and raw clauses may never bind to bucket keys.
-        if !index_admissible_for_query(index, resolved_time_ranges, &skip_bindings) {
+        if !aggregate_index_admissible_for_query(index, resolved_time_ranges, &skip_bindings) {
             continue;
         }
         if !index.range_summable {

@@ -2143,6 +2143,9 @@ mod range_countable_picker_tests {
     //! `drive::contract::insert::insert_contract::v0::range_countable_index_e2e_tests`.
 
     use super::*;
+    use crate::query::drive_document_sum_query::index_picker::{
+        find_range_summable_index_for_where_clauses, find_summable_index_for_where_clauses,
+    };
     use dpp::data_contract::document_type::{Index, IndexCountability, IndexProperty};
 
     fn make_index(
@@ -2192,6 +2195,47 @@ mod range_countable_picker_tests {
 
     fn make_indexes(indexes: Vec<Index>) -> std::collections::BTreeMap<String, Index> {
         indexes.into_iter().map(|i| (i.name.clone(), i)).collect()
+    }
+
+    #[test]
+    fn should_skip_repeated_properties_in_count_and_sum_index_shape_selection() {
+        let index = |name, fields: &[&str]| {
+            let mut index = make_index(name, fields, IndexCountability::Countable, true);
+            index.summable = Some("price".to_string());
+            index.range_summable = true;
+            index
+        };
+        let indexes = make_indexes(vec![
+            index("first", &["a", "a"]),
+            index("second", &["a", "b"]),
+        ]);
+        let eq = |name| clause(name, WhereOperator::Equal, Value::U64(1));
+        let point = [eq("a"), eq("b")];
+        for picked in [
+            DriveDocumentCountQuery::find_countable_index_for_where_clauses(&indexes, &point, &[]),
+            find_summable_index_for_where_clauses(&indexes, &point, "price", &[]),
+        ] {
+            assert_eq!(picked.expect("valid pair").name, "second");
+        }
+        let indexes = make_indexes(vec![
+            index("first", &["a", "a", "c"]),
+            index("second", &["a", "b", "c"]),
+        ]);
+        let range = [
+            eq("a"),
+            eq("b"),
+            clause("c", WhereOperator::GreaterThan, Value::U64(0)),
+        ];
+        for picked in [
+            DriveDocumentCountQuery::find_range_countable_index_for_where_clauses(
+                &indexes,
+                &range,
+                &[],
+            ),
+            find_range_summable_index_for_where_clauses(&indexes, &range, "price", &[]),
+        ] {
+            assert_eq!(picked.expect("valid prefix").name, "second");
+        }
     }
 
     /// A `[brand, color]` index skipping documents without a `color`: a

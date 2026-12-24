@@ -47,8 +47,8 @@ impl AggregateRead {
                 && !index.is_bucketed()
                 && !index.is_index_only()
                 && !index.declares_any_ranking();
-            // An index lists a property once, so equal lengths and every property
-            // among the keys make the two the same set
+            // Registration at protocol version 16 also checks that this candidate
+            // names each property once, so every filter key is covered.
             let keyed_by_filter = index.properties.len() == self.filter.len()
                 && index
                     .properties

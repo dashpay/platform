@@ -134,19 +134,17 @@ pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
     },
     document_type_versions: DocumentTypeVersions {
         class_method_versions: DocumentTypeClassMethodVersions {
+            create_document_types_from_document_schemas: 2, // each index property appears once (note 50)
             try_from_schema: 5, // parses `permissions` and the shared roles its rules name
             try_from_definition: Some(1), // builds a definition through parser generation 5
-            create_document_types_from_definitions: Some(0),
-            ..CONTRACT_VERSIONS_V7
-                .document_type_versions
-                .class_method_versions
+            create_document_types_from_definitions: Some(0), // checks every submitted index (note 50)
         },
         schema: DocumentTypeSchemaVersions {
             integer_type_names: Some(0),
             parse_private_document: Some(1),
             check_document_type_schema: 3, // admits `permissions` and the writer `$actorId`
             apply_property_reference: Some(2), // a reference reads `$actorId`, the signer
-            parse_property_constraints: Some(2), // a rule reads `$actorId`, the signer
+            parse_property_constraints: Some(2), // `$actorId` and distinct aggregate keys (note 50)
             parse_permission_condition: Some(0), // the `when` of a permission rule
             validate_permissions: Some(0), // registration checks of the rules and the roles
             compile_role: Some(0),         // a shared role compiled into the target a rule reads

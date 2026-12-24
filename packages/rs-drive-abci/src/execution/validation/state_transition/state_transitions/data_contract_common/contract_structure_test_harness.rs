@@ -895,3 +895,18 @@ pub(in crate::execution) fn assert_refused_unpaid_as_not_active(
     assert_eq!(outcome.nonce_after, outcome.nonce_before);
     assert_eq!(outcome.balance_after, outcome.balance_before);
 }
+
+/// A unique index on the given sequence of string properties.
+pub(in crate::execution) fn indexed_pair_schema(properties: Value) -> Value {
+    platform_value!({
+        "type": "object",
+        "properties": {
+            "a": {"type": "string", "maxLength": 20, "position": 0},
+            "b": {"type": "string", "maxLength": 20, "position": 1},
+            "label": {"type": "string", "maxLength": 20, "position": 2}
+        },
+        "required": ["a", "b"],
+        "indices": [{"name": "pair", "properties": properties, "unique": true}],
+        "additionalProperties": false
+    })
+}

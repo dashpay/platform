@@ -16,7 +16,7 @@ use super::{
     prefix_to_last_count_reads_documents, terminal_reads_documents, DriveDocumentCountQuery,
 };
 use crate::query::ResolvedTimeRange;
-use crate::query::{index_admissible_for_query, pins_reach_chain, SkipIfAbsentBinding};
+use crate::query::{aggregate_index_admissible_for_query, pins_reach_chain, SkipIfAbsentBinding};
 use dpp::data_contract::document_type::Index;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -95,7 +95,7 @@ impl DriveDocumentCountQuery<'_> {
             // every document unless the query pins a single bucket, and only
             // a resolution-produced equality does that. Conversely a raw
             // clause must never bind to bucket keys.
-            if !index_admissible_for_query(index, resolved_time_ranges, &skip_bindings) {
+            if !aggregate_index_admissible_for_query(index, resolved_time_ranges, &skip_bindings) {
                 continue;
             }
             if !point_count_reads_documents(index) {
@@ -126,7 +126,7 @@ impl DriveDocumentCountQuery<'_> {
         // form: a clause on the LAST property with an earlier one free is
         // not a prefix and reads nothing meaningful.
         for index in indexes.values() {
-            if !index_admissible_for_query(index, resolved_time_ranges, &skip_bindings) {
+            if !aggregate_index_admissible_for_query(index, resolved_time_ranges, &skip_bindings) {
                 continue;
             }
             // The terminal property-name tree's own element: its count on a
@@ -164,7 +164,7 @@ impl DriveDocumentCountQuery<'_> {
         // refuses to return. Pins landing ABOVE the shallowest `at`
         // level stay rejected — those levels are plain trees.
         for index in indexes.values() {
-            if !index_admissible_for_query(index, resolved_time_ranges, &skip_bindings) {
+            if !aggregate_index_admissible_for_query(index, resolved_time_ranges, &skip_bindings) {
                 continue;
             }
             if !point_count_reads_documents(index) {
@@ -275,7 +275,7 @@ impl DriveDocumentCountQuery<'_> {
             // indexes store one entry per containing bucket, so only a query
             // pinned to a single bucket by a resolution-produced equality may
             // walk them, and raw clauses may never bind to bucket keys.
-            if !index_admissible_for_query(index, resolved_time_ranges, &skip_bindings) {
+            if !aggregate_index_admissible_for_query(index, resolved_time_ranges, &skip_bindings) {
                 continue;
             }
             if !terminal_reads_documents(index) {

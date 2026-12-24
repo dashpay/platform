@@ -49,7 +49,7 @@ use crate::data_contract::document_type::{
     DocumentProperty, DocumentPropertyReferenceTarget, DocumentPropertyType,
     DocumentPropertyTypeParsingOptions, DocumentReferenceDeclaration, DocumentReferenceKind,
     DocumentReferenceLookup, DocumentType, DocumentTypeRef, EncryptedFor, EncryptedForRecipient,
-    EncryptionScheme, GeneratedFrom, GenerationParam, IdentityKeyReferenceRequirements,
+    EncryptionScheme, GeneratedFrom, GenerationParam, IdentityKeyReferenceRequirements, Index,
     KeyIdReference, KeyReferenceIdentityProperty, ListElementReference, LookupChooseFirst,
     LookupHashKey, LookupKeySource, PropertyReference, ReferenceCombinator, ReferenceOperands,
     SystemFunction, TokenFunction, WhereBoundRead, WhereCondition, WhereContainsBound,
@@ -6277,8 +6277,8 @@ impl AggregateKeyKind {
 /// 1 (protocol version 15) also admits a byte array key bound to a byte array
 /// property ([`AggregateKeyKind::of_admitting_byte_arrays`]), and a key matched
 /// by the elements of a typed array of the declaring type
-/// ([`AggregateBinding::Elements`]), which only its parse produces. Before 14 (`None`)
-/// no rule parses, so version 0 finds nothing to check.
+/// ([`AggregateBinding::Elements`]). Version 2 also requires distinct properties in the
+/// answering index. Before 14 (`None`) no rule parses, so version 0 finds nothing to check.
 pub(in crate::data_contract::document_type::class_methods) fn validate_property_constraint_aggregates(
     document_types: &BTreeMap<String, DocumentType>,
     schema_defs: Option<&BTreeMap<String, Value>>,
@@ -6300,12 +6300,18 @@ pub(in crate::data_contract::document_type::class_methods) fn validate_property_
             &AGGREGATE_KEY_GRAMMAR_V0,
             rules_of,
         ),
-        // Version 2 reads the actor in a rule, which no filter key takes
-        Some(1) | Some(2) => validate_property_constraint_aggregates_with(
+        Some(1) => validate_property_constraint_aggregates_with(
             document_types,
             schema_defs,
             typed,
             &AGGREGATE_KEY_GRAMMAR_V1,
+            rules_of,
+        ),
+        Some(2) => validate_property_constraint_aggregates_with(
+            document_types,
+            schema_defs,
+            typed,
+            &AGGREGATE_KEY_GRAMMAR_V2,
             rules_of,
         ),
         Some(version) => Err(DataContractError::Unsupported(format!(
@@ -6318,18 +6324,20 @@ pub(in crate::data_contract::document_type::class_methods) fn validate_property_
 /// one version of `parse_property_constraints`: `kind_of` says how a property compares as
 /// either, and `keys` and `values` say in a refusal what they may be.
 struct AggregateKeyGrammar {
+    accepts_index: fn(&Index) -> bool,
     kind_of: fn(&DocumentPropertyType) -> Option<AggregateKeyKind>,
     keys: &'static str,
     values: &'static str,
 }
 
 /// What a key may be matched by the elements of ([`AggregateBinding::Elements`]), in a
-/// refusal. Only `parse_property_constraints` 1 parses one.
+/// refusal. Generations 1 and 2 parse one.
 const AGGREGATE_ELEMENTS: &str = "an \"in\" names a typed array of the document whose elements \
                                   are integers, strings or identifiers";
 
 /// `parse_property_constraints` 0: integer, string and identifier keys.
 const AGGREGATE_KEY_GRAMMAR_V0: AggregateKeyGrammar = AggregateKeyGrammar {
+    accepts_index: |_| true,
     kind_of: AggregateKeyKind::of,
     keys: "a key is an integer, string or identifier property, or $ownerId",
     values: "a value matched is an integer, string or identifier property, $ownerId, $id, an \
@@ -6339,10 +6347,18 @@ const AGGREGATE_KEY_GRAMMAR_V0: AggregateKeyGrammar = AggregateKeyGrammar {
 /// `parse_property_constraints` 1 (protocol version 15): byte array keys too, each bound to a
 /// byte array property of the document.
 const AGGREGATE_KEY_GRAMMAR_V1: AggregateKeyGrammar = AggregateKeyGrammar {
+    accepts_index: |_| true,
     kind_of: AggregateKeyKind::of_admitting_byte_arrays,
     keys: "a key is an integer, string, identifier or byte array property, or $ownerId",
     values: "a value matched is an integer, string, identifier or byte array property, \
              $ownerId, $id, an integer or a { \"const\": ... }",
+};
+
+/// Registration checks the index the stored rule will actually use, before
+/// checking the rest of the contract's indexes.
+const AGGREGATE_KEY_GRAMMAR_V2: AggregateKeyGrammar = AggregateKeyGrammar {
+    accepts_index: |index| index.repeated_property().is_none(),
+    ..AGGREGATE_KEY_GRAMMAR_V1
 };
 
 /// The rules of a document type an aggregate check reads: each with the keyword declaring it,
@@ -6484,7 +6500,7 @@ fn validate_property_constraint_aggregates_with(
                                          the integer bare"
                                     )));
                                 }
-                                // Only `parse_property_constraints` 1 admits a byte array key
+                                // Generations 1 and 2 admit a byte array key
                                 AggregateKeyKind::Bytes => {
                                     return Err(error(format!(
                                         "{totals} with \"{key}\" at the constant \
@@ -6527,8 +6543,7 @@ fn validate_property_constraint_aggregates_with(
                             };
                             (format!("the constant \"{constant}\""), kind)
                         }
-                        // Parsed only under `parse_property_constraints` 1 (protocol
-                        // version 15): no rule holds one under the grammar of 0
+                        // Generations 1 and 2 parse an element binding.
                         AggregateBinding::Elements { path, .. } => {
                             // What a document adds to a total of its own type is
                             // matched key by key against one value each
@@ -6587,7 +6602,10 @@ fn validate_property_constraint_aggregates_with(
                         )));
                     }
                 }
-                if read.answering_index(&counted).is_none() {
+                if !read
+                    .answering_index(&counted)
+                    .is_some_and(grammar.accepts_index)
+                {
                     let keys = read
                         .filter
                         .keys()

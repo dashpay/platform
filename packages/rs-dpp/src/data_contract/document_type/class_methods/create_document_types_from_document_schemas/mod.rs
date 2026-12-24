@@ -1,5 +1,6 @@
 mod v0;
 mod v1;
+mod v2;
 
 use crate::data_contract::config::DataContractConfig;
 #[cfg(all(feature = "validation", not(feature = "legacy-schema-validation")))]
@@ -144,9 +145,23 @@ impl DocumentType {
                 validation_operations,
                 platform_version,
             ),
+            2 => DocumentType::create_document_types_from_document_schemas_v2(
+                data_contract_id,
+                data_contract_system_version,
+                contract_config_version,
+                document_schemas,
+                schema_defs,
+                token_configurations,
+                data_contact_config,
+                full_validation,
+                has_tokens,
+                compiled_size_budget,
+                validation_operations,
+                platform_version,
+            ),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "create_document_types_from_document_schemas".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             }),
         }

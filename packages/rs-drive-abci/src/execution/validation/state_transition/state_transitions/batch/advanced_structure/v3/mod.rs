@@ -1,9 +1,15 @@
 use dpp::block::block_info::BlockInfo;
+use dpp::consensus::basic::value_error::ValueError;
 use dpp::consensus::signature::{
     ContractBoundedKeyOutOfBoundsError, InvalidSignaturePublicKeySecurityLevelError, SignatureError,
 };
 use dpp::consensus::ConsensusError;
 use dpp::dashcore::Network;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use dpp::platform_value::btreemap_extensions::BTreeValueMapPathHelper;
+use dpp::platform_value::Value;
+use dpp::ProtocolError;
 use dpp::identity::contract_bounds::BatchedTransitionBoundsCheck;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{PartialIdentity, Purpose, SecurityLevel};
@@ -17,6 +23,11 @@ use dpp::state_transition::{
 };
 use dpp::validation::ConsensusValidationResult;
 use dpp::version::PlatformVersion;
+use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionActionAccessorsV0;
+use drive::state_transition_action::batch::batched_transition::document_transition::document_create_transition_action::DocumentCreateTransitionActionAccessorsV0;
+use drive::state_transition_action::batch::batched_transition::document_transition::document_replace_transition_action::DocumentReplaceTransitionActionAccessorsV0;
+use drive::state_transition_action::batch::batched_transition::document_transition::DocumentTransitionAction;
+use drive::state_transition_action::batch::batched_transition::BatchedTransitionAction;
 use drive::state_transition_action::batch::BatchTransitionAction;
 use drive::state_transition_action::system::bump_identity_data_contract_nonce_action::BumpIdentityDataContractNonceAction;
 use drive::state_transition_action::StateTransitionAction;
@@ -95,7 +106,46 @@ impl DocumentsBatchStateTransitionStructureValidationV3 for BatchTransition {
             execution_context,
             platform_version,
         )?;
-        if !result.is_valid() || payments.is_empty() {
+        if !result.is_valid() {
+            return Ok(result);
+        }
+
+        // Only a create or replace supplies document values. Check all of a
+        // unique skip index's properties, including those outside its skip set.
+        for transition in action.transitions() {
+            let BatchedTransitionAction::DocumentAction(document) = transition else {
+                continue;
+            };
+            let data = match document {
+                DocumentTransitionAction::CreateAction(create) => create.data(),
+                DocumentTransitionAction::ReplaceAction(replace) => replace.data(),
+                _ => continue,
+            };
+            let base = document.base();
+            let fetched = base.data_contract_fetch_info();
+            let document_type = fetched
+                .contract
+                .document_type_for_name(base.document_type_name())
+                .map_err(ProtocolError::from)?;
+            for index in document_type
+                .indexes()
+                .values()
+                .filter(|index| index.unique && index.skip_if_absent)
+            {
+                for property in &index.properties {
+                    if matches!(data.get_optional_at_path(&property.name), Ok(Some(Value::Text(text))) if text.is_empty())
+                    {
+                        let error = ValueError::new_from_string(format!(
+                            "property {} of unique index {} with skipIfAbsent cannot be an empty string",
+                            property.name, index.name
+                        ));
+                        return refuse_with_nonce_bump(self, error.into());
+                    }
+                }
+            }
+        }
+
+        if payments.is_empty() {
             return Ok(result);
         }
 

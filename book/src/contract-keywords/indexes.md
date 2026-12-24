@@ -79,6 +79,8 @@ The name identifies the index in queries that name one, in error messages and in
 
 The indexed properties, in order. The order matters: a query uses the index through a prefix of the list. The only sort order the meta-schema accepts is `"asc"`; a query may still walk an index in descending order.
 
+From protocol version 16, each index may name a property only once. The whole path counts as the name, so `billing.city` and `shipping.city` are different. Registration and update check every submitted index (`InvalidContractStructure`, 10231). A contract registered earlier with a repeated name keeps its index. An update carrying it is refused even when the index is unchanged.
+
 What may be indexed:
 
 - **A top-level property** of the type, by its name.
@@ -109,6 +111,8 @@ What each indexed property must be, because its value becomes a GroveDB key of a
 On a unique index no two documents may hold the same values for all of the index's properties. A create, replace, transfer, purchase or price update that would make a second document with the same values is refused with `DuplicateUniqueIndexError` (40105); so is a moderator's restore of a deleted document whose values have been taken since. A replace that leaves the indexed values as they were is not held against the document itself.
 
 A document that leaves any of the indexed properties out is not held to the index: uniqueness cannot be decided on a missing value, so two such documents may coexist. Make the properties `required` when every document must be unique.
+
+From protocol version 16, Drive checks every position in a stored unique index, including a repeated property. For example, on `(a, b, a)` two documents may share `a` if they differ on `b`. A create or replace taking another document's combination pays the usual refusal fee (40105).
 
 Uniqueness is per index. `bySlug` above is unique over the pair (`$ownerId`, `slug`), so two authors may use the same slug; a unique index on `slug` alone would make each slug global.
 
@@ -172,6 +176,8 @@ A document that leaves out a property of the index's **skip set** writes nothing
 ```
 
 An untagged post writes nothing into either index: no entry under `hashtag`, and no day window in `byDayHashtag`, whose ranking of today's hashtags therefore never has to step over an empty hashtag. A tagged post without a language is entered into `byHashtagLanguageTime` under null for `language`, since the array leaves `language` out of the skip set. A replace that adds or drops the hashtag moves the post into or out of both indexes.
+
+From protocol version 16, a document create or replace must supply non-empty text for every string property it supplies to a **unique** index with `skipIfAbsent`. This applies to every property of the index, even if the skip set lists only some of them. An empty string (`""`) gives a paid `ValueError` (10103). A document may still omit an optional property.
 
 A query only uses a skip index when it constrains every skip property, so it cannot silently miss the documents the index skipped. On a stored type the constraint must be one no missing value can meet: an equality or `in` with values that are neither null nor empty (an empty byte array is keyed like null), a range with a non-empty lower bound, `startsWith` with a non-empty prefix, or ranking by the property. Ordering by the property alone, or a range with only an upper bound, does not count: an index that does not skip would return the documents without the property too (they sort first, under null).
 

@@ -2,7 +2,7 @@
 //! document meta-schema, through `check_tx` and block processing.
 
 use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::{
-    add_ref_dag_document_type, add_token_with_trade_mode,
+    add_ref_dag_document_type, add_token_with_trade_mode, indexed_pair_schema,
     assert_kept_out_of_the_mempool_and_executed_in_block, assert_paid_contract_structure_error,
     assert_paid_contract_structure_error_in_block, assert_paid_document_type_definition_error_in_block,
     assert_paid_ref_cycle_error,
@@ -1154,5 +1154,26 @@ async fn should_admit_private_entries_of_16384_bytes_from_protocol_version_16_on
         StateTransitionExecutionResult::SuccessfulExecution { .. },
         "block: {:?}",
         largest_at_15.block
+    );
+}
+
+#[tokio::test]
+async fn should_check_index_shape_on_contract_create() {
+    let version = PlatformVersion::latest().protocol_version;
+    for properties in [
+        platform_value!([{"a":"asc"}, {"a":"asc"}]),
+        platform_value!([{"a":"asc"}, {"b":"asc"}, {"a":"asc"}]),
+    ] {
+        let registration =
+            register_contract_with_schema(indexed_pair_schema(properties), version).await;
+        assert_paid_contract_structure_error_in_block(&registration.outcome, "repeats property", 1);
+    }
+    let schema = indexed_pair_schema(platform_value!([{"a":"asc"}, {"b":"asc"}]));
+    assert_matches!(
+        register_contract_with_schema(schema, version)
+            .await
+            .outcome
+            .block,
+        StateTransitionExecutionResult::SuccessfulExecution { .. }
     );
 }
