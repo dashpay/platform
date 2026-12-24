@@ -10,6 +10,7 @@
 //!     .await?;
 //! ```
 
+use super::validation::{PlaceholderSigner, PLACEHOLDER_NONCE};
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -18,8 +19,11 @@ use dpp::identity::signer::Signer;
 use dpp::identity::{
     Identity, IdentityPublicKey, KeyID, PartialIdentity, Purpose, SecurityLevel, TimestampMillis,
 };
+use dpp::prelude::{IdentityNonce, UserFeeIncrease};
 use dpp::state_transition::identity_key_limits_update_transition::methods::IdentityKeyLimitsUpdateTransitionMethodsV0;
 use dpp::state_transition::identity_key_limits_update_transition::IdentityKeyLimitsUpdateTransition;
+use dpp::state_transition::StateTransition;
+use dpp::version::PlatformVersion;
 
 use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::platform::transition::put_settings::PutSettings;
@@ -210,26 +214,42 @@ impl UpdateIdentityKeyLimitsWithWaitResult for Identity {
             Some(key) => key.id(),
             None => signing_key_for_key_limits_update(self, &signer)?,
         };
-        let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
+        let user_fee_increase = settings
+            .and_then(|s| s.user_fee_increase)
+            .unwrap_or_default();
+        let placeholder = PlaceholderSigner(&signer);
+        sdk.ensure_valid_before_signing(
+            settings,
+            |version| {
+                build_update(
+                    self,
+                    signing_key_id,
+                    key_id,
+                    total_budget,
+                    expires_at,
+                    user_fee_increase,
+                    PLACEHOLDER_NONCE,
+                    &placeholder,
+                    version,
+                )
+            },
+            sdk.version(),
+        )
+        .await?;
+
         let state_transition = sdk
-            .sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
-                let state_transition =
-                    IdentityKeyLimitsUpdateTransition::try_from_identity_with_signer(
-                        self,
-                        &signing_key_id,
-                        key_id,
-                        total_budget,
-                        expires_at,
-                        new_identity_nonce,
-                        user_fee_increase.unwrap_or_default(),
-                        &signer,
-                        sdk.version(),
-                        None,
-                    )
-                    .await?;
-                sdk.ensure_valid_state_transition(&state_transition, settings)
-                    .await?;
-                Ok(state_transition)
+            .sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| {
+                build_update(
+                    self,
+                    signing_key_id,
+                    key_id,
+                    total_budget,
+                    expires_at,
+                    user_fee_increase,
+                    new_identity_nonce,
+                    &signer,
+                    sdk.version(),
+                )
             })
             .await?;
 
@@ -290,6 +310,35 @@ impl UpdateIdentityKeyLimitsWithWaitResult for Identity {
         )
         .await
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn build_update(
+    identity: &Identity,
+    signing_key_id: KeyID,
+    key_id: KeyID,
+    total_budget: Option<Credits>,
+    expires_at: Option<TimestampMillis>,
+    user_fee_increase: UserFeeIncrease,
+    nonce: IdentityNonce,
+    signer: &impl Signer<IdentityPublicKey>,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, Error> {
+    Ok(
+        IdentityKeyLimitsUpdateTransition::try_from_identity_with_signer(
+            identity,
+            &signing_key_id,
+            key_id,
+            total_budget,
+            expires_at,
+            nonce,
+            user_fee_increase,
+            signer,
+            platform_version,
+            None,
+        )
+        .await?,
+    )
 }
 
 /// The absolute limits to send for adding `add_budget` credits to the budget of the key

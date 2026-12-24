@@ -73,6 +73,10 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_nonce(0).await
+    }
+
+    async fn with_nonce(nonce: u64) -> Self {
         let version = PlatformVersion::latest();
         let mut sdk = SdkBuilder::new_mock()
             .with_version(version)
@@ -82,7 +86,7 @@ impl Fixture {
         sdk.mock()
             .expect_fetch(
                 (signer_id(), contract.id()),
-                Some(IdentityContractNonceFetcher(0)),
+                Some(IdentityContractNonceFetcher(nonce)),
             )
             .await
             .expect("nonce expectation");
@@ -301,4 +305,29 @@ fn should_keep_the_note_for_a_proposer_or_an_ungrouped_action() {
         note
     );
     assert_eq!(public_note_for_signer(note, Some(&other_signer())), None);
+}
+
+#[tokio::test]
+async fn should_accept_a_group_token_proposal_under_the_placeholder_nonce() {
+    let mut ids = Vec::new();
+    for nonce in [0, 7] {
+        let f = Fixture::with_nonce(nonce).await;
+        let st = TokenMintTransitionBuilder::new(f.contract, 0, signer_id(), 777)
+            .with_using_group_info(
+                GroupStateTransitionInfoStatus::GroupStateTransitionInfoProposer(0),
+            )
+            .sign(&f.sdk, &f.key, &f.signer, PlatformVersion::latest())
+            .await
+            .unwrap();
+        assert_passes_structure_validation(&st);
+        let BatchTransition::V1(v1) = batch(&st) else {
+            panic!("expected batch v1")
+        };
+        let [BatchedTransition::Token(token)] = v1.transitions.as_slice() else {
+            panic!("expected token")
+        };
+        assert_eq!(token.base().identity_contract_nonce(), nonce + 1);
+        ids.push(token.base().using_group_info().unwrap().action_id);
+    }
+    assert_ne!(ids[0], ids[1]);
 }

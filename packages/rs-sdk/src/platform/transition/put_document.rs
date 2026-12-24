@@ -1,5 +1,6 @@
 use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use super::broadcast_request::TransitionSubmission;
+use super::validation::{PlaceholderSigner, PLACEHOLDER_NONCE};
 use super::waitable::{
     wait_for_document_and_owner_balance, wait_for_document_and_owner_balance_with_metadata,
     Waitable,
@@ -17,7 +18,7 @@ use dpp::document::{Document, DocumentV0Getters, DocumentV0Setters, INITIAL_REVI
 use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
-use dpp::prelude::Identifier;
+use dpp::prelude::{Identifier, IdentityNonce, UserFeeIncrease};
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::batch_transition::methods::{
     DocumentWriteKind, StateTransitionCreationOptions,
@@ -26,6 +27,7 @@ use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
+use dpp::version::PlatformVersion;
 
 #[async_trait::async_trait]
 /// A trait for putting a document to platform
@@ -419,6 +421,30 @@ pub(crate) async fn prepare_document_state_transition<S: Signer<IdentityPublicKe
         document.owner_id(),
         sdk.version(),
     )?;
+    let user_fee_increase = settings
+        .and_then(|s| s.user_fee_increase)
+        .unwrap_or_default();
+    let placeholder = PlaceholderSigner(signer);
+    sdk.ensure_valid_before_signing(
+        settings,
+        |version| {
+            build_document(
+                document.clone(),
+                &document_type,
+                document_state_transition_entropy,
+                is_replacement,
+                &identity_public_key,
+                token_payment_info.clone(),
+                creation_options,
+                user_fee_increase,
+                PLACEHOLDER_NONCE,
+                &placeholder,
+                version,
+            )
+        },
+        sdk.version(),
+    )
+    .await?;
     // A contested create states the most it pays to join its contest, read before the
     // nonce is reserved
     let creation_options = if is_replacement {
@@ -427,83 +453,102 @@ pub(crate) async fn prepare_document_state_transition<S: Signer<IdentityPublicKe
         with_contest_fund_to_join(sdk, document_type.as_ref(), &document, creation_options).await?
     };
     let contract_id = document_type.data_contract_id();
-    let put_settings = settings.unwrap_or_default();
-    let (document_type, identity_public_key) = (&document_type, &identity_public_key);
-    sdk.sign_with_identity_contract_nonce(
-        signer_id,
-        contract_id,
-        settings,
-        |new_identity_contract_nonce| async move {
-            let transition = if is_replacement {
-                BatchTransition::new_document_replacement_transition_from_document(
-                    document,
-                    document_type.as_ref(),
-                    identity_public_key,
-                    new_identity_contract_nonce,
-                    put_settings.user_fee_increase.unwrap_or_default(),
-                    token_payment_info,
-                    signer,
-                    sdk.version(),
-                    creation_options,
-                )
-                .await?
-            } else {
-                let (document, document_state_transition_entropy) =
-                    match document_state_transition_entropy {
-                        Some(entropy) => {
-                            // While the id derives from the entropy alone, a caller-supplied
-                            // entropy must derive the document's own id: consensus recomputes
-                            // it and rejects the create with InvalidDocumentTransitionIdError
-                            // on mismatch, so guard here before broadcasting to fail locally
-                            // (no wasted nonce/fee). Once the id also commits to the identity
-                            // contract nonce, the id the caller set is only a placeholder and
-                            // the transition is built with the id derived below.
-                            if !Document::document_id_depends_on_nonce(sdk.version())? {
-                                ensure_entropy_matches_document_id(
-                                    &document_type.data_contract_id(),
-                                    &document.owner_id(),
-                                    document_type.name(),
-                                    &entropy,
-                                    document.id(),
-                                )?;
-                            }
-                            (document, entropy)
-                        }
-                        None => {
-                            let mut rng = StdRng::from_os_rng();
-                            let mut document = document;
-                            let entropy = rng.random::<[u8; 32]>();
-                            document.set_id(Document::generate_document_id(
-                                &document_type.data_contract_id(),
-                                &document.owner_id(),
-                                document_type.name(),
-                                entropy.as_slice(),
-                                new_identity_contract_nonce,
-                                sdk.version(),
-                            )?);
-                            (document, entropy)
-                        }
-                    };
-                BatchTransition::new_document_creation_transition_from_document(
-                    document,
-                    document_type.as_ref(),
-                    document_state_transition_entropy,
-                    identity_public_key,
-                    new_identity_contract_nonce,
-                    put_settings.user_fee_increase.unwrap_or_default(),
-                    token_payment_info,
-                    signer,
-                    sdk.version(),
-                    creation_options,
-                )
-                .await?
-            };
-            sdk.ensure_valid_state_transition(&transition, settings)
-                .await?;
-            Ok(transition)
-        },
-    )
+    sdk.sign_with_identity_contract_nonce(signer_id, contract_id, settings, |nonce| {
+        build_document(
+            document,
+            &document_type,
+            document_state_transition_entropy,
+            is_replacement,
+            &identity_public_key,
+            token_payment_info,
+            creation_options,
+            user_fee_increase,
+            nonce,
+            signer,
+            sdk.version(),
+        )
+    })
     .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn build_document(
+    document: Document,
+    document_type: &DocumentType,
+    document_state_transition_entropy: Option<[u8; 32]>,
+    is_replacement: bool,
+    identity_public_key: &IdentityPublicKey,
+    token_payment_info: Option<TokenPaymentInfo>,
+    creation_options: Option<StateTransitionCreationOptions>,
+    user_fee_increase: UserFeeIncrease,
+    nonce: IdentityNonce,
+    signer: &impl Signer<IdentityPublicKey>,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, Error> {
+    Ok(if is_replacement {
+        BatchTransition::new_document_replacement_transition_from_document(
+            document,
+            document_type.as_ref(),
+            identity_public_key,
+            nonce,
+            user_fee_increase,
+            token_payment_info,
+            signer,
+            platform_version,
+            creation_options,
+        )
+        .await?
+    } else {
+        let (document, document_state_transition_entropy) = match document_state_transition_entropy
+        {
+            Some(entropy) => {
+                // While the id derives from the entropy alone, a caller-supplied
+                // entropy must derive the document's own id: consensus recomputes
+                // it and rejects the create with InvalidDocumentTransitionIdError
+                // on mismatch, so guard here before broadcasting to fail locally
+                // (no wasted nonce/fee). Once the id also commits to the identity
+                // contract nonce, the id the caller set is only a placeholder and
+                // the transition is built with the id derived below.
+                if !Document::document_id_depends_on_nonce(platform_version)? {
+                    ensure_entropy_matches_document_id(
+                        &document_type.data_contract_id(),
+                        &document.owner_id(),
+                        document_type.name(),
+                        &entropy,
+                        document.id(),
+                    )?;
+                }
+                (document, entropy)
+            }
+            None => {
+                let mut rng = StdRng::from_os_rng();
+                let mut document = document;
+                let entropy = rng.random::<[u8; 32]>();
+                document.set_id(Document::generate_document_id(
+                    &document_type.data_contract_id(),
+                    &document.owner_id(),
+                    document_type.name(),
+                    entropy.as_slice(),
+                    nonce,
+                    platform_version,
+                )?);
+                (document, entropy)
+            }
+        };
+        BatchTransition::new_document_creation_transition_from_document(
+            document,
+            document_type.as_ref(),
+            document_state_transition_entropy,
+            identity_public_key,
+            nonce,
+            user_fee_increase,
+            token_payment_info,
+            signer,
+            platform_version,
+            creation_options,
+        )
+        .await?
+    })
 }
 
 #[cfg(test)]

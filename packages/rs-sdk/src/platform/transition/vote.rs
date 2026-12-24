@@ -90,8 +90,6 @@ impl<S: Signer<IdentityPublicKey>> PutVote<S> for Vote {
             None,
         )
         .await?;
-        sdk.ensure_valid_state_transition(&masternode_vote_transition, Some(settings))
-            .await?;
         masternode_vote_transition
             .broadcast(sdk, Some(settings))
             .await?;
@@ -179,8 +177,6 @@ impl<S: Signer<IdentityPublicKey>> PutVoteWithWaitResult<S> for Vote {
             None,
         )
         .await?;
-        sdk.ensure_valid_state_transition(&masternode_vote_transition, Some(settings))
-            .await?;
         let (submission, broadcast) =
             TransitionSubmission::submit(&masternode_vote_transition, sdk, Some(settings)).await?;
         let duplicate = broadcast

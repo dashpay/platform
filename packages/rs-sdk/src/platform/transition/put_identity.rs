@@ -1,15 +1,14 @@
-use crate::platform::transition::address_inputs::collect_address_infos_from_proof;
-use crate::platform::transition::address_inputs::{fetch_inputs_with_nonce, nonce_inc};
+use super::address_inputs::{collect_address_infos_from_proof, AddressInputs};
+use super::put_settings::PutSettings;
+use super::validation::{PlaceholderSigner, PLACEHOLDER_ASSET_LOCK_KEY};
+use super::waitable::Waitable;
 use crate::platform::transition::broadcast::{
     wait_after_broadcast, BroadcastStateTransition, StateTransitionWaitResult, TypedWaitResult,
 };
 use crate::platform::transition::broadcast_identity::BroadcastRequestForNewIdentity;
 use crate::platform::transition::broadcast_request::TransitionSubmission;
-use crate::{Error, Sdk};
-
-use super::put_settings::PutSettings;
-use super::waitable::Waitable;
 use crate::platform::Fetch;
+use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::BroadcastStateTransitionRequest;
 use dpp::address_funds::{AddressFundsFeeStrategy, AddressFundsFeeStrategyStep, PlatformAddress};
 use dpp::dashcore::PrivateKey;
@@ -17,14 +16,18 @@ use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::{IdentityPublicKey, IdentityV0, PartialIdentity};
+use dpp::native_bls::NativeBlsModule;
 use dpp::prelude::{AddressNonce, AssetLockProof, Identifier, Identity};
 use dpp::state_transition::identity_create_from_addresses_transition::methods::IdentityCreateFromAddressesTransitionMethodsV0;
 use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
+use dpp::state_transition::identity_create_transition::methods::IdentityCreateTransitionMethodsV0;
+use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
 use dpp::state_transition::identity_id_from_input_addresses;
 use dpp::state_transition::proof_result::{
     StateTransitionProofGuarantee, StateTransitionProofResult,
 };
 use dpp::state_transition::StateTransition;
+use dpp::version::PlatformVersion;
 use drive_proof_verifier::types::AddressInfos;
 use rs_dapi_client::transport::sleep;
 use rs_dapi_client::CanRetry;
@@ -452,10 +455,10 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentityWithWaitResult<IS> for Identity {
         input_address_signer: &AS,
         settings: Option<PutSettings>,
     ) -> Result<TypedWaitResult<(Identity, AddressInfos)>, Error> {
-        put_identity_with_address_funding::<IS, AS>(
+        put_identity_with_address_funding(
             self,
             sdk,
-            inputs,
+            AddressInputs::Provided(inputs),
             output,
             identity_signer,
             input_address_signer,
@@ -475,14 +478,10 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentityWithWaitResult<IS> for Identity {
         input_address_signer: &AS,
         settings: Option<PutSettings>,
     ) -> Result<TypedWaitResult<(Identity, AddressInfos)>, Error> {
-        // Platform's convention: transitions submit `last_used + 1`.
-        // `fetch_inputs_with_nonce` reads the on-chain "last used",
-        // `nonce_inc` bumps by 1, the same helpers
-        // `withdraw_address_funds` / `transfer_address_funds` use.
-        let inputs_with_nonce = nonce_inc(fetch_inputs_with_nonce(sdk, &inputs).await?);
-        self.put_with_address_funding_with_wait_result(
+        put_identity_with_address_funding(
+            self,
             sdk,
-            inputs_with_nonce,
+            AddressInputs::Fetch(inputs),
             output,
             identity_signer,
             input_address_signer,
@@ -758,6 +757,38 @@ where
     wait_after_broadcast(broadcast, async move { wait(submission).await }).await
 }
 
+async fn check_asset_lock_create(
+    identity: &Identity,
+    sdk: &Sdk,
+    proof: &AssetLockProof,
+    signer: &impl Signer<IdentityPublicKey>,
+    settings: Option<PutSettings>,
+) -> Result<(), Error> {
+    let placeholder = &PlaceholderSigner(signer);
+    let fee = settings
+        .and_then(|s| s.user_fee_increase)
+        .unwrap_or_default();
+    sdk.ensure_valid_before_signing(
+        settings,
+        |version| async move {
+            Ok(
+                IdentityCreateTransition::try_from_identity_with_signer_and_private_key(
+                    identity,
+                    proof.clone(),
+                    &PLACEHOLDER_ASSET_LOCK_KEY,
+                    placeholder,
+                    &NativeBlsModule,
+                    fee,
+                    version,
+                )
+                .await?,
+            )
+        },
+        sdk.version(),
+    )
+    .await
+}
+
 /// Build and structurally validate the identity create, without broadcasting.
 async fn identity_create_with_asset_lock_and_private_key<S: Signer<IdentityPublicKey>>(
     identity: &Identity,
@@ -767,6 +798,7 @@ async fn identity_create_with_asset_lock_and_private_key<S: Signer<IdentityPubli
     signer: &S,
     settings: Option<PutSettings>,
 ) -> Result<(StateTransition, BroadcastStateTransitionRequest), Error> {
+    check_asset_lock_create(identity, sdk, &asset_lock_proof, signer, settings).await?;
     // `broadcast_request_for_new_identity_with_private_key` reads
     // `PutSettings::user_fee_increase` internally; threading
     // `settings` straight through honours that knob without the
@@ -782,8 +814,6 @@ async fn identity_create_with_asset_lock_and_private_key<S: Signer<IdentityPubli
             sdk.version(),
             settings,
         )
-        .await?;
-    sdk.ensure_valid_state_transition(&transition, settings)
         .await?;
     Ok((transition, request))
 }
@@ -805,6 +835,7 @@ where
     IS: Signer<IdentityPublicKey>,
     AS: dpp::key_wallet::signer::Signer + Send + Sync,
 {
+    check_asset_lock_create(identity, sdk, &asset_lock_proof, identity_signer, settings).await?;
     // `broadcast_request_for_new_identity_with_signer` reads
     // `PutSettings::user_fee_increase` internally; thread `settings`
     // through to honour the CL-height retry's hash-bumping mechanism
@@ -819,8 +850,6 @@ where
             settings,
         )
         .await?;
-    sdk.ensure_valid_state_transition(&transition, settings)
-        .await?;
     Ok((transition, request))
 }
 
@@ -830,12 +859,31 @@ async fn put_identity_with_address_funding<
 >(
     identity: &Identity,
     sdk: &Sdk,
-    inputs: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
+    inputs: AddressInputs,
     output: Option<(PlatformAddress, Credits)>,
     identity_signer: &IS,
     input_signer: &AS,
     settings: Option<PutSettings>,
 ) -> Result<TypedWaitResult<(Identity, AddressInfos)>, Error> {
+    let identity_placeholder = PlaceholderSigner(identity_signer);
+    let input_placeholder = PlaceholderSigner(input_signer);
+    sdk.ensure_valid_before_signing(
+        settings,
+        |version| {
+            build_address_funded_identity(
+                identity,
+                inputs.for_validation(),
+                output,
+                &identity_placeholder,
+                &input_placeholder,
+                settings,
+                version,
+            )
+        },
+        sdk.version(),
+    )
+    .await?;
+    let inputs = inputs.resolve(sdk).await?;
     // The proof of the create shows every address it touches: the inputs and the change output
     let expected_addresses: BTreeSet<PlatformAddress> = inputs
         .keys()
@@ -843,34 +891,22 @@ async fn put_identity_with_address_funding<
         .chain(output.map(|(address, _)| address))
         .collect();
 
-    let fee_strategy: AddressFundsFeeStrategy =
-        vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
-
-    let user_fee_increase = settings
-        .as_ref()
-        .and_then(|settings| settings.user_fee_increase)
-        .unwrap_or_default();
-
     // Compute the expected identity ID deterministically from the input addresses
     // and nonces BEFORE they're moved into try_from_inputs_with_signer. This must
     // NOT use identity.id(), which may be a caller-supplied placeholder that doesn't
     // match the platform-computed ID. See https://github.com/dashpay/platform/issues/3095
     let expected_identity_id = identity_id_from_input_addresses(&inputs)?;
 
-    let state_transition = IdentityCreateFromAddressesTransition::try_from_inputs_with_signer(
+    let state_transition = build_address_funded_identity(
         identity,
         inputs,
         output,
-        fee_strategy,
         identity_signer,
         input_signer,
-        user_fee_increase,
+        settings,
         sdk.version(),
     )
     .await?;
-
-    sdk.ensure_valid_state_transition(&state_transition, settings)
-        .await?;
 
     // The affected state: from protocol version 16 the proof of a create holds the keys it
     // names, which stand for the identity with or without the receipt that proves this create
@@ -884,6 +920,41 @@ async fn put_identity_with_address_funding<
     })
     .await
     .map(|waited| waited.map(|(identity, address_infos, _height)| (identity, address_infos)))
+}
+
+async fn build_address_funded_identity<
+    IS: Signer<IdentityPublicKey>,
+    AS: Signer<PlatformAddress>,
+>(
+    identity: &Identity,
+    inputs: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
+    output: Option<(PlatformAddress, Credits)>,
+    identity_signer: &IS,
+    input_signer: &AS,
+    settings: Option<PutSettings>,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, Error> {
+    let fee_strategy: AddressFundsFeeStrategy =
+        vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
+
+    let user_fee_increase = settings
+        .as_ref()
+        .and_then(|settings| settings.user_fee_increase)
+        .unwrap_or_default();
+
+    Ok(
+        IdentityCreateFromAddressesTransition::try_from_inputs_with_signer(
+            identity,
+            inputs,
+            output,
+            fee_strategy,
+            identity_signer,
+            input_signer,
+            user_fee_increase,
+            platform_version,
+        )
+        .await?,
+    )
 }
 
 #[cfg(test)]

@@ -437,7 +437,7 @@ mod tests {
         );
         assert_ne!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
         assert!(
-            message(&result).contains("recipient_addresses must contain at least one address"),
+            message(&result).contains("State transition must have at least one output"),
             "{}",
             message(&result)
         );

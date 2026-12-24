@@ -19,6 +19,19 @@ impl NetworkRules for Sdk {
     }
 }
 
+/// A new batch may be signed in either form. Only refuse it if neither works.
+pub(super) fn new_transition_refusal(
+    transition: &StateTransition,
+    network: Option<Network>,
+    platform_version: &PlatformVersion,
+) -> Option<Error> {
+    let judge = |form| structure_refusal(transition, form, network, platform_version);
+    judge(StateTransitionForm::Legacy).filter(|_| {
+        !matches!(transition, StateTransition::Batch(_))
+            || judge(StateTransitionForm::Split).is_some()
+    })
+}
+
 impl Sdk {
     /// Check a newly built transition against the rules the network runs.
     /// Single-key transitions may still be unsigned. If the current rules
@@ -31,14 +44,7 @@ impl Sdk {
         let network = self.validation_network();
         self.refuse_unless_valid(
             settings,
-            |version| {
-                let judge = |form| structure_refusal(transition, form, network, version);
-                let refusal = judge(StateTransitionForm::Legacy).filter(|_| {
-                    !matches!(transition, StateTransition::Batch(_))
-                        || judge(StateTransitionForm::Split).is_some()
-                });
-                ready(refusal)
-            },
+            |version| ready(new_transition_refusal(transition, network, version)),
             self.version(),
         )
         .await

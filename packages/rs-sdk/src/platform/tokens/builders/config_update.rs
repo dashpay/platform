@@ -1,5 +1,6 @@
 use super::public_note_for_signer;
 use crate::platform::transition::put_settings::PutSettings;
+use crate::platform::transition::validation::{PlaceholderSigner, PLACEHOLDER_NONCE};
 use crate::platform::Identifier;
 use crate::{Error, Sdk};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -8,7 +9,7 @@ use dpp::data_contract::{DataContract, TokenContractPosition};
 use dpp::group::GroupStateTransitionInfoStatus;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
-use dpp::prelude::UserFeeIncrease;
+use dpp::prelude::{IdentityNonce, UserFeeIncrease};
 use dpp::state_transition::batch_transition::methods::v1::DocumentsBatchTransitionMethodsV1;
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dpp::state_transition::batch_transition::BatchTransition;
@@ -161,36 +162,54 @@ impl TokenConfigUpdateTransitionBuilder {
         signer: &impl Signer<IdentityPublicKey>,
         platform_version: &PlatformVersion,
     ) -> Result<StateTransition, Error> {
+        let (owner_id, contract_id, settings) =
+            (self.owner_id, self.data_contract.id(), self.settings);
+        let placeholder = PlaceholderSigner(signer);
+        sdk.ensure_valid_before_signing(
+            settings,
+            |version| {
+                self.build(
+                    identity_public_key,
+                    PLACEHOLDER_NONCE,
+                    &placeholder,
+                    version,
+                )
+            },
+            platform_version,
+        )
+        .await?;
+        sdk.sign_with_identity_contract_nonce(owner_id, contract_id, settings, |nonce| {
+            self.build(identity_public_key, nonce, signer, platform_version)
+        })
+        .await
+    }
+
+    async fn build(
+        &self,
+        identity_public_key: &IdentityPublicKey,
+        identity_contract_nonce: IdentityNonce,
+        signer: &impl Signer<IdentityPublicKey>,
+        platform_version: &PlatformVersion,
+    ) -> Result<StateTransition, Error> {
         let token_id = Identifier::from(calculate_token_id(
             self.data_contract.id().as_bytes(),
             self.token_position,
         ));
-
-        let (owner_id, contract_id, settings) =
-            (self.owner_id, self.data_contract.id(), self.settings);
-        sdk.sign_with_identity_contract_nonce(
-            owner_id,
-            contract_id,
-            settings,
-            |identity_contract_nonce| async move {
-                Ok(BatchTransition::new_token_config_update_transition(
-                    token_id,
-                    self.owner_id,
-                    self.data_contract.id(),
-                    self.token_position,
-                    self.update_token_configuration_item.clone(),
-                    public_note_for_signer(self.public_note, self.using_group_info.as_ref()),
-                    self.using_group_info,
-                    identity_public_key,
-                    identity_contract_nonce,
-                    self.user_fee_increase.unwrap_or_default(),
-                    signer,
-                    platform_version,
-                    self.state_transition_creation_options,
-                )
-                .await?)
-            },
+        Ok(BatchTransition::new_token_config_update_transition(
+            token_id,
+            self.owner_id,
+            self.data_contract.id(),
+            self.token_position,
+            self.update_token_configuration_item.clone(),
+            public_note_for_signer(self.public_note.clone(), self.using_group_info.as_ref()),
+            self.using_group_info,
+            identity_public_key,
+            identity_contract_nonce,
+            self.user_fee_increase.unwrap_or_default(),
+            signer,
+            platform_version,
+            self.state_transition_creation_options,
         )
-        .await
+        .await?)
     }
 }

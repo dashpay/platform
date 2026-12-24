@@ -1,4 +1,9 @@
+use super::validation::{PlaceholderSigner, PLACEHOLDER_NONCE};
 use dapi_grpc::platform::v0::ResponseMetadata;
+use dpp::consensus::basic::state_transition::TransitionNoOutputsError;
+use dpp::prelude::{IdentityNonce, UserFeeIncrease};
+use dpp::state_transition::StateTransition;
+use dpp::version::PlatformVersion;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::address_inputs::collect_address_infos_from_proof;
@@ -129,34 +134,41 @@ impl TransferToAddressesWithWaitResult for Identity {
         settings: Option<PutSettings>,
     ) -> Result<TypedWaitResult<(AddressInfos, Credits)>, Error> {
         if recipient_addresses.is_empty() {
-            return Err(Error::Generic(
-                "recipient_addresses must contain at least one address".to_string(),
-            ));
+            return Err(Error::from(TransitionNoOutputsError::new()));
         }
 
         let user_fee_increase = settings
-            .as_ref()
-            .and_then(|settings| settings.user_fee_increase)
+            .and_then(|s| s.user_fee_increase)
             .unwrap_or_default();
+        let placeholder = PlaceholderSigner(signer);
+        sdk.ensure_valid_before_signing(
+            settings,
+            |version| {
+                build_transfer(
+                    self,
+                    recipient_addresses.clone(),
+                    signing_transfer_key_to_use,
+                    user_fee_increase,
+                    PLACEHOLDER_NONCE,
+                    &placeholder,
+                    version,
+                )
+            },
+            sdk.version(),
+        )
+        .await?;
 
-        let recipients = &recipient_addresses;
         let state_transition = sdk
-            .sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
-                let state_transition =
-                    IdentityCreditTransferToAddressesTransition::try_from_identity(
-                        self,
-                        recipients.clone(),
-                        user_fee_increase,
-                        signer,
-                        signing_transfer_key_to_use,
-                        new_identity_nonce,
-                        sdk.version(),
-                        None,
-                    )
-                    .await?;
-                sdk.ensure_valid_state_transition(&state_transition, settings)
-                    .await?;
-                Ok(state_transition)
+            .sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| {
+                build_transfer(
+                    self,
+                    recipient_addresses.clone(),
+                    signing_transfer_key_to_use,
+                    user_fee_increase,
+                    new_identity_nonce,
+                    signer,
+                    sdk.version(),
+                )
             })
             .await?;
 
@@ -200,4 +212,29 @@ impl TransferToAddressesWithWaitResult for Identity {
             ))),
         })
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn build_transfer(
+    identity: &Identity,
+    recipients: BTreeMap<PlatformAddress, Credits>,
+    signing_transfer_key_to_use: Option<&IdentityPublicKey>,
+    user_fee_increase: UserFeeIncrease,
+    nonce: IdentityNonce,
+    signer: &impl Signer<IdentityPublicKey>,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, Error> {
+    Ok(
+        IdentityCreditTransferToAddressesTransition::try_from_identity(
+            identity,
+            recipients,
+            user_fee_increase,
+            signer,
+            signing_transfer_key_to_use,
+            nonce,
+            platform_version,
+            None,
+        )
+        .await?,
+    )
 }

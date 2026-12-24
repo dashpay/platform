@@ -1,6 +1,10 @@
+use super::validation::{PlaceholderSigner, PLACEHOLDER_NONCE};
 use dapi_grpc::platform::v0::ResponseMetadata;
 use dpp::dashcore::Address;
 use dpp::identity::accessors::IdentityGettersV0;
+use dpp::prelude::{IdentityNonce, UserFeeIncrease};
+use dpp::state_transition::StateTransition;
+use dpp::version::PlatformVersion;
 
 use dpp::identity::core_script::CoreScript;
 use dpp::identity::signer::Signer;
@@ -174,27 +178,41 @@ impl WithdrawFromIdentityWithWaitResult for Identity {
         settings: Option<PutSettings>,
     ) -> Result<TypedWaitResult<u64>, Error> {
         let script = address.map(|address| CoreScript::new(address.script_pubkey()));
-        let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
+        let user_fee_increase = settings
+            .and_then(|s| s.user_fee_increase)
+            .unwrap_or_default();
+        sdk.ensure_valid_before_signing(
+            settings,
+            |version| {
+                build_withdrawal(
+                    self,
+                    script.clone(),
+                    amount,
+                    core_fee_per_byte,
+                    signing_withdrawal_key_to_use,
+                    user_fee_increase,
+                    PLACEHOLDER_NONCE,
+                    PlaceholderSigner(&signer),
+                    version,
+                )
+            },
+            sdk.version(),
+        )
+        .await?;
+
         let state_transition = sdk
-            .sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
-                let state_transition = IdentityCreditWithdrawalTransition::try_from_identity(
+            .sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| {
+                build_withdrawal(
                     self,
                     script,
                     amount,
-                    Pooling::Never,
-                    core_fee_per_byte.unwrap_or(DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE),
-                    user_fee_increase.unwrap_or_default(),
-                    signer,
+                    core_fee_per_byte,
                     signing_withdrawal_key_to_use,
-                    PreferredKeyPurposeForSigningWithdrawal::TransferPreferred,
+                    user_fee_increase,
                     new_identity_nonce,
+                    signer,
                     sdk.version(),
-                    None,
                 )
-                .await?;
-                sdk.ensure_valid_state_transition(&state_transition, settings)
-                    .await?;
-                Ok(state_transition)
             })
             .await?;
 
@@ -211,6 +229,35 @@ impl WithdrawFromIdentityWithWaitResult for Identity {
             _ => Err(Error::Generic("proved a non identity".to_string())),
         })
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn build_withdrawal(
+    identity: &Identity,
+    script: Option<CoreScript>,
+    amount: u64,
+    core_fee_per_byte: Option<u32>,
+    signing_withdrawal_key_to_use: Option<&IdentityPublicKey>,
+    user_fee_increase: UserFeeIncrease,
+    nonce: IdentityNonce,
+    signer: impl Signer<IdentityPublicKey>,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, Error> {
+    Ok(IdentityCreditWithdrawalTransition::try_from_identity(
+        identity,
+        script,
+        amount,
+        Pooling::Never,
+        core_fee_per_byte.unwrap_or(DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE),
+        user_fee_increase,
+        signer,
+        signing_withdrawal_key_to_use,
+        PreferredKeyPurposeForSigningWithdrawal::TransferPreferred,
+        nonce,
+        platform_version,
+        None,
+    )
+    .await?)
 }
 
 #[cfg(all(test, feature = "mocks"))]
