@@ -5,9 +5,12 @@ use crate::test_support::signing::{
     wallet_with_signing_keys_on, MismatchedStoredKeys,
 };
 use crate::PaymentDelivery;
+use dash_sdk::dapi_grpc::platform::v0::GetIdentityContractNonceRequest;
+use dash_sdk::platform::Query;
 use dash_sdk::query_types::IdentityNonceFetcher;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::codes::ErrorWithCode;
+use dpp::data_contract::accessors::v0::DataContractV0Setters;
 use dpp::data_contract::config::v1::DataContractConfigGettersV1;
 use dpp::data_contract::config::v3::DataContractConfigGettersV3;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
@@ -373,6 +376,126 @@ async fn wallet_answering_only_the_fetch_of(contract: &DataContract) -> Arc<Plat
         .await
         .unwrap();
     wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await
+}
+
+#[tokio::test]
+async fn should_refuse_an_incompatible_document_change_before_a_nonce() {
+    let mut contract = registered_contract();
+    contract.set_owner_id(Identifier::default());
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+    let owner = contract.owner_id();
+    let id = contract.id();
+    let documents = r#"{"note":{"type":"object","properties":{"message":{"type":"string","maxLength":10,"position":0}},"additionalProperties":false}}"#;
+    let identity = wallet.identity();
+    let draft = identity
+        .draft_data_contract_update(&owner, &id, documents, None, None, None, None, None, None)
+        .await;
+    let preview = identity
+        .preview_data_contract_update(&owner, &id, documents, None, None, None, None, None)
+        .await;
+    let signer = MismatchedStoredKeys::holding_every_key();
+    let update = identity
+        .update_data_contract_with_signer(
+            &owner, &id, documents, None, None, None, None, None, None, &signer,
+        )
+        .await;
+    for error in [draft.err(), preview.err(), update.err()] {
+        let error = error.expect("narrowing an existing string is incompatible");
+        assert_eq!(
+            error.consensus_error().map(ErrorWithCode::code),
+            Some(10246),
+            "{error:?}"
+        );
+    }
+    let mut sdk = dash_sdk::Sdk::clone(&identity.core.sdk);
+    let nonce: GetIdentityContractNonceRequest = (owner, id).query(&sdk.query_settings()).unwrap();
+    assert_eq!(sdk.mock().request_count(&nonce).await, 0);
+    assert!(signer.asked().is_empty());
+}
+
+#[tokio::test]
+async fn should_check_a_config_without_roles_only_on_a_fresh_known_version() {
+    let contract = registered_contract();
+    let latest = PlatformVersion::latest().protocol_version;
+    for (height, version, refuse) in [
+        (10, latest, true),
+        (9, latest, false),
+        (10, u32::MAX, false),
+    ] {
+        let mut sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .with_trusted_initial_height(10)
+            .build()
+            .unwrap();
+        sdk.mock()
+            .set_response_height(height)
+            .set_response_protocol_version(version)
+            .expect_fetch(contract.id(), Some(contract.clone()))
+            .await
+            .unwrap();
+        let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+        let result = wallet
+            .identity()
+            .preview_data_contract_update(
+                &contract.owner_id(),
+                &contract.id(),
+                "{}",
+                None,
+                None,
+                None,
+                None,
+                Some(r#"{"readonly":true}"#),
+            )
+            .await;
+        if refuse {
+            assert_eq!(
+                result
+                    .unwrap_err()
+                    .consensus_error()
+                    .map(ErrorWithCode::code),
+                Some(40002)
+            );
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn should_still_refuse_a_new_undersized_private_type_when_the_network_s_version_is_unknown() {
+    let contract = registered_contract();
+    let mut sdk = fixtures::latest_sdk();
+    sdk.mock()
+        .set_response_protocol_version(u32::MAX)
+        .expect_fetch(contract.id(), Some(contract.clone()))
+        .await
+        .unwrap();
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+    let documents = json!({"secret": {
+        "type":"object", "private":{"entrySize":375}, "documentsMutable":false, "canBeDeleted":false,
+        "properties":{"key":{"type":"array","byteArray":true,"minItems":100,"maxItems":100,"position":0}},
+        "required":["key"], "additionalProperties":false
+    }});
+    let result = wallet
+        .identity()
+        .draft_data_contract_update(
+            &contract.owner_id(),
+            &contract.id(),
+            &documents.to_string(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    assert_matches!(
+        result.err(),
+        Some(PlatformWalletError::Sdk(dash_sdk::Error::Protocol(
+            ProtocolError::PrivateDocumentEntrySizeTooSmall { .. }
+        )))
+    );
 }
 
 #[tokio::test]

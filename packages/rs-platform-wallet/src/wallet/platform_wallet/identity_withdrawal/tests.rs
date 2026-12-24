@@ -274,6 +274,34 @@ fn should_derive_the_withdrawal_document_id_from_the_nonce_and_the_output_script
     );
 }
 
+#[tokio::test]
+async fn should_leave_no_outbox_record_for_a_refused_withdrawal() {
+    let fixture = Fixture::new().await;
+    fixture
+        .wallet
+        .outbox()
+        .on_stage(|stage| panic!("unexpected outbox stage {stage:?}"));
+    let error = fixture
+        .wallet
+        .withdraw_identity_credits(
+            &fixture.identity_id,
+            1,
+            &core_address(),
+            &fixture.signer,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(
+        error.to_string().contains("withdrawal amount 1"),
+        "{error:?}"
+    );
+    assert!(fixture.signer.asked().is_empty());
+    assert!(fixture.wallet.open_operations().is_empty());
+}
+
 /// A withdrawal that was sent and not confirmed stays recorded with the exact bytes it
 /// signed, under the identity's intent key.
 #[tokio::test(flavor = "multi_thread")]

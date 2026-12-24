@@ -30,8 +30,10 @@ use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::identity_withdrawals::IdentityWithdrawal as IdentityWithdrawalDocument;
 use dash_sdk::platform::transition::broadcast_request::checked_broadcast_request;
 use dash_sdk::platform::transition::put_settings::PutSettings;
+use dash_sdk::platform::transition::validation::{PlaceholderSigner, PLACEHOLDER_NONCE};
 use dash_sdk::platform::transition::withdraw_from_identity::WithdrawFromIdentity;
 use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
+use futures::TryFutureExt;
 
 use crate::broadcast_outcome::carries_consensus_rejection;
 use crate::error::{promote_identity_insufficient_balance_or, PlatformWalletError};
@@ -86,6 +88,35 @@ impl IdentityWallet {
         };
         // Before the record: an identity with no key to sign with records nothing.
         let first_key = select().await?;
+        let output_script = CoreScript::new(to_address.script_pubkey());
+        let user_fee_increase = settings
+            .and_then(|settings| settings.user_fee_increase)
+            .unwrap_or_default();
+        self.core
+            .sdk
+            .ensure_valid_before_signing(
+                settings,
+                |version| {
+                    IdentityCreditWithdrawalTransition::try_from_identity(
+                        identity,
+                        Some(output_script.clone()),
+                        amount,
+                        Pooling::Never,
+                        DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
+                        user_fee_increase,
+                        PlaceholderSigner(signer),
+                        Some(&first_key),
+                        PreferredKeyPurposeForSigningWithdrawal::TransferPreferred,
+                        PLACEHOLDER_NONCE,
+                        version,
+                        None,
+                    )
+                    .map_err(dash_sdk::Error::Protocol)
+                },
+                self.core.sdk.version(),
+            )
+            .await
+            .map_err(|error| withdrawal_failure(error).before_dispatch())?;
 
         // The lifecycle gate is held across the liveness check and the insert, and released
         // before the signer is asked: a removal purges the wallet's records under its teardown
@@ -116,14 +147,10 @@ impl IdentityWallet {
             .get_identity_nonce(*identity_id, true, settings)
             .await
             .map_err(withdrawal_failure)?;
-        let output_script = CoreScript::new(to_address.script_pubkey());
-        let user_fee_increase = settings
-            .and_then(|settings| settings.user_fee_increase)
-            .unwrap_or_default();
         let output_script = &output_script;
         let state_transition = signer
             .sign_with_a_usable_key_after(first_key, select, |signing_key| async move {
-                let state_transition = IdentityCreditWithdrawalTransition::try_from_identity(
+                IdentityCreditWithdrawalTransition::try_from_identity(
                     identity,
                     Some(output_script.clone()),
                     amount,
@@ -138,13 +165,7 @@ impl IdentityWallet {
                     None,
                 )
                 .await
-                .map_err(|e| withdrawal_failure(e.into()))?;
-                self.core
-                    .sdk
-                    .ensure_valid_state_transition(&state_transition, settings)
-                    .await
-                    .map_err(withdrawal_failure)?;
-                Ok::<_, PlatformWalletError>(state_transition)
+                .map_err(|e| withdrawal_failure(e.into()))
             })
             .await?;
         let request =
