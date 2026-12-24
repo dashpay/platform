@@ -1056,7 +1056,9 @@ mod fetch {
     use dash_sdk::platform::yes_no_vote_polls::{
         MasternodeYesNoVote, MasternodeYesNoVoteQuery, YesNoVotePollState,
     };
-    use dash_sdk::platform::{DataContract, Fetch, FetchMany, FetchUnproved, Identity};
+    use dash_sdk::platform::{
+        DataContract, Fetch, FetchMany, FetchUnproved, Identity, IdentityPublicKey,
+    };
     use dash_sdk::SdkBuilder;
     use dpp::balances::credits::TokenAmount;
     use dpp::balances::total_single_token_balance::TotalSingleTokenBalance;
@@ -1316,6 +1318,79 @@ mod fetch {
             proto::GetTokenTotalSupplyRequest,
             id()
         );
+    }
+    /// A request a caller built itself without a proof is refused the same way, whatever the
+    /// SDK's proof setting, and in every version of the request.
+    #[tokio::test]
+    async fn should_reject_a_proved_fetch_of_a_handmade_unproved_request_before_transport() {
+        use proto::get_identity_keys_request::{GetIdentityKeysRequestV1, Version as KeysVersion};
+
+        let contract = proto::GetDataContractRequest {
+            version: Some(proto::get_data_contract_request::Version::V0(
+                proto::get_data_contract_request::GetDataContractRequestV0 {
+                    id: id().to_vec(),
+                    prove: false,
+                },
+            )),
+        };
+        let contracts = proto::GetDataContractsRequest {
+            version: Some(proto::get_data_contracts_request::Version::V0(
+                proto::get_data_contracts_request::GetDataContractsRequestV0 {
+                    ids: vec![id().to_vec()],
+                    prove: false,
+                },
+            )),
+        };
+        // A wrapper over several requests answers for the one it holds.
+        let identity = IdentityRequest::GetIdentity(proto::GetIdentityRequest {
+            version: Some(proto::get_identity_request::Version::V0(
+                proto::get_identity_request::GetIdentityRequestV0 {
+                    id: id().to_vec(),
+                    prove: false,
+                },
+            )),
+        });
+        let keys = proto::GetIdentityKeysRequest {
+            version: Some(KeysVersion::V1(GetIdentityKeysRequestV1 {
+                identity_id: id().to_vec(),
+                prove: false,
+                ..Default::default()
+            })),
+        };
+        for proofs in [true, false] {
+            let mut sdk = SdkBuilder::new_mock()
+                .with_proofs(proofs)
+                .with_version(PlatformVersion::latest())
+                .build()
+                .unwrap();
+            assert_config(
+                DataContract::fetch(&sdk, contract.clone())
+                    .await
+                    .unwrap_err(),
+                UNPROVED_MESSAGE,
+            );
+            assert_config(
+                DataContract::fetch_many(&sdk, contracts.clone())
+                    .await
+                    .unwrap_err(),
+                UNPROVED_MESSAGE,
+            );
+            assert_config(
+                Identity::fetch(&sdk, identity.clone()).await.unwrap_err(),
+                UNPROVED_MESSAGE,
+            );
+            assert_config(
+                IdentityPublicKey::fetch_many(&sdk, keys.clone())
+                    .await
+                    .unwrap_err(),
+                UNPROVED_MESSAGE,
+            );
+            let mock = sdk.mock();
+            assert_eq!(mock.request_count(&contract).await, 0);
+            assert_eq!(mock.request_count(&contracts).await, 0);
+            assert_eq!(mock.request_count(&identity).await, 0);
+            assert_eq!(mock.request_count(&keys).await, 0);
+        }
     }
     /// The unproved read of a request the proved fetch refuses with proofs off is still sent.
     #[tokio::test]
