@@ -658,10 +658,7 @@ async fn should_track_a_request_the_host_did_not_store_on_the_next_read() {
         .with_alice(|alice, _| alice.unignore_sender(&fixture.xavier.id))
         .await;
 
-    // Once the exchanges are read and stored, so the store refused is the contact request's
-    let persister = Arc::clone(&fixture.persister);
-    let refuse = Box::new(move || persister.fail_next_store(PersistenceErrorKind::Transient));
-    *requests.on_page.lock().unwrap() = Some(((fixture.bucket(), 1), refuse));
+    fixture.refuse_the_store_after_page(&requests, 1, PersistenceErrorKind::Transient);
     let report = fixture.read(&requests).await.expect("read");
     assert_eq!(report.unpersisted_identities, vec![fixture.alice.id]);
     assert_eq!(report.contact_requests, Vec::new());

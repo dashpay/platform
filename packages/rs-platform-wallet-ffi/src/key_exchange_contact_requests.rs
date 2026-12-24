@@ -142,8 +142,10 @@ impl From<&PrivateContactRequestV2SyncReport> for PrivateContactRequestV2SyncRep
 /// (`IdentityWallet::sync_private_contact_requests_v2`). The wallet reads the
 /// key exchanges first, as
 /// [`platform_wallet_sync_key_exchanges`](crate::platform_wallet_sync_key_exchanges)
-/// does, so a host need not call that before this. A network before protocol
-/// version 16 has none: `ErrorProtocolVersionNotActive`.
+/// does, so a host need not call that before this. When that fails, the
+/// requests under the exchanges read before are still read and tracked, and
+/// its error is returned. A network before protocol version 16 has none:
+/// `ErrorProtocolVersionNotActive`.
 ///
 /// `core_signer_handle` is the wallet-HD resolver signer and `secret_store`
 /// the host's secure store, as the key exchange sync takes them. A store that

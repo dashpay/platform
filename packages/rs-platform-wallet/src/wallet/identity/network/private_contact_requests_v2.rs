@@ -204,8 +204,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// request under a new exchange needs no call before this one. What that left for later
     /// shows here as the requests it holds back: an identity reads nothing until it has read
     /// every exchange it counted once, and a request appended after the exchanges it has read
-    /// is left for a later read. A key exchange sync that fails ends the read with its error,
-    /// below protocol version 16 the refusal of a network that has no key exchanges.
+    /// is left for a later read. When the key exchange sync fails, the requests up to the height
+    /// the exchanges were read to before are still read and tracked, and its error is returned:
+    /// below protocol version 16, where nothing was read before, the refusal of a network that
+    /// has no key exchanges.
     ///
     /// Refused with [`PlatformWalletError::SeedMismatch`] before any bucket is read when
     /// `crypto` does not resolve this wallet's seed. A page that cannot be read, or a store that
@@ -239,21 +241,18 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
         let _reads = self.core.generation().lock_key_exchange_reads().await;
-        let read = match self
+        let exchanges = self
             .sync_key_exchanges_unlocked(exchange_source, crypto)
-            .await
-        {
-            Ok(exchanges) => self
-                .sync_private_contact_requests_v2_unlocked(source, exchange_source, crypto)
-                .await
-                .map(|mut report| {
-                    report.wrapping_key_unavailable |= exchanges.wrapping_key_unavailable;
-                    report
-                }),
-            Err(e) => Err(e),
-        };
+            .await;
+        // Also when that failed: the requests up to the height the exchanges were read to before
+        // do not wait for it
+        let read = self
+            .sync_private_contact_requests_v2_unlocked(source, exchange_source, crypto)
+            .await;
         let tracked = self.track_requests_received_through_key_exchanges().await;
+        let exchanges = exchanges?;
         let mut report = read?;
+        report.wrapping_key_unavailable |= exchanges.wrapping_key_unavailable;
         let KeyExchangeContacts {
             requests,
             unpersisted_identities,

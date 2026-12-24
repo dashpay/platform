@@ -66,9 +66,11 @@ extension ManagedPlatformWallet {
     /// contacts. Bridges `platform_wallet_sync_private_contact_requests_v2`.
     ///
     /// Rust reads the key exchanges first, as `syncKeyExchanges(secretStore:)`
-    /// does, so that needs no call before this one. A locked store ends
-    /// nothing: the result's `wrappingKeyUnavailable` is set and a later read
-    /// opens what this one left.
+    /// does, so that needs no call before this one. When that fails, the
+    /// requests under the exchanges read before are still read and tracked,
+    /// and its error is thrown. A locked store ends nothing: the result's
+    /// `wrappingKeyUnavailable` is set and a later read opens what this one
+    /// left.
     ///
     /// The call holds its manager's native-operation admission until Rust
     /// returned, as `syncKeyExchanges(secretStore:)` does. What it tracked
