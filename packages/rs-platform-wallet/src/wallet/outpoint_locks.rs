@@ -87,9 +87,9 @@ pub(crate) fn persist_outpoint_locks(
     locks: BTreeMap<WalletId, Vec<OutPoint>>,
 ) {
     for (wallet_id, locked) in locks {
-        if locked.is_empty() {
+        let Some(commits) = queue.registered(&wallet_id).filter(|_| !locked.is_empty()) else {
             continue;
-        }
+        };
         let changeset = PlatformWalletChangeSet {
             core: Some(CoreChangeSet {
                 outpoint_locks: locked
@@ -100,7 +100,7 @@ pub(crate) fn persist_outpoint_locks(
             }),
             ..PlatformWalletChangeSet::default()
         };
-        if let Err(error) = queue.commit_or_owe(wallet_id, changeset) {
+        if let Err(error) = commits.commit_or_owe(changeset) {
             tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
                 %error,
@@ -221,8 +221,9 @@ impl PlatformWallet {
     /// [`PlatformWalletError::WalletNotFound`](crate::PlatformWalletError::WalletNotFound) when
     /// the wallet is no longer registered (a wallet created again under the same id is another
     /// wallet), or the store's error when persisting
-    /// fails. After that error the wallet still holds the lock in memory, and a restart forgets it.
-    /// Calling again stores the lock again.
+    /// fails. After that error the wallet still holds the lock in memory. One the store refused
+    /// for now ([`is_retryable`](crate::PlatformWalletError::is_retryable)) is stored later;
+    /// any other is forgotten by a restart, unless calling again stores it.
     pub async fn lock_outpoint(&self, outpoint: OutPoint) -> WalletResult<bool> {
         self.set_outpoint_lock(outpoint, true).await
     }
@@ -265,7 +266,7 @@ impl PlatformWallet {
             ..PlatformWalletChangeSet::default()
         };
         persister
-            .store(changeset)
+            .store_or_owe(changeset)
             .map_err(PlatformWalletError::from_store_failure)?;
         Ok(changed)
     }

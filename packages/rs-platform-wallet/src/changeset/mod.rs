@@ -44,7 +44,7 @@ pub use changeset::{
 };
 pub use client_start_state::ClientStartState;
 pub use client_wallet_start_state::ClientWalletStartState;
-pub(crate) use commit_queue::CommitQueue;
+pub(crate) use commit_queue::{CommitQueue, Settlement, WalletCommits};
 pub(crate) use core_bridge::spawn_wallet_event_adapter_with_durable_cursors;
 pub use core_bridge::{
     spawn_wallet_event_adapter, DurableCursor, DurableCursorState, DurableCursors, RetiredBarrier,

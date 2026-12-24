@@ -625,6 +625,7 @@ fn should_store_a_refused_round_later_without_its_height() {
         },
         ..Default::default()
     };
+    let commits = queue.register(wallet_id);
     let mut fault = super::AdapterFaultState::default();
     let sync_fault = AtomicBool::new(false);
     let mut cursors = BTreeMap::from([(wallet_id, super::DurableCursor::at(40))]);
@@ -643,7 +644,7 @@ fn should_store_a_refused_round_later_without_its_height() {
     assert!(sync_fault.load(Ordering::Relaxed));
     assert_eq!(cursors[&wallet_id], super::DurableCursor::at(40));
 
-    queue.settle(wallet_id).unwrap();
+    commits.settle().unwrap();
 
     let stored: Vec<_> = backend
         .committed(&wallet_id)
@@ -652,6 +653,77 @@ fn should_store_a_refused_round_later_without_its_height() {
         .map(|core| (core.synced_height, core.last_processed_height))
         .collect();
     assert_eq!(stored, [(None, Some(100))]);
+}
+
+/// A removed wallet's round must not read as a store that refuses rows: that would freeze the sync
+/// height of every wallet for the session.
+#[test]
+fn should_drop_the_round_of_a_removed_wallet_without_a_fault() {
+    let wallet_id: WalletId = [1u8; 32];
+    for waiting in [false, true] {
+        let backend = Arc::new(crate::test_support::GatedPersister::new(
+            crate::test_support::RecordingPersister::new(),
+        ));
+        let gate = backend.gate();
+        let queue = Arc::new(super::CommitQueue::new(
+            Arc::clone(&backend) as Arc<dyn PlatformWalletPersistence>
+        ));
+        let commits = queue.register(wallet_id);
+        let adapter = {
+            let queue = Arc::clone(&queue);
+            move || {
+                let round = super::WalletBatch {
+                    core: CoreChangeSet {
+                        synced_height: Some(100),
+                        last_processed_height: Some(100),
+                        ..CoreChangeSet::default()
+                    },
+                    ..Default::default()
+                };
+                let sync_fault = AtomicBool::new(false);
+                let mut fault = super::AdapterFaultState::default();
+                let mut cursors = BTreeMap::from([(wallet_id, super::DurableCursor::at(40))]);
+                super::commit_batch_under_writer_lock(
+                    &*queue,
+                    BTreeMap::from([(wallet_id, round)]),
+                    1,
+                    &[wallet_id],
+                    &mut fault,
+                    &sync_fault,
+                    &AtomicBool::new(false),
+                    &mut Vec::new(),
+                    &mut cursors,
+                );
+                assert!(!sync_fault.load(Ordering::Relaxed), "waiting: {waiting}");
+                assert!(!fault.is_faulted(&wallet_id));
+                assert_eq!(cursors[&wallet_id], super::DurableCursor::at(40));
+            }
+        };
+        if waiting {
+            gate.close();
+            let running = std::thread::spawn({
+                let commits = Arc::clone(&commits);
+                move || commits.commit(PlatformWalletChangeSet::default())
+            });
+            gate.wait_for_held(1);
+            let round = std::thread::spawn(adapter);
+            while Arc::strong_count(&commits) < 4 {
+                std::thread::yield_now();
+            }
+            queue.retire(&wallet_id);
+            gate.open();
+            running.join().unwrap().unwrap();
+            round.join().unwrap();
+        } else {
+            queue.retire(&wallet_id);
+            adapter();
+        }
+        assert!(backend
+            .inner()
+            .committed(&wallet_id)
+            .iter()
+            .all(|changeset| changeset.core.is_none()));
+    }
 }
 
 #[tokio::test]

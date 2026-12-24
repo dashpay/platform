@@ -779,8 +779,8 @@ async fn should_not_report_a_clean_shutdown_while_a_store_has_not_returned() {
     );
     gate.close();
     let stuck = {
-        let commits = Arc::clone(&manager.commits);
-        std::thread::spawn(move || commits.commit([7; 32], PlatformWalletChangeSet::default()))
+        let commits = manager.commits.register([7; 32]);
+        std::thread::spawn(move || commits.commit(PlatformWalletChangeSet::default()))
     };
     gate.wait_for_held(1);
 
@@ -794,4 +794,45 @@ async fn should_not_report_a_clean_shutdown_while_a_store_has_not_returned() {
     gate.open();
     stuck.join().unwrap().unwrap();
     assert!(manager.shutdown().await.all_clean());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_not_report_a_clean_shutdown_while_the_store_refuses_a_change() {
+    let (manager, persister, wallet_id, _) = manager_with_a_scanned_wallet().await;
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    let outpoint = dashcore::OutPoint::new(dashcore::Txid::from_slice(&[0x5E; 32]).unwrap(), 0);
+    persister.refuse_stores(Some(PersistenceErrorKind::Transient));
+    wallet.lock_outpoint(outpoint).await.unwrap_err();
+
+    let report = manager.shutdown().await;
+    assert_matches!(
+        report.per_worker.get(&WalletWorker::StoreSettlement),
+        Some(WorkerStatus::Error(_))
+    );
+    assert!(!report.all_clean());
+
+    persister.refuse_stores(None);
+    assert!(manager.shutdown().await.all_clean());
+    assert!(persister
+        .committed(&wallet_id)
+        .iter()
+        .filter_map(|changeset| changeset.core.as_ref())
+        .any(|core| core.outpoint_locks.get(&outpoint) == Some(&true)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_store_what_a_wallet_owes_before_it_is_removed() {
+    let (manager, persister, wallet_id, _) = manager_with_a_scanned_wallet().await;
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    let outpoint = dashcore::OutPoint::new(dashcore::Txid::from_slice(&[0x5E; 32]).unwrap(), 0);
+    persister.fail_next_store(PersistenceErrorKind::Transient);
+    wallet.lock_outpoint(outpoint).await.unwrap_err();
+
+    manager.remove_wallet(&wallet_id).await.unwrap();
+
+    assert!(persister
+        .committed(&wallet_id)
+        .iter()
+        .filter_map(|changeset| changeset.core.as_ref())
+        .any(|core| core.outpoint_locks.get(&outpoint) == Some(&true)));
 }

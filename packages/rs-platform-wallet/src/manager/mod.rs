@@ -52,7 +52,7 @@ use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{
     persists_backfill_coverage, spawn_wallet_event_adapter_with_durable_cursors, CommitQueue,
     CoreChangeSet, DashPayBackfillRecord, DurableCursor, DurableCursors, PlatformWalletChangeSet,
-    PlatformWalletPersistence,
+    PlatformWalletPersistence, Settlement, WalletCommits,
 };
 use crate::error::PlatformWalletError;
 use crate::events::{PlatformEventHandler, PlatformEventManager};
@@ -120,8 +120,9 @@ pub enum WalletWorker {
     /// The shielded balance emitter task, which pushes each wallet's local
     /// shielded balance state to the event handlers whenever it changes.
     ShieldedBalanceEmitter,
-    /// The last attempt to store what the persister refused for now. Not clean while any store of a
-    /// wallet has not returned.
+    /// The last attempt to store what the persister refused for now. Not clean while a store has
+    /// not returned or the persister still refuses: another shutdown tries again, and dropping the
+    /// manager gives the changes up.
     StoreSettlement,
 }
 
@@ -341,7 +342,12 @@ pub(crate) fn retain_coverage_for_held_accounts(
 }
 
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
-    fn wallet_session(&self, id: WalletId, generation: Arc<WalletGeneration>) -> PlatformWallet {
+    fn wallet_session(
+        &self,
+        id: WalletId,
+        generation: Arc<WalletGeneration>,
+        commits: Arc<WalletCommits>,
+    ) -> PlatformWallet {
         let broadcaster = Arc::new(SpvBroadcaster::new(Arc::clone(&self.spv_manager)));
         let core = CoreWallet::new(
             Arc::clone(&self.sdk),
@@ -354,7 +360,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         PlatformWallet::from_core(
             core,
             Arc::clone(&self.lock_notify),
-            Arc::clone(&self.commits),
+            commits,
             Arc::clone(&self.sync_fault),
             Arc::clone(&self.durable_cursors),
         )
@@ -547,8 +553,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ) -> Result<(), key_wallet_manager::WalletError> {
         use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
         let (_, info) = wm.remove_wallet(wallet_id)?;
-        info.generation.retire();
-        self.commits.retire(*wallet_id);
+        self.commits.retire(wallet_id);
         self.lock_notify.notify_waiters();
         let retiring = info
             .rewind_barrier
@@ -625,15 +630,18 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             dashpay_backfill: Some(record.clone()),
             ..PlatformWalletChangeSet::default()
         };
-        self.commits.commit(wallet_id, changeset).map_err(|error| {
-            tracing::error!(
-                wallet_id = %hex::encode(wallet_id),
-                %error,
-                "the replaced DashPay backfill record is not on the host; \
-                 the wallet was not published"
-            );
-            PlatformWalletError::from_store_failure(error)
-        })?;
+        self.commits
+            .unregistered(wallet_id)
+            .commit(changeset)
+            .map_err(|error| {
+                tracing::error!(
+                    wallet_id = %hex::encode(wallet_id),
+                    %error,
+                    "the replaced DashPay backfill record is not on the host; \
+                     the wallet was not published"
+                );
+                PlatformWalletError::from_store_failure(error)
+            })?;
         if let Some(cursor) = cursor {
             durable_cursors.insert(wallet_id, DurableCursor::at(cursor));
         }
@@ -1196,8 +1204,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         let commits = Arc::clone(&self.commits);
         let settling = tokio::task::spawn_blocking(move || commits.settle_all());
         let settled = match tokio::time::timeout(STORE_SETTLE_BUDGET, settling).await {
-            Ok(Ok(true)) => WorkerStatus::Ok,
-            Ok(Ok(false)) | Err(_) => WorkerStatus::Timeout,
+            Ok(Ok(Settlement::Stored)) => WorkerStatus::Ok,
+            Ok(Ok(Settlement::Owed)) => WorkerStatus::Error(
+                "the store still refuses changes, which go with the manager".to_string(),
+            ),
+            Ok(Ok(Settlement::Running)) | Err(_) => WorkerStatus::Timeout,
             Ok(Err(error)) => WorkerStatus::Panicked(error.to_string()),
         };
         report

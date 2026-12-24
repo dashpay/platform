@@ -1,17 +1,21 @@
 //! The one way a wallet's changes reach its backend, in the order they were made.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use crate::changeset::changeset::PlatformWalletChangeSet;
 use crate::changeset::merge::Merge;
-use crate::changeset::traits::{PersistenceError, PlatformWalletPersistence};
+use crate::changeset::traits::{PersistenceError, PersistenceErrorKind, PlatformWalletPersistence};
 use crate::wallet::platform_wallet::WalletId;
 
-/// The changes of one wallet the backend refused for now, oldest first.
-type Owed = Arc<Mutex<VecDeque<PlatformWalletChangeSet>>>;
+/// The changes of every wallet on one backend: a [`WalletCommits`] each.
+pub(crate) struct CommitQueue {
+    backend: Arc<dyn PlatformWalletPersistence>,
+    wallets: Mutex<BTreeMap<WalletId, Arc<WalletCommits>>>,
+}
 
-/// Commits changes to a backend, holding the ones it owes.
+/// Commits one registration's changes to the backend, holding the ones it owes.
 ///
 /// A backend commits a change or keeps nothing of it
 /// ([`PlatformWalletPersistence::store`]). Some callers can take their change back when it is
@@ -24,9 +28,25 @@ type Owed = Arc<Mutex<VecDeque<PlatformWalletChangeSet>>>;
 ///
 /// What is owed is in memory only; a restart forgets it, as it forgets the positions that would
 /// have covered it.
-pub(crate) struct CommitQueue {
+pub(crate) struct WalletCommits {
+    wallet_id: WalletId,
     backend: Arc<dyn PlatformWalletPersistence>,
-    wallets: Mutex<BTreeMap<WalletId, Owed>>,
+    /// Set when the wallet is removed: no store starts after it. One already in the backend still
+    /// lands.
+    retired: AtomicBool,
+    /// Oldest first. Held across each write, which is what keeps them in order.
+    owed: Mutex<VecDeque<PlatformWalletChangeSet>>,
+}
+
+/// What became of the changes a wallet owed. Ordered from best to worst.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Settlement {
+    /// Nothing is owed.
+    Stored,
+    /// The backend still refuses them.
+    Owed,
+    /// A store of the wallet has not returned, and may never.
+    Running,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -46,43 +66,86 @@ impl CommitQueue {
         self.backend.as_ref()
     }
 
-    fn owed(&self, wallet_id: WalletId) -> Owed {
-        Arc::clone(locked(&self.wallets).entry(wallet_id).or_default())
+    /// The commits of a wallet as it is registered under `wallet_id`: called where the wallet
+    /// manager takes the wallet in, under the same lock, as [`Self::retire`] is where it goes out.
+    pub(crate) fn register(&self, wallet_id: WalletId) -> Arc<WalletCommits> {
+        let commits = Arc::new(self.unregistered(wallet_id));
+        locked(&self.wallets).insert(wallet_id, Arc::clone(&commits));
+        commits
+    }
+
+    /// The commits of the wallet registered under `wallet_id` now.
+    pub(crate) fn registered(&self, wallet_id: &WalletId) -> Option<Arc<WalletCommits>> {
+        locked(&self.wallets).get(wallet_id).map(Arc::clone)
+    }
+
+    /// Commits under an id no wallet is registered for yet, to be dropped by the caller.
+    pub(crate) fn unregistered(&self, wallet_id: WalletId) -> WalletCommits {
+        WalletCommits {
+            wallet_id,
+            backend: Arc::clone(&self.backend),
+            retired: AtomicBool::new(false),
+            owed: Mutex::default(),
+        }
+    }
+
+    /// [`WalletCommits::try_settle`] every wallet, and answer with the worst outcome.
+    pub(crate) fn settle_all(&self) -> Settlement {
+        let wallets: Vec<_> = locked(&self.wallets).values().map(Arc::clone).collect();
+        wallets
+            .iter()
+            .map(|commits| commits.try_settle())
+            .max()
+            .unwrap_or(Settlement::Stored)
+    }
+
+    /// Start no more stores of the wallet being removed, and forget what it owes. Never waits for
+    /// the backend: the caller holds the wallet manager.
+    pub(crate) fn retire(&self, wallet_id: &WalletId) {
+        if let Some(commits) = locked(&self.wallets).remove(wallet_id) {
+            commits.retired.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+impl WalletCommits {
+    pub(crate) fn wallet_id(&self) -> WalletId {
+        self.wallet_id
+    }
+
+    pub(crate) fn backend(&self) -> &dyn PlatformWalletPersistence {
+        self.backend.as_ref()
     }
 
     /// Commit `changeset`: on `Ok` it is on disk, on `Err` nothing of it is, now or later.
     pub(crate) fn commit(
         &self,
-        wallet_id: WalletId,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
-        self.in_order(wallet_id, |backend| backend.store(wallet_id, changeset))
+        self.in_order(|backend| backend.store(self.wallet_id, changeset))
     }
 
     /// Commit `changeset`, or owe it when the backend fails transiently. The failure is returned
     /// either way, for a log.
     pub(crate) fn commit_or_owe(
         &self,
-        wallet_id: WalletId,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
-        self.commit_or_owe_part(wallet_id, changeset, |changeset| changeset)
+        self.commit_or_owe_part(changeset, |changeset| changeset)
     }
 
     /// [`Self::commit_or_owe`], owing only the `part` of `changeset` that stays true when it is
     /// written later.
     pub(crate) fn commit_or_owe_part(
         &self,
-        wallet_id: WalletId,
         changeset: PlatformWalletChangeSet,
         part: impl FnOnce(PlatformWalletChangeSet) -> PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
-        let owed = self.owed(wallet_id);
-        let mut owed = locked(&owed);
-        let refused = match self.write_owed(wallet_id, &mut owed) {
-            Ok(()) => self.backend.store(wallet_id, changeset.clone()),
-            blocked => blocked,
-        };
+        let mut owed = locked(&self.owed);
+        let refused = self.write_owed(&mut owed).and_then(|()| {
+            self.refuse_once_retired()?;
+            self.backend.store(self.wallet_id, changeset.clone())
+        });
         if refused.as_ref().is_err_and(PersistenceError::is_transient) {
             let part = part(changeset);
             if !part.is_empty() {
@@ -96,85 +159,82 @@ impl CommitQueue {
     /// there now, that failure is the answer and `write` does not run.
     pub(crate) fn in_order(
         &self,
-        wallet_id: WalletId,
         write: impl FnOnce(&dyn PlatformWalletPersistence) -> Result<(), PersistenceError>,
     ) -> Result<(), PersistenceError> {
-        let owed = self.owed(wallet_id);
-        let mut owed = locked(&owed);
-        self.write_owed(wallet_id, &mut owed)?;
+        let mut owed = locked(&self.owed);
+        self.write_owed(&mut owed)?;
+        self.refuse_once_retired()?;
         write(self.backend.as_ref())
     }
 
-    /// Write what is owed for `wallet_id`: `Ok` once nothing is.
-    pub(crate) fn settle(&self, wallet_id: WalletId) -> Result<(), PersistenceError> {
-        self.in_order(wallet_id, |_| Ok(()))
+    /// Write what is owed: `Ok` once nothing is.
+    pub(crate) fn settle(&self) -> Result<(), PersistenceError> {
+        self.in_order(|_| Ok(()))
     }
 
-    /// [`Self::settle`] every wallet that owes something, logging what stays owed. A wallet whose
-    /// store is still running is left alone, as it may never return: `false` when there is one.
-    pub(crate) fn settle_all(&self) -> bool {
-        let mut all_returned = true;
-        let wallets: Vec<(WalletId, Owed)> = locked(&self.wallets)
-            .iter()
-            .map(|(wallet_id, owed)| (*wallet_id, Arc::clone(owed)))
-            .collect();
-        for (wallet_id, owed) in wallets {
-            let mut owed = match owed.try_lock() {
-                Ok(owed) => owed,
-                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-                Err(TryLockError::WouldBlock) => {
-                    tracing::error!(
-                        wallet_id = %hex::encode(wallet_id),
-                        "a store of this wallet has not returned; what it owes is not stored"
-                    );
-                    all_returned = false;
-                    continue;
-                }
-            };
-            if let Err(error) = self.write_owed(wallet_id, &mut owed) {
+    /// [`Self::settle`] without waiting for a store that is running, logging what stays owed.
+    pub(crate) fn try_settle(&self) -> Settlement {
+        let mut owed = match self.owed.try_lock() {
+            Ok(owed) => owed,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
                 tracing::error!(
-                    wallet_id = %hex::encode(wallet_id),
+                    wallet_id = %hex::encode(self.wallet_id),
+                    "a store of this wallet has not returned; what it owes is not stored"
+                );
+                return Settlement::Running;
+            }
+        };
+        match self.write_owed(&mut owed) {
+            Ok(()) => Settlement::Stored,
+            Err(error) => {
+                tracing::error!(
+                    wallet_id = %hex::encode(self.wallet_id),
+                    owed = owed.len(),
                     %error,
                     "changes the store refused are still not stored"
                 );
+                Settlement::Owed
             }
         }
-        all_returned
     }
 
-    /// Try once more to write what is owed for `wallet_id`, then forget it: the wallet is being
-    /// removed, and a later write would bring its rows back.
-    pub(crate) fn retire(&self, wallet_id: WalletId) {
-        let owed = locked(&self.wallets).remove(&wallet_id);
-        if let Some(owed) = owed {
-            let mut owed = locked(&owed);
-            if let Err(error) = self.write_owed(wallet_id, &mut owed) {
-                tracing::warn!(
-                    wallet_id = %hex::encode(wallet_id),
-                    dropped = owed.len(),
-                    %error,
-                    "changes the store refused are dropped with the removed wallet"
-                );
-                owed.clear();
-            }
+    pub(crate) fn is_retired(&self) -> bool {
+        self.retired.load(Ordering::SeqCst)
+    }
+
+    /// Not retryable: the registration does not come back.
+    fn refuse_once_retired(&self) -> Result<(), PersistenceError> {
+        if self.is_retired() {
+            return Err(PersistenceError::backend_with_kind(
+                PersistenceErrorKind::Fatal,
+                format!(
+                    "wallet {} was removed; its handle stores nothing more",
+                    hex::encode(self.wallet_id)
+                ),
+            ));
         }
+        Ok(())
     }
 
     fn write_owed(
         &self,
-        wallet_id: WalletId,
         owed: &mut VecDeque<PlatformWalletChangeSet>,
     ) -> Result<(), PersistenceError> {
         // Taken out while it is written, so one whose store panics is not tried again.
         while let Some(changeset) = owed.pop_front() {
-            match self.backend.store(wallet_id, changeset.clone()) {
+            if let Err(retired) = self.refuse_once_retired() {
+                owed.clear();
+                return Err(retired);
+            }
+            match self.backend.store(self.wallet_id, changeset.clone()) {
                 Ok(()) => {}
                 Err(error) if error.is_transient() => {
                     owed.push_front(changeset);
                     return Err(error);
                 }
                 Err(error) => tracing::error!(
-                    wallet_id = %hex::encode(wallet_id),
+                    wallet_id = %hex::encode(self.wallet_id),
                     %error,
                     "a change the store refused before is now refused for good, and is dropped"
                 ),

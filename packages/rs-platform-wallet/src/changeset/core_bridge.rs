@@ -106,24 +106,29 @@ impl std::fmt::Display for BatchDiagnostics {
     }
 }
 
+/// What became of a round.
+#[derive(Debug)]
+pub(crate) enum Round {
+    Stored,
+    Refused(PersistenceError),
+    /// The wallet was removed with events still queued. Nothing of the round is stored, which says
+    /// nothing about the store.
+    WalletRemoved,
+}
+
 /// Where the adapter commits a round: a manager's [`CommitQueue`], or a backend alone.
 pub(crate) trait RoundStore {
-    fn commit_round(
-        &self,
-        wallet_id: WalletId,
-        changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError>;
+    fn commit_round(&self, wallet_id: WalletId, changeset: PlatformWalletChangeSet) -> Round;
 
     fn capabilities(&self) -> PersistenceCapabilities;
 }
 
 impl<P: PlatformWalletPersistence + ?Sized> RoundStore for P {
-    fn commit_round(
-        &self,
-        wallet_id: WalletId,
-        changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        self.store(wallet_id, changeset)
+    fn commit_round(&self, wallet_id: WalletId, changeset: PlatformWalletChangeSet) -> Round {
+        match self.store(wallet_id, changeset) {
+            Ok(()) => Round::Stored,
+            Err(error) => Round::Refused(error),
+        }
     }
 
     fn capabilities(&self) -> PersistenceCapabilities {
@@ -142,12 +147,15 @@ fn without_sync_height(mut round: PlatformWalletChangeSet) -> PlatformWalletChan
 }
 
 impl RoundStore for CommitQueue {
-    fn commit_round(
-        &self,
-        wallet_id: WalletId,
-        changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        self.commit_or_owe_part(wallet_id, changeset, without_sync_height)
+    fn commit_round(&self, wallet_id: WalletId, changeset: PlatformWalletChangeSet) -> Round {
+        let Some(commits) = self.registered(&wallet_id) else {
+            return Round::WalletRemoved;
+        };
+        match commits.commit_or_owe_part(changeset, without_sync_height) {
+            Ok(()) => Round::Stored,
+            Err(_) if commits.is_retired() => Round::WalletRemoved,
+            Err(error) => Round::Refused(error),
+        }
     }
 
     fn capabilities(&self) -> PersistenceCapabilities {
@@ -847,7 +855,11 @@ fn commit_wallet<P>(
         let store_result = persister.commit_round(wallet_id, cs);
         settled.push(wallet_id);
         match store_result {
-            Ok(()) if sweep_removal_unsupported => {
+            Round::WalletRemoved => tracing::debug!(
+                wallet_id = %hex::encode(wallet_id),
+                "a round of a removed wallet is dropped"
+            ),
+            Round::Stored if sweep_removal_unsupported => {
                 if fault_and_freeze(
                     diag,
                     WithheldHeight::Frozen(offered_height),
@@ -872,13 +884,13 @@ fn commit_wallet<P>(
                      store() success"
                 );
             }
-            Ok(()) => {
+            Round::Stored => {
                 if let Some(h) = offered_height {
                     diag.record_persisted(h);
                     diag.persisted_by_wallet.insert(wallet_id, h);
                 }
             }
-            Err(e) => {
+            Round::Refused(e) => {
                 let withheld = if sweep_removal_unsupported {
                     WithheldHeight::Frozen(offered_height)
                 } else {

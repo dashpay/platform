@@ -275,6 +275,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             // Re-read under the cursor lock and keep it through publication: otherwise the same
             // account key can vouch for scripts this snapshot never scanned
             // (dashpay/platform#4302).
+            let commits;
             {
                 let mut durable_cursors = match held.take() {
                     Some(guard) => guard,
@@ -352,6 +353,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     )));
                     break 'load;
                 }
+                commits = self.commits.register(wallet_id);
                 if !load_locks.is_empty() {
                     load_locks_by_wallet.insert(wallet_id, load_locks);
                 }
@@ -371,7 +373,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
             inserted_in_manager.push(wallet_id);
 
-            let platform_wallet = self.wallet_session(wallet_id, Arc::clone(&generation));
+            let platform_wallet = self.wallet_session(wallet_id, Arc::clone(&generation), commits);
 
             // Replay accounting before returning sends to SPV's rebroadcast timer, or another
             // transaction could spend the same inputs. Registration is idempotent per txid. Do

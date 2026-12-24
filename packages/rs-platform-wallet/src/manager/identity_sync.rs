@@ -25,7 +25,7 @@ use dash_sdk::platform::FetchMany;
 
 use dash_async::ThreadRegistry;
 
-use crate::changeset::{CommitQueue, TokenBalanceChangeSet};
+use crate::changeset::{CommitQueue, TokenBalanceChangeSet, WalletCommits};
 use crate::manager::sync_loop::{
     start_sync_loop, sync_controls, Admission, StreamTrigger, SyncCoordinator, SyncLoop,
 };
@@ -171,7 +171,8 @@ impl TokenReadsOnDemand for IdentitySyncManager {
 /// Periodic per-identity token state sync coordinator.
 pub struct IdentitySyncManager {
     sdk: Arc<dash_sdk::Sdk>,
-    commits: Arc<CommitQueue>,
+    /// Token balances are stored under no wallet.
+    commits: Arc<WalletCommits>,
     sync: SyncLoop,
     state: RwLock<BTreeMap<Identifier, IdentityTokenSyncState>>,
     /// The identities whose token balances a state transition match said may have changed, and
@@ -191,7 +192,7 @@ impl IdentitySyncManager {
     ) -> Self {
         Self {
             sdk,
-            commits,
+            commits: commits.register(WalletId::default()),
             sync: SyncLoop::new(
                 WalletWorker::IdentitySync,
                 registry,
@@ -606,8 +607,7 @@ impl IdentitySyncManager {
             return;
         }
 
-        let sentinel: WalletId = WalletId::default();
-        if let Err(e) = self.commits.commit_or_owe(sentinel, cs.into()) {
+        if let Err(e) = self.commits.commit_or_owe(cs.into()) {
             tracing::error!(
                 identity_id = %identity_id,
                 error = %e,

@@ -11,9 +11,8 @@ use key_wallet::managed_account::transaction_record::TransactionRecord;
 
 use crate::changeset::{
     ClientStartState, CommitQueue, DpnsNameStateEntry, PersistenceCapabilities, PersistenceError,
-    PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
+    PlatformWalletChangeSet, PlatformWalletPersistence, WalletCommits,
 };
-use crate::wallet::core::WalletGeneration;
 use crate::wallet::platform_wallet::WalletId;
 use dpp::prelude::Identifier;
 
@@ -46,13 +45,9 @@ impl Drop for TransientMissTally {
 /// Per-wallet persistence handle.
 #[derive(Clone)]
 pub struct WalletPersister {
-    wallet_id: WalletId,
-    queue: Arc<CommitQueue>,
-    /// The registration this handle stores for, when it was made for one
-    /// ([`Self::for_registration`]). Once that registration is retired the handle stores nothing
-    /// more: the wallet's id may name another registration by then, or none, and its records are
-    /// no longer this handle's to write.
-    registration: Option<Arc<WalletGeneration>>,
+    /// The commits of the registration this handle was made for. Once the wallet is removed they
+    /// store nothing more: its id may name another registration by then, or none.
+    commits: Arc<WalletCommits>,
     payments: Arc<PaymentState>,
 }
 
@@ -99,31 +94,17 @@ struct DischargedPrivateEntries {
 }
 
 impl WalletPersister {
-    /// A handle for `wallet_id`'s records on `backend`, with a queue of its own.
+    /// A handle for `wallet_id`'s records on `backend`, for a wallet no manager holds. It orders
+    /// its writes against no other handle's: write a managed wallet through the wallet itself.
     pub fn new(wallet_id: WalletId, backend: Arc<dyn PlatformWalletPersistence>) -> Self {
-        Self::on_queue(wallet_id, Arc::new(CommitQueue::new(backend)))
+        Self::on(CommitQueue::new(backend).register(wallet_id))
     }
 
-    /// A handle for `wallet_id`'s records on a queue it shares.
-    pub(crate) fn on_queue(wallet_id: WalletId, queue: Arc<CommitQueue>) -> Self {
+    /// A handle that writes through `commits`.
+    pub(crate) fn on(commits: Arc<WalletCommits>) -> Self {
         Self {
-            wallet_id,
-            queue,
-            registration: None,
+            commits,
             payments: Arc::default(),
-        }
-    }
-
-    /// A handle for the records of the wallet registered as `registration`, which stores nothing
-    /// once that registration is retired.
-    pub(crate) fn for_registration(
-        wallet_id: WalletId,
-        queue: Arc<CommitQueue>,
-        registration: Arc<WalletGeneration>,
-    ) -> Self {
-        Self {
-            registration: Some(registration),
-            ..Self::on_queue(wallet_id, queue)
         }
     }
 
@@ -350,29 +331,25 @@ impl WalletPersister {
     }
 
     /// Commit `changeset`, for a caller that applies it only on `Ok`: on `Err` nothing of it is on
-    /// disk, now or later ([`CommitQueue::commit`]).
+    /// disk, now or later ([`WalletCommits::commit`]).
     pub(crate) fn store(&self, changeset: PlatformWalletChangeSet) -> Result<(), PersistenceError> {
-        self.refuse_once_retired()?;
-        self.queue
-            .commit(self.wallet_id, self.as_the_backend_keeps_it(changeset))
+        self.commits.commit(self.as_the_backend_keeps_it(changeset))
     }
 
     /// Commit `changeset`, for a caller whose memory already holds it and keeps it: after a
     /// transient failure it is written before anything later of this wallet
-    /// ([`CommitQueue::commit_or_owe`]).
+    /// ([`WalletCommits::commit_or_owe`]).
     pub(crate) fn store_or_owe(
         &self,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
-        self.refuse_once_retired()?;
-        self.queue
-            .commit_or_owe(self.wallet_id, self.as_the_backend_keeps_it(changeset))
+        self.commits
+            .commit_or_owe(self.as_the_backend_keeps_it(changeset))
     }
 
-    /// Write what the backend refused for now ([`CommitQueue::settle`]).
+    /// Write what the backend refused for now ([`WalletCommits::settle`]).
     pub(crate) fn settle(&self) -> Result<(), PersistenceError> {
-        self.refuse_once_retired()?;
-        self.queue.settle(self.wallet_id)
+        self.commits.settle()
     }
 
     /// Whether everything this wallet holds in memory is on disk, for a caller about to drop the
@@ -383,34 +360,13 @@ impl WalletPersister {
         self.settle()
             .inspect_err(|error| {
                 tracing::warn!(
-                    wallet_id = %hex::encode(self.wallet_id),
+                    wallet_id = %hex::encode(self.commits.wallet_id()),
                     %error,
                     "changes of this wallet are not stored yet; the journal records of its \
                      private payments stay until they are"
                 )
             })
             .is_ok()
-    }
-
-    /// Refuse a changeset from a handle whose registration was retired, before anything of it
-    /// reaches the backend: nothing is staged, so the caller may undo what it applied in memory.
-    /// Not retryable: the registration does not come back.
-    ///
-    /// Exact for a store made under the wallet's ledger guard, which a removal waits for. A store
-    /// made without one can pass this check as the removal begins and still reach the backend.
-    fn refuse_once_retired(&self) -> Result<(), PersistenceError> {
-        match &self.registration {
-            Some(registration) if registration.is_retired() => {
-                Err(PersistenceError::backend_with_kind(
-                    PersistenceErrorKind::Fatal,
-                    format!(
-                        "wallet {} was removed; its handle stores nothing more",
-                        hex::encode(self.wallet_id)
-                    ),
-                ))
-            }
-            _ => Ok(()),
-        }
     }
 
     fn as_the_backend_keeps_it(
@@ -428,13 +384,12 @@ impl WalletPersister {
     }
 
     pub(crate) fn persists_outbound_account_markers(&self) -> bool {
-        crate::changeset::persists_outbound_account_markers(self.queue.backend())
+        crate::changeset::persists_outbound_account_markers(self.commits.backend())
     }
 
     pub(crate) fn reset_platform_address_state(&self) -> Result<(), PersistenceError> {
-        self.queue.in_order(self.wallet_id, |backend| {
-            backend.reset_platform_address_state(self.wallet_id)
-        })
+        self.commits
+            .in_order(|backend| backend.reset_platform_address_state(self.commits.wallet_id()))
     }
 
     /// Record `identity` as the recipient of this wallet's asset lock at
@@ -445,8 +400,12 @@ impl WalletPersister {
         out_point: OutPoint,
         identity: Identifier,
     ) -> Result<(), PersistenceError> {
-        self.queue.in_order(self.wallet_id, |backend| {
-            backend.assign_asset_lock_identity_recipient(self.wallet_id, out_point, identity)
+        self.commits.in_order(|backend| {
+            backend.assign_asset_lock_identity_recipient(
+                self.commits.wallet_id(),
+                out_point,
+                identity,
+            )
         })
     }
 
@@ -459,9 +418,9 @@ impl WalletPersister {
         index: u32,
         address: &Address,
     ) -> Result<(), PersistenceError> {
-        self.queue.in_order(self.wallet_id, |backend| {
+        self.commits.in_order(|backend| {
             backend.release_unsent_pool_address(
-                self.wallet_id,
+                self.commits.wallet_id(),
                 account_type,
                 pool_type,
                 index,
@@ -483,16 +442,16 @@ impl WalletPersister {
     }
 
     pub(crate) fn persists_backfill_coverage(&self) -> bool {
-        crate::changeset::persists_backfill_coverage(self.queue.backend())
+        crate::changeset::persists_backfill_coverage(self.commits.backend())
     }
 
     pub(crate) fn persistence_capabilities(&self) -> PersistenceCapabilities {
-        self.queue.backend().persistence_capabilities()
+        self.commits.backend().persistence_capabilities()
     }
 
     /// See [`PlatformWalletPersistence::refuses_writes`].
     pub(crate) fn refuses_writes(&self) -> bool {
-        self.queue.backend().refuses_writes()
+        self.commits.backend().refuses_writes()
     }
 
     pub(crate) fn persists_p2pqkh_addresses(&self) -> bool {
@@ -506,16 +465,16 @@ impl WalletPersister {
     }
 
     pub(crate) fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        self.queue.backend().load()
+        self.commits.backend().load()
     }
 
     pub(crate) fn get_core_tx_record(
         &self,
         txid: &Txid,
     ) -> Result<Option<TransactionRecord>, PersistenceError> {
-        self.queue
+        self.commits
             .backend()
-            .get_core_tx_record(self.wallet_id, txid)
+            .get_core_tx_record(self.commits.wallet_id(), txid)
     }
 
     pub(crate) fn get_core_tx_record_or_transient_miss(
@@ -544,7 +503,9 @@ impl WalletPersister {
     pub(crate) fn list_wallet_core_txids(
         &self,
     ) -> Result<Option<Vec<crate::changeset::traits::ListedCoreTxid>>, PersistenceError> {
-        self.queue.backend().list_wallet_core_txids(self.wallet_id)
+        self.commits
+            .backend()
+            .list_wallet_core_txids(self.commits.wallet_id())
     }
 
     pub(crate) fn get_dpns_name_state(
@@ -552,8 +513,8 @@ impl WalletPersister {
         wallet_identity_id: &Identifier,
         normalized_label: &str,
     ) -> Result<Option<DpnsNameStateEntry>, PersistenceError> {
-        self.queue.backend().get_dpns_name_state(
-            self.wallet_id,
+        self.commits.backend().get_dpns_name_state(
+            self.commits.wallet_id(),
             wallet_identity_id,
             normalized_label,
         )

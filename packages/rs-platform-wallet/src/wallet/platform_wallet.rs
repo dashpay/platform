@@ -66,7 +66,11 @@ use super::shielded::operations::{
     shield_fee_reserve_credits, shield_fee_reserve_for_inputs, shield_size_budget_for_inputs,
 };
 use crate::broadcaster::SpvBroadcaster;
-use crate::changeset::{ClientStartState, CommitQueue, PersistenceError, PlatformWalletChangeSet};
+#[cfg(test)]
+use crate::changeset::CommitQueue;
+use crate::changeset::{
+    ClientStartState, PersistenceError, PlatformWalletChangeSet, WalletCommits,
+};
 use crate::error::{PaymentDelivery, PlatformWalletError};
 use crate::outbox::crash_point::Stage;
 use crate::outbox::record::Gate;
@@ -1396,21 +1400,20 @@ impl PlatformWallet {
         durable_cursors: crate::changeset::DurableCursors,
     ) -> Self {
         let core = CoreWallet::new(sdk, wallet_manager, wallet_id, broadcaster, generation);
+        let commits = commits
+            .registered(&wallet_id)
+            .unwrap_or_else(|| commits.register(wallet_id));
         Self::from_core(core, lock_notify, commits, sync_fault, durable_cursors)
     }
 
     pub(crate) fn from_core(
         core: CoreWallet<SpvBroadcaster>,
         lock_notify: Arc<tokio::sync::Notify>,
-        commits: Arc<CommitQueue>,
+        commits: Arc<WalletCommits>,
         sync_fault: Arc<std::sync::atomic::AtomicBool>,
         durable_cursors: crate::changeset::DurableCursors,
     ) -> Self {
-        let persister = WalletPersister::for_registration(
-            core.wallet_id(),
-            commits,
-            Arc::clone(core.generation()),
-        );
+        let persister = WalletPersister::on(commits);
         let headers: Arc<dyn BlockHeaderSource> = core.broadcaster.clone();
         let locator = Arc::new(DapiSpvLocator::new(Arc::clone(&core.sdk), headers));
         let core = Arc::new(core);

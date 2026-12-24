@@ -6,7 +6,7 @@ use dash_async::WorkerStatus;
 use super::*;
 use crate::{manager::WalletWorker, test_support::NoopTestEventHandler};
 
-const MANAGER_PERSISTER_HOLDERS: usize = 2;
+const MANAGER_PERSISTER_HOLDERS: usize = 3;
 
 /// Persister whose `load()` always fails.
 struct FailingLoadPersister;
@@ -89,7 +89,8 @@ async fn adapter_holds_no_strong_persister_reference() {
         Arc::strong_count(&probe),
         MANAGER_PERSISTER_HOLDERS + 1,
         "expected exactly {} strong persister references — the manager's \
-         own `persister` field, its CommitQueue, and this test's probe. The idle \
+         own `persister` field, its CommitQueue, the IdentitySyncManager's \
+         commits, and this test's probe. The idle \
          wallet-event adapter must not be among them: it holds a Weak<P> \
          and upgrades it per batch",
         MANAGER_PERSISTER_HOLDERS + 1

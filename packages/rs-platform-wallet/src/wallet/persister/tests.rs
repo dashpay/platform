@@ -68,38 +68,7 @@ fn should_note_a_marker_only_once_its_record_is_stored() {
 }
 
 #[test]
-fn should_store_nothing_once_its_registration_is_retired() {
-    let backend = Arc::new(RecordingPersister::new());
-    let registration = Arc::new(WalletGeneration::new());
-    let persister = WalletPersister::for_registration(
-        [7; 32],
-        Arc::new(CommitQueue::new(
-            Arc::clone(&backend) as Arc<dyn PlatformWalletPersistence>
-        )),
-        Arc::clone(&registration),
-    );
-    persister
-        .store(PlatformWalletChangeSet::default())
-        .expect("a live registration stores");
-    persister
-        .store_or_owe(PlatformWalletChangeSet::default())
-        .expect("a live registration stores");
-    assert_eq!(backend.stored().len(), 2);
-
-    registration.retire();
-
-    for refused in [
-        persister.store(PlatformWalletChangeSet::default()),
-        persister.store_or_owe(PlatformWalletChangeSet::default()),
-        persister.settle(),
-    ] {
-        assert!(refused.is_err_and(|error| !error.is_transient()));
-    }
-    assert_eq!(backend.stored().len(), 2);
-}
-
-#[test]
-fn should_never_refuse_a_handle_made_without_a_registration() {
+fn should_store_through_a_handle_a_host_makes() {
     let backend = Arc::new(RecordingPersister::new());
     let persister = WalletPersister::new(
         [7; 32],

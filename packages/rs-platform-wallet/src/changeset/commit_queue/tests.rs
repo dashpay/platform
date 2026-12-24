@@ -21,6 +21,13 @@ fn queue() -> (Arc<RecordingPersister>, CommitQueue) {
     (backend, queue)
 }
 
+/// The commits `queue` has for `wallet_id`, registered now if it was not.
+fn on(queue: &CommitQueue, wallet_id: WalletId) -> Arc<WalletCommits> {
+    queue
+        .registered(&wallet_id)
+        .unwrap_or_else(|| queue.register(wallet_id))
+}
+
 fn heights(backend: &RecordingPersister, wallet_id: &WalletId) -> Vec<u32> {
     backend
         .committed(wallet_id)
@@ -39,10 +46,10 @@ fn should_never_write_a_commit_it_answered_with_an_error() {
         let (backend, queue) = queue();
         backend.fail_next_store(kind);
 
-        let refused = queue.commit(WALLET, at(1)).unwrap_err();
+        let refused = on(&queue, WALLET).commit(at(1)).unwrap_err();
         assert_eq!(refused.kind(), Some(kind));
-        queue.commit(WALLET, at(2)).unwrap();
-        queue.settle(WALLET).unwrap();
+        on(&queue, WALLET).commit(at(2)).unwrap();
+        on(&queue, WALLET).settle().unwrap();
 
         assert_eq!(heights(&backend, &WALLET), [2], "{kind:?}");
     }
@@ -53,16 +60,16 @@ fn should_write_what_it_owes_before_anything_later() {
     let (backend, queue) = queue();
     backend.refuse_stores(Some(PersistenceErrorKind::Transient));
     for height in 1..=3 {
-        let refused = queue.commit_or_owe(WALLET, at(height)).unwrap_err();
+        let refused = on(&queue, WALLET).commit_or_owe(at(height)).unwrap_err();
         assert!(refused.is_transient());
     }
     assert!(heights(&backend, &WALLET).is_empty());
 
     backend.refuse_stores(None);
-    queue.commit(WALLET, at(4)).unwrap();
+    on(&queue, WALLET).commit(at(4)).unwrap();
 
     assert_eq!(heights(&backend, &WALLET), [1, 2, 3, 4]);
-    queue.settle(WALLET).unwrap();
+    on(&queue, WALLET).settle().unwrap();
     assert_eq!(heights(&backend, &WALLET), [1, 2, 3, 4], "nothing is owed");
 }
 
@@ -70,19 +77,19 @@ fn should_write_what_it_owes_before_anything_later() {
 fn should_not_let_a_later_write_overtake_what_it_still_owes() {
     let (backend, queue) = queue();
     backend.refuse_stores(Some(PersistenceErrorKind::Transient));
-    queue.commit_or_owe(WALLET, at(1)).unwrap_err();
+    on(&queue, WALLET).commit_or_owe(at(1)).unwrap_err();
 
     let mut ran = false;
-    let blocked = queue.in_order(WALLET, |_| {
+    let blocked = on(&queue, WALLET).in_order(|_| {
         ran = true;
         Ok(())
     });
     assert!(blocked.unwrap_err().is_transient());
     assert!(!ran, "a write ran over an older one that is still owed");
-    assert!(queue.commit(WALLET, at(2)).unwrap_err().is_transient());
+    assert!(on(&queue, WALLET).commit(at(2)).unwrap_err().is_transient());
 
     backend.refuse_stores(None);
-    queue.settle(WALLET).unwrap();
+    on(&queue, WALLET).settle().unwrap();
     assert_eq!(heights(&backend, &WALLET), [1], "the commit was not kept");
 }
 
@@ -91,14 +98,14 @@ fn should_keep_the_order_when_a_retry_fails_part_way() {
     let (backend, queue) = queue();
     backend.refuse_stores(Some(PersistenceErrorKind::Transient));
     for height in 1..=2 {
-        queue.commit_or_owe(WALLET, at(height)).unwrap_err();
+        on(&queue, WALLET).commit_or_owe(at(height)).unwrap_err();
     }
     backend.refuse_stores(None);
     backend.fail_next_store(PersistenceErrorKind::Transient);
-    queue.commit_or_owe(WALLET, at(3)).unwrap_err();
+    on(&queue, WALLET).commit_or_owe(at(3)).unwrap_err();
     assert!(heights(&backend, &WALLET).is_empty());
 
-    queue.settle(WALLET).unwrap();
+    on(&queue, WALLET).settle().unwrap();
 
     assert_eq!(heights(&backend, &WALLET), [1, 2, 3]);
 }
@@ -111,8 +118,8 @@ fn should_not_owe_a_change_refused_for_good() {
     ] {
         let (backend, queue) = queue();
         backend.fail_next_store(kind);
-        queue.commit_or_owe(WALLET, at(1)).unwrap_err();
-        queue.commit_or_owe(WALLET, at(2)).unwrap();
+        on(&queue, WALLET).commit_or_owe(at(1)).unwrap_err();
+        on(&queue, WALLET).commit_or_owe(at(2)).unwrap();
         assert_eq!(heights(&backend, &WALLET), [2], "{kind:?}");
     }
 }
@@ -121,10 +128,10 @@ fn should_not_owe_a_change_refused_for_good() {
 fn should_drop_an_owed_change_that_is_refused_for_good_later() {
     let (backend, queue) = queue();
     backend.fail_next_store(PersistenceErrorKind::Transient);
-    queue.commit_or_owe(WALLET, at(1)).unwrap_err();
+    on(&queue, WALLET).commit_or_owe(at(1)).unwrap_err();
     backend.fail_next_store(PersistenceErrorKind::Constraint);
 
-    queue.commit(WALLET, at(2)).unwrap();
+    on(&queue, WALLET).commit(at(2)).unwrap();
 
     assert_eq!(heights(&backend, &WALLET), [2]);
 }
@@ -133,9 +140,9 @@ fn should_drop_an_owed_change_that_is_refused_for_good_later() {
 fn should_hold_up_only_the_wallet_that_is_owed() {
     let (backend, queue) = queue();
     backend.fail_next_store(PersistenceErrorKind::Transient);
-    queue.commit_or_owe(WALLET, at(1)).unwrap_err();
+    on(&queue, WALLET).commit_or_owe(at(1)).unwrap_err();
 
-    queue.commit(OTHER, at(9)).unwrap();
+    on(&queue, OTHER).commit(at(9)).unwrap();
     assert_eq!(heights(&backend, &OTHER), [9]);
     assert!(heights(&backend, &WALLET).is_empty());
 
@@ -144,25 +151,63 @@ fn should_hold_up_only_the_wallet_that_is_owed() {
 }
 
 #[test]
-fn should_write_nothing_of_a_wallet_after_it_retired_it() {
+fn should_store_nothing_of_a_removed_wallet() {
     let (backend, queue) = queue();
+    let removed = on(&queue, WALLET);
     backend.fail_next_store(PersistenceErrorKind::Transient);
-    queue.commit_or_owe(WALLET, at(1)).unwrap_err();
-    queue.retire(WALLET);
-    assert_eq!(heights(&backend, &WALLET), [1], "tried once more");
+    removed.commit_or_owe(at(1)).unwrap_err();
 
-    backend.refuse_stores(Some(PersistenceErrorKind::Transient));
-    queue.commit_or_owe(WALLET, at(2)).unwrap_err();
-    queue.retire(WALLET);
-    backend.refuse_stores(None);
-    queue.settle_all();
-    queue.commit(WALLET, at(3)).unwrap();
+    queue.retire(&WALLET);
 
+    for refused in [
+        removed.commit(at(2)),
+        removed.commit_or_owe(at(2)),
+        removed.settle(),
+    ] {
+        assert!(!refused.unwrap_err().is_transient());
+    }
+    on(&queue, WALLET).commit(at(3)).unwrap();
+    assert_eq!(queue.settle_all(), Settlement::Stored);
     assert_eq!(
         heights(&backend, &WALLET),
-        [1, 3],
-        "a removed wallet's row came back"
+        [3],
+        "only the next registration's"
     );
+}
+
+/// The removal runs under the wallet manager's lock, so a store that does not return must not hold
+/// it up, and a write that was waiting behind that store must not land on the next registration.
+#[test]
+fn should_remove_a_wallet_without_waiting_for_its_store() {
+    let backend = Arc::new(GatedPersister::new(RecordingPersister::new()));
+    let gate = backend.gate();
+    let queue = CommitQueue::new(Arc::clone(&backend) as Arc<dyn PlatformWalletPersistence>);
+    let commit = |height| {
+        let commits = on(&queue, WALLET);
+        std::thread::spawn(move || commits.commit(at(height)))
+    };
+    gate.close();
+    let running = commit(1);
+    gate.wait_for_held(1);
+    let waiting = commit(2);
+
+    queue.retire(&WALLET);
+
+    gate.open();
+    running.join().unwrap().unwrap();
+    assert!(!waiting.join().unwrap().unwrap_err().is_transient());
+    assert_eq!(heights(backend.inner(), &WALLET), [1]);
+}
+
+#[test]
+fn should_say_what_a_settlement_left() {
+    let (backend, queue) = queue();
+    assert_eq!(queue.settle_all(), Settlement::Stored);
+    backend.refuse_stores(Some(PersistenceErrorKind::Transient));
+    on(&queue, WALLET).commit_or_owe(at(1)).unwrap_err();
+    assert_eq!(queue.settle_all(), Settlement::Owed);
+    backend.refuse_stores(None);
+    assert_eq!(queue.settle_all(), Settlement::Stored);
 }
 
 #[test]
@@ -175,31 +220,31 @@ fn should_not_wait_for_a_store_that_does_not_return_when_it_settles_every_wallet
     gate.close();
     let stuck = {
         let queue = Arc::clone(&queue);
-        std::thread::spawn(move || queue.commit(WALLET, at(1)))
+        std::thread::spawn(move || on(&queue, WALLET).commit(at(1)))
     };
     gate.wait_for_held(1);
 
-    assert!(!queue.settle_all());
+    assert_eq!(queue.settle_all(), Settlement::Running);
 
     assert!(heights(backend.inner(), &WALLET).is_empty());
     gate.open();
     stuck.join().unwrap().unwrap();
-    assert!(queue.settle_all());
+    assert_eq!(queue.settle_all(), Settlement::Stored);
 }
 
 #[test]
 fn should_owe_only_the_part_that_stays_true() {
     let (backend, queue) = queue();
     backend.fail_next_store(PersistenceErrorKind::Transient);
-    queue
-        .commit_or_owe_part(WALLET, at(7), |_| at(1))
+    on(&queue, WALLET)
+        .commit_or_owe_part(at(7), |_| at(1))
         .unwrap_err();
     backend.fail_next_store(PersistenceErrorKind::Transient);
-    queue
-        .commit_or_owe_part(WALLET, at(8), |_| PlatformWalletChangeSet::default())
+    on(&queue, WALLET)
+        .commit_or_owe_part(at(8), |_| PlatformWalletChangeSet::default())
         .unwrap_err();
 
-    queue.settle(WALLET).unwrap();
+    on(&queue, WALLET).settle().unwrap();
 
     assert_eq!(heights(&backend, &WALLET), [1]);
     assert_eq!(backend.committed(&WALLET).len(), 1);

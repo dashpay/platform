@@ -128,8 +128,10 @@ impl EventHandler for DashPayPaymentHandler {
         let event = event.clone();
         self.tasks.spawn(async move {
             let wallet_id = event.wallet_id();
-            let wallet_persister =
-                crate::wallet::persister::WalletPersister::on_queue(wallet_id, commits);
+            let Some(commits) = commits.registered(&wallet_id) else {
+                return;
+            };
+            let wallet_persister = crate::wallet::persister::WalletPersister::on(commits);
             run_dashpay_payment_hooks(&wallet_manager, &wallet_id, &wallet_persister, &event).await;
         });
     }
