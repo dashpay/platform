@@ -77,7 +77,20 @@ Before the first payment in a session the wallet binds its shielded accounts
 
 When the payment starts from a saved contact, pass the contact's identity id to both calls.
 If the contact's name now belongs to someone else, the SDK refuses with a recipient
-mismatch and sends nothing.
+mismatch (`shieldedTipRecipientMismatch`) and sends nothing.
+
+Three more refusals have their own error, so a wallet can say what is wrong with the name.
+Nothing was sent in any of them, and repeating the same call does not help until the name
+or its profile changes:
+
+- `shieldedTipNameNotFound`: the name does not exist.
+- `shieldedTipNoShieldedAddress`: no valid shielded address is published for the name. Its
+  identity has no DashPay profile, or the profile carries none.
+- `shieldedTipRecipientChanged`, from the send only: the name now resolves to another
+  identity or another address than the user reviewed. Review again.
+
+A lookup that failed is none of these: it arrives as another error, and says nothing about
+the name.
 
 A memo is optional: up to 32 bytes of UTF-8 text, readable only by the two parties.
 

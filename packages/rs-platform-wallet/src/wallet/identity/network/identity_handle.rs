@@ -643,6 +643,9 @@ pub(crate) struct IdentityOperations {
     pub(crate) durable_cursors: DurableCursors,
     pub(crate) document_erase_gate: super::DocumentEraseGate,
     pub(crate) dpns_operation_gate: super::dpns_marketplace::DpnsOperationGate,
+    /// Runs one contact-profile sweep at a time for this wallet, so an earlier sweep's answers
+    /// never land after a later sweep's.
+    pub(crate) contact_profile_sync_turn: tokio::sync::Mutex<()>,
     pub(crate) dpns_sync_progress:
         StdMutex<BTreeMap<Identifier, super::dpns_marketplace::DpnsMarketplaceSyncProgress>>,
     pub(crate) attached_batch_store: Arc<super::AttachedBatchStore>,
@@ -683,6 +686,7 @@ impl IdentityWallet {
                 durable_cursors,
                 document_erase_gate: Default::default(),
                 dpns_operation_gate: Default::default(),
+                contact_profile_sync_turn: Default::default(),
                 dpns_sync_progress: Default::default(),
                 attached_batch_store: Default::default(),
                 #[cfg(feature = "shielded")]

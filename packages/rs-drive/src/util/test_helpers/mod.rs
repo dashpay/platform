@@ -74,9 +74,13 @@ use dpp::voting::vote_choices::yes_no_abstain_vote_choice::YesNoAbstainVoteChoic
 #[cfg(test)]
 use dpp::voting::vote_info_storage::contested_document_vote_poll_stored_info::ContestedDocumentVotePollStoredInfo;
 #[cfg(all(test, feature = "server"))]
+use dpp::voting::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePoll;
+#[cfg(all(test, feature = "server"))]
 use dpp::voting::vote_polls::yes_no_vote_poll::{
     YesNoMinimumVotingPower, YesNoVotePoll, YesNoVotePollPurpose,
 };
+#[cfg(all(test, feature = "server"))]
+use dpp::voting::vote_polls::VotePoll;
 #[cfg(test)]
 use rand::rngs::StdRng;
 #[cfg(test)]
@@ -250,6 +254,52 @@ pub(crate) fn add_dpns_name_contenders(
             .expect("expected to add the contender");
     }
     vote_poll
+}
+
+#[cfg(all(test, feature = "server"))]
+/// A contest on the DPNS name `label`, of a contract that is not stored: a different label is a
+/// different poll.
+pub(crate) fn test_contested_vote_poll(label: &str) -> VotePoll {
+    VotePoll::ContestedDocumentResourceVotePoll(ContestedDocumentResourceVotePoll {
+        contract_id: Identifier::new([7; 32]),
+        document_type_name: "domain".to_string(),
+        index_name: "parentNameAndLabel".to_string(),
+        index_values: vec!["dash".into(), label.into()],
+    })
+}
+
+#[cfg(all(test, feature = "server"))]
+/// Lists `vote_poll` under `end_date` and writes nothing else of it.
+pub(crate) fn list_vote_poll_under_end_date(
+    drive: &Drive,
+    vote_poll: VotePoll,
+    end_date: TimestampMillis,
+    transaction: TransactionArg,
+    platform_version: &PlatformVersion,
+) {
+    let mut operations = vec![];
+    drive
+        .add_vote_poll_end_date_query_operations(
+            None,
+            vote_poll,
+            end_date,
+            &BlockInfo::default(),
+            &mut None,
+            &mut None,
+            &mut operations,
+            transaction,
+            platform_version,
+        )
+        .expect("expected the operations that list the vote poll");
+    drive
+        .apply_batch_low_level_drive_operations(
+            None,
+            transaction,
+            operations,
+            &mut vec![],
+            &platform_version.drive,
+        )
+        .expect("expected to list the vote poll");
 }
 
 #[cfg(all(test, feature = "server"))]

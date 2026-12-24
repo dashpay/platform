@@ -120,6 +120,7 @@ impl StateTransitionAdvancedStructureValidationForIdentityUpdateTransition
                 signable_bytes.into_owned(),
                 identity,
                 execution_context,
+                platform_version,
             ),
             Some(2) => self.validate_identity_update_state_transition_signatures_v2(
                 &signable_bytes,
@@ -2923,7 +2924,7 @@ mod tests {
 
         let platform_state = platform.state.load();
 
-        // Try to disable more than MAX_KEYS_TO_DISABLE (10) keys
+        // Try to disable more than max_keys_disabled_per_identity_update (10) keys
         let disable_keys: Vec<u32> = (1..=11).collect();
 
         let update_transition: IdentityUpdateTransition = IdentityUpdateTransitionV0 {

@@ -3,6 +3,8 @@ import { Listr } from 'listr2';
 import path from 'path';
 import process from 'process';
 import si from 'systeminformation';
+import { replicaImageState } from '../../../update/pinnedImage.js';
+import detectInstallMethod from '../../../update/detectInstallMethod.js';
 import obfuscateConfig, { REDACTED_VALUE } from '../../../config/obfuscateConfig.js';
 import createSecretScrubber from '../../../doctor/createSecretScrubber.js';
 import getSampleFreeTextFields from '../../../doctor/getSampleFreeTextFields.js';
@@ -368,6 +370,9 @@ export default function collectSamplesTaskFactory(
             // Operating system info
             const osInfo = await getOperatingSystemInfo();
 
+            if (/debian|ubuntu/i.test(osInfo.osInfo?.distro ?? '')) {
+              osInfo.dashmateInstallMethod = (await detectInstallMethod()).method;
+            }
             ctx.samples.setSystemInfo(osInfo);
           },
         },
@@ -801,15 +806,19 @@ export default function collectSamplesTaskFactory(
         {
           title: 'Docker containers info',
           task: async (ctx) => {
-            const services = await getServiceList(config);
+            const imageState = dockerCompose.imageState?.(config);
+            const services = await getServiceList(config, { pins: imageState?.pins });
+            const counts = imageState && Object.keys(imageState.pins).length
+              ? await dockerCompose.getServiceReplicas(config).catch(() => ({})) : {};
 
             await Promise.all(
               services.map(async (service) => {
-                const [inspect, logs] = (await Promise.allSettled([
-                  dockerCompose.inspectService(config, service.name),
+                const [replicas, logs] = (await Promise.allSettled([
+                  dockerCompose.inspectServiceReplicas(config, service.name),
                   dockerCompose.logs(config, [service.name], { tail: 300000 }),
                 ])).map((e) => e.value || e.reason);
 
+                const inspect = Array.isArray(replicas) ? replicas[0] : replicas;
                 const containerId = inspect?.Id;
                 let dockerStats;
                 if (containerId) {
@@ -822,7 +831,7 @@ export default function collectSamplesTaskFactory(
                 // its logs too: an image can pass itself credentials the
                 // config does not know, and a service can print its own
                 // command
-                const commandSecrets = omitContainerCommand(inspect);
+                const commandSecrets = Array.isArray(replicas) ? replicas.flatMap(omitContainerCommand) : [];
                 const serviceScrub = commandSecrets.length > 0
                   ? createSecretScrubber(config, commandSecrets)
                   : scrub;
@@ -839,6 +848,22 @@ export default function collectSamplesTaskFactory(
                 // Hide username & external ip from inspect
                 obfuscateOperatorName(inspect, serviceScrub);
 
+                const pin = imageState?.pins[service.name];
+                if (pin) {
+                  const infos = Array.isArray(replicas) ? replicas : [];
+                  const observed = replicaImageState(infos, pin, counts[service.name]);
+                  ctx.samples.setServiceInfo(service.name, 'imageVerification', {
+                    reference: pin.displayRef,
+                    digest: pin.digest,
+                    authority: pin.authority,
+                    floor: imageState.floors[`${pin.repository}:${pin.version?.split('-')[1]?.split('.')[0] ?? 'final'}`],
+                    prepared: pin.imageId,
+                    running: observed.runningImageIds[0],
+                    ...observed,
+                    note: pin.note,
+                    allowUnverifiedUnneeded: pin.allowUnverifiedUnneeded,
+                  });
+                }
                 ctx.samples.setServiceInfo(service.name, 'stdOut', logs?.out);
                 ctx.samples.setServiceInfo(service.name, 'stdErr', logs?.err);
                 ctx.samples.setServiceInfo(service.name, 'dockerInspect', inspect);

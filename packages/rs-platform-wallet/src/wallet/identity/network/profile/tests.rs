@@ -334,23 +334,601 @@ fn avatar_url_validation_allows_only_bounded_https() {
     assert!(!is_valid_avatar_url(&too_long));
 }
 
+/// A never-checked id is fetched; one checked within the window is
+/// skipped; one checked a full window ago is re-fetched. Holds for both a
+/// present and a confirmed-absent (negative-cache) entry.
 #[test]
-fn should_fetch_respects_refresh_window_for_present_and_absent() {
+fn should_fetch_a_contact_profile_once_per_window() {
     let now = 10 * CONTACT_PROFILE_REFRESH_MS;
-    assert!(should_fetch_profile(None, now));
+    assert_eq!(CONTACT_PROFILE_REFRESH_MS, 60_000);
+    fn should_fetch_profile(entry: Option<&ContactProfileEntry>, now_ms: u64) -> bool {
+        super::should_fetch_profile(entry, CONTACT_PROFILE_REFRESH_MS, now_ms)
+    }
+    assert!(should_fetch_profile(None, now), "never-checked => fetch");
 
     for profile in [Some(DashPayProfile::default()), None] {
         let recent = ContactProfileEntry {
             profile: profile.clone(),
-            checked_at_ms: now - 1, // just checked
+            checked_at_ms: now - CONTACT_PROFILE_REFRESH_MS + 1,
         };
-        assert!(!should_fetch_profile(Some(&recent), now));
+        assert!(
+            !should_fetch_profile(Some(&recent), now),
+            "within the window => skip"
+        );
         let stale = ContactProfileEntry {
             profile,
             checked_at_ms: now - CONTACT_PROFILE_REFRESH_MS,
         };
-        assert!(should_fetch_profile(Some(&stale), now));
+        assert!(
+            should_fetch_profile(Some(&stale), now),
+            "a window ago => re-fetch"
+        );
+        let just_ahead = ContactProfileEntry {
+            profile: stale.profile.clone(),
+            checked_at_ms: now + 1,
+        };
+        assert!(
+            !should_fetch_profile(Some(&just_ahead), now),
+            "a small step back => still within the window"
+        );
+        let far_ahead = ContactProfileEntry {
+            profile: stale.profile.clone(),
+            checked_at_ms: now + CONTACT_PROFILE_REFRESH_MS,
+        };
+        assert!(
+            should_fetch_profile(Some(&far_ahead), now),
+            "stamped a window ahead => re-fetch"
+        );
     }
+}
+
+/// A profile is checked once an hour only while a stream delivers every
+/// change made after the block its proof is of; otherwise once a minute.
+#[test]
+fn should_take_the_long_window_only_for_a_profile_the_stream_covers() {
+    assert_eq!(STREAMED_CONTACT_PROFILE_REFRESH_MS, 3_600_000);
+    let polled = CONTACT_PROFILE_REFRESH_MS;
+    let streamed = STREAMED_CONTACT_PROFILE_REFRESH_MS;
+
+    assert_eq!(refresh_window_ms(Some(100), None), polled, "no stream");
+    assert_eq!(
+        refresh_window_ms(None, Some(101)),
+        polled,
+        "a restored entry: its proof height is not known"
+    );
+    assert_eq!(
+        refresh_window_ms(Some(99), Some(101)),
+        polled,
+        "nothing delivered a change made in block 100"
+    );
+    assert_eq!(
+        refresh_window_ms(Some(100), Some(101)),
+        streamed,
+        "proved at the block before the stream's first"
+    );
+    assert_eq!(refresh_window_ms(Some(250), Some(101)), streamed);
+    assert_eq!(refresh_window_ms(Some(u64::MAX), Some(u64::MAX)), streamed);
+
+    let checked_a_minute_ago = ContactProfileEntry {
+        profile: None,
+        checked_at_ms: 0,
+    };
+    assert!(!should_fetch_profile(
+        Some(&checked_a_minute_ago),
+        streamed,
+        polled
+    ));
+    assert!(should_fetch_profile(
+        Some(&checked_a_minute_ago),
+        streamed,
+        streamed
+    ));
+}
+
+/// A profile proved below the cached one is refused, a confirmed absence
+/// included, yet still stamps the check time; one proved at the same or a
+/// higher height is taken.
+#[test]
+fn should_refuse_a_contact_profile_proved_below_the_cached_one() {
+    let id = Identifier::from([0xC2; 32]);
+    let named = |name: &str| {
+        Some(DashPayProfile {
+            display_name: Some(name.into()),
+            ..Default::default()
+        })
+    };
+    let mut cache = BTreeMap::new();
+    let mut heights = BTreeMap::new();
+
+    assert!(take_fetched_profile(
+        &mut cache,
+        &mut heights,
+        id,
+        named("Bobby"),
+        10,
+        1
+    ));
+    assert!(!take_fetched_profile(
+        &mut cache,
+        &mut heights,
+        id,
+        named("Bob"),
+        9,
+        2
+    ));
+    assert!(!take_fetched_profile(
+        &mut cache,
+        &mut heights,
+        id,
+        None,
+        9,
+        3
+    ));
+    assert_eq!(cache[&id].profile, named("Bobby"));
+    assert_eq!(cache[&id].checked_at_ms, 3, "a refused answer is a check");
+    assert_eq!(heights[&id], 10);
+
+    assert!(take_fetched_profile(
+        &mut cache,
+        &mut heights,
+        id,
+        named("Rob"),
+        10,
+        4
+    ));
+    assert!(take_fetched_profile(
+        &mut cache,
+        &mut heights,
+        id,
+        None,
+        11,
+        5
+    ));
+    assert_eq!(cache[&id].profile, None);
+    assert_eq!(heights[&id], 11);
+}
+
+/// A wallet owning one identity with one established contact whose
+/// cached profile is `cached` (proved at `cached_height`, when known),
+/// on a mock SDK whose profile query for the contact answers "Bobby" at
+/// height `answer_height`, over a recording persister.
+struct ContactSweep {
+    wallet: crate::PlatformWallet,
+    wm: Arc<
+        tokio::sync::RwLock<
+            key_wallet_manager::WalletManager<crate::wallet::platform_wallet::PlatformWalletInfo>,
+        >,
+    >,
+    wallet_id: crate::wallet::platform_wallet::WalletId,
+    owner: Identifier,
+    contact: Identifier,
+    recording: Arc<crate::test_support::RecordingPersister>,
+    /// Shares the wallet's mock, to change what it answers.
+    sdk: dash_sdk::Sdk,
+}
+
+fn named(name: &str) -> DashPayProfile {
+    DashPayProfile {
+        display_name: Some(name.into()),
+        ..Default::default()
+    }
+}
+
+impl ContactSweep {
+    async fn new(
+        cached: ContactProfileEntry,
+        cached_height: Option<u64>,
+        answer_height: u64,
+    ) -> Self {
+        use crate::test_support::RecordingPersister;
+        use crate::wallet::identity::{ContactRequest, EstablishedContact};
+        use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
+        use dash_sdk::{platform::DocumentQuery, query_types::Documents};
+        use dpp::document::DocumentV0;
+        use dpp::identity::IdentityV0;
+
+        let owner = Identifier::from([0x71; 32]);
+        let contact = Identifier::from([0x72; 32]);
+        let query = DocumentQuery::new(super::super::dashpay_contract().unwrap(), "profile")
+            .unwrap()
+            .with_where(WhereClause {
+                field: "$ownerId".into(),
+                operator: WhereOperator::In,
+                value: Value::Array(vec![contact.into()]),
+            })
+            .with_order_by(OrderClause {
+                field: "$ownerId".into(),
+                ascending: true,
+            })
+            .with_limit(100);
+        let renamed = Document::V0(DocumentV0 {
+            id: Identifier::from([0x73; 32]),
+            owner_id: contact,
+            revision: Some(2),
+            properties: [("displayName".into(), Value::Text("Bobby".into()))].into(),
+            ..Default::default()
+        });
+        let mut sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_network(key_wallet::Network::Testnet)
+            .with_version(PlatformVersion::latest())
+            .build()
+            .unwrap();
+        sdk.mock()
+            .expect_fetch_many::<Identifier, Document, _, Documents>(
+                query,
+                Some([(renamed.id(), Some(renamed))].into()),
+            )
+            .await
+            .unwrap()
+            .set_response_height(answer_height);
+
+        let (wm, wallet_id, generation, _) = crate::test_support::funded_wallet_manager(
+            key_wallet::account::StandardAccountType::BIP44Account,
+        )
+        .await;
+        let recording = Arc::new(RecordingPersister::new());
+        let persister: Arc<dyn crate::changeset::PlatformWalletPersistence> = recording.clone();
+        {
+            let mut guard = wm.write().await;
+            let manager = &mut guard
+                .get_wallet_info_mut(&wallet_id)
+                .unwrap()
+                .identity_manager;
+            manager
+                .add_identity(
+                    Identity::V0(IdentityV0 {
+                        id: owner,
+                        public_keys: Default::default(),
+                        balance: 0,
+                        revision: 0,
+                    }),
+                    0,
+                    wallet_id,
+                    &crate::wallet::persister::WalletPersister::new(wallet_id, persister.clone()),
+                )
+                .unwrap();
+            let managed = manager.managed_identity_mut(&owner).unwrap();
+            let request = |sender, recipient| {
+                ContactRequest::new(sender, recipient, 0, 0, 0, vec![7u8; 96], 100, 1)
+            };
+            managed.add_established_contact(EstablishedContact::new(
+                contact,
+                request(owner, contact),
+                request(contact, owner),
+            ));
+            let (cache, heights, _) = managed.dashpay_contact_profile_sync_mut();
+            cache.insert(contact, cached);
+            if let Some(height) = cached_height {
+                heights.insert(contact, height);
+            }
+        }
+        let spv = Arc::new(crate::spv::SpvRuntime::new(
+            wm.clone(),
+            Arc::new(crate::events::PlatformEventManager::new(vec![])),
+        ));
+        let wallet = crate::PlatformWallet::new(
+            Arc::new(sdk.clone()),
+            wallet_id,
+            wm.clone(),
+            generation,
+            Arc::new(tokio::sync::Notify::new()),
+            persister,
+            Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            crate::changeset::DurableCursors::default(),
+        );
+        Self {
+            wallet,
+            wm,
+            wallet_id,
+            owner,
+            contact,
+            recording,
+            sdk,
+        }
+    }
+
+    async fn sweep(&self) -> u32 {
+        self.wallet
+            .identity()
+            .dashpay()
+            .sync_contact_profiles()
+            .await
+            .unwrap()
+    }
+
+    /// A sweep told that a working stream delivers profile changes from the
+    /// block `from` on.
+    async fn sweep_streamed_from(&self, from: u64) -> u32 {
+        self.wallet
+            .identity()
+            .dashpay()
+            .sync_contact_profiles_streamed_from(Some(from))
+            .await
+            .unwrap()
+    }
+
+    /// The stream's word that `changed_id` changed its profile at `height`.
+    async fn reported_change(&self, changed_id: Identifier, height: u64) -> bool {
+        self.wallet
+            .identity()
+            .dashpay()
+            .note_contact_profile_change(&changed_id, height)
+            .await
+    }
+
+    /// The height the mock proves its next answers at.
+    fn answer_at(&mut self, height: u64) {
+        self.sdk.mock().set_response_height(height);
+    }
+
+    /// The height the cached profile was proved at, and the block of a
+    /// change of it that no read has caught up with.
+    async fn proved_and_owed(&self) -> (Option<u64>, Option<u64>) {
+        let manager = self.wm.read().await;
+        let dashpay = manager
+            .get_wallet_info(&self.wallet_id)
+            .unwrap()
+            .identity_manager
+            .managed_identity(&self.owner)
+            .unwrap()
+            .dashpay();
+        (
+            dashpay.contact_profile_heights.get(&self.contact).copied(),
+            dashpay.contact_profile_changes.get(&self.contact).copied(),
+        )
+    }
+
+    /// The cached profile and whether a durable store is still owed.
+    async fn cached(&self) -> (Option<DashPayProfile>, bool) {
+        let manager = self.wm.read().await;
+        let dashpay = manager
+            .get_wallet_info(&self.wallet_id)
+            .unwrap()
+            .identity_manager
+            .managed_identity(&self.owner)
+            .unwrap()
+            .dashpay();
+        (
+            dashpay.contact_profiles[&self.contact].profile.clone(),
+            dashpay.contact_profiles_unsettled,
+        )
+    }
+
+    /// When the cached profile was last checked.
+    async fn checked_at(&self) -> u64 {
+        let manager = self.wm.read().await;
+        manager
+            .get_wallet_info(&self.wallet_id)
+            .unwrap()
+            .identity_manager
+            .managed_identity(&self.owner)
+            .unwrap()
+            .dashpay()
+            .contact_profiles[&self.contact]
+            .checked_at_ms
+    }
+
+    fn stores(&self) -> usize {
+        self.recording.stored().len()
+    }
+}
+
+fn stale(name: &str) -> ContactProfileEntry {
+    ContactProfileEntry {
+        profile: Some(named(name)),
+        checked_at_ms: crate::util::now_ms() - CONTACT_PROFILE_REFRESH_MS,
+    }
+}
+
+/// A contact checked within the window is not refetched; one checked a
+/// window ago is, and its rename is stored once; a sweep with nothing
+/// changed and nothing owed stores nothing.
+#[tokio::test]
+async fn should_refetch_a_contact_once_per_window_and_store_only_a_change() {
+    let fresh = ContactProfileEntry {
+        profile: Some(named("Bob")),
+        checked_at_ms: crate::util::now_ms(),
+    };
+    let within = ContactSweep::new(fresh, None, 0).await;
+    assert_eq!(within.sweep().await, 0, "checked within the window");
+    assert_eq!(within.cached().await, (Some(named("Bob")), false));
+
+    let due = ContactSweep::new(stale("Bob"), None, 0).await;
+    let before = due.stores();
+    assert_eq!(due.sweep().await, 1, "a window ago => refetched");
+    assert_eq!(due.cached().await, (Some(named("Bobby")), false));
+    assert_eq!(due.stores(), before + 1, "the rename is stored");
+    assert_eq!(due.sweep().await, 0);
+    assert_eq!(due.stores(), before + 1, "nothing changed, nothing owed");
+}
+
+/// A refused store, and a store whose flush fails, leave the change in
+/// memory and owed: the next sweep stores a fresh snapshot again though
+/// nothing is refetched or changed, until one is confirmed durable.
+#[tokio::test]
+async fn should_store_contact_profiles_again_until_a_store_is_durable() {
+    use crate::changeset::PersistenceErrorKind;
+
+    for fail in [
+        crate::test_support::RecordingPersister::fail_next_store,
+        crate::test_support::RecordingPersister::fail_next_write,
+    ] {
+        let sweep = ContactSweep::new(stale("Bob"), None, 0).await;
+        let before = sweep.stores();
+        fail(&sweep.recording, PersistenceErrorKind::Transient);
+        assert_eq!(sweep.sweep().await, 1);
+        assert_eq!(sweep.cached().await, (Some(named("Bobby")), true), "owed");
+        assert_eq!(sweep.stores(), before + 1);
+
+        assert_eq!(
+            sweep.sweep().await,
+            0,
+            "nothing refetched within the window"
+        );
+        assert_eq!(
+            sweep.cached().await,
+            (Some(named("Bobby")), false),
+            "settled"
+        );
+        assert_eq!(sweep.stores(), before + 2, "stored again");
+
+        assert_eq!(sweep.sweep().await, 0);
+        assert_eq!(sweep.stores(), before + 2, "nothing owed");
+    }
+}
+
+/// A sweep started while another holds the wallet's turn waits for it,
+/// then plans from the check time it left: the contact is not fetched
+/// again within the window.
+#[tokio::test]
+async fn should_run_one_contact_profile_sweep_at_a_time() {
+    let sweep = Arc::new(ContactSweep::new(stale("Bob"), None, 0).await);
+    let operations = Arc::clone(&sweep.wallet.identity().operations);
+    let held = operations.contact_profile_sync_turn.lock().await;
+    let waiting = {
+        let sweep = Arc::clone(&sweep);
+        tokio::spawn(async move { sweep.sweep().await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!waiting.is_finished(), "waits for the running sweep");
+    assert_eq!(sweep.cached().await, (Some(named("Bob")), false));
+
+    // The running sweep checks the contact, then gives the turn back.
+    {
+        let mut manager = sweep.wm.write().await;
+        let managed = manager
+            .get_wallet_info_mut(&sweep.wallet_id)
+            .unwrap()
+            .identity_manager
+            .managed_identity_mut(&sweep.owner)
+            .unwrap();
+        let (cache, _, _) = managed.dashpay_contact_profile_sync_mut();
+        cache.get_mut(&sweep.contact).unwrap().checked_at_ms = crate::util::now_ms();
+    }
+    drop(held);
+    assert_eq!(waiting.await.unwrap(), 0, "checked within the window");
+    assert_eq!(sweep.cached().await, (Some(named("Bob")), false));
+}
+
+/// An answer proved below the cached profile's proof does not revert it,
+/// but counts as a check: the contact is not due again within the window.
+#[tokio::test]
+async fn should_keep_a_contact_profile_over_an_older_proof() {
+    let sweep = ContactSweep::new(stale("Bob"), Some(10), 9).await;
+    let before = sweep.stores();
+    let started = crate::util::now_ms();
+    assert_eq!(sweep.sweep().await, 0);
+    assert_eq!(sweep.cached().await, (Some(named("Bob")), false));
+    assert_eq!(sweep.stores(), before);
+    assert!(
+        sweep.checked_at().await >= started,
+        "the refusal is stamped"
+    );
+}
+
+/// A contact checked more than a minute ago is not read again while a stream
+/// delivers every change since its proof; it is once the stream started
+/// after a gap, and once an hour has passed.
+#[tokio::test]
+async fn should_refetch_a_streamed_contact_once_an_hour_unless_the_stream_left_a_gap() {
+    let checked_ago = |ago_ms: u64| ContactProfileEntry {
+        profile: Some(named("Bob")),
+        checked_at_ms: crate::util::now_ms() - ago_ms,
+    };
+    let almost_an_hour = STREAMED_CONTACT_PROFILE_REFRESH_MS - 60_000;
+
+    let covered = ContactSweep::new(checked_ago(almost_an_hour), Some(100), 200).await;
+    assert_eq!(covered.sweep_streamed_from(101).await, 0);
+    assert_eq!(covered.cached().await, (Some(named("Bob")), false));
+    assert_eq!(covered.sweep().await, 1, "with no stream it is due");
+
+    let after_a_gap = ContactSweep::new(checked_ago(almost_an_hour), Some(100), 200).await;
+    assert_eq!(after_a_gap.sweep_streamed_from(102).await, 1);
+    assert_eq!(after_a_gap.cached().await, (Some(named("Bobby")), false));
+
+    let restored = ContactSweep::new(checked_ago(almost_an_hour), None, 200).await;
+    assert_eq!(restored.sweep_streamed_from(101).await, 1);
+
+    let an_hour_ago = checked_ago(STREAMED_CONTACT_PROFILE_REFRESH_MS);
+    let stale = ContactSweep::new(an_hour_ago, Some(100), 200).await;
+    assert_eq!(stale.sweep_streamed_from(101).await, 1);
+}
+
+/// A change the stream reported at a height is read at the next sweep,
+/// whatever the check time. A read proved below that height has not seen
+/// the change: it is taken as a newer profile, but the contact stays due,
+/// until a read proved at the height or above.
+#[tokio::test]
+async fn should_keep_a_contact_due_until_a_read_is_proved_at_the_reported_change() {
+    let fresh = ContactProfileEntry {
+        profile: Some(named("Bob")),
+        checked_at_ms: crate::util::now_ms(),
+    };
+    let mut sweep = ContactSweep::new(fresh, Some(100), 119).await;
+    assert_eq!(sweep.sweep_streamed_from(101).await, 0, "checked just now");
+    assert_eq!(sweep.proved_and_owed().await, (Some(100), None));
+
+    assert!(sweep.reported_change(sweep.contact, 120).await);
+    assert_eq!(sweep.sweep_streamed_from(101).await, 1, "read at once");
+    assert_eq!(
+        sweep.proved_and_owed().await,
+        (Some(119), Some(120)),
+        "a node one block behind the change answered"
+    );
+
+    sweep.answer_at(120);
+    let before = sweep.checked_at().await;
+    assert_eq!(sweep.sweep_streamed_from(101).await, 0, "the same profile");
+    assert_eq!(sweep.proved_and_owed().await, (Some(120), None));
+    assert!(sweep.checked_at().await >= before);
+
+    sweep.answer_at(500);
+    assert_eq!(sweep.sweep_streamed_from(101).await, 0);
+    assert_eq!(
+        sweep.proved_and_owed().await,
+        (Some(120), None),
+        "nothing is owed, so the contact was not read again"
+    );
+}
+
+/// Of two reported changes the later one is owed, an earlier one that
+/// arrives after it changes nothing, and a read between the two settles
+/// neither.
+#[tokio::test]
+async fn should_owe_a_read_of_the_latest_reported_change() {
+    let fresh = ContactProfileEntry {
+        profile: Some(named("Bob")),
+        checked_at_ms: crate::util::now_ms(),
+    };
+    let sweep = ContactSweep::new(fresh, Some(100), 125).await;
+    assert!(sweep.reported_change(sweep.contact, 130).await);
+    assert!(sweep.reported_change(sweep.contact, 120).await);
+    assert_eq!(sweep.proved_and_owed().await, (Some(100), Some(130)));
+    sweep.sweep().await;
+    assert_eq!(sweep.proved_and_owed().await, (Some(125), Some(130)));
+}
+
+/// A change of a profile the wallet does not keep, of one of its own
+/// identities, or one the cached profile was already proved past, leaves
+/// nothing owed.
+#[tokio::test]
+async fn should_owe_no_read_for_a_change_that_concerns_no_cached_contact() {
+    let fresh = ContactProfileEntry {
+        profile: Some(named("Bob")),
+        checked_at_ms: crate::util::now_ms(),
+    };
+    let sweep = ContactSweep::new(fresh, Some(100), 0).await;
+    assert!(
+        !sweep
+            .reported_change(Identifier::from([0x7F; 32]), 120)
+            .await
+    );
+    assert!(!sweep.reported_change(sweep.owner, 120).await);
+    assert!(!sweep.reported_change(sweep.contact, 100).await);
+    assert!(!sweep.reported_change(sweep.contact, 99).await);
+    assert_eq!(sweep.proved_and_owed().await, (Some(100), None));
+    assert_eq!(sweep.sweep_streamed_from(101).await, 0);
 }
 
 #[test]

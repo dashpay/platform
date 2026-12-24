@@ -59,6 +59,9 @@ CF_EXTERN_C_BEGIN
 @class GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry;
 @class GetAddressesTrunkStateRequest_GetAddressesTrunkStateRequestV0;
 @class GetAddressesTrunkStateResponse_GetAddressesTrunkStateResponseV0;
+@class GetAssetLockOutpointInfoRequest_GetAssetLockOutpointInfoRequestV0;
+@class GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo;
+@class GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0;
 @class GetBlocksRequest_GetBlocksRequestV0;
 @class GetBlocksResponse_GetBlocksResponseV0;
 @class GetBlocksResponse_GetBlocksResponseV0_Block;
@@ -545,6 +548,29 @@ GPBEnumDescriptor *SecurityLevelMap_KeyKindRequestType_EnumDescriptor(void);
  * the time this source was generated.
  **/
 BOOL SecurityLevelMap_KeyKindRequestType_IsValidValue(int32_t value);
+
+#pragma mark - Enum GetAssetLockOutpointInfoResponse_Status
+
+typedef GPB_ENUM(GetAssetLockOutpointInfoResponse_Status) {
+  /**
+   * Value used if any message's field encounters a value that is not defined
+   * by this enum. The message will also have C functions to get/set the rawValue
+   * of the field.
+   **/
+  GetAssetLockOutpointInfoResponse_Status_GPBUnrecognizedEnumeratorValue = kGPBUnrecognizedEnumeratorValue,
+  GetAssetLockOutpointInfoResponse_Status_StatusUnspecified = 0,
+  GetAssetLockOutpointInfoResponse_Status_NotPresent = 1,
+  GetAssetLockOutpointInfoResponse_Status_PartiallyConsumed = 2,
+  GetAssetLockOutpointInfoResponse_Status_FullyConsumed = 3,
+};
+
+GPBEnumDescriptor *GetAssetLockOutpointInfoResponse_Status_EnumDescriptor(void);
+
+/**
+ * Checks to see if the given value is defined by the enum or was not known at
+ * the time this source was generated.
+ **/
+BOOL GetAssetLockOutpointInfoResponse_Status_IsValidValue(int32_t value);
 
 #pragma mark - Enum GetContractTeamActionsRequest_ActionStatus
 
@@ -1041,17 +1067,20 @@ typedef GPB_ENUM(SubscribeToEventsRequest_Role) {
    * of the field.
    **/
   SubscribeToEventsRequest_Role_GPBUnrecognizedEnumeratorValue = kGPBUnrecognizedEnumeratorValue,
-  /** Either side. Addresses only. */
+  /** Either side. */
   SubscribeToEventsRequest_Role_Any = 0,
 
-  /** An address input the transition spends from. Addresses only. */
+  /**
+   * An address input the transition spends from, or the identity that signed
+   * the transition.
+   **/
   SubscribeToEventsRequest_Role_Sender = 1,
 
   /**
    * An address the transition names as an output or change output. It is
    * credited what execution leaves for it, which can be nothing: a shield
    * from an asset lock names where its surplus goes and may leave none.
-   * An identity: see `IdentityFilter`.
+   * Or the identity a credit transfer or a top-up credits.
    **/
   SubscribeToEventsRequest_Role_Recipient = 2,
 };
@@ -3175,6 +3204,132 @@ GPB_FINAL @interface GetDataContractsLatestVersionsRequest_GetDataContractsLates
 @property(nonatomic, readwrite) BOOL prove;
 
 @end
+
+#pragma mark - GetAssetLockOutpointInfoRequest
+
+typedef GPB_ENUM(GetAssetLockOutpointInfoRequest_FieldNumber) {
+  GetAssetLockOutpointInfoRequest_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetAssetLockOutpointInfoRequest_Version_OneOfCase) {
+  GetAssetLockOutpointInfoRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetAssetLockOutpointInfoRequest_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetAssetLockOutpointInfoRequest : GPBMessage
+
+@property(nonatomic, readonly) GetAssetLockOutpointInfoRequest_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetAssetLockOutpointInfoRequest_GetAssetLockOutpointInfoRequestV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetAssetLockOutpointInfoRequest_ClearVersionOneOfCase(GetAssetLockOutpointInfoRequest *message);
+
+#pragma mark - GetAssetLockOutpointInfoRequest_GetAssetLockOutpointInfoRequestV0
+
+typedef GPB_ENUM(GetAssetLockOutpointInfoRequest_GetAssetLockOutpointInfoRequestV0_FieldNumber) {
+  GetAssetLockOutpointInfoRequest_GetAssetLockOutpointInfoRequestV0_FieldNumber_Outpoint = 1,
+  GetAssetLockOutpointInfoRequest_GetAssetLockOutpointInfoRequestV0_FieldNumber_Prove = 2,
+};
+
+GPB_FINAL @interface GetAssetLockOutpointInfoRequest_GetAssetLockOutpointInfoRequestV0 : GPBMessage
+
+/** 32 transaction-ID bytes in internal Txid::to_byte_array() order (not display-hex order), followed by a 4-byte little-endian output index */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *outpoint;
+
+/** Flag to request a proof as the response */
+@property(nonatomic, readwrite) BOOL prove;
+
+@end
+
+#pragma mark - GetAssetLockOutpointInfoResponse
+
+typedef GPB_ENUM(GetAssetLockOutpointInfoResponse_FieldNumber) {
+  GetAssetLockOutpointInfoResponse_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetAssetLockOutpointInfoResponse_Version_OneOfCase) {
+  GetAssetLockOutpointInfoResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetAssetLockOutpointInfoResponse_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetAssetLockOutpointInfoResponse : GPBMessage
+
+@property(nonatomic, readonly) GetAssetLockOutpointInfoResponse_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetAssetLockOutpointInfoResponse_ClearVersionOneOfCase(GetAssetLockOutpointInfoResponse *message);
+
+#pragma mark - GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo
+
+typedef GPB_ENUM(GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo_FieldNumber) {
+  GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo_FieldNumber_Status = 1,
+  GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo_FieldNumber_RemainingCredits = 2,
+};
+
+GPB_FINAL @interface GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo : GPBMessage
+
+@property(nonatomic, readwrite) GetAssetLockOutpointInfoResponse_Status status;
+
+@property(nonatomic, readwrite) uint64_t remainingCredits;
+
+@property(nonatomic, readwrite) BOOL hasRemainingCredits;
+@end
+
+/**
+ * Fetches the raw value of a @c GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo's @c status property, even
+ * if the value was not defined by the enum at the time the code was generated.
+ **/
+int32_t GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo_Status_RawValue(GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo *message);
+/**
+ * Sets the raw value of an @c GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo's @c status property, allowing
+ * it to be set to a value that was not defined by the enum at the time the code
+ * was generated.
+ **/
+void SetGetAssetLockOutpointInfoResponse_AssetLockOutpointInfo_Status_RawValue(GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo *message, int32_t value);
+
+#pragma mark - GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0
+
+typedef GPB_ENUM(GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0_FieldNumber) {
+  GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0_FieldNumber_AssetLockOutpointInfo = 1,
+  GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0_FieldNumber_Proof = 2,
+  GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0_FieldNumber_Metadata = 3,
+};
+
+typedef GPB_ENUM(GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0_Result_OneOfCase) {
+  GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0_Result_OneOfCase_AssetLockOutpointInfo = 1,
+  GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0_Result_OneOfCase_Proof = 2,
+};
+
+GPB_FINAL @interface GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0 : GPBMessage
+
+@property(nonatomic, readonly) GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0_Result_OneOfCase resultOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo *assetLockOutpointInfo;
+
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0_ClearResultOneOfCase(GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0 *message);
 
 #pragma mark - GetDataContractsLatestVersionsResponse
 
@@ -17566,8 +17721,8 @@ typedef GPB_ENUM(SubscribeToEventsRequest_IdentityFilter_FieldNumber) {
 };
 
 /**
- * Transitions that credit one of these identities: exactly the closed list
- * on `role` below.
+ * Transitions one of these identities is on the `role` side of: exactly the
+ * two closed lists on `role` below.
  **/
 GPB_FINAL @interface SubscribeToEventsRequest_IdentityFilter : GPBMessage
 
@@ -17577,13 +17732,24 @@ GPB_FINAL @interface SubscribeToEventsRequest_IdentityFilter : GPBMessage
 @property(nonatomic, readonly) NSUInteger identityIdsArray_Count;
 
 /**
- * Only RECIPIENT is served; other roles are refused.
- * The recipient filter matches exactly these transitions:
- * IdentityCreditTransfer (to recipient_id), IdentityTopUp,
- * IdentityTopUpFromAddresses, IdentityTopUpFromShieldedPool (to their
- * identity_id). Any other change to an identity's balance (for example
- * moderator-pot payouts, storage refunds, sale proceeds paid to a seller or
- * contract owner, an identity's starting balance) is not reported.
+ * SENDER matches the identity that signed the transition: Batch,
+ * DataContractCreate, DataContractUpdate, ContractUserModeration,
+ * ContractFeeClaim, IdentityCreditWithdrawal, IdentityUpdate,
+ * IdentityKeyLimitsUpdate, IdentityCreditTransfer,
+ * IdentityCreditTransferToAddresses, ShieldFromIdentity, MasternodeVote
+ * (the voter identity).
+ * RECIPIENT matches the identity the transition credits:
+ * IdentityCreditTransfer (its recipient_id), IdentityTopUp,
+ * IdentityTopUpFromAddresses, IdentityTopUpFromShieldedPool (their
+ * identity_id).
+ * Nothing else is reported: not the creation of an identity nor its
+ * starting balance, not who paid for a top-up, not a change of a balance
+ * the transition does not name as a credit (for example moderator-pot
+ * payouts, storage refunds, sale proceeds paid to a seller or contract
+ * owner, what a gas sponsor pays), and not an identity a transition signed
+ * by another names without crediting it (for example the recipient of a
+ * document or of tokens). A transition that failed is never delivered,
+ * though it can cost its signer a fee.
  **/
 @property(nonatomic, readwrite) SubscribeToEventsRequest_Role role;
 

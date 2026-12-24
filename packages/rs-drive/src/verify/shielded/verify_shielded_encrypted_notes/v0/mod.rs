@@ -1,13 +1,16 @@
 use super::VerifiedShieldedEncryptedNote;
 use crate::drive::shielded::paths::{
-    shielded_credit_pool_path_vec, SHIELDED_NOTES_CHUNK_POWER, SHIELDED_NOTES_KEY,
+    shielded_credit_pool_path_vec, shielded_encrypted_notes_page_limit,
+    shielded_pool_encrypted_notes_path_query, shielded_pool_notes_count_path_query,
+    SHIELDED_NOTES_CHUNK_POWER,
 };
+use crate::drive::shielded::stored_note::StoredNote;
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::proof::ProofError;
 use crate::error::Error;
 use crate::verify::RootHash;
-use grovedb::{Element, GroveDb, PathQuery, Query, QueryItem, SizedQuery, SubqueryBranch};
+use grovedb::{Element, GroveDb};
 use platform_version::version::PlatformVersion;
 
 impl Drive {
@@ -83,16 +86,8 @@ impl Drive {
             )));
         }
 
-        let effective = if count == 0 || count > max_elements {
-            max_elements
-        } else {
-            count
-        };
-        let limit = effective.min(u16::MAX as u32) as u16;
+        let limit = shielded_encrypted_notes_page_limit(count, max_elements);
 
-        // PathQuery must match the server-side proof generation exactly:
-        // path = [ShieldedBalances, "M"], key = [SHIELDED_NOTES_KEY],
-        // subquery = range_inclusive(start..=end)
         // `limit >= 1` here (max_elements > 0 was checked above), so
         // `limit - 1` cannot underflow; only the addition can overflow.
         let end_index = start_index.checked_add(limit as u64 - 1).ok_or_else(|| {
@@ -100,31 +95,8 @@ impl Drive {
                 "shielded notes query range exceeds u64::MAX",
             ))
         })?;
-        let mut inner_query = Query::new();
-        inner_query.insert_range_inclusive(
-            start_index.to_be_bytes().to_vec()..=end_index.to_be_bytes().to_vec(),
-        );
-
-        let path_query = PathQuery {
-            path: pool_path.clone(),
-            query: SizedQuery {
-                query: Query {
-                    read_mode: None,
-                    limit: None,
-                    offset: None,
-                    items: vec![QueryItem::Key(vec![SHIELDED_NOTES_KEY])],
-                    default_subquery_branch: SubqueryBranch {
-                        subquery_path: None,
-                        subquery: Some(inner_query.into()),
-                    },
-                    left_to_right: true,
-                    conditional_subquery_branches: None,
-                    add_parent_tree_on_subquery: false,
-                },
-                limit: None,
-                offset: None,
-            },
-        };
+        let path_query =
+            shielded_pool_encrypted_notes_path_query(pool_path.clone(), start_index..=end_index);
 
         let (root_hash, proved_key_values) = if verify_subset_of_proof {
             GroveDb::verify_subset_query(proof, &path_query, &platform_version.drive.grove_version)?
@@ -136,37 +108,20 @@ impl Drive {
         for (_, _key, maybe_element) in proved_key_values {
             match maybe_element {
                 Some(Element::Item(value, _)) => {
-                    // Fixed item layout:
-                    //   cmx(32) || nullifier(32) || cv_net(32) || encrypted_note(216) = 312 bytes.
-                    // The `get(..)` + `try_into()` extractions reject any item whose length
-                    // is not exactly that (cmx/nullifier/cv_net need >= 96 bytes; the trailing
-                    // encrypted_note `try_into::<[u8; 216]>` pins the total to 312).
-                    const BAD_NOTE_ITEM: &str = "shielded note item must be exactly 312 bytes (cmx 32 | nullifier 32 | cv_net 32 | encrypted_note 216)";
+                    // The encrypted note has one size, which pins the item to 312 bytes. An item
+                    // of any other length is refused with this one error, wherever it ends.
+                    let bad_note_item = || {
+                        Error::Drive(DriveError::CorruptedElementType("shielded note item must be exactly 312 bytes (cmx 32 | nullifier 32 | cv_net 32 | encrypted_note 216)"))
+                    };
+                    let note = StoredNote::split(&value).ok_or_else(bad_note_item)?;
                     notes.push(VerifiedShieldedEncryptedNote {
-                        cmx: value
-                            .get(..32)
-                            .and_then(|s| s.try_into().ok())
-                            .ok_or_else(|| {
-                                Error::Drive(DriveError::CorruptedElementType(BAD_NOTE_ITEM))
-                            })?,
-                        nullifier: value
-                            .get(32..64)
-                            .and_then(|s| s.try_into().ok())
-                            .ok_or_else(|| {
-                                Error::Drive(DriveError::CorruptedElementType(BAD_NOTE_ITEM))
-                            })?,
-                        cv_net: value
-                            .get(64..96)
-                            .and_then(|s| s.try_into().ok())
-                            .ok_or_else(|| {
-                                Error::Drive(DriveError::CorruptedElementType(BAD_NOTE_ITEM))
-                            })?,
-                        encrypted_note: value
-                            .get(96..)
-                            .and_then(|s| s.try_into().ok())
-                            .ok_or_else(|| {
-                                Error::Drive(DriveError::CorruptedElementType(BAD_NOTE_ITEM))
-                            })?,
+                        cmx: *note.cmx,
+                        nullifier: *note.nullifier,
+                        cv_net: *note.cv_net,
+                        encrypted_note: note
+                            .encrypted_note
+                            .try_into()
+                            .map_err(|_| bad_note_item())?,
                     });
                 }
                 Some(_) => {
@@ -191,14 +146,7 @@ impl Drive {
         // `verify_subset_query` is used unconditionally (not gated on
         // `verify_subset_of_proof`) because this element query is, by
         // construction, a sub-portion of the larger proof.
-        let count_path_query = PathQuery {
-            path: pool_path.clone(),
-            query: SizedQuery {
-                query: Query::new_single_key(vec![SHIELDED_NOTES_KEY]),
-                limit: Some(1),
-                offset: None,
-            },
-        };
+        let count_path_query = shielded_pool_notes_count_path_query(pool_path);
 
         let (count_root_hash, mut count_proved_key_values) = GroveDb::verify_subset_query(
             proof,
@@ -236,7 +184,6 @@ impl Drive {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drive::shielded::paths::SHIELDED_NOTES_CHUNK_POWER;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use platform_version::version::PlatformVersion;
 
@@ -284,39 +231,6 @@ mod tests {
         }
     }
 
-    /// Build the server-side `GetShieldedEncryptedNotes` PathQuery for a
-    /// chunk `[start_index, start_index + limit)`. Must match
-    /// `query_shielded_encrypted_notes_v0` byte-for-byte so the proof we
-    /// produce is the real note-fetch proof shape.
-    fn notes_fetch_path_query(start_index: u64, limit: u16) -> PathQuery {
-        let end_index = start_index + limit as u64 - 1;
-        let mut inner_query = Query::new();
-        inner_query.insert_range_inclusive(
-            start_index.to_be_bytes().to_vec()..=end_index.to_be_bytes().to_vec(),
-        );
-
-        PathQuery {
-            path: shielded_credit_pool_path_vec(),
-            query: SizedQuery {
-                query: Query {
-                    read_mode: None,
-                    limit: None,
-                    offset: None,
-                    items: vec![QueryItem::Key(vec![SHIELDED_NOTES_KEY])],
-                    default_subquery_branch: SubqueryBranch {
-                        subquery_path: None,
-                        subquery: Some(inner_query.into()),
-                    },
-                    left_to_right: true,
-                    conditional_subquery_branches: None,
-                    add_parent_tree_on_subquery: false,
-                },
-                limit: None,
-                offset: None,
-            },
-        }
-    }
-
     /// THE make-or-break test: prove that `total_count` is extractable from
     /// the real `GetShieldedEncryptedNotes` proof.
     ///
@@ -341,9 +255,11 @@ mod tests {
         let mmr_chunk_size: u64 = 1u64 << SHIELDED_NOTES_CHUNK_POWER;
         let max_elements = mmr_chunk_size as u32;
         let start_index = 0u64;
-        let limit = max_elements.min(u16::MAX as u32) as u16;
 
-        let path_query = notes_fetch_path_query(start_index, limit);
+        let path_query = shielded_pool_encrypted_notes_path_query(
+            shielded_credit_pool_path_vec(),
+            start_index..=start_index + u64::from(max_elements) - 1,
+        );
         let proof = drive
             .grove_get_proved_path_query_v1(&path_query, &mut vec![], &platform_version.drive)
             .expect("should produce note-fetch proof");
@@ -404,8 +320,10 @@ mod tests {
 
         let mmr_chunk_size: u64 = 1u64 << SHIELDED_NOTES_CHUNK_POWER;
         let max_elements = mmr_chunk_size as u32;
-        let limit = max_elements.min(u16::MAX as u32) as u16;
-        let path_query = notes_fetch_path_query(0, limit);
+        let path_query = shielded_pool_encrypted_notes_path_query(
+            shielded_credit_pool_path_vec(),
+            0..=u64::from(max_elements) - 1,
+        );
         let proof = drive
             .grove_get_proved_path_query_v1(&path_query, &mut vec![], &platform_version.drive)
             .expect("should produce note-fetch proof");
@@ -449,8 +367,10 @@ mod tests {
         let mmr_chunk_size: u64 = 1u64 << SHIELDED_NOTES_CHUNK_POWER;
         let max_elements = (4 * mmr_chunk_size) as u32;
         let start_index = mmr_chunk_size;
-        let limit = max_elements.min(u16::MAX as u32) as u16;
-        let path_query = notes_fetch_path_query(start_index, limit);
+        let path_query = shielded_pool_encrypted_notes_path_query(
+            shielded_credit_pool_path_vec(),
+            start_index..=start_index + u64::from(max_elements) - 1,
+        );
         let proof = drive
             .grove_get_proved_path_query_v1(&path_query, &mut vec![], &platform_version.drive)
             .expect("should produce note-fetch proof from the second MMR chunk");

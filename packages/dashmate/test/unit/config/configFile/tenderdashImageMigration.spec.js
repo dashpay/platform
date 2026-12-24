@@ -8,6 +8,7 @@ import InvalidOptionError from '../../../../src/config/errors/InvalidOptionError
 import getConfigFormatVersion from '../../../../src/config/configFile/getConfigFormatVersion.js';
 import migrateConfigFileFactory from '../../../../src/config/configFile/migrateConfigFileFactory.js';
 import { PACKAGE_ROOT_DIR } from '../../../../src/constants.js';
+import { resolveServiceImages } from '../../../../src/update/images/resolve.js';
 
 describe('Tenderdash image migration', () => {
   const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
@@ -21,8 +22,14 @@ describe('Tenderdash image migration', () => {
   const getMigrations = getConfigFileMigrationsFactory(null, defaults);
   const migrateConfigFile = migrateConfigFileFactory(getMigrations);
 
-  it('should use the Tenderdash 3.0.0-dev.1 image for new configurations', () => {
-    expect(base.get('platform.drive.tenderdash.docker.image')).to.equal('dashpay/tenderdash:3.0.0-dev.1');
+  it('should use the locked Tenderdash 3.0.0-dev.1 image for new configurations', async () => {
+    const image = base.get('platform.drive.tenderdash.docker.image');
+    expect(image).to.equal('dashpay/tenderdash:3.0.0-dev.1');
+    const pins = await resolveServiceImages(base, {
+      services: [{ name: 'drive_tenderdash', image }],
+    });
+    expect(pins.drive_tenderdash.authority).to.equal('lock');
+    expect(pins.drive_tenderdash.version).to.equal('3.0.0-dev.1');
   });
 
   it('should produce a config format past the Tenderdash migration while the package is at dev.1', () => {
@@ -47,8 +54,10 @@ describe('Tenderdash image migration', () => {
         expect(migrated.configs[name].platform.drive.tenderdash.docker.image)
           .to.equal('dashpay/tenderdash:3.0.0-dev.1');
       }
-      expect(migrated.configs.withoutPlatform).to.deep.equal({});
+      const dashmate = { autoUpdate: { mode: 'off' } };
+      expect(migrated.configs.withoutPlatform).to.deep.equal({ dashmate });
       expect(migrated.configs.withoutDocker).to.deep.equal({
+        dashmate,
         platform: { drive: { tenderdash: {} } },
       });
       // Stamped with the format this build produces: the newest migration while it is ahead
@@ -59,9 +68,9 @@ describe('Tenderdash image migration', () => {
     });
   }
 
-  it('should replace stock and custom images when upgrading from 5.2.0-dev.5', () => {
+  it('should replace stock and custom images when upgrading from 5.2.0-dev.7', () => {
     const configFile = {
-      configFormatVersion: '5.2.0-dev.5',
+      configFormatVersion: '5.2.0-dev.7',
       configs: {
         stock: { platform: { drive: { tenderdash: { docker: { image: 'dashpay/tenderdash:2.0' } } } } },
         custom: { platform: { drive: { tenderdash: { docker: { image: 'operator/tenderdash:custom' } } } } },

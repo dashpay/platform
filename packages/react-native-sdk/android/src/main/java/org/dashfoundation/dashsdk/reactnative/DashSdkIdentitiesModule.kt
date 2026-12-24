@@ -440,7 +440,10 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
 
     // ── Keys ───────────────────────────────────────────────────────────
 
-    /** `identityUpdates.update(walletHandle, identityId, addPublicKeys, disablePublicKeyIds, signerHandle)`. */
+    /**
+     * `identityUpdates.update(walletHandle, identityId, addPublicKeys, disablePublicKeyIds, signerHandle,
+     * externalKeyIds)`.
+     */
     override fun updateIdentity(
         managerId: String?,
         walletId: String?,
@@ -451,10 +454,11 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         val id = identityIdBytes(identityId, "identityId")
         val given = IdentityArgs.of(args, "args")
         val add = given.identityKeys("addPublicKeys")
+        val external = given.optCounts("externalKeyIds")
         val disable = given.counts("disablePublicKeyIds")
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
-        entry.manager.identityUpdates.update(wallet.handle, id, add, disable, entry.manager.signerHandle)
+        entry.manager.identityUpdates.update(wallet.handle, id, add, disable, entry.manager.signerHandle, external)
         null
     }
 

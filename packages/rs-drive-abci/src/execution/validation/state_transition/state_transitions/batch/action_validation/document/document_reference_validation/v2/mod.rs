@@ -823,7 +823,7 @@ impl FetchedDocuments {
 /// (registration refuses it otherwise), so the writer never moves. A
 /// reference expression (`anyOf` / `allOf`) is re-validated when any of its
 /// leaves would be, and then as a whole: which operands hold may have changed.
-fn binds_a_changed_property(
+pub(super) fn binds_a_changed_property(
     reference_target: &DocumentPropertyReferenceTarget,
     changed_fields: &BTreeSet<String>,
     writer_can_change: bool,
@@ -2805,7 +2805,7 @@ fn lookup_key_may_have_changed(
 /// at the same path is it, or, for a typed array, holds it. A
 /// `moderatedDocument` whose document a moderator removed resolves to its
 /// removal record for a kept value alone (see `validate_pairs_against_removal`).
-fn kept_value_changed_fields<'a>(
+pub(super) fn kept_value_changed_fields<'a>(
     changed_fields: Option<&'a BTreeSet<String>>,
     stored_values: Option<&BTreeMap<String, Value>>,
     path: &str,
@@ -2825,7 +2825,7 @@ fn kept_value_changed_fields<'a>(
 }
 
 /// Whether the write changed the property at `path`, or an object around it.
-fn is_changed_field(changed_fields: &BTreeSet<String>, path: &str) -> bool {
+pub(super) fn is_changed_field(changed_fields: &BTreeSet<String>, path: &str) -> bool {
     is_path_listed(changed_fields, path)
 }
 

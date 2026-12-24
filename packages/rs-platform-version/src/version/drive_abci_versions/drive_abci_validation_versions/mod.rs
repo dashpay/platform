@@ -140,6 +140,24 @@ impl DriveAbciValidationConstants {
 pub struct DriveAbciStateTransitionValidationVersion {
     pub basic_structure: OptionalFeatureVersion,
     pub advanced_structure: OptionalFeatureVersion,
+    /// The check of the proofs of possession of the keys a transition registers: that each new
+    /// key signed the transition. It is read for three transitions:
+    /// - identity create, by `advanced_structure` 0, 1 and 2;
+    /// - identity create from addresses, by `advanced_structure` 0 and 1;
+    /// - identity update, by `advanced_structure` 1 and, at every protocol version, by check tx.
+    ///
+    /// The later `advanced_structure` generations of the three verify the proofs through the
+    /// transition's authorization instead, and `advanced_structure` 0 of identity update has the
+    /// check in its own body. Check tx still reads the slot for an identity update then, so it
+    /// stays `Some` there.
+    ///
+    /// Nothing reads it for any other transition. `DRIVE_ABCI_VALIDATION_VERSIONS_V10` also sets
+    /// `Some(0)` for identity key limits update, contract user moderation, contract fee claim and
+    /// shield from identity. These register no key, so there is no such check to select: the
+    /// signature of the identity that sends them is verified by
+    /// `validate_state_transition_identity_signed`, as for the other transitions an identity
+    /// signs, which have `None` here. Identity create from the shielded pool registers keys and
+    /// has `None`: its proofs of possession are verified with its shielded proof.
     pub identity_signatures: OptionalFeatureVersion,
     pub nonce: OptionalFeatureVersion,
     pub state: FeatureVersion,
@@ -234,6 +252,14 @@ pub struct PenaltyAmounts {
 pub struct DriveAbciAssetLockValidationVersions {
     pub fetch_asset_lock_transaction_output_sync: FeatureVersion,
     pub verify_asset_lock_is_not_spent_and_has_enough_balance: FeatureVersion,
+    /// Validation of an instant asset lock proof: the asset lock has enough left to spend, and a
+    /// recent quorum signed its instant lock. The generation says when the signature is not checked:
+    /// 0 skips it for a partly spent asset lock and on a mempool recheck.
+    pub validate_instant_asset_lock_proof: FeatureVersion,
+    /// Validation of a chain asset lock proof: Platform has reached the core height the proof
+    /// names, and the asset lock has enough left to spend. The generation says when the height is
+    /// not checked: 0 skips it on a mempool recheck.
+    pub validate_chain_asset_lock_proof: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -337,19 +363,15 @@ pub struct DriveAbciDocumentsStateTransitionValidationVersions {
     /// `document_reference_validation` does for it included, would admit a signer the block
     /// then refuses unpaid.
     pub choose_first_reservation: FeatureVersion,
-    /// Versions what check tx reserves, for each create of a batch whose state it does not
-    /// validate, for the `refersTo` lookups document reference validation runs in a block
-    /// (`reference_lookup_reservation`): the computed key's hash, the lookup query and, for a
-    /// lookup declaring `consume`, the delete of the document it consumes.
+    /// Versions what check tx reserves for the document references (`refersTo`) of creates
+    /// and replaces in a batch whose state it skips (`reference_lookup_reservation`).
     ///
-    /// - `0` (every protocol version): for each lookup its references may make, the key's
-    ///   double SHA-256 (but for a `chooseFirst` lookup's, which `choose_first_reservation`
-    ///   reserves), `lookup_query_credits_reserved`, and Drive's estimated delete of one
-    ///   document of a consumed type. No lookup parses before protocol version 14, so it
-    ///   reserves nothing there.
+    /// - `0` (every protocol version) reserves allowances for document queries by id and
+    ///   by `findBy` and estimates the corresponding foreign contract fetches.
+    ///   For creates it also reserves computed keys' hashes (except those covered by
+    ///   `choose_first_reservation`) and the estimated deletes of consumed documents.
     ///
-    /// Mempool admission only: a block runs document reference validation and bills what it
-    /// reads.
+    /// Mempool admission only. Blocks run document reference validation and bill the reads.
     pub reference_lookup_reservation: FeatureVersion,
     /// Versions what check tx reserves, for each document action of a batch whose state it does
     /// not validate, for the permission decision a block makes on it (`permission_reservation`):
