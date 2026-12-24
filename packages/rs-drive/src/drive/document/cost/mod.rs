@@ -37,7 +37,7 @@ use dpp::data_contract::document_type::accessors::{
 };
 use dpp::data_contract::document_type::action_fees::{ActionFeePricing, DocumentActionFee};
 use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
-use dpp::data_contract::document_type::DocumentTypeRef;
+use dpp::data_contract::document_type::{indexes_a_random_property, DocumentTypeRef};
 use dpp::data_contract::DataContract;
 use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
 use dpp::document::{Document, DocumentV0Getters};
@@ -275,7 +275,11 @@ impl DocumentCreateCost {
 /// uncontested create's: a value that starts a contest is stored in the
 /// contest's vote poll until it ends, which this does not price. A signing key
 /// type that does not exist at `platform_version` (an ECDSA_P384 key before
-/// protocol version 16, say) is refused: no such key can sign there.
+/// protocol version 16, say) is refused: no such key can sign there. A type
+/// indexing a property drawn at random (protocol version 17) is refused: its
+/// create also prepays the index entries the draw may create
+/// (`Drive::prepay_random_document_index_entries`), which this does not
+/// price either, and an estimate leaving it out would understate the create.
 pub fn document_create_cost(
     contract: &DataContract,
     document_type: DocumentTypeRef,
@@ -292,6 +296,16 @@ pub fn document_create_cost(
             key_type.initial_protocol_version(),
             platform_version.protocol_version
         ))));
+    }
+    if document_type
+        .indexes()
+        .values()
+        .any(|index| indexes_a_random_property(document_type, index))
+    {
+        return Err(Error::Drive(DriveError::NotSupported(
+            "the cost of creating a document of a type indexing a property drawn at random, \
+             whose create also prepays the draw's index entries",
+        )));
     }
     let fee_version = &platform_version.fee_version;
     // A document with a `ttl` pays for its bytes by the lifetime it has

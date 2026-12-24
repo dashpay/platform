@@ -210,8 +210,22 @@ fn property_schema(place: &Place<'_>, property: &Property) -> Checked {
     }
     if let Some(generated_from) = &property.generated_from {
         place.at("generatedFrom", |place| {
+            // `sys.random.uniform` takes no parameters. Where `random_generated_from` does not
+            // admit it the schema check does not know the name, so neither does this one
+            let draws_at_random = generated_from.function == SystemFunction::RandomUniform;
+            if draws_at_random {
+                place.at("function", |place| {
+                    place.ensure(place.admits_random_generated_from(), || {
+                        "names a function this protocol version does not admit".to_string()
+                    })
+                })?;
+            }
             place.at("params", |place| {
-                place.count(generated_from.params.len(), 1, Some(MAX_PARAMS))?;
+                if draws_at_random {
+                    place.count(generated_from.params.len(), 0, Some(0))?;
+                } else {
+                    place.count(generated_from.params.len(), 1, Some(MAX_PARAMS))?;
+                }
                 for (index, param) in generated_from.params.iter().enumerate() {
                     place.at(index, |place| place.short_text(param))?;
                 }
@@ -348,7 +362,10 @@ fn property_dependencies(place: &Place<'_>, property: &Property) -> Checked {
     }
     if let Some(generated_from) = &property.generated_from {
         place.at("generatedFrom", |place| {
-            if generated_from.function == SystemFunction::TokenDecimals {
+            if matches!(
+                generated_from.function,
+                SystemFunction::TokenDecimals | SystemFunction::RandomUniform
+            ) {
                 of_an_integer_type(place, property)?;
             } else {
                 of_type(place, property, ValueType::String)?;

@@ -494,8 +494,15 @@ impl Checker<'_> {
         let map = self.object(value)?;
         self.closed(map, &["function", "params"])?;
         self.required(map, &["function", "params"])?;
+        // `sys.random.uniform` takes no parameters. Where `random_generated_from` does not
+        // admit it the check does not know the name, as every version before it
+        let draws_at_random = self.admits_random_generated_from
+            && map.get("function").and_then(JsonValue::as_str) == Some("sys.random.uniform");
         self.member(map, "function", |c, value| {
             c.string(value)?;
+            if draws_at_random {
+                return Ok(());
+            }
             // `sys.tokens.decimals` joined the functions with protocol version 15
             let functions: &[&str] = if c.admits_protocol_15_grammar() {
                 &GENERATED_FROM_FUNCTIONS
@@ -506,7 +513,11 @@ impl Checker<'_> {
         })?;
         self.member(map, "params", |c, value| {
             let items = c.array(value)?;
-            c.item_count(items, Some(1), Some(16))?;
+            if draws_at_random {
+                c.item_count(items, Some(0), Some(0))?;
+            } else {
+                c.item_count(items, Some(1), Some(16))?;
+            }
             for (index, item) in items.iter().enumerate() {
                 c.at(index, |c| c.string_of_length(item, 1, Some(256)).map(drop))?;
             }

@@ -495,6 +495,10 @@ struct Checker<'a> {
     /// Whether a `type` may name the integer type a value is stored as, `u8` to `i64`
     /// (`integer_type_names`, from protocol version 16).
     integer_type_names: bool,
+    /// Whether a `generatedFrom` may name `sys.random.uniform` (`random_generated_from`). Where
+    /// it may not, the check knows the function as every version before it does: as no
+    /// function at all.
+    admits_random_generated_from: bool,
 }
 
 type Checked = Result<(), ProtocolError>;
@@ -517,6 +521,13 @@ impl Checker<'_> {
                     .max_document_type_requirement_condition_text_length,
             ),
             integer_type_names,
+            admits_random_generated_from: platform_version
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .schema
+                .random_generated_from
+                .is_some(),
         })
     }
 
@@ -543,6 +554,7 @@ impl Checker<'_> {
             max_index_property_name_bytes: self.max_index_property_name_bytes,
             max_requirement_condition_text_length: self.max_requirement_condition_text_length,
             integer_type_names: self.integer_type_names,
+            admits_random_generated_from: self.admits_random_generated_from,
         })
     }
 

@@ -65,6 +65,7 @@ pub const CONTRACT_VERSIONS_V2: DPPContractVersions = DPPContractVersions {
             parse_private_document: None,
             parse_contested_documents_resolution: None,
             apply_generated_from: None,
+            random_generated_from: None,
             expand_property_type_shorthands: None,
             integer_type_names: None,
             parse_permission_condition: None,
