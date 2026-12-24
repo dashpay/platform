@@ -6,9 +6,11 @@ import * as state from '../../../src/update/autoUpdateState.js';
 import * as supervisor from '../../../src/update/autoUpdateSupervisor.js';
 import * as phases from '../../../src/update/autoUpdatePhases.js';
 import { isUpdateWithinPolicy } from '../../../src/update/autoUpdatePolicy.js';
-import { DASHMATE_VERSION } from '../../../src/constants.js';
 
 describe('auto-update', () => {
+  // A final release: automatic updates never move a node to a prerelease, which the package may be.
+  const dashmateVersion = '5.2.0';
+  const applyUpdates = (configs, options) => phases.applyUpdates(configs, { dashmateVersion, ...options });
   let directory;
   beforeEach(() => {
     directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dashmate-auto-update-'));
@@ -259,21 +261,37 @@ describe('auto-update', () => {
     const runApply = sinon.stub().resolves({ outcome: 'restarted' });
     const packageResult = { outcome: 'unknown', message: 'offline' };
 
-    const tick = await phases.applyUpdates(configs, {
+    const tick = await applyUpdates(configs, {
       stateFile, listContainers, runApply, packageResult, dryRun: false,
     });
 
     expect(runApply.calledOnceWithExactly('pending', undefined)).to.equal(true);
     expect(tick.configs.stopped.outcome).to.equal('not-running');
     expect(Object.hasOwn(tick.configs, 'opted-out')).to.equal(false);
-    expect(state.readState(stateFile)).to.include({ installedVersion: DASHMATE_VERSION, outcome: 'unknown' });
+    expect(state.readState(stateFile)).to.include({ installedVersion: dashmateVersion, outcome: 'unknown' });
+  });
+
+  it('should not restart a node onto a prerelease', async () => {
+    const runApply = sinon.stub();
+    const tick = await applyUpdates([{ ...config('testnet', 'major'), getName: () => 'node' }], {
+      dashmateVersion: '5.2.0-rc.1',
+      stateFile: path.join(directory, state.AUTO_UPDATE_STATE),
+      listContainers: async () => ['core', 'dashmate_helper'].map((service) => ({
+        Labels: { 'com.docker.compose.service': service }, Image: 'dashpay/dashmate-helper:0.0.1',
+      })),
+      runApply,
+      packageResult: { outcome: 'up-to-date' },
+      dryRun: false,
+    });
+    expect(runApply.called).to.equal(false);
+    expect(tick.configs.node.outcome).to.equal('outside-policy');
   });
 
   it('should keep interrupted restart guidance for a stopped node after opting out', async () => {
     const stateFile = path.join(directory, state.AUTO_UPDATE_STATE);
     state.recordRestart(stateFile, 'node');
     const runApply = sinon.stub();
-    const tick = await phases.applyUpdates([{ ...config('testnet', 'off'), getName: () => 'node' }], {
+    const tick = await applyUpdates([{ ...config('testnet', 'off'), getName: () => 'node' }], {
       stateFile, listContainers: async () => [], runApply, packageResult: { outcome: 'off' }, dryRun: false,
     });
     expect(tick.outcome).to.equal('interrupted-restart');
@@ -309,12 +327,12 @@ dryRun: false,
       deadline: 100,
 now: () => now,
     };
-    const first = await phases.applyUpdates(configs, options);
+    const first = await applyUpdates(configs, options);
     expect(first.outcome).to.equal('deferred');
     expect(runApply.calledOnceWithExactly('a', 100)).to.equal(true);
     expect(state.readState(stateFile).nextConfig).to.equal('b');
     runApply.resetHistory();
-    await phases.applyUpdates(configs, { ...options, deadline: 200 });
+    await applyUpdates(configs, { ...options, deadline: 200 });
     expect(runApply.calledOnceWithExactly('b', 200)).to.equal(true);
     expect(state.readState(stateFile).nextConfig).to.equal('c');
   });
@@ -334,7 +352,7 @@ now: () => now,
       };
       for (let tick = 0; tick < 3; tick += 1) {
         const runApply = sinon.stub().resolves({ outcome: 'deferred' });
-        await phases.applyUpdates(configs, { ...options, runApply });
+        await applyUpdates(configs, { ...options, runApply });
         firstAttempts.push(runApply.firstCall.firstArg);
         expect(state.readState(stateFile).nextConfig).to.equal(names[(tick + 1) % names.length]);
       }
@@ -355,7 +373,7 @@ now: () => now,
       finishedRestart = true;
       return { outcome: 'restarted' };
     });
-    await expect(phases.applyUpdates(configs, {
+    await expect(applyUpdates(configs, {
       stateFile,
       listContainers: async () => ['core', 'dashmate_helper'].map((service) => ({
         Labels: { 'com.docker.compose.service': service }, Image: 'dashpay/dashmate-helper:0.0.1',
@@ -372,13 +390,13 @@ now: () => now,
 
   it('should retain interrupted restart until all expected replicas are running', async () => {
     const stateFile = path.join(directory, state.AUTO_UPDATE_STATE);
-    state.recordRestart(stateFile, 'node');
+    state.recordRestart(stateFile, 'node', { targetVersion: dashmateVersion });
     const configs = [{ ...config('testnet', 'patch'), getName: () => 'node' }];
     const verifyRecovered = sinon.stub().resolves(false);
-    const tick = await phases.applyUpdates(configs, {
+    const tick = await applyUpdates(configs, {
       stateFile,
       listContainers: async () => ['core', 'dashmate_helper'].map((service) => ({
-        Labels: { 'com.docker.compose.service': service }, Image: `dashpay/dashmate-helper:${DASHMATE_VERSION}`,
+        Labels: { 'com.docker.compose.service': service }, Image: `dashpay/dashmate-helper:${dashmateVersion}`,
       })),
       verifyRecovered,
 packageResult: { outcome: 'up-to-date' },
@@ -393,7 +411,7 @@ dryRun: false,
     const stateFile = path.join(directory, 'state.json');
     const configs = [{ ...config('testnet', 'patch'), getName: () => 'node' }];
     const runApply = sinon.stub();
-    const tick = await phases.applyUpdates(configs, {
+    const tick = await applyUpdates(configs, {
       stateFile,
 listContainers: () => new Promise(() => {}),
 runApply,
@@ -411,7 +429,7 @@ runApply,
     state.recordRestart(stateFile, 'node', { targetVersion: '0.0.1', expectedReplicas: { core: 1, gateway: 1 } });
     const configs = [{ ...config('testnet', 'major'), getName: () => 'node' }];
     const runApply = sinon.stub().resolves({ outcome: 'restarted' });
-    const tick = await phases.applyUpdates(configs, {
+    const tick = await applyUpdates(configs, {
       stateFile,
       listContainers: async () => ['core', 'dashmate_helper'].map((service) => ({
         Labels: { 'com.docker.compose.service': service }, Image: 'dashpay/dashmate-helper:0.0.1',
@@ -429,7 +447,7 @@ runApply,
   });
 
   it('should roll an unreadable running helper into the tick outcome', async () => {
-    const tick = await phases.applyUpdates([{ ...config('testnet', 'patch'), getName: () => 'node' }], {
+    const tick = await applyUpdates([{ ...config('testnet', 'patch'), getName: () => 'node' }], {
       stateFile: path.join(directory, state.AUTO_UPDATE_STATE),
       listContainers: async () => [{ Labels: { 'com.docker.compose.service': 'core' } }],
       packageResult: { outcome: 'up-to-date' },
