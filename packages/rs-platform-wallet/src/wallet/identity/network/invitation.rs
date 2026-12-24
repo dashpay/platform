@@ -479,8 +479,41 @@ impl IdentityWallet {
                 settings,
             )
             .await;
-        self.settle_identity_slot(identity_index, &claimed).await;
+        self.settle_identity_slot(identity_index, &claimed);
         claimed
+    }
+
+    /// [`Self::claim_invitation`] for an invitation link as the user pasted or opened it: the
+    /// link is parsed first ([`parse_invitation_link_for_claim`]), and a malformed one is refused,
+    /// with nothing looked up or sent, ending the hold a provisioning keeps on `identity_index`
+    /// as every claim refused before anything was sent does.
+    pub async fn claim_invitation_link<S>(
+        &self,
+        uri: &str,
+        identity_index: u32,
+        keys_map: BTreeMap<u32, IdentityPublicKey>,
+        identity_signer: &S,
+        settings: Option<PutSettings>,
+    ) -> WalletResult<Identity>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+    {
+        let invitation = match parse_invitation_link_for_claim(uri) {
+            Ok(invitation) => invitation,
+            Err(error) => {
+                let refused = Err(error);
+                self.settle_identity_slot(identity_index, &refused);
+                return refused;
+            }
+        };
+        self.claim_invitation(
+            invitation,
+            identity_index,
+            keys_map,
+            identity_signer,
+            settings,
+        )
+        .await
     }
 
     async fn claim_invitation_at_slot<S>(

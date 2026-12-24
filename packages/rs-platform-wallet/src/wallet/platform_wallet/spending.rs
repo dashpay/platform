@@ -1055,8 +1055,7 @@ impl PlatformWallet {
             )
             .await;
         self.identity()
-            .settle_identity_slot(identity_index, &created)
-            .await;
+            .settle_identity_slot(identity_index, &created);
         created
     }
 

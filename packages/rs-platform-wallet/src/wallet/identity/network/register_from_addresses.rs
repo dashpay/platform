@@ -412,7 +412,7 @@ impl IdentityWallet {
                 settings,
             )
             .await;
-        self.settle_identity_slot(identity_index, &registered).await;
+        self.settle_identity_slot(identity_index, &registered);
         registered
     }
 

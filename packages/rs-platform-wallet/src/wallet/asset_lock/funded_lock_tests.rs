@@ -294,7 +294,10 @@ async fn should_end_a_provisioned_slots_hold_only_when_the_registration_sent_not
     let (_manager, wallet, signer) = wallet().await;
     let identity = wallet.identity();
 
-    assert_eq!(identity.hold_next_identity_slot().await.unwrap(), 0);
+    assert_eq!(
+        identity.reserve_next_identity_slot().await.unwrap().keep(),
+        0
+    );
     let error = identity
         .register_identity_with_funding(
             resume(OutPoint::null()),
@@ -309,9 +312,12 @@ async fn should_end_a_provisioned_slots_hold_only_when_the_registration_sent_not
         .unwrap_err();
     assert_matches!(error, PlatformWalletError::AssetLockNotTracked(_));
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
-    assert!(identity.held_identity_slots().await.is_empty());
+    assert!(identity.held_identity_slots().is_empty());
 
-    assert_eq!(identity.hold_next_identity_slot().await.unwrap(), 0);
+    assert_eq!(
+        identity.reserve_next_identity_slot().await.unwrap().keep(),
+        0
+    );
     let out_point = track_chain_locked_lock(
         &wallet,
         &signer,
@@ -332,8 +338,11 @@ async fn should_end_a_provisioned_slots_hold_only_when_the_registration_sent_not
         .await
         .unwrap_err();
     assert_holds(&error, out_point);
-    assert_eq!(identity.held_identity_slots().await, vec![0]);
-    assert_eq!(identity.hold_next_identity_slot().await.unwrap(), 1);
+    assert_eq!(identity.held_identity_slots(), vec![0]);
+    assert_eq!(
+        identity.reserve_next_identity_slot().await.unwrap().keep(),
+        1
+    );
 }
 
 #[tokio::test]

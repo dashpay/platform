@@ -1162,8 +1162,43 @@ impl PlatformWallet {
     /// Register a new identity funded by platform-address balances, then
     /// reconcile the spent funding addresses' local balances and nonces
     /// from the proof-attested post-spend `AddressInfos`.
+    ///
+    /// A failure with nothing sent, the automatic input selection's
+    /// included, ends the hold a provisioning keeps on `identity_index`
+    /// ([`IdentityWallet::provision_new_identity_keys`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn register_from_addresses<IS, AS>(
+        &self,
+        identity: &Identity,
+        inputs: IdentityFundingInputs,
+        output: Option<(PlatformAddress, Credits)>,
+        identity_index: u32,
+        identity_signer: &IS,
+        input_address_signer: &AS,
+        settings: Option<PutSettings>,
+    ) -> WalletResult<Identity>
+    where
+        IS: Signer<IdentityPublicKey>,
+        AS: Signer<PlatformAddress> + Send + Sync,
+    {
+        let registered = self
+            .register_from_addresses_at_slot(
+                identity,
+                inputs,
+                output,
+                identity_index,
+                identity_signer,
+                input_address_signer,
+                settings,
+            )
+            .await;
+        self.identity()
+            .settle_identity_slot(identity_index, &registered);
+        registered
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn register_from_addresses_at_slot<IS, AS>(
         &self,
         identity: &Identity,
         inputs: IdentityFundingInputs,

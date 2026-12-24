@@ -17,12 +17,13 @@ The contracts are on the types they bind. These rules span more than one type:
   either from a list of variants. `MaybeSent` waits for a sync and is never
   paid again. `LockHeld` resumes the asset lock it names.
 - **The wallet picks a new identity's slot.** `IdentityWallet::provision_new_identity_keys`
-  holds the slot after every stored identity, unconsumed registration lock and
-  earlier hold, skips one Platform already has an identity at, and derives the
-  keys there. The hold is in memory; the registration, claim or shielded-pool
-  create at that slot ends it only when nothing was sent, and a host that
-  registers nothing calls `release_provisioned_identity_slot`. A host that
-  registers at a slot it chose itself gets no hold.
+  holds the lowest slot no stored identity, unconsumed registration lock or
+  other hold takes and Platform has no identity at, and derives the keys there.
+  The hold is in memory; the registration, claim or shielded-pool create at
+  that slot ends it only when nothing was sent, and a host that registers
+  nothing calls `release_provisioned_identity_slot`, so the next provisioning
+  takes the slot again. A host that registers at a slot it chose itself gets
+  no hold.
 - **Core payments spend only final coins**, confirmed or InstantSend-locked,
   the wallet's own change included. `CoreFundsAwaitingFinality` tells the user
   to wait, not to add funds.

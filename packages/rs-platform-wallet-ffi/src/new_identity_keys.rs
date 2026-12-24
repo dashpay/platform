@@ -1150,11 +1150,13 @@ unsafe fn provisioned_identity_of_wallet(
     Ok((wallet_id, identity_wallet, provisioned))
 }
 
-/// Hands `rows` and what the wallet decided for `persisted` to the host through `out_identity`.
+/// Hands `rows` and what the wallet decided for `persisted` to the host through `out_identity`,
+/// or, when that cannot be worked out, gives the slot back and returns the failure.
 ///
 /// # Safety
 /// `out_identity` must be valid for writes.
 unsafe fn hand_over_provisioned(
+    identity_wallet: &IdentityWallet,
     rows: Vec<NewIdentityKeyFFI>,
     persisted: &ProvisionedIdentity,
     out_identity: *mut ProvisionedIdentityFFI,
@@ -1164,6 +1166,8 @@ unsafe fn hand_over_provisioned(
             Ok(takes) => takes,
             Err(error) => {
                 release_rows(rows);
+                // The host gets no slot to register at: it is given back.
+                identity_wallet.release_provisioned_identity_slot(persisted.identity_index);
                 return error.into();
             }
         };
@@ -1189,13 +1193,15 @@ unsafe fn hand_over_provisioned(
 ///
 /// The wallet decides everything (`IdentityWallet::provision_new_identity_keys`):
 ///
-/// - The slot: one past the highest identity index of an identity the wallet stores, of a
-///   registration asset lock it tracks and has not consumed (a funded registration that did not
-///   finish, which only that slot can resume), and of a slot an earlier provisioning of this
-///   process still holds; `0` when there is none. It is picked and held under one lock, so two
-///   calls at the same moment never get the same slot. The hold is in memory only: it ends when
-///   the flow that registers at the slot fails with nothing sent, or when this call fails, and
-///   otherwise lasts until the process ends.
+/// - The slot: the lowest identity index that no identity the wallet stores, no registration
+///   asset lock it tracks and has not consumed (a funded registration that did not finish, which
+///   only that slot can resume) and no other provisioning of this process takes, and at which
+///   Platform holds no identity (one proved lookup per MASTER key type). It is picked and held
+///   under one lock, so two calls at the same moment never get the same slot, and a slot given
+///   back is taken again by the next call. The hold is in memory only: it ends when this call
+///   fails, when the flow that registers at the slot fails with nothing sent, or when the host
+///   gives it back ([`platform_wallet_release_provisioned_identity_slot`]), and otherwise lasts
+///   until the process ends.
 /// - The keys: those of [`platform_wallet_derive_and_persist_new_identity_keys`] at that slot, at
 ///   the protocol version the network proves now. With `with_classical_dashpay_keys`, the
 ///   classical DashPay pair (an ENCRYPTION and a DECRYPTION secp256k1 key of MEDIUM level bound
@@ -1283,11 +1289,13 @@ unsafe fn platform_wallet_provision_new_identity_unguarded(
             Ok(row) => rows.push(row),
             Err(result) => {
                 release_rows(rows);
+                // The host gets no slot to register at: it is given back.
+                identity_wallet.release_provisioned_identity_slot(persisted.identity_index);
                 return result;
             }
         }
     }
-    hand_over_provisioned(rows, &persisted, out_identity)
+    hand_over_provisioned(&identity_wallet, rows, &persisted, out_identity)
 }
 
 /// Provision a new identity of the wallet behind `wallet_handle`, as
@@ -1366,7 +1374,7 @@ unsafe fn platform_wallet_provision_new_identity_with_private_keys_unguarded(
         },
     ));
     match persisted {
-        Ok(persisted) => hand_over_provisioned(rows, &persisted, out_identity),
+        Ok(persisted) => hand_over_provisioned(&identity_wallet, rows, &persisted, out_identity),
         Err(error) => {
             release_rows(rows);
             row_failure.unwrap_or_else(|| error.into())
@@ -1389,8 +1397,8 @@ unsafe fn platform_wallet_provision_new_identity_with_private_keys_unguarded(
 /// after one returned: that flow ends the hold itself when nothing was sent. `out_released` is set
 /// to whether a hold was ended.
 ///
-/// Errors: `ErrorNullPointer` for a null `out_released`, `NotFound` for an unknown wallet handle,
-/// `ErrorWalletOperation` inside a Tokio runtime.
+/// Errors: `ErrorNullPointer` for a null `out_released`, `NotFound` for an unknown wallet handle.
+/// It does not block, so it may be called from any thread.
 ///
 /// # Safety
 /// `out_released` must be valid for writes.
@@ -1400,21 +1408,16 @@ pub unsafe extern "C" fn platform_wallet_release_provisioned_identity_slot(
     identity_index: u32,
     out_released: *mut bool,
 ) -> PlatformWalletFFIResult {
-    check_ptr!(out_released);
-    *out_released = false;
-    if let Err(result) = ensure_not_on_runtime("provisioned identity slot release") {
-        return result;
-    }
-    let (_, identity_wallet) = match identity_wallet_of(wallet_handle) {
-        Ok(found) => found,
-        Err(result) => return result,
-    };
-    *out_released = block_on_worker(async move {
-        identity_wallet
-            .release_provisioned_identity_slot(identity_index)
-            .await
-    });
-    PlatformWalletFFIResult::ok()
+    catch_key_query_panic("platform_wallet_release_provisioned_identity_slot", || {
+        check_ptr!(out_released);
+        *out_released = false;
+        let (_, identity_wallet) = match identity_wallet_of(wallet_handle) {
+            Ok(found) => found,
+            Err(result) => return result,
+        };
+        *out_released = identity_wallet.release_provisioned_identity_slot(identity_index);
+        PlatformWalletFFIResult::ok()
+    })
 }
 
 /// Releases what [`platform_wallet_provision_new_identity`] or

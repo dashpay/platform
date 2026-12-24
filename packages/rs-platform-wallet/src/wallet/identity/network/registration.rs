@@ -145,7 +145,7 @@ impl IdentityWallet {
                 settings,
             )
             .await;
-        self.settle_identity_slot(identity_index, &registered).await;
+        self.settle_identity_slot(identity_index, &registered);
         registered
     }
 
@@ -164,10 +164,15 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
+        // Refused before the funding is resolved: for a new lock nothing was built or sent
+        // (`NotSent`, which also ends a provisioning's hold on the slot); a resumed lock keeps
+        // its conservative class.
         if keys_map.is_empty() {
-            return Err(PlatformWalletError::InvalidIdentityData(
-                "keys_map must contain at least one identity public key".to_string(),
-            ));
+            return Err(
+                funding.refused_before_funding(PlatformWalletError::InvalidIdentityData(
+                    "keys_map must contain at least one identity public key".to_string(),
+                )),
+            );
         }
         {
             use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -176,15 +181,19 @@ impl IdentityWallet {
                     if k.security_level() == SecurityLevel::MASTER
                         && k.purpose() == Purpose::AUTHENTICATION => {}
                 Some(_) => {
-                    return Err(PlatformWalletError::InvalidIdentityData(
-                        "keys_map[0] must be a MASTER-level AUTHENTICATION key \
-                         (required to sign the IdentityCreate transition)"
-                            .to_string(),
+                    return Err(funding.refused_before_funding(
+                        PlatformWalletError::InvalidIdentityData(
+                            "keys_map[0] must be a MASTER-level AUTHENTICATION key \
+                             (required to sign the IdentityCreate transition)"
+                                .to_string(),
+                        ),
                     ));
                 }
                 None => {
-                    return Err(PlatformWalletError::InvalidIdentityData(
-                        "keys_map must include key id=0 with MASTER security level".to_string(),
+                    return Err(funding.refused_before_funding(
+                        PlatformWalletError::InvalidIdentityData(
+                            "keys_map must include key id=0 with MASTER security level".to_string(),
+                        ),
                     ));
                 }
             }

@@ -8,6 +8,7 @@ use dpp::identity::Identity;
 use dpp::identity::{KeyType, Purpose, SecurityLevel};
 use dpp::prelude::Identifier;
 use dpp::version::PlatformVersion;
+use simple_signer::signer::SimpleSigner;
 use std::assert_matches;
 
 use super::*;
@@ -21,6 +22,7 @@ use crate::wallet::identity::network::master_key_lookup::test_support::{
 use crate::wallet::identity::network::new_identity_keys::new_identity_funding_minimum;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 use crate::wallet::PlatformWallet;
+use crate::IdentityFundingInputs;
 use crate::PlatformWalletManager;
 
 fn latest() -> u32 {
@@ -127,7 +129,10 @@ async fn store_identity_at(wallet: &PlatformWallet, identity_index: u32) {
     wm.info_mut(&identity.core.wallet_id)
         .identity_manager
         .record_new_identity(
-            fixtures::identity(Identifier::from([0xB2; 32]), BTreeMap::new()),
+            fixtures::identity(
+                Identifier::from([0xB0 + identity_index as u8; 32]),
+                BTreeMap::new(),
+            ),
             identity_index,
             identity.core.wallet_id,
             NewIdentityKeyOrigin::derived_at_key_id(),
@@ -136,15 +141,27 @@ async fn store_identity_at(wallet: &PlatformWallet, identity_index: u32) {
         );
 }
 
+/// Provisions a new identity and stores its keys, as a host does before registering: the slot
+/// stays held afterwards. Returns the slot.
+async fn provision(identity: &IdentityWallet, with_classical_dashpay_keys: bool) -> u32 {
+    let provisioned = identity
+        .provision_new_identity_keys(&seed(), with_classical_dashpay_keys)
+        .await
+        .unwrap();
+    identity
+        .persist_provisioned_identity_keys(provisioned, |_| Ok(()))
+        .await
+        .unwrap()
+        .identity_index
+}
+
 #[test]
-fn should_pick_the_slot_after_the_highest_used_one() {
-    assert_eq!(next_free_identity_slot([]).unwrap(), 0);
-    assert_eq!(next_free_identity_slot([0, 3, 1]).unwrap(), 4);
-    assert_eq!(
-        next_free_identity_slot([LAST_IDENTITY_INDEX - 1]).unwrap(),
-        LAST_IDENTITY_INDEX
-    );
-    let error = next_free_identity_slot([LAST_IDENTITY_INDEX]).unwrap_err();
+fn should_pick_the_lowest_slot_no_one_uses() {
+    let used = |taken: &'static [u32]| move |index: u32| taken.contains(&index);
+    assert_eq!(lowest_free_identity_slot(used(&[])).unwrap(), 0);
+    assert_eq!(lowest_free_identity_slot(used(&[0, 1, 3])).unwrap(), 2);
+    assert_eq!(lowest_free_identity_slot(used(&[1, 2])).unwrap(), 0);
+    let error = lowest_free_identity_slot(|_| true).unwrap_err();
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
 }
 
@@ -153,38 +170,25 @@ fn should_pick_the_slot_after_the_highest_used_one() {
 async fn should_give_concurrent_provisionings_different_slots() {
     let (_manager, wallet) = wallet_on_network_version(latest()).await;
     let identity = wallet.identity().clone();
-    let seed = seed();
-    let (first, second) = tokio::join!(
-        identity.provision_new_identity_keys(&seed, true),
-        identity.provision_new_identity_keys(&seed, true),
-    );
-    let mut slots = vec![
-        first.unwrap().identity_index,
-        second.unwrap().identity_index,
-    ];
+    let (first, second) = tokio::join!(provision(&identity, true), provision(&identity, true));
+    let mut slots = vec![first, second];
     slots.sort();
     assert_eq!(slots, vec![0, 1]);
-    assert_eq!(identity.held_identity_slots().await, vec![0, 1]);
+    assert_eq!(identity.held_identity_slots(), vec![0, 1]);
 }
 
-/// The slot comes after the stored identities and the registration locks not yet consumed;
-/// a consumed registration lock and a lock of another funding type hold no identity slot.
+/// The slot is the lowest that no stored identity and no unconsumed registration lock takes; a
+/// consumed registration lock and a lock of another funding type take no identity slot.
 #[tokio::test]
 async fn should_skip_stored_identities_and_unconsumed_registration_locks() {
     let (_manager, wallet) = wallet_on_network_version(latest()).await;
+    store_identity_at(&wallet, 0).await;
     store_identity_at(&wallet, 2).await;
-    let provisioned = wallet
-        .identity()
-        .provision_new_identity_keys(&seed(), false)
-        .await
-        .unwrap();
-    assert_eq!(provisioned.identity_index, 3);
-
     track_registration_lock(
         &wallet,
         11,
         AssetLockFundingType::IdentityRegistration,
-        6,
+        1,
         AssetLockStatus::RecoveredFromChain,
     )
     .await;
@@ -192,7 +196,7 @@ async fn should_skip_stored_identities_and_unconsumed_registration_locks() {
         &wallet,
         12,
         AssetLockFundingType::IdentityRegistration,
-        9,
+        3,
         AssetLockStatus::Consumed,
     )
     .await;
@@ -200,45 +204,80 @@ async fn should_skip_stored_identities_and_unconsumed_registration_locks() {
         &wallet,
         13,
         AssetLockFundingType::IdentityInvitation,
-        20,
+        4,
         AssetLockStatus::ChainLocked,
     )
     .await;
-    let provisioned = wallet
-        .identity()
+    let identity = wallet.identity();
+    assert_eq!(provision(identity, false).await, 3);
+    assert_eq!(provision(identity, false).await, 4);
+    assert_eq!(provision(identity, false).await, 5);
+}
+
+/// Slots given back while other provisionings still hold theirs are taken again, lowest first,
+/// so overlapping abandoned attempts leave no run of empty slots below the identity that is
+/// finally registered.
+#[tokio::test]
+async fn should_take_given_back_slots_again_when_attempts_overlap() {
+    let (_manager, wallet) = wallet_on_network_version(latest()).await;
+    let identity = wallet.identity();
+    assert_eq!(provision(identity, false).await, 0);
+    assert_eq!(provision(identity, false).await, 1);
+    for _ in 0..5 {
+        // The older attempt is abandoned while the newer one is still held.
+        assert!(identity.release_provisioned_identity_slot(0));
+        assert_eq!(provision(identity, false).await, 0);
+        assert!(identity.release_provisioned_identity_slot(1));
+        assert_eq!(provision(identity, false).await, 1);
+    }
+    assert_eq!(identity.held_identity_slots(), vec![0, 1]);
+}
+
+/// A provisioning whose keys are never stored (cancelled, or its result dropped) gives its slot
+/// back by itself, and a stale result never ends a later reservation of the same slot.
+#[tokio::test]
+async fn should_give_back_the_slot_of_a_result_that_is_dropped() {
+    let (_manager, wallet) = wallet_on_network_version(latest()).await;
+    let identity = wallet.identity();
+    let dropped = identity
         .provision_new_identity_keys(&seed(), false)
         .await
         .unwrap();
-    assert_eq!(provisioned.identity_index, 7);
+    assert_eq!(dropped.identity_index, 0);
+    assert_eq!(identity.held_identity_slots(), vec![0]);
+    drop(dropped);
+    assert!(identity.held_identity_slots().is_empty());
+
+    let stale = identity
+        .provision_new_identity_keys(&seed(), false)
+        .await
+        .unwrap();
+    assert_eq!(stale.identity_index, 0);
+    // The host gives the slot back, and another provisioning takes it again.
+    assert!(identity.release_provisioned_identity_slot(0));
+    assert_eq!(provision(identity, false).await, 0);
+    drop(stale);
+    assert_eq!(identity.held_identity_slots(), vec![0]);
 }
 
 /// A flow that fails with nothing sent ends the hold, so the slot is provisioned again; one that
-/// may have sent something, or holds the lock, keeps it.
+/// may have sent something, or succeeded, keeps it.
 #[tokio::test]
 async fn should_end_the_hold_only_when_the_flow_sent_nothing() {
     let (_manager, wallet) = wallet_on_network_version(latest()).await;
     let identity = wallet.identity();
-    let seed = seed();
 
-    let first = identity
-        .provision_new_identity_keys(&seed, false)
-        .await
-        .unwrap();
-    assert_eq!(first.identity_index, 0);
+    assert_eq!(provision(identity, false).await, 0);
     let not_sent: WalletResult<()> =
         Err(PlatformWalletError::InvalidParameter("refused".to_string()));
     assert_eq!(
         not_sent.as_ref().unwrap_err().payment_delivery(),
         PaymentDelivery::NotSent
     );
-    identity.settle_identity_slot(0, &not_sent).await;
-    assert!(identity.held_identity_slots().await.is_empty());
+    identity.settle_identity_slot(0, &not_sent);
+    assert!(identity.held_identity_slots().is_empty());
 
-    let again = identity
-        .provision_new_identity_keys(&seed, false)
-        .await
-        .unwrap();
-    assert_eq!(again.identity_index, 0);
+    assert_eq!(provision(identity, false).await, 0);
     let maybe_sent: WalletResult<()> = Err(PlatformWalletError::TransactionBroadcastUnconfirmed(
         "no answer".to_string(),
     ));
@@ -246,15 +285,10 @@ async fn should_end_the_hold_only_when_the_flow_sent_nothing() {
         maybe_sent.as_ref().unwrap_err().payment_delivery(),
         PaymentDelivery::MaybeSent
     );
-    identity.settle_identity_slot(0, &maybe_sent).await;
-    identity.settle_identity_slot(0, &Ok(())).await;
-    assert_eq!(identity.held_identity_slots().await, vec![0]);
-
-    let next = identity
-        .provision_new_identity_keys(&seed, false)
-        .await
-        .unwrap();
-    assert_eq!(next.identity_index, 1);
+    identity.settle_identity_slot(0, &maybe_sent);
+    identity.settle_identity_slot(0, &Ok(()));
+    assert_eq!(identity.held_identity_slots(), vec![0]);
+    assert_eq!(provision(identity, false).await, 1);
 }
 
 /// Where the network has the key exchange contract, no classical DashPay pair is added even when
@@ -288,17 +322,16 @@ async fn should_add_the_classical_dashpay_pair_where_the_network_takes_it() {
     let version = before_key_exchanges();
     let (_manager, wallet) = wallet_on_network_version(version).await;
     let identity = wallet.identity();
-    let seed = seed();
 
     let without = identity
-        .provision_new_identity_keys(&seed, false)
+        .provision_new_identity_keys(&seed(), false)
         .await
         .unwrap();
     assert!(!without.includes_classical_dashpay_keys);
     let own_count = without.keys.keys.len();
 
     let with = identity
-        .provision_new_identity_keys(&seed, true)
+        .provision_new_identity_keys(&seed(), true)
         .await
         .unwrap();
     assert_eq!(with.identity_index, 1);
@@ -313,13 +346,17 @@ async fn should_add_the_classical_dashpay_pair_where_the_network_takes_it() {
         .enumerate()
     {
         let key = &with.keys.keys[own_count + offset];
-        assert_eq!(key.key.id(), (own_count + offset) as u32);
+        let key_id = (own_count + offset) as u32;
+        assert_eq!(key.key.id(), key_id);
         assert_eq!(key.key.purpose(), purpose);
         assert_eq!(key.key.security_level(), SecurityLevel::MEDIUM);
         assert_eq!(key.key.key_type(), KeyType::ECDSA_SECP256K1);
         assert_eq!(key.key.contract_bounds(), Some(&bounds));
-        // Derived at the provisioned slot, as a host derives a key there.
-        assert!(key.derivation_path.to_string().contains("/1'/"));
+        // DIP-9's ECDSA identity path on testnet, at the provisioned slot and the key's id.
+        assert_eq!(
+            key.derivation_path.to_string(),
+            format!("m/9'/1'/5'/0'/0'/{}'/{key_id}'", with.identity_index)
+        );
     }
     assert_eq!(
         with.keys.funding_minimum_credits,
@@ -334,10 +371,9 @@ async fn should_add_the_classical_dashpay_pair_where_the_network_takes_it() {
 async fn should_hand_the_keys_to_the_store_and_end_the_hold_when_it_refuses() {
     let (_manager, wallet) = wallet_on_network_version(latest()).await;
     let identity = wallet.identity();
-    let seed = seed();
 
     let provisioned = identity
-        .provision_new_identity_keys(&seed, true)
+        .provision_new_identity_keys(&seed(), true)
         .await
         .unwrap();
     let count = provisioned.keys.keys.len();
@@ -360,10 +396,10 @@ async fn should_hand_the_keys_to_the_store_and_end_the_hold_when_it_refuses() {
             .collect::<Vec<_>>(),
         stored
     );
-    assert_eq!(identity.held_identity_slots().await, vec![0]);
+    assert_eq!(identity.held_identity_slots(), vec![0]);
 
     let provisioned = identity
-        .provision_new_identity_keys(&seed, true)
+        .provision_new_identity_keys(&seed(), true)
         .await
         .unwrap();
     assert_eq!(provisioned.identity_index, 1);
@@ -374,22 +410,22 @@ async fn should_hand_the_keys_to_the_store_and_end_the_hold_when_it_refuses() {
         .await
         .unwrap_err();
     assert_matches!(error, PlatformWalletError::Persistence(_));
-    assert_eq!(identity.held_identity_slots().await, vec![0]);
+    assert_eq!(identity.held_identity_slots(), vec![0]);
 }
 
-/// Keys another wallet provisioned are refused before any is stored, and a seed of another
-/// wallet is refused before any slot is held.
+/// Keys another wallet provisioned are refused before any is stored, and that wallet's hold
+/// ends; a seed of another wallet is refused before any slot is held.
 #[tokio::test]
 async fn should_refuse_another_wallets_keys_and_seed() {
     let (_manager, wallet) = wallet_on_network_version(latest()).await;
     let (_other_manager, other) = wallet_on_network_version(latest()).await;
-    let seed = seed();
 
     let provisioned = other
         .identity()
-        .provision_new_identity_keys(&seed, false)
+        .provision_new_identity_keys(&seed(), false)
         .await
         .unwrap();
+    assert_eq!(other.identity().held_identity_slots(), vec![0]);
     let mut calls = 0;
     let error = wallet
         .identity()
@@ -405,6 +441,7 @@ async fn should_refuse_another_wallets_keys_and_seed() {
     );
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert_eq!(calls, 0);
+    assert!(other.identity().held_identity_slots().is_empty());
 
     let error = wallet
         .identity()
@@ -416,7 +453,7 @@ async fn should_refuse_another_wallets_keys_and_seed() {
         PlatformWalletError::SeedMismatch { .. }
     );
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
-    assert!(wallet.identity().held_identity_slots().await.is_empty());
+    assert!(wallet.identity().held_identity_slots().is_empty());
 }
 
 /// A slot an identity is already registered at on Platform (another device of the seed, or an
@@ -426,12 +463,8 @@ async fn should_skip_a_slot_an_identity_is_registered_at_on_platform() {
     let registered = post_quantum_identity(&seed(), dashcore::Network::Testnet, 0, 0xC1);
     let (_manager, wallet) = wallet_on_network_holding(latest(), &[(0, registered)]).await;
     let identity = wallet.identity();
-    let provisioned = identity
-        .provision_new_identity_keys(&seed(), false)
-        .await
-        .unwrap();
-    assert_eq!(provisioned.identity_index, 1);
-    assert_eq!(identity.held_identity_slots().await, vec![0, 1]);
+    assert_eq!(provision(identity, false).await, 1);
+    assert_eq!(identity.held_identity_slots(), vec![0, 1]);
 }
 
 /// A slot Platform could not be asked about is not provisioned, and its hold ends.
@@ -453,7 +486,7 @@ async fn should_refuse_a_slot_platform_could_not_be_asked_about() {
         .unwrap_err();
     assert_matches!(error.dispatched_source(), PlatformWalletError::Sdk(_));
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
-    assert!(wallet.identity().held_identity_slots().await.is_empty());
+    assert!(wallet.identity().held_identity_slots().is_empty());
 }
 
 /// A host that provisioned a slot and registers nothing there gives it back, and the next
@@ -462,16 +495,68 @@ async fn should_refuse_a_slot_platform_could_not_be_asked_about() {
 async fn should_give_a_provisioned_slot_back_to_the_next_provisioning() {
     let (_manager, wallet) = wallet_on_network_version(latest()).await;
     let identity = wallet.identity();
-    let first = identity
+    assert_eq!(provision(identity, false).await, 0);
+    assert!(identity.release_provisioned_identity_slot(0));
+    assert!(!identity.release_provisioned_identity_slot(0));
+    assert_eq!(provision(identity, false).await, 0);
+}
+
+/// An invitation link that does not parse is refused before anything is looked up or sent, and
+/// the claim gives the slot back.
+#[tokio::test]
+async fn should_give_back_the_slot_of_a_claim_whose_link_does_not_parse() {
+    let (_manager, wallet) = wallet_on_network_version(latest()).await;
+    let identity = wallet.identity();
+    assert_eq!(provision(identity, true).await, 0);
+    let error = identity
+        .claim_invitation_link(
+            "https://not-an-invite",
+            0,
+            BTreeMap::new(),
+            &SimpleSigner::default(),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(identity.held_identity_slots().is_empty());
+}
+
+/// An address-funded registration whose automatic input selection finds nothing to spend is
+/// refused before anything is sent, and gives the slot back.
+#[tokio::test]
+async fn should_give_back_the_slot_when_automatic_address_funding_finds_no_inputs() {
+    let (_manager, wallet) = wallet_on_network_version(latest()).await;
+    let identity = wallet.identity();
+    let provisioned = identity
         .provision_new_identity_keys(&seed(), false)
         .await
         .unwrap();
-    assert_eq!(first.identity_index, 0);
-    assert!(identity.release_provisioned_identity_slot(0).await);
-    assert!(!identity.release_provisioned_identity_slot(0).await);
-    let again = identity
-        .provision_new_identity_keys(&seed(), false)
+    let provisioned = identity
+        .persist_provisioned_identity_keys(provisioned, |_| Ok(()))
         .await
         .unwrap();
-    assert_eq!(again.identity_index, 0);
+    let keys: BTreeMap<u32, dpp::identity::IdentityPublicKey> = provisioned
+        .keys
+        .into_iter()
+        .map(|key| (key.key.id(), key.key))
+        .collect();
+    let placeholder = fixtures::identity(Identifier::default(), keys);
+    let error = wallet
+        .register_from_addresses(
+            &placeholder,
+            IdentityFundingInputs::Auto {
+                account_index: 0,
+                amount: 1_000_000,
+            },
+            None,
+            provisioned.identity_index,
+            &SimpleSigner::default(),
+            &SimpleSigner::default(),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(identity.held_identity_slots().is_empty());
 }

@@ -70,7 +70,16 @@ impl PlatformWallet {
                 )
                 .await;
         };
-        let p2pqkh = self.platform().p2pqkh_signer(&seed).await?;
+        let p2pqkh = match self.platform().p2pqkh_signer(&seed).await {
+            Ok(p2pqkh) => p2pqkh,
+            Err(error) => {
+                let refused = Err(error);
+                // Nothing was sent: the slot a provisioning holds is given back.
+                self.identity()
+                    .settle_identity_slot(identity_index, &refused);
+                return refused;
+            }
+        };
         // The signer holds its own copy, wiped when it is dropped.
         drop(seed);
         let signer = WithP2pqkhSigner {
