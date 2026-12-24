@@ -260,6 +260,57 @@ fn feature_off_serde_omits_inert_shielded_slot() {
         .contains_key("shielded"));
 }
 
+/// A row serialized before Platform-address recipients were recorded
+/// still reads, with none, and recorded recipients survive the round
+/// trip.
+#[cfg(feature = "serde")]
+#[test]
+fn should_read_an_asset_lock_row_without_platform_address_recipients() {
+    use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+
+    let mut entry = AssetLockEntry {
+        minimum_recipient_credits: None,
+        operation_id: None,
+        shielded_recipient: None,
+        identity_recipient: None,
+        platform_address_recipients: Some(
+            PlatformAddressRecipients::new(
+                [(dpp::address_funds::PlatformAddress::P2pkh([0x5a; 20]), None)].into(),
+            )
+            .unwrap(),
+        ),
+        out_point: OutPoint {
+            txid: Txid::from_byte_array([0x62; 32]),
+            vout: 0,
+        },
+        transaction: Transaction {
+            version: 3,
+            lock_time: 0,
+            input: vec![],
+            output: vec![],
+            special_transaction_payload: None,
+        },
+        account_index: 0,
+        funding_type: AssetLockFundingType::AssetLockAddressTopUp,
+        identity_index: 0,
+        amount_duffs: 1,
+        status: AssetLockStatus::Broadcast,
+        proof: None,
+    };
+    let json = serde_json::to_value(&entry).expect("row serializes");
+    let restored: AssetLockEntry = serde_json::from_value(json.clone()).expect("row reads");
+    assert_eq!(restored, entry);
+
+    let mut legacy = json;
+    legacy
+        .as_object_mut()
+        .expect("row is an object")
+        .remove("platform_address_recipients");
+    let restored: AssetLockEntry = serde_json::from_value(legacy).expect("legacy row reads");
+    entry.platform_address_recipients = None;
+    assert_eq!(restored, entry);
+}
+
 #[test]
 fn asset_lock_merge_never_regresses_consumed() {
     use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -273,6 +324,7 @@ fn asset_lock_merge_never_regresses_consumed() {
         shielded_recipient: None,
         identity_recipient: None,
         minimum_recipient_credits: None,
+        platform_address_recipients: None,
         out_point: outpoint,
         transaction: fixtures::transaction(3, vec![], vec![]),
         account_index: 0,
@@ -383,6 +435,35 @@ fn asset_lock_merge_never_regresses_consumed() {
         .get_mut(&outpoint)
         .unwrap()
         .identity_recipient = Some(Identifier::from([0x74u8; 32]));
+    let expected = recorded.clone();
+    recorded.merge(redirected);
+    assert_eq!(recorded.asset_locks, expected.asset_locks);
+
+    // The recorded Platform-address recipients of an external funding
+    // follow the same rule.
+    let recipients = |hash: u8| {
+        PlatformAddressRecipients::new(
+            [(dpp::address_funds::PlatformAddress::P2pkh([hash; 20]), None)].into(),
+        )
+        .unwrap()
+    };
+    let mut recorded = cs_with(AssetLockStatus::Broadcast);
+    recorded
+        .asset_locks
+        .get_mut(&outpoint)
+        .unwrap()
+        .platform_address_recipients = Some(recipients(0x75));
+    recorded.merge(cs_with(AssetLockStatus::RecoveredFromChain));
+    assert_eq!(
+        recorded.asset_locks[&outpoint].platform_address_recipients,
+        Some(recipients(0x75))
+    );
+    let mut redirected = cs_with(AssetLockStatus::ChainLocked);
+    redirected
+        .asset_locks
+        .get_mut(&outpoint)
+        .unwrap()
+        .platform_address_recipients = Some(recipients(0x76));
     let expected = recorded.clone();
     recorded.merge(redirected);
     assert_eq!(recorded.asset_locks, expected.asset_locks);
@@ -923,6 +1004,7 @@ fn test_take_non_empty_changeset() {
                         shielded_recipient: None,
                         identity_recipient: None,
                         minimum_recipient_credits: None,
+                        platform_address_recipients: None,
                         out_point: OutPoint::default(),
                         transaction: fixtures::transaction(3, vec![], vec![]),
                         account_index: 0,

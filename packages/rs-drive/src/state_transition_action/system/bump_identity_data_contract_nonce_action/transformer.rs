@@ -387,6 +387,7 @@ mod tests {
             contract_gas_fees_paid_by: GasFeesPaidBy::default(),
             declared_action_fee: None,
             shielded_token_payment: None,
+            external_token_payment: None,
         });
         let action = BumpIdentityDataContractNonceAction::from_document_base_transition_action(
             base_action,
@@ -411,6 +412,7 @@ mod tests {
             contract_gas_fees_paid_by: GasFeesPaidBy::default(),
             declared_action_fee: None,
             shielded_token_payment: None,
+            external_token_payment: None,
         });
         let action =
             BumpIdentityDataContractNonceAction::from_borrowed_document_base_transition_action(

@@ -641,3 +641,24 @@ fn should_pair_advanced_structure_v1_with_the_transformer_that_resolves_membersh
         );
     }
 }
+
+/// Advanced structure v3 also judges a group-bound key from the memberships of a token's
+/// contract, which only transformer generation 3 resolves.
+#[test]
+fn should_pair_advanced_structure_v3_with_the_transformer_that_resolves_the_tokens_memberships() {
+    for version in PLATFORM_VERSIONS {
+        let batch = &version
+            .drive_abci
+            .validation_and_processing
+            .state_transitions
+            .batch_state_transition;
+        assert_eq!(
+            batch.advanced_structure >= 3,
+            batch.transform_into_action >= 3,
+            "protocol version {}: advanced structure {} with transform_into_action {}",
+            version.protocol_version,
+            batch.advanced_structure,
+            batch.transform_into_action
+        );
+    }
+}

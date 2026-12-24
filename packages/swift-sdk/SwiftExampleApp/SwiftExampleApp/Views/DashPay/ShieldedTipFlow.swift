@@ -32,9 +32,10 @@ enum ShieldedTipSendOutcome: Equatable {
     /// Not sent because the name of the contact the tip started from now
     /// belongs to another identity (code 86). The message is the wallet's.
     case recipientMismatch(String)
-    /// Not sent (code 7, a recipient that changed since the review, a memo
-    /// the wallet refused, and every other error). The message is the
-    /// wallet's.
+    /// Not sent (code 7, a name that does not exist (95), no valid shielded
+    /// address published for it (96), a recipient that changed since the
+    /// review (97), a memo the wallet refused, and every other error). The
+    /// message is the wallet's.
     case notSent(String)
 
     /// The outcome of a send that threw `error`.

@@ -206,6 +206,11 @@ impl PlatformWalletError {
             | Self::PendingOperationNotAbandoned { .. }
             | Self::PlatformShieldCapacityExceeded { .. }
             | Self::ShieldedTipRecipientMismatch { .. }
+            // The same tip meets the same refusal until the name, its profile
+            // or the reviewed recipient changes.
+            | Self::ShieldedTipNameNotFound { .. }
+            | Self::ShieldedTipNoShieldedAddress { .. }
+            | Self::ShieldedTipRecipientChanged
             | Self::ShieldedSyncFailed(_)
             | Self::ShieldedTreeUpdateFailed(_)
             | Self::ShieldedKeyDerivation(_)

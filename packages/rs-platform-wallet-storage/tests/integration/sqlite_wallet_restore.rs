@@ -276,6 +276,7 @@ async fn should_restore_a_drain_minimum_after_reopening_sqlite() {
     let out_point = OutPoint::new(transaction.txid(), 0);
     for minimum in [Some(55_972_000), None, Some(1)] {
         let entry = AssetLockEntry {
+            platform_address_recipients: None,
             out_point,
             transaction: transaction.clone(),
             account_index: 0,

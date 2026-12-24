@@ -32,6 +32,7 @@ use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundin
 use crate::wallet::asset_lock::tracked::AssetLockStatus;
 
 use crate::changeset::merge::Merge;
+use crate::changeset::platform_address_recipients::PlatformAddressRecipients;
 use crate::wallet::identity::state::managed_identity::{
     BlockTime, DpnsNameInfo, IdentityStatus, ManagedIdentity,
 };
@@ -1143,18 +1144,22 @@ pub type ShieldedRecipientRaw = [u8; SHIELDED_RECIPIENT_SIZE];
 /// before the lock is dispatched so a resume pays it rather than whatever the
 /// resuming call names.
 ///
-/// Only two funding types record one. A shielded funding (Type 18) records its
+/// Three funding types record one. A shielded funding (Type 18) records its
 /// Orchard address. An unbound identity top-up (`IdentityTopUpNotBound`)
 /// records its identity: its credit output is the next address of the wallet's
 /// unbound top-up account, so nothing on chain names the identity. A bound
 /// top-up names its identity by the account's registration index and records
-/// nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// nothing. A Platform-address funding (`AssetLockAddressTopUp`) records its
+/// recipient map when it pays someone else (`fund_from_asset_lock_external`);
+/// one that funds only the wallet's own addresses records nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssetLockRecipient {
     /// The raw Orchard address a shielded funding pays.
     Shielded(ShieldedRecipientRaw),
     /// The identity an identity top-up pays.
     Identity(Identifier),
+    /// The Platform addresses an external Platform-address funding pays.
+    PlatformAddresses(PlatformAddressRecipients),
 }
 
 /// A single asset lock entry in the changeset.
@@ -1207,6 +1212,18 @@ pub struct AssetLockEntry {
     /// Minimum payout confirmed when building a wallet drain. Absent for legacy and other locks.
     #[cfg_attr(feature = "serde", serde(default))]
     pub minimum_recipient_credits: Option<u64>,
+    /// The Platform addresses an external Platform-address funding
+    /// (`AssetLockAddressTopUp` built by `fund_from_asset_lock_external`) was
+    /// built to pay; `None` for every other funding, for an owned
+    /// Platform-address funding and for legacy rows. Like `operation_id`,
+    /// immutable once recorded.
+    ///
+    /// `serde(default)` reads a self-describing entry written before this
+    /// field (JSON) as `None`. A positional one (bincode) does not decode: a
+    /// backend that stored `AssetLockEntry` that way decodes its legacy shape
+    /// and sets this field to `None`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub platform_address_recipients: Option<PlatformAddressRecipients>,
 }
 
 impl AssetLockEntry {
@@ -1222,6 +1239,7 @@ impl AssetLockEntry {
         previous_shielded_recipient: Option<ShieldedRecipientRaw>,
         previous_identity_recipient: Option<Identifier>,
         previous_minimum_recipient_credits: Option<u64>,
+        previous_platform_address_recipients: Option<&PlatformAddressRecipients>,
     ) -> bool {
         if let Some(previous_id) = previous_operation_id {
             if self
@@ -1257,6 +1275,17 @@ impl AssetLockEntry {
         self.minimum_recipient_credits = self
             .minimum_recipient_credits
             .max(previous_minimum_recipient_credits);
+        if let Some(previous_recipients) = previous_platform_address_recipients {
+            if self
+                .platform_address_recipients
+                .as_ref()
+                .is_some_and(|incoming| incoming != previous_recipients)
+            {
+                tracing::warn!(out_point = %self.out_point, "Ignoring asset-lock snapshot with conflicting Platform-address recipients");
+                return false;
+            }
+            self.platform_address_recipients = Some(previous_recipients.clone());
+        }
         true
     }
 }
@@ -1270,6 +1299,7 @@ impl Merge for AssetLockChangeSet {
                     existing.shielded_recipient,
                     existing.identity_recipient,
                     existing.minimum_recipient_credits,
+                    existing.platform_address_recipients.as_ref(),
                 ) {
                     continue;
                 }
@@ -1280,6 +1310,7 @@ impl Merge for AssetLockChangeSet {
                     existing.shielded_recipient = entry.shielded_recipient;
                     existing.identity_recipient = entry.identity_recipient;
                     existing.minimum_recipient_credits = entry.minimum_recipient_credits;
+                    existing.platform_address_recipients = entry.platform_address_recipients;
                     continue;
                 }
             }

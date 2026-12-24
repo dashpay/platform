@@ -699,9 +699,23 @@ recipient:
   refusal came from a different tip being sent, and this one can be tried when
   that one has ended.
 
-`reviewShieldedTip`'s `unresolved` is not part of that rule. `true` means a
-saved payment to the recipient may still execute. `false` does not mean an
-earlier payment failed, and it does not cover a tip that is still being sent.
+Four more wallet codes refuse a tip with `notSent` and are not retried as they
+are:
+
+- 86 (`shieldedTipRecipientMismatch`): the `contactIdentityId` was given and
+  the name now belongs to another identity.
+- 95 (`shieldedTipNameNotFound`): the name does not exist.
+- 96 (`shieldedTipNoShieldedAddress`): no valid shielded address is published
+  for the name: its identity has no DashPay profile, or the profile has none.
+- 97 (`shieldedTipRecipientChanged`): the name now resolves to another identity
+  or address than `expectedRecipient`. Review and confirm again.
+
+`reviewShieldedTip` rejects with the first three, `sendShieldedTip` with all
+four.
+
+`reviewShieldedTip`'s `unresolved` is not part of the rule for code 85. `true`
+means a saved payment to the recipient may still execute. `false` does not mean
+an earlier payment failed, and it does not cover a tip that is still being sent.
 
 A batch (`executeBatch`) whose `batchMayStillExecute` is `true` must never
 be signed again, its items neither together nor one by one, until

@@ -36,6 +36,7 @@ use dpp::document::{Document, DocumentV0};
 use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::fee::epoch::GENESIS_EPOCH_INDEX;
 use dpp::fee::fee_result::FeeResult;
+use dpp::fee::Credits;
 use dpp::identifier::Identifier;
 use dpp::identity::PartialIdentity;
 use dpp::identity::{
@@ -83,6 +84,50 @@ thread_local! {
     pub(super) static FAIL_REFUSAL: Cell<bool> = const { Cell::new(false) };
     pub(super) static REPORT_POISON: Cell<bool> = const { Cell::new(false) };
     pub(super) static FAIL_INNER_REWIND: Cell<bool> = const { Cell::new(false) };
+    /// Extra raw processing measured on the next applied batch member.
+    static BATCH_ITEM_PROCESSING_OVERRUN: Cell<Option<Credits>> = const { Cell::new(None) };
+}
+
+/// Scope the extra processing to the next applied member, even if the trial unwinds.
+pub(crate) fn with_batch_item_processing_overrun<T>(
+    processing: Credits,
+    execute: impl FnOnce() -> T,
+) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            BATCH_ITEM_PROCESSING_OVERRUN.set(None);
+        }
+    }
+    assert!(
+        BATCH_ITEM_PROCESSING_OVERRUN.get().is_none(),
+        "nested batch overrun"
+    );
+    let _reset = Reset;
+    BATCH_ITEM_PROCESSING_OVERRUN.set(Some(processing));
+    let result = execute();
+    assert!(
+        BATCH_ITEM_PROCESSING_OVERRUN.get().is_none(),
+        "expected an applied batch item"
+    );
+    result
+}
+
+pub(crate) fn take_batch_item_processing_overrun() -> Credits {
+    BATCH_ITEM_PROCESSING_OVERRUN.take().unwrap_or_default()
+}
+
+#[test]
+fn should_disarm_a_process_batch_overrun_after_an_early_exit() {
+    for unwind in [false, true] {
+        let result = std::panic::catch_unwind(|| {
+            with_batch_item_processing_overrun(42, || {
+                assert!(!unwind, "exit before applying the item");
+            });
+        });
+        assert!(result.is_err());
+        assert_eq!(take_batch_item_processing_overrun(), 0);
+    }
 }
 
 pub(crate) fn version() -> PlatformVersion {
@@ -827,56 +872,43 @@ async fn should_execute_a_split_form_batch_identically_with_and_without_its_witn
         let split = RawStateTransition::split(&signed, None, &v).unwrap();
         let witnesses = [split.witness.unwrap()];
         let mut control = None;
-        let mut legacy = v.clone();
-        legacy
-            .drive_abci
-            .methods
-            .state_transition_processing
-            .process_raw_state_transitions = 0;
-        for version in [&legacy, &v] {
-            for phase in [
-                BatchPhase::PrepareProposal(&witnesses),
-                BatchPhase::ProcessProposal(&witnesses),
-                BatchPhase::FinalizeBlock(&witnesses),
-                BatchPhase::FinalizeBlock(&[]),
-                BatchPhase::ProcessProposalWithoutWitnesses,
-            ] {
-                let tx = f.platform.drive.grove.start_transaction();
-                let results = f
-                    .run(
-                        std::slice::from_ref(&split.transaction),
-                        &tx,
-                        phase,
-                        version,
-                    )
-                    .unwrap();
-                assert!(
-                    matches!(results.as_slice(), [Outcome::PaidConsensusError { item_index: Some(i), .. }] if *i as usize == index),
-                    "{results:?}"
-                );
-                let Outcome::PaidConsensusError { actual_fees, .. } = &results[0] else {
-                    panic!("expected paid refusal")
-                };
-                assert_eq!(
-                    actual_fees.archive_fee,
-                    archive_fee(
-                        ArchiveBytes {
-                            tx_bytes: split.transaction.len() as u64,
-                            declared_witness_bytes: 66,
-                        },
-                        version
-                    )
-                    .unwrap()
-                );
-                assert_eq!(f.received(&tx), 0);
-                assert_eq!(f.nonce(f.contract, &tx), 2);
-                assert_eq!(REWINDS.get(), u16::from(index > 0));
-                let outcome = (f.root(&tx), abci(results[0].clone()), results);
-                if let Some(expected) = &control {
-                    assert_eq!(expected, &outcome);
-                }
-                control = Some(outcome);
+        for phase in [
+            BatchPhase::PrepareProposal(&witnesses),
+            BatchPhase::ProcessProposal(&witnesses),
+            BatchPhase::FinalizeBlock(&witnesses),
+            BatchPhase::FinalizeBlock(&[]),
+            BatchPhase::ProcessProposalWithoutWitnesses,
+        ] {
+            let tx = f.platform.drive.grove.start_transaction();
+            let results = f
+                .run(std::slice::from_ref(&split.transaction), &tx, phase, &v)
+                .unwrap();
+            assert!(
+                matches!(results.as_slice(), [Outcome::PaidConsensusError { item_index: Some(i), .. }] if *i as usize == index),
+                "{results:?}"
+            );
+            let Outcome::PaidConsensusError { actual_fees, .. } = &results[0] else {
+                panic!("expected paid refusal")
+            };
+            assert_eq!(
+                actual_fees.archive_fee,
+                archive_fee(
+                    ArchiveBytes {
+                        tx_bytes: split.transaction.len() as u64,
+                        declared_witness_bytes: 66,
+                    },
+                    &v
+                )
+                .unwrap()
+            );
+            assert_eq!(f.received(&tx), 0);
+            assert_eq!(f.nonce(f.contract, &tx), 2);
+            assert_eq!(REWINDS.get(), u16::from(index > 0));
+            let outcome = (f.root(&tx), abci(results[0].clone()), results);
+            if let Some(expected) = &control {
+                assert_eq!(expected, &outcome);
             }
+            control = Some(outcome);
         }
     }
 }

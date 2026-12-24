@@ -83,6 +83,16 @@ class IdentitiesMarshalTest {
     }
 
     @Test
+    fun shouldReadAnAbsentListOfKeyIdsAsNoneAndRefuseABadOne() {
+        fun ids(vararg fields: Any?) = IdentityArgs(JavaOnlyMap.of(*fields), "args").optCounts("externalKeyIds")
+        assertEquals(emptyList<Int>(), ids())
+        assertEquals(emptyList<Int>(), ids("externalKeyIds", null))
+        assertEquals(listOf(4, 5), ids("externalKeyIds", JavaOnlyArray.of(4.0, 5.0)))
+        refused("args.externalKeyIds must be an array") { ids("externalKeyIds", "4") }
+        refused("args.externalKeyIds[0] must be a number") { ids("externalKeyIds", JavaOnlyArray.of("4")) }
+    }
+
+    @Test
     fun shouldRefuseBadKeyFieldsByName() {
         refused("k.keyType is not a key type the Kotlin SDK knows") {
             IdentitiesMarshal.identityKey(IdentityArgs(keyMap().apply { putDouble("keyType", 99.0) }, "k"))

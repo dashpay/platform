@@ -91,6 +91,12 @@ pub struct DocumentBaseTransitionActionV0 {
     /// every document a protocol version below the one admitting token pools accepts, and the
     /// token cost path falls through to the balance-paid operations when it is.
     pub shielded_token_payment: Option<Box<DocumentShieldedTokenPayment>>,
+    /// The token `token_cost` is paid in, as the contract issuing it and its position there,
+    /// when the owner's token balance pays it in another contract's token
+    /// (`TokenPaymentInfo::external_token_payment`). `None` for a cost in a token of the
+    /// document's own contract, one paid out of the token's shielded pool, and no cost. Read
+    /// from protocol version 16. Boxed like the fields above.
+    pub external_token_payment: Option<Box<(Identifier, TokenContractPosition)>>,
 }
 
 /// document base transition action accessors v0
@@ -132,6 +138,9 @@ pub trait DocumentBaseTransitionActionAccessorsV0 {
     fn declared_action_fee_with_agreement(&self) -> Option<DeclaredDocumentActionFee>;
     /// The shielded payment of the token cost, when the cost is paid out of the token's pool
     fn shielded_token_payment(&self) -> Option<&DocumentShieldedTokenPayment>;
+    /// The token of another contract the owner's token balance pays the token cost in, as the
+    /// contract issuing it and its position there
+    fn external_token_payment(&self) -> Option<(Identifier, TokenContractPosition)>;
     /// Whether the transition agrees to a discounted moderators part on a document type an
     /// elected contract moderates: the only place a discount may come from, the share of the
     /// contract's seated moderation charter. The batch transformer reads that share for every

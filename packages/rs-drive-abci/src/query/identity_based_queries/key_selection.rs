@@ -103,8 +103,13 @@ impl<C> Platform<C> {
                 platform_version,
             )?;
             Ok(IdentityWithKeysAnswer::Proof(
-                self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)
-                    .map(|(_, proof)| proof)?,
+                self.response_proof(
+                    platform_state,
+                    proof,
+                    GroveDBToUse::Current,
+                    platform_version,
+                )
+                .map(|(_, proof)| proof)?,
             ))
         } else {
             self.drive
