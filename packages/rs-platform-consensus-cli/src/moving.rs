@@ -42,7 +42,7 @@ pub enum MoveCommand {
         #[arg(long, value_parser = block_hash, requires = "round")]
         last_block: Option<BlockHash>,
         /// The first round to sign for: one more than the last that any validator is in. All
-        /// validators that resume take the same one.
+        /// validators take the same one, also those that know what they signed.
         #[arg(long, requires = "last_block")]
         round: Option<i32>,
     },

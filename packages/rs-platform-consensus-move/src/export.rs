@@ -37,6 +37,8 @@ const BLOCK_VERSION: u64 = 14;
 const NO_PARAMS: [u8; 2] = [0x0a, 0];
 /// The first consensus version that Tenderdash 2 does not know.
 const WITNESS_VERSION: i32 = 3;
+/// The file that names the heights which Tenderdash's index of transactions lacks.
+const MISSING_INDEX: &str = "missing-index";
 /// Why the engine signs nothing any more.
 pub(crate) const MOVED: &str = "this validator went back to Tenderdash";
 
@@ -79,8 +81,8 @@ impl Display for Exported {
                     writeln!(
                         formatter,
                         "Its index of transactions lacks the new blocks. `tenderdash \
-                         reindex-event --start-height` adds them, from the height in the file \
-                         `reindex-from` on."
+                         reindex-event` adds them, with the `--start-height` and `--end-height` \
+                         in the file `{MISSING_INDEX}`. Without an end it does nothing."
                     )?;
                 }
                 write!(
@@ -254,7 +256,7 @@ pub fn export(node: &Node<'_>) -> Result<Exported, MoveError> {
     }
     if last > theirs {
         let first = theirs.max(range.map_or(0, |(first, _)| first - 1)) + 1;
-        note_missing_index(places, first)?;
+        note_missing_index(places, first, last)?;
     }
     finished.into_iter().try_for_each(Finished::publish)?;
     if places.scratch().exists() {
@@ -490,17 +492,17 @@ fn is_later_than_idle(
     Ok(true)
 }
 
-/// Notes from which height on Tenderdash's index of transactions lacks blocks. Whoever adds them
-/// deletes the note.
-fn note_missing_index(places: &Places, first: i64) -> Result<(), MoveError> {
-    let note = places.data.join("reindex-from");
+/// Notes the first and the last height that Tenderdash's index of transactions lacks. Whoever adds
+/// them deletes the note.
+fn note_missing_index(places: &Places, first: i64, last: i64) -> Result<(), MoveError> {
+    let note = places.data.join(MISSING_INDEX);
     let earlier = match fs::read_to_string(&note) {
-        Ok(earlier) => earlier.trim().parse().ok(),
+        Ok(earlier) => earlier.split(' ').next().and_then(|from| from.parse().ok()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
     };
     let first = earlier.map_or(first, |earlier: i64| earlier.min(first));
-    Ok(replace(&note, format!("{first}\n").as_bytes())?)
+    Ok(replace(&note, format!("{first} {last}\n").as_bytes())?)
 }
 
 /// Fails unless Tenderdash's log will tell everything that this validator can have signed.

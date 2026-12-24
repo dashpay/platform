@@ -134,8 +134,8 @@ pub async fn run(
     let bls: Arc<dyn SignatureScheme> = Arc::new(Bls);
     let mut router = RouterSettings {
         peers: home.peers.clone(),
+        connection: home.connection(),
         receive_memory: home.receive_memory,
-        ..RouterSettings::default()
     };
     let place = home.external.as_ref().unwrap_or(&home.listen);
     if let Some(external) = &home.external {

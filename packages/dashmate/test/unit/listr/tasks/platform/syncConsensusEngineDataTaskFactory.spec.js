@@ -80,7 +80,7 @@ describe('syncConsensusEngineDataTaskFactory', () => {
     const createOpts = docker.createContainer.firstCall.firstArg;
     expect(createOpts.Image).to.equal(EMBEDDED_CONSENSUS_DOCKER_IMAGE);
     expect(createOpts.Cmd[0]).to.include('chmod -R g+rwX /tenderdash/data');
-    expect(createOpts.Cmd[0]).to.not.include('platform-consensus-drive');
+    expect(createOpts.Cmd[0]).to.not.include('platform-consensus-drive export');
     expect(createOpts.HostConfig.Binds).to.include('dashmate_local_drive_tenderdash:/tenderdash');
     expect(container.start).to.have.been.calledOnce();
     expect(container.wait).to.have.been.calledOnce();
@@ -108,7 +108,7 @@ describe('syncConsensusEngineDataTaskFactory', () => {
     const reindexOpts = docker.createContainer.thirdCall.firstArg;
     expect(reindexOpts.Image).to.equal('dashpay/tenderdash:3');
     expect(reindexOpts.User).to.equal('');
-    expect(reindexOpts.Cmd[0]).to.include('tenderdash reindex-event');
+    expect(reindexOpts.Cmd[0]).to.include('--start-height "$first" --end-height "$last"');
     const exportOpts = docker.createContainer.secondCall.firstArg;
     expect(exportOpts.Image).to.equal(customImage);
     expect(exportOpts.Cmd[0]).to.include('/usr/bin/platform-consensus-drive export --home /tenderdash');
@@ -148,13 +148,17 @@ describe('syncConsensusEngineDataTaskFactory', () => {
     expect(syncConsensusEngineDataTask.isSyncNeeded(config)).to.be.true();
   });
 
-  it('should remember that the engine may have data before it starts', async () => {
+  it('should remember the image that has the engine when another one cannot start', async () => {
     config.set('platform.drive.tenderdash.engine', CONSENSUS_ENGINE_EMBEDDED);
+    await syncConsensusEngineDataTask(config).run();
+
+    config.set('platform.drive.abci.docker.image', 'registry.example.com/drive:plain');
     container.wait.resolves({ StatusCode: 1 });
+    container.logs.resolves(Buffer.from('this image does not have the embedded consensus engine'));
 
-    await expect(syncConsensusEngineDataTask(config).run()).to.be.rejected();
-
-    config.set('platform.drive.tenderdash.engine', CONSENSUS_ENGINE_TENDERDASH);
-    expect(syncConsensusEngineDataTask.isSyncNeeded(config)).to.be.true();
+    await expect(syncConsensusEngineDataTask(config).run())
+      .to.be.rejectedWith(/does not have the embedded consensus engine/);
+    expect(fs.readFileSync(getHostEmbeddedMarkerPath(homeDir, config), 'utf8').trim())
+      .to.equal(EMBEDDED_CONSENSUS_DOCKER_IMAGE);
   });
 });

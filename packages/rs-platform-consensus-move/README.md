@@ -28,9 +28,10 @@ network has a record, and keeps it when it stops. Somebody has to vouch for the 
 1. Make sure that nothing else signs for any of them, and that no node of the network has a block after the last one.
    One node that has it is enough for the others: they fetch it, and all is well.
 2. Ask every running node for its round, with `dump_consensus_state`. Take one more than the highest.
-3. Stop each validator that says it does not sign, and run
+3. Stop all validators, also those that do sign, and run
    `platform-consensus resume --home HOME --last-block HASH --round ROUND` with the same hash and round on all of them.
-   It refuses when the last block is another one or younger than ten minutes, and when the validator has a record.
+   Those that sign keep what they know. If they stayed in an earlier round, neither group might have enough votes to end
+   its own. It refuses when the last block is another one or younger than ten minutes.
 4. Start them again.
 
 The danger is in step 1: if a block was decided at that height and only a node that nobody asked has it, the network

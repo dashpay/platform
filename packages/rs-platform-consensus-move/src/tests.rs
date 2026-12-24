@@ -647,8 +647,6 @@ fn should_sign_again_only_when_an_operator_vouches_for_a_standstill() {
         let last_block = last_block.try_into().expect("a hash");
         home.run(|node| resume(node, &Resumption { last_block, round }, now))
     };
-    assert!(refusal(resume(9, &hash, later)).contains("goes on by itself"));
-
     let mut old = home.record().expect("a record");
     let block = platform_consensus::BlockId {
         hash: vec![4; 32],
@@ -671,7 +669,11 @@ fn should_sign_again_only_when_an_operator_vouches_for_a_standstill() {
     };
     assert_eq!((record.position, record.stopped), (position, None));
     assert_eq!(record.lock, old.lock);
-    assert!(refusal(resume(10, &hash, later)).contains("goes on by itself"));
+    // One that has a record goes to the same round, and keeps its lock.
+    resume(12, &hash, later).expect("it may sign");
+    let record = home.record().expect("a record");
+    assert_eq!((record.position.round, record.lock), (11, old.lock));
+    assert!(refusal(resume(10, &hash, later)).contains("a later round already"));
 
     fs::remove_file(home.places.record()).expect("it goes");
     resume(3, &hash, later).expect("it may sign");
@@ -736,6 +738,8 @@ fn should_add_to_what_tenderdash_has() {
     assert_eq!(content(&home, BLOCKS), whole[0]);
     assert_eq!(content(&home, STATES).len(), whole[1].len());
     assert_eq!(home.last(), last);
+    let missing = fs::read_to_string(home.places.data.join("missing-index")).expect("a note");
+    assert_eq!(missing, format!("{} {last}\n", behind + 1));
 }
 
 /// The engine can stop after the application committed a block and before it stored the state.

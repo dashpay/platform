@@ -40,7 +40,10 @@ const SHARE_DATA = [
  * @return {string}
  */
 export function buildShareScript() {
-  return SHARE_DATA.join('\n');
+  return [
+    '[ -x /usr/bin/platform-consensus-drive ] || { echo "this image does not have the embedded consensus engine"; exit 1; }',
+    ...SHARE_DATA,
+  ].join('\n');
 }
 
 /**
@@ -60,16 +63,18 @@ export function buildExportScript() {
 
 /**
  * Shell script that adds the embedded engine's blocks to Tenderdash's index of transactions. The
- * export notes where they begin, and the note stays until they are all in.
+ * export notes which they are, and the note stays until they are all in.
  *
  * @return {string}
  */
 export function buildReindexScript() {
   return [
-    'from=/tenderdash/data/reindex-from',
-    '[ -f "$from" ] || exit 0',
-    'tenderdash reindex-event --home /tenderdash --start-height "$(cat "$from")"',
-    'rm "$from"',
+    'note=/tenderdash/data/missing-index',
+    '[ -f "$note" ] || exit 0',
+    'read -r first last < "$note"',
+    // Without an end it says that it is finished and has done nothing
+    'tenderdash reindex-event --home /tenderdash --start-height "$first" --end-height "$last"',
+    'rm "$note"',
   ].join('\n');
 }
 
@@ -153,11 +158,6 @@ export default function syncConsensusEngineDataTaskFactory(docker, generateEnvs,
             ? getEmbeddedConsensusImage(config)
             : fs.readFileSync(hostMarkerPath, 'utf8').trim() || getEmbeddedConsensusImage(config);
 
-          if (embedded) {
-            fs.mkdirSync(path.dirname(hostMarkerPath), { recursive: true });
-            fs.writeFileSync(hostMarkerPath, `${image}\n`, 'utf8');
-          }
-
           const envs = generateEnvs(config);
           const volumeName = `${envs.COMPOSE_PROJECT_NAME}_drive_tenderdash`;
 
@@ -183,6 +183,12 @@ export default function syncConsensusEngineDataTaskFactory(docker, generateEnvs,
               embedded ? buildShareScript() : buildExportScript(),
               binds,
             );
+          }
+
+          if (embedded) {
+            // It names the image that can export the data, so another one does not get there.
+            fs.mkdirSync(path.dirname(hostMarkerPath), { recursive: true });
+            fs.writeFileSync(hostMarkerPath, `${image}\n`, 'utf8');
           }
 
           if (volumeExists && !embedded) {

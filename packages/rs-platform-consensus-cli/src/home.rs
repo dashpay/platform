@@ -9,7 +9,7 @@ use std::time::Duration;
 use platform_consensus::machine::Config;
 use platform_consensus_move::Places;
 use platform_consensus_node::{MempoolSettings, TrustAnchor};
-use platform_consensus_p2p::{NodeAddress, PeerSettings};
+use platform_consensus_p2p::{ConnectionSettings, NodeAddress, PeerSettings};
 use platform_consensus_rpc::{EventLogSettings, RpcSettings};
 use toml::{Table, Value};
 use tracing::warn;
@@ -70,6 +70,8 @@ pub struct Home {
     pub peers: PeerSettings,
     /// The memory for large messages that arrive, or 0 for no limit.
     pub receive_memory: usize,
+    /// The bytes of a message in one packet, for this node and its peers.
+    pub packet: usize,
     /// How long a seed keeps a peer that called.
     pub longest_visit: Option<Duration>,
     /// Where to answer RPC calls, as `host:port`, and the limits there.
@@ -330,6 +332,17 @@ fn read_rpc_settings(rpc: &Section<'_>) -> io::Result<RpcSettings> {
 }
 
 impl Home {
+    /// How connections to peers behave. A peer hangs up on a larger packet than it is set to, and
+    /// all nodes of a network are usually set alike. Every other one takes Tenderdash's default.
+    pub fn connection(&self) -> ConnectionSettings {
+        let limits = ConnectionSettings::default();
+        ConnectionSettings {
+            max_packet: limits.max_packet.min(self.packet),
+            max_received_packet: limits.max_received_packet.max(self.packet),
+            ..limits
+        }
+    }
+
     /// Reads `config/config.toml` in a node's directory.
     pub fn read(root: &Path) -> io::Result<Self> {
         let text = fs::read_to_string(root.join("config").join("config.toml"))?;
@@ -406,6 +419,10 @@ impl Home {
             external: p2p.address("external-address", "")?,
             peers,
             receive_memory: p2p.number("recv-budget-bytes", 512 << 20)?,
+            packet: p2p.number_or_zero(
+                "max-packet-msg-payload-size",
+                ConnectionSettings::default().max_packet,
+            )?,
             longest_visit: Some(visit).filter(|visit| !visit.is_zero()),
             rpc: rpc
                 .address("laddr", "tcp://127.0.0.1:26657")?
@@ -517,6 +534,21 @@ mod tests {
             password: String::new(),
         };
         assert_eq!(home.signer, core);
+    }
+
+    #[test]
+    fn should_send_no_larger_packets_than_its_network_takes() {
+        for (text, sent, received) in [
+            ("", 1400, 10_240),
+            ("[p2p]\nmax-packet-msg-payload-size = 0", 1400, 10_240),
+            ("[p2p]\nmax-packet-msg-payload-size = 1024", 1024, 10_240),
+            ("[p2p]\nmax-packet-msg-payload-size = 20480", 1400, 20_480),
+        ] {
+            let home = Home::from_text(Path::new("/"), text).expect("settings");
+            let connection = home.connection();
+            assert_eq!(connection.max_packet, sent, "{text}");
+            assert_eq!(connection.max_received_packet, received, "{text}");
+        }
     }
 
     #[test]

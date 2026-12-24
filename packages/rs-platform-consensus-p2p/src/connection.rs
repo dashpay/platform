@@ -32,7 +32,7 @@ pub struct Channel {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionSettings {
     /// The bytes of a message to send in one packet. A peer drops the connection when it gets
-    /// more than it is set to, which is no less than Tenderdash's default.
+    /// more than it is set to.
     pub max_packet: usize,
     /// The bytes of a message to accept in one packet.
     pub max_received_packet: usize,
