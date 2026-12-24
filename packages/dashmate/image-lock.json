@@ -24,11 +24,9 @@
       ]
     },
     "drive_tenderdash": {
-      "ref": "dashpay/tenderdash:2.0.0",
-      "digest": "sha256:702848f38ac47bf02dced560c747cbabf617f2e9cf7760f758996105fb961b05",
-      "stock": [
-        "dashpay/tenderdash:2.0"
-      ]
+      "ref": "dashpay/tenderdash:3.0.0-dev.1",
+      "digest": "sha256:bd421c1ed94468b9fa0713f6b3157e29c14cbdc556a3cddeca15ee85787da3d4",
+      "stock": []
     },
     "gateway": {
       "ref": "dashpay/envoy:1.39.0-impr.1",

@@ -1,3 +1,4 @@
+use super::super::pair_decode_error::pair_decode_error;
 use super::super::process_batch::{eligible, BatchRewinds};
 use super::super::StateTransitionAwareError;
 #[cfg(test)]
@@ -20,7 +21,6 @@ use crate::platform_types::state_transitions_processing_result::{
 };
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
-use dpp::consensus::basic::decode::SerializedObjectParsingError;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::fee::archive_fee::ArchiveBytes;
 use dpp::state_transition::split_form::{
@@ -32,13 +32,6 @@ use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive::grovedb::Transaction;
 use std::time::Instant;
-
-fn invalid_pair(error: ProtocolError) -> StateTransitionExecutionResult {
-    StateTransitionExecutionResult::UnpaidConsensusError(match error {
-        ProtocolError::ConsensusError(error) => *error,
-        error => SerializedObjectParsingError::new(error.to_string()).into(),
-    })
-}
 
 impl<C: CoreRPCLike> Platform<C> {
     /// Authorize in transaction order against the current block transaction.
@@ -101,7 +94,9 @@ impl<C: CoreRPCLike> Platform<C> {
             let decoded = match pair.decode(None, platform_version) {
                 Ok(decoded) => decoded,
                 Err(error) => {
-                    results.add(invalid_pair(error))?;
+                    results.add(StateTransitionExecutionResult::UnpaidConsensusError(
+                        pair_decode_error(error),
+                    ))?;
                     continue;
                 }
             };
