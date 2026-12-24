@@ -23,13 +23,15 @@ ROOT = Path(__file__).resolve().parents[2]
 FILTER = ROOT / ".github/package-filters/js-packages-no-workflows.yml"
 NODE_ONLY = "Node-only packages"
 
-# Each group's packages share one test job. Measured over October runs,
-# dashmate's tests take about 300 s, more than any other package's (its
-# integration tests need Docker, so it keeps a job of its own). The karma
-# packages are split so that neither group outlasts it: the Evo SDK group's
-# tests take about 290 s, the legacy SDK group's about 190 s, and the Node-only
-# group's about 100 s.
+# Each group's packages share one test job. Split the Karma packages so
+# neither browser group takes longer than the Docker integration tests.
 GROUPS = (
+    # DAPI starts Dash Core through dp-services-ctl, which needs the Docker
+    # socket just like Dashmate's integration tests.
+    ("Docker packages", (
+        "@dashevo/dapi",
+        "dashmate",
+    )),
     # Tests that run in Node alone: no karma browser run and no Docker.
     # tests/test_js_packages.py checks each one's scripts and dependencies.
     (NODE_ONLY, (
@@ -49,7 +51,6 @@ GROUPS = (
         "@dashevo/grpc-common",
         "@dashevo/dapi-grpc",
         "@dashevo/dash-spv",
-        "@dashevo/dapi",
         "@dashevo/platform-test-suite",
         "wasm-drive-verify",
     )),

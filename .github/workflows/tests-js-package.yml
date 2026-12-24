@@ -25,7 +25,8 @@ jobs:
       || github.event.pull_request.head.repo.full_name == github.repository
       || github.event.pull_request.head.repo.owner.login == 'thepastaclaw')
       && vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 15
+    # A full sequential lint run can take over 15 minutes on the light pool.
+    timeout-minutes: ${{ inputs.light && 30 || 15 }}
     permissions:
       id-token: write
       contents: read
