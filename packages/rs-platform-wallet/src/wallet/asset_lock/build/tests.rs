@@ -2944,19 +2944,295 @@ async fn should_not_put_back_a_recipient_row_that_cannot_be_made_durable_again()
     );
 }
 
-/// Only a drain or a lock recording whom it pays outside the wallet (an
-/// identity, Platform addresses) is removed durably on a rejection. Every
-/// other funding type keeps its best-effort removal and the retry-safe
-/// rejection, even when the removal cannot be flushed: its row, if it came
-/// back, pays the wallet's own identity or address (the lost-removal case
-/// is tracked under #6308).
+/// The locks that pay one of the wallet's own identities. Their rows record
+/// no recipient, and are made durable all the same.
+const OWN_IDENTITY_FUNDINGS: [AssetLockFundingType; 2] = [
+    AssetLockFundingType::IdentityRegistration,
+    AssetLockFundingType::IdentityTopUp,
+];
+
+async fn fund_own_identity<B: TransactionBroadcaster>(
+    manager: &AssetLockManager<B>,
+    signer: &WalletSigner,
+    funding_type: AssetLockFundingType,
+) -> WalletResult<(DerivationPath, OutPoint)> {
+    manager
+        .broadcast_funded_asset_lock_tracked(
+            AssetLockBuildAmount::Exact(1_000_000),
+            &ASSET_LOCK_FUNDING_SOURCES,
+            0,
+            funding_type,
+            0,
+            None,
+            signer,
+            None,
+            None,
+            |_| {},
+        )
+        .await
+}
+
+/// Accepts every transaction, and notes the lock rows on disk at that
+/// moment: what a crash right after the send would leave.
+struct DiskAtSendBroadcaster {
+    persistence: Arc<CapturingPersistence>,
+    rows_at_send: Mutex<Vec<(OutPoint, Vec<OutPoint>)>>,
+}
+
+#[async_trait]
+impl TransactionBroadcaster for DiskAtSendBroadcaster {
+    async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
+        let txid = transaction.txid();
+        self.rows_at_send
+            .lock()
+            .unwrap()
+            .push((OutPoint::new(txid, 0), self.persistence.rows_on_disk()));
+        Ok(txid)
+    }
+}
+
+/// A crash at the send must leave the lock's `Built` row on disk, and with it
+/// the used mark of the address its credit output pays: a resume finds the
+/// signing key only through the stored pool.
 #[tokio::test]
-async fn should_keep_a_best_effort_removal_for_a_lock_paying_no_recorded_identity() {
-    for funding_type in [
-        AssetLockFundingType::IdentityRegistration,
-        AssetLockFundingType::IdentityTopUp,
-        AssetLockFundingType::AssetLockAddressTopUp,
-    ] {
+async fn should_store_an_own_identity_lock_and_its_key_index_before_the_broadcast() {
+    for funding_type in OWN_IDENTITY_FUNDINGS {
+        for commits_inline in [false, true] {
+            let persistence = Arc::new(CapturingPersistence {
+                commits_inline,
+                ..Default::default()
+            });
+            let broadcaster = Arc::new(DiskAtSendBroadcaster {
+                persistence: Arc::clone(&persistence),
+                rows_at_send: Mutex::default(),
+            });
+            let (manager, signer) = funded_asset_lock_manager_with_persistence(
+                Arc::clone(&broadcaster),
+                Arc::clone(&persistence),
+            )
+            .await;
+
+            let (path, out_point) = fund_own_identity(&manager, &signer, funding_type)
+                .await
+                .unwrap();
+
+            assert_eq!(
+                *broadcaster.rows_at_send.lock().unwrap(),
+                [(out_point, vec![out_point])],
+                "{funding_type:?}, inline={commits_inline}: the row was on disk at the send"
+            );
+            let stored = persistence.stored.lock().unwrap();
+            let (row, pools) = stored
+                .iter()
+                .find_map(|cs| {
+                    let row = cs.asset_locks.as_ref()?.asset_locks.get(&out_point)?;
+                    Some((row, &cs.account_address_pools))
+                })
+                .unwrap();
+            assert_eq!(row.status, AssetLockStatus::Built);
+            let account = funding_account_type(funding_type, ChildIndex::ZERO);
+            assert!(
+                pools
+                    .iter()
+                    .filter(|pool| pool.account_type == account)
+                    .flat_map(|pool| &pool.addresses)
+                    .any(|address| address.path == path && address.is_used()),
+                "{funding_type:?}: the lock's key index is in the row's own write"
+            );
+        }
+    }
+}
+
+/// A row the store refuses stops the funding before the send. Nothing is
+/// tracked, the inputs are free, and the next call funds the lock.
+#[tokio::test]
+async fn should_not_send_an_own_identity_lock_whose_row_the_store_refuses() {
+    for funding_type in OWN_IDENTITY_FUNDINGS {
+        for transient in [false, true] {
+            let persistence = Arc::new(CapturingPersistence {
+                commits_inline: true,
+                fail_lock_store: std::sync::atomic::AtomicBool::new(true),
+                lock_store_failure_is_transient: std::sync::atomic::AtomicBool::new(transient),
+                ..Default::default()
+            });
+            let broadcaster = Arc::new(CountingOkBroadcaster::default());
+            let (manager, signer) = funded_asset_lock_manager_with_persistence(
+                Arc::clone(&broadcaster),
+                Arc::clone(&persistence),
+            )
+            .await;
+
+            let error = fund_own_identity(&manager, &signer, funding_type)
+                .await
+                .unwrap_err();
+
+            assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+            assert_matches!(
+                error,
+                PlatformWalletError::AssetLockAbandonedBeforeSend { reason, retryable, .. }
+                    if retryable == transient && reason.contains("its row was not made durable")
+            );
+            assert_eq!(broadcaster.calls(), 0, "{funding_type:?}: nothing was sent");
+            assert!(manager.list_tracked_locks().await.is_empty());
+            assert!(persistence.rows_on_disk().is_empty());
+
+            persistence.fail_lock_store.store(false, Ordering::SeqCst);
+            let (path, _) = fund_own_identity(&manager, &signer, funding_type)
+                .await
+                .expect("the refused build released its inputs");
+            assert_eq!(broadcaster.calls(), 1);
+            assert_eq!(
+                path.into_iter().last(),
+                Some(&ChildNumber::Normal(ChildIndex::ZERO)),
+                "{funding_type:?}: the refused build gave its funding index back"
+            );
+        }
+    }
+}
+
+/// The pool travels in the row's write, so a pool the store refuses stops the
+/// send too: a row alone could not be resumed after a restart.
+#[tokio::test]
+async fn should_not_send_a_registration_lock_whose_key_index_was_not_stored() {
+    let persistence = Arc::new(CapturingPersistence {
+        commits_inline: true,
+        fail_next_pool_store: std::sync::atomic::AtomicBool::new(true),
+        ..Default::default()
+    });
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, signer) = funded_asset_lock_manager_with_persistence(
+        Arc::clone(&broadcaster),
+        Arc::clone(&persistence),
+    )
+    .await;
+
+    let result = manager.prove_registration(1_000_000, &signer).await;
+
+    assert_matches!(
+        result,
+        Err(PlatformWalletError::AssetLockAbandonedBeforeSend { .. })
+    );
+    assert_eq!(broadcaster.calls(), 0);
+    assert!(manager.list_tracked_locks().await.is_empty());
+    assert!(persistence.stored_outpoints().is_empty());
+}
+
+/// When neither the row nor its removal is known to be on disk, a restart may
+/// still find the row and send the lock. The inputs stay reserved, so no
+/// second lock is funded from them, and the outcome is unknown.
+#[tokio::test]
+async fn should_keep_the_inputs_of_an_unsent_own_identity_lock_whose_row_may_survive() {
+    for funding_type in OWN_IDENTITY_FUNDINGS {
+        let persistence = Arc::new(CapturingPersistence {
+            commits_inline: true,
+            lock_store_fails_after_writing: true,
+            fail_remove_store: true,
+            ..Default::default()
+        });
+        let broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let (manager, signer) = funded_asset_lock_manager_with_persistence(
+            Arc::clone(&broadcaster),
+            Arc::clone(&persistence),
+        )
+        .await;
+
+        let refused = fund_own_identity(&manager, &signer, funding_type).await;
+        assert_matches!(
+            &refused,
+            Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
+                if message.contains("a restart may still resume it")
+        );
+        assert_eq!(persistence.rows_on_disk().len(), 1);
+
+        let again = fund_own_identity(&manager, &signer, funding_type).await;
+        assert_matches!(
+            again,
+            Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. })
+        );
+        assert_eq!(broadcaster.calls(), 0, "{funding_type:?}: nothing was sent");
+    }
+}
+
+/// A definite rejection leaves no row on disk, on an inline and on a buffered
+/// backend: one that came back after a restart would be sent beside the lock
+/// the user funded instead.
+#[tokio::test]
+async fn should_durably_remove_a_rejected_own_identity_lock() {
+    for funding_type in OWN_IDENTITY_FUNDINGS {
+        for commits_inline in [false, true] {
+            let persistence = Arc::new(CapturingPersistence {
+                commits_inline,
+                ..Default::default()
+            });
+            let (manager, signer) = funded_asset_lock_manager_with_persistence(
+                Arc::new(AlwaysRejectedBroadcaster),
+                Arc::clone(&persistence),
+            )
+            .await;
+
+            let result = fund_own_identity(&manager, &signer, funding_type).await;
+
+            assert_matches!(result, Err(PlatformWalletError::TransactionBroadcast(_)));
+            assert!(manager.list_tracked_locks().await.is_empty());
+            assert_eq!(persistence.removed_outpoints().len(), 1);
+            assert_eq!(
+                persistence.committed_stores.load(Ordering::SeqCst),
+                persistence.stored.lock().unwrap().len(),
+                "{funding_type:?}, inline={commits_inline}: the removal is on disk, not queued"
+            );
+            assert!(persistence.rows_on_disk().is_empty());
+        }
+    }
+}
+
+/// A rejected lock whose removal is not durable stays tracked, `Built`: the
+/// unknown outcome asks for a resume, and the resume sends that same lock.
+#[tokio::test]
+async fn should_resume_a_rejected_own_identity_lock_whose_removal_was_not_durable() {
+    for funding_type in OWN_IDENTITY_FUNDINGS {
+        // The row's flush is the first, its removal's the second.
+        let persistence = Arc::new(CapturingPersistence {
+            fail_on_flush: Some(2),
+            ..Default::default()
+        });
+        let (manager, signer) = funded_asset_lock_manager_with_persistence(
+            Arc::new(crate::test_support::RejectFirstBroadcaster::new()),
+            Arc::clone(&persistence),
+        )
+        .await;
+
+        let result = fund_own_identity(&manager, &signer, funding_type).await;
+
+        assert_matches!(
+            &result,
+            Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
+                if message.contains("the row is kept")
+        );
+        let kept = manager.list_tracked_locks().await;
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].status, AssetLockStatus::Built);
+        assert_eq!(persistence.rows_on_disk(), [kept[0].out_point]);
+
+        // The resume sends the kept lock; its proof wait then expires.
+        let _ = manager
+            .resume_asset_lock(&kept[0].out_point, Some(Duration::from_millis(50)))
+            .await;
+        let tracked = manager.list_tracked_locks().await;
+        assert_eq!(tracked.len(), 1, "{funding_type:?}: still the one lock");
+        assert_eq!(tracked[0].out_point, kept[0].out_point);
+        assert_eq!(tracked[0].status, AssetLockStatus::Broadcast);
+    }
+}
+
+/// Only a drain, a lock that funds an identity and one that records external
+/// Platform-address recipients are removed durably on a rejection. A funding
+/// of the wallet's own Platform address keeps its best-effort removal and the
+/// retry-safe rejection, even when the removal cannot be flushed: its row, if
+/// it came back, pays the wallet itself (the lost-removal case is tracked
+/// under #6308).
+#[tokio::test]
+async fn should_keep_a_best_effort_removal_for_a_lock_funding_no_identity() {
+    for funding_type in [AssetLockFundingType::AssetLockAddressTopUp] {
         for flush_fails in [false, true] {
             let persistence = Arc::new(CapturingPersistence {
                 commits_inline: false,
@@ -3365,12 +3641,11 @@ async fn should_release_a_rejected_lock_funding_index_only_under_the_build_persi
     );
 }
 
-/// A lock Core rejects before sending, whose row is then durably gone (a
-/// top-up recording its identity), hands its funding index back, in
-/// memory and in the backend. Other types' removal is only queued, so
-/// they keep the index used (see
-/// `should_keep_a_best_effort_removal_for_a_lock_paying_no_recorded_identity`): however many are rejected, the next lock that goes out
-/// signs with the first funding address, so rejections cannot use up the
+/// A lock Core rejects before sending, whose row is then durably gone (one
+/// that funds an identity), hands its funding index back, in memory and in
+/// the backend. Other types' removal is only queued, so they keep the index
+/// used (see `should_keep_a_best_effort_removal_for_a_lock_funding_no_identity`):
+/// however many are rejected, the next lock that goes out signs with the first funding address, so rejections cannot use up the
 /// pool, nor push a restarted wallet's next lock past the addresses a
 /// restore from the seed scans.
 #[tokio::test]
@@ -3379,10 +3654,14 @@ async fn should_hand_back_the_funding_index_of_a_rejected_lock() {
     use key_wallet::bip32::ChildNumber;
 
     let identity = dpp::prelude::Identifier::from([0x46; 32]);
-    for (funding_type, recipient) in [(
-        AssetLockFundingType::IdentityTopUpNotBound,
-        Some(AssetLockRecipient::Identity(identity)),
-    )] {
+    for (funding_type, recipient) in [
+        (
+            AssetLockFundingType::IdentityTopUpNotBound,
+            Some(AssetLockRecipient::Identity(identity)),
+        ),
+        (AssetLockFundingType::IdentityRegistration, None),
+        (AssetLockFundingType::IdentityTopUp, None),
+    ] {
         let persistence = Arc::new(CapturingPersistence {
             records_identity_recipients: true,
             commits_inline: true,
@@ -4579,7 +4858,7 @@ async fn invitation_gate_aborts_before_broadcast_when_flush_fails() {
 }
 
 #[tokio::test]
-async fn flush_failure_does_not_gate_non_invitation_funding() {
+async fn should_not_gate_a_platform_address_funding_on_a_failed_flush() {
     let persistence = Arc::new(CapturingPersistence {
         fail_flush: true,
         ..Default::default()
@@ -4590,7 +4869,15 @@ async fn flush_failure_does_not_gate_non_invitation_funding() {
     )
     .await;
 
-    let result = manager.prove_registration(1_000_000, &signer).await;
+    let result = manager
+        .create_funded_asset_lock_proof(
+            1_000_000,
+            0,
+            AssetLockFundingType::AssetLockAddressTopUp,
+            0,
+            &signer,
+        )
+        .await;
     assert_matches!(result, Err(PlatformWalletError::TransactionBroadcast(_)));
 }
 
