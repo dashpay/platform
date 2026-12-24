@@ -290,6 +290,44 @@ fn should_forget_the_wrapping_key_of_a_wallet_it_holds_only() {
     assert_eq!(gone.code, PlatformWalletFFIResultCode::NotFound);
 }
 
+/// A wallet callback runs inside the runtime, where an export that blocks on it would panic
+/// (an abort on iOS): each is refused before it blocks, with its output in its empty form.
+#[test]
+fn should_refuse_a_sync_or_a_list_called_inside_the_runtime() {
+    let (_manager, handle) = wallet(true);
+    let resolver = test_mnemonic_resolver() as usize;
+    let store = locked_store() as usize;
+
+    let (synced, listed) = runtime().block_on(async move {
+        tokio::task::spawn_blocking(move || {
+            let mut report = KeyExchangeSyncReportFFI::default();
+            let mut array = KeyExchangeArrayFFI::empty();
+            let synced = unsafe {
+                platform_wallet_sync_key_exchanges(
+                    handle,
+                    resolver as *mut MnemonicResolverHandle,
+                    store as *const KeyExchangeSecretStoreHandle,
+                    &mut report,
+                )
+            };
+            let listed =
+                unsafe { platform_wallet_get_key_exchanges(handle, OWNER.as_ptr(), &mut array) };
+            assert!(array.items.is_null());
+            (synced.code, listed.code)
+        })
+        .await
+        .expect("the blocking task")
+    });
+
+    assert_eq!(synced, PlatformWalletFFIResultCode::ErrorWalletOperation);
+    assert_eq!(listed, PlatformWalletFFIResultCode::ErrorWalletOperation);
+    PLATFORM_WALLET_STORAGE.remove(handle);
+    unsafe {
+        dash_sdk_key_exchange_secret_store_destroy(store as *mut KeyExchangeSecretStoreHandle);
+        rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver as *mut MnemonicResolverHandle);
+    }
+}
+
 #[cfg(feature = "shielded")]
 mod send {
     use platform_wallet::{KeyExchangeSent, PlatformWalletError};
@@ -404,17 +442,92 @@ mod send {
         }
     }
 
+    /// A send called inside the runtime is refused before it blocks: a plain refusal, never the
+    /// spend guard's "may have been sent".
+    #[test]
+    fn should_refuse_a_send_called_inside_the_runtime() {
+        let resolver = test_mnemonic_resolver() as usize;
+        let store = locked_store() as usize;
+
+        let result = runtime().block_on(async move {
+            tokio::task::spawn_blocking(move || {
+                let wallet_id = [7u8; 32];
+                let mut out = KeyExchangeSentFFI::default();
+                let result = unsafe {
+                    platform_wallet_manager_send_key_exchange(
+                        NULL_HANDLE,
+                        wallet_id.as_ptr(),
+                        resolver as *mut MnemonicResolverHandle,
+                        store as *const KeyExchangeSecretStoreHandle,
+                        0,
+                        OWNER.as_ptr(),
+                        OTHER.as_ptr(),
+                        &mut out,
+                    )
+                };
+                (result.code, result.payment_delivery)
+            })
+            .await
+            .expect("the blocking task")
+        });
+
+        assert_eq!(result.0, PlatformWalletFFIResultCode::ErrorWalletOperation);
+        assert_ne!(result.1, PlatformWalletFFIPaymentDelivery::MaybeSent);
+        unsafe {
+            dash_sdk_key_exchange_secret_store_destroy(store as *mut KeyExchangeSecretStoreHandle);
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver as *mut MnemonicResolverHandle);
+        }
+    }
+
     /// A refusal the wallet made before it paid keeps the code and the class the blanket
     /// conversion gives it through the send's result mapping, which otherwise folds an error it
     /// does not name into `ErrorWalletOperation`.
     #[test]
     fn should_keep_a_key_exchange_refusal_its_own_code_and_class() {
-        let refusals: [fn() -> PlatformWalletError; 3] = [
+        // Every refusal the send's mapping names: one it dropped would fold into
+        // `ErrorWalletOperation` without failing to compile.
+        let refusals: [fn() -> PlatformWalletError; 16] = [
+            || PlatformWalletError::KeyExchangeNoShieldedFunds { account: 0 },
+            || PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { account: 0 },
+            || PlatformWalletError::KeyExchangeSigningKeyMissing {
+                identity: Identifier::from(OTHER),
+            },
+            || PlatformWalletError::KeyExchangeSigningKeyNotHeld {
+                identity: Identifier::from(OTHER),
+            },
+            || PlatformWalletError::KeyExchangeRecipientKeyMissing {
+                recipient: Identifier::from(OTHER),
+            },
+            || PlatformWalletError::KeyExchangeRecipientNotFound {
+                recipient: Identifier::from(OTHER),
+            },
+            || PlatformWalletError::KeyExchangeRecipientKeysUnsettled {
+                recipient: Identifier::from(OTHER),
+                keys_read: 4,
+                more_keys: false,
+            },
+            || PlatformWalletError::KeyExchangeProofStale {
+                identity: Identifier::from(OTHER),
+                proved_at_height: 9,
+            },
+            || PlatformWalletError::KeyExchangeSameIdentity,
             || PlatformWalletError::KeyExchangePending {
                 recipient: Identifier::from(OTHER),
             },
+            || PlatformWalletError::KeyExchangeAlreadyEstablished {
+                counterparty: Identifier::from(OTHER),
+            },
             || PlatformWalletError::KeyExchangeScanBehind { entries_left: 4 },
-            || PlatformWalletError::KeyExchangeNoShieldedFunds { account: 0 },
+            || PlatformWalletError::KeyExchangeNotSealed("no".to_string()),
+            || PlatformWalletError::KeyExchangeKeyNoLongerInForce {
+                identity: Identifier::from(OTHER),
+                key_id: 6,
+            },
+            || PlatformWalletError::KeyExchangeSigningTurnedOff { off_since_ms: 5 },
+            || PlatformWalletError::KeyExchangeSigningCutOffStale {
+                proved_at_height: 9,
+                needed_height: 10,
+            },
         ];
         for refusal in refusals {
             let display = refusal().to_string();

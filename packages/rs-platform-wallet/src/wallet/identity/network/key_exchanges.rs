@@ -435,6 +435,17 @@ pub(crate) fn exchange_document_types(
     )])
 }
 
+/// The one order of an identity's kept exchanges, newest first: by the block that appended the
+/// entry, then its position and bucket. The exchange a document is keyed by
+/// (`IdentityWallet::find_key_exchange`) and the list a host is shown
+/// (`IdentityWallet::kept_key_exchanges`) both sort by it.
+fn newest_first(
+    exchange: &impl std::borrow::Borrow<StoredKeyExchange>,
+) -> std::cmp::Reverse<(u64, u64, u8)> {
+    let exchange = exchange.borrow();
+    std::cmp::Reverse((exchange.block_height, exchange.position, exchange.bucket))
+}
+
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// Reads the key exchange buckets of this wallet's identities and keeps the exchanges
     /// written to them or by them ([`KeyExchangeBook`](crate::wallet::identity::KeyExchangeBook)):
@@ -1155,9 +1166,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .values()
             .filter(|exchange| exchange.counterparty(owner_id) == counterparty_id)
             .collect();
-        candidates.sort_by_key(|exchange| {
-            std::cmp::Reverse((exchange.block_height, exchange.position, exchange.bucket))
-        });
+        candidates.sort_by_key(newest_first);
         Ok(candidates
             .into_iter()
             .find(|exchange| {
@@ -1190,9 +1199,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .values()
             .cloned()
             .collect();
-        kept.sort_by_key(|exchange| {
-            std::cmp::Reverse((exchange.block_height, exchange.position, exchange.bucket))
-        });
+        kept.sort_by_key(newest_first);
         Ok(kept)
     }
 

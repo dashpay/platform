@@ -1716,16 +1716,9 @@ async fn should_list_the_exchanges_an_identity_keeps_newest_first() {
         .kept_key_exchanges(&alice.id)
         .await
         .expect("held");
-    let mut newest_first = kept.clone();
-    newest_first.sort_by_key(|exchange| {
-        std::cmp::Reverse((exchange.block_height, exchange.position, exchange.bucket))
-    });
-    assert_eq!(kept, newest_first);
-    let mut ids: Vec<[u8; 32]> = kept.iter().map(|exchange| exchange.exchange_id).collect();
-    ids.sort();
-    let mut written = vec![older.exchange_id, newer.exchange_id];
-    written.sort();
-    assert_eq!(ids, written);
+    // The entry appended last is the newest.
+    let ids: Vec<[u8; 32]> = kept.iter().map(|exchange| exchange.exchange_id).collect();
+    assert_eq!(ids, vec![newer.exchange_id, older.exchange_id]);
     assert!(kept
         .iter()
         .all(|exchange| exchange.counterparty(&alice.id) == xavier.id));

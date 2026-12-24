@@ -31,7 +31,7 @@ use crate::error::*;
 use crate::handle::*;
 use crate::key_exchange_secret_store::KeyExchangeSecretStoreHandle;
 use crate::private_contact_request::{saturating_count, seed_mismatch_result};
-use crate::runtime::block_on_worker;
+use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::types::read_identifier;
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
 
@@ -190,6 +190,9 @@ unsafe fn sync_key_exchanges_inner(
     check_ptr!(secret_store);
     check_ptr!(out_report);
     unsafe { *out_report = KeyExchangeSyncReportFFI::default() };
+    if let Err(result) = ensure_not_on_runtime("key exchange sync") {
+        return result;
+    }
 
     // Look the wallet up under the registry guard, but run the sync outside
     // it: a sync reads many pages, and a registry read guard held across
@@ -337,6 +340,9 @@ pub unsafe extern "C" fn platform_wallet_key_exchange_array_free(array: *mut Key
 /// (release with [`platform_wallet_key_exchange_array_free`]). A read of the
 /// wallet's memory: it asks neither the network nor the host's secure store,
 /// so it lists what the last [`platform_wallet_sync_key_exchanges`] left.
+/// The persister keeps no key exchange state, so the list is empty after a
+/// process start until a sync has run: an empty list says the identity
+/// keeps no exchange only after one has.
 ///
 /// An exchange listed here was read from its bucket, proved, and checked.
 /// Whether its recipient still holds the key it was written to is not
@@ -370,6 +376,9 @@ unsafe fn get_key_exchanges_inner(
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_exchanges);
     unsafe { *out_exchanges = KeyExchangeArrayFFI::empty() };
+    if let Err(result) = ensure_not_on_runtime("key exchange list") {
+        return result;
+    }
     let owner_id = unwrap_result_or_return!(unsafe { read_identifier(owner_identity_id) });
 
     let option =
@@ -466,10 +475,13 @@ impl From<&KeyExchangeSendOutcome> for KeyExchangeSentFFI {
 /// reads as [`platform_wallet_sync_key_exchanges`] does.
 ///
 /// Before anything is paid the wallet refuses a second exchange for a pair
-/// that has one or has one unconfirmed, an initiator or a recipient without
-/// the key an exchange needs, and an account without spendable notes. Every
-/// such refusal carries the payment class `NotSent`; `retryable` says whether
-/// the same call may be run again.
+/// that has one or has one unconfirmed, an initiator or a recipient without the key an exchange needs, and an
+/// account without spendable notes. Every such refusal carries the payment
+/// class `NotSent`; `retryable` says whether the same call may be run again.
+/// The first of these makes a second exchange rare and is no guarantee
+/// against one: `PlatformWallet::send_key_exchange` lists the cases it does
+/// not cover (a restart right after a payment settled, a restore from the
+/// seed, reads all served by a node behind), each costing one more fee.
 ///
 /// Errors after that follow the shielded spend contract:
 /// `ErrorShieldedSpendUnconfirmed` means the payment may already be on
@@ -536,6 +548,11 @@ unsafe fn send_key_exchange_inner(
     check_ptr!(secret_store);
     check_ptr!(out_sent);
     unsafe { *out_sent = KeyExchangeSentFFI::default() };
+    // Before the first blocking call, so a call from a wallet callback is
+    // refused as not started rather than panicking into the spend guard.
+    if let Err(result) = ensure_not_on_runtime("key exchange send") {
+        return result;
+    }
 
     let mut wallet_id = [0u8; 32];
     unsafe { std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32) };
