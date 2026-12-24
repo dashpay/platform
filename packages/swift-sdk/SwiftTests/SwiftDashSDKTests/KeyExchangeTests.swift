@@ -273,4 +273,83 @@ final class KeyExchangeTests: XCTestCase {
         XCTAssertNil(array.items)
         platform_wallet_key_exchange_array_free(&array)
     }
+
+    // MARK: - The manager's part
+
+    private final class Recorded<T>: @unchecked Sendable {
+        var values: [T] = []
+    }
+
+    @MainActor
+    private func makeManager(handle: Handle) -> PlatformWalletManager {
+        let ok: PlatformWalletNativeTeardownCalls.Call = { _ in
+            PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
+        }
+        return PlatformWalletManager.makeForTesting(
+            handle: handle,
+            calls: PlatformWalletNativeTeardownCalls(
+                spvStop: ok, platformAddressSyncStop: ok, shieldedSyncStop: ok,
+                dashPaySyncStop: ok, dpnsSyncStop: ok, destroy: ok
+            )
+        )
+    }
+
+    /// Locking a wallet drops the wrapping key Rust holds for it, so a host
+    /// that locks through the manager need not know of the key.
+    @MainActor
+    func testShouldForgetTheWrappingKeyOfALoadedWalletOnLock() async {
+        let manager = makeManager(handle: 0x7FFF_FD41)
+        let forgotten = Recorded<Handle>()
+        manager.nativeForgetKeyExchangeWrappingKeyCall = { handle in
+            forgotten.values.append(handle)
+            return PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
+        }
+
+        manager.lockWallet(walletId: walletId)
+        XCTAssertEqual(forgotten.values, [], "a wallet that is not loaded holds no key here")
+
+        manager.setWalletForTesting(
+            ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId, manager: manager))
+        manager.lockWallet(walletId: walletId)
+        XCTAssertEqual(forgotten.values, [NULL_HANDLE])
+
+        manager.removeAllWalletsForTesting()
+        await manager.shutdown()
+    }
+
+    /// A sync holds its manager's admission while Rust runs and gives it back
+    /// after, and is refused before it reaches Rust once a shutdown began.
+    @MainActor
+    func testShouldHoldTheManagersAdmissionForASync() async {
+        let manager = makeManager(handle: 0x7FFF_FD42)
+        let admitted = Recorded<String>()
+        manager.nativeOpAdmissionObserver = { admitted.values.append($0) }
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId, manager: manager)
+        let storage = ScriptedWrappingKeyStorage()
+        let store = KeyExchangeSecretStore(storage: storage)
+
+        do {
+            _ = try await wallet.syncKeyExchanges(secretStore: store)
+            XCTFail("Rust knows no such wallet handle")
+        } catch {
+            guard case PlatformWalletError.notFound = error else {
+                return XCTFail("expected Rust's unknown handle, got \(error)")
+            }
+        }
+        XCTAssertEqual(admitted.values, ["syncKeyExchanges"])
+        XCTAssertNoThrow(
+            try manager.ensureSyncNativeOpAllowed("deleteWallet"), "the admission was not given back")
+
+        await manager.shutdown()
+        do {
+            _ = try await wallet.syncKeyExchanges(secretStore: store)
+            XCTFail("a sync ran after shutdown")
+        } catch {
+            guard case PlatformWalletError.invalidHandle = error else {
+                return XCTFail("expected the shutdown refusal, got \(error)")
+            }
+        }
+        XCTAssertEqual(admitted.values, ["syncKeyExchanges"], "a sync was admitted after shutdown")
+        XCTAssertEqual(storage.readWalletIds, [], "the store was asked for a key")
+    }
 }

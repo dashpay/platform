@@ -117,7 +117,15 @@ extension ManagedPlatformWallet {
     /// `wrappingKeyUnavailable` is set and a later sync keeps what this one
     /// left. One sync runs at a time per wallet.
     ///
-    /// - Throws: `.invalidParameter` for a resolver that does not hold this
+    /// The call holds its manager's native-operation admission until Rust
+    /// returned: `shutdown()` waits for it, `deleteWallet` is refused
+    /// meanwhile (so a sync cannot store a wrapping key for a wallet deleted
+    /// under it), and it is refused once a shutdown began. A lock during a
+    /// sync is Rust's to handle: the key is forgotten, and a page read after
+    /// it asks the secure store again.
+    ///
+    /// - Throws: `.invalidHandle` while the manager shuts down,
+    ///   `.invalidParameter` for a resolver that does not hold this
     ///   wallet's seed (no bucket is read), `.notFound` for a wallet handle
     ///   Rust does not know, and the SDK's errors for a page or an identity
     ///   that could not be read.
@@ -126,7 +134,12 @@ extension ManagedPlatformWallet {
     ) async throws -> KeyExchangeSyncResult {
         let handle = self.handle
         let coreSigner = MnemonicResolver()
-        return try await Task.detached(priority: .userInitiated) { [self] () -> KeyExchangeSyncResult in
+        // Held strongly for the call, so the manager outlives the finish.
+        let manager = self.manager
+        try await manager?.admitNativeOp("syncKeyExchanges")
+        // `result` waits for the task however the caller is cancelled, so
+        // the admission ends only once Rust returned.
+        let outcome = await Task.detached(priority: .userInitiated) { [self] () -> KeyExchangeSyncResult in
             var report = KeyExchangeSyncReportFFI()
             // Keep the resolver and the store alive across the synchronous
             // FFI call, whose callbacks fire during it, and the wallet, whose
@@ -140,7 +153,9 @@ extension ManagedPlatformWallet {
                 ).check()
             }
             return KeyExchangeSyncResult(ffi: report)
-        }.value
+        }.result
+        await manager?.finishNativeOp()
+        return try outcome.get()
     }
 
     /// The key exchanges `ownerId`, one of this wallet's identities, keeps,
@@ -160,9 +175,11 @@ extension ManagedPlatformWallet {
         return KeyExchange.rows(of: array)
     }
 
-    /// Drop the key exchange wrapping key Rust holds for this session. Call
-    /// it when the app locks the wallet: the next sync or send asks the
-    /// secure store for the key again. Bridges
+    /// Drop the key exchange wrapping key Rust holds for this session: the
+    /// next sync or send asks the secure store for the key again.
+    /// `PlatformWalletManager.lockWallet(walletId:)` calls it for a loaded
+    /// wallet; call it directly from a lock flow that does not go through
+    /// that. Bridges
     /// `platform_wallet_forget_key_exchange_wrapping_key`.
     public func forgetKeyExchangeWrappingKey() throws {
         try platform_wallet_forget_key_exchange_wrapping_key(handle).check()

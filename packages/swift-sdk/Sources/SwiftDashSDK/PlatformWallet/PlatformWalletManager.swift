@@ -908,6 +908,11 @@ public class PlatformWalletManager: ObservableObject {
     /// contract as [`nativeTeardownCalls`].
     internal var nativeRemoveWalletCall: RemoveWalletCall = platform_wallet_manager_remove_wallet
 
+    /// Test seam for the native call [`lockWallet`] drops the key exchange
+    /// wrapping key with; same contract as [`nativeTeardownCalls`].
+    internal var nativeForgetKeyExchangeWrappingKeyCall: (Handle) -> PlatformWalletFFIResult =
+        platform_wallet_forget_key_exchange_wrapping_key
+
     /// The Keychain [`deleteWallet`] sweeps the wallet's identity keys from.
     /// Production keeps `KeychainManager.shared`, which the key persister and
     /// `KeychainSigner` use; tests give it a Keychain of their own.
@@ -1415,6 +1420,11 @@ public class PlatformWalletManager: ObservableObject {
         let manager = PlatformWalletManager()
         try! manager.configureForTesting(handle: handle, calls: calls, persistenceHandler: persistenceHandler)
         return manager
+    }
+
+    /// Test-only: show `wallet` as loaded without a native load.
+    func setWalletForTesting(_ wallet: ManagedPlatformWallet) {
+        wallets[wallet.walletId] = wallet
     }
 
     /// Test-only: drop every loaded wallet without going through
@@ -2855,10 +2865,19 @@ public class PlatformWalletManager: ObservableObject {
     /// copy. The held phrase is per process and wallet id, so this locks the
     /// wallet for every manager that has loaded it.
     ///
+    /// The key exchange wrapping key Rust holds for a wallet this manager has
+    /// loaded is dropped too, so the next key exchange sync or send asks the
+    /// secure store for it again. A wallet this manager has not loaded holds
+    /// none here.
+    ///
     /// - Returns: whether a mnemonic was held.
     @discardableResult
     public func lockWallet(walletId: Data) -> Bool {
-        heldMnemonicStorage.forgetHeldMnemonic(for: walletId)
+        if let wallet = wallets[walletId] {
+            // Fails only for a handle Rust no longer knows, which holds no key.
+            _ = nativeForgetKeyExchangeWrappingKeyCall(wallet.handle)
+        }
+        return heldMnemonicStorage.forgetHeldMnemonic(for: walletId)
     }
 
     /// Forgets the held mnemonic of every wallet this manager has loaded, as
