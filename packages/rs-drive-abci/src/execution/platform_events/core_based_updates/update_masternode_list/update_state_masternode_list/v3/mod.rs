@@ -181,7 +181,7 @@ where
     ///
     /// An operator key Core only re-encoded is the stored key, and is dropped from its entry
     /// first, so a re-encode is never read as a key change.
-    pub(crate) fn update_state_masternode_list_v3(
+    pub(super) fn update_state_masternode_list_v3(
         &self,
         state: &mut PlatformState,
         core_block_height: u32,

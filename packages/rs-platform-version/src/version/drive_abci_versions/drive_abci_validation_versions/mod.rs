@@ -140,6 +140,24 @@ impl DriveAbciValidationConstants {
 pub struct DriveAbciStateTransitionValidationVersion {
     pub basic_structure: OptionalFeatureVersion,
     pub advanced_structure: OptionalFeatureVersion,
+    /// The check of the proofs of possession of the keys a transition registers: that each new
+    /// key signed the transition. It is read for three transitions:
+    /// - identity create, by `advanced_structure` 0, 1 and 2;
+    /// - identity create from addresses, by `advanced_structure` 0 and 1;
+    /// - identity update, by `advanced_structure` 1 and, at every protocol version, by check tx.
+    ///
+    /// The later `advanced_structure` generations of the three verify the proofs through the
+    /// transition's authorization instead, and `advanced_structure` 0 of identity update has the
+    /// check in its own body. Check tx still reads the slot for an identity update then, so it
+    /// stays `Some` there.
+    ///
+    /// Nothing reads it for any other transition. `DRIVE_ABCI_VALIDATION_VERSIONS_V10` also sets
+    /// `Some(0)` for identity key limits update, contract user moderation, contract fee claim and
+    /// shield from identity. These register no key, so there is no such check to select: the
+    /// signature of the identity that sends them is verified by
+    /// `validate_state_transition_identity_signed`, as for the other transitions an identity
+    /// signs, which have `None` here. Identity create from the shielded pool registers keys and
+    /// has `None`: its proofs of possession are verified with its shielded proof.
     pub identity_signatures: OptionalFeatureVersion,
     pub nonce: OptionalFeatureVersion,
     pub state: FeatureVersion,

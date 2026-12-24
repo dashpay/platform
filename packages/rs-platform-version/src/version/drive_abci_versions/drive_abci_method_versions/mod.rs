@@ -53,6 +53,10 @@ pub struct DriveAbciEngineMethodVersions {
 pub struct DriveAbciCoreBasedUpdatesMethodVersions {
     pub update_core_info: FeatureVersion,
     pub update_masternode_list: FeatureVersion,
+    /// The step of `update_masternode_list` that applies Core's diff to the masternode lists of
+    /// the platform state and returns the diff the masternode identities are updated from. Every
+    /// generation of `update_masternode_list` runs the generation selected here.
+    pub update_state_masternode_list: FeatureVersion,
     pub update_quorum_info: FeatureVersion,
     pub masternode_updates: DriveAbciMasternodeIdentitiesUpdatesMethodVersions,
 }
