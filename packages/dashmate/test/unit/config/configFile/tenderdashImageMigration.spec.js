@@ -146,6 +146,10 @@ describe('Tenderdash image migration', () => {
     }
 
     for (const [fromVersion, stockImage] of [
+      ['4.1.0', 'dashpay/tenderdash:1.6.0'],
+      ['5.0.3', 'dashpay/tenderdash:1.8'],
+      ['5.1.0-dev.1', 'dashpay/tenderdash:2.0.0-dev.2'],
+      ['5.1.0-rc.2', 'dashpay/tenderdash:2.0.0-dev.3'],
       ['5.1.2', 'dashpay/tenderdash:2.0'],
       ['5.1.3', 'dashpay/tenderdash:2.1'],
       ['5.2.0-dev.7', image],
@@ -160,7 +164,7 @@ describe('Tenderdash image migration', () => {
       });
     }
 
-    for (const fromVersion of ['5.1.3', '5.2.0-dev.7']) {
+    for (const fromVersion of ['4.1.0', '5.0.3', '5.1.0-rc.2', '5.1.3', '5.2.0-dev.7']) {
       it(`should say a custom Tenderdash image of config format ${fromVersion} was replaced, by what and why`, function it() {
         const { docker, notices } = migrateAndCaptureNotices(this.sinon, fromVersion, {
           'platform.drive.tenderdash': 'operator/tenderdash:custom',
