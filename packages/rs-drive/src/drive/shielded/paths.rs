@@ -159,36 +159,12 @@ pub fn shielded_credit_pool_anchors_by_height_path_vec() -> Vec<Vec<u8>> {
     ]
 }
 
-/// Canonical `PathQuery` used to read the most-recent recorded
-/// shielded-pool anchor: a `limit 1` reverse scan over
-/// `SHIELDED_ANCHORS_BY_HEIGHT_KEY`, returning the entry with the
-/// highest `block_height_be` key.
-///
-/// Shared between three call sites that must agree byte-for-byte:
-/// - `Drive::read_latest_recorded_shielded_anchor_v0` (raw read used
-///   by `record_shielded_pool_anchor_if_changed_v0` to decide whether
-///   the anchor changed this block);
-/// - `Platform::query_most_recent_shielded_anchor_v0` (proven RPC
-///   handler);
-/// - `Drive::verify_most_recent_shielded_anchor_v0` (SDK-side proof
-///   verifier — replays the same `PathQuery`).
-///
-/// Keep these three in sync via this helper rather than open-coding
-/// the `PathQuery` at each site; subtle differences (e.g. swapping
-/// `left_to_right` or the `limit`) would silently produce
-/// non-matching proofs.
+/// The most recent anchor recorded for the credit pool. See
+/// [`shielded_pool_latest_recorded_anchor_path_query`].
 pub fn shielded_latest_recorded_anchor_path_query() -> PathQuery {
-    let mut query = Query::new();
-    query.insert_all();
-    query.left_to_right = false;
-    PathQuery {
-        path: shielded_credit_pool_anchors_by_height_path_vec(),
-        query: SizedQuery {
-            query,
-            limit: Some(1),
-            offset: None,
-        },
-    }
+    shielded_pool_latest_recorded_anchor_path_query(
+        shielded_credit_pool_anchors_by_height_path_vec(),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -297,21 +273,12 @@ pub fn token_shielded_pool_anchors_by_height_path_vec(token_id: [u8; 32]) -> Vec
     ]
 }
 
-/// The token-pool twin of [`shielded_latest_recorded_anchor_path_query`]: a `limit 1` reverse
-/// scan over the pool's anchors-by-height tree. Shared by the anchor recorder, the proven RPC
-/// handler and the SDK-side verifier for the same byte-for-byte reason.
+/// The most recent anchor recorded for the pool of the token `token_id`. See
+/// [`shielded_pool_latest_recorded_anchor_path_query`].
 pub fn token_shielded_pool_latest_recorded_anchor_path_query(token_id: [u8; 32]) -> PathQuery {
-    let mut query = Query::new();
-    query.insert_all();
-    query.left_to_right = false;
-    PathQuery {
-        path: token_shielded_pool_anchors_by_height_path_vec(token_id),
-        query: SizedQuery {
-            query,
-            limit: Some(1),
-            offset: None,
-        },
-    }
+    shielded_pool_latest_recorded_anchor_path_query(token_shielded_pool_anchors_by_height_path_vec(
+        token_id,
+    ))
 }
 
 /// Resolves the nullifiers path based on pool type.
@@ -432,6 +399,26 @@ pub fn shielded_pool_anchors_path_query(anchors_path: Vec<Vec<u8>>) -> PathQuery
     }
 }
 
+/// The most recent anchor in the anchors-by-height tree at `anchors_by_height_path`: a reverse scan
+/// limited to one entry, which is the one at the highest block.
+///
+/// The recorder of a pool's anchors reads it too, to tell whether the anchor changed in the block.
+pub fn shielded_pool_latest_recorded_anchor_path_query(
+    anchors_by_height_path: Vec<Vec<u8>>,
+) -> PathQuery {
+    let mut query = Query::new();
+    query.insert_all();
+    query.left_to_right = false;
+    PathQuery {
+        path: anchors_by_height_path,
+        query: SizedQuery {
+            query,
+            limit: Some(1),
+            offset: None,
+        },
+    }
+}
+
 /// The number of positions a request for `count` encrypted notes covers when one request may cover
 /// `max_notes`: the maximum for a `count` of 0 or above it.
 pub fn shielded_encrypted_notes_page_limit(count: u32, max_notes: u32) -> u16 {
@@ -537,6 +524,16 @@ mod tests {
                 PathQuery {
                     path: tree_path(192),
                     query: sized(Query::new_range_full(), None),
+                }
+            );
+
+            let mut latest_anchor_query = Query::new_range_full();
+            latest_anchor_query.left_to_right = false;
+            assert_eq!(
+                shielded_pool_latest_recorded_anchor_path_query(tree_path(96)),
+                PathQuery {
+                    path: tree_path(96),
+                    query: sized(latest_anchor_query, Some(1)),
                 }
             );
 
@@ -660,6 +657,10 @@ mod tests {
         assert_eq!(
             token_shielded_pool_latest_recorded_anchor_path_query(token_id).path,
             token_shielded_pool_anchors_by_height_path_vec(token_id)
+        );
+        assert_eq!(
+            shielded_latest_recorded_anchor_path_query().path,
+            shielded_credit_pool_anchors_by_height_path_vec()
         );
     }
 

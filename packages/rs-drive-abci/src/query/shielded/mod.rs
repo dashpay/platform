@@ -6,6 +6,8 @@ mod nullifiers;
 mod pool_state;
 #[cfg(test)]
 mod proof_round_trip_tests;
+#[cfg(test)]
+mod unproved_answer_tests;
 
 use crate::error::query::QueryError;
 use crate::error::Error;
@@ -13,16 +15,12 @@ use dpp::identifier::Identifier;
 use dpp::version::feature_initial_protocol_versions::TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION;
 use dpp::version::PlatformVersion;
 use drive::drive::shielded::paths::{
-    shielded_credit_pool_anchors_path_vec, shielded_credit_pool_nullifiers_path_vec,
-    shielded_credit_pool_path_vec, shielded_latest_recorded_anchor_path_query,
-    token_shielded_pool_anchors_path_vec, token_shielded_pool_latest_recorded_anchor_path_query,
+    shielded_credit_pool_anchors_by_height_path_vec, shielded_credit_pool_anchors_path_vec,
+    shielded_credit_pool_nullifiers_path_vec, shielded_credit_pool_path_vec,
+    token_shielded_pool_anchors_by_height_path_vec, token_shielded_pool_anchors_path_vec,
     token_shielded_pool_nullifiers_path_vec, token_shielded_pool_path_vec,
 };
-use drive::drive::tokens::paths::token_shielded_pools_root_path;
 use drive::drive::Drive;
-use drive::grovedb::PathQuery;
-use drive::grovedb_path::SubtreePath;
-use drive::util::grove_operations::DirectQueryType;
 
 /// Which shielded pool a shielded query targets: the credit pool (no `token_id` in the request)
 /// or one token's pool. Every pool has the same subtree layout, so the handlers only differ in
@@ -96,14 +94,11 @@ impl ShieldedPoolSelector {
             // empty, which is what they did before this check was added.
             ShieldedPoolSelector::Credit => Ok(Ok(())),
             ShieldedPoolSelector::Token(token_id) => {
-                let pools_root = token_shielded_pools_root_path();
-                let pool_exists = drive.grove_has_raw(
-                    SubtreePath::from(&pools_root),
-                    token_id,
-                    DirectQueryType::StatefulDirectQuery,
+                let pool_exists = drive.has_token_shielded_pool(
+                    *token_id,
                     None,
                     &mut vec![],
-                    &platform_version.drive,
+                    platform_version,
                 )?;
 
                 if pool_exists {
@@ -146,12 +141,12 @@ impl ShieldedPoolSelector {
         }
     }
 
-    /// The pool's canonical most-recent-anchor query.
-    pub(super) fn latest_recorded_anchor_path_query(&self) -> PathQuery {
+    /// The pool's anchors-by-height tree path.
+    pub(super) fn anchors_by_height_path_vec(&self) -> Vec<Vec<u8>> {
         match self {
-            ShieldedPoolSelector::Credit => shielded_latest_recorded_anchor_path_query(),
+            ShieldedPoolSelector::Credit => shielded_credit_pool_anchors_by_height_path_vec(),
             ShieldedPoolSelector::Token(token_id) => {
-                token_shielded_pool_latest_recorded_anchor_path_query(*token_id)
+                token_shielded_pool_anchors_by_height_path_vec(*token_id)
             }
         }
     }
