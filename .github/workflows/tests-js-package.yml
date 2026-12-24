@@ -4,6 +4,10 @@
 on:
   workflow_call:
     inputs:
+      light:
+        description: Whether the job needs neither browsers nor Docker
+        type: boolean
+        default: false
       job:
         description: The job name, such as Tests or Linting
         type: string
@@ -16,7 +20,11 @@ on:
 jobs:
   run:
     name: ${{ inputs.job }}
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ inputs.light && (github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository
+      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw')
+      && vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       id-token: write

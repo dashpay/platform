@@ -99,6 +99,7 @@ jobs:
       rust-wasm-tests: ${{ steps.plan.outputs.rust-wasm-tests }}
       arm64-image-changed: ${{ steps.filter-runner-images.outputs.arm64-image }}
       runner-image-changed: ${{ steps.filter-runner-images.outputs.runner-image }}
+      rust-x64: ${{ steps.rust-x64.outputs.labels }}
       rs-scope: ${{ steps.rs-scope.outputs.scope }}
       doctests-changed: ${{ steps.filter-doctests.outputs.doctests-changed }}
       swift-sdk-changed: ${{ steps.plan.outputs.swift-sdk-changed }}
@@ -178,6 +179,19 @@ jobs:
               - .github/runner-requirements.arm64.json
             runner-image:
               - .github/runner-requirements.json
+
+      # The wasm builds need x64 for the JS artifact consumers. Only the
+      # workspace tests validate a candidate image. Keep these builds hosted
+      # on manifest PRs and on forks outside the trusted runner policy.
+      - name: Resolve the installed x64 Rust image for wasm builds
+        id: rust-x64
+        if: >-
+          github.repository == 'dashpay/platform' &&
+          (github.event_name != 'pull_request' ||
+           (steps.filter-runner-images.outputs.runner-image == 'false' &&
+            (github.event.pull_request.head.repo.full_name == github.repository ||
+             github.event.pull_request.head.repo.owner.login == 'thepastaclaw')))
+        run: python3 .github/scripts/runner-image.py ordinary --kind rust --arch X64
 
       - name: Check for platform version change
         id: filter-version
@@ -358,6 +372,7 @@ jobs:
     secrets: inherit
     uses: ./.github/workflows/tests-build-js.yml
     with:
+      rust-x64: ${{ needs.changes.outputs.rust-x64 }}
       # The end-to-end suites use most packages, so they need them all built.
       filter: ${{ needs.changes.outputs.test-suites == '[]' && needs.changes.outputs.functional != 'true' && needs.changes.outputs.js-build-filter || '' }}
 
@@ -440,6 +455,7 @@ jobs:
     secrets: inherit
     uses: ./.github/workflows/tests-rs-wasm.yml
     with:
+      rust-x64: ${{ needs.changes.outputs.rust-x64 }}
       check-only: ${{ needs.changes.outputs.rust-wasm-tests != 'true' }}
 
   # Fast path: only wallet crates changed, so run the scoped wallet suite
@@ -517,6 +533,7 @@ jobs:
     uses: ./.github/workflows/tests-js-package.yml
     with:
       job: Linting
+      light: true
       packages: ${{ needs.changes.outputs.js-lint }}
 
   js-packages:
@@ -536,6 +553,7 @@ jobs:
     uses: ./.github/workflows/tests-js-package.yml
     with:
       job: Tests
+      light: ${{ matrix.job.node_only == true }}
       packages: ${{ toJSON(matrix.job.packages) }}
 
   js-deps-versions:

@@ -1,6 +1,10 @@
 on:
   workflow_call:
     inputs:
+      rust-x64:
+        description: JSON runner labels from the trusted image selection step
+        type: string
+        default: ''
       filter:
         description: ultra filter of the packages to build, such as +packages/@(dashmate); every package if empty
         type: string
@@ -9,7 +13,7 @@ on:
 jobs:
   build-js:
     name: Build JS
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(inputs.rust-x64 || '["ubuntu-24.04"]') }}
     # Allow for a cold native compiler build and the final artifact upload.
     timeout-minutes: 25
     steps:
@@ -22,14 +26,21 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          clean: ${{ runner.environment == 'github-hosted' }}
         if: ${{ steps.check-artifact.outputs.exists != 'true' }}
+
+      # Keep the Rust workspace job's incremental builds, but never include
+      # untracked files from a previous job in the JS archive.
+      - name: Clean the workspace except for Cargo outputs
+        if: runner.environment == 'self-hosted' && steps.check-artifact.outputs.exists != 'true'
+        run: git clean -ffdx -e /target/
 
       - name: Cache native client generators
         uses: actions/cache@v5
         with:
           path: ~/.cache/dash/client-codegen
           key: client-codegen/${{ runner.os }}/${{ runner.arch }}/${{ hashFiles('packages/dapi-grpc/codegen.json') }}
-        if: ${{ steps.check-artifact.outputs.exists != 'true' }}
+        if: runner.environment == 'github-hosted' && steps.check-artifact.outputs.exists != 'true'
 
       - name: Install pinned native client generators
         run: python3 packages/dapi-grpc/scripts/setup-codegen.py --install
@@ -43,8 +54,10 @@ jobs:
         uses: ./.github/actions/rust
         with:
           target: wasm32-unknown-unknown
+          cache: ${{ runner.environment == 'github-hosted' }}
         if: ${{ steps.check-artifact.outputs.exists != 'true' }}
 
+      # The cache action writes AWS credentials to HOME, which persists on rust-ci.
       - name: Setup sccache
         uses: ./.github/actions/sccache
         with:
@@ -53,18 +66,18 @@ jobs:
           endpoint: ${{ vars.CACHE_S3_ENDPOINT }}
           access_key_id: ${{ secrets.CACHE_KEY_ID }}
           secret_access_key: ${{ secrets.CACHE_SECRET_KEY }}
-        if: ${{ steps.check-artifact.outputs.exists != 'true' }}
+        if: runner.environment == 'github-hosted' && steps.check-artifact.outputs.exists != 'true'
 
       - name: Install Cargo binstall
         uses: cargo-bins/cargo-binstall@v1.3.1
         if: ${{ steps.check-artifact.outputs.exists != 'true' }}
 
       - name: Install wasm-bindgen-cli
-        run: cargo binstall wasm-bindgen-cli@0.2.108
+        run: cargo binstall wasm-bindgen-cli@0.2.108 --no-confirm --force
         if: ${{ steps.check-artifact.outputs.exists != 'true' }}
 
       - name: Install wasm-pack
-        run: cargo binstall wasm-pack
+        run: cargo binstall wasm-pack --no-confirm --force
         if: ${{ steps.check-artifact.outputs.exists != 'true' }}
 
       - name: Build JS packages
@@ -78,28 +91,20 @@ jobs:
           fi
         if: ${{ steps.check-artifact.outputs.exists != 'true' }}
 
-      - name: Ignore only already cached artifacts
-        run: |
-          find . -name '.gitignore' -exec rm -f {} +
-          echo ".yarn" >> .gitignore
-          echo "target" >> .gitignore
-          echo "node_modules" >> .gitignore
-          echo ".nyc_output" >> .gitignore
-          echo ".idea" >> .gitignore
-          echo ".ultra.exists.json" >> .gitignore
-          echo "db/*" >> .gitignore
-        if: ${{ steps.check-artifact.outputs.exists != 'true' }}
-
       # The archive's root is the deepest directory that holds every file, and it
       # is unpacked into packages/. This file keeps the root there when only one
-      # package has build output.
+      # package has build output. Pass exclusions directly so that collecting
+      # ignored build outputs leaves the persistent checkout's .gitignore files intact.
       - name: Get modified files
         id: diff
         run: |
           touch packages/.js-build
-          echo "files<<EOF" >> $GITHUB_OUTPUT
-          git ls-files --others --exclude-standard >> $GITHUB_OUTPUT
-          echo "EOF" >> $GITHUB_OUTPUT
+          {
+            echo "files<<EOF"
+            git ls-files --others --exclude=.yarn --exclude=target --exclude=node_modules \
+              --exclude=.nyc_output --exclude=.idea --exclude=.ultra.exists.json --exclude='db/*'
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
         if: ${{ steps.check-artifact.outputs.exists != 'true' }}
 
       - name: Upload the archive of built files

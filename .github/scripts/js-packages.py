@@ -129,11 +129,18 @@ def test_jobs(tested):
     for name, members in GROUPS:
         batch = [package for package in tested if package in members]
         if batch:
-            batches.append((batch[0] if len(batch) == 1 else name, batch))
-    return [
-        {"name": name, "packages": [entry(package, TEST_COMMANDS.get(package, "test")) for package in batch]}
-        for name, batch in batches
-    ]
+            batches.append((name, batch))
+    jobs = []
+    for name, batch in batches:
+        job = {
+            "name": batch[0] if len(batch) == 1 else name,
+            "packages": [entry(package, TEST_COMMANDS.get(package, "test")) for package in batch],
+        }
+        # A single-package job loses its group name but keeps its runner requirements.
+        if name == NODE_ONLY:
+            job["node_only"] = True
+        jobs.append(job)
+    return jobs
 
 
 def parse_list(value):

@@ -85,6 +85,7 @@ class JsPackagesTest(unittest.TestCase):
                 {"name": "dashmate", "packages": [{"package": "dashmate", "command": "test:ci"}]},
                 {
                     "name": js.NODE_ONLY,
+                    "node_only": True,
                     "packages": [
                         {"package": "@dashevo/dpns-contract", "command": "test"},
                         {"package": "@dashevo/dapi", "command": "test"},
@@ -107,10 +108,18 @@ class JsPackagesTest(unittest.TestCase):
             jobs,
             [{
                 "name": "@dashevo/platform-test-suite",
+                "node_only": True,
                 "packages": [{"package": "@dashevo/platform-test-suite", "command": "test:unit"}],
             }],
         )
         self.assertEqual(js.test_jobs([]), [])
+
+    def test_should_only_send_node_tests_to_the_light_pool_even_in_single_package_jobs(self):
+        node_only = set(dict(js.GROUPS)[js.NODE_ONLY])
+        for package in [*js.packages_in_filter(), "unknown"]:
+            with self.subTest(package=package):
+                job, = js.test_jobs([package])
+                self.assertEqual(job.get("node_only", False), package in node_only)
 
     def test_should_test_every_pull_request_package_in_four_jobs(self):
         tested, _ = js.select("pr", True, True, [], [], js.packages_in_filter())
