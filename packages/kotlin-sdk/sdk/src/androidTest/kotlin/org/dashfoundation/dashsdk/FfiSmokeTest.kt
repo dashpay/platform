@@ -1493,6 +1493,49 @@ class FfiSmokeTest {
     }
 
     /**
+     * The Platform-address recipients need every override they depend on, as
+     * the identity recipients do, and atomic rounds besides: the row and its
+     * recipients arrive in separate callbacks, and a store that kept one
+     * without the other would reload someone else's payment as an owned
+     * funding.
+     */
+    @Test
+    fun assetLockPlatformAddressRecipientsCapabilityNeedsEveryOverrideAndAtomicRounds() {
+        NativeLoader.ensureLoaded()
+        val bit = NativePersistenceBridge.CAPABILITY_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS
+        fun effective(bridge: NativePersistenceBridge): Boolean =
+            WalletManagerNative.nativeEffectivePersistenceCapabilityBits(bridge) and bit == bit
+
+        assertTrue("every override", effective(PlatformAddressRecipientsBridge.Full()))
+        assertFalse("no recipient store", effective(PlatformAddressRecipientsBridge.WithoutStore()))
+        assertFalse("no recipient load", effective(PlatformAddressRecipientsBridge.WithoutLoad()))
+        assertFalse("no asset lock upsert", effective(PlatformAddressRecipientsBridge.WithoutUpsert()))
+        assertFalse(
+            "no atomic rounds",
+            effective(object : PlatformAddressRecipientsBridge.Full() {
+                override fun persistenceCapabilitiesBits(): Long = bit or TRACKED_ASSET_LOCKS or WALLET_RESTORE
+            }),
+        )
+        assertFalse(
+            "every override, not declared",
+            effective(object : PlatformAddressRecipientsBridge.Full() {
+                override fun persistenceCapabilitiesBits(): Long =
+                    ATOMIC_CHANGESETS or TRACKED_ASSET_LOCKS or WALLET_RESTORE
+            }),
+        )
+
+        val db = DashDatabase.createInMemory(ApplicationProvider.getApplicationContext())
+        try {
+            val handlerBits = WalletManagerNative.nativeEffectivePersistenceCapabilityBits(
+                PlatformWalletPersistenceHandler(db, Dispatchers.Unconfined),
+            )
+            assertEquals("the Room handler attests it", bit, handlerBits and bit)
+        } finally {
+            db.close()
+        }
+    }
+
+    /**
      * Rust↔Kotlin persistence-descriptor lockstep. The trampolines resolve
      * each bridge method by (name, descriptor) only when its slot first
      * fires — for the invitation upsert that would be mid-way through a
@@ -2035,5 +2078,99 @@ private abstract class IdentityRecipientBridge : NativePersistenceBridge() {
 
         override fun onLoadAssetLockIdentityRecipient(walletId: ByteArray, outPoint: ByteArray): ByteArray? =
             null
+    }
+}
+
+/**
+ * Bridges declaring the Platform-address recipients with some of the
+ * overrides they depend on, for
+ * [FfiSmokeTest.assetLockPlatformAddressRecipientsCapabilityNeedsEveryOverrideAndAtomicRounds].
+ * Each concrete class declares exactly the overrides its name says.
+ */
+private abstract class PlatformAddressRecipientsBridge : NativePersistenceBridge() {
+    override fun persistenceCapabilitiesVersion(): Int = 1
+
+    override fun persistenceCapabilitiesBits(): Long =
+        CAPABILITY_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS or ATOMIC_CHANGESETS or
+            TRACKED_ASSET_LOCKS or WALLET_RESTORE
+
+    open class Full : PlatformAddressRecipientsBridge() {
+        @Suppress("LongParameterList")
+        override fun onPersistAssetLockUpsert(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            transactionBytes: ByteArray,
+            accountIndex: Int,
+            fundingType: Byte,
+            identityIndex: Int,
+            amountDuffs: Long,
+            status: Byte,
+            proofBytes: ByteArray?,
+        ): Int = 0
+
+        override fun onPersistAssetLockPlatformAddressRecipients(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            recipients: ByteArray,
+        ): Int = 0
+
+        override fun onLoadAssetLockPlatformAddressRecipients(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+        ): ByteArray? = null
+    }
+
+    class WithoutStore : PlatformAddressRecipientsBridge() {
+        @Suppress("LongParameterList")
+        override fun onPersistAssetLockUpsert(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            transactionBytes: ByteArray,
+            accountIndex: Int,
+            fundingType: Byte,
+            identityIndex: Int,
+            amountDuffs: Long,
+            status: Byte,
+            proofBytes: ByteArray?,
+        ): Int = 0
+
+        override fun onLoadAssetLockPlatformAddressRecipients(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+        ): ByteArray? = null
+    }
+
+    class WithoutLoad : PlatformAddressRecipientsBridge() {
+        @Suppress("LongParameterList")
+        override fun onPersistAssetLockUpsert(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            transactionBytes: ByteArray,
+            accountIndex: Int,
+            fundingType: Byte,
+            identityIndex: Int,
+            amountDuffs: Long,
+            status: Byte,
+            proofBytes: ByteArray?,
+        ): Int = 0
+
+        override fun onPersistAssetLockPlatformAddressRecipients(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            recipients: ByteArray,
+        ): Int = 0
+    }
+
+    class WithoutUpsert : PlatformAddressRecipientsBridge() {
+        override fun onPersistAssetLockPlatformAddressRecipients(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            recipients: ByteArray,
+        ): Int = 0
+
+        override fun onLoadAssetLockPlatformAddressRecipients(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+        ): ByteArray? = null
     }
 }

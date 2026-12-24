@@ -1,0 +1,307 @@
+package org.dashfoundation.dashsdk.persistence
+
+import android.database.sqlite.SQLiteConstraintException
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
+import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
+import org.dashfoundation.dashsdk.wallet.PlatformWalletPersistenceCapabilities
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+/**
+ * The Platform addresses an external Platform-address funding pays
+ * (`TrackedAssetLock::platform_address_recipients`), which Rust hands to the
+ * host through `onPersistAssetLockPlatformAddressRecipients` /
+ * `onLoadAssetLockPlatformAddressRecipients` and which lets this store attest
+ * `ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS` (dashpay/platform#5824): a resume
+ * after a restart pays the recorded addresses and never this wallet. Checked
+ * against the `PersistAssetLockPlatformAddressRecipientsFn` /
+ * `LoadAssetLockPlatformAddressRecipientsFn` contract in
+ * `packages/rs-platform-wallet-ffi/src/persistence.rs` and the SQLite store's
+ * `schema::asset_locks` (`rs-platform-wallet-storage`).
+ */
+@RunWith(RobolectricTestRunner::class)
+class AssetLockPlatformAddressRecipientsPersistenceTest {
+
+    private lateinit var db: DashDatabase
+    private lateinit var handler: PlatformWalletPersistenceHandler
+
+    private val walletId = ByteArray(32) { 1 }
+    private val otherWalletId = ByteArray(32) { 9 }
+
+    /** Opaque to the store: bytes that are no text, zeros at both ends included. */
+    private val recipients = ByteArray(300) { (it * 7).toByte() }.also { it[299] = 0 }
+    private val otherRecipients = recipients.copyOf().also { it[150] = (it[150] + 1).toByte() }
+
+    @Before
+    fun setUp() {
+        db = DashDatabase.createInMemory(ApplicationProvider.getApplicationContext())
+        handler = PlatformWalletPersistenceHandler(db, Dispatchers.Unconfined)
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+    }
+
+    private fun outpoint(seed: Int) = makeOutpoint(ByteArray(32) { seed.toByte() }, 0)
+
+    /** A Platform-address lock (funding type 4) at [status]. */
+    private fun upsert(
+        outPoint: ByteArray,
+        status: Int = 1,
+        into: PlatformWalletPersistenceHandler = handler,
+    ): Int = into.onPersistAssetLockUpsert(
+        walletId = walletId,
+        outPoint = outPoint,
+        transactionBytes = ByteArray(20) { 41 },
+        accountIndex = 0,
+        fundingType = 4,
+        identityIndex = 0,
+        amountDuffs = 100_000,
+        status = status.toByte(),
+        proofBytes = null,
+    )
+
+    /** One committed round: [body] runs between the begin and end callbacks. */
+    private fun round(into: PlatformWalletPersistenceHandler = handler, body: () -> Unit): Int {
+        into.onChangesetBegin(walletId)
+        body()
+        return into.onChangesetEnd(walletId, success = true)
+    }
+
+    /** One round: the lock at [status], then its recipients, as Rust sends them. */
+    private fun storeLockWithRecipients(
+        outPoint: ByteArray,
+        status: Int,
+        record: ByteArray = recipients,
+        into: PlatformWalletPersistenceHandler = handler,
+    ): Int = round(into) {
+        upsert(outPoint, status, into)
+        into.onPersistAssetLockPlatformAddressRecipients(walletId, outPoint, record)
+    }
+
+    private suspend fun row(outPoint: ByteArray) =
+        requireNotNull(db.assetLockDao().getByOutPointHex(encodeOutPointHex(outPoint)))
+
+    private fun load(outPoint: ByteArray): ByteArray? =
+        handler.onLoadAssetLockPlatformAddressRecipients(walletId, outPoint)
+
+    @Test
+    fun shouldAttestThePlatformAddressRecipientsCapability() {
+        val bit = NativePersistenceBridge.CAPABILITY_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS
+        assertEquals(0x80000L, bit)
+        assertEquals(bit, handler.persistenceCapabilitiesBits() and bit)
+        // Native accepts it only from a store whose rounds are atomic.
+        assertTrue(
+            PlatformWalletPersistenceCapabilities(1, handler.persistenceCapabilitiesBits()).contains(
+                PlatformWalletPersistenceCapabilities.ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS or
+                    PlatformWalletPersistenceCapabilities.ATOMIC_CHANGESETS,
+            ),
+        )
+    }
+
+    /** What a restart does: the store is closed and opened again from its file. */
+    @Test
+    fun shouldLoadTheRecipientsByteForByteAfterTheStoreIsReopened() {
+        val file = File.createTempFile("recipients", ".db").also { it.delete() }
+        fun open() = Room.databaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            DashDatabase::class.java,
+            file.absolutePath,
+        ).allowMainThreadQueries().build()
+        val longest = ByteArray(NativePersistenceBridge.ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_SIZE) {
+            (it % 251).toByte()
+        }
+        val records = mapOf(1 to recipients, 2 to byteArrayOf(1), 3 to longest)
+        try {
+            open().also { first ->
+                val writer = PlatformWalletPersistenceHandler(first, Dispatchers.Unconfined)
+                for ((seed, record) in records) {
+                    assertEquals(0, storeLockWithRecipients(outpoint(seed), 0, record, writer))
+                }
+                assertEquals(0, round(writer) { upsert(outpoint(4), into = writer) })
+            }.close()
+
+            open().also { second ->
+                val reader = PlatformWalletPersistenceHandler(second, Dispatchers.Unconfined)
+                for ((seed, record) in records) {
+                    assertArrayEquals(
+                        record,
+                        reader.onLoadAssetLockPlatformAddressRecipients(walletId, outpoint(seed)),
+                    )
+                }
+                assertNull(
+                    "a lock without recipients loads as none",
+                    reader.onLoadAssetLockPlatformAddressRecipients(walletId, outpoint(4)),
+                )
+            }.close()
+        } finally {
+            for (suffix in listOf("", "-wal", "-shm")) File(file.absolutePath + suffix).delete()
+        }
+    }
+
+    @Test
+    fun shouldLoadNoRecipientsForALockThatHasNone() {
+        val op = outpoint(5)
+        round { upsert(op) }
+        assertNull(load(op))
+    }
+
+    @Test
+    fun shouldFailTheLoadWhenTheLockIsNotStored() {
+        val stored = outpoint(6)
+        storeLockWithRecipients(stored, status = 1)
+
+        // No such lock: not evidence that it pays this wallet.
+        assertThrows(IllegalStateException::class.java) { load(outpoint(7)) }
+        // The lock of another wallet is not this wallet's lock.
+        assertThrows(IllegalStateException::class.java) {
+            handler.onLoadAssetLockPlatformAddressRecipients(otherWalletId, stored)
+        }
+        assertThrows(IllegalArgumentException::class.java) { load(ByteArray(35)) }
+    }
+
+    @Test
+    fun shouldKeepTheRecipientsThroughLaterUpsertsAndOnTheTerminalRow() = runTest {
+        val op = outpoint(8)
+        storeLockWithRecipients(op, status = 0)
+        // Rust re-sends the recipients with every upsert of the lock.
+        for (status in listOf(1, 2, 3)) {
+            assertEquals(0, storeLockWithRecipients(op, status))
+            assertEquals(status, row(op).statusRaw)
+            assertArrayEquals(recipients, load(op))
+        }
+        // A status upsert that arrives without them keeps them too.
+        assertEquals(0, round { upsert(op, status = 4) })
+        assertEquals(4, row(op).statusRaw)
+        assertArrayEquals(recipients, load(op))
+    }
+
+    /**
+     * Refused before the snapshot's upsert writes anything: a stale snapshot
+     * reporting the live lock consumed must not take a payment out of
+     * recovery.
+     */
+    @Test
+    fun shouldRefuseDifferentRecipientsForALiveLockAndRollTheRoundBack() = runTest {
+        val op = outpoint(9)
+        storeLockWithRecipients(op, status = 1)
+
+        for (status in listOf(2, 4)) {
+            assertNotEquals(0, storeLockWithRecipients(op, status, otherRecipients))
+            assertArrayEquals("recorded recipients never change", recipients, load(op))
+            assertEquals("the round's status upsert rolled back with it", 1, row(op).statusRaw)
+        }
+    }
+
+    /**
+     * A consumed lock pays no one again, so a snapshot naming others is stale:
+     * skipped whole, as the SQLite store skips it, instead of failing the
+     * round.
+     */
+    @Test
+    fun shouldKeepTheRecipientsOfAConsumedLockAgainstAStaleSnapshot() = runTest {
+        val op = outpoint(10)
+        storeLockWithRecipients(op, status = 4)
+
+        assertEquals(0, storeLockWithRecipients(op, status = 6, record = otherRecipients))
+
+        assertArrayEquals(recipients, load(op))
+        assertEquals(4, row(op).statusRaw)
+    }
+
+    /** A late snapshot fills what a consumed row lacks, as the SQLite store does. */
+    @Test
+    fun shouldFillTheRecipientsAConsumedRowLacksWithoutReopeningIt() = runTest {
+        val op = outpoint(11)
+        round { upsert(op, status = 4) }
+
+        assertEquals(0, storeLockWithRecipients(op, status = 1))
+
+        assertArrayEquals(recipients, load(op))
+        assertEquals("still consumed", 4, row(op).statusRaw)
+    }
+
+    /**
+     * Unlike an identity recipient, these are never assigned to a stored row:
+     * without the lock's upsert in the round they are refused, whether the
+     * row exists or not, and so are they outside a round.
+     */
+    @Test
+    fun shouldRefuseRecipientsWithoutTheirLocksUpsertInTheRound() = runTest {
+        val op = outpoint(12)
+        round { upsert(op) }
+        for (target in listOf(op, outpoint(13))) {
+            handler.onChangesetBegin(walletId)
+            assertNotEquals(
+                0,
+                handler.onPersistAssetLockPlatformAddressRecipients(walletId, target, recipients),
+            )
+            handler.onChangesetEnd(walletId, success = false)
+        }
+        assertNotEquals(0, handler.onPersistAssetLockPlatformAddressRecipients(walletId, op, recipients))
+        assertNull(load(op))
+        assertNull(db.assetLockDao().getByOutPointHex(encodeOutPointHex(outpoint(13))))
+    }
+
+    @Test
+    fun shouldRefuseARecordOfAnImpossibleSize() = runTest {
+        val op = outpoint(14)
+        val tooLong = NativePersistenceBridge.ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_SIZE + 1
+        for (record in listOf(ByteArray(0), ByteArray(tooLong))) {
+            handler.onChangesetBegin(walletId)
+            upsert(op)
+            assertNotEquals(
+                0,
+                handler.onPersistAssetLockPlatformAddressRecipients(walletId, op, record),
+            )
+            handler.onChangesetEnd(walletId, success = false)
+        }
+        assertNull(db.assetLockDao().getByOutPointHex(encodeOutPointHex(op)))
+    }
+
+    /**
+     * The triggers hold any other writer, the public DAO included, to the
+     * same rule on a newly created database: a record that cannot be native's
+     * is never stored, so none can be frozen, and a stored one never changes.
+     */
+    @Test
+    fun shouldRefuseAnyWriterStoringAMalformedRecordOrChangingAStoredOne() = runTest {
+        val dao = db.assetLockDao()
+        val op = outpoint(15)
+        val hex = encodeOutPointHex(op)
+        round { upsert(op) }
+        fun refused(write: suspend () -> Unit) {
+            assertThrows(SQLiteConstraintException::class.java) { runBlocking { write() } }
+        }
+
+        for (wrong in listOf(ByteArray(0), ByteArray(8193))) {
+            refused { dao.setPlatformAddressRecipients(hex, wrong) }
+            refused {
+                dao.upsert(row(op).copy(outPointHex = "bb:0", platformAddressRecipients = wrong))
+            }
+        }
+        assertNull(row(op).platformAddressRecipients)
+
+        assertEquals(1, dao.setPlatformAddressRecipients(hex, recipients))
+        // The same bytes again are a no-op the trigger lets through.
+        assertEquals(1, dao.setPlatformAddressRecipients(hex, recipients))
+        refused { dao.setPlatformAddressRecipients(hex, otherRecipients) }
+        refused { dao.upsert(row(op).copy(platformAddressRecipients = null)) }
+        assertArrayEquals(recipients, load(op))
+    }
+}

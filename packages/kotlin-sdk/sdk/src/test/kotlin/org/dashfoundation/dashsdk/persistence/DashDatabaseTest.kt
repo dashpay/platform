@@ -322,7 +322,7 @@ class DashDatabaseTest {
         // `asset_locks`, 23 → 24 the post-quantum Platform address table, and
         // 24 → 25 the per-wallet transaction accounting table with its
         // backfill marker on `wallets`.
-        assertEquals(25, db.openHelper.readableDatabase.version)
+        assertEquals(26, db.openHelper.readableDatabase.version)
         val indexes = mutableSetOf<String>()
         db.openHelper.readableDatabase.query("PRAGMA index_list('pending_inputs')").use { c ->
             val nameColumn = c.getColumnIndexOrThrow("name")

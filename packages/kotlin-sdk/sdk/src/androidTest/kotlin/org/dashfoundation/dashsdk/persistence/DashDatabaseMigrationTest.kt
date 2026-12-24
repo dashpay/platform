@@ -1188,13 +1188,77 @@ class DashDatabaseMigrationTest {
         db.close()
     }
 
+    /**
+     * v25 -> v26 (recipients of an external Platform-address funding,
+     * dashpay/platform#5824): the nullable
+     * `asset_locks.platformAddressRecipients` column. A lock stored before
+     * the migration keeps everything it had and records none. Only a blob of
+     * 1 to 8192 bytes is stored there, and once stored it does not change.
+     */
+    @Test
+    fun shouldAddThePlatformAddressRecipientsColumnMigrating25To26() {
+        val identity = "0C".repeat(32)
+        helper.createDatabase(dbName, 25).apply {
+            execSQL(
+                "INSERT INTO asset_locks (outPointHex, walletId, transactionBytes, fundingTypeRaw, " +
+                    "identityIndexRaw, accountIndexRaw, amountDuffs, statusRaw, operationId, " +
+                    "shieldedRecipientRaw43, identityRecipientId, createdAt, updatedAt) " +
+                    "VALUES ('aa:0', x'01', x'0102', 4, 0, 3, 100000, 1, x'0A', x'0B', x'$identity', 5, 6)",
+            )
+            close()
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 26, true, DashDatabase.MIGRATION_25_26)
+
+        db.query(
+            "SELECT walletId, transactionBytes, fundingTypeRaw, accountIndexRaw, amountDuffs, " +
+                "statusRaw, operationId, shieldedRecipientRaw43, identityRecipientId, createdAt, " +
+                "updatedAt, platformAddressRecipients FROM asset_locks",
+        ).use { c ->
+            assertEquals(1, c.count)
+            assertTrue(c.moveToFirst())
+            assertArrayEquals(byteArrayOf(0x01), c.getBlob(0))
+            assertArrayEquals(byteArrayOf(0x01, 0x02), c.getBlob(1))
+            assertEquals(listOf(4L, 3L, 100_000L, 1L), (2..5).map(c::getLong))
+            assertArrayEquals(byteArrayOf(0x0A), c.getBlob(6))
+            assertArrayEquals(byteArrayOf(0x0B), c.getBlob(7))
+            assertArrayEquals(ByteArray(32) { 0x0C }, c.getBlob(8))
+            assertEquals(listOf(5L, 6L), (9..10).map(c::getLong))
+            assertTrue("no recipients are recorded before the migration", c.isNull(11))
+        }
+        fun update(value: String) = db.execSQL(
+            "UPDATE asset_locks SET platformAddressRecipients = $value WHERE outPointHex = 'aa:0'",
+        )
+        for (malformed in listOf("x''", "zeroblob(8193)", "'text'", "12")) {
+            assertThrows(malformed, SQLException::class.java) { update(malformed) }
+            assertThrows(malformed, SQLException::class.java) {
+                db.execSQL(
+                    "INSERT INTO asset_locks (outPointHex, walletId, transactionBytes, " +
+                        "fundingTypeRaw, identityIndexRaw, accountIndexRaw, amountDuffs, statusRaw, " +
+                        "createdAt, updatedAt, platformAddressRecipients) " +
+                        "VALUES ('bb:0', x'01', x'0102', 4, 0, 0, 100000, 1, 0, 0, $malformed)",
+                )
+            }
+        }
+        update("x'010002'")
+        // The same record again is allowed; changing or clearing it is not.
+        update("x'010002'")
+        assertThrows(SQLException::class.java) { update("x'010003'") }
+        assertThrows(SQLException::class.java) { update("NULL") }
+        db.query("SELECT platformAddressRecipients FROM asset_locks").use { c ->
+            assertTrue(c.moveToFirst())
+            assertArrayEquals(byteArrayOf(1, 0, 2), c.getBlob(0))
+        }
+        db.close()
+    }
+
     /** The requested contiguous path from the pre-u64 v4 schema to latest. */
     @Test
     fun migrate4ToLatest() {
         helper.createDatabase(dbName, 4).close()
         helper.runMigrationsAndValidate(
             dbName,
-            25,
+            26,
             true,
             DashDatabase.MIGRATION_4_5,
             DashDatabase.MIGRATION_5_6,
@@ -1217,16 +1281,17 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_22_23,
             DashDatabase.MIGRATION_23_24,
             DashDatabase.MIGRATION_24_25,
+            DashDatabase.MIGRATION_25_26,
         ).close()
     }
 
-    /** The full chain from v1 must also land on a valid v25 schema. */
+    /** The full chain from v1 must also land on a valid v26 schema. */
     @Test
     fun migrateAllTheWayFrom1() {
         helper.createDatabase(dbName, 1).close()
         helper.runMigrationsAndValidate(
             dbName,
-            25,
+            26,
             true,
             DashDatabase.MIGRATION_1_2,
             DashDatabase.MIGRATION_2_3,
@@ -1252,6 +1317,7 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_22_23,
             DashDatabase.MIGRATION_23_24,
             DashDatabase.MIGRATION_24_25,
+            DashDatabase.MIGRATION_25_26,
         ).close()
     }
 }

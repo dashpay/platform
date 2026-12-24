@@ -125,6 +125,28 @@ class AssetLockResumableDaoTest {
         assertEquals(emptyList<String>(), resumableAddressOutpoints())
     }
 
+    /**
+     * A payment to someone else whose app stopped before it was sent stays at
+     * Built for good, since no network event advances a transaction nobody
+     * sent. Its recorded recipients tell it from an owned top-up, and both
+     * queries list it; a consumed one stays out.
+     */
+    @Test
+    fun resumableTopUpsIncludeABuiltLockThatRecordsWhomItPays() = runTest {
+        insert("owned:0", statusRaw = 0)
+        for ((outPoint, status) in listOf("external:0" to 0, "paid:0" to 4)) {
+            insert(outPoint, statusRaw = status)
+            db.assetLockDao().setPlatformAddressRecipients(outPoint, byteArrayOf(1, 2, 3))
+        }
+
+        assertEquals(listOf("external:0"), resumableAddressOutpoints())
+        assertEquals(
+            listOf("external:0"),
+            db.assetLockDao().observeResumableTopUpsByFundingType(walletId, fundingAddressTopUp)
+                .first().map { it.outPointHex },
+        )
+    }
+
     /** The funding-type and wallet scoping are unchanged by the widening. */
     @Test
     fun resumableAddressTopUpsStayScopedToFundingTypeFourAndWallet() = runTest {
