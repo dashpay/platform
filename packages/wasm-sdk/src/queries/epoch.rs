@@ -271,29 +271,7 @@ impl WasmSdk {
             ascending,
         } = parse_finalized_epochs_query(query)?;
 
-        // Calculate end epoch based on direction and count
-        let span = count.saturating_sub(1);
-        let end_epoch = if ascending {
-            start_epoch.saturating_add(span)
-        } else {
-            start_epoch.saturating_sub(span)
-        };
-
-        let query = if ascending {
-            FinalizedEpochQuery {
-                start_epoch_index: start_epoch,
-                start_epoch_index_included: true,
-                end_epoch_index: end_epoch,
-                end_epoch_index_included: true,
-            }
-        } else {
-            FinalizedEpochQuery {
-                start_epoch_index: end_epoch,
-                start_epoch_index_included: true,
-                end_epoch_index: start_epoch,
-                end_epoch_index_included: true,
-            }
-        };
+        let query = FinalizedEpochQuery::page(start_epoch, count.into(), ascending);
 
         let epochs_result: drive_proof_verifier::types::FinalizedEpochInfos =
             dash_sdk::dpp::block::finalized_epoch_info::FinalizedEpochInfo::fetch_many(
@@ -455,28 +433,7 @@ impl WasmSdk {
             ascending,
         } = parse_finalized_epochs_query(query)?;
 
-        let span = count.saturating_sub(1);
-        let end_epoch = if ascending {
-            start_epoch.saturating_add(span)
-        } else {
-            start_epoch.saturating_sub(span)
-        };
-
-        let query = if ascending {
-            FinalizedEpochQuery {
-                start_epoch_index: start_epoch,
-                start_epoch_index_included: true,
-                end_epoch_index: end_epoch,
-                end_epoch_index_included: true,
-            }
-        } else {
-            FinalizedEpochQuery {
-                start_epoch_index: end_epoch,
-                start_epoch_index_included: true,
-                end_epoch_index: start_epoch,
-                end_epoch_index_included: true,
-            }
-        };
+        let query = FinalizedEpochQuery::page(start_epoch, count.into(), ascending);
 
         let (epochs_result, metadata, proof) = dash_sdk::dpp::block::finalized_epoch_info::FinalizedEpochInfo::fetch_many_with_metadata_and_proof(self.as_ref(), query, None)
             .await?;

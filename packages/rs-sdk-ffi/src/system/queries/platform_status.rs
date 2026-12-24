@@ -12,7 +12,14 @@ use std::ffi::CString;
 use std::os::raw::c_char;
 use std::os::raw::c_void;
 
-/// Get platform status including block heights
+/// Get the Platform status as a JSON object:
+/// `{"version","network","blockHeight","coreHeight"}`.
+///
+/// `version` is the protocol version of the current epoch. `blockHeight` is the height of the
+/// Platform block the answering node proved the epoch at, its latest one, and `coreHeight` the
+/// chain-locked Core height of that block. Both are signed by the block's quorum with the
+/// proof. When Platform has no epoch yet both heights are 0.
+///
 /// # Safety
 /// - `sdk_handle` must be a valid pointer to an initialized SDKHandle.
 /// - The returned C string pointer (on success) must be freed by the caller using the SDK's free routine.
@@ -66,22 +73,16 @@ fn get_platform_status(sdk_handle: *const SDKHandle) -> Result<String, String> {
     let network_str = sdk.network.to_string();
 
     rt.block_on(async move {
-        // Query for the most recent epoch
-        match ExtendedEpochInfo::fetch_current(&sdk).await {
-            Ok(epoch) => {
-                // Calculate current block height
-                // This is an approximation - the actual current block height would need a different query
-                let block_height = epoch.first_block_height();
-                let core_height = epoch.first_core_block_height();
-
+        match ExtendedEpochInfo::fetch_current_with_metadata(&sdk).await {
+            Ok((epoch, metadata)) => {
                 let json = format!(
                     r#"{{"version":{},"network":"{}","blockHeight":{},"coreHeight":{}}}"#,
                     // The current epoch's protocol version, straight off the
                     // verified proof — not a hard-coded guess.
                     epoch.protocol_version(),
                     network_str,
-                    block_height,
-                    core_height
+                    metadata.height,
+                    metadata.core_chain_locked_height
                 );
                 Ok(json)
             }
@@ -113,6 +114,8 @@ mod tests {
 
     const MOCK_EPOCH_BLOCK_HEIGHT: u64 = 1234;
     const MOCK_EPOCH_CORE_HEIGHT: u32 = 567;
+    const MOCK_CURRENT_BLOCK_HEIGHT: u64 = 9876;
+    const MOCK_CURRENT_CORE_HEIGHT: u32 = 890;
 
     /// Mock SDK handle that can answer `ExtendedEpochInfo::fetch_current`.
     ///
@@ -137,6 +140,11 @@ mod tests {
         // the time it runs.
         let setup_runtime = tokio::runtime::Runtime::new().expect("create setup runtime");
         setup_runtime.block_on(async {
+            wrapper
+                .sdk
+                .mock()
+                .set_response_height(MOCK_CURRENT_BLOCK_HEIGHT)
+                .set_response_core_chain_locked_height(MOCK_CURRENT_CORE_HEIGHT);
             wrapper
                 .sdk
                 .mock()
@@ -178,8 +186,8 @@ mod tests {
     }
 
     /// With both `fetch_current` queries answered, the FFI entry point must
-    /// report the fetched epoch's protocol version and heights rather than the
-    /// zeroed fallback.
+    /// report the fetched epoch's protocol version and the heights of the block that
+    /// answered, not those of the epoch's first block.
     #[test]
     fn test_get_platform_status() {
         let handle = create_mock_sdk_handle_with_current_epoch();
@@ -195,11 +203,11 @@ mod tests {
                 .expect("utf-8 json")
                 .to_string();
             assert!(
-                json.contains(&format!(r#""blockHeight":{}"#, MOCK_EPOCH_BLOCK_HEIGHT)),
+                json.contains(&format!(r#""blockHeight":{}"#, MOCK_CURRENT_BLOCK_HEIGHT)),
                 "unexpected json: {json}"
             );
             assert!(
-                json.contains(&format!(r#""coreHeight":{}"#, MOCK_EPOCH_CORE_HEIGHT)),
+                json.contains(&format!(r#""coreHeight":{}"#, MOCK_CURRENT_CORE_HEIGHT)),
                 "unexpected json: {json}"
             );
             assert!(

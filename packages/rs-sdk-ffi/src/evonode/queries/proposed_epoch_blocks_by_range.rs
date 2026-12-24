@@ -9,7 +9,8 @@ use std::ffi::{c_char, c_void, CStr, CString};
 ///
 /// # Parameters
 /// * `sdk_handle` - Handle to the SDK instance
-/// * `epoch` - Epoch number (optional, 0 for current epoch)
+/// * `epoch` - Epoch index; 0 is the first epoch. There is no value for "the current epoch":
+///   take its index from `dash_sdk_system_get_current_epoch`
 /// * `limit` - Maximum number of results per page (0 ⇒ Drive's default page size); carried in the request so the proof verifies
 /// * `start_after` - Start after this pro_tx_hash (hex-encoded, optional)
 /// * `start_at` - Start at this pro_tx_hash (hex-encoded, optional)
@@ -131,7 +132,7 @@ fn get_evonodes_proposed_epoch_blocks_by_range(
         // limit therefore fails proof verification ("Proof is missing data for
         // query range"). `0` means "Drive's default page".
         let query = EvonodesProposedEpochBlocksByRangeQuery {
-            epoch: if epoch > 0 { Some(epoch) } else { None },
+            epoch,
             limit: if limit > 0 { Some(limit) } else { None },
             start_after: start_after_hash,
             start_at: start_at_hash,
@@ -168,7 +169,9 @@ fn get_evonodes_proposed_epoch_blocks_by_range(
 // Helper struct for the query
 #[derive(Debug, Clone)]
 struct EvonodesProposedEpochBlocksByRangeQuery {
-    pub epoch: Option<u32>,
+    /// Always sent: a proof for an epoch the request does not name is refused, since which
+    /// epoch it covers would rest on the node's word.
+    pub epoch: u32,
     pub limit: Option<u32>,
     pub start_after: Option<ProTxHash>,
     pub start_at: Option<ProTxHash>,
@@ -207,7 +210,7 @@ impl
             dash_sdk::dapi_grpc::platform::v0::GetEvonodesProposedEpochBlocksByRangeRequest {
                 version: Some(Version::V0(
                     GetEvonodesProposedEpochBlocksByRangeRequestV0 {
-                        epoch: self.epoch,
+                        epoch: Some(self.epoch),
                         limit: self.limit,
                         start,
                         prove: settings.prove,
@@ -223,6 +226,9 @@ impl
 mod tests {
     use super::*;
     use crate::test_utils::test_utils::create_mock_sdk_handle;
+    use dash_sdk::dapi_grpc::platform::v0::get_evonodes_proposed_epoch_blocks_by_range_request::Version;
+    use dash_sdk::dpp::version::PlatformVersion;
+    use dash_sdk::platform::{Query, QuerySettings};
 
     #[test]
     fn test_get_evonodes_proposed_epoch_blocks_by_range_null_handle() {
@@ -251,6 +257,31 @@ mod tests {
             );
             // Result depends on mock implementation
             crate::test_utils::test_utils::destroy_mock_sdk_handle(handle);
+        }
+    }
+
+    #[test]
+    fn should_name_the_epoch_in_the_request_even_when_it_is_the_first() {
+        let request_settings = Default::default();
+        let settings = QuerySettings {
+            request_settings: &request_settings,
+            protocol_version: PlatformVersion::latest(),
+            verified_protocol_version: 0,
+            prove: true,
+        };
+        for epoch in [0, 7] {
+            let request = EvonodesProposedEpochBlocksByRangeQuery {
+                epoch,
+                limit: None,
+                start_after: None,
+                start_at: None,
+            }
+            .query(&settings)
+            .expect("encode the request");
+            let Some(Version::V0(v0)) = request.version else {
+                panic!("the request has no version");
+            };
+            assert_eq!(v0.epoch, Some(epoch));
         }
     }
 }

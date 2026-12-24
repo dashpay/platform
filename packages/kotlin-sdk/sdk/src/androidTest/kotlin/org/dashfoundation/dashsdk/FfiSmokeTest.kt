@@ -235,6 +235,9 @@ class FfiSmokeTest {
         NativeLoader.ensureLoaded()
         assertThrows(DashSDKException::class.java) { PlatformInfoNative.protocolVersionInfo(0L) }
         assertThrows(DashSDKException::class.java) { PlatformInfoNative.platformStatus(0L) }
+        assertThrows(DashSDKException::class.java) {
+            PlatformInfoNative.finalizedEpochInfos(0L, null, 0, true)
+        }
     }
 
     /**

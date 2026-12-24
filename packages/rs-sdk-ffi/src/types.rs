@@ -662,14 +662,16 @@ pub struct DashSDKDocumentInfo {
     pub id: *mut c_char,
     /// Owner ID as hex string (null-terminated)
     pub owner_id: *mut c_char,
-    /// Data contract ID as hex string (null-terminated)
-    pub data_contract_id: *mut c_char,
-    /// Document type (null-terminated)
-    pub document_type: *mut c_char,
+    /// Whether the document has a revision; `revision` means nothing otherwise
+    pub has_revision: bool,
     /// Revision number
     pub revision: u64,
+    /// Whether the document has a creation time; `created_at` means nothing otherwise
+    pub has_created_at: bool,
     /// Created at timestamp (milliseconds since epoch)
     pub created_at: i64,
+    /// Whether the document has an update time; `updated_at` means nothing otherwise
+    pub has_updated_at: bool,
     /// Updated at timestamp (milliseconds since epoch)
     pub updated_at: i64,
     /// Number of data fields
@@ -832,8 +834,6 @@ pub unsafe extern "C" fn dash_sdk_document_info_free(info: *mut DashSDKDocumentI
     // Free string fields
     dash_sdk_string_free(info.id);
     dash_sdk_string_free(info.owner_id);
-    dash_sdk_string_free(info.data_contract_id);
-    dash_sdk_string_free(info.document_type);
     dash_sdk_string_free(info.editor_id);
 
     // Free data fields

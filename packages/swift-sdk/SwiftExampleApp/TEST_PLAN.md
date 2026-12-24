@@ -517,8 +517,8 @@ against a protocol version 15 network.
 
 | ID | Action | Layer | Tier | Status | Tags | Entry point & test notes |
 |---|---|---|---|---|---|---|
-| SYS-01 | Status / total credits / quorums / prefunded balance | Platform | Thorough | ✅ | read-only | `PlatformQueriesView` system category. |
-| SYS-02 | Epochs info / current / finalized / proposed blocks | Platform | Thorough | ✅ | read-only, fees | `PlatformQueriesView` epoch category. At PV16 (once mobile bindings surface `FinalizedEpochInfo::V1`), assert `total_distributed_archive_fees` and `total_created_archive_fees` appear on post-PV16 finalized epochs. |
+| SYS-01 | Status / total credits / quorums / prefunded balance | Platform | Thorough | ✅ | read-only | `PlatformQueriesView` system category. **Pass:** Get Status shows the heights of the chain now (`blockHeight` rises between two reads a few blocks apart), not those of the epoch's first block. |
+| SYS-02 | Epochs info / current / finalized / proposed blocks | Platform | Thorough | ✅ | read-only, fees | `PlatformQueriesView` epoch category. Get Finalized Epoch Info reads Platform's finalized epoch query (`dash_sdk_system_get_finalized_epoch_infos`). **Pass:** it lists the epochs that ended and never the running one, each with `total_blocks_in_epoch`, `next_epoch_start_core_block_height`, fee and reward totals and `block_proposers`; an epoch finalized at PV16 carries its `total_distributed_archive_fees` and `total_created_archive_fees`. The proposed blocks queries take epoch 0 as the first epoch, and a text that is no number is refused. |
 | SYS-03 | Protocol-version upgrade state / vote status | Platform | Uncommon | ✅ | read-only | `PlatformQueriesView` protocol category. |
 | SYS-04 | Run-all-queries / DPNS test harness | Platform | Thorough | ✅ | read-only | `PlatformQueriesView` diagnostics (`runAllQueries`, `testDPNSQueries`), `DiagnosticsView`. |
 | SYS-05 | Storage / Keychain / Wallet-memory explorers | — | Thorough | ✅ | read-only | `StorageExplorerView`, `KeychainExplorerView`, `WalletMemoryExplorerView` (Settings; debug tooling). |

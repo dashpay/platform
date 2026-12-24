@@ -784,7 +784,7 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
         ),
     ) { sdk, inputs ->
         sdk.evonodes.proposedEpochBlocksByIds(
-            epoch = inputs.getValue("epoch").trim().toIntOrNull() ?: 0,
+            epoch = requiredWholeNumber(inputs, "epoch", "Epoch").toIntOrThrow("Epoch"),
             idsJson = inputs.getValue("ids"),
         )
     },
@@ -804,7 +804,7 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
         ),
     ) { sdk, inputs ->
         sdk.evonodes.proposedEpochBlocksByRange(
-            epoch = inputs.getValue("epoch").trim().toIntOrNull() ?: 0,
+            epoch = requiredWholeNumber(inputs, "epoch", "Epoch").toIntOrThrow("Epoch"),
             limit = inputs["limit"]?.trim()?.toIntOrNull() ?: 0,
             startAfter = inputs["startAfter"]?.takeIf { it.isNotBlank() },
         )

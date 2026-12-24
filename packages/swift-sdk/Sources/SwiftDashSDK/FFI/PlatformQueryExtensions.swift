@@ -1019,6 +1019,9 @@ extension SDK {
     }
 
     /// Get a specific document
+    ///
+    /// `$revision`, `$createdAt`, `$updatedAt` and `$editorId` are left out
+    /// when the document holds none.
     @MainActor
     public func documentGet(dataContractId: String, documentType: String, documentId: String) async throws -> [String: Any] {
         guard let handle = handle else {
@@ -1073,19 +1076,32 @@ extension SDK {
             throw SDKError.internalError("Failed to get document info")
         }
 
-        // Convert document info to dictionary
-        let documentInfo = infoPtr.pointee
+        return Self.documentJSON(
+            infoPtr.pointee, dataContractId: dataContractId, documentType: documentType)
+    }
 
-        // Build JSON representation from document info fields
+    /// `documentInfo` as `documentGet` returns it. The contract and the type
+    /// are what the document was fetched with: the info names neither.
+    nonisolated static func documentJSON(
+        _ documentInfo: DashSDKDocumentInfo,
+        dataContractId: String,
+        documentType: String
+    ) -> [String: Any] {
         var json: [String: Any] = [
             "$id": documentInfo.id != nil ? String(cString: documentInfo.id!) : "",
             "$ownerId": documentInfo.owner_id != nil ? String(cString: documentInfo.owner_id!) : "",
-            "$dataContractId": documentInfo.data_contract_id != nil ? String(cString: documentInfo.data_contract_id!) : "",
-            "$type": documentInfo.document_type != nil ? String(cString: documentInfo.document_type!) : "",
-            "$revision": documentInfo.revision,
-            "$createdAt": documentInfo.created_at,
-            "$updatedAt": documentInfo.updated_at
+            "$dataContractId": dataContractId,
+            "$type": documentType
         ]
+        if documentInfo.has_revision {
+            json["$revision"] = documentInfo.revision
+        }
+        if documentInfo.has_created_at {
+            json["$createdAt"] = documentInfo.created_at
+        }
+        if documentInfo.has_updated_at {
+            json["$updatedAt"] = documentInfo.updated_at
+        }
         // The revision's stored `$editorId`, when it holds one (see the FFI field's docs:
         // after a transfer the owner is the recipient, whoever signed)
         if let editorId = documentInfo.editor_id {
@@ -2458,14 +2474,38 @@ extension SDK {
         return try Self.parseJSONObject(json)
     }
 
-    /// Get finalized epoch infos
+    /// The finalized epochs among `count` consecutive epochs, read with a
+    /// proof through `dash_sdk_system_get_finalized_epoch_infos`.
+    ///
+    /// An epoch is finalized once it has ended and Platform has recorded what
+    /// it paid out, so the running epoch is never listed. Each entry has the
+    /// keys of a `getEpochsInfo` entry, and `total_blocks_in_epoch`,
+    /// `next_epoch_start_core_block_height`, the fee and reward totals in
+    /// credits (`total_processing_fees`, `total_distributed_storage_fees`,
+    /// `total_created_storage_fees`, `core_block_rewards`,
+    /// `total_distributed_archive_fees`, `total_created_archive_fees`) and
+    /// `block_proposers` (`pro_tx_hash`, `count`).
+    ///
+    /// The range runs up from `startEpoch` when `ascending`, oldest first,
+    /// else down from it, newest first. A nil `startEpoch` is epoch 0 when
+    /// `ascending` and is refused otherwise; a nil `count` asks for the SDK's
+    /// default of 100 epochs.
     public func getFinalizedEpochInfos(startEpoch: UInt32?, count: UInt32?, ascending: Bool) async throws -> [[String: Any]] {
-        // For now, use getEpochsInfo as they might be the same
-        // The FFI might need a separate function for finalized epochs only
-        return try await getEpochsInfo(startEpoch: startEpoch, count: count, ascending: ascending)
+        let startEpochString = startEpoch.map { String($0) }
+        let json = try await performBlockingQuery { handle in
+            try Self.consumeStringResult(
+                dash_sdk_system_get_finalized_epoch_infos(handle, startEpochString, count ?? 0, ascending))
+        }
+        guard let result = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]] else {
+            throw SDKError.serializationError("Expected finalized epochs array")
+        }
+        return result
     }
 
     /// Get evonodes proposed epoch blocks by IDs
+    ///
+    /// `epoch` 0 is the first epoch. For the running one, take `index` from
+    /// ``getCurrentEpoch()``.
     public func getEvonodesProposedEpochBlocksByIds(epoch: UInt32, ids: [String]) async throws -> [[String: Any]] {
         guard let handle = handle else {
             throw SDKError.invalidState("SDK not initialized")
@@ -2480,6 +2520,9 @@ extension SDK {
     }
 
     /// Get evonodes proposed epoch blocks by range
+    ///
+    /// `epoch` 0 is the first epoch. For the running one, take `index` from
+    /// ``getCurrentEpoch()``.
     public func getEvonodesProposedEpochBlocksByRange(
         epoch: UInt32,
         limit: UInt32?,
@@ -2999,7 +3042,9 @@ extension SDK {
 
     // MARK: - System Queries
 
-    /// Get platform status
+    /// Get the Platform status: `version` (the current epoch's protocol
+    /// version), `network`, and `blockHeight` and `coreHeight`, the heights of
+    /// the latest Platform block of the node that answered, read with a proof.
     public func getStatus() async throws -> [String: Any] {
         guard let handle = handle else {
             throw SDKError.invalidState("SDK not initialized")

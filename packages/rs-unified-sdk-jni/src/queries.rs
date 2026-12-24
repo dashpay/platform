@@ -58,7 +58,11 @@ use std::ptr;
 /// null. An unreadable or malformed string, or one with an interior NUL,
 /// throws and returns `Err(())`, so a filter or cursor is never dropped or
 /// rewritten silently.
-fn opt_c_string(env: &mut JNIEnv, value: &JString, field: &str) -> Result<Option<CString>, ()> {
+pub(crate) fn opt_c_string(
+    env: &mut JNIEnv,
+    value: &JString,
+    field: &str,
+) -> Result<Option<CString>, ()> {
     if value.is_null() {
         return Ok(None);
     }
@@ -1138,10 +1142,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_evonode
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let ids = require_cstr!(env, ids_json, "idsJson");
+        let Some(epoch) = jint_u32(env, epoch, "epoch") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_evonode_get_proposed_epoch_blocks_by_ids(
                 sdk as *const SDKHandle,
-                epoch.max(0) as u32,
+                epoch,
                 ids.as_ptr(),
             )
         };
@@ -1170,10 +1177,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_evonode
         let Ok(at) = opt_c_string(env, &start_at, "startAt") else {
             return ptr::null_mut();
         };
+        let Some(epoch) = jint_u32(env, epoch, "epoch") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_evonode_get_proposed_epoch_blocks_by_range(
                 sdk as *const SDKHandle,
-                epoch.max(0) as u32,
+                epoch,
                 limit.max(0) as u32,
                 c_ptr(&after),
                 c_ptr(&at),
