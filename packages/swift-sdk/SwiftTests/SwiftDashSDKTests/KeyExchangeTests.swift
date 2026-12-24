@@ -280,25 +280,55 @@ final class KeyExchangeTests: XCTestCase {
     /// Rust makes the requests: one with no encrypted key and no Core height
     /// is one through a key exchange.
     func testShouldTellARequestThroughAKeyExchange() throws {
-        let sender = Data(repeating: 0xC7, count: 32)
         for (encryptedKey, coreHeight, expected) in [
             (Data(), UInt32(0), true),
             (Data(repeating: 1, count: 96), 0, false),
             (Data(repeating: 1, count: 96), 900, false),
         ] {
-            var handle: Handle = NULL_HANDLE
-            // A pointer even for no bytes: Rust refuses a null one
-            var key = [UInt8](encryptedKey) + [0]
-            try sender.withFFIBytes { senderPtr in
-                try walletId.withFFIBytes { recipientPtr in
-                    try contact_request_create(
-                        senderPtr, recipientPtr, 0, 0, 7, &key, UInt(encryptedKey.count),
-                        coreHeight, 1_800_000_000_000, &handle
-                    ).check()
-                }
-            }
+            let handle = try makeRequest(encryptedKey: encryptedKey, coreHeight: coreHeight)
             XCTAssertEqual(try ContactRequest(handle: handle).cameThroughKeyExchange(), expected)
         }
+    }
+
+    /// Each request owns its handle: Rust drops it with the request, not with
+    /// the array it came in.
+    func testShouldTakeTheRequestsOfAnArrayInOrder() throws {
+        let handles = try [11, 22, 33].map { try makeRequest(accountReference: $0) }
+        var rows = handles
+        var requests: [ContactRequest] = rows.withUnsafeMutableBufferPointer {
+            ContactRequest.owned(
+                from: ContactRequestHandleArray(handles: $0.baseAddress, count: UInt($0.count)))
+        }
+
+        XCTAssertEqual(try requests.map { try $0.getAccountReference() }, [11, 22, 33])
+        requests.removeAll()
+        for handle in handles {
+            var reference: UInt32 = 0
+            let gone = PlatformWalletResult(
+                contact_request_get_account_reference(handle, &reference))
+            XCTAssertEqual(gone.code, .notFound)
+        }
+        XCTAssertTrue(ContactRequest.owned(from: ContactRequestHandleArray()).isEmpty)
+    }
+
+    /// A request to `walletId`'s bytes as an identity, made by Rust.
+    private func makeRequest(
+        encryptedKey: Data = Data(),
+        coreHeight: UInt32 = 0,
+        accountReference: UInt32 = 7
+    ) throws -> Handle {
+        var handle: Handle = NULL_HANDLE
+        // A pointer even for no bytes: Rust refuses a null one
+        var key = [UInt8](encryptedKey) + [0]
+        try Data(repeating: 0xC7, count: 32).withFFIBytes { senderPtr in
+            try walletId.withFFIBytes { recipientPtr in
+                try contact_request_create(
+                    senderPtr, recipientPtr, 0, 0, accountReference, &key,
+                    UInt(encryptedKey.count), coreHeight, 1_800_000_000_000, &handle
+                ).check()
+            }
+        }
+        return handle
     }
 
     // MARK: - Calls Rust refuses without a wallet
