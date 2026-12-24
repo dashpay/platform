@@ -114,6 +114,7 @@ async fn should_refuse_an_update_adding_a_key_the_identity_already_holds() {
         .update_identity_with_external_signer(
             &identity_id,
             vec![key_3()],
+            &[],
             vec![],
             &NeverSigns,
             None,
@@ -137,6 +138,7 @@ async fn should_refuse_an_update_adding_a_key_the_identity_already_holds() {
         .update_identity_with_external_signer(
             &identity_id,
             vec![same_key_elsewhere],
+            &[],
             vec![],
             &NeverSigns,
             None,
@@ -167,6 +169,7 @@ async fn should_refuse_an_update_adding_a_key_the_identity_already_holds() {
         .update_identity_with_external_signer(
             &identity_id,
             vec![as_its_hash],
+            &[],
             vec![],
             &NeverSigns,
             None,
@@ -205,7 +208,7 @@ async fn should_take_a_landed_update_only_into_a_cache_behind_it() {
     let wallet = wallet_at_revision(4).await;
     let wallet = wallet.identity();
     wallet
-        .apply_landed_update(&identity_id, Some(0), 5, vec![added.clone()], vec![])
+        .apply_landed_update(&identity_id, Some(0), 5, vec![added.clone()], &[], vec![])
         .await
         .unwrap();
     let identity = cached_identity(wallet, &identity_id).await;
@@ -215,7 +218,7 @@ async fn should_take_a_landed_update_only_into_a_cache_behind_it() {
     let wallet = wallet_at_revision(4).await;
     let wallet = wallet.identity();
     wallet
-        .apply_landed_update(&identity_id, Some(0), 5, vec![], vec![1])
+        .apply_landed_update(&identity_id, Some(0), 5, vec![], &[], vec![1])
         .await
         .unwrap();
     let identity = cached_identity(wallet, &identity_id).await;
@@ -234,7 +237,7 @@ async fn should_take_a_landed_update_only_into_a_cache_behind_it() {
         }
         let before = cached_identity(wallet, &identity_id).await;
         wallet
-            .apply_landed_update(&identity_id, Some(0), 5, vec![added.clone()], vec![1])
+            .apply_landed_update(&identity_id, Some(0), 5, vec![added.clone()], &[], vec![1])
             .await
             .unwrap();
         assert_eq!(
@@ -261,7 +264,7 @@ async fn should_store_an_added_key_with_its_breadcrumb_when_the_cache_is_ahead()
             .add_public_key(disabled.clone());
     }
     wallet
-        .apply_landed_update(&identity_id, Some(0), 5, vec![key_3()], vec![])
+        .apply_landed_update(&identity_id, Some(0), 5, vec![key_3()], &[], vec![])
         .await
         .unwrap();
     let identity = cached_identity(wallet, &identity_id).await;
@@ -281,7 +284,7 @@ async fn should_store_an_added_key_with_its_breadcrumb_when_the_cache_is_ahead()
     let wallet = wallet_at_revision_on(5, store.clone()).await;
     let wallet = wallet.identity();
     wallet
-        .apply_landed_update(&identity_id, Some(0), 5, vec![key_3()], vec![])
+        .apply_landed_update(&identity_id, Some(0), 5, vec![key_3()], &[], vec![])
         .await
         .unwrap();
     let identity = cached_identity(wallet, &identity_id).await;
@@ -289,6 +292,93 @@ async fn should_store_an_added_key_with_its_breadcrumb_when_the_cache_is_ahead()
     assert_eq!(identity.public_keys().get(&3), Some(&key_3()));
     let stored = store.stored_key(identity_id, 3).unwrap();
     assert!(stored.derivation_indices.is_some());
+}
+
+/// The wallet slot an external key's id names derives another key, so the key is stored without
+/// those coordinates, whether the cache was behind the update or already past it, and a later
+/// disable gives it none either. A key the wallet derived, added by the same update, keeps its.
+#[tokio::test]
+async fn should_store_only_an_external_added_key_without_its_slots_breadcrumb() {
+    let identity_id = Identifier::default();
+    let browser_key: IdentityPublicKey = IdentityPublicKeyV0 {
+        id: 4,
+        purpose: Purpose::AUTHENTICATION,
+        security_level: SecurityLevel::HIGH,
+        key_type: KeyType::ECDSA_HASH160,
+        data: vec![4; KeyType::ECDSA_HASH160.default_size()].into(),
+        ..Default::default()
+    }
+    .into();
+    for cached in [4, 5] {
+        let store = Arc::new(CapturingStore::default());
+        let wallet = wallet_at_revision_on(cached, store.clone()).await;
+        let wallet = wallet.identity();
+        wallet
+            .apply_landed_update(
+                &identity_id,
+                Some(0),
+                5,
+                vec![key_3(), browser_key.clone()],
+                &[4],
+                vec![],
+            )
+            .await
+            .unwrap();
+
+        let external = store.stored_key(identity_id, 4).unwrap();
+        assert_eq!(external.public_key, browser_key, "cached at {cached}");
+        assert_eq!(external.wallet_id, None, "cached at {cached}");
+        assert_eq!(external.derivation_indices, None, "cached at {cached}");
+        assert_eq!(
+            cached_identity(wallet, &identity_id).await.public_keys()[&4],
+            browser_key,
+            "cached at {cached}"
+        );
+        let derived = store.stored_key(identity_id, 3).unwrap();
+        assert_eq!(derived.wallet_id, Some(wallet.core.wallet_id));
+        assert_eq!(
+            derived
+                .derivation_indices
+                .map(|indices| (indices.identity_index, indices.key_index)),
+            Some((0, 3)),
+            "cached at {cached}"
+        );
+
+        wallet
+            .apply_landed_update(&identity_id, Some(0), 6, vec![], &[], vec![4])
+            .await
+            .unwrap();
+        let disabled = store.stored_key(identity_id, 4).unwrap();
+        assert!(disabled.public_key.disabled_at().is_some());
+        assert_eq!(disabled.wallet_id, None, "cached at {cached}");
+        assert_eq!(disabled.derivation_indices, None, "cached at {cached}");
+    }
+}
+
+/// An external key id that names no key the update adds, whether the identity holds a key at
+/// it or not, is refused before the network is read (the mock SDK answers nothing) or anything
+/// is signed.
+#[tokio::test]
+async fn should_refuse_an_external_key_id_the_update_does_not_add() {
+    let identity_id = Identifier::default();
+    let wallet = wallet_at_revision(4).await;
+    for (external, unknown) in [(&[9][..], 9), (&[1][..], 1), (&[3, 9][..], 9)] {
+        let refused = wallet
+            .identity()
+            .update_identity_with_external_signer(
+                &identity_id,
+                vec![key_3()],
+                external,
+                vec![],
+                &NeverSigns,
+                None,
+            )
+            .await
+            .expect_err("refused");
+        assert_matches!(&refused, PlatformWalletError::InvalidParameter(message)
+            if message == &format!("external key id {unknown} names no key this update adds"));
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    }
 }
 
 #[tokio::test]
@@ -318,6 +408,7 @@ async fn should_store_an_slh_dsa_sha2_128s_key_without_a_derivation_breadcrumb()
                 Some(0),
                 5,
                 vec![slh_dsa_key.clone(), ecdsa_key.clone()],
+                &[],
                 vec![],
             )
             .await
@@ -336,7 +427,7 @@ async fn should_store_an_slh_dsa_sha2_128s_key_without_a_derivation_breadcrumb()
 
         if cached == 4 {
             wallet
-                .apply_landed_update(&identity_id, Some(0), 6, vec![], vec![3])
+                .apply_landed_update(&identity_id, Some(0), 6, vec![], &[], vec![3])
                 .await
                 .unwrap();
             let stored = store.stored_key(identity_id, 3).unwrap();
@@ -382,6 +473,7 @@ async fn should_store_an_ml_dsa_65_hash256_key_without_a_derivation_breadcrumb()
                 Some(0),
                 5,
                 vec![hashed_key.clone(), ecdsa_key.clone()],
+                &[],
                 vec![],
             )
             .await
@@ -400,7 +492,7 @@ async fn should_store_an_ml_dsa_65_hash256_key_without_a_derivation_breadcrumb()
 
         if cached == 4 {
             wallet
-                .apply_landed_update(&identity_id, Some(0), 6, vec![], vec![3])
+                .apply_landed_update(&identity_id, Some(0), 6, vec![], &[], vec![3])
                 .await
                 .unwrap();
             let stored = store.stored_key(identity_id, 3).unwrap();
@@ -436,7 +528,14 @@ async fn should_store_an_ml_kem_key_without_a_derivation_breadcrumb() {
             let wallet = wallet_at_revision_on(cached, store.clone()).await;
             let wallet = wallet.identity();
             wallet
-                .apply_landed_update(&identity_id, Some(0), 5, vec![ml_kem_key.clone()], vec![])
+                .apply_landed_update(
+                    &identity_id,
+                    Some(0),
+                    5,
+                    vec![ml_kem_key.clone()],
+                    &[],
+                    vec![],
+                )
                 .await
                 .unwrap();
             let stored = store.stored_key(identity_id, 3).unwrap();
@@ -448,7 +547,7 @@ async fn should_store_an_ml_kem_key_without_a_derivation_breadcrumb() {
 
             if cached == 4 {
                 wallet
-                    .apply_landed_update(&identity_id, Some(0), 6, vec![], vec![3])
+                    .apply_landed_update(&identity_id, Some(0), 6, vec![], &[], vec![3])
                     .await
                     .unwrap();
                 let stored = store.stored_key(identity_id, 3).unwrap();
@@ -535,7 +634,7 @@ async fn should_store_a_key_of_a_type_the_wallet_does_not_derive_without_a_bread
         let wallet = wallet_at_revision_on(4, store.clone()).await;
         let wallet = wallet.identity();
         wallet
-            .apply_landed_update(&identity_id, Some(0), 5, vec![key], vec![])
+            .apply_landed_update(&identity_id, Some(0), 5, vec![key], &[], vec![])
             .await
             .unwrap();
         let stored = store.stored_key(identity_id, 3).unwrap();
@@ -566,7 +665,7 @@ async fn should_store_a_disabled_key_without_the_breadcrumb_of_the_wallet_slot()
             managed.identity.add_public_key(disabled);
         }
         wallet
-            .apply_landed_update(&identity_id, Some(0), 5, vec![], vec![1])
+            .apply_landed_update(&identity_id, Some(0), 5, vec![], &[], vec![1])
             .await
             .unwrap();
         let stored = store.stored_key(identity_id, 1).unwrap();
@@ -596,7 +695,7 @@ async fn should_store_a_disable_the_cache_already_holds_when_the_confirmation_co
     }
     store.take();
     wallet
-        .apply_landed_update(&identity_id, Some(0), 5, vec![], vec![1])
+        .apply_landed_update(&identity_id, Some(0), 5, vec![], &[], vec![1])
         .await
         .unwrap();
     let stored = store.stored_key(identity_id, 1).unwrap();
@@ -607,7 +706,7 @@ async fn should_store_a_disable_the_cache_already_holds_when_the_confirmation_co
     assert!(changesets[0].identities.is_some());
 
     wallet
-        .apply_landed_update(&identity_id, Some(0), 5, vec![], vec![9])
+        .apply_landed_update(&identity_id, Some(0), 5, vec![], &[], vec![9])
         .await
         .unwrap();
     let changesets = store.take();
@@ -631,7 +730,14 @@ async fn should_store_a_landed_revision_with_its_keys_in_one_write() {
         let wallet = wallet.identity();
         store.take();
         wallet
-            .apply_landed_update(&identity_id, Some(0), 5, added.clone(), disabled.clone())
+            .apply_landed_update(
+                &identity_id,
+                Some(0),
+                5,
+                added.clone(),
+                &[],
+                disabled.clone(),
+            )
             .await
             .unwrap();
         let changesets = store.take();
@@ -654,7 +760,7 @@ async fn should_store_a_landed_revision_with_its_keys_in_one_write() {
     store.refuse_stores(Some(PersistenceErrorKind::Fatal));
     let error = wallet
         .identity()
-        .apply_landed_update(&identity_id, Some(0), 5, vec![], vec![1])
+        .apply_landed_update(&identity_id, Some(0), 5, vec![], &[], vec![1])
         .await
         .unwrap_err();
     assert_matches!(&error, PlatformWalletError::Persistence(text) if text.contains("do not resubmit"));
@@ -941,6 +1047,7 @@ async fn should_refuse_an_update_adding_a_key_the_network_refuses_before_signing
         .update_identity_with_external_signer(
             &identity_id,
             vec![hash160_key()],
+            &[],
             vec![],
             &NeverSigns,
             None,

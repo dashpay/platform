@@ -403,6 +403,7 @@ final class ErrorHandlingTests: XCTestCase {
         known.formUnion(63...66)
         known.formUnion(68...81)
         known.formUnion(85...88)
+        known.formUnion(95...97)
         for raw in 1...127 {
             let code = PlatformWalletFFIResultCode(rawValue: numericCast(raw))
             let expectedCode: Int32 = known.contains(raw) ? Int32(raw) : 99
@@ -1616,6 +1617,54 @@ final class ErrorHandlingTests: XCTestCase {
             return XCTFail("lost typed shielded tip recipient mismatch error")
         }
         XCTAssertEqual(message, detail)
+    }
+
+    /// A tip's name that does not exist, a profile with no valid shielded
+    /// address and a recipient that changed since the review keep their own
+    /// codes and typed cases, not the unknown error, with Rust's message and
+    /// its class: nothing was sent, and the same call is not retried.
+    func testShouldReportTheShieldedTipsTypedRecipientRefusalsByTheirOwnCodes() {
+        let detail = "the wallet's reason"
+        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: false)
+
+        let nameNotFound = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TIP_NAME_NOT_FOUND
+        )
+        XCTAssertEqual(nameNotFound, .errorShieldedTipNameNotFound)
+        XCTAssertEqual(nameNotFound.rawValue, 95)
+        let nameError = PlatformWalletError(code: nameNotFound, message: detail, payment: notSent)
+        guard case .shieldedTipNameNotFound(let nameMessage, _) = nameError else {
+            return XCTFail("lost typed shielded tip name not found error")
+        }
+        XCTAssertEqual(nameMessage, detail)
+
+        let noAddress = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TIP_NO_SHIELDED_ADDRESS
+        )
+        XCTAssertEqual(noAddress, .errorShieldedTipNoShieldedAddress)
+        XCTAssertEqual(noAddress.rawValue, 96)
+        let addressError = PlatformWalletError(code: noAddress, message: detail, payment: notSent)
+        guard case .shieldedTipNoShieldedAddress(let addressMessage, _) = addressError else {
+            return XCTFail("lost typed shielded tip no shielded address error")
+        }
+        XCTAssertEqual(addressMessage, detail)
+
+        let changed = PlatformWalletResultCode(
+            ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TIP_RECIPIENT_CHANGED
+        )
+        XCTAssertEqual(changed, .errorShieldedTipRecipientChanged)
+        XCTAssertEqual(changed.rawValue, 97)
+        let changedError = PlatformWalletError(code: changed, message: detail, payment: notSent)
+        guard case .shieldedTipRecipientChanged(let changedMessage, _) = changedError else {
+            return XCTFail("lost typed shielded tip recipient changed error")
+        }
+        XCTAssertEqual(changedMessage, detail)
+
+        for error in [nameError, addressError, changedError] {
+            XCTAssertEqual(error.localizedDescription, detail)
+            XCTAssertEqual(error.payment, notSent)
+            XCTAssertFalse(error.isRetryable)
+        }
     }
 
     /// A busy local shielded balance read keeps its own code and typed case,

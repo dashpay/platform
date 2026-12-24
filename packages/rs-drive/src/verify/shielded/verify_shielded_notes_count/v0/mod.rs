@@ -1,9 +1,11 @@
-use crate::drive::shielded::paths::{shielded_credit_pool_path_vec, SHIELDED_NOTES_KEY};
+use crate::drive::shielded::paths::{
+    shielded_credit_pool_path_vec, shielded_pool_notes_count_path_query,
+};
 use crate::drive::Drive;
 use crate::error::proof::ProofError;
 use crate::error::Error;
 use crate::verify::RootHash;
-use grovedb::{Element, GroveDb, PathQuery, Query, SizedQuery};
+use grovedb::{Element, GroveDb};
 use platform_version::version::PlatformVersion;
 
 impl Drive {
@@ -43,14 +45,7 @@ impl Drive {
         // hash. This mirrors `verify_shielded_pool_state_v0` exactly,
         // except the proved element is a `CommitmentTree` (decode field
         // 0, `total_count`) rather than a `SumItem`.
-        let path_query = PathQuery {
-            path: pool_path,
-            query: SizedQuery {
-                query: Query::new_single_key(vec![SHIELDED_NOTES_KEY]),
-                limit: Some(1),
-                offset: None,
-            },
-        };
+        let path_query = shielded_pool_notes_count_path_query(pool_path);
 
         let (root_hash, mut proved_key_values) = if verify_subset_of_proof {
             GroveDb::verify_subset_query_with_absence_proof(
@@ -99,18 +94,6 @@ mod tests {
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use platform_version::version::PlatformVersion;
 
-    /// Builds the same single-key PathQuery the verifier replays.
-    fn notes_count_path_query() -> PathQuery {
-        PathQuery {
-            path: shielded_credit_pool_path_vec(),
-            query: SizedQuery {
-                query: Query::new_single_key(vec![SHIELDED_NOTES_KEY]),
-                limit: Some(1),
-                offset: None,
-            },
-        }
-    }
-
     #[test]
     fn should_prove_and_verify_zero_notes_on_fresh_state() {
         // The initial state structure creates the notes CommitmentTree
@@ -120,7 +103,7 @@ mod tests {
 
         let proof = drive
             .grove_get_proved_path_query(
-                &notes_count_path_query(),
+                &shielded_pool_notes_count_path_query(shielded_credit_pool_path_vec()),
                 None,
                 &mut vec![],
                 &platform_version.drive,
@@ -166,7 +149,7 @@ mod tests {
 
         let proof = drive
             .grove_get_proved_path_query(
-                &notes_count_path_query(),
+                &shielded_pool_notes_count_path_query(shielded_credit_pool_path_vec()),
                 None,
                 &mut vec![],
                 &platform_version.drive,
