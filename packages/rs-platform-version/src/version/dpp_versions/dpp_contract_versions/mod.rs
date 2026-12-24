@@ -66,6 +66,11 @@ pub struct DataContractMethodVersions {
     pub validate_update: FeatureVersion,
     pub schema: FeatureVersion,
     pub validate_groups: FeatureVersion,
+    /// `DataContract::validate_new_contract_description`: what the length of a new contract's
+    /// description is counted in. 0 counts bytes of UTF-8, 1 (protocol version 16) characters,
+    /// as an update does at every version. Contract create reads it in its shared
+    /// `validate_basic_structure` 0, which every later generation runs first.
+    pub validate_new_contract_description: FeatureVersion,
     /// `ContractModerationConfig::validate` (protocol version 14); never reached before.
     pub validate_moderation_config: FeatureVersion,
     pub equal_ignoring_time_fields: FeatureVersion,

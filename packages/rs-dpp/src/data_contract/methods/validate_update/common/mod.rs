@@ -337,8 +337,9 @@ impl DataContract {
         )
     }
 
-    /// A changed description must be within the limits, counted in characters, where contract
-    /// create counts bytes ([`DescriptionLengthMeasure`]).
+    /// A changed description must be within the limits, counted in characters at every protocol
+    /// version. Contract create counts characters from protocol version 16 and bytes before
+    /// ([`DataContract::validate_new_contract_description`]).
     pub(super) fn validate_update_description(
         &self,
         new_data_contract: &DataContract,

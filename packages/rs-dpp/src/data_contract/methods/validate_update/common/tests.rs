@@ -118,8 +118,8 @@ fn should_refuse_the_first_keyword_breaking_a_rule_for_the_first_rule_it_breaks_
 
 #[test]
 fn should_take_a_description_of_three_to_a_hundred_characters_in_an_update() {
-    // 100 characters taking 400 bytes are within the limits here, where contract create counts
-    // bytes
+    // 100 characters taking 400 bytes are within the limits here at every protocol version,
+    // where contract create counts bytes before 16
     for description in ["abc".to_string(), "x".repeat(100), "🦀".repeat(100)] {
         assert_description_errors(description, |_, _| vec![]);
     }
