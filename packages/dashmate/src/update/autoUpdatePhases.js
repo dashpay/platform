@@ -1,4 +1,7 @@
 import semver from 'semver';
+import { loadImageLock } from './images/lock.js';
+import probeLockIn, { driveSettings, sameDrive, validObservation } from './probeLockIn.js';
+import { chainObservations } from './packagePolicy.js';
 import { pinnedImage } from './pinnedImage.js';
 import {
   DASHMATE_VERSION, NETWORK_LOCAL, NETWORK_MAINNET, NETWORK_TESTNET,
@@ -6,7 +9,7 @@ import {
 import withAbort from '../util/withAbort.js';
 import { AUTO_UPDATE_DEADLINE_EXCEEDED, preStopBudget } from './autoUpdateDeadline.js';
 import { parseVersion } from '../util/remoteInput.js';
-import { AUTO_UPDATE_MODES, isUpdateWithinPolicy } from './autoUpdatePolicy.js';
+import { AUTO_UPDATE_MODES, isStepAllowed } from './autoUpdatePolicy.js';
 import {
   getRecoveryMessage, INTERRUPTED_RESTART, readState, recordConfigOutcome, writeState,
 } from './autoUpdateState.js';
@@ -27,44 +30,118 @@ function getEffectiveMode(configs) {
   return AUTO_UPDATE_MODES.find((option) => enrolled.includes(option)) ?? 'off';
 }
 
-export async function planUpdate(configs, listContainers, { checkOptOutsWhenOff = false, signal } = {}) {
+export async function planUpdate(configs, listContainers, {
+  signal, docker, project = (config) => config.getName(), inspectOnly, saved = {}, deadline, probe = probeLockIn,
+} = {}) {
   signal?.throwIfAborted();
-  const mode = getEffectiveMode(configs);
-  if (mode === 'off' && !checkOptOutsWhenOff) {
-    return { mode, packageMode: mode };
-  }
-
-  const optOuts = configs.filter((config) => [NETWORK_MAINNET, NETWORK_TESTNET].includes(config.get('network'))
-    && config.get('dashmate.autoUpdate.mode') === 'off');
-
+  const relevant = configs.filter((config) => isEnrolled(config)
+    || [NETWORK_MAINNET, NETWORK_TESTNET].includes(config.get('network')));
+  let running;
   try {
-    const running = await Promise.all(optOuts.map((config) => listContainers(config)));
-    if (running.some((containers) => containers.length > 0)) {
-      return { mode, packageMode: 'off', veto: true, message: 'A running mainnet or testnet config has auto-update off.' };
-    }
+    const lists = await Promise.all(relevant.map((config) => listContainers(config)));
+    running = relevant.filter((_, i) => lists[i].length > 0);
   } catch {
     signal?.throwIfAborted();
-    return { mode, packageMode: 'off', veto: true, message: 'Could not check opted-out nodes in Docker.' };
+    return { mode: 'off', packageMode: 'off', rows: [], veto: true, message: 'Could not check running nodes in Docker.' };
   }
+  const veto = running.find((config) => config.get('dashmate.autoUpdate.mode') === 'off');
+  const counted = running.filter((config) => isEnrolled(config) && (config.get('dashmate.autoUpdate.mode') !== 'on-lock-in'
+    || driveSettings(config, project(config)).lockInApplies));
+  const mode = getEffectiveMode(counted);
+  const rows = await Promise.all(counted.map(async (config) => {
+    const name = config.getName();
+    const row = {
+      config: name,
+      mode: config.get('dashmate.autoUpdate.mode'),
+      ...driveSettings(config, project(config)),
+      driveImage: null,
+      lockIn: null,
+    };
+    if (!row.lockInApplies || !docker) { return row; }
+    const budgetMs = deadline ? Math.max(0, Math.min(90000, deadline - Date.now() - 15000)) : 90000;
+    const result = await probe({ ...row, docker, signal, inspectOnly, budgetMs });
+    Object.assign(row, result);
+    if (inspectOnly) { return row; }
+    const prior = saved?.[name];
+    if (row.lockIn) {
+      row.observedAt = Date.now();
+    } else if (sameDrive(row, prior) && validObservation(prior) && Number.isSafeInteger(prior.observedAt)) {
+      row.lockIn = { latest: prior.latest, nextEpoch: prior.nextEpoch };
+      row.observedAt = prior.observedAt;
+    }
+    return row;
+  }));
+  return {
+    mode,
+    rows,
+    packageMode: veto ? 'off' : mode,
+    ...(veto && { veto: true, blocker: project(veto), message: 'A running mainnet or testnet config has auto-update off.' }),
+  };
+}
 
-  return { mode, packageMode: mode };
+export function joinObservations(rows, previous) {
+  return chainObservations(rows.map((row) => {
+    const prior = previous.find((entry) => sameDrive(row, entry));
+    return { ...row, lockIn: prior?.lockIn ?? null };
+  }));
+}
+
+export async function applyDecision(config, project, entry, docker, signal, version, {
+  lock = loadImageLock().lock, dashmateVersion = DASHMATE_VERSION,
+} = {}) {
+  const mode = config.get('dashmate.autoUpdate.mode');
+  const settings = driveSettings(config, project);
+  let own;
+  if (settings.lockInApplies && validObservation(entry?.lockIn)) {
+    const current = await probeLockIn({ ...settings, docker, signal, inspectOnly: true });
+    if (sameDrive({ ...settings, ...current }, entry)) { own = entry; }
+  }
+  const running = own?.lockIn.latest;
+  const nextEpoch = own?.chainNextEpoch;
+  const allowed = isEnrolled(config) && isStepAllowed(mode, {
+    from: version,
+    to: dashmateVersion,
+    running,
+    fromProtocol: running,
+    toProtocol: lock.protocolVersion,
+    nextEpoch,
+    unattended: lock.unattended,
+  });
+  const recovering = allowed && running < nextEpoch && running < lock.protocolVersion
+    ? ['drive_abci', 'drive_tenderdash'] : [];
+  let outcome;
+  if (version === dashmateVersion && running < nextEpoch && lock.protocolVersion >= nextEpoch) {
+    outcome = 'drive-outdated';
+  } else if (version !== dashmateVersion && lock.unattended === false) {
+    outcome = 'manual-only';
+  } else if (mode === 'on-lock-in' && !settings.lockInApplies) {
+    outcome = 'inactive';
+  } else if (settings.lockInApplies && !own && mode !== 'off') {
+    outcome = 'lock-in-unknown';
+  } else if (mode === 'on-lock-in' && running >= nextEpoch) {
+    outcome = 'not-locked-in';
+  }
+  return { allowed, recovering, own, outcome };
 }
 
 export function combineHomePlans(plans, allowSharedPackage = false) {
   const [owner] = plans;
+  const rows = chainObservations(plans.flatMap((plan) => plan.rows ?? []));
+  const ownerRows = rows.slice(0, owner.rows?.length ?? 0);
+  const data = { rows, ownerRows, blocker: plans.find((plan) => plan.veto)?.blocker };
   if (owner.mode === 'off') {
-    return { mode: 'off' };
+    return { ...data, mode: 'off' };
   }
   if (plans.some(({ veto }) => veto)) {
-    return { mode: 'off', message: 'A running or opted-out Dashmate home vetoed the shared package upgrade.' };
+    return { ...data, mode: 'off', message: 'A running or opted-out Dashmate home vetoed the shared package upgrade.' };
   }
 
   const known = new Set(plans.flatMap(({ projects }) => projects));
   const unknown = plans.some((plan) => plan.unknown || plan.foreign.some((project) => !known.has(project)));
   if (unknown && !allowSharedPackage) {
-    return { mode: 'off', message: 'A running Dashmate home has no verified policy for the shared Debian package.' };
+    return { ...data, mode: 'off', message: 'A running Dashmate home has no verified policy for the shared Debian package.' };
   }
-  return { mode: AUTO_UPDATE_MODES.slice(1).find((mode) => plans.some((plan) => plan.mode === mode)) };
+  return { ...data, mode: AUTO_UPDATE_MODES.slice(1).find((mode) => plans.some((plan) => plan.mode === mode)) };
 }
 
 export function listRunningContainers(docker, project, signal) {
@@ -103,7 +180,8 @@ export async function inspectRunningVersion(containers, docker, signal) {
 }
 
 export async function applyUpdates(configs, {
-  listContainers, docker, runApply, verifyRecovered = async () => false,
+  listContainers, docker, runApply, observations = {}, project = (config) => config.getName(),
+  lock, verifyRecovered = async () => false,
   stateFile, packageResult, dryRun, deadline, now = Date.now, signal,
   dashmateVersion = DASHMATE_VERSION,
 }) {
@@ -116,6 +194,7 @@ export async function applyUpdates(configs, {
     newerOutsidePolicy: packageResult.newerOutsidePolicy ?? null,
     package: packageResult,
     configs: Object.create(null),
+    lockIn: Object.create(null),
   };
   if (status.outcome === 'off' && status.mode !== 'off') {
     status.outcome = 'package-skipped';
@@ -162,17 +241,29 @@ export async function applyUpdates(configs, {
           budget.signal?.throwIfAborted();
           recordConfigOutcome(stateFile, name, { outcome: 'up-to-date' });
         }
+        if (!containers.length && !marker && config.getStored && config.getStored('dashmate.autoUpdate.mode') === null) {
+          continue;
+        }
+        const entry = observations[name];
+        const decision = await applyDecision(config, project(config), entry, docker, budget.signal, version, {
+          lock, dashmateVersion,
+        });
+        if (decision.own) {
+          const { network, chainId, driveImage, observedAt, lockIn } = decision.own;
+          status.lockIn[name] = { project: project(config), network, chainId, driveImage, observedAt, ...lockIn };
+        }
         if (!core) {
           apply = { outcome: 'not-running' };
         } else if (!version) {
           apply = { outcome: 'unknown', message: 'Could not read the running Dashmate helper version.' };
-        } else if (isEnrolled(config)
-          && isUpdateWithinPolicy(version, dashmateVersion, config.get('dashmate.autoUpdate.mode'))) {
+        } else if (decision.allowed) {
           budget.signal?.throwIfAborted();
           apply = dryRun ? { outcome: 'apply-available' } : await runApply(name, deadline);
           if (apply.outcome === 'deferred') {
             deferred.push(name);
           }
+        } else if (decision.outcome) {
+          apply = { outcome: decision.outcome, reason: observations[name]?.reason };
         } else {
           apply = { outcome: semver.eq(version, dashmateVersion) ? 'up-to-date' : 'outside-policy' };
         }
@@ -181,6 +272,12 @@ export async function applyUpdates(configs, {
       if (error.code === AUTO_UPDATE_DEADLINE_EXCEEDED) {
         status.configs[name] = marker ?? { outcome: 'deferred', message: error.message };
         deferred.push(name);
+        // No identity check ran for these configs. Keep their own last answers
+        // for the next plan, which rechecks the container before using them.
+        for (const pending of ordered.slice(index)) {
+          const saved = previous.lockIn?.[pending.getName()];
+          if (validObservation(saved)) { status.lockIn[pending.getName()] = saved; }
+        }
         for (const pending of ordered.slice(index + 1)) {
           const pendingName = pending.getName();
           if (Object.hasOwn(previousConfigs, pendingName)) {
@@ -204,6 +301,7 @@ export async function applyUpdates(configs, {
         apply = recovery(journal[name]);
       }
     }
+    if (status.lockIn[name]) { apply.chainNextEpoch = observations[name].chainNextEpoch; }
     status.configs[name] = apply;
   }
 
@@ -214,6 +312,8 @@ export async function applyUpdates(configs, {
     status.outcome = 'failed';
   } else if (outcomes.includes(INTERRUPTED_RESTART)) {
     status.outcome = INTERRUPTED_RESTART;
+  } else if (outcomes.includes('drive-outdated')) {
+    status.outcome = 'drive-outdated';
   } else if (status.outcome === 'unknown' || outcomes.includes('unknown')) {
     status.outcome = 'unknown';
   } else if (outcomes.includes('deferred')) {

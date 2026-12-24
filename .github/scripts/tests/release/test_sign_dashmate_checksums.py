@@ -49,7 +49,7 @@ def checksums_log(*records):
               for asset, sum_ in records]
     return '\n'.join(lines) + '\n'
 
-PACKAGES = ['dashmate-v5.1.0-3a5da22021-arm64.pkg', 'dashmate-v5.1.0-3a5da22021-linux-x64.tar.gz',
+PACKAGES = ['dashmate-release.json', 'dashmate-v5.1.0-3a5da22021-arm64.pkg', 'dashmate-v5.1.0-3a5da22021-linux-x64.tar.gz',
             'dashmate-v5.1.0-3a5da22021-x64.exe', 'dashmate_5.1.0-1_amd64.deb', 'dashmate_5.1.0-1_arm64.deb']
 
 # The release lives in STATE (JSON) and its files in RELEASE_FILES. --jq goes through real jq,
@@ -472,6 +472,21 @@ class ReleaseFixture(unittest.TestCase):
         for name, body in [('gh', GH_STUB), ('sha256sum', HASH_STUB), ('shasum', HASH_STUB)]:
             (self.tmp / 'bin' / name).write_text(body)
             (self.tmp / 'bin' / name).chmod(0o755)
+        git = self.tmp / 'bin/git'
+        git.write_text('''#!/bin/sh
+[ "$1" = show ] || exit 1
+[ "${2%%:*}" = "%s" ] || exit 1
+case "${2#*:}" in
+    */version/mod.rs) echo 'pub const LATEST_VERSION: ProtocolVersion = PROTOCOL_VERSION_16;' ;;
+    */version/protocol_version.rs) echo 'pub const PLATFORM_VERSIONS: &[PlatformVersion] = &[PLATFORM_V16,];' ;;
+    */version/v16.rs)
+        echo 'pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;'
+        echo 'pub const PLATFORM_V16: PlatformVersion = PlatformVersion { protocol_version: PROTOCOL_VERSION_16, };' ;;
+    scripts/release/attended_releases.json) echo '[]' ;;
+    *) exit 1 ;;
+esac
+'''.replace('%s', HEAD_SHA))
+        git.chmod(0o755)
         # Record actual private-key operations so pre-signing refusal tests can detect them.
         gpg = self.tmp / 'bin/gpg'
         gpg.write_text('#!/bin/sh\nprintf "gpg %s\\n" "$*" >> "$CALLS"\nexec "' + shutil.which('gpg') + '" "$@"\n')
@@ -480,6 +495,7 @@ class ReleaseFixture(unittest.TestCase):
         self.files = self.tmp / 'release'
         self.files.mkdir()
         self.packages = {name: name.encode() + b' built' for name in PACKAGES}
+        self.packages['dashmate-release.json'] = b'{"version":"5.1.0","protocolVersion":16}\n'
         self.release({name: data for name, data in self.packages.items()})
 
     def release(self, files, sums=None, sums_uploader='github-actions[bot]', extra_assets=(), runs=None, jobs=None,
@@ -601,11 +617,16 @@ class SignDashmateChecksumsTests(ReleaseFixture):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(len(self.uploads()), 2)
 
+    def test_should_refuse_metadata_different_from_the_commit(self):
+        self.release({**self.packages, 'dashmate-release.json': b'{"version":"5.1.0","protocolVersion":15}\n'})
+        self.assertRefused(self.sign(), 'metadata')
+
     def test_should_check_and_sign_but_not_upload_without_the_flag(self):
         result = self.sign()
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.uploads(), [])
+        self.assertIn('Dashmate 5.1.0, protocol 16, unattended installation allowed', result.stdout)
         self.assertIn('sha256sum --check --strict SHA256SUMS', self.calls('sha256sum'))
         # SHA256SUMS first, then by name each package it lists, into a directory of their own that
         # is removed afterwards

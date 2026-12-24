@@ -12,6 +12,7 @@ import { Listr } from 'listr2';
 import lockfile from 'proper-lockfile';
 import graceful from 'node-graceful';
 import semver from 'semver';
+import restartUpdatedNode from '../../../src/update/restartUpdatedNode.js';
 import UpdateCommand from '../../../src/commands/update.js';
 import BaseCommand from '../../../src/oclif/command/BaseCommand.js';
 import { DASHMATE_HELPER_DOCKER_IMAGE, DASHMATE_VERSION } from '../../../src/constants.js';
@@ -693,6 +694,37 @@ describe('Update command', () => {
       expect(output.node.state).to.equal('failed');
       expect(output.node.message).to.include('gateway');
       expect(process.exitCode).to.equal(1);
+    });
+
+    const recovering = ['drive_abci', 'drive_tenderdash'];
+    const recover = () => restartUpdatedNode(config, {
+      ...deps,
+      dockerCompose,
+      assertPlatformCanStart,
+      assertGatewayCanStart() {},
+      checkConfigBeforeStop() {},
+      flags: { format: 'json', 'auto-update': true },
+      recovering,
+    });
+    [[0], [1], [0, 1]].forEach((checks) => {
+      it(`should recover looping consensus services at checks ${checks}`, async () => {
+        for (const check of checks) {
+          dockerCompose.getContainersList.onCall(check).resolves(old.map((item) => (recovering.includes(item.Service)
+            ? { ...item, State: 'restarting' } : item)));
+        }
+        expect((await recover()).state).to.equal('restarted');
+      });
+    });
+    [0, 1].forEach((check) => {
+      [...recovering, 'gateway'].forEach((service) => {
+        it(`should refuse missing consensus replicas or a looping gateway at check ${check} (${service})`, async () => {
+          dockerCompose.getContainersList.onCall(check).resolves(service === 'gateway'
+            ? old.map((item) => (item.Service === service ? { ...item, State: 'restarting' } : item))
+            : old.filter((item) => item.Service !== service));
+          await expect(recover()).to.be.rejectedWith('partially running');
+          expect(stop.called).to.equal(false);
+        });
+      });
     });
 
     it('should restart an old node to start a newly enabled service', async () => {

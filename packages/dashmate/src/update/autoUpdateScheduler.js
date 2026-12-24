@@ -1,4 +1,7 @@
+import fs from 'node:fs';
 import os from 'node:os';
+import { RELEASE_POLICY, RELEASE_SIGNERS } from './release/policy.js';
+import { driveSettings } from './probeLockIn.js';
 import detectInstallMethod, { INSTALL_METHODS } from './detectInstallMethod.js';
 
 export const NPM_MIGRATION = 'Install the .deb, run npm uninstall -g dashmate and hash -r, then confirm command -v dashmate prints /usr/bin/dashmate.';
@@ -25,4 +28,52 @@ export async function getAutoUpdateActivation(homeDir, detect = detectInstallMet
     throw new Error('Automatic updates require a POSIX username for the systemd timer.');
   }
   return `sudo systemctl enable --now dashmate-auto-update@${username}.timer`;
+}
+
+export function enabledTimerUsers() {
+  const users = new Set();
+  for (const dir of ['/etc/systemd/system', '/run/systemd/system']) {
+    const timers = `${dir}/timers.target.wants`;
+    let entries;
+    try {
+      entries = fs.readdirSync(timers, { withFileTypes: true });
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        throw error;
+      }
+      continue;
+    }
+    for (const entry of entries) {
+      const match = /^dashmate-auto-update@(.+)\.timer$/.exec(entry.name);
+      if (entry.isSymbolicLink() && match && POSIX_USERNAME.test(match[1])) {
+        users.add(match[1]);
+      }
+    }
+  }
+  return users;
+}
+
+export async function inactiveReason(config, homeDir) {
+  const mode = config.get('dashmate.autoUpdate.mode');
+  if (mode === 'off' || !mode) { return null; }
+  let activation;
+  try {
+    activation = await getAutoUpdateActivation(homeDir);
+  } catch {
+    return 'automatic updates need the Debian package';
+  }
+  if (mode === 'on-lock-in') {
+    if (!config.get('platform.enable')) { return 'Platform is disabled on this node'; }
+    if (!driveSettings(config).lockInApplies) {
+      return 'this node runs its own Drive image, which a new Dashmate does not change. Update that image yourself';
+    }
+  }
+  if (!enabledTimerUsers().has(os.userInfo().username)) {
+    return `no timer is enabled. Enable it with ${activation}`;
+  }
+  const required = RELEASE_POLICY.unattendedThreshold;
+  if (RELEASE_SIGNERS.length < required) {
+    return `this Dashmate enrolls ${RELEASE_SIGNERS.length} of the ${required} maintainers that unattended updates need`;
+  }
+  return null;
 }

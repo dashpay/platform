@@ -36,9 +36,8 @@ import renderConfigFlag from '../util/renderConfigFlag.js';
 import { INSTALL_METHODS } from '../update/detectInstallMethod.js';
 import restartUpdatedNode, { probeUpdatedNode } from '../update/restartUpdatedNode.js';
 import rootApplyHome, { assertTrustedConfiguredLogs } from '../update/rootApplyHome.js';
-import { isUpdateWithinPolicy } from '../update/autoUpdatePolicy.js';
 import {
-  getDkgWaitBudget, inspectRunningVersion, isEnrolled, listRunningContainers, MAX_DKG_WAIT_MS,
+  applyDecision, getDkgWaitBudget, inspectRunningVersion, listRunningContainers, MAX_DKG_WAIT_MS,
 } from '../update/autoUpdatePhases.js';
 import { watchPhaseAbort } from '../update/autoUpdateSupervisor.js';
 import { AUTO_UPDATE_DEADLINE_EXCEEDED, createDeadlineError, preStopBudget } from '../update/autoUpdateDeadline.js';
@@ -334,6 +333,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
         getServiceList: this.container.resolve('getServiceList'),
         homeDir,
         ...(flags['auto-update'] ? {
+          recovering: this.recovering,
           dkgSignal: signal,
           dkgTimeoutMs: () => {
             signal?.throwIfAborted();
@@ -818,10 +818,13 @@ export default class UpdateCommand extends ConfigBaseCommand {
       this.preStopBudget ??= preStopBudget(this.autoUpdateDeadline, this.autoUpdateCancellation?.signal);
       const { signal } = this.preStopBudget;
       const generateEnvs = this.container.resolve('generateEnvs');
-      const running = await listRunningContainers(docker, generateEnvs(config).COMPOSE_PROJECT_NAME, signal);
+      const project = generateEnvs(config).COMPOSE_PROJECT_NAME;
+      const running = await listRunningContainers(docker, project, signal);
       const { core, version } = await inspectRunningVersion(running, docker, signal);
-      if (!isEnrolled(config) || !core || !version
-        || !isUpdateWithinPolicy(version, DASHMATE_VERSION, config.get('dashmate.autoUpdate.mode'))) {
+      const observations = JSON.parse(process.env.DASHMATE_AUTO_UPDATE_LOCK_IN ?? '{}');
+      const decision = await applyDecision(config, project, observations[config.getName()], docker, signal, version);
+      this.recovering = decision.recovering;
+      if (!core || !version || !decision.allowed) {
         this.appliedNode = { state: 'skipped', message: 'The config no longer needs an automatic update.' };
         process.exitCode = 0;
         return;

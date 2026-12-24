@@ -82,7 +82,14 @@ describe('getOverviewScopeFactory', () => {
       const scope = await getOverviewScope(config);
 
       expect(scope.autoUpdate).to.deep.equal({
-        mode: 'off', lastTickAt: null, outcome: null, newerOutsidePolicy: null, packageOutcome: null,
+        mode: 'off',
+        lastTickAt: null,
+        outcome: null,
+        newerOutsidePolicy: null,
+        packageOutcome: null,
+        isDefault: true,
+        inactive: null,
+        lockIn: null,
       });
       expect(scope.core.version).to.be.equal(mockCoreScope.version);
       expect(scope.core.dockerStatus).to.be.equal(mockCoreScope.dockerStatus);
@@ -153,25 +160,57 @@ describe('getOverviewScopeFactory', () => {
 });
 
 describe('auto-update status', () => {
+  it('should put recovery first and explain inactive and pending defaults', () => {
+    const status = { mode: 'on-lock-in', isDefault: true, inactive: 'no timer is enabled' };
+    expect(describeAutoUpdate(status)).to.equal('on-lock-in (default) · inactive: no timer is enabled');
+    expect(describeAutoUpdate({ ...status, recoveryMessage: 'recover' })).to.match(/^recover/);
+    expect(describeAutoUpdate({
+      ...status,
+      inactive: null,
+      lockIn: { latest: 16, nextEpoch: 17 },
+      packageOutcome: 'awaiting-signatures',
+      version: '5.3.0',
+      approved: 1,
+    })).to.include('protocol 17 is locked in, Dashmate 5.3.0 has 1 of 2 signatures');
+  });
+
+  it('should explain a manual release even during lock-in', () => {
+    const message = describeAutoUpdate({
+      mode: 'on-lock-in',
+      lockIn: { latest: 16, nextEpoch: 17 },
+      packageOutcome: 'manual-only',
+      blocker: 'dashmate_node',
+      version: '5.3.0',
+    });
+    expect(message).to.include('Dashmate 5.3.0 must be installed by hand');
+  });
+
   it('should expose the policy, last tick, outcome and newer release in the overview', () => {
     const home = HomeDir.createTemp();
     try {
       const lastTickAt = new Date(Date.now() - 3 * 3600000 - 1000).toISOString();
       writeState(home.joinPath(AUTO_UPDATE_STATE), {
         lastTickAt,
-outcome: 'up-to-date',
-newerOutsidePolicy: '6.0.0',
-package: { outcome: 'up-to-date' },
+        outcome: 'up-to-date',
+        newerOutsidePolicy: '6.0.0',
+        package: { outcome: 'up-to-date' },
         configs: { node: { outcome: 'up-to-date' } },
       });
       const config = {
-        getName: () => 'node', get: (key) => ({ network: 'mainnet', 'dashmate.autoUpdate.mode': 'patch' }[key]),
+        getName: () => 'node', get: (key) => ({ network: 'mainnet', 'dashmate.autoUpdate.mode': 'patches' }[key]),
       };
       const status = getAutoUpdateStatus(config, home);
       expect(status).to.deep.equal({
-        mode: 'patch', lastTickAt, outcome: 'up-to-date', newerOutsidePolicy: '6.0.0', packageOutcome: 'up-to-date',
+        isDefault: false,
+        inactive: null,
+        lockIn: null,
+        mode: 'patches',
+        lastTickAt,
+        outcome: 'up-to-date',
+        newerOutsidePolicy: '6.0.0',
+        packageOutcome: 'up-to-date',
       });
-      expect(describeAutoUpdate(status)).to.equal('patch · last check 3h ago (up to date) · 6.0.0 is outside this policy');
+      expect(describeAutoUpdate(status)).to.equal('patches · last check 3h ago (up to date) · 6.0.0 is outside this policy');
     } finally {
       home.remove();
     }
@@ -191,11 +230,13 @@ package: { outcome: 'up-to-date' },
         },
       });
       const config = (name, network) => ({
-        getName: () => name, get: (key) => ({ network, 'dashmate.autoUpdate.mode': 'patch' }[key]),
+        getName: () => name, get: (key) => ({ network, 'dashmate.autoUpdate.mode': 'patches' }[key]),
       });
       const healthy = getAutoUpdateStatus(config('healthy', 'testnet'), home);
       expect(healthy).to.include({ outcome: 'up-to-date', packageOutcome: 'unknown' });
       expect(describeAutoUpdate(healthy)).not.to.include('dashmate start');
+      const moved = getAutoUpdateStatus(config('broken', 'local'), home);
+      expect(describeAutoUpdate(moved)).to.include('dashmate restart');
       const local = getAutoUpdateStatus(config('local', 'local'), home);
       expect(local).to.include({ mode: 'off', lastTickAt: null, outcome: null, newerOutsidePolicy: null });
     } finally {
@@ -207,7 +248,7 @@ package: { outcome: 'up-to-date' },
     const home = HomeDir.createTemp();
     try {
       fs.writeFileSync(home.joinPath(AUTO_UPDATE_STATE), '{"outcome":7}');
-      const config = { get: () => 'patch', getName: () => 'node' };
+      const config = { get: () => 'patches', getName: () => 'node' };
       expect(describeAutoUpdate(getAutoUpdateStatus(config, home))).to.include('unreadable');
     } finally {
       home.remove();

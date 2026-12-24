@@ -2185,7 +2185,7 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
             }
 
             replaceTenderdashImage(name, docker, image);
-            delete docker.allowUnverified;
+            if (docker.allowUnverified === true) { delete docker.allowUnverified; }
 
             if (replacedTenderdashImages.has(name)) {
               process.stderr.write(
@@ -2196,6 +2196,14 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
             }
           });
 
+        return configFile;
+      },
+      '5.2.0-dev.9': (configFile) => {
+        const renamed = { patch: 'patches', minor: 'all', major: 'all', off: null };
+        for (const options of Object.values(configFile.configs)) {
+          const autoUpdate = options.dashmate?.autoUpdate;
+          if (autoUpdate && Object.hasOwn(renamed, autoUpdate.mode)) { autoUpdate.mode = renamed[autoUpdate.mode]; }
+        }
         return configFile;
       },
     };

@@ -160,6 +160,7 @@ functional:
 
 # What .github/scripts/tests/release covers.
 release-scripts:
+  - .github/workflows/tests-dashmate.yml
   - .github/scripts/tests/release/**
   - .github/workflows/release*.yml
   - .github/workflows/pr.yml
