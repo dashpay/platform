@@ -29,6 +29,8 @@ Run `git rev-parse --short=10 HEAD` in the checkout that produced the tested bui
 ```sh
 cd qa-contract
 node src/session.mjs list
+# Without --ranOn, remaining and start use the contract network (testnet here).
+# For devnet or local tests, add --ranOn devnet or --ranOn local to both commands.
 node src/session.mjs remaining --app SwiftExampleApp --buildRef "<build>"
 node src/session.mjs start --agent "<who>/<device>" --app SwiftExampleApp --buildRef "<build>" --remaining --limit 20 --json > "<fresh claim JSON path>"
 ```

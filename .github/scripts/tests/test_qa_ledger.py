@@ -21,14 +21,20 @@ class QaLedgerTests(unittest.TestCase):
             "init", "--repo", "dashpay/platform", "--base", "dev", "--network", "testnet"
         )
 
-    def run_ledger(self, *args):
+    def run_ledger(self, *args, expected_error=None):
+        before = self.file.read_bytes() if expected_error is not None else None
         result = subprocess.run(
             ["node", str(LEDGER), "--home", str(self.home), *args],
             capture_output=True,
             text=True,
             check=False,
         )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        if expected_error is None:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        else:
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn(expected_error, result.stderr)
+            self.assertEqual(self.file.read_bytes(), before)
         return result.stdout.splitlines()
 
     def start(self, pass_id, app="swift", *options):
@@ -114,3 +120,37 @@ class QaLedgerTests(unittest.TestCase):
         self.assert_due({}, done=False)
         self.run_ledger("set", "new-defect", "state=closed", "reason=duplicate")
         self.assert_due({}, done=True)
+
+    def test_running_pass_cannot_close_directly(self):
+        self.start("active")
+        self.run_ledger(
+            "pass-set", "active", "phase=closed",
+            expected_error="cannot move pass from running to closed",
+        )
+
+    def test_failed_and_closed_passes_cannot_return_to_running(self):
+        for phase in ("failed", "closed"):
+            with self.subTest(phase=phase):
+                self.start(phase)
+                self.set_phase(phase, "failed")
+                if phase == "closed":
+                    self.set_phase(phase, "closed")
+                self.run_ledger(
+                    "pass-set", phase, "phase=running",
+                    expected_error=f"cannot move pass from {phase} to running",
+                )
+
+    def test_duplicate_pass_start_cannot_overwrite_existing_pass(self):
+        self.start("existing", "swift", "--session", "session-a")
+        self.run_ledger(
+            "pass-start", "--id", "existing", "--app", "kotlin", "--commit", COMMIT,
+            "--session", "session-b", expected_error='pass "existing" already exists',
+        )
+
+    def test_running_pass_accepts_replacement_session(self):
+        self.start("active", "swift", "--session", "session-a")
+        self.set_phase("active", "running", "session=session-b")
+        passes = json.loads(self.file.read_text())["passes"]
+        self.assertEqual(len(passes), 1)
+        self.assertEqual(passes[0]["session"], "session-b")
+        self.assert_due({"active": "running"}, done=False)

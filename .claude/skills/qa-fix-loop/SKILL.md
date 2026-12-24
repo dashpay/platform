@@ -94,10 +94,10 @@ Answer from the QA home, the repository and the chain before asking the user any
 Prepare one pass per app and device:
 
 1. If the user asked to record on the QA contract, start its session first (see [Recording on the QA contract](#recording-on-the-qa-contract)).
-2. Record the pass using the tested commit and a unique pass id. Supply `--session "<session>"` only for an on-chain pass.
+2. Record the pass using the tested commit and a unique pass id. This example links an on-chain pass. For an offline pass, omit `--session`.
    ```sh
    node .claude/skills/qa-fix-loop/scripts/ledger.mjs --home "$QA_HOME" pass-start \
-     --id "<pass-id>" --app kotlin --commit "<sha>"
+     --id "<pass-id>" --app kotlin --commit "<sha>" --session "<session>"
    ```
 3. Schedule or verify the shared 20-minute tick before dispatch. Start one QA agent per app with the **Device pass** brief. When the harness assigns the reference, attach it with `pass-set "<pass-id>" phase=running "agent=<ref>"`.
 
