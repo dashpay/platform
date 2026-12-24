@@ -560,3 +560,27 @@ async fn should_give_back_the_slot_when_automatic_address_funding_finds_no_input
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert!(identity.held_identity_slots().is_empty());
 }
+
+/// An address-funded registration with no inputs given is refused before anything is fetched or
+/// sent, and gives the slot back.
+#[tokio::test]
+async fn should_give_back_the_slot_when_explicit_address_funding_has_no_inputs() {
+    let (_manager, wallet) = wallet_on_network_version(latest()).await;
+    let identity = wallet.identity();
+    assert_eq!(provision(identity, false).await, 0);
+    let placeholder = fixtures::identity(Identifier::default(), BTreeMap::new());
+    let error = wallet
+        .register_from_addresses(
+            &placeholder,
+            IdentityFundingInputs::Explicit(BTreeMap::new()),
+            None,
+            0,
+            &SimpleSigner::default(),
+            &SimpleSigner::default(),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(identity.held_identity_slots().is_empty());
+}
