@@ -910,6 +910,40 @@ fn tree_size_tracks_leaf_count_across_reload() {
     assert_eq!(size, N);
 }
 
+/// The sweep of unresolvable pending spends asks the tree whether an output landed. Pins that the
+/// tree's stored shards hold each commitment as its own bytes, over more than one shard, after
+/// checkpoints and a reopen.
+#[test]
+fn should_find_every_commitment_a_scan_read_in_the_tree_and_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let cmx = |leaf: u8| {
+        let mut cmx = [0xA0; 32];
+        cmx[0] = leaf;
+        cmx[31] = 0;
+        cmx
+    };
+    {
+        let mut store = fixtures::open_store(&path);
+        assert!(!store.tree_holds_any(&[cmx(0)]).unwrap(), "an empty tree");
+        for leaf in 0..40u8 {
+            store.append_commitment(&cmx(leaf), true).unwrap();
+            if leaf % 7 == 0 {
+                store.checkpoint_tree(u32::from(leaf) + 1).unwrap();
+            }
+        }
+    }
+    let mut store = fixtures::open_store(&path);
+    for leaf in 0..40u8 {
+        assert!(store.tree_holds_any(&[cmx(leaf)]).unwrap(), "leaf {leaf}");
+    }
+    assert!(store.tree_holds_any(&[cmx(200), cmx(39)]).unwrap());
+    assert!(!store.tree_holds_any(&[cmx(200), cmx(201)]).unwrap());
+    assert!(!store.tree_holds_any(&[]).unwrap());
+    store.reset_commitment_tree().unwrap();
+    assert!(!store.tree_holds_any(&[cmx(0)]).unwrap(), "an emptied tree");
+}
+
 #[test]
 fn should_leave_the_tree_whole_when_a_reset_fails_half_way() {
     let path = temp_tree_path("reset_fails");

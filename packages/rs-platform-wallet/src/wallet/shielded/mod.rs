@@ -27,6 +27,8 @@ pub mod operations;
 mod pending_batches;
 pub mod prover;
 #[cfg(test)]
+mod refused_pass_tests;
+#[cfg(test)]
 mod restarted_scan_tests;
 pub mod seed_pool;
 pub mod store;

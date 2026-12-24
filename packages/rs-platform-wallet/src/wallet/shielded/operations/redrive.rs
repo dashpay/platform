@@ -14,10 +14,12 @@ pub(in crate::wallet::shielded) async fn settle_affected_state_spend<S: Shielded
     execution: Option<ExecutionAmounts>,
     operation: &'static str,
 ) -> WalletResult<()> {
-    let proved_failed =
+    let confirmed =
         confirm_unless_proved_failed(store, persister, wallet_id, id, pending_entry, execution)
             .await;
-    if let Err(e) = finalize_pending(store, persister, wallet_id, id, selected_notes).await {
+    if let Err(e) =
+        finalize_pending(store, persister, wallet_id, id, selected_notes, confirmed).await
+    {
         warn!(
             account = id.account_index,
             operation,
@@ -26,7 +28,7 @@ pub(in crate::wallet::shielded) async fn settle_affected_state_spend<S: Shielded
              on next sync"
         );
     }
-    if proved_failed {
+    if confirmed == ActivityWrite::ProvedFailed {
         warn!(
             account = id.account_index,
             operation,
@@ -44,7 +46,9 @@ pub(in crate::wallet::shielded) async fn settle_affected_state_spend<S: Shielded
 /// the notes are marked spent, which would delete the record without deciding
 /// the tip; then the notes are marked spent ([`finalize_pending`]). Each
 /// failure is logged: the tip's settle confirms its recipient again, and the
-/// next sync marks the notes.
+/// next sync marks the notes. The record stays when `confirmed` says the
+/// transfer's row did not reach the host, as [`finalize_pending`] keeps it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn mark_transfer_executed<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -52,9 +56,13 @@ pub(crate) async fn mark_transfer_executed<S: ShieldedStore>(
     id: SubwalletId,
     pending_entry: &Option<ShieldedActivityEntry>,
     selected_notes: &[ShieldedNote],
+    confirmed: ActivityWrite,
     tip: Option<&TipStage>,
 ) {
-    if let (Some(_), Some(entry)) = (tip, pending_entry) {
+    let settled_entry = pending_entry
+        .as_ref()
+        .filter(|_| confirmed != ActivityWrite::NotRecorded);
+    if let (Some(_), Some(entry)) = (tip, settled_entry) {
         if let Err(e) = store.write().await.clear_redrive(id, &entry.id) {
             warn!(
                 account = id.account_index,
@@ -64,7 +72,9 @@ pub(crate) async fn mark_transfer_executed<S: ShieldedStore>(
             );
         }
     }
-    if let Err(e) = finalize_pending(store, persister, wallet_id, id, selected_notes).await {
+    if let Err(e) =
+        finalize_pending(store, persister, wallet_id, id, selected_notes, confirmed).await
+    {
         warn!(
             account = id.account_index,
             error = %e,
@@ -74,13 +84,26 @@ pub(crate) async fn mark_transfer_executed<S: ShieldedStore>(
     }
 }
 
+/// Mark an executed spend's notes spent, which drops its saved record, once `confirmed` says its
+/// Confirmed row reached the host. While it did not, the record and the reservations stay for the
+/// next scan to settle: without them a restart finds the host's Pending row with no record, and
+/// the sync pass could fail the row of a spend that executed.
 pub(super) async fn finalize_pending<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
     wallet_id: WalletId,
     id: SubwalletId,
     notes: &[ShieldedNote],
+    confirmed: ActivityWrite,
 ) -> WalletResult<()> {
+    if confirmed == ActivityWrite::NotRecorded {
+        warn!(
+            account = id.account_index,
+            "an executed spend's row did not reach the host; its saved record is kept until the \
+             next scan settles it"
+        );
+        return Ok(());
+    }
     mark_notes_spent(store, persister, wallet_id, id, notes).await
 }
 
@@ -109,6 +132,56 @@ pub(super) async fn arm_pending_release<S: ShieldedStore>(
     Ok(true)
 }
 
+/// Save a note spend's record, then hand its Pending row to the host: the one place a note
+/// spend's row reaches the persister. The note reservations take the spend's anchor
+/// ([`arm_pending_release`]), the record is saved durably ([`arm_redrive_with_context`]), and
+/// only then is the row queued, under a read guard downgraded from the write guard the record was
+/// saved under, so no writer gets in between: a settlement or the sync pass's sweep that drops the
+/// record and fails the row writes the store after the Pending row reached the host, so the host
+/// takes the rows in the store's order. A stop at any point before leaves no Pending row on the
+/// host, only the in-memory one, which the sync pass fails once nothing holds its notes; a stop
+/// after it leaves a record that rehydrates and resolves the row.
+/// Returns whether the reservations took the anchor.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn arm_spend_record<S: ShieldedStore>(
+    store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
+    id: SubwalletId,
+    pending_entry: &Option<ShieldedActivityEntry>,
+    anchor: [u8; 32],
+    anchor_height: u64,
+    notes: &[ShieldedNote],
+    state_transition: &StateTransition,
+    operation: &'static str,
+    tip: Option<&TipStage>,
+    private_contact: Option<PrivateContactPayment>,
+    payment_started: Option<&PaymentStarted>,
+    context: Option<SpendContext>,
+) -> WalletResult<bool> {
+    let anchored =
+        arm_pending_release(store, id, anchor, anchor_height, pending_entry, notes).await?;
+    let saved = arm_redrive_with_context(
+        store,
+        id,
+        pending_entry.as_ref().map(|entry| entry.id),
+        anchor,
+        notes.iter().map(|note| note.nullifier).collect(),
+        state_transition,
+        operation,
+        tip,
+        private_contact,
+        payment_started,
+        anchor_height,
+        context,
+    )
+    .await?;
+    // Writers wait while the host persists, which keeps the order. A reader gets in as long as no
+    // writer is waiting.
+    let _saved = saved.downgrade();
+    queue_pending_row(persister, id, pending_entry);
+    Ok(anchored)
+}
+
 pub(in crate::wallet::shielded) const MAX_REDRIVE_ATTEMPTS: u32 = 3;
 
 pub(super) struct ProvedSpend {
@@ -124,6 +197,7 @@ pub(super) async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     dispatch_check: &DispatchCheck<'_>,
     store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
     id: SubwalletId,
     pending_entry: &Option<ShieldedActivityEntry>,
     anchor: [u8; 32],
@@ -137,6 +211,7 @@ pub(super) async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
 ) -> Result<ProvedSpend, SpendFailure> {
     let (proof, metadata) = save_spend_then_broadcast(
         store,
+        persister,
         id,
         pending_entry,
         anchor,
@@ -169,6 +244,7 @@ pub(super) async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn save_spend_then_broadcast<S, R, B, Fut, T>(
     store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
     id: SubwalletId,
     pending_entry: &Option<ShieldedActivityEntry>,
     anchor: [u8; 32],
@@ -188,19 +264,19 @@ where
     B: FnOnce() -> Fut,
     Fut: Future<Output = Result<T, SpendFailure>>,
 {
-    arm_pending_release(store, id, anchor, anchor_height, pending_entry, notes).await?;
-    arm_redrive_with_context(
+    arm_spend_record(
         store,
+        persister,
         id,
-        pending_entry.as_ref().map(|entry| entry.id),
+        pending_entry,
         anchor,
-        notes.iter().map(|note| note.nullifier).collect(),
+        anchor_height,
+        notes,
         state_transition,
         operation,
         tip,
         None,
         None,
-        anchor_height,
         context,
     )
     .await?;
@@ -320,6 +396,7 @@ pub(crate) async fn arm_redrive_before_broadcast<S: ShieldedStore>(
         None,
     )
     .await
+    .map(drop)
 }
 
 /// [`arm_redrive_with_context`] for a shielded transfer `state_transition` of
@@ -348,14 +425,18 @@ pub(crate) async fn arm_tip_redrive_before_broadcast<S: ShieldedStore>(
         None,
     )
     .await
+    .map(drop)
 }
 
 /// A transfer paying a tip stages its recipient `tip` in the record's write
 /// ([`ShieldedStore::arm_tip_redrive`]); a spend pays a private contact
 /// request or a tip, never both.
+///
+/// Returns the store write guard the record was saved under, so a caller can hand the spend's
+/// row to the host before any other writer sees the record.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn arm_redrive_with_context<S: ShieldedStore>(
-    store: &Arc<RwLock<S>>,
+pub(super) async fn arm_redrive_with_context<'a, S: ShieldedStore>(
+    store: &'a Arc<RwLock<S>>,
     id: SubwalletId,
     activity_id: Option<[u8; 32]>,
     anchor: [u8; 32],
@@ -367,7 +448,7 @@ pub(super) async fn arm_redrive_with_context<S: ShieldedStore>(
     payment_started: Option<&PaymentStarted>,
     anchor_recorded_at: u64,
     spend_context: Option<SpendContext>,
-) -> WalletResult<()> {
+) -> WalletResult<tokio::sync::RwLockWriteGuard<'a, S>> {
     use dpp::serialization::PlatformSerializable;
 
     let activity_id = activity_id.ok_or_else(|| {
@@ -433,7 +514,7 @@ pub(super) async fn arm_redrive_with_context<S: ShieldedStore>(
     if let Some(payment_started) = payment_started {
         payment_started.mark();
     }
-    Ok(())
+    Ok(store)
 }
 
 pub(crate) fn discharge_read_back_private_payments<S: ShieldedStore>(
