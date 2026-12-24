@@ -4976,9 +4976,11 @@ extension ManagedPlatformWallet {
     /// generated or received outside the wallet, or derived at another
     /// path, such as an app's session key. They are stored without a
     /// derivation path, so `KeychainSigner` does not take them for keys it
-    /// can derive; every other added key is stored with the path of its
-    /// slot. Rust cannot tell the two apart by itself, so name every such
-    /// key. An id that names no added key throws before anything is signed.
+    /// can derive. Any other added key of type `ecdsaSecp256k1`,
+    /// `ecdsaHash160` or `eddsa25519Hash160` is stored with the path of its
+    /// slot, and a key of another type never is. Rust cannot tell an
+    /// external key apart by itself, so name every such key. An id that
+    /// names no added key throws before anything is signed.
     public func updateIdentity(
         identityId: Identifier,
         addPublicKeys: [ManagedPlatformWallet.IdentityPubkey] = [],

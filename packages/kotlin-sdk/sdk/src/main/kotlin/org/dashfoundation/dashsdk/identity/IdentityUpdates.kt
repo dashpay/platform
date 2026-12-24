@@ -333,11 +333,13 @@ class IdentityUpdates internal constructor(
      * [externalKeyIds] names the added keys that are not the key the wallet
      * derives at the identity's index and the key's id: a key generated or
      * received outside the wallet, or derived at another path, such as an
-     * app's session key. They are stored without derivation coordinates; every
-     * other added key is stored as one the wallet can derive again. Rust
-     * cannot tell the two apart by itself, so name every such key. An id that
-     * names no added key is refused before anything is signed. Port of the
-     * `externalKeyIds` argument of Swift `ManagedPlatformWallet.updateIdentity`.
+     * app's session key. They are stored without derivation coordinates. Any
+     * other added key of type [KeyType.ECDSA_SECP256K1],
+     * [KeyType.ECDSA_HASH160] or [KeyType.EDDSA_25519_HASH160] is stored with
+     * the coordinates of its slot, and a key of another type never is. Rust
+     * cannot tell an external key apart by itself, so name every such key. An
+     * id that names no added key is refused before anything is signed. Port of
+     * the `externalKeyIds` argument of Swift `ManagedPlatformWallet.updateIdentity`.
      *
      * An update that completed is returned even when the caller is cancelled while it runs
      * (`opReturningCompletedResult`), so a landed update is not mistaken for one that never
