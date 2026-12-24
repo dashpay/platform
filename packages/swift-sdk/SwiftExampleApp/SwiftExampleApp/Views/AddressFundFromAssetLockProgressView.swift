@@ -324,7 +324,8 @@ struct AddressFundFromAssetLockProgressView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var walletManager: PlatformWalletManager
     @State private var confirmingRelease = false
-    /// Runs when the funding completes while this view is on screen.
+    /// Runs when the funding completes while this view is on screen, or when
+    /// the view appears for one that already completed.
     private let onCompleted: () -> Void
 
     init(controller: AddressFundFromAssetLockController, onCompleted: @escaping () -> Void = {}) {
@@ -339,7 +340,7 @@ struct AddressFundFromAssetLockProgressView: View {
         }
         .navigationTitle(controller.paysSomeoneElse ? "Payment to Someone Else" : "Top Up Platform Address")
         .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: controller.phase) { _, newPhase in
+        .onChange(of: controller.phase, initial: true) { _, newPhase in
             if case .completed = newPhase { onCompleted() }
         }
     }

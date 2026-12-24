@@ -829,9 +829,9 @@ struct FundFromAssetLockPlatformAddressView: View {
             destination: .ownAddress(
                 platformAccountIndex: platformAcct, hash: recipientHash, type: recipientType),
             resuming: resuming,
+            preSubmitConsumedOutpoints: preSubmitOutpoints,
             body: body
         )
-        controller.preSubmitConsumedOutpoints = preSubmitOutpoints
 
         // Stash the controller; setting it flips the body to the
         // progress section in place of the form. The controller's
@@ -968,7 +968,9 @@ struct FundFromAssetLockPlatformAddressView: View {
 
         guard let outPoint = controller.consumedOutPoint(among: matches.map(\.outPointHex)),
               let lock = matches.first(where: { $0.outPointHex == outPoint }) else {
-            print("⚠️ backfillRecipient: no single Consumed outpoint matches this funding; skipping stamp")
+            if controller.stampedOutPoint == nil {
+                print("⚠️ backfillRecipient: no single Consumed outpoint matches this funding; skipping stamp")
+            }
             return
         }
         lock.recipientPlatformAddressHash = recipientHash
@@ -990,6 +992,9 @@ struct FundFromAssetLockPlatformAddressView: View {
             // alert the user — just log.
             print("⚠️ backfillRecipient: save failed: \(error)")
         }
+        // Also after a failed save: the context keeps the unsaved stamp, so
+        // the next fetch leaves this lock out and could offer another's.
+        controller.stampedOutPoint = outPoint
     }
 
     private func formatDuffs(_ duffs: UInt64) -> String {

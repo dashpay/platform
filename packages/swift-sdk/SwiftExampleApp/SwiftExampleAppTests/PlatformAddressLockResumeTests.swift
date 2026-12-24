@@ -173,14 +173,53 @@ final class PlatformAddressLockResumeTests: XCTestCase {
             }
         }
         let controller = start()
-        try await waitUntil { if case .failed = controller.phase { return true }; return false }
-        // The sweep looks every second: by now it has seen the failure.
-        try await Task.sleep(nanoseconds: 2_500_000_000)
+        // The first sweep has seen the failure and ended, so only the retry's
+        // own sweep can drop the payment below.
+        try await waitUntil(attempts: 2_000) { coordinator.runningRetentionSweeps == 0 }
+        guard case .failed = controller.phase else { return XCTFail("\(controller.phase)") }
         XCTAssertTrue(coordinator.activeControllers().first === controller, "a failure stays listed")
 
         XCTAssertTrue(start() === controller)
         try await waitUntil { controller.phase == .completed(newBalance: nil) }
         try await waitUntil(attempts: 2_000) { coordinator.activeControllers().isEmpty }
+    }
+
+    /// A Dismiss tapped on the failure, but handled once a retry runs, must not
+    /// free the slot: a second funding could then run beside the first.
+    func testShouldNotDismissAFundingInFlight() async throws {
+        let coordinator = AddressFundFromAssetLockCoordinator()
+        let notSent = PlatformPaymentClass(delivery: .notSent, isRetryable: true)
+        var runs = 0
+        func start() -> AddressFundFromAssetLockController {
+            coordinator.startFunding(walletId: walletId, destination: ownAddress) {
+                runs += 1
+                if runs == 1 { throw PlatformWalletError.walletOperation("lost", payment: notSent) }
+                try await Task.sleep(nanoseconds: 5_000_000_000)
+                return nil
+            }
+        }
+        let controller = start()
+        try await waitUntil { if case .failed = controller.phase { return true }; return false }
+        XCTAssertTrue(start() === controller)
+        XCTAssertEqual(controller.phase, .inFlight)
+        XCTAssertFalse(coordinator.dismiss(controller))
+        XCTAssertTrue(start() === controller, "the slot is still held")
+    }
+
+    /// Opening the form again for a funding that already completed binds to it.
+    /// What was Consumed before it started stays as recorded then, so its lock
+    /// can still be told.
+    func testShouldKeepTheSnapshotOfACompletedFunding() async throws {
+        let coordinator = AddressFundFromAssetLockCoordinator()
+        func start(_ before: Set<String>) -> AddressFundFromAssetLockController {
+            coordinator.startFunding(
+                walletId: walletId, destination: ownAddress, preSubmitConsumedOutpoints: before
+            ) { 1 }
+        }
+        let controller = start(["old"])
+        try await waitUntil { controller.phase == .completed(newBalance: 1) }
+        XCTAssertTrue(start(["old", "new"]) === controller)
+        XCTAssertEqual(controller.consumedOutPoint(among: ["new", "old"]), "new")
     }
 
     // MARK: - The step a lock stands at
@@ -205,8 +244,7 @@ final class PlatformAddressLockResumeTests: XCTestCase {
     /// resumed, and a fresh funding stamps none it cannot tell apart.
     func testShouldStampTheResumedLockWhenAnotherIsConsumedToo() {
         let resumed = AddressFundFromAssetLockController(walletId: walletId, destination: ownAddress)
-        resumed.preSubmitConsumedOutpoints = []
-        resumed.submit(resuming: lock) { nil }
+        resumed.submit(resuming: lock, preSubmitConsumedOutpoints: []) { nil }
         XCTAssertEqual(resumed.consumedOutPoint(among: ["other", lock.outPointHex]), lock.outPointHex)
         XCTAssertNil(resumed.consumedOutPoint(among: ["other"]))
 
@@ -216,5 +254,17 @@ final class PlatformAddressLockResumeTests: XCTestCase {
         XCTAssertNil(fresh.consumedOutPoint(among: ["b", "a"]))
         fresh.preSubmitConsumedOutpoints = ["a"]
         XCTAssertEqual(fresh.consumedOutPoint(among: ["b", "a"]), "b")
+    }
+
+    /// The back-fill runs again when the completed funding is shown again. Its
+    /// own lock has a recipient by then, so the one still without belongs to
+    /// another funding and must not get this funding's address.
+    func testShouldNotStampASecondLockForTheSameFunding() {
+        let funding = AddressFundFromAssetLockController(walletId: walletId, destination: ownAddress)
+        funding.preSubmitConsumedOutpoints = []
+        XCTAssertEqual(funding.consumedOutPoint(among: ["own"]), "own")
+        funding.stampedOutPoint = "own"
+        XCTAssertNil(funding.consumedOutPoint(among: ["other"]))
+        XCTAssertEqual(funding.consumedOutPoint(among: ["other", "own"]), "own", "after a stamp that was lost")
     }
 }

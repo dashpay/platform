@@ -44,6 +44,10 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
     /// subscription is torn down with the controller it tracks.
     private var phaseObservers: [SlotKey: AnyCancellable] = [:]
 
+    /// Retention sweeps still running. Tests wait on it to know that a sweep
+    /// ended.
+    private(set) var runningRetentionSweeps = 0
+
     /// How long a completed controller stays listed, in seconds.
     private let completedRetention: TimeInterval
 
@@ -97,6 +101,7 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
         walletId: Data,
         destination: Destination,
         resuming: AssetLockBuiltOutPoint? = nil,
+        preSubmitConsumedOutpoints: Set<String>? = nil,
         body: @escaping () async throws -> UInt64?
     ) -> AddressFundFromAssetLockController {
         let key = SlotKey(walletId: walletId, destination: destination)
@@ -115,7 +120,8 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
             case .idle, .failed:
                 // Legitimate restart paths: a retry the failure's class
                 // allows, or the resume of the lock it holds.
-                existing.submit(resuming: resuming, body: body)
+                existing.submit(
+                    resuming: resuming, preSubmitConsumedOutpoints: preSubmitConsumedOutpoints, body: body)
                 // The first attempt's sweep ends when it sees `.failed`,
                 // so the retry needs its own: without one, a retry that
                 // succeeds would hold the slot until the user taps Done.
@@ -137,7 +143,8 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
         phaseObservers[key] = controller.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
-        controller.submit(resuming: resuming, body: body)
+        controller.submit(
+            resuming: resuming, preSubmitConsumedOutpoints: preSubmitConsumedOutpoints, body: body)
         scheduleRetentionSweep(key: key, controller: controller)
         return controller
     }
@@ -153,13 +160,15 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
     /// have left, holds a lock, or has no class would let a fresh lock be
     /// funded for the same recipient. Such a slot stays until its lock is
     /// resumed, the user releases it after reconciling (`release`), or the
-    /// app restarts. A no-op once another controller took the slot. Returns
+    /// app restarts. A funding in flight is never dropped either: a retry may
+    /// have started since the button was drawn, and a second funding could
+    /// then run beside it. A no-op once another controller took the slot. Returns
     /// whether the controller was dropped
     /// (← `ShieldedFundFromAssetLockCoordinator.dismiss`).
     @discardableResult
     func dismiss(_ controller: AddressFundFromAssetLockController) -> Bool {
         let key = SlotKey(walletId: controller.walletId, destination: controller.destination)
-        guard controllers[key] === controller else { return false }
+        guard controllers[key] === controller, !controller.phase.isActive else { return false }
         if case .failed(let failure) = controller.phase, failure.holdsSlot {
             return false
         }
@@ -196,7 +205,9 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
         key: SlotKey,
         controller: AddressFundFromAssetLockController
     ) {
+        runningRetentionSweeps += 1
         Task { [weak self, weak controller] in
+            defer { self?.runningRetentionSweeps -= 1 }
             guard let controller = controller else { return }
             var completedAt: Date?
             while !Task.isCancelled {

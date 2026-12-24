@@ -121,7 +121,9 @@ final class AddressFundFromAssetLockController: ObservableObject {
     /// Outpoints of `Consumed` address-funding locks observed on
     /// this wallet **before** `submit()` fired. Captured by the
     /// caller (`FundFromAssetLockPlatformAddressView.submit`) immediately before
-    /// kicking off the FFI body and stored here so the post-success
+    /// kicking off the FFI body and recorded by the `submit()` that starts it
+    /// (a caller that only binds to a running or completed funding leaves it
+    /// alone) so the post-success
     /// back-fill can compute the delta against the new set and
     /// deterministically match this funding's consumed lock — even
     /// when two concurrent fundings on the same wallet land in close
@@ -131,12 +133,22 @@ final class AddressFundFromAssetLockController: ObservableObject {
     /// falls back to its earlier "newest unrecipiented" heuristic.
     var preSubmitConsumedOutpoints: Set<String>?
 
+    /// The lock whose row the back-fill stamped with the credited address,
+    /// `nil` until then.
+    var stampedOutPoint: String?
+
     /// Which of `consumed` (outpoints of Consumed rows without a recipient,
     /// newest first) this funding consumed: the lock it resumed, else the one
     /// that was not Consumed before it was submitted. `nil` when none or more
     /// than one could be it.
+    ///
+    /// The back-fill runs each time a view shows the completed funding. Once
+    /// it stamped a lock, no other lock is this funding's: the only one left
+    /// without a recipient would belong to another funding.
     func consumedOutPoint(among consumed: [String]) -> String? {
-        if let resumed = resumedLock?.outPointHex { return consumed.contains(resumed) ? resumed : nil }
+        if let known = stampedOutPoint ?? resumedLock?.outPointHex {
+            return consumed.contains(known) ? known : nil
+        }
         guard let before = preSubmitConsumedOutpoints else { return consumed.first }
         let new = consumed.filter { !before.contains($0) }
         return new.count == 1 ? new[0] : nil
@@ -169,16 +181,19 @@ final class AddressFundFromAssetLockController: ObservableObject {
     ///     only of the lock a held failure names.
     ///
     /// `resuming` names the lock `body` resumes, `nil` for a fresh
-    /// funding. `body` performs the actual FFI call. It runs detached on a
+    /// funding. `preSubmitConsumedOutpoints` is stored with the attempt it
+    /// starts. `body` performs the actual FFI call. It runs detached on a
     /// background priority and reports the new credit balance on
     /// success or rethrows on failure. The controller flips `phase`
     /// to `.completed(balance)` / `.failed(failure)` accordingly.
     func submit(
         resuming: AssetLockBuiltOutPoint? = nil,
+        preSubmitConsumedOutpoints: Set<String>? = nil,
         body: @escaping () async throws -> UInt64?
     ) {
         guard phase.permitsSubmit(resuming: resuming) else { return }
         resumedLock = resuming
+        self.preSubmitConsumedOutpoints = preSubmitConsumedOutpoints
         phase = .inFlight
         lastSubmittedAt = Date()
         task = Task { [weak self] in
