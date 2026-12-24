@@ -147,6 +147,41 @@ pub unsafe extern "C" fn platform_wallet_preview_identity_key_limits_update(
     PlatformWalletFFIResult::ok()
 }
 
+/// The latest expiry a key limits update may give the key `key_id` of the
+/// identity now, for a client to start a date picker from. Signs and sends
+/// nothing, and asks the network nothing.
+///
+/// `*out_has_latest` is false when the network does not bound the expiry of
+/// such a key; otherwise `*out_latest_expires_at` is the latest one, block
+/// time in milliseconds, which
+/// [`platform_wallet_preview_identity_key_limits_update`] takes.
+///
+/// An error result when the wallet, the identity or the key is unknown, or
+/// when the key is bounded and the wallet has proved no block time to count
+/// from: `platform_wallet_refresh_identity` proves one.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_latest_key_expiry(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    key_id: u32,
+    out_has_latest: *mut bool,
+    out_latest_expires_at: *mut u64,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_has_latest);
+    check_ptr!(out_latest_expires_at);
+    let id = unwrap_result_or_return!(read_identifier(identity_id));
+
+    let option =
+        PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| wallet.identity().clone());
+    let identity_wallet = unwrap_option_or_return!(option);
+    let result =
+        block_on_worker(async move { identity_wallet.latest_key_expiry(&id, key_id).await });
+    let latest = unwrap_result_or_return!(result);
+    *out_has_latest = latest.is_some();
+    *out_latest_expires_at = latest.unwrap_or_default();
+    PlatformWalletFFIResult::ok()
+}
+
 /// Raise the limits of the key `key_id` of the identity: add `add_budget`
 /// credits to its total budget (and to what is left of it) when
 /// `has_add_budget`, and move its expiry to `expires_at` (block time in

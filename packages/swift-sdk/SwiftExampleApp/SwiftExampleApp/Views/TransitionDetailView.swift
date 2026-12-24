@@ -1022,19 +1022,20 @@ struct TransitionDetailView: View {
 
     // Pick the transfer key (no bytes extraction); KeychainSigner
     // services the actual signature on demand.
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: fromIdentity.network)
     let transferKey = try await MainActor.run { () throws -> IdentityPublicKey in
       let km = KeyManager.withSharedKeychain()
       guard let k = km.findSigningKey(
         for: dppIdentity,
         purpose: .transfer,
         minimumSecurityLevel: nil,
-        preferCritical: true
+        preferCritical: true,
+        signer: signer.handle
       ) else {
         throw KeyManagerError.noSuitableKey("No transfer key found for identity")
       }
       return k
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container, network: fromIdentity.network)
 
     print("🔑 Using transfer key #\(transferKey.id)")
 
@@ -1174,13 +1175,15 @@ struct TransitionDetailView: View {
     // security level (no bytes extraction); the KeychainSigner
     // trampoline pulls private bytes from Keychain on demand at
     // sign time.
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
     let selectedKey = try await MainActor.run { () throws -> IdentityPublicKey in
       let km = KeyManager.withSharedKeychain()
       guard let k = km.findSigningKey(
         for: dppIdentity,
         purpose: .authentication,
         minimumSecurityLevel: requiredSecurityLevel,
-        preferCritical: true
+        preferCritical: true,
+        signer: signer.handle
       ) else {
         throw KeyManagerError.noSuitableKey(
           "No authentication key with security \(requiredSecurityLevel.name) or higher and available private key"
@@ -1188,7 +1191,6 @@ struct TransitionDetailView: View {
       }
       return k
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
 
     print("🔑 Selected signing key: ID: \(selectedKey.id), Purpose: \(selectedKey.purpose.name), Security: \(selectedKey.securityLevel.name)")
 
@@ -1553,13 +1555,15 @@ struct TransitionDetailView: View {
     // Pick an authentication key meeting the required security
     // level (no bytes extraction). Sign-time bytes come through
     // the KeychainSigner trampoline.
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
     let selectedKey = try await MainActor.run { () throws -> IdentityPublicKey in
       let km = KeyManager.withSharedKeychain()
       guard let k = km.findSigningKey(
         for: dppIdentity,
         purpose: .authentication,
         minimumSecurityLevel: requiredSecurityLevel,
-        preferCritical: true
+        preferCritical: true,
+        signer: signer.handle
       ) else {
         throw KeyManagerError.noSuitableKey(
           "No authentication key with security \(requiredSecurityLevel.name) or higher and available private key"
@@ -1567,7 +1571,6 @@ struct TransitionDetailView: View {
       }
       return k
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
 
     print("🔑 Selected signing key: ID: \(selectedKey.id), Purpose: \(selectedKey.purpose.name), Security: \(selectedKey.securityLevel.name)")
 
@@ -1647,29 +1650,10 @@ struct TransitionDetailView: View {
     // bytes-out-of-keychain work later, only when Rust calls back
     // for a signature. The id from the picked key is still needed
     // up-front for `tokenMint`'s `keyId:` parameter.
-    let mintingKey = try await MainActor.run { () throws -> IdentityPublicKey in
-      let km = KeyManager.withSharedKeychain()
-      if let owner = km.findSigningKey(
-        for: dppIdentity,
-        purpose: .owner,
-        minimumSecurityLevel: .critical,
-        preferCritical: true
-      ) {
-        return owner
-      }
-      guard let auth = km.findSigningKey(
-        for: dppIdentity,
-        purpose: .authentication,
-        minimumSecurityLevel: .critical,
-        preferCritical: true
-      ) else {
-        throw KeyManagerError.noSuitableKey(
-          "No critical owner or authentication key with available private key"
-        )
-      }
-      return auth
-    }
     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+    let mintingKey = try await MainActor.run {
+      try findTokenOperationKey(for: dppIdentity, signer: signer.handle)
+    }
 
     print("🔑 TOKEN MINT: Selected key \(mintingKey.id) with purpose \(mintingKey.purpose) and security level \(mintingKey.securityLevel)")
 
@@ -1723,29 +1707,10 @@ struct TransitionDetailView: View {
 
     // Owner-then-authentication critical key, no bytes extraction.
     // The trampoline pulls private material on demand at sign time.
-    let burningKey = try await MainActor.run { () throws -> IdentityPublicKey in
-      let km = KeyManager.withSharedKeychain()
-      if let owner = km.findSigningKey(
-        for: dppIdentity,
-        purpose: .owner,
-        minimumSecurityLevel: .critical,
-        preferCritical: true
-      ) {
-        return owner
-      }
-      guard let auth = km.findSigningKey(
-        for: dppIdentity,
-        purpose: .authentication,
-        minimumSecurityLevel: .critical,
-        preferCritical: true
-      ) else {
-        throw KeyManagerError.noSuitableKey(
-          "No critical owner or authentication key with available private key"
-        )
-      }
-      return auth
-    }
     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+    let burningKey = try await MainActor.run {
+      try findTokenOperationKey(for: dppIdentity, signer: signer.handle)
+    }
 
     let note = formInputs["note"]?.isEmpty == false ? formInputs["note"] : nil
 
@@ -1795,10 +1760,10 @@ struct TransitionDetailView: View {
     // Pick the freezing key (no bytes extraction); construct a
     // KeychainSigner that pulls private material from Keychain on
     // demand at sign time.
-    let freezingKey = try await MainActor.run {
-      try findTokenOperationKey(for: dppIdentity)
-    }
     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+    let freezingKey = try await MainActor.run {
+      try findTokenOperationKey(for: dppIdentity, signer: signer.handle)
+    }
 
     let note = formInputs["note"]?.isEmpty == false ? formInputs["note"] : nil
 
@@ -1845,10 +1810,10 @@ struct TransitionDetailView: View {
       revision: 0
     )
 
-    let unfreezingKey = try await MainActor.run {
-      try findTokenOperationKey(for: dppIdentity)
-    }
     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+    let unfreezingKey = try await MainActor.run {
+      try findTokenOperationKey(for: dppIdentity, signer: signer.handle)
+    }
 
     let result = try await sdk.tokenUnfreeze(
       contractId: contractId,
@@ -1893,10 +1858,10 @@ struct TransitionDetailView: View {
       revision: 0
     )
 
-    let destroyKey = try await MainActor.run {
-      try findTokenOperationKey(for: dppIdentity)
-    }
     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+    let destroyKey = try await MainActor.run {
+      try findTokenOperationKey(for: dppIdentity, signer: signer.handle)
+    }
 
     let result = try await sdk.tokenDestroyFrozenFunds(
       contractId: contractId,
@@ -1941,10 +1906,10 @@ struct TransitionDetailView: View {
       revision: 0
     )
 
-    let claimingKey = try await MainActor.run {
-      try findTokenOperationKey(for: dppIdentity)
-    }
     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+    let claimingKey = try await MainActor.run {
+      try findTokenOperationKey(for: dppIdentity, signer: signer.handle)
+    }
 
     let note = formInputs["publicNote"]?.isEmpty == false ? formInputs["publicNote"] : nil
 
@@ -2000,10 +1965,10 @@ struct TransitionDetailView: View {
       revision: 0
     )
 
-    let transferKey = try await MainActor.run {
-      try findTokenOperationKey(for: dppIdentity)
-    }
     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+    let transferKey = try await MainActor.run {
+      try findTokenOperationKey(for: dppIdentity, signer: signer.handle)
+    }
 
     let note = formInputs["note"]?.isEmpty == false ? formInputs["note"] : nil
 
@@ -2054,10 +2019,10 @@ struct TransitionDetailView: View {
       revision: 0
     )
 
-    let pricingKey = try await MainActor.run {
-      try findTokenOperationKey(for: dppIdentity)
-    }
     let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+    let pricingKey = try await MainActor.run {
+      try findTokenOperationKey(for: dppIdentity, signer: signer.handle)
+    }
 
     let note = formInputs["publicNote"]?.isEmpty == false ? formInputs["publicNote"] : nil
 
@@ -2431,21 +2396,21 @@ struct TransitionDetailView: View {
   /// matches the legacy `createTokenOperationSigner` selection
   /// policy.
   ///
-  /// Returns just the `IdentityPublicKey`, not a signer: the
-  /// actual signing now happens via `KeychainSigner`'s callback
-  /// trampoline at the call site, which fetches private bytes
-  /// from Keychain on demand and zeroes them after each signature.
-  /// Callers pass `key.id` to the SDK as `keyId:` and a freshly
-  /// constructed `KeychainSigner.handle` as `signer:`.
+  /// Returns a key `signer` can sign with: the caller passes its id
+  /// to the SDK as `keyId:` and the same signer as `signer:`.
   @MainActor
-  private func findTokenOperationKey(for identity: DPPIdentity) throws -> IdentityPublicKey {
+  private func findTokenOperationKey(
+    for identity: DPPIdentity,
+    signer: OpaquePointer
+  ) throws -> IdentityPublicKey {
     let keyManager = KeyManager.withSharedKeychain()
 
     if let owner = keyManager.findSigningKey(
       for: identity,
       purpose: .owner,
       minimumSecurityLevel: .critical,
-      preferCritical: true
+      preferCritical: true,
+      signer: signer
     ) {
       return owner
     }
@@ -2453,7 +2418,8 @@ struct TransitionDetailView: View {
       for: identity,
       purpose: .authentication,
       minimumSecurityLevel: .critical,
-      preferCritical: true
+      preferCritical: true,
+      signer: signer
     ) else {
       throw KeyManagerError.noSuitableKey(
         "No critical owner or authentication key with available private key"

@@ -5458,6 +5458,36 @@ extension ManagedPlatformWallet {
         }.value
     }
 
+    /// The latest expiry a key limits update may give one of an identity's
+    /// keys now, block time in milliseconds, for a form to start its date
+    /// picker from; `nil` when the network does not bound the expiry of such
+    /// a key. Bridges `platform_wallet_latest_key_expiry`: which keys are
+    /// bounded, by how much and from when is Rust's answer
+    /// (`IdentityWallet::latest_key_expiry`), and
+    /// `previewIdentityKeyLimitsUpdate` takes the expiry it gives. Asks the
+    /// network nothing; `refreshIdentity` moves the time it counts from.
+    ///
+    /// - Throws: `PlatformWalletError` when the wallet, the identity or the
+    ///   key is unknown, or no block time was proved for the identity yet.
+    public func latestKeyExpiry(identityId: Identifier, keyId: UInt32) async throws -> UInt64? {
+        guard identityId.count == 32 else {
+            throw PlatformWalletError.invalidParameter("identityId must be 32 bytes")
+        }
+        let handle = self.handle
+        let idBytes = [UInt8](identityId)
+        return try await Task.detached(priority: .userInitiated) { [self] in
+            // Pins the wallet, whose `deinit` destroys `handle`, for the call.
+            try withExtendedLifetime(self) {
+                var hasLatest = false
+                var latest: UInt64 = 0
+                try idBytes.withUnsafeBufferPointer { id in
+                    platform_wallet_latest_key_expiry(handle, id.baseAddress!, keyId, &hasLatest, &latest)
+                }.check()
+                return hasLatest ? latest : nil
+            }
+        }.value
+    }
+
     /// The bounds the network holds a temporary classical key to, as
     /// `temporaryClassicalKeyBounds()` reports them (a temporary classical
     /// key as dpp defines one, such as a login key shared with another

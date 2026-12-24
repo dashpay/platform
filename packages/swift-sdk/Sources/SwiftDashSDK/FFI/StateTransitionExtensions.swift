@@ -15,7 +15,7 @@ private final class SendableOpaque: @unchecked Sendable { let p: OpaquePointer; 
 ///
 /// `key.keyType.rawValue` is the dpp `KeyType` discriminant (0–13) the Rust
 /// side expects; identity keys only.
-private func signerCanSign(_ signer: OpaquePointer, _ key: IdentityPublicKey) -> Bool {
+func signerCanSign(_ signer: OpaquePointer, _ key: IdentityPublicKey) -> Bool {
     key.data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Bool in
         dash_sdk_signer_can_sign(
             signer,
@@ -41,85 +41,32 @@ private func withSignerCreationOptions<T>(
     }
 }
 
-/// Helper to select the appropriate key for signing operations.
-///
-/// Key-selection *policy* (rank candidates by purpose / security level) runs
-/// in Swift via `KeyManager.rankSigningCandidates`; the *availability* check
-/// ("does this signer actually hold the private material?") is delegated to
-/// the SUPPLIED `signer` through `dash_sdk_signer_can_sign`. This removes the
-/// old coupling to `KeychainManager.shared`: a signer bound to a different
-/// `KeychainManager`, a raw private-key signer (`KeyManager.createSigner`),
-/// or a hardware-backed callback signer is now consulted directly, so the
-/// preflight matches exactly what will happen at sign time.
-///
-/// When `signer == nil` (no signer available to ask) this falls back to the
-/// shared-Keychain `KeyManager.findSigningKey` path — same behavior as before
-/// the FFI delegation existed.
+/// Helper to select the appropriate key for signing operations: a key the
+/// supplied `signer` can sign with (`KeyManager.findSigningKey`), so the
+/// preflight matches what will happen at sign time whichever signer it is.
 @MainActor
 private func selectSigningKey(
     from identity: DPPIdentity,
     operation: String,
-    signer: OpaquePointer?
+    signer: OpaquePointer
 ) -> IdentityPublicKey? {
     print("🔑 [\(operation)] Selecting public key for identity \(identity.id.toBase58String())")
 
     // Contract create/update require a CRITICAL + AUTHENTICATION key;
     // document ops require any AUTHENTICATION key (prefer CRITICAL).
     let isContractOp = operation == "CONTRACT CREATE" || operation == "CONTRACT UPDATE"
-    let minimumSecurityLevel: SecurityLevel? = isContractOp ? .critical : nil
-
-    let km = KeyManager.withSharedKeychain()
-
-    // No signer to ask → fall back to the shared-Keychain availability check.
-    guard let signer = signer else {
-        if let k = km.findSigningKey(
-            for: identity,
-            purpose: .authentication,
-            minimumSecurityLevel: minimumSecurityLevel,
-            preferCritical: true
-        ) {
-            if isContractOp {
-                print("📝 [\(operation)] Selected CRITICAL AUTHENTICATION key #\(k.id)")
-            } else {
-                print("📝 [\(operation)] Selected AUTHENTICATION key #\(k.id) (security \(k.securityLevel.name))")
-            }
-            return k
-        }
-        if isContractOp {
-            print("❌ [\(operation)] No CRITICAL AUTHENTICATION key with available private material")
-        } else {
-            print("❌ [\(operation)] No AUTHENTICATION key with available private material")
-        }
-        return nil
-    }
-
-    // Rank candidates by purpose/security in Swift, then delegate the
-    // availability decision to the supplied signer. Prefer a CRITICAL auth
-    // key, but skip any candidate the signer can't actually sign with, so an
-    // identity whose only CRITICAL key is a TRANSFER key (or a CRITICAL auth
-    // key with no stored private material) correctly falls through to its
-    // HIGH auth key.
-    let candidates = km.rankSigningCandidates(
+    let level = isContractOp ? "CRITICAL AUTHENTICATION" : "AUTHENTICATION"
+    guard let key = KeyManager.withSharedKeychain().findSigningKey(
         for: identity,
         purpose: .authentication,
-        minimumSecurityLevel: minimumSecurityLevel,
-        preferCritical: true
-    )
-    for k in candidates where signerCanSign(signer, k) {
-        if isContractOp {
-            print("📝 [\(operation)] Selected CRITICAL AUTHENTICATION key #\(k.id)")
-        } else {
-            print("📝 [\(operation)] Selected AUTHENTICATION key #\(k.id) (security \(k.securityLevel.name))")
-        }
-        return k
+        minimumSecurityLevel: isContractOp ? .critical : nil,
+        signer: signer
+    ) else {
+        print("❌ [\(operation)] No \(level) key the signer can sign with")
+        return nil
     }
-
-    if isContractOp {
-        print("❌ [\(operation)] No CRITICAL AUTHENTICATION key with available private material")
-    } else {
-        print("❌ [\(operation)] No AUTHENTICATION key with available private material")
-    }
-    return nil
+    print("📝 [\(operation)] Selected \(level) key #\(key.id) (security \(key.securityLevel.name))")
+    return key
 }
 
 /// Helper to create a public key handle from an IdentityPublicKey
