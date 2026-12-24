@@ -125,6 +125,10 @@ impl DocumentV0 {
     /// values. Used by client-side proof verification and private-document
     /// payload decoding so zero-width typed-array elements on protocol-version-14
     /// contracts cannot expand a small byte slice into unbounded memory.
+    ///
+    /// A document stored under a newer version of its contract, with properties
+    /// `document_type` does not know, is refused with
+    /// [`ProtocolError::DocumentHoldsUnknownProperties`].
     pub fn from_bytes_with_budget(
         mut serialized_document: &[u8],
         document_type: DocumentTypeRef,
@@ -188,10 +192,9 @@ impl DocumentV0 {
             3 => DocumentV0::from_bytes_v3_with_budget(
                 serialized_document,
                 document_type,
-                Some(budget),
+                budget,
                 platform_version,
-            )
-            .map_err(ProtocolError::DataContractError),
+            ),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "Document::from_bytes (deserialization)".to_string(),
                 known_versions: vec![0, 1, 2, 3],

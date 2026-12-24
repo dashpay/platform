@@ -72,7 +72,7 @@ use crate::proof::identity_with_keys::{
 use crate::verify::{
     document_query_proof_bytes, require_supported_grovedb_proof_bytes,
     supported_grovedb_proof_bytes, verify_page_drive_proves, verify_tenderdash_proof,
-    verify_tenderdash_signature, MapProvedBudgetError,
+    verify_tenderdash_signature, MapClientRefusalError,
 };
 use crate::{types::*, ContextProvider, ContextProviderError, Error};
 use dapi_grpc::platform::v0::get_evonodes_proposed_epoch_blocks_by_range_request::get_evonodes_proposed_epoch_blocks_by_range_request_v0::Start;
@@ -97,6 +97,7 @@ use dapi_grpc::platform::{
     v0::{self as platform, key_request_type, KeyRequestType as GrpcKeyType},
     VersionedGrpcResponse,
 };
+use dpp::ProtocolError;
 use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
 use dpp::block::epoch::EpochIndex;
@@ -1752,7 +1753,7 @@ fn verify_document_history_response_v0(
         offset,
         query_version,
     )
-    .map_proved_budget_error(proof, metadata, provider)?;
+    .map_client_refusal_error(proof, metadata, provider)?;
     verify_tenderdash_proof(proof, metadata, &root, provider)?;
     Ok((
         history.map(|history| DocumentHistory {
@@ -1769,6 +1770,13 @@ fn verify_document_history_response_v0(
         metadata.clone(),
         proof.clone(),
     ))
+}
+
+/// A revision of a verified history page that this client cannot decode, as no node can help.
+fn undecodable_history_revision(error: &dyn std::fmt::Display) -> Error {
+    Error::UnusableVerifiedResult {
+        reason: format!("verified document history revision could not be decoded: {error}"),
+    }
 }
 
 fn verify_document_history_response_v1(
@@ -1835,8 +1843,14 @@ fn verify_document_history_response_v1(
     verify_tenderdash_proof(proof, metadata, &root, provider)?;
     let history = serialized_history
         .into_documents(&query.document_id, document_type, query_version)
-        .map_err(|error| Error::UnusableVerifiedResult {
-            reason: format!("verified document history revision could not be decoded: {error}"),
+        .map_err(|error| match error {
+            drive::error::Error::Protocol(error) => match *error {
+                ProtocolError::DocumentHoldsUnknownProperties { contract_id } => {
+                    Error::StaleDataContract { contract_id }
+                }
+                error => undecodable_history_revision(&error),
+            },
+            error => undecodable_history_revision(&error),
         })?;
     Ok((
         Some(DocumentHistory {
@@ -2131,7 +2145,7 @@ fn verify_state_transition_proof_outcome_for_query_version<'r>(
                 query_platform_version,
                 platform_version,
             )
-            .map_proved_budget_error(proof, mtd, provider)
+            .map_client_refusal_error(proof, mtd, provider)
         })?;
 
     // A root checked above is not checked again; any other is checked here.
@@ -2549,7 +2563,7 @@ where
                 document_query_proof_bytes(proof, mtd, platform_version)?,
                 platform_version,
             )
-            .map_proved_budget_error(proof, mtd, provider)?;
+            .map_client_refusal_error(proof, mtd, provider)?;
 
         let documents = documents
             .into_iter()

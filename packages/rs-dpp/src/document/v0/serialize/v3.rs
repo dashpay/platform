@@ -319,18 +319,54 @@ impl DocumentV0 {
         document_type: DocumentTypeRef,
         platform_version: &PlatformVersion,
     ) -> Result<Self, DataContractError> {
-        Self::from_bytes_v3_with_budget(serialized_document, document_type, None, platform_version)
+        let (document, read_whole) =
+            Self::read_v3(serialized_document, document_type, None, platform_version)?;
+        if !read_whole {
+            return Err(DataContractError::CorruptedSerialization(format!(
+                "serialized document has trailing bytes: it was serialized under contract version {} with properties this document type does not know; refetch the contract",
+                document.contract_version.unwrap_or_default()
+            )));
+        }
+        Ok(document)
     }
 
-    /// Format-3 reader parameterized by an optional client-side [`DecodedValueBudget`].
-    /// Consensus calls [`Self::from_bytes_v3`], which passes `None` and is output-identical
-    /// at every protocol version.
+    /// [`Self::from_bytes_v3`] for a client, under its [`DecodedValueBudget`].
+    ///
+    /// Bytes left unread are [`ProtocolError::DocumentHoldsUnknownProperties`], so that a
+    /// client can tell its own out-of-date contract from a corrupted document. The contract
+    /// version stamp does not decide it: a transfer stores a document with every property of
+    /// the contract's current version and keeps the older stamp. [`Self::from_bytes_v3`], which
+    /// consensus runs, keeps the consensus error it has always given for them.
     pub(super) fn from_bytes_v3_with_budget(
+        serialized_document: &[u8],
+        document_type: DocumentTypeRef,
+        budget: &mut DecodedValueBudget,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        let (document, read_whole) = Self::read_v3(
+            serialized_document,
+            document_type,
+            Some(budget),
+            platform_version,
+        )?;
+        if !read_whole {
+            return Err(ProtocolError::DocumentHoldsUnknownProperties {
+                contract_id: document_type.data_contract_id(),
+            });
+        }
+        Ok(document)
+    }
+
+    /// Format-3 reader parameterized by an optional client-side [`DecodedValueBudget`]:
+    /// the document, and whether `document_type` read every byte of it. Consensus calls
+    /// [`Self::from_bytes_v3`], which passes `None` and is output-identical at every protocol
+    /// version.
+    fn read_v3(
         serialized_document: &[u8],
         document_type: DocumentTypeRef,
         mut budget: Option<&mut DecodedValueBudget>,
         _platform_version: &PlatformVersion,
-    ) -> Result<Self, DataContractError> {
+    ) -> Result<(Self, bool), DataContractError> {
         let mut buf = BufReader::new(serialized_document);
         if serialized_document.len() < 65 {
             return Err(DataContractError::DecodingDocumentError(
@@ -606,22 +642,17 @@ impl DocumentV0 {
         // consumed. Trailing bytes mean the document was written under a
         // newer contract version than the document type used to read it — a
         // stale reader would otherwise silently drop the fields it does not
-        // know about. The stamp makes this detectable: callers should
-        // refetch the contract and retry.
+        // know about. Both callers refuse the document, which should be read
+        // again with a refetched contract.
         let mut trailing_probe = [0u8; 1];
         let trailing = buf.read(&mut trailing_probe).map_err(|_| {
             DataContractError::CorruptedSerialization(
                 "error probing for trailing bytes in serialized document".to_string(),
             )
         })?;
-        if trailing > 0 {
-            return Err(DataContractError::CorruptedSerialization(format!(
-                "serialized document has trailing bytes: it was serialized under contract version {} with properties this document type does not know; refetch the contract",
-                stamp
-            )));
-        }
+        let read_whole = trailing == 0;
 
-        Ok(DocumentV0 {
+        let document = DocumentV0 {
             contract_version,
             id: Identifier::new(id),
             properties,
@@ -640,6 +671,7 @@ impl DocumentV0 {
             moderated_at,
             moderated_by,
             editor_id,
-        })
+        };
+        Ok((document, read_whole))
     }
 }

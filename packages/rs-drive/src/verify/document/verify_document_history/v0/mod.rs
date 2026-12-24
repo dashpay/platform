@@ -3,7 +3,7 @@ use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::proof::ProofError;
 use crate::error::Error;
-use crate::verify::{with_proved_root_on_budget_exceeded, RootHash};
+use crate::verify::{with_proved_root_on_client_refusal, RootHash};
 use dpp::data_contract::document_type::{DocumentPropertyType, DocumentTypeRef};
 use dpp::document::Document;
 use dpp::version::PlatformVersion;
@@ -77,7 +77,7 @@ impl Drive {
                         .and_then(|bytes| {
                             Document::from_bytes_bounded(&bytes, document_type, platform_version)
                                 .map_err(|error| {
-                                    with_proved_root_on_budget_exceeded(root_hash, error.into())
+                                    with_proved_root_on_client_refusal(root_hash, error.into())
                                 })
                         })
                 })

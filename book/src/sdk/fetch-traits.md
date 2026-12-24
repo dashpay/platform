@@ -146,42 +146,30 @@ The `type Request` associates each fetchable type with its gRPC request message.
 The default method implementations handle everything else -- sending the request,
 parsing the proof, verifying metadata. All you need to provide is the request type.
 
-### Document: A Custom Override
+### Documents and an Out-of-Date Contract
 
-Documents are special because they depend on a data contract schema for deserialization.
-If the cached contract is outdated, deserialization fails. The `Document` implementation
-overrides the default to add retry logic:
+Documents depend on a data contract for deserialization, and the query carries the one the
+caller holds. A contract update can add properties, and a document stored after it cannot be
+read with the contract from before: the SDK refuses it rather than drop the properties it does
+not know.
+
+Every honest node proves the same document, so this is not the node's fault. Once the proof and
+its quorum signature are verified and the answer is shown fresh, the request fails with
+`Error::StaleDataContract`, which names the contract. No other node is asked and none is banned.
+The SDK does not fetch the contract by itself: fetch it again, then repeat the request with it.
 
 ```rust
-#[async_trait::async_trait]
-impl Fetch for Document {
-    type Request = DocumentQuery;
-
-    async fn fetch_with_metadata_and_proof<Q: Query<<Self as Fetch>::Request>>(
-        sdk: &Sdk,
-        query: Q,
-        settings: Option<RequestSettings>,
-    ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error> {
-        let document_query: DocumentQuery = query.query(sdk.prove())?;
-
-        // First attempt with current (possibly cached) contract
-        match fetch_request(sdk, &document_query, settings).await {
-            Ok(result) => Ok(result),
-            Err(e) if is_document_deserialization_error(&e) => {
-                // Contract schema might have changed -- refetch it
-                let fresh_query =
-                    refetch_contract_for_query(sdk, &document_query).await?;
-                fetch_request(sdk, &fresh_query, settings).await
-            }
-            Err(e) => Err(e),
-        }
+match Document::fetch_many(&sdk, query.clone()).await {
+    Err(Error::StaleDataContract { contract_id }) => {
+        let contract = DataContract::fetch(&sdk, contract_id).await?;
+        // build the query again with this contract
     }
+    result => { /* ... */ }
 }
 ```
 
-If deserialization fails with a `CorruptedSerialization` error, the SDK refetches the
-data contract from the network, updates the cache, and retries. This handles the case
-where a contract was updated but the local cache still has the old version.
+A document in an answer whose signature does not verify proves nothing about the contract: a
+node may have made it up. That answer stays a proof error, and its node is banned.
 
 ## The Query Trait
 
@@ -346,7 +334,8 @@ When you call `Identity::fetch(&sdk, id)`, here is what happens:
    several documents for a `Document::fetch` or a sum that does not fit in `i64`,
    is the same from every honest node at that height. Once its metadata is shown
    fresh, the request fails with `Error::InvalidRequest`, without trying another
-   node or banning this one.
+   node or banning this one. A verified document that the caller's contract is too
+   old to read fails the same way, with `Error::StaleDataContract`.
 
 5. **Metadata validation**: The SDK checks that the response metadata (height, time)
    is fresh enough based on the configured tolerances. An answer to a request that needs a
@@ -365,8 +354,8 @@ When you call `Identity::fetch(&sdk, id)`, here is what happens:
 - Handle `Ok(None)` as a normal case -- it means the object does not exist, proven
   cryptographically.
 - Implement `Fetch` for new types by specifying just `type Request`.
-- Override `fetch_with_metadata_and_proof` only when you need custom logic (like
-  the Document retry pattern).
+- Override `fetch_with_metadata_and_proof` only when you need custom logic.
+- On `Error::StaleDataContract`, fetch the contract again before repeating the request.
 
 **Don't:**
 

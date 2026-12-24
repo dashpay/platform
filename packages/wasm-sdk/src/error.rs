@@ -67,6 +67,10 @@ pub enum WasmSdkErrorKind {
     /// reader of its bytes there would hold another contract. The message names the part.
     /// Use a protocol version that carries it whole, or call the contract's `rebuildAt` first.
     DataContractNotWhole,
+    /// The data contract the SDK read a document with is out of date: the document holds
+    /// properties the SDK's copy of the contract does not know. Fetch the
+    /// contract again (`contracts.fetch`), then repeat the request. No node is at fault.
+    StaleDataContract,
 }
 
 /// Structured error surfaced to JS consumers
@@ -239,6 +243,13 @@ impl From<SdkError> for WasmSdkError {
             InvalidRequest(msg) => {
                 Self::new(WasmSdkErrorKind::InvalidArgument, msg, None, retriable)
             }
+            // The app fetches the contract again; the same request alone fails the same way.
+            error @ StaleDataContract { .. } => Self::new(
+                WasmSdkErrorKind::StaleDataContract,
+                error.to_string(),
+                None,
+                retriable,
+            ),
             Drive(e) => Self::new(WasmSdkErrorKind::Drive, e.to_string(), None, retriable),
             DriveProofError(e, _proof, _block_info) => Self::new(
                 WasmSdkErrorKind::DriveProofError,
@@ -557,6 +568,7 @@ impl WasmSdkError {
             K::EncryptionKeyNotFound => "EncryptionKeyNotFound",
             K::ProtocolVersionNotActive => "ProtocolVersionNotActive",
             K::DataContractNotWhole => "DataContractNotWhole",
+            K::StaleDataContract => "StaleDataContract",
         }
         .to_string()
     }
@@ -1140,6 +1152,23 @@ mod tests {
         assert_eq!(error.name(), "InvalidArgument");
         assert!(!error.is_retriable());
         assert_eq!(error.message(), reason);
+    }
+
+    /// A contract that is out of date is the app's to fetch again: JS can tell it from a bad
+    /// proof by its kind, and repeating the request alone does not help.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn should_report_an_outdated_contract_with_its_own_kind() {
+        let contract_id = dash_sdk::platform::Identifier::new([5; 32]);
+        let error = WasmSdkError::from(SdkError::StaleDataContract { contract_id });
+        assert_eq!(error.kind(), WasmSdkErrorKind::StaleDataContract);
+        assert_eq!(error.name(), "StaleDataContract");
+        assert!(!error.is_retriable());
+        assert!(
+            error.message().contains(&format!("{contract_id}")),
+            "{}",
+            error.message()
+        );
     }
 
     /// A node behind a protocol upgrade the network has proven answered a query that needs
