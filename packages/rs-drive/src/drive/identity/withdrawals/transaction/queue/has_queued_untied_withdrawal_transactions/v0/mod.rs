@@ -34,9 +34,11 @@ impl Drive {
 #[cfg(test)]
 mod tests {
     use crate::drive::Drive;
+    use crate::util::batch::drive_op_batch::WithdrawalOperationType;
     use crate::util::batch::DriveOperation;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use dpp::block::block_info::BlockInfo;
+    use dpp::version::PLATFORM_VERSIONS;
     use grovedb::Transaction;
     use platform_version::version::PlatformVersion;
 
@@ -100,6 +102,35 @@ mod tests {
                 .expect("expected to dequeue");
             apply(&drive, operations, &transaction, platform_version);
             assert_eq!(is_any_queued(), left_queued);
+        }
+    }
+
+    /// Every protocol version asks at the end of each block. The transaction is written to the
+    /// queue alone: the trees that pooling and dequeuing also write exist from protocol version 4.
+    #[test]
+    fn should_read_the_queue_at_every_protocol_version() {
+        for platform_version in PLATFORM_VERSIONS {
+            let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+            let transaction = drive.grove.start_transaction();
+            let is_any_queued = || {
+                drive
+                    .has_queued_untied_withdrawal_transactions(Some(&transaction), platform_version)
+                    .expect("expected to read the queue")
+            };
+            let protocol_version = platform_version.protocol_version;
+            assert!(!is_any_queued(), "protocol version {protocol_version}");
+
+            apply(
+                &drive,
+                vec![DriveOperation::WithdrawalOperation(
+                    WithdrawalOperationType::InsertTransactions {
+                        withdrawal_transactions: vec![(1, vec![1; 32])],
+                    },
+                )],
+                &transaction,
+                platform_version,
+            );
+            assert!(is_any_queued(), "protocol version {protocol_version}");
         }
     }
 }
