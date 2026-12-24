@@ -137,6 +137,15 @@ class RecordedPayeesTest {
         assertFalse(mayComplete(Phase.Completed(null)))
     }
 
+    /** A completed attempt leaves the coordinator after a while; its lock stays consumed. */
+    @Test
+    fun `a completed payment is not offered again once its attempt is gone`() {
+        assertFalse(canSubmitResume(lock(byteArrayOf(1), status = 4), loaded, phase = null))
+        for (status in listOf(0, 1, 2, 3, 5)) {
+            assertTrue("status $status", canSubmitResume(lock(byteArrayOf(1), status = status), loaded, phase = null))
+        }
+    }
+
     @Test
     fun `a lock that records its recipients is never credited to this wallet`() {
         assertFalse(lock(byteArrayOf(1)).allowsOwnedResume(outPointHex))

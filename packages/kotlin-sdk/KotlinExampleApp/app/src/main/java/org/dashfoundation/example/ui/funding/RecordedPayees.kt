@@ -69,9 +69,10 @@ internal suspend fun readRecordedPayees(
 
 /**
  * Whether the funding form may submit. Completing a payment to someone else
- * needs its recorded payees on screen, and that the phase of an earlier
- * attempt in this session, [recordedPhase], permits the resume: one whose
- * outcome is unknown does not. No address of this wallet is picked for it.
+ * needs its recorded payees on screen, a lock that is not used up, and that
+ * the phase of an earlier attempt in this session, [recordedPhase], permits
+ * the resume: one whose outcome is unknown does not. No address of this wallet
+ * is picked for it.
  * Crediting a lock to this wallet needs
  * [hasOwnAddress] and [allowsOwnedResume]; a fresh funding [hasOwnAddress] and
  * a positive [amountDuffs].
@@ -88,7 +89,9 @@ internal fun canSubmitFunding(
     !isResume -> hasOwnAddress && amountDuffs != null && amountDuffs > 0
     lock == null -> false
     lock.paysRecordedRecipients ->
-        payees is RecordedPayeesLoad.Loaded && permitsCompletion(lock.outPointHex, recordedPhase)
+        payees is RecordedPayeesLoad.Loaded &&
+            lock.isVisibleAsResumable &&
+            permitsCompletion(lock.outPointHex, recordedPhase)
     else -> hasOwnAddress && lock.allowsOwnedResume(confirmedOutPointHex)
 }
 

@@ -91,10 +91,19 @@ fun FundFromAssetLockScreen(
     val wallet = rememberManagedWalletFor(walletId)
     val isResume = resumeOutPointHex != null
 
+    // An attempt of this session to complete the payment to someone else that
+    // the lock records. While it runs, and when its outcome is unknown, the
+    // payment may not run again.
+    val fundings by container.addressFundCoordinator.controllers.collectAsStateWithLifecycle()
+    val recordedPhase = remember(fundings, resumeOutPointHex) {
+        resumeOutPointHex?.let { container.addressFundCoordinator.recordedPayment(walletId, it) }
+    }?.phase?.collectAsStateWithLifecycle()?.value
+
     // In resume mode, load the tracked lock so we can show its amount +
     // status. The row is keyed by `outPointHex` (primary key); a null result
-    // means the lock was swept between opening the list and this screen.
-    val resumeLock by produceState<AssetLockEntity?>(initialValue = null, resumeOutPointHex) {
+    // means the lock was swept between opening the list and this screen. Read
+    // again when an attempt changes its phase: a completed one consumed it.
+    val resumeLock by produceState<AssetLockEntity?>(initialValue = null, resumeOutPointHex, recordedPhase) {
         value = resumeOutPointHex?.let {
             container.database.assetLockDao().getByOutPointHex(it)
         }
@@ -116,13 +125,6 @@ fun FundFromAssetLockScreen(
             wallet?.let { it::assetLockPlatformAddressRecipients },
         )
     }
-
-    // An attempt of this session to complete that payment. While it runs, and
-    // when its outcome is unknown, the payment may not run again.
-    val fundings by container.addressFundCoordinator.controllers.collectAsStateWithLifecycle()
-    val recordedPhase = remember(fundings, resumeOutPointHex) {
-        resumeOutPointHex?.let { container.addressFundCoordinator.recordedPayment(walletId, it) }
-    }?.phase?.collectAsStateWithLifecycle()?.value
 
     // The lock the user confirmed was not a payment to someone else. Not
     // saved: each opened form asks again (← Swift `confirmedOwnOutPoint`).
@@ -224,9 +226,10 @@ fun FundFromAssetLockScreen(
                                 lock.statusRaw == 0 ->
                                     "The asset lock may not have been sent yet. Resuming sends the " +
                                         "same transaction again, then waits for finality."
-                                else ->
+                                lock.isVisibleAsResumable ->
                                     "The asset lock is broadcast and still awaiting InstantSend / " +
                                         "ChainLock finality. Resuming waits for finality first."
+                                else -> "This asset lock is already used, so there is nothing to resume."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
