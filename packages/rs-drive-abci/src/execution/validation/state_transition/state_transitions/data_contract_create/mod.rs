@@ -1,5 +1,4 @@
 mod advanced_structure;
-mod basic_structure;
 #[cfg(test)]
 mod contract_group_tests;
 #[cfg(test)]
@@ -12,10 +11,6 @@ mod state;
 mod transform_into_action;
 
 use advanced_structure::v1::DataContractCreatedStateTransitionAdvancedStructureValidationV1;
-use basic_structure::v0::DataContractCreateStateTransitionBasicStructureValidationV0;
-use basic_structure::v1::DataContractCreateStateTransitionBasicStructureValidationV1;
-use basic_structure::v2::DataContractCreateStateTransitionBasicStructureValidationV2;
-use basic_structure::v3::DataContractCreateStateTransitionBasicStructureValidationV3;
 use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
 use dpp::dashcore::Network;
@@ -23,6 +18,7 @@ use dpp::fee::Credits;
 use dpp::identity::PartialIdentity;
 use dpp::prelude::{AddressNonce, ConsensusValidationResult};
 use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
+use dpp::state_transition::StateTransitionBaseStructureValidation;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
 use std::collections::BTreeMap;
@@ -115,15 +111,9 @@ impl StateTransitionBasicStructureValidationV0 for DataContractCreateTransition 
             .contract_create_state_transition
             .basic_structure
         {
-            Some(0) => self.validate_basic_structure_v0(network_type, platform_version),
-            Some(1) => self.validate_basic_structure_v1(network_type, platform_version),
-            Some(2) => self.validate_basic_structure_v2(network_type, platform_version),
-            Some(3) => self.validate_basic_structure_v3(network_type, platform_version),
-            Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
-                method: "data contract create transition: validate_basic_structure".to_string(),
-                known_versions: vec![0, 1, 2, 3],
-                received: version,
-            })),
+            Some(_) => self
+                .validate_base_structure(network_type, platform_version)
+                .map_err(Error::Protocol),
             None => Err(Error::Execution(ExecutionError::VersionNotActive {
                 method: "data contract create transition: validate_basic_structure".to_string(),
                 known_versions: vec![0, 1, 2, 3],

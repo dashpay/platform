@@ -1,35 +1,26 @@
-use crate::error::Error;
-use dpp::consensus::basic::data_contract::{
+use crate::consensus::basic::data_contract::{
     InvalidDataContractVersionError, InvalidTokenBaseSupplyError,
     NewTokensDestinationIdentityOptionRequiredError, NonContiguousContractTokenPositionsError,
 };
-use dpp::dashcore::Network;
-use dpp::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Getters;
-use dpp::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Getters;
-use dpp::data_contract::associated_token::token_perpetual_distribution::methods::v0::TokenPerpetualDistributionV0Accessors;
-use dpp::data_contract::change_control_rules::authorized_action_takers::AuthorizedActionTakers;
-use dpp::data_contract::{TokenContractPosition, INITIAL_DATA_CONTRACT_VERSION};
-use dpp::prelude::DataContract;
-use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
-use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
-use dpp::validation::SimpleConsensusValidationResult;
-use dpp::version::PlatformVersion;
+use crate::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Getters;
+use crate::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Getters;
+use crate::data_contract::associated_token::token_perpetual_distribution::methods::v0::TokenPerpetualDistributionV0Accessors;
+use crate::data_contract::change_control_rules::authorized_action_takers::AuthorizedActionTakers;
+use crate::data_contract::{TokenContractPosition, INITIAL_DATA_CONTRACT_VERSION};
+use crate::prelude::DataContract;
+use crate::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
+use crate::state_transition::data_contract_create_transition::DataContractCreateTransition;
+use crate::validation::SimpleConsensusValidationResult;
+use crate::version::PlatformVersion;
+use crate::ProtocolError;
+use dashcore::Network;
 
-pub(in crate::execution::validation::state_transition::state_transitions::data_contract_create) trait DataContractCreateStateTransitionBasicStructureValidationV0
-{
-    fn validate_basic_structure_v0(
+impl DataContractCreateTransition {
+    pub(super) fn validate_base_structure_v0(
         &self,
         network_type: Network,
         platform_version: &PlatformVersion,
-    ) -> Result<SimpleConsensusValidationResult, Error>;
-}
-
-impl DataContractCreateStateTransitionBasicStructureValidationV0 for DataContractCreateTransition {
-    fn validate_basic_structure_v0(
-        &self,
-        network_type: Network,
-        platform_version: &PlatformVersion,
-    ) -> Result<SimpleConsensusValidationResult, Error> {
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
         if self.data_contract().version() != INITIAL_DATA_CONTRACT_VERSION {
             return Ok(SimpleConsensusValidationResult::new_with_error(
                 InvalidDataContractVersionError::new(
@@ -180,18 +171,17 @@ mod tests {
     use super::*;
     use assert_matches::assert_matches;
 
-    mod validate_basic_structure {
+    mod validate_base_structure {
         use super::*;
-        use dpp::consensus::basic::BasicError;
-        use dpp::consensus::ConsensusError;
-        use dpp::data_contract::accessors::v0::DataContractV0Setters;
-        use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
-        use dpp::data_contract::INITIAL_DATA_CONTRACT_VERSION;
-        use dpp::prelude::IdentityNonce;
-        use dpp::state_transition::data_contract_create_transition::DataContractCreateTransitionV0;
-        use dpp::tests::fixtures::get_data_contract_fixture;
+        use crate::consensus::basic::BasicError;
+        use crate::consensus::ConsensusError;
+        use crate::data_contract::accessors::v0::DataContractV0Setters;
+        use crate::data_contract::serialized_version::DataContractInSerializationFormat;
+        use crate::data_contract::INITIAL_DATA_CONTRACT_VERSION;
+        use crate::prelude::IdentityNonce;
+        use crate::state_transition::data_contract_create_transition::DataContractCreateTransitionV0;
+        use crate::tests::fixtures::get_data_contract_fixture;
         use platform_version::version::PlatformVersion;
-        use platform_version::TryIntoPlatformVersioned;
 
         #[test]
         fn should_return_invalid_result_if_contract_version_is_not_initial() {
@@ -221,7 +211,7 @@ mod tests {
             .into();
 
             let result = transition
-                .validate_basic_structure_v0(Network::Testnet, &platform_version)
+                .validate_base_structure_v0(Network::Testnet, platform_version)
                 .expect("failed to validate advanced structure");
 
             assert_matches!(
@@ -234,21 +224,21 @@ mod tests {
     /// The limits on a new contract's keywords and description, at their edges, at every protocol
     /// version whose contracts have them.
     mod keyword_and_description_limits {
-        use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
-        use dpp::consensus::basic::data_contract::{
+        use crate::consensus::basic::data_contract::{
             DuplicateKeywordsError, InvalidDescriptionLengthError, InvalidKeywordCharacterError,
             InvalidKeywordLengthError, TooManyKeywordsError,
         };
-        use dpp::consensus::ConsensusError;
-        use dpp::dashcore::Network;
-        use dpp::data_contract::accessors::v0::DataContractV0Setters;
-        use dpp::data_contract::accessors::v1::DataContractV1Setters;
-        use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
-        use dpp::prelude::{DataContract, Identifier};
-        use dpp::state_transition::data_contract_create_transition::{
+        use crate::consensus::ConsensusError;
+        use crate::data_contract::accessors::v0::DataContractV0Setters;
+        use crate::data_contract::accessors::v1::DataContractV1Setters;
+        use crate::data_contract::serialized_version::DataContractInSerializationFormat;
+        use crate::prelude::{DataContract, Identifier};
+        use crate::state_transition::data_contract_create_transition::{
             DataContractCreateTransition, DataContractCreateTransitionV0,
         };
-        use dpp::tests::fixtures::get_data_contract_fixture;
+        use crate::state_transition::StateTransitionBaseStructureValidation;
+        use crate::tests::fixtures::get_data_contract_fixture;
+        use dashcore::Network;
         use platform_version::version::{PlatformVersion, LATEST_VERSION};
         use std::ops::RangeInclusive;
 
@@ -290,7 +280,7 @@ mod tests {
                 .into();
 
                 let result = transition
-                    .validate_basic_structure(Network::Testnet, platform_version)
+                    .validate_base_structure(Network::Testnet, platform_version)
                     .expect("expected the basic structure to be judged");
                 assert_eq!(
                     result.errors, expected,
