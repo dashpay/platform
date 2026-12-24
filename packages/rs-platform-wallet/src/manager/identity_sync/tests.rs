@@ -899,3 +899,31 @@ async fn should_settle_a_marked_token_read_proved_at_the_block_of_the_match() {
     mgr.unregister_identity(&id_a).await;
     assert!(mgr.tokens_marked_due().is_empty());
 }
+
+/// A token added to the watched ones while a pass reads the others was not read, so a match
+/// that came meanwhile stays owed however high the answer was proved.
+#[tokio::test]
+async fn should_keep_a_token_read_due_when_a_token_was_added_while_it_ran() {
+    let id = identifier(1u8);
+    let (token_x, token_y) = (identifier(10u8), identifier(11u8));
+    let query = IdentityTokenBalancesQuery {
+        identity_id: id,
+        token_ids: vec![token_x],
+    };
+    let answer: IdentityTokenBalances = [(token_x, Some(7u64))].into_iter().collect();
+    let (mgr, _) = make_answering_manager(vec![(query, answer)]).await;
+    mgr.register_identity(id, [token_x]).await;
+
+    let outcome = mgr.sync_identity(id, &[token_x]).await;
+    mgr.update_watched_tokens(id, [token_x, token_y]).await;
+    mgr.mark_tokens_due(id, PROVED_HEIGHT);
+    mgr.settle_tokens_due(&id, &[token_x], &outcome).await;
+    assert_eq!(
+        mgr.tokens_marked_due(),
+        BTreeMap::from([(id, PROVED_HEIGHT)])
+    );
+
+    mgr.update_watched_tokens(id, [token_x]).await;
+    mgr.settle_tokens_due(&id, &[token_x], &outcome).await;
+    assert!(mgr.tokens_marked_due().is_empty());
+}

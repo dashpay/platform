@@ -1325,6 +1325,24 @@ fn should_ask_for_what_each_kind_of_transition_may_have_changed() {
             ..balance_of(&mine)
         }
     );
+    for (sent, what) in [
+        (token_burn_by(me), "a token balance"),
+        (document_paid_in_a_token_by(me), "a document's cost"),
+        (token_shield_by(me), "a token balance and pool"),
+        (to_addresses, "the wallets' own Platform addresses"),
+    ] {
+        let reads = reads_of(&sent, &mine);
+        assert_eq!(
+            reads.clone().after_own_result(),
+            reads,
+            "{what}: no send stores it, only a coordinator does"
+        );
+    }
+    assert_eq!(
+        reads_of(&dashpay, &mine).after_own_result(),
+        balance_of(&mine),
+        "the sender stored its document"
+    );
     let other_contract = created(me, "contactInfo", BTreeMap::new());
     assert!(reads_of(&other_contract, &mine).dashpay);
 }
@@ -1464,6 +1482,12 @@ async fn should_not_read_again_what_this_wallet_sent_and_applied() {
             assert_eq!(fixture.asked(), Asked::default(), "the result is awaited");
 
             sending.executed();
+            tokio::time::sleep(SECOND).await;
+            assert_eq!(
+                fixture.asked(),
+                Asked::default(),
+                "the sender has just got the result, however long it waited for it"
+            );
             fixture.holds_balance_proved_at(LIVE_START + 4).await;
             tokio::time::sleep(OWN_RESULT_SETTLE + SECOND).await;
             assert_eq!(

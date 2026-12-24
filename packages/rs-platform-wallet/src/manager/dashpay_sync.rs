@@ -162,24 +162,35 @@ impl DashPaySyncManager {
     }
 
     /// Make the identity reads marked as due. One that fails, or is proved below the block of
-    /// the match that asked for it, is marked again for the next pass.
+    /// the match that asked for it, stays marked for the next pass, and so does every read a
+    /// caller that drops this pass leaves unmade.
     async fn read_due_identities(&self) {
-        let due = std::mem::take(&mut *self.identities_due());
+        let due = self.identities_due().clone();
         for (identity_id, read) in due {
             if !read.keys
                 && self
                     .holds_balance_proved_at(&identity_id, read.changed_at)
                     .await
             {
+                self.settle_identity_read(&identity_id, read);
                 continue;
             }
-            let seen = self
-                .read_identity(&identity_id, read.keys)
-                .await
-                .is_some_and(|proved_at| proved_at >= read.changed_at);
-            if !seen {
-                self.mark_identity_due(identity_id, read.keys, read.changed_at);
+            let (proved_at, keys) = self.read_identity(&identity_id, read.keys).await;
+            if proved_at.is_some_and(|proved_at| proved_at >= read.changed_at) {
+                self.settle_identity_read(&identity_id, read);
+            } else if keys {
+                // The balance may be stored already, at the block of the match: without this the
+                // next pass would take the read for made and never read the keys.
+                self.mark_identity_due(identity_id, true, read.changed_at);
             }
+        }
+    }
+
+    /// `read` was made: forget it, unless a match asked for more of the identity meanwhile.
+    fn settle_identity_read(&self, identity_id: &Identifier, read: IdentityRead) {
+        let mut due = self.identities_due();
+        if due.get(identity_id) == Some(&read) {
+            due.remove(identity_id);
         }
     }
 
@@ -235,8 +246,9 @@ impl DashPaySyncManager {
 
     /// Read the credit balance and revision of `identity_id` in the wallet that owns it, and
     /// its keys when `keys` is asked for or Platform holds a later revision. Returns the lowest
-    /// height the answers were proved at: `u64::MAX` when no loaded wallet owns the identity,
-    /// as there is nothing to read, and `None` when a read failed.
+    /// height the answers were proved at (`u64::MAX` when no loaded wallet owns the identity,
+    /// as there is nothing to read, and `None` when a read failed), and whether its keys had to
+    /// be read.
     ///
     /// The keys are folded as [`IdentityWallet::refresh_identity`] folds them: a key the wallet
     /// did not hold is stored without a derivation breadcrumb, and a key it held keeps the one
@@ -244,7 +256,7 @@ impl DashPaySyncManager {
     /// has the seed to check.
     ///
     /// [`IdentityWallet::refresh_identity`]: crate::wallet::identity::network::IdentityWallet::refresh_identity
-    async fn read_identity(&self, identity_id: &Identifier, keys: bool) -> Option<u64> {
+    async fn read_identity(&self, identity_id: &Identifier, keys: bool) -> (Option<u64>, bool) {
         for wallet in self.wallets.load_full().values() {
             let identity = wallet.identity();
             let (revision_ahead, mut proved_at) =
@@ -254,10 +266,11 @@ impl DashPaySyncManager {
                     Err(error) => {
                         tracing::warn!(identity = %identity_id, %error,
                             "Reading an identity's balance and revision failed");
-                        return None;
+                        return (None, keys);
                     }
                 };
-            if keys || revision_ahead {
+            let keys = keys || revision_ahead;
+            if keys {
                 match identity
                     .fetch_and_fold_identity(identity_id, FoldStoreFailure::Return)
                     .await
@@ -266,13 +279,13 @@ impl DashPaySyncManager {
                     Err(error) => {
                         tracing::warn!(identity = %identity_id, %error,
                             "Reading an identity's keys failed");
-                        return None;
+                        return (None, keys);
                     }
                 }
             }
-            return Some(proved_at);
+            return (Some(proved_at), keys);
         }
-        Some(u64::MAX)
+        (Some(u64::MAX), keys)
     }
 
     /// The state transition watch's word that a working stream delivers every

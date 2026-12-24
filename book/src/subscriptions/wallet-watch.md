@@ -134,13 +134,16 @@ the same reads again. The SDK keeps the ids of the transitions it sent, in memor
 watch asks it about each match:
 
 - **The SDK was given a result that proves the transition executed.** The operation that sent
-  it applied it. Two seconds later the watch asks only for the balances of the identities
-  involved, and a balance the wallet already holds, proved at the block of the match or above,
-  is not read. So nothing is read for the sender. The recipient of a transfer between two
-  identities of the wallet is read, because the sending operation stores only the sender's
-  balance. Keys whose limits were raised are read too: if the app stopped the operation before
-  it stored them, no later read would show the change, because raised limits do not move the
-  identity's revision.
+  it stored the documents, names and keys it changed, so those are not read. Two seconds after
+  the watch sees that the result is there, it asks for the rest:
+  - the balances of the identities involved. A balance the wallet already holds, proved at the
+    block of the match or above, is not read, so nothing is read for the sender. The recipient
+    of a transfer between two identities of the wallet is read, because the sending operation
+    stores only the sender's balance;
+  - token balances, credits to the wallets' own Platform addresses, and shielded notes. No
+    sending operation stores those, only their syncs do;
+  - keys whose limits were raised. If the app stopped the operation before it stored them, no
+    later read would show the change, because raised limits do not move the identity's revision.
 - **The SDK is still sending it, or still waiting for its result.** The match waits for that
   to end, for at most 60 seconds.
 - **Anything else** is read like another client's transition: a transition the SDK does not

@@ -308,11 +308,16 @@ impl Reads {
     }
 
     /// What is left to read of a transition this client sent itself and was given the result
-    /// of: the balances, which the DashPay coordinator reads only where the wallet does not
-    /// hold one proved at the transition's block already
-    /// ([`DashPaySyncManager::mark_identity_due`]). Its sender applied the rest, unless it was
-    /// stopped between the result and storing it. The coordinators' timed passes then make up
-    /// for it, except for raised key limits, which move no revision, so those are read here.
+    /// of. Its sender stored the DashPay documents, names and keys it changed, so those are
+    /// left out:
+    ///
+    /// - A balance is asked for, and the DashPay coordinator reads it only where the wallet does
+    ///   not hold one proved at the transition's block already
+    ///   ([`DashPaySyncManager::mark_identity_due`]).
+    /// - Token balances, credits to the wallets' own Platform addresses and shielded notes are
+    ///   read: no send stores them, only their coordinators do.
+    /// - A sender stopped between the result and storing it is made up for by the coordinators'
+    ///   timed passes, except for raised key limits, which move no revision, so those are read.
     fn after_own_result(self) -> Self {
         let key_limits = self.key_limits;
         Self {
@@ -321,8 +326,9 @@ impl Reads {
                 .into_iter()
                 .map(|(id, keys)| (id, keys && key_limits))
                 .collect(),
-            key_limits,
-            ..Default::default()
+            dashpay: false,
+            names: false,
+            ..self
         }
     }
 }
@@ -336,6 +342,8 @@ struct HeldMatch {
     height: u64,
     reads: Reads,
     since: Instant,
+    /// When the sender was first seen to have the result.
+    executed_since: Option<Instant>,
 }
 
 /// The coordinators the watch wakes.
@@ -569,11 +577,13 @@ impl StateTransitionWatch {
             self.ask_for(&reads, event.block_height);
             return;
         }
+        let now = Instant::now();
         held.push(HeldMatch {
             transition_id: event.state_transition_hash,
             height: event.block_height,
             reads,
-            since: Instant::now(),
+            since: now,
+            executed_since: (own == Some(OwnSubmission::Executed)).then_some(now),
         });
     }
 
@@ -589,17 +599,22 @@ impl StateTransitionWatch {
     /// coordinators' timed passes.
     fn release_held(&self, held: &mut Vec<HeldMatch>) {
         let now = Instant::now();
-        held.retain(|held| {
-            let waited = now.duration_since(held.since);
+        held.retain_mut(|held| {
             match self.sdk.own_submission(&held.transition_id) {
                 None => self.ask_for(&held.reads, held.height),
-                Some(OwnSubmission::Executed) if waited >= OWN_RESULT_SETTLE => {
+                Some(OwnSubmission::Executed) => {
+                    let executed_since = *held.executed_since.get_or_insert(now);
+                    if now.duration_since(executed_since) < OWN_RESULT_SETTLE {
+                        return true;
+                    }
                     self.ask_for(&held.reads.clone().after_own_result(), held.height)
                 }
-                Some(OwnSubmission::InFlight) if waited >= OWN_WAIT_GRACE => {
+                Some(OwnSubmission::InFlight) => {
+                    if now.duration_since(held.since) < OWN_WAIT_GRACE {
+                        return true;
+                    }
                     self.ask_for(&held.reads, held.height)
                 }
-                Some(_) => return true,
             }
             false
         });

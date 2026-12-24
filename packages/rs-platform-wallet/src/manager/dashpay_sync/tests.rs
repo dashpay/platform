@@ -607,6 +607,53 @@ mod identity_reads {
         assert!(identity.public_keys().contains_key(&2));
     }
 
+    /// The balance of a moved revision is stored before the keys are read. When that read fails,
+    /// the keys stay owed, though the balance alone would now settle the match.
+    #[tokio::test]
+    async fn should_keep_the_keys_due_when_only_the_balance_of_a_moved_revision_was_read() {
+        let (manager, wallet, _, mut sdk) = fixture((900, 2), None, 100).await;
+        let dashpay = manager.dashpay_sync();
+        let me = identifier(OWNER);
+        dashpay.mark_identity_due(me, false, 100);
+        dashpay.read_due_now().await;
+        assert_eq!(balance_proved_at(&wallet).await, (900, Some(100)));
+        assert_eq!(
+            dashpay.identities_marked_due(),
+            BTreeMap::from([(
+                me,
+                IdentityRead {
+                    keys: true,
+                    changed_at: 100
+                }
+            )])
+        );
+
+        sdk.mock()
+            .expect_fetch(me, Some(updated_elsewhere()))
+            .await
+            .unwrap();
+        dashpay.read_due_now().await;
+        assert!(dashpay.identities_marked_due().is_empty());
+        let wallets = wallet.wallet_manager().read().await;
+        let identity = &wallets.info(&wallet.wallet_id()).managed(&me).identity;
+        assert_eq!(identity.revision(), 2);
+    }
+
+    /// A caller may drop a pass while it waits: the reads it did not make stay owed.
+    #[tokio::test]
+    async fn should_keep_the_reads_of_a_dropped_pass_due() {
+        let (manager, wallet, _, _) = fixture((900, 1), None, 100).await;
+        let dashpay = manager.dashpay_sync();
+        dashpay.mark_identity_due(identifier(OWNER), true, 100);
+        let marked = dashpay.identities_marked_due();
+        {
+            let _held = wallet.wallet_manager().write().await;
+            let mut pass = Box::pin(dashpay.read_due_identities());
+            assert!(futures::poll!(pass.as_mut()).is_pending());
+        }
+        assert_eq!(dashpay.identities_marked_due(), marked);
+    }
+
     /// While a stream reports what the identities do, every identity the wallets own is read
     /// once per [`IDENTITY_READ_INTERVAL`] by the timed pass, whatever the pace of the pass:
     /// the read that shows what no match reports. Without a stream nothing is read on a timer.

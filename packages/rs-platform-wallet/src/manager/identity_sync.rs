@@ -426,7 +426,8 @@ where
         let mut summary = IdentitySyncPassSummary::default();
         for (identity_id, token_ids) in per_identity {
             let outcome = self.sync_identity(identity_id, &token_ids).await;
-            self.settle_tokens_due(&identity_id, &outcome);
+            self.settle_tokens_due(&identity_id, &token_ids, &outcome)
+                .await;
             summary.identity_results.insert(identity_id, outcome);
         }
 
@@ -482,23 +483,31 @@ where
                     .get(&identity_id)
                     .map(|row| row.tokens.iter().map(|token| token.token_id).collect())
             };
-            match token_ids {
-                Some(token_ids) if !token_ids.is_empty() => {
-                    let outcome = self.sync_identity(identity_id, &token_ids).await;
-                    self.settle_tokens_due(&identity_id, &outcome);
-                }
-                // Not registered, or watching no token: nothing to read.
-                _ => {
-                    self.tokens_due().remove(&identity_id);
-                }
-            }
+            // Not registered, or watching no token: nothing is read, and nothing stays owed.
+            let token_ids = token_ids.unwrap_or_default();
+            let outcome = self.sync_identity(identity_id, &token_ids).await;
+            self.settle_tokens_due(&identity_id, &token_ids, &outcome)
+                .await;
         }
         true
     }
 
-    /// `identity_id`'s watched tokens were read with `outcome`: a read asked for by a match is
-    /// made once every batch is proved at the block of the match or above.
-    fn settle_tokens_due(&self, identity_id: &Identifier, outcome: &IdentityTokenSyncOutcome) {
+    /// `read` tokens of `identity_id` were read with `outcome`: a read asked for by a match is
+    /// made once every batch is proved at the block of the match or above, and no token was added
+    /// to the watched ones while it ran.
+    async fn settle_tokens_due(
+        &self,
+        identity_id: &Identifier,
+        read: &[Identifier],
+        outcome: &IdentityTokenSyncOutcome,
+    ) {
+        let state = self.state.read().await;
+        let covered = state
+            .get(identity_id)
+            .is_none_or(|row| row.tokens.iter().all(|t| read.contains(&t.token_id)));
+        if !covered {
+            return;
+        }
         let mut due = self.tokens_due();
         let Some(changed_at) = due.get(identity_id).copied() else {
             return;
