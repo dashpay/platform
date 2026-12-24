@@ -173,12 +173,15 @@ class AddressFundFromAssetLockCoordinator(
      * have left, holds a lock, or has no class would let a fresh lock be
      * funded for the same recipient. Such a slot stays until its lock is
      * resumed, the user releases it after reconciling ([release]), or the
-     * app restarts. Returns whether the controller was dropped
+     * app restarts. A funding in flight is never dropped either: a retry may
+     * have started since the button was drawn, and a second funding could
+     * then run beside it. Returns whether the controller was dropped
      * (← [RegistrationCoordinator.dismiss]).
      */
     fun dismiss(walletId: ByteArray, platformAccountIndex: Int, recipientHash: ByteArray): Boolean {
         val key = key(walletId, platformAccountIndex, recipientHash)
         val phase = _controllers.value[key]?.phase?.value
+        if (phase?.isActive == true) return false
         if (phase is AddressFundFromAssetLockController.Phase.Failed && phase.failure.holdsSlot) return false
         _controllers.update { it - key }
         return true

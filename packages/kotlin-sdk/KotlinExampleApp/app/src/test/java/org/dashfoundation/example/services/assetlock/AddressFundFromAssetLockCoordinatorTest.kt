@@ -256,6 +256,32 @@ class AddressFundFromAssetLockCoordinatorTest {
     }
 
     /**
+     * A Dismiss tapped on the failure, but handled once a retry runs, must
+     * not free the slot: a second funding could then run beside the first
+     * (← Swift `testShouldNotDismissAFundingInFlight`).
+     */
+    @Test
+    fun `dismiss keeps a funding that is in flight again`() = runTest {
+        val coordinator = coordinator()
+        val recipient = ByteArray(20) { 9 }
+        val controller = coordinator.startFunding(walletA, 0, recipient, 0) {
+            throw walletError(delivery = 1, retryable = true)
+        }
+        advanceUntilIdle()
+        assertTrue(controller.phase.value is Phase.Failed)
+
+        val finish = CompletableDeferred<Long>()
+        assertSame(controller, coordinator.startFunding(walletA, 0, recipient, 0) { finish.await() })
+        runCurrent()
+        assertTrue(controller.phase.value is Phase.InFlight)
+        assertFalse(coordinator.dismiss(walletA, 0, recipient))
+        assertSame(controller, coordinator.controller(walletA, 0, recipient))
+
+        finish.complete(1L)
+        advanceUntilIdle()
+    }
+
+    /**
      * Release drops a failed controller only when its failure holds the slot
      * without a lock (may have left, or no class), after which a fresh
      * payment runs; it refuses a held lock (resumed instead) and a NOT_SENT
