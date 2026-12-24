@@ -77,7 +77,7 @@ impl ManagedIdentity {
         self.identity.set_balance(balance);
         self.last_updated_balance_block_time = block_time;
         self.pending_balance_snapshot = None;
-        self.unsaved.record_stored();
+        self.note_snapshot_stored();
         Ok(())
     }
 

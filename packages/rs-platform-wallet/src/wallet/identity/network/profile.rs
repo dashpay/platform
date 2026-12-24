@@ -638,7 +638,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     continue;
                 }
                 match self.persister.store(managed.snapshot_changeset().into()) {
-                    Ok(()) => *managed.dashpay_contact_profile_sync_mut().2 = false,
+                    Ok(()) => {
+                        *managed.dashpay_contact_profile_sync_mut().2 = false;
+                        managed.note_snapshot_stored();
+                    }
                     Err(e) => tracing::warn!(
                         owner = %owner_id,
                         error = %e,
