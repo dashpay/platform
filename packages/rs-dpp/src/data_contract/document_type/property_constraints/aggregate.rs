@@ -47,8 +47,8 @@ impl AggregateRead {
                 && !index.is_bucketed()
                 && !index.is_index_only()
                 && !index.declares_any_ranking();
-            // Registration at protocol version 16 also checks that this candidate
-            // names each property once, so every filter key is covered.
+            // For contracts registered from protocol version 16, each property
+            // appears once, so equal lengths and membership cover every filter key.
             let keyed_by_filter = index.properties.len() == self.filter.len()
                 && index
                     .properties

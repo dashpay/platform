@@ -28,6 +28,7 @@ use crate::query::{
     WhereOperator,
 };
 use dpp::data_contract::document_type::Index;
+use dpp::version::PlatformVersion;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Find an index whose summed value equals the request's `sum_property` and
@@ -47,6 +48,7 @@ pub fn find_summable_index_for_where_clauses<'b>(
     where_clauses: &[WhereClause],
     sum_property: &str,
     resolved_time_ranges: &[ResolvedTimeRange],
+    platform_version: &PlatformVersion,
 ) -> Option<&'b Index> {
     find_summable_index_accepted_by(
         indexes,
@@ -54,6 +56,7 @@ pub fn find_summable_index_for_where_clauses<'b>(
         sum_property,
         resolved_time_ranges,
         |_| true,
+        platform_version,
     )
 }
 
@@ -69,6 +72,7 @@ pub fn find_summable_index_with_counts_for_where_clauses<'b>(
     where_clauses: &[WhereClause],
     sum_property: &str,
     resolved_time_ranges: &[ResolvedTimeRange],
+    platform_version: &PlatformVersion,
 ) -> Option<&'b Index> {
     find_summable_index_accepted_by(
         indexes,
@@ -79,6 +83,7 @@ pub fn find_summable_index_with_counts_for_where_clauses<'b>(
             !index.is_summable_off_count_index()
                 || summable_point_lookup_carries_counts(index, where_clauses)
         },
+        platform_version,
     )
     // A counter index was judged in the loop already (`accepts`).
     .filter(|index| {
@@ -103,6 +108,7 @@ fn find_summable_index_accepted_by<'b>(
     sum_property: &str,
     resolved_time_ranges: &[ResolvedTimeRange],
     accepts: impl Fn(&Index) -> bool,
+    platform_version: &PlatformVersion,
 ) -> Option<&'b Index> {
     // A skip index serves only a query binding every skip property
     // ([`index_admissible_for_skip_if_absent`](crate::query::index_admissible_for_skip_if_absent)): a prefix match may stop
@@ -133,7 +139,13 @@ fn find_summable_index_accepted_by<'b>(
         // every document unless the query pins a single bucket, and only a
         // resolution-produced equality does that. Conversely a raw clause
         // must never bind to bucket keys.
-        if !aggregate_index_admissible_for_query(index, resolved_time_ranges, &skip_bindings) {
+        if !aggregate_index_admissible_for_query(
+            index,
+            indexable_fields.len(),
+            resolved_time_ranges,
+            &skip_bindings,
+            platform_version,
+        ) {
             continue;
         }
         // Skip if not summable OR if summable property doesn't match. A
@@ -174,8 +186,13 @@ fn find_summable_index_accepted_by<'b>(
     let pin_depth = indexable_fields.len();
     let first_leading_cover = |form: &dyn Fn(&Index, usize) -> bool| {
         indexes.values().find(|index| {
-            aggregate_index_admissible_for_query(index, resolved_time_ranges, &skip_bindings)
-                && index.summed_value_name() == Some(sum_property)
+            aggregate_index_admissible_for_query(
+                index,
+                indexable_fields.len(),
+                resolved_time_ranges,
+                &skip_bindings,
+                platform_version,
+            ) && index.summed_value_name() == Some(sum_property)
                 && form(index, pin_depth)
                 && index.properties[..pin_depth]
                     .iter()
@@ -253,6 +270,7 @@ pub fn find_range_summable_index_for_where_clauses<'b>(
     where_clauses: &[WhereClause],
     sum_property: &str,
     resolved_time_ranges: &[ResolvedTimeRange],
+    platform_version: &PlatformVersion,
 ) -> Option<&'b Index> {
     find_range_summable_index_accepted_by(
         indexes,
@@ -260,6 +278,7 @@ pub fn find_range_summable_index_for_where_clauses<'b>(
         sum_property,
         resolved_time_ranges,
         |_| true,
+        platform_version,
     )
 }
 
@@ -274,6 +293,7 @@ pub fn find_range_summable_index_with_counts_for_where_clauses<'b>(
     where_clauses: &[WhereClause],
     sum_property: &str,
     resolved_time_ranges: &[ResolvedTimeRange],
+    platform_version: &PlatformVersion,
 ) -> Option<&'b Index> {
     find_range_summable_index_accepted_by(
         indexes,
@@ -281,6 +301,7 @@ pub fn find_range_summable_index_with_counts_for_where_clauses<'b>(
         sum_property,
         resolved_time_ranges,
         |index| !index.is_summable_off_count_index() || index.range_countable,
+        platform_version,
     )
     .filter(|index| index.range_countable)
 }
@@ -293,6 +314,7 @@ fn find_range_summable_index_accepted_by<'b>(
     sum_property: &str,
     resolved_time_ranges: &[ResolvedTimeRange],
     accepts: impl Fn(&Index) -> bool,
+    platform_version: &PlatformVersion,
 ) -> Option<&'b Index> {
     // A skip index serves only a query binding every skip property
     // ([`index_admissible_for_skip_if_absent`](crate::query::index_admissible_for_skip_if_absent)): a prefix match may stop
@@ -341,7 +363,13 @@ fn find_range_summable_index_accepted_by<'b>(
         // indexes store one entry per containing bucket, so only a query
         // pinned to a single bucket by a resolution-produced equality may
         // walk them, and raw clauses may never bind to bucket keys.
-        if !aggregate_index_admissible_for_query(index, resolved_time_ranges, &skip_bindings) {
+        if !aggregate_index_admissible_for_query(
+            index,
+            index.properties.len(),
+            resolved_time_ranges,
+            &skip_bindings,
+            platform_version,
+        ) {
             continue;
         }
         if !index.range_summable {

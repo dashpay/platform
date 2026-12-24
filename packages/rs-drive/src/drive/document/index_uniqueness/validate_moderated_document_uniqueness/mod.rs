@@ -3,6 +3,7 @@ mod v0;
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::DataContract;
 use dpp::document::Document;
@@ -31,6 +32,7 @@ impl Drive {
     /// * `changed_fields`: For a field change, the top-level properties it sets; `None` for a
     ///   restore.
     /// * `transaction`: The GroveDB transaction.
+    /// * `drive_operations`: Reads to charge to the writer, including on a duplicate.
     /// * `platform_version`: The platform version.
     ///
     /// # Returns
@@ -39,6 +41,7 @@ impl Drive {
     ///   one of the document's unique indexes, otherwise carrying the duplicate unique index
     ///   error.
     /// * `Err(Error)` when the method version is unknown or a unique index query fails.
+    #[allow(clippy::too_many_arguments)]
     pub fn validate_moderated_document_uniqueness(
         &self,
         contract: &DataContract,
@@ -46,6 +49,7 @@ impl Drive {
         document: &Document,
         changed_fields: Option<&BTreeSet<String>>,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         match platform_version
@@ -61,6 +65,7 @@ impl Drive {
                 document,
                 changed_fields,
                 transaction,
+                drive_operations,
                 platform_version,
             ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {

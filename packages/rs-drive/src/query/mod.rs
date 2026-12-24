@@ -1464,16 +1464,34 @@ pub fn index_admissible_for_query(
         && index_admissible_for_skip_if_absent(index, skip_bindings)
 }
 
-/// Count and sum queries match a set of fields to index positions. Each
-/// position must account for a different field, even in a prefix.
+/// Count and sum queries compare a set of fields to an index or its prefix.
+/// Every filtered field must occur in that part of the index.
 #[cfg(any(feature = "server", feature = "verify"))]
 fn aggregate_index_admissible_for_query(
     index: &Index,
+    compared_positions: usize,
     resolved_time_ranges: &[ResolvedTimeRange],
     skip_bindings: &[SkipIfAbsentBinding<'_>],
+    platform_version: &PlatformVersion,
 ) -> bool {
-    index.repeated_property().is_none()
-        && index_admissible_for_query(index, resolved_time_ranges, skip_bindings)
+    let shape_matches = match platform_version
+        .drive
+        .methods
+        .document
+        .query
+        .aggregate_index_shape
+    {
+        None => true,
+        Some(0) => skip_bindings.iter().all(|binding| {
+            index
+                .properties
+                .iter()
+                .take(compared_positions)
+                .any(|property| property.name == binding.field)
+        }),
+        Some(_) => false,
+    };
+    shape_matches && index_admissible_for_query(index, resolved_time_ranges, skip_bindings)
 }
 
 /// [`index_admissible_for_query`] for a picker reading documents through the

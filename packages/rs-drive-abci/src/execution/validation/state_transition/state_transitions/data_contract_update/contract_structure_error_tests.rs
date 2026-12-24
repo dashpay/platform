@@ -497,7 +497,7 @@ async fn should_check_index_shape_on_a_type_added_by_update() {
     let schema = indexed_pair_schema(platform_value!([{"a":"asc"}, {"b":"asc"}, {"a":"asc"}]));
     let outcome =
         update_contract_adding_schema(schema, PlatformVersion::latest().protocol_version).await;
-    assert_paid_contract_structure_error_in_block(&outcome, "repeats property", UPDATE_NONCE);
+    assert_paid_contract_structure_error(&outcome, "repeats property", UPDATE_NONCE);
 }
 
 /// Store the counted type directly, then add a rule to its contract or to a different one.
@@ -585,18 +585,12 @@ async fn update_with_total(total: Option<Value>, same_contract: bool) -> Outcome
 
 #[tokio::test]
 async fn should_require_the_full_index_shape_for_totals_of_a_stored_type() {
-    for (total, reason) in [
-        (
-            platform_value!({"countOf":["sale",{"a":"key","b":"key"}]}),
-            "which no countable index",
-        ),
-        (
-            platform_value!({"sumOf":["sale","price",{"a":"key","b":"key"}]}),
-            "which no index with summable",
-        ),
+    for total in [
+        platform_value!({"countOf":["sale",{"a":"key","b":"key"}]}),
+        platform_value!({"sumOf":["sale","price",{"a":"key","b":"key"}]}),
     ] {
         let outcome = update_with_total(Some(total.clone()), true).await;
-        assert_paid_contract_structure_error_in_block(&outcome, reason, UPDATE_NONCE);
+        assert_paid_contract_structure_error(&outcome, "repeats property", UPDATE_NONCE);
         let outside = update_with_total(Some(total), false).await;
         assert_paid_contract_structure_error_in_block(
             &outside,
@@ -609,5 +603,5 @@ async fn should_require_the_full_index_shape_for_totals_of_a_stored_type() {
 #[tokio::test]
 async fn should_check_an_unchanged_index_shape_on_update() {
     let outcome = update_with_total(None, true).await;
-    assert_paid_contract_structure_error_in_block(&outcome, "repeats property", UPDATE_NONCE);
+    assert_paid_contract_structure_error(&outcome, "repeats property", UPDATE_NONCE);
 }

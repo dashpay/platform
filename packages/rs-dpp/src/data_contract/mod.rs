@@ -893,9 +893,12 @@ impl DataContract {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "json-conversion")]
+    use super::{DataContractInSerializationFormat, PLATFORM_BINCODE_CONFIG};
     use crate::data_contract::accessors::v0::DataContractV0Getters;
     use crate::data_contract::config::v0::DataContractConfigGettersV0;
     use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+    use crate::data_contract::schema::DataContractSchemaMethodsV0;
     use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
     use crate::data_contract::DataContract;
     use crate::serialization::{
@@ -908,12 +911,64 @@ mod tests {
         PlatformSerializableWithPlatformVersion,
     };
     use crate::system_data_contracts::load_system_data_contract;
+    use crate::tests::fixtures::get_data_contract_fixture;
     use crate::tests::fixtures::{
         get_dashpay_contract_fixture, get_dashpay_contract_with_generalized_encryption_key_fixture,
     };
     use crate::version::PlatformVersion;
     use crate::ProtocolError;
     use data_contracts::SystemDataContract::Dashpay;
+    use platform_value::platform_value;
+
+    #[test]
+    fn should_reopen_a_stored_index_with_a_repeated_property() {
+        let version = PlatformVersion::latest();
+        let mut contract =
+            get_data_contract_fixture(None, 1, version.protocol_version).data_contract_owned();
+        contract
+            .set_document_schema(
+                "item",
+                platform_value!({
+                    "type":"object",
+                    "properties":{"a":{"type":"string","maxLength":20,"position":0}},
+                    "indices":[{"name":"byA","properties":[{"a":"asc"},{"a":"asc"}],"unique":true}],
+                    "additionalProperties":false
+                }),
+                false,
+                &mut vec![],
+                version,
+            )
+            .unwrap();
+        let bytes = contract
+            .serialize_to_bytes_with_platform_version(version)
+            .unwrap();
+        let check = |bytes: &[u8]| {
+            let validated =
+                DataContract::versioned_deserialize_untrusted(bytes, true, version).unwrap();
+            let loaded =
+                DataContract::versioned_deserialize_untrusted(bytes, false, version).unwrap();
+            let (reopened, consumed) =
+                DataContract::reopen_with_bytes_len_untrusted(bytes, version).unwrap();
+            assert_eq!(consumed, bytes.len());
+            assert_eq!(loaded, reopened);
+            assert_eq!(validated, reopened);
+            assert_eq!(
+                reopened.document_type_for_name("item").unwrap().indexes()["byA"]
+                    .repeated_property(),
+                Some("a")
+            );
+        };
+        check(&bytes);
+        #[cfg(feature = "json-conversion")]
+        {
+            let typed = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                &contract, version,
+            )
+            .unwrap();
+            let bytes = bincode::encode_to_vec(typed, PLATFORM_BINCODE_CONFIG).unwrap();
+            check(&bytes);
+        }
+    }
 
     #[test]
     fn test_contract_serialization() {

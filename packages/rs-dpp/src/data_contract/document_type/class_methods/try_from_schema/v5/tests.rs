@@ -1511,9 +1511,11 @@ fn should_hold_a_role_no_type_names_to_the_index_it_finds_its_members_through() 
     accepted(&with_unnamed_role(json!({ "identityId": "$actorId" })));
 }
 
-/// Every index on a membership type must list distinct properties.
+/// An index may name a property twice: one of as many properties as `findBy` has keys, which
+/// leaves a key out, is no index a role finds its members through, named by a type or not. One
+/// over every key beside it is.
 #[test]
-fn should_check_index_shape_on_named_and_unnamed_role_sources() {
+fn should_refuse_a_role_whose_index_names_a_property_twice_and_leaves_a_key_out() {
     let with_seats = |indices: Value, named: bool| {
         let mut contract = tasks();
         contract["config"]["roles"]["seated"] = versioned_role(json!({
@@ -1549,11 +1551,10 @@ fn should_check_index_shape_on_named_and_unnamed_role_sources() {
             "config.roles role \"seated\" findBy: \"seat\" has no unique index over exactly \
              (identityId, teamId)",
         );
-        refused(
-            &with_seats(json!([twice.clone(), over_both.clone()]), named),
-            "repeats property",
-        );
-        accepted(&with_seats(json!([over_both.clone()]), named));
+        accepted(&with_seats(
+            json!([twice.clone(), over_both.clone()]),
+            named,
+        ));
     }
 }
 

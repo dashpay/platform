@@ -204,7 +204,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                 revision: 1, // check the count before reading contract nonces
                 token_claim_to_pool_transition_structure_validation: 1, // bounds the signed amount of a version 1 claim
                 document_reference_validation: 2, // a reference reading `$actorId` reads the signer
-                advanced_structure: 3, // unique skipIfAbsent indexes require non-empty strings (note 50), a cost in another contract's token is signed for like a transfer of it
+                advanced_structure: 3, // a cost in another contract's token is signed for like a transfer of it
                 transform_into_action: 3, // the per-document generation 1 on types with permissions
                 contract_moderation_gate: Some(1), // a barred deletion on a permission type carries the bar
                 document_create_transition_structure_validation: 3, // the read-free create refusal

@@ -1166,7 +1166,7 @@ async fn should_check_index_shape_on_contract_create() {
     ] {
         let registration =
             register_contract_with_schema(indexed_pair_schema(properties), version).await;
-        assert_paid_contract_structure_error_in_block(&registration.outcome, "repeats property", 1);
+        assert_paid_contract_structure_error(&registration.outcome, "repeats property", 1);
     }
     let schema = indexed_pair_schema(platform_value!([{"a":"asc"}, {"b":"asc"}]));
     assert_matches!(

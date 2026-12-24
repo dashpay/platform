@@ -6,6 +6,7 @@ mod v3;
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use std::borrow::Cow;
 
 use dpp::data_contract::document_type::DocumentTypeRef;
@@ -191,6 +192,21 @@ impl Drive {
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
+        self.validate_uniqueness_of_data_add_to_operations(
+            request,
+            transaction,
+            &mut Vec::new(),
+            platform_version,
+        )
+    }
+
+    pub(in crate::drive::document::index_uniqueness) fn validate_uniqueness_of_data_add_to_operations(
+        &self,
+        request: UniquenessOfDataRequest,
+        transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, Error> {
         // Each table pairs the generation with the request its callers build:
         // tables selecting 0 select every caller at 0, which builds the V0
         // request, and tables selecting 1 through 3 select every caller at 1 (or,
@@ -216,9 +232,12 @@ impl Drive {
             (2, UniquenessOfDataRequest::V1(v1)) => {
                 self.validate_uniqueness_of_data_v2(v1, transaction, platform_version)
             }
-            (3, UniquenessOfDataRequest::V1(v1)) => {
-                self.validate_uniqueness_of_data_v3(v1, transaction, platform_version)
-            }
+            (3, UniquenessOfDataRequest::V1(v1)) => self.validate_uniqueness_of_data_v3(
+                v1,
+                transaction,
+                drive_operations,
+                platform_version,
+            ),
             (0..=3, _) => Err(Error::Drive(DriveError::CorruptedCodeExecution(
                 "the uniqueness request is not the one this uniqueness generation takes",
             ))),

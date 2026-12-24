@@ -21,6 +21,7 @@ use drive::drive::document::ContestWindows;
 use drive::error::drive::DriveError;
 use drive::query::TransactionArg;
 use crate::error::Error;
+use crate::execution::validation::state_transition::state_transitions::batch::action_validation::document::uniqueness::validate_uniqueness_with_fee;
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::state_transition_execution_context::{StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0};
 use crate::execution::validation::state_transition::batch::action_validation::document::document_base_transaction_action::DocumentBaseTransitionActionValidation;
@@ -187,17 +188,25 @@ impl DocumentCreateTransitionActionStateValidationV1 for DocumentCreateTransitio
         // this means for example having overlapping unique indexes
 
         if document_type.indexes().values().any(|index| index.unique) {
-            let validation_result = platform
-                .drive
-                .validate_document_create_transition_action_uniqueness(
-                    contract,
-                    document_type,
-                    self,
-                    owner_id,
-                    transaction,
-                    platform_version,
-                )
-                .map_err(Error::Drive)?;
+            let validation_result = validate_uniqueness_with_fee(
+                platform.drive,
+                block_info,
+                execution_context,
+                |operations| {
+                    platform
+                        .drive
+                        .validate_document_create_transition_action_uniqueness(
+                            contract,
+                            document_type,
+                            self,
+                            owner_id,
+                            transaction,
+                            operations,
+                            platform_version,
+                        )
+                },
+                platform_version,
+            )?;
 
             if !validation_result.is_valid() {
                 return Ok(validation_result);

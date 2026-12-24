@@ -160,3 +160,112 @@ async fn should_refuse_empty_text_on_a_unique_skip_if_absent_index() {
         .await;
     assert_successful(&absent, "absent code");
 }
+
+/// Both creates cost the same to decode and both encounter an occupied
+/// entry. Reaching the second index also costs the first index's read.
+#[tokio::test]
+async fn should_charge_the_create_for_the_repeated_index_probe() {
+    async fn duplicate_fee(a: &str) -> u64 {
+        let mut fixture = setup(
+            platform_value!({
+                "type":"object",
+                "properties":{
+                    "a":{"type":"string","maxLength":20,"position":0},
+                    "b":{"type":"string","maxLength":20,"position":1}
+                },
+                "required":["a","b"],
+                "indices":[
+                    {"name":"byA","properties":[{"a":"asc"},{"a":"asc"}],"unique":true},
+                    {"name":"byB","properties":[{"b":"asc"},{"b":"asc"}],"unique":true}
+                ],
+                "additionalProperties":false
+            }),
+            false,
+        );
+        let pair = |a: &str| {
+            [
+                ("a", Value::Text(a.into())),
+                ("b", Value::Text("red".into())),
+            ]
+        };
+        let (_, first) = fixture.create("item", &pair("one")).await;
+        assert_successful(&first, "first pair");
+        let before = balance(&fixture);
+        let (_, duplicate) = fixture.create("item", &pair(a)).await;
+        assert_matches!(
+            paid_refusal(&fixture, before, &duplicate),
+            ConsensusError::StateError(StateError::DuplicateUniqueIndexError(_))
+        );
+        duplicate.aggregated_fees().processing_fee
+    }
+    let first = duplicate_fee("one").await;
+    let second = duplicate_fee("two").await;
+    assert!(second > first, "two probes {second}, one probe {first}");
+}
+
+fn code_and_region(indices: Value) -> Value {
+    platform_value!({
+        "type":"object",
+        "documentsMutable":true,
+        "properties":{
+            "code":{"type":"string","maxLength":20,"position":0},
+            "region":{"type":"string","maxLength":20,"position":1},
+            "label":{"type":"string","maxLength":20,"position":2}
+        },
+        "indices":indices,
+        "additionalProperties":false
+    })
+}
+
+#[tokio::test]
+async fn should_accept_empty_text_when_the_unique_lookup_can_be_checked_or_is_absent() {
+    for (indices, fields) in [
+        (
+            platform_value!([{"name":"byPair","properties":[{"code":"asc"},{"region":"asc"}],"unique":true,"skipIfAbsent":["code"]}]),
+            vec![
+                ("code", Value::Text("x".into())),
+                ("region", Value::Text(String::new())),
+            ],
+        ),
+        (
+            platform_value!([{"name":"byPair","properties":[{"code":"asc"},{"region":"asc"}],"unique":true,"skipIfAbsent":true}]),
+            vec![("code", Value::Text(String::new()))],
+        ),
+        (
+            platform_value!([{"name":"byCode","properties":[{"code":"asc"}],"unique":true,"skipIfAbsent":true},
+                         {"name":"byPair","properties":[{"code":"asc"},{"region":"asc"}]}]),
+            vec![("code", Value::Text(String::new()))],
+        ),
+    ] {
+        let mut fixture = setup(code_and_region(indices), true);
+        let (mut document, created) = fixture.create("item", &fields).await;
+        assert_successful(&created, "empty text");
+        document.set("label", Value::Text("edited".into()));
+        assert_successful(&fixture.replace("item", &mut document).await, "edit label");
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_uncheckable_empty_text_in_a_repeated_unique_index() {
+    let mut fixture = setup(
+        code_and_region(platform_value!([{
+            "name":"byPair","properties":[{"code":"asc"},{"region":"asc"},{"code":"asc"}],
+            "unique":true,"skipIfAbsent":true
+        }])),
+        false,
+    );
+    let before = balance(&fixture);
+    let (_, created) = fixture
+        .create(
+            "item",
+            &[
+                ("code", Value::Text(String::new())),
+                ("region", Value::Text("b".into())),
+            ],
+        )
+        .await;
+    assert_matches!(
+        paid_refusal(&fixture, before, &created),
+        ConsensusError::BasicError(BasicError::ValueError(_))
+    );
+}
