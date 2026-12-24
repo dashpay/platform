@@ -604,12 +604,12 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     case errorKeyExchangeAlreadyEstablished = 125
     /// A key exchange was not written because what Rust read to decide it was
     /// not settled: the buckets are not read to their end, a proof was too
-    /// old, or the recipient's keys could not be settled. Never a verdict on
-    /// either identity. Refused before anything was paid or sent. The
+    /// old, a key became unusable, or the recipient's keys could not be
+    /// settled. Refused before anything was paid or sent. The
     /// result's `retryable` says whether to call again.
     case errorKeyExchangeReadNotSettled = 126
     /// The network turned ECDSA P-384 off, and no reader accepts a key
-    /// exchange appended after that. Refused before anything was signed or
+    /// exchange appended after that. Refused before anything was paid or
     /// sent. Not retryable.
     case errorKeyExchangeSigningTurnedOff = 127
 
@@ -1540,7 +1540,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// lifts it.
     case networkProtocolVersionUnsupported(String, payment: PlatformPaymentClass? = nil)
     /// Platform could not be asked for an identity the operation names (code
-    /// 80): the lookup itself failed, before anything was signed, reserved or
+    /// 80): the lookup itself failed, before anything was reserved or
     /// broadcast. Not sent, so it may be retried as it is; unlike an unmapped
     /// SDK error it is never a possibly delivered operation.
     case identityLookupFailed(String, payment: PlatformPaymentClass? = nil)

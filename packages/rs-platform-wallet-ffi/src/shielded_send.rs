@@ -1144,6 +1144,7 @@ fn spend_result_code(
         // blanket conversion gives it, with its own class, rather than the
         // generic `ErrorWalletOperation` below.
         Err(e @ PlatformWalletError::KeyExchangeNoShieldedFunds { .. })
+        | Err(e @ PlatformWalletError::IdentityLookupFailed { .. })
         | Err(e @ PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { .. })
         | Err(e @ PlatformWalletError::KeyExchangeSigningKeyMissing { .. })
         | Err(e @ PlatformWalletError::KeyExchangeSigningKeyNotHeld { .. })

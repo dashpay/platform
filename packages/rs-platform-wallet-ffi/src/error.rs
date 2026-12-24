@@ -871,12 +871,10 @@ pub enum PlatformWalletFFIResultCode {
     /// Maps `PlatformWalletError::IdentityLookupFailed`: Platform could not be
     /// asked for an identity the operation names (a transport or proof
     /// failure of the lookup, not Platform's answer that the identity does not
-    /// exist, which is [`Self::ErrorIdentityNotFound`] (7)). Nothing was
-    /// signed, reserved or broadcast, so the operation may be retried as it
-    /// is; a host need not treat it as possibly delivered. Returned by every
-    /// identity top-up from Platform addresses (the identity lookup before
-    /// signing): the top-up of any identity and the deprecated external and
-    /// managed ones.
+    /// exist, which is [`Self::ErrorIdentityNotFound`] (7)). Returned by
+    /// identity top-ups from Platform addresses before signing and by a
+    /// key exchange when the signing key cannot be read back after signing.
+    /// Nothing was reserved or broadcast, so the operation may be retried.
     ErrorIdentityLookupFailed = 80,
     /// Maps `PlatformWalletError::ShieldedIdentityCreateInputsConsumed`: an
     /// identity create from the shielded pool did not create its identity and
@@ -1401,7 +1399,7 @@ pub enum PlatformWalletFFIResultCode {
     /// it was not settled: its reading of the buckets is not at their end
     /// (`KeyExchangeScanBehind`), an identity or the ECDSA P-384 switch was
     /// proved at too old a block (`KeyExchangeProofStale`,
-    /// `KeyExchangeSigningCutOffStale`), the recipient's key expired while
+    /// `KeyExchangeSigningCutOffStale`), either key became unusable while
     /// the entry was signed (`KeyExchangeKeyNoLongerInForce`), or the read of
     /// the recipient's keys found none and does not prove there is none
     /// (`KeyExchangeRecipientKeysUnsettled`). Never a verdict on either
@@ -1415,7 +1413,7 @@ pub enum PlatformWalletFFIResultCode {
 
     /// Maps `PlatformWalletError::KeyExchangeSigningTurnedOff`: the network
     /// turned ECDSA P-384 off, and every reader refuses a key exchange
-    /// appended from then on. Refused before anything was sealed or sent.
+    /// appended from then on. Refused before anything was paid or sent.
     /// Not retryable: off is latched, and no exchange can be written in this
     /// entry format.
     ///
@@ -2426,8 +2424,7 @@ impl PlatformWalletFFIResult {
             PlatformWalletError::PublicContactRequestUnconfirmed(..) => {
                 PlatformWalletFFIResultCode::ErrorPublicContactRequestUnconfirmed
             }
-            // The recipient lookup failed before anything was signed or
-            // sent: a not-sent refusal, not an ambiguous SDK error.
+            // The identity or key lookup failed before payment.
             PlatformWalletError::IdentityLookupFailed { .. } => {
                 PlatformWalletFFIResultCode::ErrorIdentityLookupFailed
             }

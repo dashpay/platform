@@ -4,6 +4,9 @@
 
 use dash_sdk::platform::emergency_switches::EmergencySwitchStatus;
 use dash_sdk::platform::key_exchange::{KeyExchangeProvedAt, KeyExchangeRecipientKeyRead};
+use dash_sdk::platform::IdentityKeysQuery;
+use dash_sdk::query_types::IdentityPublicKeys;
+use dash_sdk::SdkBuilder;
 use platform_encryption::{key_exchange_bucket, key_exchange_recovery, KEY_EXCHANGE_RECOVERY_LEN};
 
 use super::*;
@@ -308,6 +311,21 @@ fn key_of(identity: &Identity, key_id: KeyID) -> IdentityPublicKey {
 
 #[async_trait::async_trait]
 impl KeyExchangeWriteSource for WriteSource {
+    async fn signing_key(
+        &self,
+        id: Identifier,
+        key_id: KeyID,
+    ) -> Result<(Option<IdentityPublicKey>, KeyExchangeProvedAt), dash_sdk::Error> {
+        let writer = self.initiator.as_ref().unwrap();
+        assert_eq!(id, writer.id());
+        let mut proved_at = self.initiator_proved_at;
+        proved_at.height = proved_at
+            .height
+            .max(self.latest_proved_height)
+            .max(PROVED_AT.height);
+        Ok((writer.public_keys().get(&key_id).cloned(), proved_at))
+    }
+
     async fn initiator(
         &self,
         _id: Identifier,
@@ -368,6 +386,32 @@ impl KeyExchangeWriteSource for WriteSource {
     fn latest_proved_height(&self) -> u64 {
         self.latest_proved_height
     }
+}
+
+#[tokio::test]
+async fn should_reread_only_the_proved_signing_key() {
+    let alice = Party::new(0xA0, &[(5, 0x45)]);
+    let key = key_of(&alice.identity(), 1);
+    let mut sdk = SdkBuilder::new_mock().build().unwrap();
+    sdk.mock()
+        .set_response_height(PROVED_AT.height)
+        .set_response_time_ms(NOW)
+        .expect_fetch_many::<KeyID, IdentityPublicKey, _, IdentityPublicKeys>(
+            IdentityKeysQuery::new(alice.id, vec![1]),
+            Some([(1, Some(key.clone()))].into_iter().collect()),
+        )
+        .await
+        .unwrap();
+    let (read, proved_at) = sdk.signing_key(alice.id, 1).await.unwrap();
+    assert_eq!(read, Some(key));
+    assert_eq!(proved_at.height, PROVED_AT.height);
+    assert_eq!(proved_at.time_ms, NOW);
+
+    let unproved = SdkBuilder::new_mock().with_proofs(false).build().unwrap();
+    assert!(matches!(
+        unproved.signing_key(alice.id, 1).await,
+        Err(dash_sdk::Error::Config(_))
+    ));
 }
 
 fn not_answered() -> PlatformWalletError {
@@ -2131,6 +2175,9 @@ mod whole_send {
     struct LiveWrites<'a> {
         reads: WriteSource,
         buckets: &'a SharedSource,
+        signing_key: Option<IdentityPublicKey>,
+        signing_proof: Option<KeyExchangeProvedAt>,
+        signing_reads: AtomicUsize,
     }
 
     impl<'a> LiveWrites<'a> {
@@ -2145,12 +2192,32 @@ mod whole_send {
                 key: key_of(&recipient.identity(), 5),
                 proved_at,
             };
-            Self { reads, buckets }
+            Self {
+                reads,
+                buckets,
+                signing_key: Some(key_of(&writer.identity(), 1)),
+                signing_proof: Some(proved_at),
+                signing_reads: AtomicUsize::new(0),
+            }
         }
     }
 
     #[async_trait::async_trait]
     impl KeyExchangeWriteSource for LiveWrites<'_> {
+        async fn signing_key(
+            &self,
+            id: Identifier,
+            key_id: KeyID,
+        ) -> Result<(Option<IdentityPublicKey>, KeyExchangeProvedAt), dash_sdk::Error> {
+            assert_eq!(id, self.reads.initiator.as_ref().unwrap().id());
+            assert_eq!(key_id, 1);
+            self.signing_reads.fetch_add(1, Ordering::SeqCst);
+            let proof = self
+                .signing_proof
+                .ok_or_else(|| dash_sdk::Error::Generic("the node did not answer".to_string()))?;
+            Ok((self.signing_key.clone(), proof))
+        }
+
         async fn initiator(
             &self,
             id: Identifier,
@@ -2188,6 +2255,78 @@ mod whole_send {
         }
     }
 
+    #[tokio::test]
+    async fn should_reread_the_signing_key_after_signing_before_paying() {
+        let alice = Party::new(0xA0, &[(5, 0x45)]);
+        let bob = Party::new(0xB0, &[(5, 0x47)]);
+        let dir = tempfile::tempdir().unwrap();
+        let (_manager, wallet, coordinator) = bound_wallet_of(dir.path(), &alice, true).await;
+        let crypto = WriterCrypto::of(&[&alice]);
+        let source = SharedSource(AsyncMutex::new(TestSource::new(&[&alice, &bob])));
+        let mut writes = LiveWrites::new(&alice, &bob, &source);
+        let initial = writes.reads.initiator_proved_at;
+        let fresh = KeyExchangeProvedAt {
+            height: initial.height + 1,
+            time_ms: initial.time_ms + 60_000,
+        };
+        let key = key_of(&alice.identity(), 1);
+        let IdentityPublicKey::V0(mut disabled) = key.clone() else {
+            unreachable!()
+        };
+        disabled.disabled_at = Some(fresh.time_ms);
+        let stale = KeyExchangeProvedAt {
+            time_ms: initial.time_ms - KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS - 1,
+            ..fresh
+        };
+        let behind = KeyExchangeProvedAt {
+            height: initial.height - 1,
+            ..initial
+        };
+        for (answer, proof) in [
+            (Some(IdentityPublicKey::V0(disabled)), Some(fresh)),
+            (None, Some(fresh)),
+            (
+                Some(key.clone().with_limits(None, Some(fresh.time_ms))),
+                Some(fresh),
+            ),
+            (Some(key_of(&bob.identity(), 1)), Some(fresh)),
+            (None, None),
+            (None, Some(stale)),
+            (Some(key.clone()), Some(behind)),
+        ] {
+            writes.signing_key = answer;
+            writes.signing_proof = proof;
+            let signed = crypto.signatures();
+            let error = wallet
+                .send_key_exchange_through(
+                    &coordinator,
+                    0,
+                    &alice.id,
+                    &bob.id,
+                    &crypto,
+                    &source,
+                    &writes,
+                    |_, _| async { panic!("no payment without a fresh usable signing key") },
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(crypto.signatures(), signed + 1);
+            assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+            assert!(error.is_retryable(), "{error:?}");
+            match proof {
+                None => assert!(
+                    matches!(error, PlatformWalletError::IdentityLookupFailed { identity_id, .. } if identity_id == alice.id)
+                ),
+                Some(at) if at == fresh => assert!(
+                    matches!(error, PlatformWalletError::KeyExchangeKeyNoLongerInForce { identity, key_id: 1 } if identity == alice.id)
+                ),
+                Some(at) => assert!(
+                    matches!(error, PlatformWalletError::KeyExchangeProofStale { identity, proved_at_height } if identity == alice.id && proved_at_height == at.height)
+                ),
+            }
+        }
+    }
+
     /// The whole send, twice. First the payment takes the entry and its bucket and the node
     /// does not show the entry yet: the outcome is "not yet proved", and the wallet keeps
     /// nothing. Then the entry is in its bucket: a second call is refused by the wallet's own
@@ -2211,7 +2350,11 @@ mod whole_send {
 
         // The node does not show the entry yet
         let paid: AsyncMutex<Vec<(u8, Vec<u8>)>> = AsyncMutex::new(Vec::new());
-        let to_bob = LiveWrites::new(&alice, &bob, &source);
+        let mut to_bob = LiveWrites::new(&alice, &bob, &source);
+        // A block advanced during signing. The switch must cover the new proof too.
+        let height = to_bob.reads.initiator_proved_at.height;
+        to_bob.signing_proof.as_mut().unwrap().height = height + 1;
+        *to_bob.reads.cut_off_proved_at.lock().unwrap() = vec![height, height + 1];
         let outcome = wallet
             .send_key_exchange_through(
                 &coordinator,
@@ -2222,6 +2365,8 @@ mod whole_send {
                 &source,
                 &to_bob,
                 |bucket, entry| {
+                    assert_eq!(to_bob.signing_reads.load(Ordering::SeqCst), 1);
+                    assert_eq!(to_bob.reads.cut_off_reads.load(Ordering::SeqCst), 2);
                     let paid = &paid;
                     async move {
                         paid.lock().await.push((bucket, entry));
