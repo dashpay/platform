@@ -1,3 +1,16 @@
+### [5.1.3](https://github.com/dashpay/platform/compare/v5.1.2...v5.1.3) (2026-12-24)
+
+
+### Bug Fixes
+
+* **dapi:** map Tenderdash -32006 committed-transaction error to AlreadyExists (backport [#7208](https://github.com/dashpay/platform/issues/7208)) ([#7424](https://github.com/dashpay/platform/issues/7424))
+* **platform-wallet:** refuse an owner-key masternode withdrawal Platform would pay elsewhere (backport [#7257](https://github.com/dashpay/platform/issues/7257)) ([#7258](https://github.com/dashpay/platform/issues/7258))
+
+
+### Miscellaneous Chores
+
+* **platform:** pin Tenderdash 2.1 and rs-tenderdash-abci v2.1.0 ([#7450](https://github.com/dashpay/platform/issues/7450))
+
 ### [5.1.2](https://github.com/dashpay/platform/compare/v5.1.2-rc.1...v5.1.2) (2026-12-18)
 
 ### [5.1.2-rc.1](https://github.com/dashpay/platform/compare/v5.1.1...v5.1.2-rc.1) (2026-12-17)

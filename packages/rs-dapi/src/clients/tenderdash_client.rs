@@ -433,6 +433,28 @@ pub struct ResultTx {
 
 pub type TxResponse = ResultTx;
 
+/// A malformed height hint must not hide an indexed transaction during
+/// duplicate detection. Other tx consumers keep their strict height decoder.
+#[derive(Debug, Deserialize)]
+pub(crate) struct DuplicateTx {
+    #[serde(default)]
+    pub tx: String,
+    #[serde(default)]
+    pub tx_result: ExecTxResult,
+    #[serde(default)]
+    height: Value,
+}
+
+impl DuplicateTx {
+    pub(crate) fn committed_height(&self) -> Option<u64> {
+        match &self.height {
+            Value::String(s) if s.bytes().all(|b| b.is_ascii_digit()) => s.parse().ok(),
+            value => value.as_u64(),
+        }
+        .filter(|height| *height > 0)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ExecTxResult {
     #[serde(default, deserialize_with = "deserialize_string_or_number")]
@@ -886,13 +908,16 @@ impl TenderdashClient {
 
     /// Get transaction by hash
     pub async fn tx(&self, hash: String) -> DAPIResult<TxResponse> {
-        let params = TxParams {
-            hash: hash.as_str(),
-            prove: false,
-        };
-        let request = JsonRpcRequest::new("tx", params);
+        self.lookup_tx(&hash).await
+    }
 
-        self.post(&request).await
+    pub(crate) async fn tx_for_duplicate(&self, hash: &str) -> DAPIResult<DuplicateTx> {
+        self.lookup_tx(hash).await
+    }
+
+    async fn lookup_tx<T: serde::de::DeserializeOwned + Debug>(&self, hash: &str) -> DAPIResult<T> {
+        self.post(&JsonRpcRequest::new("tx", TxParams { hash, prove: false }))
+            .await
     }
 
     /// Get the block at a height
