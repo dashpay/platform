@@ -1,8 +1,10 @@
 //! Shields that spend the wallet's own `P2pqkh` addresses, and their preflight.
 
 use super::*;
+use crate::persistence::FFIPersister;
 use crate::test_fixtures::{
-    message, mock_manager_over, p2pqkh_storing_persister, CountingResolver, HostSigner,
+    message, mock_manager_over, p2pqkh_and_viewing_key_storing_persister, p2pqkh_storing_persister,
+    CountingResolver, HostSigner,
 };
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dpp::fee::Credits;
@@ -39,6 +41,31 @@ struct Fixture {
 impl Fixture {
     /// Over a mock SDK that speaks `version` on a network proven to run it.
     fn at(version: u32) -> Self {
+        Self::over(version, p2pqkh_storing_persister())
+    }
+
+    /// [`Self::at`] with the wallet's shielded keys bound, so a shield gets as far as
+    /// choosing its inputs.
+    fn bound_at(version: u32) -> Self {
+        let fixture = Self::over(version, p2pqkh_and_viewing_key_storing_persister());
+        let counting = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
+        let resolver = counting.handle();
+        let accounts = [0u32];
+        let bound = unsafe {
+            crate::shielded_sync::platform_wallet_manager_bind_shielded(
+                fixture.handle,
+                fixture.wallet_id.as_ptr(),
+                resolver,
+                accounts.as_ptr(),
+                accounts.len(),
+            )
+        };
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
+        assert_eq!(bound.code, PlatformWalletFFIResultCode::Success);
+        fixture
+    }
+
+    fn over(version: u32, persister: FFIPersister) -> Self {
         let sdk = dash_sdk::SdkBuilder::new_mock()
             .with_network(dashcore::Network::Testnet)
             .with_version(PlatformVersion::get(version).expect("a known version"))
@@ -46,7 +73,7 @@ impl Fixture {
             .expect("mock sdk");
         sdk.mock_verified_protocol_version(version)
             .expect("a mock SDK takes a verified version");
-        let manager = mock_manager_over(sdk, p2pqkh_storing_persister());
+        let manager = mock_manager_over(sdk, persister);
         let store_path = std::env::temp_dir().join(format!(
             "ffi-shield-p2pqkh-{}-{}.sqlite",
             std::process::id(),
@@ -444,4 +471,231 @@ fn should_refuse_a_preflight_from_a_runtime_thread_and_write_nothing() {
         assert!(message(result).contains("outside any Tokio runtime"));
     }
     assert_eq!(refused.1, [UNTOUCHED; 2]);
+}
+
+impl Fixture {
+    /// The four shields that take a fee limit: into the wallet's own pool and to a third
+    /// party, each without and with a resolver.
+    fn shield_within_fee_limit(
+        &self,
+        max_fee_credits: u64,
+        signer: &HostSigner,
+        resolver: &CountingResolver,
+    ) -> [PlatformWalletFFIResult; 4] {
+        let recipient = OrchardKeySet::from_seed(&[0x24; 32], dashcore::Network::Testnet, 0)
+            .expect("keys")
+            .default_address
+            .to_raw_address_bytes();
+        let id = self.wallet_id.as_ptr();
+        let signer = signer.handle();
+        let resolver = resolver.handle();
+        let results = unsafe {
+            [
+                platform_wallet_manager_shielded_shield_within_fee_limit(
+                    self.handle,
+                    id,
+                    0,
+                    0,
+                    DASH,
+                    max_fee_credits,
+                    signer,
+                ),
+                platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit(
+                    self.handle,
+                    id,
+                    0,
+                    0,
+                    recipient.as_ptr(),
+                    DASH,
+                    std::ptr::null(),
+                    max_fee_credits,
+                    signer,
+                ),
+                platform_wallet_manager_shielded_shield_within_fee_limit_with_mnemonic_resolver(
+                    self.handle,
+                    id,
+                    0,
+                    0,
+                    DASH,
+                    max_fee_credits,
+                    signer,
+                    resolver,
+                ),
+                platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit_with_mnemonic_resolver(
+                    self.handle,
+                    id,
+                    0,
+                    0,
+                    recipient.as_ptr(),
+                    DASH,
+                    std::ptr::null(),
+                    max_fee_credits,
+                    signer,
+                    resolver,
+                ),
+            ]
+        };
+        unsafe {
+            rs_sdk_ffi::dash_sdk_signer_destroy(signer);
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver);
+        }
+        results
+    }
+}
+
+#[test]
+fn should_report_a_shield_above_its_fee_limit_as_code_116_with_nothing_sent() {
+    let refused = map_spend_result(
+        Err(PlatformWalletError::AddressFeeAboveLimit {
+            fee_credits: 322_530_000,
+            max_fee_credits: 228_280_000,
+        }),
+        "shielded shield",
+    );
+    assert_eq!(
+        refused.code,
+        PlatformWalletFFIResultCode::ErrorAddressFeeAboveLimit
+    );
+    assert_eq!(
+        PlatformWalletFFIResultCode::ErrorAddressFeeAboveLimit as i32,
+        116
+    );
+    assert_eq!(
+        refused.payment_delivery,
+        PlatformWalletFFIPaymentDelivery::NotSent
+    );
+    let detail: serde_json::Value = serde_json::from_str(&message(&refused)).expect("json");
+    assert_eq!(detail["feeCredits"], 322_530_000u64);
+    assert_eq!(detail["maxFeeCredits"], 228_280_000u64);
+}
+
+#[test]
+fn should_take_a_shield_with_a_fee_limit_as_far_as_one_without() {
+    let fixture = Fixture::at(SINCE);
+    fixture.fund_p2pkh([1; 20], 2 * DASH);
+    let signer = HostSigner::holding_every_key();
+    let without_limit = fixture.shield_without_resolver(&signer);
+    assert_eq!(without_limit.code, NOT_BOUND);
+
+    // No `P2pqkh` address holds credits: no limit makes a shield read the mnemonic.
+    let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
+    for max_fee_credits in [0, u64::MAX] {
+        for result in fixture.shield_within_fee_limit(max_fee_credits, &signer, &resolver) {
+            assert_eq!(result.code, without_limit.code, "{}", message(&result));
+            assert_eq!(result.payment_delivery, without_limit.payment_delivery);
+        }
+    }
+    assert_eq!(resolver.asked(), 0);
+    assert!(signer.asked().is_empty());
+}
+
+#[test]
+fn should_refuse_null_pointers_of_a_shield_with_a_fee_limit() {
+    let fixture = Fixture::at(SINCE);
+    fixture.fund_p2pqkh(0, 3 * DASH);
+    let host = HostSigner::default();
+    let signer = host.handle();
+    let counting = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
+    let resolver = counting.handle();
+    let recipient = [0u8; 43];
+    let id = fixture.wallet_id.as_ptr();
+    let refused = unsafe {
+        [
+            platform_wallet_manager_shielded_shield_within_fee_limit(
+                fixture.handle,
+                std::ptr::null(),
+                0,
+                0,
+                DASH,
+                DASH,
+                signer,
+            ),
+            platform_wallet_manager_shielded_shield_within_fee_limit(
+                fixture.handle,
+                id,
+                0,
+                0,
+                DASH,
+                DASH,
+                std::ptr::null(),
+            ),
+            platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit(
+                fixture.handle,
+                id,
+                0,
+                0,
+                std::ptr::null(),
+                DASH,
+                std::ptr::null(),
+                DASH,
+                signer,
+            ),
+            platform_wallet_manager_shielded_shield_within_fee_limit_with_mnemonic_resolver(
+                fixture.handle,
+                id,
+                0,
+                0,
+                DASH,
+                DASH,
+                signer,
+                std::ptr::null_mut(),
+            ),
+            platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit_with_mnemonic_resolver(
+                fixture.handle,
+                id,
+                0,
+                0,
+                recipient.as_ptr(),
+                DASH,
+                std::ptr::null(),
+                DASH,
+                signer,
+                std::ptr::null_mut(),
+            ),
+        ]
+    };
+    for result in &refused {
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+    }
+    assert_eq!(counting.asked(), 0);
+    unsafe {
+        rs_sdk_ffi::dash_sdk_signer_destroy(signer);
+        rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver);
+    }
+}
+
+#[test]
+fn should_refuse_a_shield_above_the_limit_each_export_was_given() {
+    let fixture = Fixture::bound_at(SINCE);
+    fixture.fund_p2pkh([1; 20], 2 * DASH);
+    let reserve = fixture.preflight(true).fee_reserve_credits;
+    let signer = HostSigner::holding_every_key();
+    let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
+
+    for result in fixture.shield_within_fee_limit(reserve - 1, &signer, &resolver) {
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorAddressFeeAboveLimit,
+            "{}",
+            message(&result)
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        let detail: serde_json::Value = serde_json::from_str(&message(&result)).expect("json");
+        assert_eq!(detail["feeCredits"], reserve);
+        assert_eq!(detail["maxFeeCredits"], reserve - 1);
+    }
+    // At the limit each export goes on past it, to the nonces this mock SDK does not answer.
+    for result in fixture.shield_within_fee_limit(reserve, &signer, &resolver) {
+        assert_ne!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorAddressFeeAboveLimit,
+            "{}",
+            message(&result)
+        );
+        assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
+    }
+    assert!(signer.asked().is_empty());
 }

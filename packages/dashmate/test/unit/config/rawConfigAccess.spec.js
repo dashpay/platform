@@ -13,12 +13,16 @@ import { PACKAGE_ROOT_DIR } from '../../../src/constants.js';
  * the image the node will run. So the allowlist is asserted rather than trusted.
  */
 const ALLOWED_RAW_READERS = {
+  // Only a stored null selects the packaged Drive or DAPI digest.
+  'src/update/images/resolve.js': 1,
   // persistence: writing a resolved value back would defeat the whole design
   'src/config/configFile/ConfigFile.js': 2,
   // completing an identity must preserve unset version-derived defaults when saving
   'src/tenderdash/ensureTenderdashNodeKey.js': 1,
   // equality compares what the operator chose, not what it resolves to
   'src/config/Config.js': null,
+  // Replacing a parent object can reset a derived image to its stored null default.
+  'src/commands/config/set.js': 1,
   // reset restores stored intent
   'src/listr/tasks/resetNodeTaskFactory.js': 2,
   // Platform setup works on a copy of the config, which it saves in its place

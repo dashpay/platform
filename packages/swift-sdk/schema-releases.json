@@ -206,6 +206,17 @@
       "platform_sha": "ecb9d20b80b56e56c24cbd412c27bd5ce4d2f1e3",
       "schema_version": "3.0.0"
     },
+    "bfed54d5-a04f-4a5c-8f83-55a07d4f3fc6": {
+      "app_id": "1206647026",
+      "app_version": "9.1.7",
+      "build_id": "992a588b-9bcd-4674-8066-4f53ea302ad4",
+      "build_number": "5",
+      "bundle_id": "org.dashfoundation.dash",
+      "data_commit": "04b992e63493a59f77fa9d5ef82ab7c499469060",
+      "manifest_sha256": "dab6a953303ec2edab57c7f704cc8c69d72daccd95e920fde9a46a134deb9884",
+      "platform_sha": "d73596394c4601cb2837fa8d3db1522e98f663eb",
+      "schema_version": "6.0.0"
+    },
     "f04a4f1b-3a4d-43c3-aebd-d416ba33996a": {
       "app_id": "1206647026",
       "app_version": "9.1.4",

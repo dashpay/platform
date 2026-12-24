@@ -2605,9 +2605,9 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::ShieldedNotBound
             | PlatformWalletError::ShieldedTooManyNotes { .. }
             | PlatformWalletError::ShieldedProtocolVersionMismatch { .. }
-            // Key exchanges: no C entry point writes one yet; the class
-            // (`NotSent`) and the message carry the refusal. Each needs a
-            // code of its own once a host calls the send.
+            // Key exchanges (`platform_wallet_manager_send_key_exchange`): the
+            // class (`NotSent`, retryable or not) and the message carry the
+            // refusal; none has a code of its own yet.
             | PlatformWalletError::KeyExchangeNoShieldedFunds { .. }
             | PlatformWalletError::KeyExchangeSigningKeyMissing { .. }
             | PlatformWalletError::KeyExchangeRecipientKeyMissing { .. }

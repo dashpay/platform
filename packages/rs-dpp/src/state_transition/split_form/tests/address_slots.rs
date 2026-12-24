@@ -45,7 +45,7 @@ fn should_preserve_typed_size_errors_on_both_paths() {
 fn should_preserve_typed_inactive_errors() {
     let st = transfer();
     let raw = split(&st);
-    let version = PlatformVersion::latest();
+    let version = PlatformVersion::get(15).unwrap();
     assert!(matches!(
         raw.decode(None, version),
         Err(ProtocolError::ConsensusError(err))
