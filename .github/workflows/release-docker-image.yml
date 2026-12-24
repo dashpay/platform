@@ -57,7 +57,13 @@ jobs:
     strategy:
       matrix:
         include:
-          - runner: ubuntu-24.04
+          # A single-use VM with its own Docker (dashpay/dash-ci-pool), so the
+          # build does not wait for one of the organization's GitHub-hosted
+          # slots. The pool stops a job after 90 minutes. A release runs this
+          # file from its tag, so the label cannot be edited once the tag
+          # exists: if the pool is down, set the repository variable
+          # RELEASE_AMD64_RUNNER to ubuntu-24.04, cancel the run and run it again.
+          - runner: ${{ vars.RELEASE_AMD64_RUNNER || 'dash-x64-build' }}
             platform: linux/amd64
           - runner: ubuntu-24.04-arm
             platform: linux/arm64
