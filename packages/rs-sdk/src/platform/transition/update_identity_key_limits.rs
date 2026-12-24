@@ -22,7 +22,7 @@ use dpp::state_transition::identity_key_limits_update_transition::methods::Ident
 use dpp::state_transition::identity_key_limits_update_transition::IdentityKeyLimitsUpdateTransition;
 use dpp::version::PlatformVersion;
 
-use crate::platform::identity_keys::{check_temporary_key_limits, expired_key_error};
+use crate::platform::identity_keys::check_temporary_key_limits;
 use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::validation::ensure_valid_state_transition_structure;
@@ -38,7 +38,7 @@ pub trait UpdateIdentityKeyLimits: Waitable {
     /// at least one must be given. No identity revision is claimed, so the identity only needs
     /// to hold the signing key: a total computed from a stale key still executes if it raises
     /// the stored one, and is refused, paid, if it does not. A target key absent from the
-    /// identity is fetched before signing to check the resulting temporary key limits.
+    /// identity is fetched before signing to check expiry and temporary key bounds.
     ///
     /// If `signing_key_to_use` is not set, the first MASTER key, else the first CRITICAL
     /// authentication key without limits and without contract bounds, that the signer can sign
@@ -59,8 +59,8 @@ pub trait UpdateIdentityKeyLimits: Waitable {
     ) -> Result<IdentityPublicKey, Error>;
 
     /// Adds `amount` credits to the total budget of the key `key_id`, and to what is left of it.
-    /// Refused before anything is signed when the key has no budget or `amount` is zero: see
-    /// [`raised_key_limits_at`].
+    /// [`raised_key_limits`] refuses a missing budget or a zero amount. [`Self::update_key_limits`]
+    /// then checks expiry and temporary key bounds before signing.
     async fn top_up_key_budget<S: Signer<IdentityPublicKey> + Send>(
         &self,
         sdk: &Sdk,
@@ -72,8 +72,8 @@ pub trait UpdateIdentityKeyLimits: Waitable {
     ) -> Result<IdentityPublicKey, Error>;
 
     /// Moves the expiry of the key `key_id` to `expires_at`, later than its current expiry.
-    /// Refused before anything is signed when the key has no expiry or `expires_at` does not
-    /// move it later: see [`raised_key_limits_at`].
+    /// [`raised_key_limits`] refuses a missing expiry or an expiry that does not move later.
+    /// [`Self::update_key_limits`] then checks expiry and temporary key bounds before signing.
     async fn extend_key_expiry<S: Signer<IdentityPublicKey> + Send>(
         &self,
         sdk: &Sdk,
@@ -332,8 +332,8 @@ impl UpdateIdentityKeyLimitsWithWaitResult for Identity {
 /// disabled is never too old to refuse on.
 ///
 /// This computes the change without a block time. For a checked preview use
-/// [`raised_key_limits_at`]. [`UpdateIdentityKeyLimits::update_key_limits`] checks temporary
-/// limits at the proved network version and block time before signing.
+/// [`raised_key_limits_at`]. [`UpdateIdentityKeyLimits::update_key_limits`] checks expiry and
+/// temporary key bounds at the proved network version and block time before signing.
 pub fn raised_key_limits(
     identity: &Identity,
     key_id: KeyID,
@@ -357,10 +357,6 @@ pub fn raised_key_limits_at(
     let key = target_key(identity, key_id)?;
     let (total, expiry) = limits_for_key(key, add_budget, expires_at)?;
     if total.is_some() || expiry.is_some() {
-        // Previews also reject expired keys outside the temporary classical key rules.
-        if let Some(error) = expired_key_error(key_id, expiry.or(key.expires_at()), proved_time) {
-            return Err(error.into());
-        }
         check_temporary_key_limits(key, total, expiry, proved_time, platform_version)?;
     }
     Ok((total, expiry))
@@ -472,6 +468,8 @@ mod tests {
     #[cfg(feature = "mocks")]
     use drive_proof_verifier::types::IdentityPublicKeys;
     use std::collections::BTreeMap;
+    #[cfg(feature = "mocks")]
+    use test_case::test_case;
 
     /// Holds the ids of the keys it can sign with; nothing is signed in these tests.
     #[derive(Debug)]
@@ -690,6 +688,35 @@ mod tests {
                 "{error:?}"
             );
         }
+    }
+
+    #[cfg(feature = "mocks")]
+    #[test_case(14, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "pv14 secp256k1")]
+    #[test_case(15, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "pv15 secp256k1")]
+    #[test_case(PlatformVersion::latest().protocol_version, KeyType::ECDSA_P384, SecurityLevel::MEDIUM; "p384 medium")]
+    #[test_case(PlatformVersion::latest().protocol_version, KeyType::ML_DSA_65, SecurityLevel::HIGH; "ml dsa 65")]
+    #[tokio::test]
+    async fn should_check_expiry_on_a_budget_top_up_even_without_temporary_bounds(
+        network: u32,
+        key_type: KeyType,
+        level: SecurityLevel,
+    ) {
+        let sdk = Sdk::new_mock();
+        sdk.mock_verified_protocol_version(network).unwrap();
+        sdk.mock_verified_block_time(100).unwrap();
+        let mut identity = identity();
+        let mut key = authentication_key(3, level, None).with_limits(Some(10), Some(100));
+        key.set_key_type(key_type);
+        identity.public_keys_mut().insert(3, key);
+        let error = identity
+            .top_up_key_budget(&sdk, 3, 1, None, KeyIdSigner(vec![]), None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error.consensus_error(), Some(ConsensusError::StateError(StateError::IdentityPublicKeyAlreadyExpiredError(e)))
+                if e.public_key_id() == 3 && e.expires_at() == 100 && e.block_time_ms() == 100),
+            "{error:?}"
+        );
     }
 
     #[cfg(feature = "mocks")]

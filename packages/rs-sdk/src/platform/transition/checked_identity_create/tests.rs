@@ -1,5 +1,5 @@
 use super::CheckedIdentityCreate;
-use crate::platform::identity_keys::IdentityCreateKeysError;
+use crate::platform::identity_keys::{check_added_key_limits_now, IdentityCreateKeysError};
 use crate::{Error, Sdk, SdkBuilder};
 use dpp::consensus::state::identity::identity_public_key_limit_not_set_error::KeyLimit;
 use dpp::consensus::state::state_error::StateError;
@@ -11,6 +11,7 @@ use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel
 use dpp::prelude::Identifier;
 use dpp::util::{ecdsa_p384, ml_dsa_65};
 use dpp::version::PlatformVersion;
+use test_case::test_case;
 
 /// A mock SDK that builds at the latest protocol version, on a network a verified answer
 /// showed at `network`, or that no verified answer has shown anything of.
@@ -174,45 +175,95 @@ async fn should_check_temporary_bounds_before_creating_an_identity() {
         .unwrap();
 }
 
+fn session_key(key_type: KeyType, security_level: SecurityLevel) -> IdentityPublicKey {
+    let data = match key_type {
+        KeyType::ECDSA_P384 => ecdsa_p384::public_key_from_private_key(&[3; 48]).unwrap(),
+        KeyType::ML_DSA_65 => ml_dsa_65::public_key_from_seed(&[4; 32]),
+        _ => vec![3; 33],
+    };
+    IdentityPublicKey::V0(IdentityPublicKeyV0 {
+        id: 1,
+        purpose: Purpose::AUTHENTICATION,
+        security_level,
+        key_type,
+        data: data.into(),
+        ..Default::default()
+    })
+}
+
 #[tokio::test]
-async fn should_skip_temporary_bounds_for_other_registration_keys_without_a_time() {
-    let latest = PlatformVersion::latest().protocol_version;
-    for (network, key_type, security_level, data) in [
-        (
-            15,
-            KeyType::ECDSA_SECP256K1,
-            SecurityLevel::HIGH,
-            vec![3; 33],
-        ),
-        (
-            latest,
-            KeyType::ECDSA_P384,
-            SecurityLevel::MEDIUM,
-            ecdsa_p384::public_key_from_private_key(&[3; 48]).unwrap(),
-        ),
-        (
-            latest,
-            KeyType::ML_DSA_65,
-            SecurityLevel::HIGH,
-            ml_dsa_65::public_key_from_seed(&[4; 32]),
-        ),
-    ] {
-        let mut identity = identity_with_master_key(if network == 15 {
-            KeyType::ECDSA_SECP256K1
-        } else {
-            KeyType::ML_DSA_65
-        });
-        let key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
-            id: 1,
-            purpose: Purpose::AUTHENTICATION,
-            security_level,
-            key_type,
-            data: data.into(),
-            ..Default::default()
-        });
-        identity.add_public_key(key.with_limits(None, Some(u64::MAX)));
-        CheckedIdentityCreate::check_now(&sdk_on(Some(network)), &identity)
-            .await
-            .unwrap();
-    }
+async fn should_refuse_an_expiring_key_before_protocol_version_14() {
+    let mut identity = identity_with_master_key(KeyType::ECDSA_SECP256K1);
+    let key = session_key(KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH);
+    identity.add_public_key(key.with_limits(None, Some(100)));
+    let sdk = sdk_on(Some(13));
+    sdk.mock_verified_block_time(100).unwrap();
+    assert!(matches!(
+        CheckedIdentityCreate::check_now(&sdk, &identity).await,
+        Err(IdentityCreateKeysError::NotActive {
+            active_from: 14,
+            network: 13
+        })
+    ));
+}
+
+#[test_case(14, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "pv14 secp256k1")]
+#[test_case(15, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "pv15 secp256k1")]
+#[test_case(PlatformVersion::latest().protocol_version, KeyType::ECDSA_P384, SecurityLevel::MEDIUM; "p384 medium")]
+#[test_case(PlatformVersion::latest().protocol_version, KeyType::ML_DSA_65, SecurityLevel::HIGH; "ml dsa 65")]
+#[tokio::test]
+async fn should_check_expiry_on_create_even_without_temporary_bounds(
+    network: u32,
+    key_type: KeyType,
+    level: SecurityLevel,
+) {
+    let key = session_key(key_type, level);
+    let mut identity = identity_with_master_key(if network <= 15 {
+        KeyType::ECDSA_SECP256K1
+    } else {
+        KeyType::ML_DSA_65
+    });
+    let sdk = sdk_on(Some(network));
+    identity.add_public_key(key.clone().with_limits(None, Some(u64::MAX)));
+    CheckedIdentityCreate::check_now(&sdk, &identity)
+        .await
+        .unwrap();
+    sdk.mock_verified_block_time(100).unwrap();
+    CheckedIdentityCreate::check_now(&sdk, &identity)
+        .await
+        .unwrap();
+    identity.add_public_key(key.with_limits(None, Some(100)));
+    let Err(IdentityCreateKeysError::Refused { error, .. }) =
+        CheckedIdentityCreate::check_now(&sdk, &identity).await
+    else {
+        panic!("expected an expired key refusal at protocol version {network}")
+    };
+    assert!(
+        matches!(*error, ConsensusError::StateError(StateError::IdentityPublicKeyAlreadyExpiredError(e))
+            if e.public_key_id() == 1 && e.expires_at() == 100 && e.block_time_ms() == 100)
+    );
+}
+
+#[test_case(14, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "pv14 secp256k1")]
+#[test_case(15, KeyType::ECDSA_SECP256K1, SecurityLevel::HIGH; "pv15 secp256k1")]
+#[test_case(PlatformVersion::latest().protocol_version, KeyType::ECDSA_P384, SecurityLevel::MEDIUM; "p384 medium")]
+#[test_case(PlatformVersion::latest().protocol_version, KeyType::ML_DSA_65, SecurityLevel::HIGH; "ml dsa 65")]
+#[tokio::test]
+async fn should_check_expiry_on_addition_even_without_temporary_bounds(
+    network: u32,
+    key_type: KeyType,
+    level: SecurityLevel,
+) {
+    let key = session_key(key_type, level);
+    let sdk = sdk_on(Some(network));
+    sdk.mock_verified_block_time(100).unwrap();
+    let expired = key.with_limits(None, Some(100));
+    let error = check_added_key_limits_now(&sdk, &[expired])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error.consensus_error(), Some(ConsensusError::StateError(StateError::IdentityPublicKeyAlreadyExpiredError(e)))
+            if e.public_key_id() == 1 && e.expires_at() == 100 && e.block_time_ms() == 100),
+        "{error:?}"
+    );
 }

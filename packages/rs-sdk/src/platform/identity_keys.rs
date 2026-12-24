@@ -136,7 +136,7 @@ pub enum IdentityCreateKeysError {
         /// The network's protocol version.
         network: u32,
     },
-    /// Platform's key structure or temporary key expiry check refuses the keys.
+    /// Platform's key structure or expiry check refuses the keys.
     #[error("Platform at protocol version {network} would refuse these identity keys: {error}")]
     Refused {
         /// The network's protocol version.
@@ -235,7 +235,7 @@ impl From<TemporaryKeyError> for Error {
 }
 
 /// An extension may revive a key. Check the resulting timestamp without copying key material.
-pub(super) fn expired_key_error(
+fn expired_key_error(
     id: KeyID,
     expires_at: Option<TimestampMillis>,
     proved_time: Option<TimestampMillis>,
@@ -245,9 +245,10 @@ pub(super) fn expired_key_error(
     (time >= expiry).then(|| IdentityPublicKeyAlreadyExpiredError::new(id, expiry, time).into())
 }
 
-/// Check the limits a key will carry, including the stored value of each unchanged limit.
-/// Counting from the last proved block leaves the delay until execution as a margin:
-/// the block taking the transition can only move the upper bound later.
+/// Check the resulting limits, including each unchanged limit. Every expiring key must
+/// expire strictly after the proved block time when known. Temporary classical keys also
+/// require a proved time and must stay within the budget and lifetime bounds.
+/// The block taking the transition can only move the upper expiry bound later.
 pub fn check_temporary_key_limits(
     key: &IdentityPublicKey,
     total_budget: Option<Credits>,
@@ -266,16 +267,16 @@ fn validate_temporary_key_limits(
     proved_time: Option<TimestampMillis>,
     platform_version: &PlatformVersion,
 ) -> Result<(), TemporaryKeyError> {
-    let Some(bounds) = TemporaryClassicalKeyBounds::for_key(key, platform_version)
-        .map_err(|error| TemporaryKeyError::Check(Box::new(error)))?
-    else {
-        return Ok(());
-    };
     let expiry = expires_at.or(key.expires_at());
     // Drive checks that the key is still usable before enforcing the temporary bounds.
     if let Some(error) = expired_key_error(key.id(), expiry, proved_time) {
         return Err(TemporaryKeyError::Refused(Box::new(error)));
     }
+    let Some(bounds) = TemporaryClassicalKeyBounds::for_key(key, platform_version)
+        .map_err(|error| TemporaryKeyError::Check(Box::new(error)))?
+    else {
+        return Ok(());
+    };
     if let Some(error) = bounds.budget_error(key.id(), total_budget.or(key.total_budget())) {
         return Err(TemporaryKeyError::Refused(Box::new(error.into())));
     }
@@ -286,7 +287,7 @@ fn validate_temporary_key_limits(
     Ok(())
 }
 
-/// Check temporary keys supplied to an identity update before requesting a nonce or signing.
+/// Check the limits of keys added by an identity update before requesting a nonce or signing.
 /// Only an expiring key can need the network's current limits and proved time.
 pub async fn check_added_key_limits_now(
     sdk: &Sdk,
@@ -301,7 +302,7 @@ pub async fn check_added_key_limits_now(
         .try_for_each(|key| check_temporary_key_limits(key, None, None, time, version))
 }
 
-/// [`check_identity_create_keys`] and the temporary key expiry check at the network version
+/// [`check_identity_create_keys`] and the key expiry check at the network version
 /// and time proved by one query. Returns the version for the wallet's own admission rules.
 pub async fn check_identity_create_keys_and_version_now<'a>(
     sdk: &Sdk,
@@ -330,7 +331,7 @@ pub async fn check_identity_create_keys_and_version_now<'a>(
     Ok(network)
 }
 
-/// [`check_identity_create_keys`] including temporary key expiry, at the network's version and time
+/// [`check_identity_create_keys`] including key expiry, at the network's version and time
 /// ([`Sdk::network_protocol_version_now`], one proved query). Refused when that version cannot
 /// be proved: the version the network applies is then not known, and neither is whether it
 /// takes the keys.
