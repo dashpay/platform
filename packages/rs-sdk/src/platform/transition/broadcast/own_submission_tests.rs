@@ -94,6 +94,39 @@ async fn should_know_a_transition_as_executed_after_a_wait_without_a_send() {
     );
 }
 
+/// A result without a receipt can prove the state a transfer affects and not that this transfer
+/// made it so. The caller is given it, and the transition is not this SDK's own.
+#[tokio::test]
+async fn should_not_know_a_transition_whose_result_proves_only_the_state_it_affects() {
+    for send in [true, false] {
+        let mut sdk = sdk();
+        let transition = transfer();
+        let snapshot = WaitForStateTransitionResultResponseV1 {
+            transaction_receipt: None,
+            ..proved(&transition, None)
+        };
+        sdk.mock()
+            .expect_batch_wait(&transition, snapshot.into(), Some(transfer_outcome()))
+            .await
+            .unwrap();
+
+        let result = if send {
+            transition
+                .broadcast_and_wait_for_outcome(&sdk, AffectedState, None)
+                .await
+        } else {
+            transition.wait_for_outcome(&sdk, AffectedState, None).await
+        }
+        .expect("the state the transfer affects");
+        assert!(!result.is_execution_proved());
+        assert_eq!(
+            sdk.own_submission(&id_of(&transition)),
+            None,
+            "sent: {send}"
+        );
+    }
+}
+
 /// A transition that was only sent, one whose wait got no answer, and one a node refused in
 /// its block are not this SDK's own afterwards: it never learned that they executed.
 #[tokio::test]

@@ -1168,6 +1168,26 @@ fn should_watch_what_the_wallets_own_identities_sign_and_are_credited() {
     assert_eq!(sizes, [64, 64, 2]);
 }
 
+/// Contact requests and profiles leave room for the filters of 896 own identities: a wallet
+/// with more is not told what they do, and reads them when the app asks, as without a stream.
+/// Addresses come last and take none of that room.
+#[test]
+fn should_have_room_for_896_own_identities_beside_everything_else() {
+    let watching = |count| {
+        kinds(
+            &Watched {
+                identities: many_identities(count),
+                own_identities: many_identities(count),
+                addresses: addresses(1),
+                contact_profiles: true,
+            }
+            .filters(),
+        )
+    };
+    assert!(watching(896).contains(&Covered::OwnIdentities));
+    assert!(!watching(897).contains(&Covered::OwnIdentities));
+}
+
 /// What each kind of transition asks to be read: always the balance of the identity it
 /// involves, and for the one that signed it what that kind changes.
 #[test]
@@ -1271,7 +1291,21 @@ fn should_ask_for_what_each_kind_of_transition_may_have_changed() {
             ..Default::default()
         },
     ));
-    assert_eq!(reads_of(&limits, &mine), with_keys);
+    let for_limits = Reads {
+        key_limits: true,
+        ..with_keys.clone()
+    };
+    assert_eq!(reads_of(&limits, &mine), for_limits);
+    assert_eq!(
+        reads_of(&limits, &mine).after_own_result(),
+        for_limits,
+        "no later read shows raised limits the sender did not store"
+    );
+    assert_eq!(
+        reads_of(&update, &mine).after_own_result(),
+        balance_of(&mine),
+        "the balance read shows an update by its revision"
+    );
     let to_addresses = StateTransition::IdentityCreditTransferToAddresses(
         IdentityCreditTransferToAddressesTransition::V0(
             IdentityCreditTransferToAddressesTransitionV0 {

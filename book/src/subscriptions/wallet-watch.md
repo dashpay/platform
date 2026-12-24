@@ -105,6 +105,9 @@ match says what may have changed, and only that is read:
 | A credit transfer to Platform addresses | And a pass of the Platform address sync |
 | A shield from the identity, or a batch that uses a token's shielded pool | And a pass of the shielded sync |
 
+One subscription has room for 896 own identities. Wallets that own more are not told what any
+of them do, and read their balances and keys when the app asks, as without a stream.
+
 A read proved below the block of the match has not seen what the match reported, so it stays
 owed until a read is proved at that block or above. Several matches of one identity before a
 pass make one read.
@@ -128,16 +131,20 @@ The wallet's own operations already apply what they changed, so their matches mu
 the same reads again. The SDK keeps the ids of the transitions it sent, in memory, and the
 watch asks it about each match:
 
-- **The SDK was given the transition's verified result.** The operation that sent it applied
-  it. Two seconds later the watch asks only for the balances of the identities involved, and a
-  balance the wallet already holds, proved at the block of the match or above, is not read. So
-  nothing is read for the sender. The recipient of a transfer between two identities of the
-  wallet is read, because the sending operation stores only the sender's balance.
+- **The SDK was given a result that proves the transition executed.** The operation that sent
+  it applied it. Two seconds later the watch asks only for the balances of the identities
+  involved, and a balance the wallet already holds, proved at the block of the match or above,
+  is not read. So nothing is read for the sender. The recipient of a transfer between two
+  identities of the wallet is read, because the sending operation stores only the sender's
+  balance. Keys whose limits were raised are read too: if the app stopped the operation before
+  it stored them, no later read would show the change, because raised limits do not move the
+  identity's revision.
 - **The SDK is still sending it, or still waiting for its result.** The match waits for that
   to end, for at most 60 seconds.
 - **Anything else** is read like another client's transition: a transition the SDK does not
-  know, and one whose result it never learned, because the wait failed or timed out, or the
-  app was closed and started again. The match is then the only news of it.
+  know, and one it never learned the execution of, because the wait failed, timed out or
+  proved only the state the transition affects, or because the app was closed and started
+  again. The match is then the only news of it.
 
 A wrong answer can only delay a read, to the two seconds, the 60 seconds, or the next timed
 pass. Nothing about it is stored on disk, and the SDK remembers the last 512 transitions.
@@ -185,8 +192,9 @@ Turn it on only where faster balance updates are worth that.
 Each node the watch streams from sees all of its filters in one request:
 
 - **Contact requests and own identities:** the identities of every loaded wallet, together.
-  The filter on what they sign and receive names the same identities the contact request
-  filter already names in the same request, so it shows a node nothing new.
+  The filter on what they sign and receive names only the identities the wallets own, and the
+  contact request filter in the same request names the ones they merely observe as well. So a
+  node can tell the two apart. It learns no identity it was not told of already.
 - **Profiles:** only that the wallet has at least one contact. The filter is the same for
   every wallet and names no contact. The read that follows a match names the one contact whose
   profile changed, to the node that serves the read; the hourly read names every contact of an

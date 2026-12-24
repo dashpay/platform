@@ -121,11 +121,11 @@
   notes. While the stream reports them, the DashPay sync also reads the
   balance and revision of every own identity every two minutes, and the keys
   when the revision moved; without a stream nothing reads them on a timer, as
-  before. A transition this wallet sent itself and was given the result of is
-  not read again. A sync a match wakes now rests five seconds between two
+  before. A transition this wallet sent itself and saw proved to have executed
+  is not read again, raised key limits excepted. A sync a match wakes now rests five seconds between two
   passes that matches asked for.
 - **sdk:** `Sdk::own_submission` says whether this SDK sent a state transition
-  and learned its result (`OwnSubmission::InFlight`, `OwnSubmission::Executed`),
+  and saw its execution proved (`OwnSubmission::InFlight`, `OwnSubmission::Executed`),
   from a record of the last 512 it sent, kept in memory only.
 - **platform-wallet (breaking):** a contact's new DashPay profile shows when
   it changes, where it took up to an hour. From protocol version 16 the

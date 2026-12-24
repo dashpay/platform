@@ -1235,10 +1235,10 @@ impl Sdk {
     /// `state_transition_hash`), when it sent that transition itself:
     ///
     /// - [`OwnSubmission::InFlight`] while a send of it, or a wait for its result, runs;
-    /// - [`OwnSubmission::Executed`] once a wait returned its verified result;
+    /// - [`OwnSubmission::Executed`] once a wait returned a result that proves it executed;
     /// - `None` for every other transition: one another client sent, and one this SDK sent
-    ///   whose outcome it did not learn, because the wait failed, timed out or was dropped, or
-    ///   because it was sent without a wait.
+    ///   whose execution it did not learn of, because the wait failed, timed out or was dropped,
+    ///   or proved only the state the transition affects, or because it was sent without a wait.
     ///
     /// A client that also watches the network can use it to leave out what it did itself.
     /// The answer is advice, not proof: the record holds the last 512 transitions, lives in

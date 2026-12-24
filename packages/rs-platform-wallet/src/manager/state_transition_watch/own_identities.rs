@@ -28,6 +28,9 @@ pub(super) struct Changes {
     pub(super) tokens: bool,
     /// Its keys or their limits.
     pub(super) keys: bool,
+    /// The limits of its keys, which the identity's revision does not show: a wallet that
+    /// missed the change learns of it from no later read of the revision.
+    pub(super) key_limits: bool,
     /// Platform addresses it paid to, which may be the wallets' own.
     pub(super) addresses: bool,
     /// A shielded pool, the credit one it paid into or a token's.
@@ -54,12 +57,15 @@ pub(super) fn changes_for_signer(transition: &StateTransition) -> Changes {
             }
             changes
         }
-        StateTransition::IdentityUpdate(_) | StateTransition::IdentityKeyLimitsUpdate(_) => {
-            Changes {
-                keys: true,
-                ..Default::default()
-            }
-        }
+        StateTransition::IdentityUpdate(_) => Changes {
+            keys: true,
+            ..Default::default()
+        },
+        StateTransition::IdentityKeyLimitsUpdate(_) => Changes {
+            keys: true,
+            key_limits: true,
+            ..Default::default()
+        },
         StateTransition::IdentityCreditTransferToAddresses(_) => Changes {
             addresses: true,
             ..Default::default()

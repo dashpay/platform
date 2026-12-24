@@ -263,6 +263,8 @@ impl Stream {
 struct Reads {
     /// The identities whose credit balance to read, each with whether to read its keys too.
     identities: BTreeMap<Identifier, bool>,
+    /// The keys are read for their limits.
+    key_limits: bool,
     /// The identities whose token balances to read.
     tokens: BTreeSet<Identifier>,
     /// A pass of the DashPay coordinator.
@@ -292,6 +294,7 @@ impl Reads {
             }
             let changes = changes_for_signer(transition);
             *keys |= changes.keys;
+            reads.key_limits |= changes.key_limits;
             if changes.tokens {
                 reads.tokens.insert(involved.identity_id);
             }
@@ -304,12 +307,20 @@ impl Reads {
     }
 
     /// What is left to read of a transition this client sent itself and was given the result
-    /// of: only the balances, which the DashPay coordinator reads only where the wallet does
-    /// not hold one proved at the transition's block already
-    /// ([`DashPaySyncManager::mark_identity_due`]). Its sender applied the rest.
+    /// of: the balances, which the DashPay coordinator reads only where the wallet does not
+    /// hold one proved at the transition's block already
+    /// ([`DashPaySyncManager::mark_identity_due`]). Its sender applied the rest, unless it was
+    /// stopped between the result and storing it. The coordinators' timed passes then make up
+    /// for it, except for raised key limits, which move no revision, so those are read here.
     fn after_own_result(self) -> Self {
+        let key_limits = self.key_limits;
         Self {
-            identities: self.identities.into_keys().map(|id| (id, false)).collect(),
+            identities: self
+                .identities
+                .into_iter()
+                .map(|(id, keys)| (id, keys && key_limits))
+                .collect(),
+            key_limits,
             ..Default::default()
         }
     }
@@ -570,8 +581,7 @@ impl StateTransitionWatch {
     /// - The sender never learned the outcome (its wait failed, timed out or was dropped): the
     ///   match is the only news of the transition, so everything it reports is read, at once.
     /// - The sender was given the result, [`OWN_RESULT_SETTLE`] ago or more: it applied it, so
-    ///   only the balances are asked for, and read only where the wallet does not already hold
-    ///   one proved at the transition's block.
+    ///   only what [`Reads::after_own_result`] keeps is asked for.
     /// - The sender has been sending or waiting for [`OWN_WAIT_GRACE`]: everything is read.
     ///
     /// A wrong answer about whose a transition is can only delay a read, to a grace or to the

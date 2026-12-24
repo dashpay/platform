@@ -892,7 +892,9 @@ impl TransitionSubmission<'_> {
                         Err(error) => Err(self.wait_failure(sdk, settings, error).await),
                     },
                     AffectedState => {
-                        waiting.executed();
+                        if wait.is_execution_proved() {
+                            waiting.executed();
+                        }
                         Ok(wait)
                     }
                 };
@@ -1522,8 +1524,8 @@ impl TransitionSubmission<'_> {
     }
 
     /// Verify against the exact request across retries and quorum key fetches. The transition
-    /// is one of this SDK's own while the wait runs, and for good once it returns a result
-    /// ([`Sdk::own_submission`]).
+    /// is one of this SDK's own while the wait runs, and for good once it returns a result that
+    /// proves the execution ([`Sdk::own_submission`]).
     pub(super) async fn wait_verified<E: From<Error> + From<WaitRefusal>>(
         &self,
         sdk: &Sdk,
@@ -1532,7 +1534,10 @@ impl TransitionSubmission<'_> {
     ) -> Result<StateTransitionWaitResult, E> {
         let waiting = sdk.own_submissions.running(self.id());
         let result = self.wait_verified_unrecorded(sdk, settings, policy).await;
-        if result.is_ok() {
+        if result
+            .as_ref()
+            .is_ok_and(StateTransitionWaitResult::is_execution_proved)
+        {
             waiting.executed();
         }
         result
