@@ -734,8 +734,13 @@ class KeystoreSigner private constructor(
         // The phrase crosses JNI as raw UTF-8 bytes the caller scrubs after the
         // call — never an un-scrubbable JVM String (the resolveMnemonicInto
         // discipline, applied here to the signing path).
-        val mnemonicUtf8 = storage.retrieveMnemonicUtf8(row.walletId)
-        if (mnemonicUtf8 == null) {
+        // The wallet's BIP-39 passphrase goes with the phrase, read together
+        // from one snapshot: the key is derived from both, and a held wallet
+        // locked between two reads would fail a signature that already had its
+        // phrase. A passphrase that cannot be read throws (the dispatch reports
+        // the failure), so nothing is signed with the keys of the phrase alone.
+        val secrets = storage.retrieveSeedSecretsUtf8(row.walletId)
+        if (secrets == null) {
             complete(
                 null,
                 SignerNative.SIGNER_ERROR_CODE_GENERIC,
@@ -743,16 +748,8 @@ class KeystoreSigner private constructor(
             )
             return
         }
-        // The wallet's BIP-39 passphrase goes with the phrase: the key is
-        // derived from both. A passphrase that cannot be read throws (the
-        // dispatch reports the failure), so nothing is signed with the keys of
-        // the phrase alone.
-        val passphraseUtf8 = try {
-            storage.retrievePassphraseUtf8(row.walletId)
-        } catch (t: Throwable) {
-            mnemonicUtf8.fill(0)
-            throw t
-        }
+        val mnemonicUtf8 = secrets.mnemonicUtf8
+        val passphraseUtf8 = secrets.passphraseUtf8
         val signature = signWithScrubbedMnemonic(
             mnemonicUtf8,
             passphraseUtf8,

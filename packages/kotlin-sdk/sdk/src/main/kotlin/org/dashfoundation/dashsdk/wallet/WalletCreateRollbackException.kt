@@ -11,24 +11,29 @@ package org.dashfoundation.dashsdk.wallet
  * local), so without this field the surviving rows would be permanently
  * seedless while the phrase becomes inaccessible — the orphan-recovery
  * flow cannot help because nothing reached [org.dashfoundation.dashsdk.security.WalletStorage].
- * The UI MUST surface [mnemonic] for manual backup before discarding this
- * exception. Carrying a plaintext phrase in an exception is deliberate
+ * For a wallet created with a BIP-39 passphrase, [passphrase] carries it
+ * too: the phrase alone restores a different wallet, so the two are one
+ * backup. The UI MUST surface [mnemonic], and [passphrase] when it is not
+ * `null`, for manual backup before discarding this exception; the message
+ * names neither. Carrying a plaintext phrase in an exception is deliberate
  * last-resort behavior: the alternative is irrecoverable loss.
  *
  * When [mnemonicStored] is `true` the phrase is safe in storage, the
  * leftover rows load as a functional wallet, and cleanup can be retried
- * via [PlatformWalletManager.removeWallet]; [mnemonic] is `null`.
+ * via [PlatformWalletManager.removeWallet]; [mnemonic] and [passphrase] are
+ * `null`.
  *
  * For a wallet created as [MnemonicStorage.HOST_HELD], [mnemonicStored] is
- * `true` and [mnemonic] is `null`: nothing was written, and the host has the
+ * `true` and [mnemonic] and [passphrase] are `null`: nothing was written, and the host has the
  * durable copy. The phrase is no longer held in memory either, so after the
- * rows are loaded again the host hands it over with
+ * rows are loaded again the host hands it over, with its passphrase, through
  * [PlatformWalletManager.unlockWalletWithMnemonic].
  */
 class WalletCreateRollbackException(
     val walletId: ByteArray,
     val mnemonicStored: Boolean,
     val mnemonic: String?,
+    val passphrase: String? = null,
     message: String,
     cause: Throwable,
 ) : IllegalStateException(message, cause)

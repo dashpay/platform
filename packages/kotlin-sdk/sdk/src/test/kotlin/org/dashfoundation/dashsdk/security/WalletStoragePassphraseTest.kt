@@ -31,6 +31,11 @@ import java.security.GeneralSecurityException
 @RunWith(RobolectricTestRunner::class)
 class WalletStoragePassphraseTest {
 
+    private companion object {
+        /** A lone high surrogate: not well-formed UTF-16. */
+        const val UNPAIRED_SURROGATE = "pass\uD800word"
+    }
+
     private val walletId = ByteArray(32) { (it + 1).toByte() }
     private val otherWalletId = ByteArray(32) { (it + 101).toByte() }
     private val mnemonic = "abandon abandon abandon abandon abandon abandon " +
@@ -200,6 +205,95 @@ class WalletStoragePassphraseTest {
         }
 
         assertFalse(storage.holdsMnemonic(walletId))
+    }
+
+    // ── Both secrets in one read ────────────────────────────────────────
+
+    @Test
+    fun shouldReadAStoredPhraseAndItsPassphraseTogether() = runBlocking {
+        storage.storeMnemonic(walletId, mnemonic, passphrase)
+
+        val secrets = storage.retrieveSeedSecretsUtf8(walletId)!!
+
+        assertArrayEquals(mnemonic.encodeToByteArray(), secrets.mnemonicUtf8)
+        assertArrayEquals(passphrase.encodeToByteArray(), secrets.passphraseUtf8)
+        secrets.wipe()
+        assertTrue(secrets.mnemonicUtf8.all { it == 0.toByte() })
+        assertTrue(secrets.passphraseUtf8!!.all { it == 0.toByte() })
+    }
+
+    @Test
+    fun shouldReadNoPassphraseWithAPhraseStoredWithoutOne() = runBlocking {
+        storage.storeMnemonic(walletId, mnemonic)
+
+        val secrets = storage.retrieveSeedSecretsUtf8(walletId)!!
+
+        assertArrayEquals(mnemonic.encodeToByteArray(), secrets.mnemonicUtf8)
+        assertNull(secrets.passphraseUtf8)
+    }
+
+    @Test
+    fun shouldReadNothingTogetherForAWalletWithNoMnemonic() = runBlocking {
+        assertNull(storage.retrieveSeedSecretsUtf8(otherWalletId))
+    }
+
+    @Test
+    fun shouldThrowFromTheTogetherReadWhenThePassphraseCannotBeDecrypted(): Unit = runBlocking {
+        storage.storeMnemonic(walletId, mnemonic, passphrase)
+        keystore.failDecryptOf = passphrase.encodeToByteArray()
+
+        assertThrows(GeneralSecurityException::class.java) {
+            runBlocking { storage.retrieveSeedSecretsUtf8(walletId) }
+        }
+    }
+
+    @Test
+    fun shouldReadAHeldPairTogetherAsCopiesTheLockDoesNotWipe() = runBlocking {
+        storage.holdMnemonic(walletId, mnemonic, passphrase)
+
+        val secrets = storage.retrieveSeedSecretsUtf8(walletId)!!
+        storage.forgetHeldMnemonic(walletId)
+
+        assertArrayEquals(mnemonic.encodeToByteArray(), secrets.mnemonicUtf8)
+        assertArrayEquals(passphrase.encodeToByteArray(), secrets.passphraseUtf8)
+        assertEquals(0, keystore.calls)
+    }
+
+    // ── Malformed text ──────────────────────────────────────────────────
+
+    @Test
+    fun shouldRefuseToStoreAPassphraseThatIsNotWellFormedUtf16() = runBlocking {
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { storage.storeMnemonic(walletId, mnemonic, UNPAIRED_SURROGATE) }
+        }
+
+        assertFalse(storage.hasMnemonic(walletId))
+        assertEquals(0, keystore.calls)
+    }
+
+    @Test
+    fun shouldRefuseToUnlockWithAPassphraseThatIsNotWellFormedUtf16() = runBlocking {
+        var checked = false
+
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                holdMnemonicOnceVerified(storage, walletId, mnemonic, UNPAIRED_SURROGATE) { checked = true }
+            }
+        }
+
+        assertFalse("nothing reached the check", checked)
+        assertFalse(storage.holdsMnemonic(walletId))
+    }
+
+    @Test
+    fun shouldRefuseAMalformedPassphraseAndConvertAWellFormedPair() {
+        assertThrows(IllegalArgumentException::class.java) {
+            strictSeedSecretsUtf8(mnemonic, UNPAIRED_SURROGATE)
+        }
+        // A well-formed pair converts as typed, an empty passphrase to none.
+        val (phraseUtf8, passphraseUtf8) = strictSeedSecretsUtf8(mnemonic, "")
+        assertArrayEquals(mnemonic.encodeToByteArray(), phraseUtf8)
+        assertNull(passphraseUtf8)
     }
 
     // ── What the resolver answers ───────────────────────────────────────

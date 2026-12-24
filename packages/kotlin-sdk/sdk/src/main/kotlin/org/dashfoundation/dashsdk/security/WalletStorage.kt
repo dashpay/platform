@@ -432,7 +432,10 @@ class WalletStorage(
      * beside another wallet's passphrase. `null` or empty is no passphrase,
      * and a passphrase stored earlier under [walletId] is removed in that
      * edit. Which passphrases a wallet may have is Rust's rule, applied where
-     * the wallet is created; nothing is judged here. Port of Swift
+     * the wallet is created; nothing is judged here. Text that is not
+     * well-formed UTF-16 (an unpaired surrogate) is refused with
+     * [IllegalArgumentException] before anything is written, as the JNI read
+     * of the same text refuses it. Port of Swift
      * `WalletStorage.storeMnemonic(_:passphrase:for:)`.
      */
     suspend fun storeMnemonic(walletId: ByteArray, mnemonic: String, passphrase: String? = null) {
@@ -440,8 +443,7 @@ class WalletStorage(
         // scrub them on EVERY exit — success, the final denial propagating,
         // and cancellation during a backoff delay — matching this class's
         // handling of its other raw secret arrays.
-        val plaintext = mnemonic.encodeToByteArray()
-        val passphraseUtf8 = passphrase?.takeIf { it.isNotEmpty() }?.encodeToByteArray()
+        val (plaintext, passphraseUtf8) = strictSeedSecretsUtf8(mnemonic, passphrase)
         try {
             if (isMasterKeyLockBindingDefectObserved()) {
                 storeMnemonicUnbound(walletId, plaintext, passphraseUtf8)
@@ -764,6 +766,54 @@ class WalletStorage(
     }
 
     /**
+     * The mnemonic of [walletId] and its BIP-39 passphrase, read together from
+     * one snapshot, or `null` when no mnemonic is here (the [retrieveMnemonicUtf8]
+     * answer). The caller OWNS the result and MUST [wipe][SeedSecretsUtf8.wipe]
+     * it.
+     *
+     * A caller that needs both reads them here, not with [retrieveMnemonicUtf8]
+     * then [retrievePassphraseUtf8]: between two reads a held wallet can be
+     * locked ([forgetHeldMnemonic]), and the second read would then fail a call
+     * that had already read the phrase. A held mnemonic answers with the
+     * passphrase held with it; a stored one decrypts both blobs read from the
+     * same DataStore snapshot, with the failures of [retrievePassphraseUtf8]:
+     * a passphrase that cannot be read throws, it is never reported absent.
+     */
+    suspend fun retrieveSeedSecretsUtf8(walletId: ByteArray): SeedSecretsUtf8? {
+        heldSecrets(walletId)?.let { return it }
+        val prefs = store.data.first()
+        val encoded = prefs[mnemonicKey(walletId)] ?: return null
+        val mnemonicUtf8 = decryptStoredSecret(
+            prefs,
+            encoded,
+            prefs[mnemonicAliasKey(walletId)],
+            mnemonicKey(walletId),
+            mnemonicAliasKey(walletId),
+            operation = "retrieveSeedSecretsUtf8",
+        )
+        val passphraseUtf8 = try {
+            prefs[passphraseKey(walletId)]?.let { encodedPassphrase ->
+                decryptStoredSecret(
+                    prefs,
+                    encodedPassphrase,
+                    prefs[passphraseAliasKey(walletId)],
+                    passphraseKey(walletId),
+                    passphraseAliasKey(walletId),
+                    operation = "retrieveSeedSecretsUtf8",
+                ).also {
+                    if (it.isEmpty()) {
+                        throw IllegalStateException("the stored passphrase is empty, which no store writes")
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            mnemonicUtf8.fill(0)
+            throw t
+        }
+        return SeedSecretsUtf8(mnemonicUtf8, passphraseUtf8)
+    }
+
+    /**
      * The UTF-8 bytes of the BIP-39 passphrase of [walletId], or `null` when
      * the wallet has none. The caller OWNS the returned array and MUST
      * `fill(0)` it, as for [retrieveMnemonicUtf8].
@@ -986,22 +1036,8 @@ class WalletStorage(
     // section touches the DataStore or the Keystore. Port of the held
     // mnemonics of `WalletStorage.swift`.
 
-    /**
-     * The UTF-8 bytes of a held mnemonic and of the BIP-39 passphrase held with
-     * it (`null` for none). The map owns them, or the caller of [heldSecrets]
-     * owns its copies; whoever owns them wipes both.
-     */
-    private class HeldSecrets(val mnemonicUtf8: ByteArray, val passphraseUtf8: ByteArray?) {
-        fun copy() = HeldSecrets(mnemonicUtf8.copyOf(), passphraseUtf8?.copyOf())
-
-        fun wipe() {
-            mnemonicUtf8.fill(0)
-            passphraseUtf8?.fill(0)
-        }
-    }
-
     /** The held mnemonics, by wallet id hex. Guarded by [heldMnemonicsLock]. */
-    private val heldMnemonics = HashMap<String, HeldSecrets>()
+    private val heldMnemonics = HashMap<String, SeedSecretsUtf8>()
     private val heldMnemonicsLock = Any()
 
     /**
@@ -1012,11 +1048,8 @@ class WalletStorage(
      * from it) and `unlockWalletWithMnemonic` (the binding check) do.
      */
     internal fun holdMnemonic(walletId: ByteArray, mnemonic: String, passphrase: String? = null) {
-        holdMnemonicUtf8(
-            walletId,
-            mnemonic.encodeToByteArray(),
-            passphrase?.takeIf { it.isNotEmpty() }?.encodeToByteArray(),
-        )
+        val (mnemonicUtf8, passphraseUtf8) = strictSeedSecretsUtf8(mnemonic, passphrase)
+        holdMnemonicUtf8(walletId, mnemonicUtf8, passphraseUtf8)
     }
 
     /**
@@ -1031,7 +1064,7 @@ class WalletStorage(
     ) {
         require(walletId.size == 32) { "walletId must be 32 bytes, got ${walletId.size}" }
         require(mnemonicUtf8.isNotEmpty()) { "mnemonic is empty" }
-        val held = HeldSecrets(mnemonicUtf8, passphraseUtf8?.takeIf { it.isNotEmpty() })
+        val held = SeedSecretsUtf8(mnemonicUtf8, passphraseUtf8?.takeIf { it.isNotEmpty() })
         synchronized(heldMnemonicsLock) {
             heldMnemonics.put(walletId.toHex(), held)?.wipe()
         }
@@ -1057,7 +1090,7 @@ class WalletStorage(
      * caller owns and wipes, or `null`. Copied under the lock, so a concurrent
      * [forgetHeldMnemonic] never hands out a half-wiped phrase.
      */
-    private fun heldSecrets(walletId: ByteArray): HeldSecrets? =
+    private fun heldSecrets(walletId: ByteArray): SeedSecretsUtf8? =
         synchronized(heldMnemonicsLock) { heldMnemonics[walletId.toHex()]?.copy() }
 
     private fun forgetAllHeldMnemonics() {
@@ -2599,4 +2632,50 @@ class PendingIdentityKeyDelete(aliasHex: String, val walletId: ByteArray?) {
             )
         }
     }
+}
+
+/**
+ * A wallet's mnemonic and BIP-39 passphrase (`null` for none) as UTF-8 bytes,
+ * from [WalletStorage.retrieveSeedSecretsUtf8]. Whoever owns it wipes both
+ * with [wipe].
+ */
+class SeedSecretsUtf8 internal constructor(
+    val mnemonicUtf8: ByteArray,
+    val passphraseUtf8: ByteArray?,
+) {
+    internal fun copy() = SeedSecretsUtf8(mnemonicUtf8.copyOf(), passphraseUtf8?.copyOf())
+
+    /** Zero both arrays. */
+    fun wipe() {
+        mnemonicUtf8.fill(0)
+        passphraseUtf8?.fill(0)
+    }
+}
+
+/**
+ * The UTF-8 bytes of [text], refusing malformed UTF-16 (an unpaired surrogate)
+ * with [IllegalArgumentException] instead of substituting replacement bytes:
+ * the bytes of another secret than the one typed. The JNI read of a `String`
+ * secret refuses the same input, so every API answers it alike.
+ */
+internal fun strictUtf8(text: String, what: String): ByteArray = try {
+    text.encodeToByteArray(throwOnInvalidSequence = true)
+} catch (e: CharacterCodingException) {
+    throw IllegalArgumentException("$what is not well-formed UTF-16 text", e)
+}
+
+/**
+ * [strictUtf8] of a mnemonic and its passphrase (`null` or empty for none).
+ * The caller owns both arrays; when the passphrase is refused, the mnemonic's
+ * bytes are wiped before the error propagates.
+ */
+internal fun strictSeedSecretsUtf8(mnemonic: String, passphrase: String?): Pair<ByteArray, ByteArray?> {
+    val mnemonicUtf8 = strictUtf8(mnemonic, "mnemonic")
+    val passphraseUtf8 = try {
+        passphrase?.takeIf { it.isNotEmpty() }?.let { strictUtf8(it, "passphrase") }
+    } catch (e: IllegalArgumentException) {
+        mnemonicUtf8.fill(0)
+        throw e
+    }
+    return mnemonicUtf8 to passphraseUtf8
 }

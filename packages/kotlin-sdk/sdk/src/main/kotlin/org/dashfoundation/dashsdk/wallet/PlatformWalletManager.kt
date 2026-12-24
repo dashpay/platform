@@ -1487,9 +1487,10 @@ class PlatformWalletManager(
                     }
                 } else {
                     "the mnemonic could NOT be stored either — this exception " +
-                        "carries the phrase as the last remaining copy; back it " +
-                        "up now, then re-import it or remove the wallet via " +
-                        "removeWallet"
+                        "carries the phrase, and the passphrase of a wallet " +
+                        "created with one, as the last remaining copy; back " +
+                        "both up now, then re-import them or remove the wallet " +
+                        "via removeWallet"
                 }
                 // Typed, and — in the both-writes-and-both-deletes-failed
                 // corner — carrying the phrase itself: the caller's local is
@@ -1499,6 +1500,7 @@ class PlatformWalletManager(
                     walletId = walletId,
                     mnemonicStored = mnemonicStored,
                     mnemonic = if (mnemonicStored) null else mnemonic,
+                    passphrase = if (mnemonicStored) null else passphrase?.takeIf { it.isNotEmpty() },
                     message = "createWallet failed and its rollback could not delete the " +
                         "persisted rows for wallet ${walletId.toHex()}; $disposition",
                     cause = t,
@@ -4978,7 +4980,9 @@ class PlatformWalletManager(
      *
      * [passphrase] is the wallet's BIP-39 passphrase (`null` or `""` for
      * none): the phrase and the passphrase are checked and held together, so
-     * a passphrase wallet is unlocked only with both.
+     * a passphrase wallet is unlocked only with both. Text that is not
+     * well-formed UTF-16 is refused with [IllegalArgumentException], as
+     * [createWallet] refuses it.
      *
      * Port of Swift `PlatformWalletManager.unlockWallet(_:mnemonic:passphrase:)`.
      *

@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.wallet
 import org.dashfoundation.dashsdk.ffi.NativeMnemonicBridge
 import org.dashfoundation.dashsdk.ffi.copyPassphraseInto
 import org.dashfoundation.dashsdk.security.WalletStorage
+import org.dashfoundation.dashsdk.security.strictSeedSecretsUtf8
 
 /**
  * Where a wallet's mnemonic lives once [PlatformWalletManager.createWallet]
@@ -85,8 +86,7 @@ internal suspend fun holdMnemonicOnceVerified(
     verify: suspend (candidate: NativeMnemonicBridge) -> Unit,
 ) {
     require(walletId.size == 32) { "walletId must be 32 bytes, got ${walletId.size}" }
-    val candidate = mnemonic.encodeToByteArray()
-    val candidatePassphrase = passphrase?.takeIf { it.isNotEmpty() }?.encodeToByteArray()
+    val (candidate, candidatePassphrase) = strictSeedSecretsUtf8(mnemonic, passphrase)
     try {
         verify(CandidateMnemonicBridge(walletId, candidate, candidatePassphrase))
         // The storage takes ownership of the bytes it is given, so it gets
