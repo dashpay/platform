@@ -3,19 +3,24 @@ use crate::impl_wasm_serde_conversions;
 use crate::queries::utils::deserialize_required_query;
 use crate::queries::ProofMetadataResponseWasm;
 use crate::sdk::WasmSdk;
+use dapi_grpc::tonic::Code;
 use dash_sdk::dpp::identity::identities_contract_keys::IdentitiesContractKeys;
+use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dash_sdk::dpp::identity::identity_public_key::IdentityPublicKey;
-use dash_sdk::dpp::identity::{KeyID, Purpose};
+use dash_sdk::dpp::identity::{KeyID, Purpose, SecurityLevel};
 use dash_sdk::platform::identities_contract_keys_query::IdentitiesContractKeysQuery;
 use dash_sdk::platform::identity_keys_remaining_budgets::{
     IdentityKeysRemainingBudgets, IdentityKeysRemainingBudgetsQuery,
 };
+use dash_sdk::platform::proto::{Proof, ResponseMetadata};
 use dash_sdk::platform::{Fetch, FetchMany, Identifier, Identity, IdentityKeysQuery};
+use dash_sdk::Sdk;
 use drive_proof_verifier::types::IdentityPublicKeys;
 use js_sys::{Array, BigInt, Map};
-use rs_dapi_client::IntoInner;
+use rs_dapi_client::transport::TransportError;
+use rs_dapi_client::{DapiClientError, ExecutionError, IntoInner};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::JsValue;
 use wasm_dpp2::identifier::{
@@ -193,7 +198,8 @@ export type IdentityKeysRequest =
     }
   | {
       /**
-       * Search keys by purpose and security level requirements.
+       * Search keys by purpose and security level. Every key of the identity is read with
+       * a proof, and the ones asked for are chosen from those.
        */
       type: 'search';
 
@@ -204,7 +210,8 @@ export type IdentityKeysRequest =
     };
 
 /**
- * Purpose to security level search map.
+ * Purpose to security level search map, by the numbers of the `Purpose` and
+ * `SecurityLevel` enums: `{ 0: { 0: 'current' } }` is AUTHENTICATION at MASTER.
  */
 export type IdentityKeysPurposeMap = {
   [purpose: number]: {
@@ -213,7 +220,9 @@ export type IdentityKeysPurposeMap = {
 };
 
 /**
- * Which keys should be returned for a purpose/security level pairing.
+ * Which keys should be returned for a purpose/security level pairing: `current` is the one
+ * with the highest key id, `all` is every one. A disabled key counts like any other: check
+ * `disabledAt` before using a key.
  */
 export type IdentityKeysSearchKind = 'current' | 'all';
 
@@ -232,13 +241,15 @@ export interface IdentityKeysQuery {
   request: IdentityKeysRequest;
 
   /**
-   * Maximum number of keys to return after applying request filters.
+   * Maximum number of keys to return after applying request filters; 0 is no limit.
+   * Keys are returned in the order of their ids. The limit bounds what is returned, not
+   * what is read from the network.
    * @default undefined (no additional limit)
    */
   limit?: number;
 
   /**
-   * Number of keys to skip from the beginning of the result set.
+   * Number of keys to skip from the beginning of the result set, before `limit` applies.
    * @default undefined
    */
   offset?: number;
@@ -275,22 +286,79 @@ enum IdentityKeysRequestInput {
     #[serde(rename = "search")]
     Search {
         #[serde(rename = "purposeMap")]
-        purpose_map: BTreeMap<u32, BTreeMap<u32, IdentityKeysSearchKind>>,
+        // The keys of a JavaScript object are strings, also when they are written as numbers.
+        purpose_map: BTreeMap<String, BTreeMap<String, IdentityKeysSearchKind>>,
     },
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum IdentityKeysSearchKind {
     Current,
     All,
 }
 
+/// The keys a query asks for.
+enum IdentityKeysRequest {
+    All,
+    Specific(Vec<KeyID>),
+    Search(BTreeMap<(Purpose, SecurityLevel), IdentityKeysSearchKind>),
+}
+
 struct IdentityKeysQueryParsed {
     identity_id: Identifier,
-    request: IdentityKeysRequestInput,
+    request: IdentityKeysRequest,
     limit: Option<u32>,
     offset: Option<u32>,
+}
+
+impl TryFrom<IdentityKeysQueryInput> for IdentityKeysQueryParsed {
+    type Error = WasmSdkError;
+
+    fn try_from(input: IdentityKeysQueryInput) -> Result<Self, Self::Error> {
+        let request = match input.request {
+            IdentityKeysRequestInput::All => IdentityKeysRequest::All,
+            IdentityKeysRequestInput::Specific { specific_key_ids } => {
+                if specific_key_ids.is_empty() {
+                    return Err(WasmSdkError::invalid_argument(
+                        "specificKeyIds must contain at least one entry",
+                    ));
+                }
+                IdentityKeysRequest::Specific(specific_key_ids)
+            }
+            IdentityKeysRequestInput::Search { purpose_map } => {
+                let mut kinds = BTreeMap::new();
+                for (purpose, levels) in purpose_map {
+                    let purpose = parse_enum_key::<Purpose>(&purpose, "purpose")?;
+                    for (level, kind) in levels {
+                        let level = parse_enum_key::<SecurityLevel>(&level, "security level")?;
+                        kinds.insert((purpose, level), kind);
+                    }
+                }
+                IdentityKeysRequest::Search(kinds)
+            }
+        };
+
+        Ok(Self {
+            identity_id: input.identity_id.into(),
+            request,
+            // 0 is no limit, as in the other queries (`convert_optional_limit`).
+            limit: input.limit.filter(|limit| *limit > 0),
+            offset: input.offset,
+        })
+    }
+}
+
+/// The purpose or security level a key of `purposeMap` names by its number.
+fn parse_enum_key<T: TryFrom<u8>>(key: &str, what: &str) -> Result<T, WasmSdkError> {
+    key.parse::<u8>()
+        .ok()
+        .and_then(|number| T::try_from(number).ok())
+        .ok_or_else(|| {
+            WasmSdkError::invalid_argument(format!(
+                "Invalid identity keys query: purposeMap names an unknown {what} {key:?}"
+            ))
+        })
 }
 
 fn parse_identity_keys_query(
@@ -298,62 +366,85 @@ fn parse_identity_keys_query(
 ) -> Result<IdentityKeysQueryParsed, WasmSdkError> {
     let input: IdentityKeysQueryInput =
         deserialize_required_query(query, "Query object is required", "identity keys query")?;
-
-    let identity_id: Identifier = input.identity_id.into();
-
-    Ok(IdentityKeysQueryParsed {
-        identity_id,
-        request: input.request,
-        limit: input.limit,
-        offset: input.offset,
-    })
+    input.try_into()
 }
 
-fn build_search_identity_keys_request(
-    identity_id: Identifier,
-    purpose_map: BTreeMap<u32, BTreeMap<u32, IdentityKeysSearchKind>>,
-    limit: Option<u32>,
-    offset: Option<u32>,
-) -> dash_sdk::platform::proto::GetIdentityKeysRequest {
-    use dash_sdk::platform::proto::{
-        get_identity_keys_request::{GetIdentityKeysRequestV0, Version},
-        key_request_type::Request,
-        security_level_map::KeyKindRequestType as GrpcKeyKindRequestType,
-        GetIdentityKeysRequest, KeyRequestType, SearchKey, SecurityLevelMap,
+/// Reads the keys `query` asks for, in the order of their ids, with the metadata and proof of
+/// the answer they were taken from.
+///
+/// A search, `limit` and `offset` are applied here, to verified keys. A node refuses a proof
+/// that skips keys, and answers a search with a proof that nothing matches whatever keys the
+/// identity has, so neither is sent to it.
+async fn read_identity_keys(
+    sdk: &Sdk,
+    query: IdentityKeysQueryParsed,
+) -> Result<(Vec<IdentityPublicKey>, ResponseMetadata, Proof), WasmSdkError> {
+    let IdentityKeysQueryParsed {
+        identity_id,
+        request,
+        limit,
+        offset,
+    } = query;
+
+    let (keys, metadata, proof): (IdentityPublicKeys, _, _) = match &request {
+        IdentityKeysRequest::Specific(key_ids) => {
+            let query = IdentityKeysQuery::new(identity_id, key_ids.clone());
+            IdentityPublicKey::fetch_many_with_metadata_and_proof(sdk, query, None).await?
+        }
+        IdentityKeysRequest::All | IdentityKeysRequest::Search(_) => {
+            IdentityPublicKey::fetch_many_with_metadata_and_proof(sdk, identity_id, None).await?
+        }
     };
 
-    let purpose_map = purpose_map
+    let mut keys: BTreeMap<KeyID, IdentityPublicKey> = keys
         .into_iter()
-        .map(|(purpose, levels)| {
-            let security_level_map = levels
-                .into_iter()
-                .map(|(level, kind)| {
-                    let kind_value = match kind {
-                        IdentityKeysSearchKind::Current => {
-                            GrpcKeyKindRequestType::CurrentKeyOfKindRequest as i32
-                        }
-                        IdentityKeysSearchKind::All => {
-                            GrpcKeyKindRequestType::AllKeysOfKindRequest as i32
-                        }
-                    };
-                    (level, kind_value)
-                })
-                .collect::<HashMap<_, _>>();
+        .filter_map(|(id, key)| key.map(|key| (id, key)))
+        .collect();
+    if let IdentityKeysRequest::Search(kinds) = &request {
+        keys = search_keys(keys, kinds);
+    }
 
-            (purpose, SecurityLevelMap { security_level_map })
+    let keys = keys
+        .into_values()
+        .skip(offset.map_or(0, |offset| offset as usize))
+        .take(limit.map_or(usize::MAX, |limit| limit as usize))
+        .collect();
+    Ok((keys, metadata, proof))
+}
+
+/// The keys of `keys` that are of one of `kinds`: every key of a kind asked for with `All`, the
+/// one with the highest id of a kind asked for with `Current`.
+fn search_keys(
+    keys: BTreeMap<KeyID, IdentityPublicKey>,
+    kinds: &BTreeMap<(Purpose, SecurityLevel), IdentityKeysSearchKind>,
+) -> BTreeMap<KeyID, IdentityPublicKey> {
+    let kind_of = |key: &IdentityPublicKey| (key.purpose(), key.security_level());
+    let current: BTreeMap<_, KeyID> = keys.iter().map(|(id, key)| (kind_of(key), *id)).collect();
+    keys.into_iter()
+        .filter(|(id, key)| match kinds.get(&kind_of(key)) {
+            Some(IdentityKeysSearchKind::All) => true,
+            Some(IdentityKeysSearchKind::Current) => current.get(&kind_of(key)) == Some(id),
+            None => false,
         })
-        .collect::<HashMap<_, _>>();
+        .collect()
+}
 
-    GetIdentityKeysRequest {
-        version: Some(Version::V0(GetIdentityKeysRequestV0 {
-            identity_id: identity_id.to_vec(),
-            prove: true,
-            limit: Some(limit.unwrap_or(100)),
-            offset,
-            request_type: Some(KeyRequestType {
-                request: Some(Request::SearchKey(SearchKey { purpose_map })),
-            }),
-        })),
+fn identity_keys_array(keys: Vec<IdentityPublicKey>) -> Array {
+    keys.into_iter()
+        .map(|key| JsValue::from(IdentityPublicKeyWasm::from(key)))
+        .collect()
+}
+
+/// The error of an identity read without a proof. A node answers an identity it does not hold
+/// with the gRPC status `NOT_FOUND`.
+fn unproved_identity_error(error: ExecutionError<DapiClientError>) -> WasmSdkError {
+    match &error.inner {
+        DapiClientError::Transport(TransportError::Grpc(status))
+            if status.code() == Code::NotFound =>
+        {
+            WasmSdkError::not_found("Identity not found")
+        }
+        _ => WasmSdkError::generic(format!("Failed to fetch identity: {}", error)),
     }
 }
 
@@ -398,6 +489,8 @@ impl WasmSdk {
         ))
     }
 
+    /// Fetch an identity without a proof. Rejects with the kind `NotFound` when the node
+    /// answers that it does not hold the identity.
     #[wasm_bindgen(js_name = "getIdentityUnproved")]
     pub async fn get_identity_unproved(
         &self,
@@ -426,7 +519,7 @@ impl WasmSdk {
         let response: GetIdentityResponse = request
             .execute(self.as_ref(), RequestSettings::default())
             .await
-            .map_err(|e| WasmSdkError::generic(format!("Failed to fetch identity: {}", e)))?
+            .map_err(unproved_identity_error)?
             .into_inner();
 
         match response.version {
@@ -455,46 +548,10 @@ impl WasmSdk {
         &self,
         query: IdentityKeysQueryJs,
     ) -> Result<Array, WasmSdkError> {
-        let IdentityKeysQueryParsed {
-            identity_id,
-            request,
-            limit,
-            offset,
-        } = parse_identity_keys_query(query)?;
+        let query = parse_identity_keys_query(query)?;
+        let (keys, _, _) = read_identity_keys(self.as_ref(), query).await?;
 
-        let keys_result: IdentityPublicKeys = match request {
-            IdentityKeysRequestInput::All => {
-                IdentityPublicKey::fetch_many(self.as_ref(), identity_id).await?
-            }
-            IdentityKeysRequestInput::Specific { specific_key_ids } => {
-                if specific_key_ids.is_empty() {
-                    return Err(WasmSdkError::invalid_argument(
-                        "specificKeyIds must contain at least one entry",
-                    ));
-                }
-
-                let query = IdentityKeysQuery::new(identity_id, specific_key_ids)
-                    .with_limit(limit.unwrap_or(100))
-                    .with_offset(offset.unwrap_or(0));
-
-                IdentityPublicKey::fetch_many(self.as_ref(), query).await?
-            }
-            IdentityKeysRequestInput::Search { purpose_map } => {
-                let query =
-                    build_search_identity_keys_request(identity_id, purpose_map, limit, offset);
-
-                IdentityPublicKey::fetch_many(self.as_ref(), query).await?
-            }
-        };
-
-        let array = Array::new();
-        for (_key_id, key_opt) in keys_result {
-            if let Some(key) = key_opt {
-                array.push(&IdentityPublicKeyWasm::from(key).into());
-            }
-        }
-
-        Ok(array)
+        Ok(identity_keys_array(keys))
     }
 
     #[wasm_bindgen(js_name = "getIdentityNonce")]
@@ -821,56 +878,13 @@ impl WasmSdk {
         &self,
         query: IdentityKeysQueryJs,
     ) -> Result<ProofMetadataResponseWasm, WasmSdkError> {
-        let IdentityKeysQueryParsed {
-            identity_id,
-            request,
-            limit,
-            offset,
-        } = parse_identity_keys_query(query)?;
-
-        let (keys_result, metadata, proof) = match request {
-            IdentityKeysRequestInput::All => {
-                IdentityPublicKey::fetch_many_with_metadata_and_proof(
-                    self.as_ref(),
-                    identity_id,
-                    None,
-                )
-                .await?
-            }
-            IdentityKeysRequestInput::Specific { specific_key_ids } => {
-                use dash_sdk::platform::FetchMany;
-
-                if specific_key_ids.is_empty() {
-                    return Err(WasmSdkError::invalid_argument(
-                        "specificKeyIds must contain at least one entry",
-                    ));
-                }
-
-                let query = IdentityKeysQuery::new(identity_id, specific_key_ids)
-                    .with_limit(limit.unwrap_or(100))
-                    .with_offset(offset.unwrap_or(0));
-
-                IdentityPublicKey::fetch_many_with_metadata_and_proof(self.as_ref(), query, None)
-                    .await?
-            }
-            IdentityKeysRequestInput::Search { purpose_map } => {
-                let query =
-                    build_search_identity_keys_request(identity_id, purpose_map, limit, offset);
-
-                IdentityPublicKey::fetch_many_with_metadata_and_proof(self.as_ref(), query, None)
-                    .await?
-            }
-        };
-
-        let keys_array = Array::new();
-        for (_key_id, key_opt) in keys_result {
-            if let Some(key) = key_opt {
-                keys_array.push(&IdentityPublicKeyWasm::from(key).into());
-            }
-        }
+        let query = parse_identity_keys_query(query)?;
+        let (keys, metadata, proof) = read_identity_keys(self.as_ref(), query).await?;
 
         Ok(ProofMetadataResponseWasm::from_sdk_parts(
-            keys_array, metadata, proof,
+            identity_keys_array(keys),
+            metadata,
+            proof,
         ))
     }
 
@@ -1246,53 +1260,194 @@ fn identity_keys_remaining_budgets_to_map(
     map
 }
 
-#[cfg(test)]
-mod identity_keys_search_request_tests {
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod identity_keys_tests {
     use super::*;
-    use dash_sdk::platform::proto::{
-        get_identity_keys_request::Version, key_request_type::Request,
-        security_level_map::KeyKindRequestType,
-    };
+    use crate::error::WasmSdkErrorKind;
+    use dapi_grpc::tonic::Status;
+    use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dash_sdk::dpp::platform_value::{self, Value};
+    use dash_sdk::SdkBuilder;
+
+    const IDENTITY_ID: [u8; 32] = [7; 32];
+
+    fn stored_key(id: KeyID, purpose: Purpose, security_level: SecurityLevel) -> IdentityPublicKey {
+        IdentityPublicKeyV0 {
+            id,
+            purpose,
+            security_level,
+            ..Default::default()
+        }
+        .into()
+    }
+
+    /// Seven keys: two MASTER, two HIGH and one CRITICAL for AUTHENTICATION, two for TRANSFER.
+    fn stored_keys() -> IdentityPublicKeys {
+        [
+            stored_key(0, Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+            stored_key(1, Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+            stored_key(2, Purpose::TRANSFER, SecurityLevel::CRITICAL),
+            stored_key(3, Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+            stored_key(4, Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+            stored_key(5, Purpose::TRANSFER, SecurityLevel::CRITICAL),
+            stored_key(200, Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+        ]
+        .into_iter()
+        .map(|key| (key.id(), Some(key)))
+        .collect()
+    }
+
+    /// The query as it reaches the binding: the keys of an object are text.
+    fn parse(
+        request: Value,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> Result<IdentityKeysQueryParsed, WasmSdkError> {
+        let mut query = vec![
+            ("identityId", Value::Identifier(IDENTITY_ID)),
+            ("request", request),
+        ];
+        query.extend(limit.map(|limit| ("limit", Value::U32(limit))));
+        query.extend(offset.map(|offset| ("offset", Value::U32(offset))));
+        platform_value::from_value::<IdentityKeysQueryInput>(object(query))
+            .expect("the documented query deserializes")
+            .try_into()
+    }
+
+    fn object(entries: Vec<(&str, Value)>) -> Value {
+        Value::Map(
+            entries
+                .into_iter()
+                .map(|(key, value)| (Value::Text(key.to_string()), value))
+                .collect(),
+        )
+    }
+
+    fn text(value: &str) -> Value {
+        Value::Text(value.to_string())
+    }
+
+    fn all() -> Value {
+        object(vec![("type", text("all"))])
+    }
+
+    fn search(purpose: &str, levels: Vec<(&str, &str)>) -> Value {
+        let levels = levels
+            .into_iter()
+            .map(|(level, kind)| (level, text(kind)))
+            .collect();
+        object(vec![
+            ("type", text("search")),
+            ("purposeMap", object(vec![(purpose, object(levels))])),
+        ])
+    }
+
+    async fn returned_ids(request: Value, limit: Option<u32>, offset: Option<u32>) -> Vec<KeyID> {
+        let mut sdk = SdkBuilder::new_mock().build().expect("a mock SDK");
+        sdk.mock()
+            .expect_fetch_many::<KeyID, IdentityPublicKey, _, IdentityPublicKeys>(
+                Identifier::new(IDENTITY_ID),
+                Some(stored_keys()),
+            )
+            .await
+            .expect("the answer is registered");
+        let query = parse(request, limit, offset).expect("a valid query");
+        let (keys, _, _) = read_identity_keys(&sdk, query).await.expect("the keys");
+        keys.iter().map(|key| key.id()).collect()
+    }
+
+    #[tokio::test]
+    async fn should_return_every_key_when_no_limit_is_given() {
+        assert_eq!(returned_ids(all(), Some(0), Some(0)).await.len(), 7);
+        assert_eq!(
+            returned_ids(all(), None, None).await,
+            [0, 1, 2, 3, 4, 5, 200]
+        );
+    }
+
+    #[tokio::test]
+    async fn should_apply_limit_and_offset_to_all_keys() {
+        assert_eq!(returned_ids(all(), Some(1), Some(1)).await, [1]);
+        assert_eq!(returned_ids(all(), Some(2), None).await, [0, 1]);
+        assert_eq!(returned_ids(all(), None, Some(5)).await, [5, 200]);
+        assert_eq!(returned_ids(all(), Some(3), Some(6)).await, [200]);
+        assert!(returned_ids(all(), Some(3), Some(7)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn should_apply_limit_and_offset_to_specific_keys() {
+        let mut sdk = SdkBuilder::new_mock().build().expect("a mock SDK");
+        let asked: IdentityPublicKeys = stored_keys().into_iter().take(3).collect();
+        sdk.mock()
+            .expect_fetch_many::<KeyID, IdentityPublicKey, _, IdentityPublicKeys>(
+                IdentityKeysQuery::new(Identifier::new(IDENTITY_ID), vec![0, 1, 2]),
+                Some(asked),
+            )
+            .await
+            .expect("the answer is registered");
+        let ids = Value::Array(vec![Value::U32(0), Value::U32(1), Value::U32(2)]);
+        let request = object(vec![("type", text("specific")), ("specificKeyIds", ids)]);
+        let query = parse(request, Some(1), Some(1)).expect("a valid query");
+
+        let (keys, _, _) = read_identity_keys(&sdk, query).await.expect("the keys");
+
+        assert_eq!(keys.iter().map(|key| key.id()).collect::<Vec<_>>(), [1]);
+    }
+
+    #[tokio::test]
+    async fn should_search_keys_by_purpose_and_security_level() {
+        let current_master = search("0", vec![("0", "current")]);
+        assert_eq!(returned_ids(current_master, None, None).await, [3]);
+
+        let all_master = search("0", vec![("0", "all")]);
+        assert_eq!(returned_ids(all_master, None, None).await, [0, 3]);
+
+        let mixed = search("0", vec![("0", "all"), ("2", "current")]);
+        assert_eq!(returned_ids(mixed, None, None).await, [0, 3, 200]);
+
+        let transfer = search("3", vec![("1", "current")]);
+        assert_eq!(returned_ids(transfer, None, None).await, [5]);
+
+        let none = search("0", vec![("3", "all")]);
+        assert!(returned_ids(none, None, None).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn should_apply_limit_and_offset_after_the_search() {
+        let all_master = search("0", vec![("0", "all")]);
+        assert_eq!(returned_ids(all_master, Some(1), Some(1)).await, [3]);
+    }
 
     #[test]
-    fn search_requests_require_proofs_and_preserve_the_selector() {
-        let identity_id = Identifier::new([1; 32]);
-        let mut levels = BTreeMap::new();
-        levels.insert(2, IdentityKeysSearchKind::Current);
-        levels.insert(3, IdentityKeysSearchKind::All);
-        let mut purposes = BTreeMap::new();
-        purposes.insert(1, levels);
+    fn should_refuse_an_unknown_purpose_or_security_level() {
+        for request in [
+            search("7", vec![("0", "all")]),
+            search("256", vec![("0", "all")]),
+            search("0", vec![("4", "all")]),
+            search("AUTHENTICATION", vec![("0", "all")]),
+        ] {
+            let error = parse(request, None, None).err().expect("a refusal");
+            assert_eq!(error.kind(), WasmSdkErrorKind::InvalidArgument);
+        }
+    }
 
-        let request = build_search_identity_keys_request(identity_id, purposes, Some(42), Some(7));
-
-        let Version::V0(request) = request.version.expect("request version") else {
-            panic!("a search for keys is sent as a V0 request");
+    #[test]
+    fn should_tell_an_unknown_identity_from_another_failure() {
+        let error_of = |status: Status| {
+            unproved_identity_error(ExecutionError {
+                possibly_accepted: false,
+                inner: DapiClientError::Transport(TransportError::Grpc(status)),
+                retries: 0,
+                address: None,
+            })
         };
-        assert!(request.prove);
-        assert_eq!(request.identity_id, identity_id.to_vec());
-        assert_eq!(request.limit, Some(42));
-        assert_eq!(request.offset, Some(7));
 
-        let Request::SearchKey(search) = request
-            .request_type
-            .expect("request type")
-            .request
-            .expect("search request")
-        else {
-            panic!("expected search key request");
-        };
-        let levels = &search
-            .purpose_map
-            .get(&1)
-            .expect("purpose")
-            .security_level_map;
-        assert_eq!(
-            levels.get(&2),
-            Some(&(KeyKindRequestType::CurrentKeyOfKindRequest as i32))
-        );
-        assert_eq!(
-            levels.get(&3),
-            Some(&(KeyKindRequestType::AllKeysOfKindRequest as i32))
-        );
+        let unknown = error_of(Status::not_found("identity 5mjGWa9 not found"));
+        assert_eq!(unknown.kind(), WasmSdkErrorKind::NotFound);
+        assert_eq!(unknown.message(), "Identity not found");
+
+        let unavailable = error_of(Status::unavailable("temporary"));
+        assert_eq!(unavailable.kind(), WasmSdkErrorKind::Generic);
+        assert!(unavailable.message().contains("temporary"));
     }
 }
