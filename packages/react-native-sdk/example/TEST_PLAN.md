@@ -679,7 +679,7 @@ Rows here use the Kotlin plan's IDs. A Swift plan row with another ID, or with n
 | `ID-13` | Kotlin | Retired there. The Swift row of that ID is carried by `ID-05`. |
 | `ID-15` | Kotlin, Swift | The same identity restored into two wallets cannot be set up: one manager per network, and the same phrase gives the same wallet id. |
 | `VOTE-07` | Kotlin, Swift | Retired in both. |
-| `VOTE-21` | Kotlin | The app has no voter picker and records no key check on a stored row. The check on demand is `RNVOTE-04`. |
+| `VOTE-21` | Kotlin | The app has no voter picker. Stored-key votes check and record the key when Rust requires it. The check on demand is `RNVOTE-04`. |
 | `DC-11` | Swift | A retired umbrella row; its parts `DC-11a` to `DC-11d` are carried. |
 | `DOC-08`, `DOC-09` | Kotlin, Swift | Retired in both. |
 | `DOC-20`, `DOC-21` | Kotlin | Its batch screen composes token transfers only. The batch of document and token items, the Swift rows of these IDs, is `RNTOK-12` and `RNTOK-13` here. |

@@ -2176,7 +2176,7 @@ extension SDK {
     /// voting key from `votingAddress` (id 0, `VOTING`, `ECDSA_HASH160`) and
     /// asks `signer` to sign with it, so the signer is asked for the 20-byte
     /// voting address with key type `ECDSA_HASH160`. Use
-    /// ``KeychainSigner/withStoredMasternodeVotingKey(identityId:isolation:perform:)``
+    /// ``KeychainSigner/withStoredMasternodeVotingKey(identityId:proTxHash:sdk:isolation:perform:)``
     /// to make a loaded masternode identity's stored voting key signable for
     /// the call.
     ///

@@ -324,7 +324,7 @@ extension SDK {
     /// ``castDecisionProposalVote(proposalId:choice:proTxHash:votingPrivateKey:)``,
     /// but no key bytes cross the FFI: the Rust side builds the masternode's
     /// voting key from `votingAddress` and asks `signer` to sign with it. Use
-    /// ``KeychainSigner/withStoredMasternodeVotingKey(identityId:isolation:perform:)``
+    /// ``KeychainSigner/withStoredMasternodeVotingKey(identityId:proTxHash:sdk:isolation:perform:)``
     /// to make a loaded masternode identity's stored voting key signable for
     /// the call.
     ///

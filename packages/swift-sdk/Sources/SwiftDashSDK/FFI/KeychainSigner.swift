@@ -1841,9 +1841,28 @@ extension KeychainSigner {
         guard prepared.0 == data,
               let current = PersistentIdentity.fetch(in: writer, identityId: identityId),
               current.network == network, current.votingPrivateKeyIdentifier == identifier,
-              current.masternodeProTxHash == hash, current.recordedVotingKey == recorded else { throw changed }
+              current.masternodeProTxHash == hash else { throw changed }
+        let latest = current.recordedVotingKey
+        if latest != recorded {
+            let latestUse = MasternodeRecordedVotingKeyUse(recorded: latest, storedVotingAddress: address)
+            guard latestUse.canVote else { throw refused }
+            if !latestUse.checkBeforeUse {
+                // Keep the concurrent verdict. Our own answer can still veto this vote.
+                if let answer {
+                    let own = MasternodeRecordedVotingKey(check: answer, votingAddress: address)
+                    guard MasternodeRecordedVotingKeyUse(recorded: own, storedVotingAddress: address).canVote else {
+                        throw refused
+                    }
+                }
+                return prepared
+            }
+            // A previously cleared key can require a check after the signing key read.
+            guard answer != nil else {
+                throw Error.invalidVotingKey(message: "The voting key now needs a Platform check. Try voting again.")
+            }
+        }
         if let answer {
-            let outcome = answer.outcome(votingAddress: address, slot: .sameKey(recorded: recorded))
+            let outcome = answer.outcome(votingAddress: address, slot: .sameKey(recorded: latest))
             if let record = outcome.record {
                 current.recordedVotingKey = record
                 do {

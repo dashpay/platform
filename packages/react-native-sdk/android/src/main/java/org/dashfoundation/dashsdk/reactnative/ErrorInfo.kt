@@ -69,6 +69,8 @@ internal data class ErrorInfo(
          *   [KeystoreDeviceLockedException]) and
          *   [KeySecurityPolicyUnavailableException]: `keystore`, not
          *   retryable;
+         * - a [MasternodeVotingKeyRefusedException] before signing a stored-key
+         *   vote also maps to `keystore` with retry disabled.
          * - a [WalletCreateRollbackException] (`createWallet` failed and so
          *   did its rollback): the fields of the failure it wraps, with its
          *   own message, which says what was left behind;

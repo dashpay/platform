@@ -34,24 +34,36 @@ internal suspend fun <T> withCheckedVotingKey(
         currentCoroutineContext().ensureActive()
         // Guard the record write in the same transaction. A load or another
         // vote may have recorded a newer refusal while Platform was queried.
-        val saved = try {
+        val canVote = try {
             database.withTransaction {
                 val current = dao.getByIdentityId(identityId)
-                if (current == null || !hash.contentEquals(current.masternodeProTxHash) ||
-                    current.votingKeyCheckRevision != row.votingKeyCheckRevision ||
-                    current.recordedVotingKey != row.recordedVotingKey
+                if (current == null || current.networkRaw != networkRaw ||
+                    current.votingPrivateKeyIdentifier != identifier ||
+                    !hash.contentEquals(current.masternodeProTxHash)
                 ) return@withTransaction null
-                MasternodeVotingKeyRecords.recordWithRevision(database, identityId, networkRaw, identifier, answer, rules)
+                if (current.votingKeyCheckRevision != row.votingKeyCheckRevision ||
+                    current.recordedVotingKey != row.recordedVotingKey
+                ) {
+                    val latest = rules.use(current.recordedVotingKey, address)
+                    if (!latest.canVote) return@withTransaction false
+                    if (!latest.checkBeforeUse) {
+                        // Keep the concurrent verdict. Our own answer can still veto this vote.
+                        return@withTransaction rules.use(MasternodeRecordedVotingKey(answer, address), address).canVote
+                    }
+                }
+                val saved = MasternodeVotingKeyRecords.recordWithRevision(
+                    database, identityId, networkRaw, identifier, answer, rules,
+                ) ?: return@withTransaction null
+                if (saved.outcome.record != null && saved.record != saved.outcome.record) {
+                    throw MasternodeVotingKeyRefusedException(SAVE_FAILED)
+                }
+                rules.use(saved.record, address).canVote
             }
         } catch (e: SQLException) {
             throw MasternodeVotingKeyRefusedException(SAVE_FAILED, e)
         } ?: throw MasternodeVotingKeyRefusedException("The masternode or its voting key changed. Load it again.")
-        if (saved.outcome.record != null && saved.record != saved.outcome.record) {
-            throw MasternodeVotingKeyRefusedException(SAVE_FAILED)
-        }
-        // A refusal must commit before it is raised. An inconclusive answer
-        // can request another check on the next use, never a loop here.
-        if (!rules.use(saved.record, address).canVote) refuseVotingKey()
+        // Commit any recorded refusal before raising it.
+        if (!canVote) refuseVotingKey()
     }
     currentCoroutineContext().ensureActive()
     return sign(hash, address)

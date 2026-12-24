@@ -18,7 +18,7 @@ final class StoredMasternodeVoteTests: XCTestCase {
         answer: MasternodeVotingKeyCheck? = nil,
         replace: Bool = false,
         mismatchedHash: Bool = false,
-        concurrentRefusal: Bool = false,
+        duringCheck: MasternodeVotingKeyCheck? = nil,
         expectedChecks: Int,
         expectedVotes: Int,
         saved: MasternodeVotingKeyCheck?
@@ -47,8 +47,8 @@ final class StoredMasternodeVoteTests: XCTestCase {
                     if replace {
                         XCTAssertNotNil(keychain.storeSpecialKey(Data(repeating: 9, count: 32), identityId: id, keyType: .voting))
                     }
-                    if concurrentRefusal {
-                        row.recordedVotingKey = .init(check: .invalid(message: "newer"), votingAddress: address)
+                    if let duringCheck {
+                        row.recordedVotingKey = .init(check: duringCheck, votingAddress: address)
                         try container.mainContext.save()
                     }
                     guard let answer else { throw SDKError.internalError("check failed") }
@@ -64,6 +64,9 @@ final class StoredMasternodeVoteTests: XCTestCase {
             XCTAssertEqual(expectedVotes, 1)
         } catch KeychainSigner.Error.invalidVotingKey(let message) {
             XCTAssertFalse(message.isEmpty)
+            if duringCheck != nil {
+                XCTAssertTrue(message.contains("cannot vote"), message)
+            }
             XCTAssertEqual(expectedVotes, 0)
         } catch SDKError.internalError(let message) {
             XCTAssertEqual(message, "check failed")
@@ -109,8 +112,25 @@ final class StoredMasternodeVoteTests: XCTestCase {
         try await exercise(answer: .valid, replace: true, expectedChecks: 1, expectedVotes: 0, saved: nil)
     }
 
+    func testShouldSignAfterConcurrentValidation() async throws {
+        try await exercise(answer: .valid, duringCheck: .valid,
+                           expectedChecks: 1, expectedVotes: 1, saved: .valid)
+    }
+
+    func testShouldSignAfterConcurrentUndeterminedCheck() async throws {
+        let answer = MasternodeVotingKeyCheck.undetermined(message: "second timeout")
+        try await exercise(recorded: .undetermined(message: "offline"), answer: answer,
+                           duringCheck: .undetermined(message: "first timeout"),
+                           expectedChecks: 1, expectedVotes: 1, saved: answer)
+    }
+
+    func testShouldRefuseOwnInvalidAnswerWithoutReplacingConcurrentValidation() async throws {
+        try await exercise(answer: .invalid(message: "rotated"), duringCheck: .valid,
+                           expectedChecks: 1, expectedVotes: 0, saved: .valid)
+    }
+
     func testShouldKeepConcurrentRefusal() async throws {
-        try await exercise(answer: .valid, concurrentRefusal: true,
+        try await exercise(answer: .valid, duringCheck: .invalid(message: "newer"),
                            expectedChecks: 1, expectedVotes: 0, saved: .invalid(message: "newer"))
     }
 

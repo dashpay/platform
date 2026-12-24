@@ -30,7 +30,6 @@ class ErrorInfoTest {
         )
     }
 
-
     /**
      * A wallet code crosses as Rust numbers it, with Rust's delivery class
      * and retry, and the SDK's text for people (which for code 18 adds its
