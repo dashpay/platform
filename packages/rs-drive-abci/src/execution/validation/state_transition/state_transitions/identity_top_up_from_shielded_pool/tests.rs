@@ -391,11 +391,11 @@ mod tests {
         let platform_state = platform.state.load();
         let (fee_results, _) =
             process_state_transitions(&platform, &[st], BlockInfo::default(), &platform_state);
-        let fee = top_up_fee(num_actions);
+        let fee = top_up_fee(num_actions) + fee_results[0].archive_fee;
         assert_eq!(
             fee_results[0].total_base_fee(),
             fee,
-            "the flat pool-paid fee must be booked exactly"
+            "the flat and archive fees must be booked exactly"
         );
 
         let credits_after = platform
@@ -493,13 +493,21 @@ mod tests {
         );
 
         let result = outcome.into_result();
-        let StateTransitionProofResult::VerifiedIdentityWithShieldedNullifiers(proven, statuses) =
-            result
+        // A node at this version proves the balance and the revision a top-up changes, and
+        // none of the identity's keys
+        let StateTransitionProofResult::VerifiedPartialIdentityWithShieldedNullifiers(
+            proven,
+            statuses,
+        ) = result
         else {
-            panic!("expected VerifiedIdentityWithShieldedNullifiers, got {result:?}");
+            panic!("expected VerifiedPartialIdentityWithShieldedNullifiers, got {result:?}");
         };
-        assert_eq!(proven.id(), identity.id());
-        assert_eq!(proven.balance(), identity_balance(&platform, identity.id()));
+        assert!(proven.loaded_public_keys.is_empty());
+        assert_eq!(proven.id, identity.id());
+        assert_eq!(
+            proven.balance,
+            Some(identity_balance(&platform, identity.id()))
+        );
         assert_eq!(
             statuses
                 .iter()
@@ -589,7 +597,9 @@ mod tests {
             .expect("commit");
         assert_eq!(
             identity_balance(&platform, winner.id()),
-            initial_balance + GROSS_AMOUNT - top_up_fee(num_actions)
+            initial_balance + GROSS_AMOUNT
+                - top_up_fee(num_actions)
+                - processing_result.aggregated_fees().archive_fee
         );
         assert_eq!(identity_balance(&platform, loser.id()), initial_balance);
 
@@ -614,15 +624,20 @@ mod tests {
             "a proof that cannot tell competing spends apart must not claim execution, got {outcome:?}"
         );
         let result = outcome.into_result();
-        let StateTransitionProofResult::VerifiedIdentityWithShieldedNullifiers(proven, statuses) =
-            result
+        // A node at this version proves the balance and the revision a top-up changes, and
+        // none of the identity's keys
+        let StateTransitionProofResult::VerifiedPartialIdentityWithShieldedNullifiers(
+            proven,
+            statuses,
+        ) = result
         else {
-            panic!("expected VerifiedIdentityWithShieldedNullifiers, got {result:?}");
+            panic!("expected VerifiedPartialIdentityWithShieldedNullifiers, got {result:?}");
         };
-        assert_eq!(proven.id(), loser.id());
+        assert!(proven.loaded_public_keys.is_empty());
+        assert_eq!(proven.id, loser.id());
         assert_eq!(
-            proven.balance(),
-            initial_balance,
+            proven.balance,
+            Some(initial_balance),
             "the snapshot shows the losing identity was never credited"
         );
         assert!(

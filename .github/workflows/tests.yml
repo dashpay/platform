@@ -1,5 +1,8 @@
 name: Tests
 
+# Three tiers: a pull request, a push to a development branch, and the nightly
+# schedule (or a manual run). .github/scripts/ci-tier.py says what each starts,
+# and book/src/contributing/ci-tiers.md why.
 on:
   workflow_dispatch:
     inputs:
@@ -22,9 +25,23 @@ on:
   schedule:
     - cron: "0 23 * * *"
 
+# What a job gets unless its call below asks for more. The CI images on GHCR
+# belong to this repository, so no job may write packages except the one that
+# builds them.
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+  statuses: read
+  packages: read
+
+# A new commit cancels a pull request's run. After a merge the run in progress
+# finishes instead, and only the newest of the pushes waiting behind it follows:
+# cancelling left 63% of the push runs without a result. The nightly run has a
+# group of its own, or a push would cancel it.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' && github.event_name != 'schedule' }}
 
 jobs:
   check-secrets:
@@ -36,19 +53,21 @@ jobs:
           && startsWith(github.head_ref, 'codex/freeze-swift-schema-v')) }}
     runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     outputs:
-      has_ecr: ${{ steps.check.outputs.has_ecr }}
+      can_build_images: ${{ steps.check.outputs.can_build_images }}
     steps:
-      - name: Check if ECR credentials are available
+      # The image builds need the build cache credentials, and they push to
+      # GHCR with the run's GITHUB_TOKEN. A run that gets no secrets (a pull
+      # request from a fork) gets a read-only token too, so it can do neither.
+      - name: Check if Docker images can be built and pushed
         id: check
         env:
-          HAS_AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID != '' }}
-          HAS_AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID != '' }}
+          HAS_CACHE_KEY_ID: ${{ secrets.CACHE_KEY_ID != '' }}
         run: |
-          if [[ "$HAS_AWS_ACCESS_KEY_ID" == "true" && "$HAS_AWS_ACCOUNT_ID" == "true" ]]; then
-            echo "has_ecr=true" >> "$GITHUB_OUTPUT"
+          if [[ "$HAS_CACHE_KEY_ID" == "true" ]]; then
+            echo "can_build_images=true" >> "$GITHUB_OUTPUT"
           else
-            echo "has_ecr=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::ECR credentials not available — Docker image builds and dependent tests will be skipped (expected for fork PRs)"
+            echo "can_build_images=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Repository secrets not available — Docker image builds and dependent tests will be skipped (expected for fork PRs)"
           fi
 
   changes:
@@ -62,26 +81,32 @@ jobs:
     # not queue for a GitHub-hosted slot, which every repository in the
     # organization shares. It runs the PR's own scripts, so fork PRs outside
     # the trusted-fork policy stay on a GitHub-hosted runner. The light image
-    # provides PyYAML (Swift runner policy check) and yq (dispatch override).
+    # provides PyYAML (Swift runner policy check).
     runs-on: >-
       ${{ (github.event_name != 'pull_request'
       || github.event.pull_request.head.repo.full_name == github.repository
       || github.event.pull_request.head.repo.owner.login == 'thepastaclaw')
       && vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     outputs:
+      base: ${{ steps.tier.outputs.base }}
       js-packages: ${{ steps.js-jobs.outputs.packages }}
+      js-build-filter: ${{ steps.js-jobs.outputs.build-filter }}
       js-lint: ${{ steps.js-jobs.outputs.lint }}
       js-test-jobs: ${{ steps.js-jobs.outputs.test-jobs }}
-      rs-packages: ${{ steps.override.outputs.rs-packages || steps.filter-rs.outputs.changes }}
-      rs-workflows-changed: ${{ steps.filter-rs-workflows.outputs.rs-workflows }}
-      arm64-image-changed: ${{ steps.filter-rs-workflows.outputs.arm64-image }}
-      runner-image-changed: ${{ steps.filter-rs-workflows.outputs.runner-image }}
+      js-dependencies: ${{ steps.plan.outputs.js-dependencies }}
+      rust: ${{ steps.plan.outputs.rust }}
+      rust-wasm: ${{ steps.plan.outputs.rust-wasm }}
+      rust-wasm-tests: ${{ steps.plan.outputs.rust-wasm-tests }}
+      arm64-image-changed: ${{ steps.filter-runner-images.outputs.arm64-image }}
+      runner-image-changed: ${{ steps.filter-runner-images.outputs.runner-image }}
       rs-scope: ${{ steps.rs-scope.outputs.scope }}
-      shielded-changed: ${{ steps.override.outputs.shielded-changed || steps.filter-shielded.outputs.shielded-changed }}
-      doctests-changed: ${{ steps.override.outputs.doctests-changed || steps.filter-doctests.outputs.doctests-changed }}
-      swift-sdk-changed: ${{ steps.override.outputs.swift-sdk-changed || steps.filter-swift-sdk.outputs.swift-sdk-changed }}
-      version-changed: ${{ steps.override.outputs.version-changed || steps.filter-version.outputs.version-changed }}
-      e2e-tests-changed: ${{ steps.override.outputs.e2e-tests-changed || steps.filter-e2e.outputs.e2e-tests-changed }}
+      doctests-changed: ${{ steps.filter-doctests.outputs.doctests-changed }}
+      swift-sdk-changed: ${{ steps.plan.outputs.swift-sdk-changed }}
+      swift-schema: ${{ steps.plan.outputs.swift-schema }}
+      release-scripts: ${{ steps.plan.outputs.release-scripts }}
+      test-suites: ${{ steps.plan.outputs.test-suites }}
+      dashmate-e2e: ${{ steps.plan.outputs.dashmate-e2e }}
+      functional: ${{ steps.plan.outputs.functional }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -96,100 +121,69 @@ jobs:
       - name: Verify self-hosted Swift runner policy
         run: python3 .github/scripts/check-swift-self-hosted-runner.py
 
-      - name: Verify candidate-image routing and manifest inputs
+      - name: Verify the candidate-image manifest inputs
+        run: python3 .github/scripts/runner-image.py env
+
+      # A change to either mobile SDK or to a Rust crate they name can leave the
+      # manifest out of date, so this runs here, for every change: it takes a
+      # second. The rendered summary is not committed; it is published in this
+      # job's summary instead. An invalid manifest still fails the step.
+      - name: Validate executable SDK parity manifest
         run: |
-          python3 .github/scripts/runner-image.py env
-          python3 -m unittest discover -s .github/scripts/tests -v
+          python3 scripts/check_sdk_parity_manifest.py --print-summary >> "$GITHUB_STEP_SUMMARY"
+          python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+
+      - name: Work out the tier, and what a push is compared with
+        id: tier
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/ci-tier.py base
+
+      # A pull request is compared with its base through the API, which ignores
+      # `base` here. The nightly run needs no filters: it starts everything.
+      - uses: dorny/paths-filter@v4
+        id: filter-tiers
+        if: ${{ steps.tier.outputs.tier != 'daily' }}
+        with:
+          base: ${{ steps.tier.outputs.base }}
+          filters: .github/package-filters/ci-tiers.yml
 
       - uses: dorny/paths-filter@v4
         id: filter-js
-        if: ${{ github.event_name != 'workflow_dispatch' }}
+        if: ${{ steps.tier.outputs.tier == 'pr' }}
         with:
           filters: .github/package-filters/js-packages-no-workflows.yml
 
       - uses: dorny/paths-filter@v4
         id: filter-js-direct
-        if: ${{ github.event_name != 'workflow_dispatch' }}
+        if: ${{ steps.tier.outputs.tier == 'pr' }}
         with:
           filters: .github/package-filters/js-packages-direct.yml
 
-      # A pull request that changes how the JS jobs are planned or run tests
-      # and lints every package, so the change runs before it merges.
-      - uses: dorny/paths-filter@v4
-        id: filter-js-workflows
-        if: ${{ github.event_name != 'workflow_dispatch' }}
-        with:
-          filters: |
-            js-workflows:
-              - .github/workflows/tests-js-package.yml
-              - .github/scripts/js-packages.py
-              - .github/actions/nodejs/**
-
       - uses: dorny/paths-filter@v4
         id: filter-rs
-        if: ${{ github.event_name != 'workflow_dispatch' }}
+        if: ${{ steps.tier.outputs.tier != 'daily' }}
         with:
+          base: ${{ steps.tier.outputs.base }}
           filters: .github/package-filters/rs-packages-no-workflows.yml
 
       - uses: dorny/paths-filter@v4
-        id: filter-rs-workflows
+        id: filter-runner-images
         if: ${{ github.event_name != 'workflow_dispatch' }}
         with:
+          base: ${{ steps.tier.outputs.base }}
           filters: |
-            rs-workflows:
-              - .github/workflows/tests-rs-workspace.yml
-              - .github/workflows/tests-rs-wallet.yml
-              - .github/workflows/tests-rs-wasm.yml
-              - .github/workflows/tests.yml
-              - .github/scripts/check-wallet-closure.py
-              - .github/runner-requirements.json
-              - .github/runner-requirements.arm64.json
-              - .github/scripts/runner-image.py
-              - .github/actions/rust/**
             arm64-image:
               - .github/runner-requirements.arm64.json
             runner-image:
               - .github/runner-requirements.json
 
-      - uses: dorny/paths-filter@v4
-        id: filter-e2e
-        if: ${{ github.event_name != 'workflow_dispatch' }}
-        with:
-          filters: |
-            e2e-tests-changed:
-              - packages/platform-test-suite/**
-              - packages/dashmate/**
-              - packages/js-dapi-client/**
-              - packages/js-dash-sdk/**
-              - packages/wallet-lib/**
-              - packages/wasm-sdk/**
-              - packages/wasm-dpp2/**
-              - packages/scripts/build-wasm.sh
-              - packages/js-evo-sdk/**
-              - packages/dapi/.env.example
-              - packages/rs-drive-abci/.env.local
-              - .github/actions/aws_ecr_login/**
-              - .github/actions/docker/**
-              - .github/actions/local-network/**
-              - .github/actions/nodejs/**
-              - .github/actions/rust/**
-              - .github/actions/sccache/**
-              - .github/workflows/tests.yml
-              - .github/workflows/tests-build-js.yml
-              - .github/workflows/tests-build-image.yml
-              - .github/workflows/tests-test-suite.yml
-              - .github/workflows/tests-packges-functional.yml
-              - .github/workflows/tests-dashmate.yml
-              - scripts/setup_local_network.sh
-              - scripts/configure_test_suite.sh
-              - scripts/configure_dotenv.sh
-              - scripts/dashmate/volumes/**
-
       - name: Check for platform version change
         id: filter-version
-        if: ${{ github.event_name != 'workflow_dispatch' }}
+        if: ${{ steps.tier.outputs.tier == 'pr' }}
         run: |
-          BASE_SHA="${{ github.event.pull_request.base.sha || github.event.before || 'HEAD~1' }}"
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
           # Capture the diff first: inside a pipeline a git failure (such as a
           # file version the blobless checkout cannot fetch) would read as
           # "unchanged" and skip the version-gated jobs.
@@ -206,10 +200,11 @@ jobs:
 
       - name: Check for doctest changes
         id: filter-doctests
-        if: ${{ github.event_name != 'workflow_dispatch' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || steps.tier.outputs.base }}
         run: |
-          BASE_SHA="${{ github.event.pull_request.base.sha || github.event.before || 'HEAD~1' }}"
-          if ! DIFF=$(git diff "$BASE_SHA"...HEAD -- '*.rs' 2>/dev/null || git diff HEAD~1 -- '*.rs'); then
+          # No base to compare with (nightly, manual) reads as a failed diff.
+          if ! DIFF=$(git diff "${BASE_SHA:-none}"...HEAD -- '*.rs' 2>/dev/null); then
             echo "doctests-changed=true" >> "$GITHUB_OUTPUT"
             echo "Could not diff the Rust sources; running doctests"
             exit 0
@@ -237,14 +232,12 @@ jobs:
 
       - name: Determine Rust test scope (wallet-only fast path)
         id: rs-scope
-        if: ${{ github.event_name != 'workflow_dispatch' }}
         run: |
           # The fast path applies only to same-repo pull requests. Fork PRs
           # must take the full workspace path (both Rust workflows skip fork
           # PRs outright, since neither may run untrusted code on a persistent
-          # runner). Push and schedule runs have no reliable base SHA — scope
-          # computed from the last commit alone could silently downgrade the
-          # nightly / post-merge full runs.
+          # runner). The post-merge and nightly runs check the whole
+          # workspace, so they take it too.
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "scope=full" >> "$GITHUB_OUTPUT"
             echo "Not a pull request — using full Rust workspace tests"
@@ -296,188 +289,89 @@ jobs:
             echo "Non-wallet Rust changes present — using full Rust workspace tests"
           fi
 
-      # Decide whether the shielded test phase of tests-rs-workspace.yml must
-      # run. This is a HEURISTIC, not a dependency-closure proof: shielded
-      # tests exercise shared consensus code (drive batch ops, state
-      # transition processing), so a PR touching only shared code could in
-      # principle break them while being classified "unrelated" here. The
-      # safety net is that every non-PR run (push to a dev branch after merge,
-      # the nightly schedule, manual dispatch) always runs the shielded suite,
-      # so an escape is caught minutes after merge and bisects to one PR.
-      #
-      # A PR counts as shielded-relevant if any of:
-      #   - a changed file's path mentions shield/orchard/halo2 (all shielded
-      #     modules live in *shield* directories, but keyword-match the whole
-      #     path to be safe);
-      #   - the diff content of any .rs or .proto file mentions those keywords
-      #     (catches edits to shielded match arms, error variants, and test
-      #     names in shared files outside the shielded directories, and
-      #     shielded gRPC message changes that regenerate into dapi-grpc);
-      #   - anything that changes how the shielded suite is built or selected:
-      #     any Cargo.toml/Cargo.lock (feature unification, dep bumps),
-      #     rust-toolchain.toml, the rust setup action, or the Rust test
-      #     workflows themselves.
-      - name: Check for shielded-relevant changes
-        id: filter-shielded
-        if: ${{ github.event_name != 'workflow_dispatch' }}
-        run: |
-          # No pipefail: the detection pipelines end in `grep -q`, which exits
-          # on first match and SIGPIPEs the upstream git diff — with pipefail
-          # a *match* would read as pipeline failure and silently flip the
-          # answer to "unchanged".
-          set -eu
-
-          # Non-PR runs are the safety net: always run shielded tests (and
-          # refresh the shared shielded-coverage cache).
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo "shielded-changed=true" >> "$GITHUB_OUTPUT"
-            echo "Not a pull request — shielded tests always run"
-            exit 0
-          fi
-
-          # --no-renames: a shielded file moved elsewhere must still count as
-          # a shielded change on both sides of the move.
-          if ! CHANGED=$(git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}"...HEAD); then
-            echo "shielded-changed=true" >> "$GITHUB_OUTPUT"
-            echo "Could not diff against the PR base — assuming shielded changes"
-            exit 0
-          fi
-
-          # Keep in sync with the shielded-source content hash computed in
-          # tests-rs-workspace.yml ("Compute shielded source content hash").
-          SHIELD_RE='shield|orchard|halo2'
-
-          if echo "$CHANGED" | grep -qiE "$SHIELD_RE"; then
-            echo "shielded-changed=true" >> "$GITHUB_OUTPUT"
-            echo "Changed paths mention shielded modules — shielded tests will run"
-            exit 0
-          fi
-
-          if echo "$CHANGED" | grep -qE '(^|/)Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^\.github/runner-requirements(\.arm64)?\.json$|^\.github/scripts/runner-image\.py$|^\.github/actions/rust/|^\.github/workflows/tests\.yml$|^\.github/workflows/tests-rs-workspace\.yml$'; then
-            echo "shielded-changed=true" >> "$GITHUB_OUTPUT"
-            echo "Build configuration changed — shielded tests will run"
-            exit 0
-          fi
-
-          # Capture the diff first so a git failure here is distinguishable
-          # from "no keyword match" — inside the pipeline the final grep's
-          # non-match status would mask it and fail open to "unchanged".
-          CONTENT_DIFF=$(mktemp)
-          trap 'rm -f "$CONTENT_DIFF"' EXIT
-          if ! git diff --no-renames --unified=0 "${{ github.event.pull_request.base.sha }}"...HEAD -- '*.rs' '*.proto' > "$CONTENT_DIFF"; then
-            echo "shielded-changed=true" >> "$GITHUB_OUTPUT"
-            echo "Could not inspect changed file contents — assuming shielded changes"
-            exit 0
-          fi
-
-          # grep -v filters the +++/--- file headers so only real content
-          # lines are keyword-matched.
-          if grep -E '^[+-]' "$CONTENT_DIFF" | grep -vE '^(\+\+\+|---)' | grep -qiE "$SHIELD_RE"; then
-            echo "shielded-changed=true" >> "$GITHUB_OUTPUT"
-            echo "Changed Rust/proto lines mention shielded identifiers — shielded tests will run"
-            exit 0
-          fi
-
-          echo "shielded-changed=false" >> "$GITHUB_OUTPUT"
-          echo "No shielded-relevant changes — shielded tests can reuse cached coverage"
-
-      - name: Check for Swift SDK changes
-        id: filter-swift-sdk
-        if: ${{ github.event_name != 'workflow_dispatch' }}
-        uses: dorny/paths-filter@v4
-        with:
-          filters: |
-            swift-sdk-changed:
-              - .github/workflows/swift-sdk-build.yml
-              - .github/workflows/swift-sdk-freeze-release.yml
-              - .github/workflows/tests.yml
-              - packages/swift-sdk/**
-              - packages/app-connect-contract/**
-              - packages/moderation-charters-contract/**
-              - packages/decision-proposals-contract/**
-              - packages/token-market-contract/**
-              - packages/dapi-grpc/**
-              - packages/dashpay-contract/**
-              - packages/data-contracts/**
-              - packages/document-history-contract/**
-              - packages/dpns-contract/**
-              - packages/keyword-search-contract/**
-              - packages/masternode-reward-shares-contract/**
-              - packages/rs-context-provider/**
-              - packages/rs-core-proof/**
-              - packages/rs-dapi-client/**
-              - packages/rs-dash-async/**
-              - packages/rs-dash-platform-macros/**
-              - packages/rs-dpp/**
-              - packages/rs-dpp-json-convertible-derive/**
-              - packages/rs-drive/**
-              - packages/rs-drive-proof-verifier/**
-              - packages/rs-json-schema-compatibility-validator/**
-              - packages/rs-platform-encryption/**
-              - packages/rs-platform-serialization/**
-              - packages/rs-platform-serialization-derive/**
-              - packages/rs-platform-value/**
-              - packages/rs-platform-value-convertible/**
-              - packages/rs-platform-version/**
-              - packages/rs-platform-versioning/**
-              - packages/rs-platform-wallet/**
-              - packages/rs-platform-wallet-ffi/**
-              - packages/rs-platform-wallet-storage/**
-              - packages/rs-sdk/**
-              - packages/rs-sdk-ffi/**
-              - packages/rs-sdk-trusted-context-provider/**
-              - packages/rs-unified-sdk-ffi/**
-              - packages/simple-signer/**
-              - packages/token-history-contract/**
-              - packages/wallet-utils-contract/**
-              - packages/withdrawals-contract/**
+      - name: Plan the jobs of this tier
+        id: plan
+        env:
+          TIER: ${{ steps.tier.outputs.tier }}
+          BASE: ${{ steps.tier.outputs.base }}
+          CHANGED: ${{ steps.filter-tiers.outputs.changes }}
+          VERSION_CHANGED: ${{ steps.filter-version.outputs.version-changed }}
+          RUST_PACKAGES: ${{ steps.filter-rs.outputs.changes }}
+        run: python3 .github/scripts/ci-tier.py plan
 
       # Lints the directly changed packages in one job, and tests the changed
       # packages and their dependents in as few jobs as their needs allow.
-      # @dashevo/wasm-dpp is tested on the nightly schedule and on manual runs
-      # only; to test it on a specific PR, use the `Run workflow`
-      # (workflow_dispatch) button on the Actions tab, which runs every JS
-      # package.
       - name: Plan the JS lint and test jobs
         id: js-jobs
         env:
-          EVENT_NAME: ${{ github.event_name }}
+          TIER: ${{ steps.tier.outputs.tier }}
+          JS_CHANGED: ${{ steps.plan.outputs.js }}
           CHANGED: ${{ steps.filter-js.outputs.changes }}
           CHANGED_DIRECT: ${{ steps.filter-js-direct.outputs.changes }}
-          WORKFLOWS_CHANGED: ${{ steps.filter-js-workflows.outputs.js-workflows }}
+          EVERY: ${{ steps.plan.outputs.js-everything }}
         run: python3 .github/scripts/js-packages.py plan
 
-      - name: Override all outputs for workflow_dispatch
-        id: override
-        if: ${{ github.event_name == 'workflow_dispatch' }}
-        run: |
-          set -eo pipefail
-          # Extract top-level keys from filter YAML files to build JSON arrays
-          to_json() { yq -o=json '[keys | .[] ]' "$1" | tr -d '\n'; }
-          echo "rs-packages=$(to_json .github/package-filters/rs-packages-no-workflows.yml)" >> "$GITHUB_OUTPUT"
-          echo 'doctests-changed=true' >> "$GITHUB_OUTPUT"
-          echo 'shielded-changed=true' >> "$GITHUB_OUTPUT"
-          echo 'swift-sdk-changed=true' >> "$GITHUB_OUTPUT"
-          echo 'version-changed=true' >> "$GITHUB_OUTPUT"
-          echo 'e2e-tests-changed=true' >> "$GITHUB_OUTPUT"
+  release-scripts:
+    name: Release script tests
+    needs: changes
+    if: ${{ needs.changes.outputs.release-scripts == 'true' }}
+    # The same fork policy as `changes`: this runs the pull request's scripts.
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository
+      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw')
+      && vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test the Dashmate release scripts
+        run: python3 -m unittest discover -s .github/scripts/tests/release -v
+
+  # Apart from `changes`, because every Rust, JS and E2E job waits for that one.
+  # Same trigger and runner policy as that job.
+  ci-script-tests:
+    name: CI script tests
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+      || !github.event.pull_request.draft
+      || (github.event.pull_request.head.repo.full_name == github.repository
+          && startsWith(github.head_ref, 'codex/freeze-swift-schema-v')) }}
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository
+      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw')
+      && vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Test the CI scripts
+        run: python3 -m unittest discover -s .github/scripts/tests -v
 
   build-js:
     name: Build JS packages
     needs:
       - changes
-    if: ${{ needs.changes.outputs.js-packages != '[]' || needs.changes.outputs.version-changed == 'true' || needs.changes.outputs.e2e-tests-changed == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    if: ${{ needs.changes.outputs.js-packages != '[]' || needs.changes.outputs.test-suites != '[]' || needs.changes.outputs.dashmate-e2e != '[]' || needs.changes.outputs.functional == 'true' }}
     secrets: inherit
     uses: ./.github/workflows/tests-build-js.yml
+    with:
+      # The end-to-end suites use most packages, so they need them all built.
+      filter: ${{ needs.changes.outputs.test-suites == '[]' && needs.changes.outputs.functional != 'true' && needs.changes.outputs.js-build-filter || '' }}
 
   build-images:
     name: Build Docker images
     needs:
       - check-secrets
       - changes
-    # Build Docker images for platform E2E changes, version changes, nightly schedules, or manual dispatches
     if: >-
-      needs.check-secrets.outputs.has_ecr == 'true' &&
-      (needs.changes.outputs.version-changed == 'true' || needs.changes.outputs.e2e-tests-changed == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      needs.check-secrets.outputs.can_build_images == 'true' &&
+      (needs.changes.outputs.test-suites != '[]' || needs.changes.outputs.dashmate-e2e != '[]' || needs.changes.outputs.functional == 'true')
+    permissions:
+      contents: read
+      packages: write
     secrets: inherit
     strategy:
       fail-fast: false
@@ -505,22 +399,14 @@ jobs:
     name: Rust workspace tests
     needs:
       - changes
-    # The nightly schedule (and a manual dispatch) always runs this job: the
-    # nightly is the only run that collects code coverage, so it must not
-    # depend on the change filter.
-    if: >-
-      ${{ ((needs.changes.outputs.rs-packages != '[]' || needs.changes.outputs.rs-workflows-changed == 'true') && needs.changes.outputs.rs-scope != 'wallet')
-      || github.event_name == 'schedule'
-      || github.event_name == 'workflow_dispatch' }}
+    if: ${{ needs.changes.outputs.rust == 'true' && needs.changes.outputs.rs-scope != 'wallet' }}
     secrets: inherit
     uses: ./.github/workflows/tests-rs-workspace.yml
     with:
       doctests-changed: ${{ needs.changes.outputs.doctests-changed == 'true' }}
-      # Anything other than an explicit 'false' (including an empty output
-      # from a skipped detector step) fails safe into running the suite.
-      shielded-changed: ${{ needs.changes.outputs.shielded-changed != 'false' }}
-      # Same fail-safe: anything but an explicit 'false' keeps runner
-      # selection on a GitHub-hosted runner, where it may wait for a candidate.
+      base: ${{ needs.changes.outputs.base }}
+      # Fails safe: anything but an explicit 'false' keeps runner selection on
+      # a GitHub-hosted runner, where it may wait for a candidate.
       runner-image-changed: ${{ needs.changes.outputs.runner-image-changed != 'false' }}
       # Code coverage runs nightly only. PR and push runs execute the same
       # test phases without instrumentation and upload nothing to Codecov.
@@ -542,23 +428,19 @@ jobs:
       # ARM64 selection never waits for a candidate image.
       runner-image-changed: false
       doctests-changed: true
-      shielded-changed: true
       coverage: false
 
-  # The wasm32-only code of the browser SDK's quorum context providers. Runs
-  # alongside either Rust job above whenever a crate they build on changes.
+  # The wasm32-only code of the browser SDK's quorum context providers, and
+  # the wasm32 build of wasm-drive-verify. Runs alongside either Rust job above.
   rs-wasm-tests:
     name: Rust wasm32 tests
     needs:
       - changes
-    if: >-
-      ${{ contains(fromJson(needs.changes.outputs.rs-packages || '[]'), 'rs-sdk-trusted-context-provider')
-      || contains(fromJson(needs.changes.outputs.rs-packages || '[]'), 'wasm-sdk')
-      || needs.changes.outputs.rs-workflows-changed == 'true'
-      || github.event_name == 'schedule'
-      || github.event_name == 'workflow_dispatch' }}
+    if: ${{ needs.changes.outputs.rust-wasm == 'true' }}
     secrets: inherit
     uses: ./.github/workflows/tests-rs-wasm.yml
+    with:
+      check-only: ${{ needs.changes.outputs.rust-wasm-tests != 'true' }}
 
   # Fast path: only wallet crates changed, so run the scoped wallet suite
   # instead of the full workspace job above (the two are mutually exclusive
@@ -585,8 +467,10 @@ jobs:
     # blocks on a Rust job that actually ran and failed.
     # Untrusted fork PRs must not reach the self-hosted Swift runner — same
     # trusted-fork policy as the callee guard in swift-sdk-build.yml.
+    # `!cancelled()`, not `always()`: a job with `always()` starts even in a
+    # cancelled run, and the new commit's run waits for it to finish.
     if: >-
-      ${{ always()
+      ${{ !cancelled()
       && (github.event_name != 'pull_request'
           || github.event.pull_request.head.repo.full_name == github.repository
           || github.event.pull_request.head.repo.owner.login == 'thepastaclaw')
@@ -600,7 +484,7 @@ jobs:
   swift-sdk-frozen-schema:
     name: Swift SDK frozen schema check
     needs: changes
-    if: ${{ needs.changes.outputs.swift-sdk-changed == 'true' }}
+    if: ${{ needs.changes.outputs.swift-schema == 'true' }}
     runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
@@ -626,6 +510,9 @@ jobs:
       - changes
       - build-js
     if: ${{ needs.changes.outputs.js-lint != '[]' }}
+    permissions:
+      contents: read
+      id-token: write
     secrets: inherit
     uses: ./.github/workflows/tests-js-package.yml
     with:
@@ -638,6 +525,9 @@ jobs:
       - changes
       - build-js
     if: ${{ needs.changes.outputs.js-test-jobs != '[]' }}
+    permissions:
+      contents: read
+      id-token: write
     secrets: inherit
     strategy:
       fail-fast: false
@@ -650,7 +540,8 @@ jobs:
 
   js-deps-versions:
     name: JS dependency versions check
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || !github.event.pull_request.draft }}
+    needs: changes
+    if: ${{ needs.changes.outputs.js-dependencies == 'true' }}
     runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     steps:
       - name: Check out repo
@@ -678,27 +569,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Local network
-            test-pattern: test/e2e/localNetwork.spec.js
-            restore_local_network_data: true
-          - name: Testnet fullnode
-            test-pattern: test/e2e/testnetFullnode.spec.js
-            restore_local_network_data: false
-          - name: Testnet Evonode
-            test-pattern: test/e2e/testnetEvonode.spec.js
-            restore_local_network_data: false
+        include: ${{ fromJson(needs.changes.outputs.dashmate-e2e) }}
     uses: ./.github/workflows/tests-dashmate.yml
     with:
       name: ${{ matrix.name }}
       test-pattern: ${{ matrix.test-pattern }}
       restore_local_network_data: ${{ matrix.restore_local_network_data }}
     if: >-
-      always() &&
-      needs.check-secrets.outputs.has_ecr == 'true' &&
+      !cancelled() &&
+      needs.check-secrets.outputs.can_build_images == 'true' &&
       needs.build-js.result == 'success' &&
       needs.build-images.result == 'success' &&
-      (needs.changes.outputs.version-changed == 'true' || needs.changes.outputs.e2e-tests-changed == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      needs.changes.outputs.dashmate-e2e != '[]'
 
   test-suite:
     name: Test Suite
@@ -709,27 +591,15 @@ jobs:
       - check-secrets
     secrets: inherit
     if: >-
-      always() &&
-      needs.check-secrets.outputs.has_ecr == 'true' &&
+      !cancelled() &&
+      needs.check-secrets.outputs.can_build_images == 'true' &&
       needs.build-js.result == 'success' &&
       needs.build-images.result == 'success' &&
-      (needs.changes.outputs.version-changed == 'true' || needs.changes.outputs.e2e-tests-changed == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      needs.changes.outputs.test-suites != '[]'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Test Suite
-            command: test:suite
-            batch_index: 0
-            batch_total: 0
-          - name: Test Suite in browser (1)
-            command: test:browsers
-            batch_index: 0
-            batch_total: 2
-          - name: Test Suite in browser (2)
-            command: test:browsers
-            batch_index: 1
-            batch_total: 2
+        include: ${{ fromJson(needs.changes.outputs.test-suites) }}
     uses: ./.github/workflows/tests-test-suite.yml
     with:
       name: ${{ matrix.name }}
@@ -746,9 +616,38 @@ jobs:
       - check-secrets
     secrets: inherit
     if: >-
-      always() &&
-      needs.check-secrets.outputs.has_ecr == 'true' &&
+      !cancelled() &&
+      needs.check-secrets.outputs.can_build_images == 'true' &&
       needs.build-js.result == 'success' &&
       needs.build-images.result == 'success' &&
-      (needs.changes.outputs.version-changed == 'true' || needs.changes.outputs.e2e-tests-changed == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      needs.changes.outputs.functional == 'true'
     uses: ./.github/workflows/tests-packges-functional.yml
+
+  # Nobody is waiting for the nightly run, and it is the only one that starts
+  # most jobs after a merge.
+  report-nightly-failure:
+    name: Report a failed nightly run
+    needs:
+      - check-secrets
+      - changes
+      - ci-script-tests
+      - release-scripts
+      - build-js
+      - build-images
+      - rs-workspace-tests
+      - rs-arm64-image-tests
+      - rs-wallet-tests
+      - rs-wasm-tests
+      - swift-sdk-build
+      - swift-sdk-frozen-schema
+      - js-lint
+      - js-packages
+      - js-deps-versions
+      - dashmate-e2e-tests
+      - test-suite
+      - test-functional
+    if: ${{ failure() }}
+    secrets: inherit
+    uses: ./.github/workflows/report-nightly-failure.yml
+    with:
+      results: ${{ toJSON(needs) }}

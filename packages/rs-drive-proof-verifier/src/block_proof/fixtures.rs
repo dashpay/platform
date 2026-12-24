@@ -7,18 +7,18 @@
 //! Tenderdash's definition of it, so the verifier is checked against that definition and
 //! not against itself.
 
-use super::header::{header_hash, header_time_ms, state_id_hash};
+use super::header::{block_id_hash, header_hash, header_time_ms, state_id_hash};
 use super::merkle::{merkle_root, MerkleTree};
 use super::transaction::{result_leaf, transaction_hash};
 use crate::{ContextProvider, ContextProviderError};
 use dapi_grpc::platform::v0::get_blocks_response::get_blocks_response_v0::{Block, Transaction};
 use dapi_grpc::platform::v0::get_owner_transactions_in_block_response::get_owner_transactions_in_block_response_v0::OwnerTransaction;
 use dapi_grpc::platform::v0::get_owner_transactions_in_block_response::GetOwnerTransactionsInBlockResponseV0;
-use dapi_grpc::platform::v0::subscribe_to_state_transitions_response::subscribe_to_state_transitions_response_v0::{
+use dapi_grpc::platform::v0::subscribe_to_events_response::subscribe_to_events_response_v0::{
     Checkpoint, StateTransitionMatch,
 };
 use dapi_grpc::platform::v0::tenderdash_block_proof::{BlockId, Header};
-use dapi_grpc::platform::v0::{TenderdashBlockProof, TenderdashTransactionProof};
+use dapi_grpc::platform::v0::{Proof, TenderdashBlockProof, TenderdashTransactionProof};
 use dapi_grpc::Message;
 use dpp::bls::SecretKey;
 use dpp::data_contract::TokenConfiguration;
@@ -191,6 +191,27 @@ pub fn block_id_of(header: &Header) -> BlockId {
             .expect("a test header has a time a state id can carry")
             .to_vec(),
     }
+}
+
+/// The block ids an honest node's two state proofs around the block of `block` name: the
+/// proof of the state before the block first, then the proof of the state the block left.
+/// Each is otherwise empty: fill in what a test verifies of them.
+pub fn state_proofs_around(block: &TenderdashBlockProof) -> (Proof, Proof) {
+    let naming = |block_id: &BlockId| Proof {
+        block_id_hash: block_id_hash(block_id)
+            .expect("a test block id is hashed")
+            .to_vec(),
+        ..Default::default()
+    };
+    let previous = block
+        .header
+        .as_ref()
+        .and_then(|header| header.last_block_id.clone())
+        .unwrap_or_default();
+    (
+        naming(&previous),
+        naming(&block.block_id.clone().unwrap_or_default()),
+    )
 }
 
 /// The proof of the block of `header`, signed by the test quorum `quorum_hash`.

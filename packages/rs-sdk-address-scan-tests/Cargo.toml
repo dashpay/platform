@@ -1,0 +1,23 @@
+[package]
+name = "sdk-address-scan-tests"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+authors = ["Dash Core Group <dev@dash.org>"]
+license = "MIT"
+publish = false
+description = "Tests of the SDK's address tree scan against a real address tree built by Drive"
+
+[dev-dependencies]
+# The scan loop, its tracker and its query planner: what the tests run.
+dash-sdk = { path = "../rs-sdk" }
+# Drive with its server side: it builds the address tree and proves the trunk and branch
+# queries the scan asks for. The SDK itself depends on Drive's verifier only, which is why
+# these tests are not in the SDK's own crate.
+drive = { path = "../rs-drive" }
+rs-dapi-client = { path = "../rs-dapi-client" }
+tempfile = "3"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lib]
+doctest = false

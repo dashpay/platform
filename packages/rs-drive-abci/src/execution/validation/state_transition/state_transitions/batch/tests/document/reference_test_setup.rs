@@ -100,6 +100,26 @@ pub(super) fn assert_successful(result: &StateTransitionsProcessingResult, becau
     );
 }
 
+/// The transfer was refused because `recipient_id` is no identity; the processing fee paid
+/// for the refusal.
+pub(super) fn assert_recipient_does_not_exist(
+    result: &StateTransitionsProcessingResult,
+    recipient_id: Identifier,
+    because: &str,
+) -> Credits {
+    match result.execution_results().as_slice() {
+        [StateTransitionExecutionResult::PaidConsensusError {
+            error: ConsensusError::StateError(StateError::RecipientIdentityDoesNotExistError(error)),
+            actual_fees,
+            ..
+        }] => {
+            assert_eq!(error.recipient_id(), recipient_id, "{because}");
+            actual_fees.processing_fee
+        }
+        other => panic!("{because}: expected a paid refusal of the recipient, got {other:?}"),
+    }
+}
+
 /// Creates a document of `type_name` with exactly `properties` set and
 /// returns it with the processing result.
 #[allow(clippy::too_many_arguments)]

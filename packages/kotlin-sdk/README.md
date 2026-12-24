@@ -24,6 +24,136 @@ over `rs-sdk-ffi` and `platform-wallet-ffi`. There is no C
 glue and no generated headers on Android — the shim calls the FFI crates as
 ordinary Rust dependencies and exposes JNI symbols directly.
 
+## Atomic batches
+
+Use `org.dashfoundation.dashsdk.batch` to submit document and token items
+together on a network that allows multiple items. The example app opens
+**Batch Transactions** from **Tokens** for a wallet identity.
+
+```kotlin
+val items = BatchBuilder()
+    .add(BatchItem.DocumentCreate(contractId, "note", properties))
+    .add(BatchItem.TokenTransfer(tokenContractId, 0u, amount, recipientId))
+    .build()
+val outcome = manager.executeBatch(walletId, identityId, items)
+```
+
+Identifiers inside items are base58 strings. The wallet chooses one signing
+key for the entire batch.
+
+The signer needs a credit reserve even for sponsored items. Rust checks a
+floor locally and the node may require more at admission. A successful batch
+can leave the reserve untouched when a sponsor covers every item and the
+batch overhead, no item moves signer credits and there is no fee increase.
+An app can fund the reserve once at registration or by transferring credits.
+`BatchError.InsufficientBalance` reports the required and available amounts.
+The SDK never splits the batch.
+
+Read `outcome.items` in signing order and `outcome.batchEntries` as the final
+snapshot at `outcome.metadata.height`. Only the separate receipt proves
+execution (code zero) or a paid refusal (nonzero). A missing receipt leaves
+execution unproved. The refusal's index and explanation are unverified node hints.
+`outcome.stateBeforeBlock` is what the same keys held at the block before
+(`StateBeforeBlockVerification.Verified`, from protocol version 16), or
+`NotInResponse` when the node did not prove it, which is an ordinary result.
+
+**Do not re-sign the batch or any of its items while its outcome is unknown.**
+For a `BatchException`, inspect `error.intent?.state` even after a timeout or
+refusal. A `FailedAfterSigning` error can carry an already included attempt.
+If `underlying.delivery == PaymentDelivery.MAYBE_SENT`, or if any failure
+other than `BatchException` occurs during or after submission, the batch may
+already have been signed and sent. This also applies when the intent is null.
+
+After loading the wallet and attaching its durable store, call
+`manager.listPendingBatches(walletId, identityId)` to inspect unresolved
+records, oldest first. The example app lists them on **Batch Transactions**.
+Once submission has returned, **Resolve** checks the selected record by proof
+without signing or sending anything.
+
+```kotlin
+val updated = manager.resolvePendingBatch(walletId, identityId, selected.intentId)
+```
+
+Pass the hex `intentId` from the list. `Included` carries a verified receipt.
+`FirstNonceConsumed` means no attempt can still land, but does not establish
+which transition consumed the nonce. `Unresolved` keeps the reservation.
+On failure inspect `BatchException.mayStillExecute` and `underlying`. An
+unreadable report or missing recovery record cannot rule out execution.
+
+## Reading Core transaction history
+
+In a store shared by several wallets, one transaction can be outgoing for one
+wallet and incoming for another. Read amounts, directions and fees through
+`WalletTransaction`, which takes the wallet id. The shared values on
+`TransactionEntity` are internal.
+
+```kotlin
+database.transactionDao().observeWalletTransactions(walletId).collect { history ->
+    for (entry in history) {
+        println("${entry.record.context} ${entry.direction} ${entry.netAmount} ${entry.fee}")
+    }
+}
+```
+
+`observeWalletTransaction(walletId, txid)` reads one transaction and
+`getWalletTransactions(walletId, txids)` a list of any length; both leave out a
+transaction the wallet has no part in.
+
+`netAmount` and `direction` are null while Rust has not worked out this
+wallet's side: after an upgrade from a store without per-wallet accounting,
+until the next `loadPersistedWallets()`, or while a funding transaction is
+missing. Keep the transaction visible and show null as unavailable. A known
+zero is `0`. `fee` is also null for a payment the wallet received or did not
+fund alone.
+
+## Event subscriptions
+
+`Sdk.subscribeToEvents(filters, fromBlockHeight, config)` subscribes to
+committed state transitions that match any of up to 16 filters (protocol
+version 16). The Rust SDK decides the filter rules, the sources, reconnects,
+proofs and checkpoints; the Kotlin SDK carries them across. The example app
+opens **Live Events** from the Platform Queries list.
+
+```kotlin
+val subscription = sdk.subscribeToEvents(
+    filters = listOf(SubscriptionFilter.Documents(contractId, documentTypeName = "note")),
+    fromBlockHeight = savedResumeHeight, // null for a live start
+)
+subscription.events.collect { event ->
+    when (event) {
+        is SubscriptionEvent.StateTransition -> handle(event.parse())
+        is SubscriptionEvent.Checkpoint -> save(subscription.resumeHeight.value)
+        SubscriptionEvent.Interrupted -> pollInstead()
+        SubscriptionEvent.Resumed -> stopPolling()
+    }
+}
+```
+
+- `events` is cold and collected once. It pulls one event from Rust per
+  emission, so a slow collector slows the read. Opening and each read block a
+  thread of the subscription's own, never a shared dispatcher's.
+- `subscription.cancel()` (or `close()`) makes a blocked read return and the
+  flow complete normally. Cancelling the collecting coroutine cancels the read
+  too. The native handle is destroyed as the collection ends.
+- An SDK error ends the flow with that `DashSdkError`, its code kept in
+  `nativeResultCode`; the network refusing the request before protocol version
+  16 is one. Errors are terminal: subscribe again from the resume height.
+- `resumeHeight` is the height to subscribe from next time (the highest
+  checkpoint + 1). It is read after every event and once more as the
+  collection ends, after a cancel or an error too. Save it to continue after a
+  restart.
+- Delivery is at least once, a failed transition is never delivered, and
+  `matchedFilters` is the node's word, not proved.
+
+The wallet manager's own subscription, the state transition watch, wakes the
+platform address and DashPay sync loops on a match.
+`manager.setStreamPlatformAddresses(true)` adds the wallets' platform
+addresses to it (off on every new manager). That tells the nodes streamed from
+which addresses belong together, so the example app keeps it as an opt-in
+preference on the Sync tab and applies it to each manager it builds.
+`isStateTransitionWatchRunning()` and `isStateTransitionWatchStreaming()`
+report the watch.
+
 ## Prerequisites
 
 - JDK 17+
@@ -63,11 +193,16 @@ publishes. Rust decides everything; a screen shows what it returns.
 1. Parse the typed amount with `manager.parseShieldedTipAmount(text)`, which
    returns credits. Show the parsed amount in the confirmation, not the typed
    text.
-2. Call `manager.reviewShieldedTip(walletId, username)`. Show the recipient and
-   the change: `New` when no recipient was confirmed for the name from this
-   wallet before, `Unchanged`, or `Changed(previous)` when the name now pays
-   another identity or address. A recipient is confirmed when a send to it is
-   admitted, so none of these says a tip was paid.
+2. Call `manager.reviewShieldedTip(walletId, source, username)` with the
+   `source` the send will pay from. Show the recipient and the change: `New`
+   when this payer confirmed no recipient for the name before, `Unchanged`,
+   `Changed(previous)` when the name now pays another identity or address, or
+   `MaybePaid(recipient)` when an earlier tip from this payer to the name may
+   have been paid and the wallet can no longer tell (its saved transfer is
+   gone without its outcome being known): show that the earlier tip may have gone,
+   and send again only if the user confirms. A recipient is confirmed once a
+   tip to it executed; a tip proven unable to execute leaves the recipient on
+   file as it was.
    `unresolved` means an earlier payment to the recipient may still execute, so
    a send would be refused.
 3. Send with `manager.sendShieldedTip(walletId, source, username,
@@ -84,9 +219,9 @@ identity, with nothing sent; the user picks the recipient again. Leave it out
 when the user typed the name, and do not compare the ids on the host.
 
 The review and the send refuse a name that does not exist with
-`ShieldedTipNameNotFound` and a profile with no valid shielded address with
-`ShieldedTipNoShieldedAddress`; the send refuses a name that now resolves to
-another shielded address than the reviewed one with
+`ShieldedTipNameNotFound`, and an identity for which no valid shielded address
+is published with `ShieldedTipNoShieldedAddress`. The send refuses a name that
+now resolves to another identity or address than the reviewed one with
 `ShieldedTipRecipientChanged`, and the user reviews again. None sent anything.
 
 `DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed` means the tip may have
@@ -116,8 +251,7 @@ proves the identity's account in this session, `Unavailable(account)` while the
 account's ledger is not established (not known, which is not zero), and
 `Available(account, credits)`. The read is local and is given 100 ms as a
 whole. `ShieldedBalanceBusy` means it did not finish in that time (the wallet's
-state or its shielded store was held), or a shielded Clear was running: it is
-the only error that means keep the last state and read again later. Any other
+state or its shielded store was held): it is the only error that means keep the last state and read again later. Any other
 error is a failure to show.
 
 ## Identity-funded shield recovery

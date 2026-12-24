@@ -431,14 +431,21 @@ mod generated_from_token_tests {
         );
         let refused = fee_of(result);
         assert_eq!(refused.storage_fee, 11_556_000); // the identity's nonce for the contract
-        assert_eq!(refused.processing_fee, 530_500);
+                                                     // From protocol version 16 an identity signature also pays for hashing the
+                                                     // transition's signable bytes (+10_100 in fees).
+        assert_eq!(refused.processing_fee, 540_600);
 
         let transition = fixture
             .create_transition(OrderFixture::order_data(fixture.token_id, None), 7)
             .await;
         let created = fee_of(fixture.process(&transition));
         assert_eq!(created.storage_fee, 34_452_000);
-        assert_eq!(created.processing_fee, 1_357_120);
+        // The token's contract has no document type, so it holds no schema and is stored from
+        // protocol version 16 as its typed definitions alone (format version 3): one byte
+        // fewer to read than with the empty list of compiled document types beside them
+        // From protocol version 16 an identity signature also pays for hashing the
+        // transition's signable bytes (+10_100 in fees).
+        assert_eq!(created.processing_fee, 1_367_200);
 
         let stored = fixture.stored_orders().remove(0);
         let mut data = OrderFixture::order_data(fixture.token_id, None);
@@ -446,7 +453,8 @@ mod generated_from_token_tests {
         let transition = fixture.replace_transition(&stored, data).await;
         let kept = fee_of(fixture.process(&transition));
         assert_eq!(kept.storage_fee, 135_000);
-        assert_eq!(kept.processing_fee, 1_234_420);
+        // With the hash of the signable bytes, as the create (+10_100)
+        assert_eq!(kept.processing_fee, 1_244_520);
 
         let stored = fixture.stored_orders().remove(0);
         let transition = fixture
@@ -457,7 +465,10 @@ mod generated_from_token_tests {
             .await;
         let moved = fee_of(fixture.process(&transition));
         assert_eq!(moved.storage_fee, 25_218_000);
-        assert_eq!(moved.processing_fee, 1_893_080);
+        // As the create: the other token's contract is one byte fewer to read
+        // and with the hash of the signable bytes (+10_100)
+        // One storage refund recipient balance read (+10_000).
+        assert_eq!(moved.processing_fee, 1_913_160);
     }
 
     #[tokio::test]

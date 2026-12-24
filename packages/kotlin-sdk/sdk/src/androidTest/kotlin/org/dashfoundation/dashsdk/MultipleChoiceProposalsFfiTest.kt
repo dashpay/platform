@@ -134,11 +134,13 @@ class MultipleChoiceProposalsFfiTest {
         assertCode(1) {
             MultipleChoiceProposalsNative.castVote(
                 handle, proposalId, 1, null, ByteArray(31), ByteArray(32), 1,
+                false,
             )
         }
         assertCode(1) {
             MultipleChoiceProposalsNative.castVote(
                 handle, proposalId, 1, null, ByteArray(32), ByteArray(33), 1,
+                false,
             )
         }
     }
@@ -182,6 +184,7 @@ class MultipleChoiceProposalsFfiTest {
     private fun castVote(voteChoice: Int, choiceId: String?) {
         MultipleChoiceProposalsNative.castVote(
             handle, proposalId, voteChoice, choiceId, ByteArray(32) { 1 }, ByteArray(32), 1,
+            false,
         )
     }
 

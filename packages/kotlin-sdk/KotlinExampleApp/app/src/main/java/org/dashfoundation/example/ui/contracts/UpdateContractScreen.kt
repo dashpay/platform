@@ -59,6 +59,7 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.identity.DataContractUpdatePreview
 import org.dashfoundation.dashsdk.identity.DataContractUpdateSource
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
+import org.dashfoundation.dashsdk.persistence.saveDataContract
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.AccessiblePicker
@@ -68,6 +69,7 @@ import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 import org.dashfoundation.example.util.toHex
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.truncateMiddle
@@ -304,7 +306,14 @@ class UpdateContractViewModel : ViewModel() {
                 outcome = Outcome("Contract Updated", message, failure == null, "updateContract.success")
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed) {
+            } catch (e: Exception) {
+                if (!paymentMayHaveGoneThrough(e)) {
+                    // A failed submit may leave the reviewed contract behind, so the review is
+                    // cleared and Update Contract stays off until the changes are reviewed again
+                    replaceReview(null)
+                    error = describe(e)
+                    return@launch
+                }
                 // The update may have executed, or may still. It is not retried, and no other
                 // update is offered from this screen. The review proved the contract was at
                 // least at its current version, so that is the refresh's floor
@@ -324,11 +333,6 @@ class UpdateContractViewModel : ViewModel() {
                     message += "\n\nThe local copy could not be refreshed: $failure"
                 }
                 outcome = Outcome("Update Unconfirmed", message, false, "updateContract.unconfirmed")
-            } catch (e: Exception) {
-                // A failed submit may leave the reviewed contract behind, so the review is
-                // cleared and Update Contract stays off until the changes are reviewed again
-                replaceReview(null)
-                error = describe(e)
             } finally {
                 isSubmitting = false
             }
@@ -499,7 +503,7 @@ fun UpdateContractScreen(
         val sdk = appState.sdk.value ?: return@refresh "the SDK is not initialized"
         val id = contractIdBytes ?: return@refresh "no contract id"
         try {
-            ContractDownloader.refreshPersistedContract(id, sdk, container.database, network, floor)
+            sdk.saveDataContract(container.database, Base58.encode(id), minimumVersion = floor.toUInt())
             null
         } catch (e: CancellationException) {
             throw e

@@ -9,7 +9,7 @@ import SwiftDashSDK
 /// The submission is one `TokenConfigChange.marketplaceTradeMode`, which Rust
 /// turns into `TokenConfigurationChangeItem::MarketplaceTradeMode`. Platform
 /// decides whether the token may become tradeable (it must be transferable,
-/// and the network at protocol version 16 or later; setting `NotTradeable`
+/// and the network at protocol version 17 or later; setting `NotTradeable`
 /// has neither condition); this form does not check either and shows
 /// Platform's refusal as it arrives.
 ///
@@ -32,7 +32,7 @@ struct TokenUpdateTradeModeActionView: View {
     @State private var submitError: AlertMessage?
     /// Shown after a confirmed update whose contract could not be stored.
     @State private var refreshNotice: AlertMessage?
-    /// Set when an update was broadcast and its outcome is unknown: it may
+    /// Set when an update may have been broadcast and its outcome is unknown: it may
     /// have taken effect, so the form does not offer to send another one.
     @State private var outcomeUnknown: AlertMessage?
     @State private var submissionMayHaveLanded: Bool = false
@@ -155,8 +155,9 @@ struct TokenUpdateTradeModeActionView: View {
         isSubmitting = true
         submitGeneration &+= 1
         let gen = submitGeneration
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         let identityId = identity.identityId
+        let network = identity.network
         let contractId = token.contractId
         let change = TokenConfigChange.marketplaceTradeMode(newTradeMode)
         let note = publicNote.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -181,6 +182,7 @@ struct TokenUpdateTradeModeActionView: View {
                     if let reason = ContractDownloader.storeConfigUpdateOutcome(
                         outcome,
                         contractId: contractId,
+                        network: network,
                         modelContext: modelContext
                     ) {
                         self.refreshNotice = .init(
@@ -192,15 +194,16 @@ struct TokenUpdateTradeModeActionView: View {
                         self.dismiss()
                     }
                 }
-            } catch PlatformWalletError.transactionBroadcastUnconfirmed(let detail) {
+            } catch let error where PaymentFailure.holdsSubmission(after: error) {
+                let detail = error.localizedDescription
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
                     self.isSubmitting = false
-                    // The update was broadcast and may have taken effect, so
-                    // sending another one could pay for it twice.
+                    // The update may have been broadcast and taken effect,
+                    // so sending another one could pay for it twice.
                     self.submissionMayHaveLanded = true
                     self.outcomeUnknown = .init(
-                        message: "The update was sent, but its confirmation did not arrive (\(detail)). "
+                        message: "The update may have been sent, and its result is not confirmed (\(detail)). "
                             + "It may have taken effect. Refresh the contract and check the token's "
                             + "trade mode before sending another update."
                     )

@@ -1,12 +1,26 @@
+pub mod access;
 pub mod accessors;
+
+/// The longest document type name a contract admits, in bytes: the bound the document type
+/// parser enforces on a schema's type names, and so the longest key a document type takes in
+/// storage.
+pub const MAX_DOCUMENT_TYPE_NAME_LENGTH: usize = 64;
+
 pub mod action_fees;
 mod property;
 pub use property::*;
 pub mod class_methods;
 pub mod definition;
+mod held_definition;
+#[cfg(test)]
+pub(crate) use held_definition::{definitions_written_back, write_backs};
+pub use held_definition::{
+    ContractSchemaDefinitions, HeldAsSchemas, HeldDefinition, HeldSchemaDefinitions, HeldSchemaDefs,
+};
 mod index;
 mod index_only_delete_values;
 pub mod methods;
+pub mod permissions;
 pub use index::*;
 pub use index_only_delete_values::{missing_required_value_path, undeclared_value_path};
 mod index_level;
@@ -15,13 +29,16 @@ pub mod property_constraints;
 pub use index_level::IndexLevel;
 pub use index_level::IndexLevelTypeInfo;
 pub use index_level::IndexType;
-pub(crate) use private_document::PRIVATE_DOCUMENT_TYPE_KEYWORDS;
 pub use private_document::{
     decode_private_document_payload, encode_private_document_payload,
     largest_private_document_payload_size, minimum_private_document_entry_size,
     validate_private_document_entry_size, PrivateDocumentConfig,
     PRIVATE_DOCUMENT_ENVELOPE_V1_BODY_HEADER_BYTES, PRIVATE_DOCUMENT_ENVELOPE_V1_OVERHEAD_BYTES,
     PRIVATE_DOCUMENT_ENVELOPE_V1_WRAPPER_BYTES,
+};
+pub(crate) use private_document::{
+    ensure_private_document_stores_within_limit, PRIVATE_DOCUMENT_TYPE_KEYWORDS,
+    PRIVATE_DOCUMENT_TYPE_KEYWORDS_V1,
 };
 
 #[cfg(feature = "random-documents")]
@@ -32,6 +49,7 @@ pub mod serialized_version;
 
 mod summed_properties;
 mod token_costs;
+pub(in crate::data_contract) mod typed_update_rule;
 mod validate_required_since_within_contract_version;
 pub(crate) use validate_required_since_within_contract_version::validate_required_since_within_contract_version;
 pub mod v0;
@@ -68,6 +86,9 @@ pub const STORAGE_FLAGS_SIZE: usize = 2;
 /// Worst-case byte length of the contract-version stamp written by document
 /// serialization format 3: a u32 varint.
 pub const CONTRACT_VERSION_STAMP_MAX_SIZE: u16 = 5;
+/// Byte length of the `$editorId` document serialization format 3 writes, on a document type with
+/// permissions, for a revision an identity other than the document's owner wrote.
+pub const EDITOR_ID_SIZE: u16 = DEFAULT_HASH_SIZE as u16;
 
 pub(crate) mod property_names {
     pub const DOCUMENTS_KEEP_HISTORY: &str = "documentsKeepHistory";
@@ -397,12 +418,15 @@ pub(crate) mod property_names {
     /// its documents are fixed-size encrypted entries of `entrySize` bytes that an anonymous
     /// transition paid from the shielded pool appends, and the chain never reads. The type
     /// declares no index and nothing else a document type promises about its documents; its
-    /// `properties` describe the plaintext. Admitted only by the native schema check of
-    /// protocol version 15, and fixed when the document type is created. See
+    /// `properties` describe the plaintext. Admitted from protocol version 15, with optional
+    /// `buckets` from version 16, and fixed when the document type is created. See
     /// `apply_private_document` in `try_from_schema::common`.
     pub const PRIVATE: &str = "private";
-    /// The one key of the `private` object: how many bytes each entry takes.
+    /// The key of the `private` object every declaration holds: how many bytes each entry takes.
     pub const ENTRY_SIZE: &str = "entrySize";
+    /// The optional key of the `private` object, from protocol version 16: how many buckets,
+    /// stores of their own, the type's entries are spread over. One when left out.
+    pub const BUCKETS: &str = "buckets";
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

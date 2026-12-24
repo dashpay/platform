@@ -1,4 +1,5 @@
 mod v0;
+mod v1;
 
 use dpp::version::PlatformVersion;
 use drive::grovedb::TransactionArg;
@@ -8,7 +9,7 @@ use crate::error::Error;
 
 use crate::execution::types::block_fees::BlockFees;
 
-use crate::execution::types::storage_fee_distribution_outcome;
+use crate::execution::types::epoch_change_fee_distribution_outcome::EpochChangeFeeDistributionOutcome;
 
 use crate::error::execution::ExecutionError;
 use crate::execution::types::block_execution_context::BlockExecutionContext;
@@ -16,28 +17,17 @@ use crate::execution::types::block_execution_context::BlockExecutionContext;
 use crate::platform_types::platform::Platform;
 
 impl<CoreRPCLike> Platform<CoreRPCLike> {
-    /// Adds operations to the GroveDB batch which initialize the current epoch
-    /// as well as the current+1000 epoch, then distributes storage fees accumulated
-    /// during the previous epoch.
+    /// Initialize the epoch and distribute accumulated fees.
     ///
-    /// `DistributionLeftoverCredits` will be returned, except if we are at Genesis Epoch.
+    /// # Parameters
     ///
-    /// # Arguments
-    ///
-    /// * `block_info` - A `BlockStateInfo` reference that holds block state information.
-    /// * `epoch_info` - A `EpochInfo` reference that holds epoch information.
-    /// * `block_fees` - A `BlockFees` reference that holds block fee details.
-    /// * `transaction` - A `Transaction` reference.
-    /// * `batch` - A mutable reference to `Vec<DriveOperation>`, the batch of drive operations.
-    /// * `platform_version` - A `PlatformVersion` reference that dictates which version of
-    ///   the method to call.
+    /// The block context supplies the current and previous epochs. Pending refunds from
+    /// `block_fees` survive the change. Reads use `transaction` and operations join `batch`
+    /// under the rules of `platform_version`.
     ///
     /// # Returns
     ///
-    /// * `Result<Option<storage_fee_distribution_outcome::v0::StorageFeeDistributionOutcome>, Error>` -
-    ///   If the operation is successful, it returns `Ok(Some(StorageFeeDistributionOutcome))`.
-    ///   If there is no update, it returns `Ok(None)`. If there is an error, it returns `Error`.
-    ///
+    /// The distributions and their remainders, or `None` at genesis.
     pub fn add_process_epoch_change_operations(
         &self,
         block_execution_context: &BlockExecutionContext,
@@ -45,8 +35,7 @@ impl<CoreRPCLike> Platform<CoreRPCLike> {
         transaction: TransactionArg,
         batch: &mut Vec<DriveOperation>,
         platform_version: &PlatformVersion,
-    ) -> Result<Option<storage_fee_distribution_outcome::v0::StorageFeeDistributionOutcome>, Error>
-    {
+    ) -> Result<Option<EpochChangeFeeDistributionOutcome>, Error> {
         match platform_version
             .drive_abci
             .methods
@@ -60,9 +49,16 @@ impl<CoreRPCLike> Platform<CoreRPCLike> {
                 batch,
                 platform_version,
             ),
+            1 => self.add_process_epoch_change_operations_v1(
+                block_execution_context,
+                block_fees,
+                transaction,
+                batch,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "add_process_epoch_change_operations".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

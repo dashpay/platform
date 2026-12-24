@@ -16,44 +16,78 @@
 
 mod address_history;
 mod address_private_key;
+mod address_public_keys;
+mod app_transition;
+mod batch;
 mod contract_moderation;
+mod contract_moderation_wallet;
+mod contract_queries;
+mod contract_save;
 mod contract_update;
 mod credits;
 mod dashpay;
 mod dashpay_payment_address;
 mod decision_proposals;
+mod destinations;
+mod dpns_contests;
 mod dpns_give_up;
 mod dpns_marketplace;
 mod emergency_switches;
 mod events;
 mod funding;
+#[cfg(test)]
+mod golden_v16;
+mod handback;
 mod identity;
 mod identity_key_limits;
+mod identity_public_keys;
 mod identity_removal;
+mod identity_token_sync;
 mod identity_withdrawals;
+mod keywallet;
+mod manager_snapshots;
+mod masternode_vote;
 mod masternode_voting_key;
+mod masternodes;
 mod mnemonic;
 mod multiple_choice_proposals;
+mod narrow;
 mod parse_state_transition;
 mod persistence;
+mod platform_address_amounts;
+mod platform_address_p2pqkh;
+mod platform_address_text;
 mod platform_blocks;
+mod platform_info;
 mod private_document_create;
 mod private_documents;
 mod pubkey_rows;
 mod queries;
 mod results;
 mod sdk;
+#[cfg(all(feature = "test-hooks", feature = "shielded"))]
+mod shielded_plan_test_hook;
+mod shielded_token_identity;
 mod shielded_token_pools;
 mod shielded_token_purchase;
 mod signer;
+mod subscriptions;
 mod support;
+mod sync_status;
+mod token_group_queries;
+mod token_history;
+mod token_price_tiers;
 mod tokens;
 mod transactions;
+mod transition;
 mod tx_decode;
 #[cfg(feature = "test-hooks")]
 mod verdict_round_test_hook;
+mod wait_result;
+mod wallet_dpns_names;
 mod wallet_drain;
 mod wallet_manager;
+mod wallet_utilities;
 
 use jni::sys::{jint, JNI_VERSION_1_6};
 use jni::JavaVM;
@@ -72,6 +106,11 @@ pub extern "system" fn JNI_OnLoad(vm: JavaVM, _reserved: *mut c_void) -> jint {
             .with_tag("DashSDK"),
     );
 
+    // The handback failure is built now, while the heap is not under the
+    // pressure that could keep a paid call's output from Kotlin later.
+    if let Ok(mut env) = vm.get_env() {
+        support::prepare_handback_failure(&mut env);
+    }
     let _ = support::JVM.set(vm);
     JNI_VERSION_1_6
 }

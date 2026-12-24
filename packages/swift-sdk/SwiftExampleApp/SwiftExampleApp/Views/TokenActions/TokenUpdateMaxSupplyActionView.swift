@@ -219,8 +219,9 @@ struct TokenUpdateMaxSupplyActionView: View {
         isSubmitting = true
         submitGeneration &+= 1
         let gen = submitGeneration
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         let identityId = identity.identityId
+        let network = identity.network
         let contractId = token.contractId
         let note = publicNote.trimmingCharacters(in: .whitespacesAndNewlines)
         let publicNoteOrNil: String? = note.isEmpty ? nil : note
@@ -246,6 +247,7 @@ struct TokenUpdateMaxSupplyActionView: View {
                     if let reason = ContractDownloader.storeConfigUpdateOutcome(
                         outcome,
                         contractId: contractId,
+                        network: network,
                         modelContext: modelContext
                     ) {
                         self.refreshNotice = .init(

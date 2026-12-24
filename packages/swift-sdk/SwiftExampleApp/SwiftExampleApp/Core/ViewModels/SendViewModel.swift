@@ -172,9 +172,26 @@ class SendViewModel: ObservableObject {
     @Published var isSending = false
     @Published var error: String?
     @Published var successMessage: String?
-    /// The send may already be on chain but is not proved: neither a success
-    /// nor a retryable error. Shown in its own alert.
-    @Published var unconfirmedMessage: String?
+    /// A send that failed, presented by Rust's payment class
+    /// (`PaymentFailure`): its title and text, and whether it may be
+    /// retried. Never shown as a success. One that holds its slot
+    /// (`PaymentFailure.holdsSlot`) stays stored after its alert is
+    /// acknowledged, so `canSend` and `executeSend` refuse a second payment
+    /// until the user leaves the form.
+    @Published var paymentFailure: PaymentFailure?
+
+    /// Whether the stored failure forbids another submission from this form.
+    var isHeldByPaymentFailure: Bool { paymentFailure?.holdsSlot == true }
+
+    /// Acknowledge the failure alert. Returns whether the form must close:
+    /// a failure that holds its slot stays stored (the form stays refused)
+    /// and the form closes; a `.notSent` one is cleared, so a corrected
+    /// request may go.
+    func acknowledgePaymentFailure() -> Bool {
+        if isHeldByPaymentFailure { return true }
+        paymentFailure = nil
+        return false
+    }
     /// The send was accepted but its effect is not confirmed yet (the
     /// identity shield: the wallet only verified the identity's balance at
     /// a block). Shown in its own "Submitted" alert, never as a success.
@@ -255,20 +272,23 @@ class SendViewModel: ObservableObject {
     /// .platform`). `nil` for every other address type or a malformed
     /// payload.
     ///
-    /// This is the SAME already-decoded payload `executeSend`'s
-    /// `.platformToPlatform` branch reads — `detectedAddressType` is
-    /// populated by `DashAddress.parse` (via the `recipientAddress` `didSet`),
-    /// and the 21-byte platform payload is `[type byte] + [20-byte hash]`
-    /// (see rs-dpp/src/address_funds/platform_address.rs). We slice the hash
-    /// out here rather than re-running any address decoding, so the view can
-    /// exclude an own-wallet recipient that collides with a candidate source
-    /// input — mirroring `TransferPlatformAddressView.sourceInputHashes` and
-    /// the Rust Auto selector, which forbid an address being both an input
-    /// and an output of the same transfer.
+    /// These are the SAME already-decoded storage bytes `executeSend`'s
+    /// `.platformToPlatform` branch hands to Rust — `detectedAddressType` is
+    /// populated by `DashAddress.parse` (via the `recipientAddress` `didSet`).
+    /// The hash is sliced out here rather than re-running any address
+    /// decoding, so the view can exclude an own-wallet recipient that
+    /// collides with a candidate source input — mirroring
+    /// `TransferPlatformAddressView.sourceInputHashes` and the Rust Auto
+    /// selector, which forbid an address being both an input and an output of
+    /// the same transfer.
+    ///
+    /// Only a P2PKH recipient (storage type 0, 21 bytes) can collide: the
+    /// source rows this is matched against are P2PKH addresses. `nil` for
+    /// every other type, which excludes nothing.
     var platformRecipientHash: Data? {
-        guard case .platform(let payload) = detectedAddressType,
-              payload.count == 21 else { return nil }
-        return payload.subdata(in: 1..<21)
+        guard case .platform(let storageBytes) = detectedAddressType,
+              storageBytes.count == 21, storageBytes.first == 0 else { return nil }
+        return storageBytes.subdata(in: 1..<21)
     }
 
     // MARK: - Multi-recipient (coreToCore only)
@@ -411,7 +431,7 @@ class SendViewModel: ObservableObject {
     }
 
     var canSend: Bool {
-        guard let flow = detectedFlow, !isSending else { return false }
+        guard let flow = detectedFlow, !isSending, !isHeldByPaymentFailure else { return false }
         // A source the screen no longer offers (its balance went away, or
         // it was never offered) must not be sent from.
         guard offeredSources.contains(selectedSource) else { return false }
@@ -739,6 +759,9 @@ class SendViewModel: ObservableObject {
         tappedIdentityId: Data?,
         tappedAmountText: String
     ) async {
+        // A failure that may have left the wallet or holds a lock stays
+        // stored: never pay again from this form.
+        guard !isHeldByPaymentFailure else { return }
         guard let flow = admitSend(
             tappedFlow: tappedFlow,
             tappedRecipient: tappedRecipient,
@@ -750,7 +773,7 @@ class SendViewModel: ObservableObject {
         isSending = true
         error = nil
         successMessage = nil
-        unconfirmedMessage = nil
+        paymentFailure = nil
         submittedMessage = nil
         identityDebitMayHaveBeenSaved = false
         defer { isSending = false }
@@ -778,22 +801,32 @@ class SendViewModel: ObservableObject {
                 // broadcast releases its UTXO reservation for retry. The
                 // builder validates addresses against `self.network`, which
                 // the Rust side re-checks against the wallet's own network.
-                let builder = try CoreTransactionBuilder(network: network)
-                for recipient in recipients {
-                    try builder.addOutput(
-                        address: recipient.address,
-                        amountDuffs: recipient.amountDuffs
+                // Building and signing send nothing, so their failure leaves
+                // the form editable; only the broadcast's failure is a
+                // payment failure.
+                let signedTx: FinalizedCoreTransaction
+                let coreWallet: ManagedCoreWallet
+                do {
+                    let builder = try CoreTransactionBuilder(network: network)
+                    for recipient in recipients {
+                        try builder.addOutput(
+                            address: recipient.address,
+                            amountDuffs: recipient.amountDuffs
+                        )
+                    }
+                    signedTx = try builder.finalizeAtomic(
+                        wallet: platformWallet,
+                        accountType: .bip44,
+                        accountIndex: senderAccountIndex
                     )
+                    coreWallet = try platformWallet.coreWallet()
+                } catch {
+                    self.error = error.localizedDescription
+                    return
                 }
-                let signedTx = try builder.finalizeAtomic(
-                    wallet: platformWallet,
-                    accountType: .bip44,
-                    accountIndex: senderAccountIndex
-                )
                 // Core acceptance, rather than a successful peer socket write,
                 // is the boundary for showing payment success.
-                let outcome = try platformWallet.coreWallet()
-                    .broadcastTransactionWithOutcome(signedTx)
+                let outcome = try coreWallet.broadcastTransactionWithOutcome(signedTx)
                 applyCoreBroadcastOutcome(outcome, recipientCount: recipients.count)
 
             case .platformToPlatform:
@@ -805,51 +838,29 @@ class SendViewModel: ObservableObject {
                     error = "Signer not available"
                     return
                 }
-                guard case .platform(let payload) = detectedAddressType else {
+                guard case .platform(let storageBytes) = detectedAddressType else {
                     error = "Recipient is not a platform address"
-                    return
-                }
-                guard payload.count == 21 else {
-                    error = "Platform address must be 21 bytes (got \(payload.count))"
                     return
                 }
                 guard let credits = amountCredits else {
                     error = "Invalid amount"
                     return
                 }
-                // Map bech32m wire byte → FFI storage discriminant.
-                // See rs-dpp/src/address_funds/platform_address.rs:41-47.
-                let bech32mByte = payload[0]
-                let ffiAddressType: UInt8
-                switch bech32mByte {
-                case 0xb0: ffiAddressType = 0  // P2PKH
-                case 0x80: ffiAddressType = 1  // P2SH
-                default:
-                    error = "Unknown platform address type byte 0x\(String(bech32mByte, radix: 16))"
-                    return
-                }
-                // The Rust FFI's `PlatformAddressFFI → PlatformAddress`
-                // conversion (rs-platform-wallet-ffi/src/platform_address_types.rs,
-                // `impl TryFrom<PlatformAddressFFI>`) accepts P2PKH only;
-                // sending to a P2SH platform address would surface a
-                // P2SH-specific rejection from Rust. Fail fast here with a
-                // user-readable message instead.
-                guard ffiAddressType == 0 else {
-                    error = "P2SH platform addresses aren't supported yet. Use a P2PKH recipient."
-                    return
-                }
-                let hash = payload.subdata(in: 1..<21)
-                let output = ManagedPlatformAddressWallet.TransferOutput(
-                    addressType: ffiAddressType,
-                    hash: hash,
-                    credits: credits
-                )
+                // The typed transfer pays an address of any type. Which types
+                // the network credits is Rust's decision: below protocol
+                // version 16 it refuses a post-quantum recipient, from 16 a
+                // P2PKH or P2SH one, in both cases before anything is sent.
                 // Input selection, fee strategy, and the surplus (left on
                 // the source addresses in the credit-balance model) are all
                 // owned by the Rust Auto path — no change address to pass.
                 let updated = try await addressWallet.transfer(
                     accountIndex: senderAccountIndex,
-                    outputs: [output],
+                    destinations: [
+                        PlatformAddressDestinationCredit(
+                            destination: PlatformAddressDestination(storageBytes: storageBytes),
+                            credits: credits
+                        )
+                    ],
                     signer: signer
                 )
 
@@ -969,8 +980,7 @@ class SendViewModel: ObservableObject {
                     resolver: MnemonicResolver(),
                     account: 0,
                     toCoreAddress: trimmed,
-                    amount: amountCredits,
-                    coreFeePerByte: 1
+                    amount: amountCredits
                 )
                 successMessage = "Withdrawal submitted"
 
@@ -991,7 +1001,7 @@ class SendViewModel: ObservableObject {
                     error = message
                     return
                 }
-                let signer = KeychainSigner(modelContainer: modelContext.container)
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
                 try await walletManager.shieldedShield(
                     walletId: wallet.walletId,
                     shieldedAccount: 0,
@@ -1081,7 +1091,7 @@ class SendViewModel: ObservableObject {
                     return
                 }
                 // Signs with the identity's TRANSFER key.
-                let identitySigner = KeychainSigner(modelContainer: modelContext.container)
+                let identitySigner = KeychainSigner(modelContainer: modelContext.container, network: network)
                 do {
                     try await walletManager.shieldedShieldFromIdentity(
                         walletId: wallet.walletId,
@@ -1128,39 +1138,36 @@ class SendViewModel: ObservableObject {
     func applyIdentityShieldSubmitted() {
         error = nil
         successMessage = nil
-        unconfirmedMessage = nil
+        paymentFailure = nil
         submittedMessage = Self.identityShieldSubmittedMessage
     }
 
     /// Route a failed send to the right outcome.
     ///
-    /// A shielded operation that may have reached a node with its result not
-    /// proved (code 18), or a transition the SDK could not confirm after it
-    /// may have been accepted (code 20), may already be on chain. Rust keeps
-    /// any spent notes reserved, so it must not read as a retryable failure
-    /// (a retry signs a second transition) nor as a success: it goes to
-    /// `unconfirmedMessage`, and the next shielded sync reconciles it.
+    /// Every flow (Core, Platform, shielded, the identity shield) presents
+    /// its failure by Rust's payment class (`PaymentFailure`), never by the
+    /// error's case or code: a retry only for a retryable `.notSent`, the
+    /// held lock's resume for `.lockHeld`, and a wait for a payment that may
+    /// have left (never "failed"). An identity shield refused with nothing
+    /// sent keeps this flow's wording (`identityShieldRefusalMessage`) as the
+    /// failure's text. An error that is not an SDK error (an input check
+    /// before any send) shows as its own message; any wallet error, one
+    /// without a class included, is a payment failure.
     func applySendFailure(_ failure: Error, flow: SendFlow) {
         successMessage = nil
-        unconfirmedMessage = nil
         submittedMessage = nil
-        guard let walletError = failure as? PlatformWalletError else {
+        guard let classified = PaymentFailure.ofPayment(failure) else {
             error = failure.localizedDescription
             return
         }
-        if Self.mayHaveGoneThrough(walletError) {
-            unconfirmedMessage = flow == .identityToShielded
-                ? Self.identityShieldMayHaveGoneThroughMessage
-                : "Transaction may have gone through. Waiting for "
-                    + "the next shielded sync to confirm. Do not retry."
-            return
-        }
         if flow == .identityToShielded,
+           let walletError = failure as? PlatformWalletError,
+           case .notSent? = walletError.delivery,
            let message = Self.identityShieldRefusalMessage(walletError) {
-            error = message
+            paymentFailure = PaymentFailure(payment: walletError.payment, detail: message)
             return
         }
-        error = walletError.localizedDescription
+        paymentFailure = classified
     }
 
     /// Wallet refusals of an identity shield that happen before anything is
@@ -1170,7 +1177,7 @@ class SendViewModel: ObservableObject {
         switch error {
         case .shieldedIdentityDebitPending:
             return identityDebitPendingMessage
-        case .insufficientIdentityCredits(_, let required, let available):
+        case .insufficientIdentityCredits(_, let required, let available, _):
             return "The identity's balance on Platform is too low for this shield: "
                 + "it needs \(formatCredits(required)) including the fee and has "
                 + "\(formatCredits(available)). Nothing was sent."
@@ -1193,13 +1200,14 @@ class SendViewModel: ObservableObject {
     }
 
     /// Whether a shielded operation's error means it may already be on
-    /// chain, so no retry is offered: a spend whose result is not proved
-    /// (18) or a state transition the SDK could not confirm after it may
-    /// have been accepted (20).
+    /// chain, so no retry is offered: Rust classed the payment as maybe sent
+    /// (a spend whose result is not proved, a state transition the SDK could
+    /// not confirm, any other verdict no proof backs) or as holding an asset
+    /// lock. Read from the error's payment class, never from its case.
     nonisolated static func mayHaveGoneThrough(_ error: PlatformWalletError) -> Bool {
-        switch error {
-        case .shieldedSpendUnconfirmed, .transactionBroadcastUnconfirmed: return true
-        default: return false
+        switch error.delivery {
+        case .maybeSent, .lockHeld: return true
+        case .notSent, nil: return false
         }
     }
 
@@ -1250,11 +1258,6 @@ class SendViewModel: ObservableObject {
         "Shield from identity submitted. Its Shielded Activity row stays "
         + "pending until the shielded sync sees the new note."
 
-    nonisolated static let identityShieldMayHaveGoneThroughMessage =
-        "The shield from this identity may have gone through. Do not retry. "
-        + "It is listed under In-Progress Identity Shields in Shielded "
-        + "Activity, and the wallet keeps checking it on each shielded sync."
-
     /// Wallet-scoped on purpose: an unreadable record blocks shields from
     /// every identity in the wallet, and the error then names the requested
     /// identity, not the record's.
@@ -1277,13 +1280,25 @@ class SendViewModel: ObservableObject {
             successMessage = recipientCount > 1
                 ? "Payment sent to \(recipientCount) recipients"
                 : "Payment sent"
-        case .rejected(_, let reason):
+        case .rejected(_, let reason, let payment):
+            // Read by Rust's class of the result, as for any other payment
+            // failure: one that holds its slot (no class included) keeps
+            // the form refused.
             successMessage = nil
-            error = "Payment rejected by Dash Core: \(reason)"
-        case .unknown(let txid, let reason):
+            paymentFailure = PaymentFailure(
+                payment: payment,
+                detail: "Payment rejected by Dash Core: \(reason)"
+            )
+        case .unknown(let txid, let reason, let payment):
+            // The broadcast may have reached the network. The hold follows
+            // Rust's class of the result, as for any other payment failure
+            // (one without a class also holds the form).
             successMessage = nil
-            error = "Payment status could not be verified (\(txid)). "
-                + "It may already have been accepted; do not retry. \(reason)"
+            paymentFailure = PaymentFailure(
+                payment: payment,
+                detail: "Payment status could not be verified (\(txid)). "
+                    + "It may already have been accepted; do not retry. \(reason)"
+            )
         }
     }
 }

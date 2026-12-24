@@ -14,11 +14,10 @@ use crate::error::Error;
 use dapi_grpc::platform::v0::get_documents_request::{
     WhereClause as ProtoWhereClause, WhereOperator as ProtoWhereOperator,
 };
-use dapi_grpc::platform::v0::subscribe_to_state_transitions_request::{
-    self as proto, document_filter, state_transition_filter, SubscribeToStateTransitionsRequestV0,
-    Version,
+use dapi_grpc::platform::v0::subscribe_to_events_request::{
+    self as proto, document_filter, state_transition_filter, SubscribeToEventsRequestV0, Version,
 };
-use dapi_grpc::platform::v0::SubscribeToStateTransitionsRequest;
+use dapi_grpc::platform::v0::SubscribeToEventsRequest;
 use dpp::address_funds::PlatformAddress;
 use dpp::platform_value::Value;
 use dpp::prelude::Identifier;
@@ -29,10 +28,10 @@ use drive::query::{ValueClause, WhereClause};
 pub fn subscribe_request(
     filters: &[StateTransitionFilter],
     from_block_height: Option<u64>,
-) -> Result<SubscribeToStateTransitionsRequest, Error> {
+) -> Result<SubscribeToEventsRequest, Error> {
     check_filter_count(filters.len()).map_err(|e| Error::Config(e.to_string()))?;
-    Ok(SubscribeToStateTransitionsRequest {
-        version: Some(Version::V0(SubscribeToStateTransitionsRequestV0 {
+    Ok(SubscribeToEventsRequest {
+        version: Some(Version::V0(SubscribeToEventsRequestV0 {
             filters: filters
                 .iter()
                 .map(StateTransitionFilter::to_proto)
@@ -53,6 +52,12 @@ impl StateTransitionFilter {
                 state_transition_filter::Filter::Addresses(proto::AddressFilter {
                     addresses: addresses.iter().map(PlatformAddress::to_bytes).collect(),
                     role: role_to_proto(*role) as i32,
+                })
+            }
+            StateTransitionFilter::IdentityRecipients(identity_ids) => {
+                state_transition_filter::Filter::Identities(proto::IdentityFilter {
+                    identity_ids: identity_ids.iter().map(Identifier::to_vec).collect(),
+                    role: proto::Role::Recipient as i32,
                 })
             }
         };
@@ -86,6 +91,9 @@ impl StateTransitionFilter {
                         .collect::<Result<_, _>>()?,
                     role: role_from_proto(filter.role).map_err(invalid)?,
                 }
+            }
+            state_transition_filter::Filter::Identities(filter) => {
+                identity_recipients_from_proto(filter).map_err(invalid)?
             }
         })
     }
@@ -250,6 +258,33 @@ fn refuse_window_selection(operator: i32) -> Result<(), String> {
 fn identifier(bytes: &[u8]) -> Result<Identifier, String> {
     Identifier::from_bytes(bytes)
         .map_err(|_| format!("expected a 32-byte identifier, got {} bytes", bytes.len()))
+}
+
+/// An identity filter serves the recipient side only; the others are refused rather than read
+/// as it, so they can be given a meaning later.
+fn identity_recipients_from_proto(
+    filter: proto::IdentityFilter,
+) -> Result<StateTransitionFilter, String> {
+    match role_from_proto(filter.role)? {
+        Role::Recipient => {}
+        Role::Any => {
+            return Err(
+                "an identity filter takes the role RECIPIENT only, got ANY (the default when \
+                 the role is left unset)"
+                    .to_string(),
+            )
+        }
+        Role::Sender => {
+            return Err("an identity filter takes the role RECIPIENT only, got SENDER".to_string())
+        }
+    }
+    Ok(StateTransitionFilter::IdentityRecipients(
+        filter
+            .identity_ids
+            .iter()
+            .map(|bytes| identifier(bytes))
+            .collect::<Result<_, _>>()?,
+    ))
 }
 
 fn role_to_proto(role: Role) -> proto::Role {

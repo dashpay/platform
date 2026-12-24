@@ -2,6 +2,7 @@ use super::without_operator_payout_changes;
 use crate::error::Error;
 use crate::execution::types::update_state_masternode_list_outcome;
 use crate::platform_types::masternode::apply_diff_replacing_revived_height;
+use crate::platform_types::masternode::payout_address::with_stored_payout_addresses;
 use crate::platform_types::masternode::v0::MasternodeStateV0;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
@@ -130,10 +131,13 @@ where
         // Inert for every protocol version selecting this generation: it processed its blocks
         // without updated masternodes' operator payouts, so a diff's must not reach the stored
         // list or the identity updates.
-        let mut masternode_diff = without_operator_payout_changes(
+        //
+        // Also inert for them: Core's RPC client gave the 20 bytes of each payout address
+        // before it gave the address, and `with_stored_payout_addresses` leaves only those.
+        let mut masternode_diff = without_operator_payout_changes(with_stored_payout_addresses(
             self.core_rpc
                 .get_protx_diff_with_masternodes(previous_core_height, core_block_height)?,
-        );
+        ));
 
         if !start_from_scratch {
             self.drop_unchanged_operator_keys(
@@ -308,6 +312,7 @@ impl PlatformPorts {
 mod tests {
     use super::{in_stored_form, PlatformPorts};
     use crate::config::{PlatformConfig, PlatformTestConfig};
+    use crate::platform_types::masternode::payout_address::stored_payout_address;
     use crate::platform_types::masternode::v0::MasternodeV0;
     use crate::platform_types::platform::Platform;
     use crate::platform_types::platform_state::PlatformState;
@@ -347,7 +352,7 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some([0u8; 20]),
                 voting_address: [0u8; 20],
-                payout_address: Some([0u8; 20]),
+                payout_address: Some(stored_payout_address([0u8; 20])),
                 payouts: None,
                 pub_key_operator: vec![0u8; 48],
                 operator_payout_address: None,
@@ -772,7 +777,7 @@ mod tests {
         added.state.owner_address = Some([0x22; 20]);
         added.state.payout_address = None;
         added.state.payouts = Some(vec![DMNPayout {
-            address: [0x23; 20],
+            address: Some(stored_payout_address([0x23; 20])),
             script: ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0x23; 20])),
             reward: 10000,
         }]);
@@ -1154,6 +1159,7 @@ mod tests {
 mod port_resolution_tests {
     use super::in_stored_form;
     use crate::config::PlatformConfig;
+    use crate::platform_types::masternode::payout_address::stored_payout_address;
     use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
     use crate::platform_types::validator::v0::{NewValidatorIfMasternodeInState, ValidatorV0};
     use dpp::dashcore::hashes::Hash;
@@ -1181,7 +1187,7 @@ mod port_resolution_tests {
             revocation_reason: 0,
             owner_address: Some([0u8; 20]),
             voting_address: [0u8; 20],
-            payout_address: Some([0u8; 20]),
+            payout_address: Some(stored_payout_address([0u8; 20])),
             payouts: None,
             pub_key_operator: vec![0u8; 48],
             operator_payout_address: None,

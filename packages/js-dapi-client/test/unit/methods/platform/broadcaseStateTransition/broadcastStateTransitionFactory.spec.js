@@ -5,7 +5,7 @@ const {
   },
 } = require('@dashevo/dapi-grpc');
 
-const { DashPlatformProtocol } = require('@dashevo/wasm-dpp');
+const { DashPlatformProtocol, getLatestProtocolVersion } = require('@dashevo/wasm-dpp');
 
 const getDataContractFixture = require('@dashevo/wasm-dpp/lib/test/fixtures/getDataContractFixture');
 
@@ -27,7 +27,9 @@ describe('broadcastStateTransitionFactory', () => {
     };
 
     const dataContractFixture = await getDataContractFixture();
-    const dpp = new DashPlatformProtocol(null, 1);
+    // At the version the fixture is built at: a transition built at an older one would
+    // have to drop what the contract declares, which is refused
+    const dpp = new DashPlatformProtocol(null, getLatestProtocolVersion());
 
     stateTransitionFixture = dpp.dataContract.createDataContractCreateTransition(
       dataContractFixture,

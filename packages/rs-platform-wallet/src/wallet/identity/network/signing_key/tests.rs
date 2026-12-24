@@ -1,0 +1,1145 @@
+use super::super::key_selection::tests::{refused_purposes, signature_refusal_of};
+use super::*;
+use crate::test_support::fixtures::core_address;
+use crate::test_support::prelude::*;
+use crate::test_support::signing::{
+    assert_no_usable_key, assert_sent_once_with_the_next_key, available, identity,
+    lock_checking_signer, sdk_answering_the_identity_nonce, wallet_with_identity,
+    wallet_with_identity_on, wallet_with_signing_keys, wallet_with_signing_keys_on,
+    wallet_with_transfer_keys, KeyFilter, MismatchedStoredKeys,
+};
+use dpp::{
+    consensus::{
+        basic::identity::WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError,
+        signature::SignatureError, ConsensusError,
+    },
+    identity::{
+        core_script::CoreScript, identity_public_key::accessors::v0::IdentityPublicKeySettersV0,
+    },
+};
+
+fn assert_unavailable(error: dash_sdk::Error) {
+    assert_matches!(error, dash_sdk::Error::Protocol(ProtocolError::Generic(ref message))
+        if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX));
+}
+
+fn assert_missing(result: Result<&IdentityPublicKey, dash_sdk::Error>) {
+    assert_matches!(
+        result,
+        Err(dash_sdk::Error::Protocol(
+            ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(_)
+        ))
+    );
+}
+
+fn key(identity: &Identity, id: KeyID) -> &IdentityPublicKey {
+    identity.public_keys().get(&id).unwrap()
+}
+
+fn two_authentication_keys() -> Identity {
+    identity(
+        Purpose::AUTHENTICATION,
+        SecurityLevel::CRITICAL,
+        KeyType::ECDSA_SECP256K1,
+    )
+}
+
+#[tokio::test]
+async fn should_pass_over_a_key_reported_unavailable_before_it_signed() {
+    let identity = two_authentication_keys();
+    let host = MismatchedStoredKeys::new(&[1]);
+    let attempts = SigningAttempts::new(&host);
+    assert!(attempts.can_sign_with(key(&identity, 1)));
+
+    let attempt = attempts.sign(key(&identity, 1), b"transition").await;
+    assert!(attempts.passes_over(key(&identity, 1), &attempt));
+    assert!(!attempts.can_sign_with(key(&identity, 1)));
+    assert!(attempts.can_sign_with(key(&identity, 2)));
+    let chosen = usable_signing_key(
+        &identity,
+        &attempts,
+        Purpose::AUTHENTICATION,
+        &[SecurityLevel::CRITICAL],
+        &[KeyType::ECDSA_SECP256K1],
+        SigningScope::NonBatch,
+        &StoppedKeyTypes::none(),
+    );
+    assert_eq!(chosen.unwrap().map(|key| key.id()), Some(2));
+
+    assert!(!attempts.passes_over(key(&identity, 1), &attempt));
+    let again = attempts.sign(key(&identity, 1), b"transition").await;
+    assert!(!attempts.passes_over(key(&identity, 1), &again));
+}
+
+#[tokio::test]
+async fn should_end_in_the_unavailable_error_when_every_key_was_passed_over() {
+    let identity = two_authentication_keys();
+    let host = MismatchedStoredKeys::new(&[1, 2]);
+    let attempts = SigningAttempts::new(&host);
+    for id in [1, 2] {
+        let attempt = attempts.sign(key(&identity, id), b"transition").await;
+        assert!(attempts.passes_over(key(&identity, id), &attempt));
+    }
+    let chosen = usable_signing_key(
+        &identity,
+        &attempts,
+        Purpose::AUTHENTICATION,
+        &[SecurityLevel::CRITICAL],
+        &[KeyType::ECDSA_SECP256K1],
+        SigningScope::NonBatch,
+        &StoppedKeyTypes::none(),
+    );
+    assert_unavailable(chosen.unwrap_err());
+}
+
+#[tokio::test]
+async fn should_end_in_the_removal_when_the_next_selection_finds_the_identity_gone() {
+    let identity = two_authentication_keys();
+    let host = MismatchedStoredKeys::new(&[1]);
+    let signer = SigningAttempts::new(&host);
+    let selections = std::sync::atomic::AtomicUsize::new(0);
+    let result: WalletResult<()> = signer
+        .sign_with_a_usable_key(
+            || async {
+                if selections.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    Ok(key(&identity, 1).clone())
+                } else {
+                    Err(PlatformWalletError::IdentityNotFound(identity.id()))
+                }
+            },
+            |key| {
+                let signer = &signer;
+                async move {
+                    signer
+                        .sign(&key, b"data")
+                        .await
+                        .map(|_| ())
+                        .map_err(|error| PlatformWalletError::Sdk(error.into()))
+                }
+            },
+        )
+        .await;
+    assert_matches!(result, Err(PlatformWalletError::IdentityNotFound(_)));
+    assert_eq!(host.asked(), vec![1]);
+}
+
+#[tokio::test]
+async fn should_not_pass_over_a_key_that_already_signed() {
+    #[derive(Debug, Default)]
+    struct SignsOnce(Mutex<bool>);
+    #[async_trait]
+    impl Signer<IdentityPublicKey> for SignsOnce {
+        async fn sign(
+            &self,
+            key: &IdentityPublicKey,
+            _: &[u8],
+        ) -> Result<BinaryData, ProtocolError> {
+            if std::mem::replace(&mut *self.0.lock().unwrap(), true) {
+                Err(signing_key_unavailable_protocol_error(key))
+            } else {
+                Ok(BinaryData::new(vec![7; 65]))
+            }
+        }
+        async fn sign_create_witness(
+            &self,
+            _: &IdentityPublicKey,
+            _: &[u8],
+        ) -> Result<AddressWitness, ProtocolError> {
+            panic!("an identity operation creates no witness")
+        }
+        fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
+            true
+        }
+    }
+    fn signing_key_unavailable_protocol_error(key: &IdentityPublicKey) -> ProtocolError {
+        ProtocolError::Generic(format!(
+            "{SIGNER_KEY_UNAVAILABLE_PREFIX}key {} went away",
+            key.id()
+        ))
+    }
+
+    let identity = two_authentication_keys();
+    let host = SignsOnce::default();
+    let attempts = SigningAttempts::new(&host);
+    assert!(attempts.sign(key(&identity, 1), b"preorder").await.is_ok());
+    let second = attempts.sign(key(&identity, 1), b"domain").await;
+    assert!(second.is_err());
+    assert!(!attempts.passes_over(key(&identity, 1), &second));
+    assert!(attempts.can_sign_with(key(&identity, 1)));
+}
+
+#[tokio::test]
+async fn should_pass_over_only_for_the_selected_keys_own_unavailable_report() {
+    #[derive(Debug)]
+    struct FailsWith(fn() -> ProtocolError);
+    #[async_trait]
+    impl Signer<IdentityPublicKey> for FailsWith {
+        async fn sign(&self, _: &IdentityPublicKey, _: &[u8]) -> Result<BinaryData, ProtocolError> {
+            Err((self.0)())
+        }
+        async fn sign_create_witness(
+            &self,
+            _: &IdentityPublicKey,
+            _: &[u8],
+        ) -> Result<AddressWitness, ProtocolError> {
+            panic!("an identity operation creates no witness")
+        }
+        fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
+            true
+        }
+    }
+
+    let identity = two_authentication_keys();
+    for failure in [
+        (|| ProtocolError::Generic("the signature failed".to_string())) as fn() -> _,
+        || ProtocolError::Generic(format!("wrapped: {SIGNER_KEY_UNAVAILABLE_PREFIX}key 1")),
+    ] {
+        let host = FailsWith(failure);
+        let attempts = SigningAttempts::new(&host);
+        let attempt = attempts.sign(key(&identity, 1), b"transition").await;
+        assert!(!attempts.passes_over(key(&identity, 1), &attempt));
+        assert!(attempts.can_sign_with(key(&identity, 1)));
+    }
+
+    let host = MismatchedStoredKeys::new(&[2]);
+    let attempts = SigningAttempts::new(&host);
+    let added_key = attempts.sign(key(&identity, 2), b"transition").await;
+    assert!(!attempts.passes_over(key(&identity, 1), &added_key));
+
+    let host = MismatchedStoredKeys::new(&[1]);
+    let attempts = SigningAttempts::new(&host);
+    assert!(attempts
+        .sign(key(&identity, 1), b"transition")
+        .await
+        .is_err());
+    assert!(!attempts.passes_over(key(&identity, 1), &Ok::<(), ProtocolError>(())));
+}
+
+#[test]
+fn should_skip_unavailable_keys_and_distinguish_them_from_ineligible_keys() {
+    let mut identity = identity(
+        Purpose::AUTHENTICATION,
+        SecurityLevel::HIGH,
+        KeyType::ECDSA_HASH160,
+    );
+    let mut ineligible = identity.public_keys().get(&2).unwrap().clone();
+    ineligible.set_id(3);
+    ineligible.set_purpose(Purpose::ENCRYPTION);
+    identity.add_public_key(ineligible);
+    let select = |identity: &Identity, ids: &[u32]| {
+        usable_signing_key(
+            identity,
+            &available(ids),
+            Purpose::AUTHENTICATION,
+            &[SecurityLevel::HIGH],
+            &[KeyType::ECDSA_HASH160],
+            SigningScope::NonBatch,
+            &StoppedKeyTypes::none(),
+        )
+        .map(|key| key.map(|key| key.id()))
+    };
+    assert_eq!(select(&identity, &[2, 3]).unwrap(), Some(2));
+    assert_eq!(select(&identity, &[1, 2]).unwrap(), Some(1));
+    assert_unavailable(select(&identity, &[3]).unwrap_err());
+    identity.public_keys_mut().retain(|id, _| *id == 3);
+    assert_eq!(select(&identity, &[3]).unwrap(), None);
+}
+
+#[test]
+fn should_not_relax_eligibility_for_available_keys() {
+    use KeyType::{ECDSA_HASH160 as HASH160, ECDSA_SECP256K1 as SECP};
+    use Purpose::{AUTHENTICATION as AUTH, TRANSFER};
+    use SecurityLevel::{CRITICAL, HIGH};
+    let mut identity = identity(AUTH, CRITICAL, SECP);
+    let key = identity.public_keys_mut().get_mut(&1).unwrap();
+    key.set_disabled_at(1);
+    let select = |purpose, level, key_type| {
+        let signer = available(&[1, 2]);
+        let key = usable_signing_key(
+            &identity,
+            &signer,
+            purpose,
+            &[level],
+            &[key_type],
+            SigningScope::NonBatch,
+            &StoppedKeyTypes::none(),
+        );
+        key.unwrap().map(|k| k.id())
+    };
+    assert_eq!(select(AUTH, CRITICAL, SECP), Some(2));
+    for (purpose, level, key_type) in [
+        (TRANSFER, CRITICAL, SECP),
+        (AUTH, HIGH, SECP),
+        (AUTH, CRITICAL, HASH160),
+    ] {
+        assert_eq!(select(purpose, level, key_type), None);
+    }
+}
+
+#[test]
+fn should_sign_credit_operations_only_with_a_critical_key() {
+    let mut identity = identity(
+        Purpose::TRANSFER,
+        SecurityLevel::HIGH,
+        KeyType::ECDSA_HASH160,
+    );
+    let mut critical = identity.public_keys().get(&2).unwrap().clone();
+    critical.set_id(3);
+    critical.set_security_level(SecurityLevel::CRITICAL);
+    identity.add_public_key(critical);
+    let mut owner = identity.public_keys().get(&2).unwrap().clone();
+    owner.set_id(4);
+    owner.set_purpose(Purpose::OWNER);
+    identity.add_public_key(owner);
+    let signer = available(&[1, 2, 3, 4]);
+    assert_eq!(
+        credit_signing_key(&identity, None, &signer, true, &StoppedKeyTypes::none())
+            .unwrap()
+            .id(),
+        3
+    );
+    for id in [1, 4] {
+        let refusal = credit_signing_key(
+            &identity,
+            identity.public_keys().get(&id),
+            &signer,
+            true,
+            &StoppedKeyTypes::none(),
+        );
+        assert_matches!(
+            refusal.as_ref().err().and_then(signature_refusal_of),
+            Some(SignatureError::InvalidSignaturePublicKeySecurityLevelError(
+                _
+            ))
+        );
+    }
+}
+
+#[test]
+fn should_pick_only_a_credit_key_of_a_type_platform_verifies() {
+    let mut identity = identity(
+        Purpose::TRANSFER,
+        SecurityLevel::CRITICAL,
+        KeyType::ECDSA_HASH160,
+    );
+    for (id, key_type) in [
+        (1, KeyType::BIP13_SCRIPT_HASH),
+        (2, KeyType::EDDSA_25519_HASH160),
+    ] {
+        identity
+            .public_keys_mut()
+            .get_mut(&id)
+            .unwrap()
+            .set_key_type(key_type);
+    }
+    let mut verifiable = identity.public_keys().get(&2).unwrap().clone();
+    verifiable.set_id(3);
+    verifiable.set_key_type(KeyType::ECDSA_HASH160);
+    identity.add_public_key(verifiable);
+    assert_eq!(
+        credit_signing_key(
+            &identity,
+            None,
+            &available(&[1, 2, 3]),
+            false,
+            &StoppedKeyTypes::none()
+        )
+        .unwrap()
+        .id(),
+        3
+    );
+}
+
+#[test]
+fn should_prefer_a_dip11_transfer_key_over_a_hash160_one() {
+    let transfer_key = |id: u32, key_type: KeyType| -> IdentityPublicKey {
+        IdentityPublicKeyV0 {
+            id,
+            purpose: Purpose::TRANSFER,
+            security_level: SecurityLevel::CRITICAL,
+            key_type,
+            data: vec![id as u8; key_type.default_size()].into(),
+            ..Default::default()
+        }
+        .into()
+    };
+    let mut regular = Identity::default_versioned(PlatformVersion::latest()).unwrap();
+    regular.add_public_key(transfer_key(3, KeyType::ECDSA_HASH160));
+    regular.add_public_key(transfer_key(4, KeyType::ECDSA_SECP256K1));
+    assert_eq!(
+        credit_signing_key(
+            &regular,
+            None,
+            &available(&[3, 4]),
+            false,
+            &StoppedKeyTypes::none()
+        )
+        .unwrap()
+        .id(),
+        4
+    );
+
+    let mut hash160_only = Identity::default_versioned(PlatformVersion::latest()).unwrap();
+    hash160_only.add_public_key(transfer_key(3, KeyType::ECDSA_HASH160));
+    assert_eq!(
+        credit_signing_key(
+            &hash160_only,
+            None,
+            &available(&[3]),
+            false,
+            &StoppedKeyTypes::none()
+        )
+        .unwrap()
+        .id(),
+        3
+    );
+}
+
+#[test]
+fn should_prefer_a_hash160_transfer_key_over_a_lower_id_ml_dsa_one() {
+    let identity = transfer_keys_of_types([(3, KeyType::ML_DSA_65), (4, KeyType::ECDSA_HASH160)]);
+    let select = |ids: &[u32]| {
+        credit_signing_key(
+            &identity,
+            None,
+            &available(ids),
+            false,
+            &StoppedKeyTypes::none(),
+        )
+        .unwrap()
+        .id()
+    };
+    assert_eq!(select(&[3, 4]), 4);
+    assert_eq!(select(&[3]), 3);
+}
+
+#[test]
+fn should_take_a_bls_transfer_key_before_a_hash160_one_for_a_credit_operation() {
+    for ids in [[3, 4], [4, 3]] {
+        let identity = transfer_keys_of_types([
+            (ids[0], KeyType::BLS12_381),
+            (ids[1], KeyType::ECDSA_HASH160),
+        ]);
+        let chosen = credit_signing_key(
+            &identity,
+            None,
+            &available(&[3, 4]),
+            false,
+            &StoppedKeyTypes::none(),
+        )
+        .unwrap()
+        .id();
+        assert_eq!(chosen, ids[0]);
+    }
+}
+
+#[test]
+fn should_sign_a_credit_operation_with_a_key_of_a_type_no_emergency_switch_stops() {
+    let hash160_stopped = StoppedKeyTypes::new([KeyType::ECDSA_HASH160]);
+    let transfer_keys =
+        transfer_keys_of_types([(3, KeyType::ML_DSA_65), (4, KeyType::ECDSA_HASH160)]);
+    let select = |identity: &Identity, ids: &[u32], allow_owner, stopped: &StoppedKeyTypes| {
+        credit_signing_key(identity, None, &available(ids), allow_owner, stopped)
+            .unwrap()
+            .id()
+    };
+    assert_eq!(
+        select(&transfer_keys, &[3, 4], false, &StoppedKeyTypes::none()),
+        4
+    );
+    assert_eq!(select(&transfer_keys, &[3, 4], false, &hash160_stopped), 3);
+    assert_eq!(select(&transfer_keys, &[4], false, &hash160_stopped), 4);
+
+    let mut with_owner =
+        transfer_keys_of_types([(3, KeyType::ECDSA_HASH160), (4, KeyType::ECDSA_HASH160)]);
+    with_owner.add_public_key(
+        IdentityPublicKeyV0 {
+            id: 5,
+            purpose: Purpose::OWNER,
+            security_level: SecurityLevel::CRITICAL,
+            key_type: KeyType::ML_DSA_65,
+            data: vec![5; KeyType::ML_DSA_65.default_size()].into(),
+            ..Default::default()
+        }
+        .into(),
+    );
+    assert_eq!(
+        select(&with_owner, &[3, 4, 5], true, &StoppedKeyTypes::none()),
+        3
+    );
+    assert_eq!(select(&with_owner, &[3, 4, 5], true, &hash160_stopped), 5);
+    assert_eq!(select(&with_owner, &[3, 4, 5], false, &hash160_stopped), 3);
+}
+
+fn transfer_keys_of_types(keys: [(u32, KeyType); 2]) -> Identity {
+    let mut identity = Identity::default_versioned(PlatformVersion::latest()).unwrap();
+    for (id, key_type) in keys {
+        identity.add_public_key(
+            IdentityPublicKeyV0 {
+                id,
+                purpose: Purpose::TRANSFER,
+                security_level: SecurityLevel::CRITICAL,
+                key_type,
+                data: vec![id as u8; key_type.default_size()].into(),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    identity
+}
+
+#[test]
+fn should_skip_disabled_transfer_keys_before_owner_fallback() {
+    let mut identity = identity(
+        Purpose::TRANSFER,
+        SecurityLevel::CRITICAL,
+        KeyType::ECDSA_HASH160,
+    );
+    let mut owner = identity.public_keys().get(&1).unwrap().clone();
+    owner.set_id(0);
+    owner.set_purpose(Purpose::OWNER);
+    identity.add_public_key(owner);
+    identity
+        .public_keys_mut()
+        .get_mut(&1)
+        .unwrap()
+        .set_disabled_at(1);
+    let select = |ids: &[u32], allow_owner| {
+        credit_signing_key(
+            &identity,
+            None,
+            &available(ids),
+            allow_owner,
+            &StoppedKeyTypes::none(),
+        )
+        .map(|k| k.id())
+    };
+    assert_eq!(select(&[0, 1, 2], true).unwrap(), 2);
+    assert_eq!(select(&[0, 1], true).unwrap(), 0);
+    assert_eq!(select(&[0], true).unwrap(), 0);
+    assert_unavailable(select(&[1], false).unwrap_err());
+}
+
+#[test]
+fn should_sign_a_contract_transition_only_with_a_key_free_of_contract_bounds() {
+    use super::super::key_selection::tests::{bound_key, identity as identity_of, key};
+    use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
+
+    let identity = identity_of(vec![
+        bound_key(
+            1,
+            SecurityLevel::CRITICAL,
+            Some(ContractBounds::SingleContract {
+                id: identifier(0x0C),
+            }),
+        ),
+        key(2, SecurityLevel::CRITICAL).with_limits(Some(1_000), None),
+        key(3, SecurityLevel::CRITICAL),
+    ]);
+    let chosen = contract_signing_key(
+        &identity,
+        &KeyFilter(|_| true),
+        &CONTRACT_UPDATE_SIGNING_LEVELS,
+        &StoppedKeyTypes::none(),
+    )
+    .unwrap();
+    assert_eq!(chosen.map(|key| key.id()), Some(3));
+}
+
+#[test]
+fn should_create_a_contract_with_the_high_key_and_update_it_only_with_a_critical_one() {
+    use super::super::key_selection::tests::{identity as identity_of, key};
+
+    let pick = |keys: Vec<IdentityPublicKey>, levels: &[SecurityLevel]| {
+        contract_signing_key(
+            &identity_of(keys),
+            &KeyFilter(|_| true),
+            levels,
+            &StoppedKeyTypes::none(),
+        )
+        .unwrap()
+        .map(|key| key.id())
+    };
+    let layout = || {
+        vec![
+            key(0, SecurityLevel::MASTER),
+            key(1, SecurityLevel::CRITICAL),
+            key(2, SecurityLevel::HIGH),
+        ]
+    };
+    assert_eq!(pick(layout(), &CONTRACT_CREATE_SIGNING_LEVELS), Some(2));
+    assert_eq!(pick(layout(), &CONTRACT_UPDATE_SIGNING_LEVELS), Some(1));
+    let without_critical = || vec![key(0, SecurityLevel::MASTER), key(2, SecurityLevel::HIGH)];
+    assert_eq!(
+        pick(without_critical(), &CONTRACT_UPDATE_SIGNING_LEVELS),
+        None
+    );
+    assert_eq!(
+        pick(without_critical(), &CONTRACT_CREATE_SIGNING_LEVELS),
+        Some(2)
+    );
+}
+
+#[test]
+fn should_skip_a_disabled_master_key() {
+    let mut identity = identity(
+        Purpose::AUTHENTICATION,
+        SecurityLevel::MASTER,
+        KeyType::ECDSA_SECP256K1,
+    );
+    identity
+        .public_keys_mut()
+        .get_mut(&1)
+        .unwrap()
+        .set_disabled_at(1);
+    let select = |identity: &Identity, ids: &[u32]| {
+        master_signing_key(identity, &available(ids), &StoppedKeyTypes::none())
+            .map(|key| key.map(|key| key.id()))
+    };
+    assert_eq!(select(&identity, &[1, 2]).unwrap(), Some(2));
+    assert_unavailable(select(&identity, &[1]).unwrap_err());
+    identity.public_keys_mut().retain(|id, _| *id == 1);
+    assert_eq!(select(&identity, &[1]).unwrap(), None);
+}
+
+#[test]
+fn should_distinguish_unavailable_credit_keys_from_missing_purposes() {
+    let mut identity = identity(
+        Purpose::OWNER,
+        SecurityLevel::CRITICAL,
+        KeyType::ECDSA_HASH160,
+    );
+    assert_missing(credit_signing_key(
+        &identity,
+        None,
+        &available(&[1, 2]),
+        false,
+        &StoppedKeyTypes::none(),
+    ));
+    assert_unavailable(
+        credit_signing_key(
+            &identity,
+            None,
+            &available(&[]),
+            true,
+            &StoppedKeyTypes::none(),
+        )
+        .unwrap_err(),
+    );
+    identity.public_keys_mut().clear();
+    for allow_owner in [false, true] {
+        assert_missing(credit_signing_key(
+            &identity,
+            None,
+            &available(&[]),
+            allow_owner,
+            &StoppedKeyTypes::none(),
+        ));
+    }
+}
+
+#[test]
+fn should_not_substitute_an_explicit_credit_key() {
+    let identity = identity(
+        Purpose::TRANSFER,
+        SecurityLevel::CRITICAL,
+        KeyType::ECDSA_HASH160,
+    );
+    let first = identity.public_keys().get(&1).unwrap();
+    let second = identity.public_keys().get(&2).unwrap();
+    assert_unavailable(
+        credit_signing_key(
+            &identity,
+            Some(first),
+            &available(&[2]),
+            true,
+            &StoppedKeyTypes::none(),
+        )
+        .unwrap_err(),
+    );
+    assert_eq!(
+        credit_signing_key(
+            &identity,
+            Some(second),
+            &available(&[1, 2]),
+            false,
+            &StoppedKeyTypes::none()
+        )
+        .unwrap(),
+        second
+    );
+}
+
+#[test]
+fn should_refuse_an_explicit_credit_key_platform_would_refuse() {
+    let mut identity = identity(
+        Purpose::TRANSFER,
+        SecurityLevel::CRITICAL,
+        KeyType::ECDSA_HASH160,
+    );
+    let mut owner = identity.public_keys().get(&2).unwrap().clone();
+    owner.set_id(3);
+    owner.set_purpose(Purpose::OWNER);
+    let mut authentication = owner.clone();
+    identity.add_public_key(owner);
+    let mut script_hash = authentication.clone();
+    authentication.set_id(4);
+    authentication.set_purpose(Purpose::AUTHENTICATION);
+    identity.add_public_key(authentication);
+    script_hash.set_id(5);
+    script_hash.set_purpose(Purpose::TRANSFER);
+    script_hash.set_key_type(KeyType::BIP13_SCRIPT_HASH);
+    identity.add_public_key(script_hash);
+    identity
+        .public_keys_mut()
+        .get_mut(&1)
+        .unwrap()
+        .set_disabled_at(1);
+    let explicit = |id: u32, allow_owner| {
+        credit_signing_key(
+            &identity,
+            identity.public_keys().get(&id),
+            &available(&[1, 2, 3]),
+            allow_owner,
+            &StoppedKeyTypes::none(),
+        )
+        .map(|key| key.id())
+    };
+    assert_matches!(
+        explicit(1, true)
+            .as_ref()
+            .err()
+            .and_then(signature_refusal_of),
+        Some(SignatureError::PublicKeyIsDisabledError(_))
+    );
+    assert_eq!(
+        explicit(3, false).as_ref().err().and_then(refused_purposes),
+        Some(vec![Purpose::TRANSFER])
+    );
+    assert_eq!(
+        explicit(4, true).as_ref().err().and_then(refused_purposes),
+        Some(vec![Purpose::TRANSFER, Purpose::OWNER])
+    );
+    assert_matches!(
+        explicit(5, false)
+            .as_ref()
+            .err()
+            .and_then(signature_refusal_of),
+        Some(SignatureError::InvalidIdentityPublicKeyTypeError(_))
+    );
+    assert_eq!(explicit(3, true).unwrap(), 3);
+    assert_eq!(explicit(2, false).unwrap(), 2);
+}
+
+#[tokio::test]
+async fn should_surface_unavailable_signer_from_credit_operations() {
+    let wallet = wallet_with_signing_keys().await;
+    let identity = identity(
+        Purpose::TRANSFER,
+        SecurityLevel::CRITICAL,
+        KeyType::ECDSA_HASH160,
+    );
+    for explicit in [None, identity.public_keys().get(&1)] {
+        let transfer = wallet.identity().transfer_credits_with_signer(
+            &identity,
+            identifier(2),
+            1,
+            explicit,
+            available(&[]),
+            None,
+        );
+        assert_unavailable(transfer.await.unwrap_err());
+        let withdraw = wallet.identity().withdraw_credits_with_signer(
+            &identity,
+            None,
+            1,
+            explicit,
+            available(&[]),
+            None,
+        );
+        assert_unavailable(withdraw.await.unwrap_err());
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_a_credit_payment_with_no_usable_key_as_not_sent() {
+    use dashcore::{Address as DashAddress, Network};
+    use std::collections::BTreeMap;
+
+    let mut holder = identity(
+        Purpose::TRANSFER,
+        SecurityLevel::CRITICAL,
+        KeyType::ECDSA_HASH160,
+    );
+    holder.public_keys_mut().remove(&2);
+    holder
+        .public_keys_mut()
+        .get_mut(&1)
+        .unwrap()
+        .set_disabled_at(1);
+    let holder_id = holder.id();
+    let wallet = wallet_with_identity(holder).await;
+    let signer = available(&[]);
+    let identity_wallet = wallet.identity();
+    let errors = [
+        identity_wallet
+            .transfer_credits_with_external_signer(&holder_id, &identifier(2), 1, &signer, None)
+            .await
+            .unwrap_err(),
+        identity_wallet
+            .transfer_credits_to_addresses_with_external_signer(
+                &holder_id,
+                BTreeMap::new(),
+                &signer,
+                None,
+            )
+            .await
+            .unwrap_err(),
+        wallet
+            .withdraw_identity_credits(
+                &holder_id,
+                1,
+                &DashAddress::dummy(Network::Testnet, 1),
+                &signer,
+                None,
+            )
+            .await
+            .unwrap_err(),
+    ];
+    for error in errors {
+        assert_matches!(
+                &error,
+                PlatformWalletError::NoUsableSigningKey { purposes, .. }
+                    if *purposes == [Purpose::TRANSFER]);
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_an_owner_key_for_credit_withdrawal_to_an_address() {
+    use dashcore::{Address as DashAddress, Network};
+
+    let wallet = wallet_with_signing_keys().await;
+    let identity = identity(
+        Purpose::OWNER,
+        SecurityLevel::CRITICAL,
+        KeyType::ECDSA_HASH160,
+    );
+    let to_address = DashAddress::dummy(Network::Testnet, 1);
+    let automatic = wallet
+        .identity()
+        .withdraw_credits_with_signer(
+            &identity,
+            Some(to_address.clone()),
+            1,
+            None,
+            available(&[1, 2]),
+            None,
+        )
+        .await;
+    assert_matches!(
+        automatic,
+        Err(dash_sdk::Error::Protocol(
+            ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(_)
+        ))
+    );
+    let owner_key = identity.public_keys().get(&1).unwrap();
+    let output_script = CoreScript::new(to_address.script_pubkey());
+    let explicit = wallet
+        .identity()
+        .withdraw_credits_with_signer(
+            &identity,
+            Some(to_address),
+            1,
+            Some(owner_key),
+            available(&[1, 2]),
+            None,
+        )
+        .await
+        .unwrap_err();
+    let expected = ConsensusError::from(
+        WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError::new(
+            output_script,
+            owner_key.id(),
+        ),
+    );
+    assert_eq!(explicit.consensus_error(), Some(&expected));
+}
+
+#[tokio::test]
+async fn should_refuse_an_unavailable_owner_key_for_credit_withdrawal_to_an_address() {
+    use dashcore::{Address as DashAddress, Network};
+
+    let wallet = wallet_with_signing_keys().await;
+    let identity = identity(
+        Purpose::OWNER,
+        SecurityLevel::CRITICAL,
+        KeyType::ECDSA_HASH160,
+    );
+    let owner_key = &identity.public_keys()[&1];
+    let to_address = DashAddress::dummy(Network::Testnet, 1);
+    let output_script = CoreScript::new(to_address.script_pubkey());
+    let error = wallet
+        .identity()
+        .withdraw_credits_with_signer(
+            &identity,
+            Some(to_address),
+            1,
+            Some(owner_key),
+            KeyFilter(|_: &IdentityPublicKey| panic!("must not query the signer")),
+            None,
+        )
+        .await
+        .unwrap_err();
+    let expected = ConsensusError::from(
+        WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError::new(
+            output_script,
+            owner_key.id(),
+        ),
+    );
+    assert_eq!(error.consensus_error(), Some(&expected));
+}
+
+#[tokio::test]
+async fn should_refuse_an_expired_owner_key_for_a_withdrawal_to_an_address_as_drive_does() {
+    use dashcore::{Address as DashAddress, Network};
+
+    let wallet = wallet_with_signing_keys().await;
+    let mut identity = identity(
+        Purpose::OWNER,
+        SecurityLevel::CRITICAL,
+        KeyType::ECDSA_HASH160,
+    );
+    let owner_key = identity.public_keys()[&1]
+        .clone()
+        .with_limits(None, Some(1));
+    identity.add_public_key(owner_key);
+    let owner_key = &identity.public_keys()[&1];
+    let to_address = DashAddress::dummy(Network::Testnet, 1);
+    let output_script = CoreScript::new(to_address.script_pubkey());
+    let error = wallet
+        .identity()
+        .withdraw_credits_with_signer(
+            &identity,
+            Some(to_address),
+            1,
+            Some(owner_key),
+            available(&[1]),
+            None,
+        )
+        .await
+        .unwrap_err();
+    let expected = ConsensusError::from(
+        WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError::new(
+            output_script,
+            owner_key.id(),
+        ),
+    );
+    assert_eq!(error.consensus_error(), Some(&expected));
+}
+
+#[tokio::test]
+async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
+    let owner = Identifier::default();
+    let other = identifier(2);
+
+    let wallet = wallet_with_transfer_keys(Some(PlatformVersion::latest().protocol_version)).await;
+    let signer = MismatchedStoredKeys::new(&[3]);
+    let error = wallet
+        .identity()
+        .transfer_credits_with_external_signer(&owner, &other, 1_000, &signer, None)
+        .await
+        .unwrap_err();
+    assert_sent_once_with_the_next_key(&signer, &[3], 4, &("transfer", error));
+
+    let wallet = wallet_with_transfer_keys(Some(PlatformVersion::latest().protocol_version)).await;
+    let signer = MismatchedStoredKeys::new(&[3]);
+    let error = wallet
+        .identity()
+        .transfer_credits_to_addresses_with_external_signer(
+            &owner,
+            [(PlatformAddress::P2pqkh([8; 32]), 1_000_000)].into(),
+            &signer,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_sent_once_with_the_next_key(&signer, &[3], 4, &("transfer to addresses", error));
+
+    let wallet = wallet_with_transfer_keys(Some(PlatformVersion::latest().protocol_version)).await;
+    let signer = MismatchedStoredKeys::new(&[3]);
+    let error = wallet
+        .withdraw_identity_credits(&owner, 1_000_000, &core_address(), &signer, None)
+        .await
+        .unwrap_err();
+    // A withdrawal is a pending operation: the broadcast the mock does not answer may
+    // have been delivered, so it goes on to wait for the result and reports it unconfirmed.
+    assert_eq!(signer.asked(), [3, 4], "{error:?}");
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
+
+    let identity = identity(
+        Purpose::TRANSFER,
+        SecurityLevel::CRITICAL,
+        KeyType::ECDSA_HASH160,
+    );
+    let wallet = wallet_with_signing_keys_on(
+        sdk_answering_the_identity_nonce().await,
+        Arc::new(NoPlatformPersistence),
+    )
+    .await;
+    let signer = Arc::new(MismatchedStoredKeys::new(&[1]));
+    let error = wallet
+        .identity()
+        .transfer_credits_with_signer(&identity, other, 1_000, None, signer.clone(), None)
+        .await
+        .unwrap_err();
+    assert_sent_once_with_the_next_key(&signer, &[1], 2, &("transfer given", error));
+
+    let wallet = wallet_with_signing_keys_on(
+        sdk_answering_the_identity_nonce().await,
+        Arc::new(NoPlatformPersistence),
+    )
+    .await;
+    let signer = Arc::new(MismatchedStoredKeys::new(&[1]));
+    let error = wallet
+        .identity()
+        .withdraw_credits_with_signer(
+            &identity,
+            Some(core_address()),
+            1_000_000,
+            None,
+            signer.clone(),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_sent_once_with_the_next_key(&signer, &[1], 2, &("withdrawal given", error));
+}
+
+#[tokio::test]
+async fn should_not_replace_a_named_credit_key_the_signer_reports_unavailable() {
+    let identity = identity(
+        Purpose::TRANSFER,
+        SecurityLevel::CRITICAL,
+        KeyType::ECDSA_HASH160,
+    );
+    let named = identity.public_keys().get(&1);
+    let wallet = wallet_with_signing_keys_on(
+        sdk_answering_the_identity_nonce().await,
+        Arc::new(NoPlatformPersistence),
+    )
+    .await;
+    let signer = Arc::new(MismatchedStoredKeys::new(&[1]));
+    let error = wallet
+        .identity()
+        .transfer_credits_with_signer(&identity, identifier(2), 1_000, named, signer.clone(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(signer.asked(), vec![1]);
+    assert_matches!(&error, dash_sdk::Error::Protocol(ProtocolError::Generic(message))
+            if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX)
+                && message.contains("the stored private key is not key 1's"));
+}
+
+async fn wallet_without_critical_or_master_keys() -> (Arc<PlatformWallet>, Identifier) {
+    let identity = identity(
+        Purpose::AUTHENTICATION,
+        SecurityLevel::HIGH,
+        KeyType::ECDSA_SECP256K1,
+    );
+    let identity_id = identity.id();
+    (wallet_with_identity(identity).await, identity_id)
+}
+
+#[tokio::test]
+async fn should_report_no_usable_contract_key_as_a_typed_error() {
+    let (wallet, identity_id) = wallet_without_critical_or_master_keys().await;
+    let error = wallet
+        .identity()
+        .update_data_contract_with_signer(
+            &identity_id,
+            &identifier(0x0C),
+            "{}",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &KeyFilter(|_| true),
+        )
+        .await
+        .unwrap_err();
+    assert_no_usable_key(error, identity_id, SecurityLevel::CRITICAL);
+
+    let identity = identity(
+        Purpose::AUTHENTICATION,
+        SecurityLevel::MEDIUM,
+        KeyType::ECDSA_SECP256K1,
+    );
+    let identity_id = identity.id();
+    let wallet = wallet_with_identity(identity).await;
+    let error = wallet
+        .identity()
+        .create_data_contract_with_signer(
+            &identity_id,
+            "{}",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &KeyFilter(|_| true),
+        )
+        .await
+        .unwrap_err();
+    assert_matches!(
+            &error,
+            PlatformWalletError::NoUsableSigningKey { security_levels, .. }
+                if security_levels == &[SecurityLevel::CRITICAL, SecurityLevel::HIGH]);
+}
+
+#[tokio::test]
+async fn should_report_no_usable_master_key_as_a_typed_error() {
+    let identity = identity(
+        Purpose::AUTHENTICATION,
+        SecurityLevel::HIGH,
+        KeyType::ECDSA_SECP256K1,
+    );
+    let identity_id = identity.id();
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    sdk.mock()
+        .expect_fetch::<Identity, Identifier>(identity_id, Some(identity.clone()))
+        .await
+        .unwrap();
+    let wallet = wallet_with_identity_on(sdk, identity).await;
+    let error = wallet
+        .identity()
+        .update_identity_with_external_signer(
+            &identity_id,
+            vec![],
+            vec![],
+            &KeyFilter(|_| true),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_no_usable_key(error, identity_id, SecurityLevel::MASTER);
+}
+
+#[tokio::test]
+async fn should_release_profile_wallet_lock_before_signer_callback() {
+    let wallet = wallet_with_signing_keys().await;
+    let signer = lock_checking_signer(wallet.identity());
+    let error = wallet
+        .test_dashpay()
+        .create_profile_with_external_signer(
+            &Identifier::default(),
+            crate::wallet::identity::ProfileUpdate::default(),
+            &signer,
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("available to signer"), "{error}");
+}

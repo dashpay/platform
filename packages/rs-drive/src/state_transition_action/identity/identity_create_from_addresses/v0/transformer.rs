@@ -5,6 +5,7 @@ use dpp::consensus::basic::value_error::ValueError;
 use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
 use dpp::prelude::{AddressNonce, ConsensusValidationResult};
+use dpp::state_transition::StateTransitionWitnessSigned;
 use dpp::state_transition::state_transitions::identity::identity_create_from_addresses_transition::v0::IdentityCreateFromAddressesTransitionV0;
 use dpp::state_transition::StateTransitionIdentityIdFromInputs;
 use std::collections::BTreeMap;
@@ -70,6 +71,7 @@ impl IdentityCreateFromAddressesTransitionActionV0 {
 
         ConsensusValidationResult::new_with_data(IdentityCreateFromAddressesTransitionActionV0 {
             inputs_with_remaining_balance,
+            input_public_keys_to_store: value.public_keys_to_store(),
             output: *output,
             fee_strategy: fee_strategy.clone(),
             public_keys: public_keys.iter().map(|key| key.into()).collect(),

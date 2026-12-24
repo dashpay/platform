@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.voting
 
+import org.dashfoundation.dashsdk.batch.waitEvidenceOf
+import org.dashfoundation.dashsdk.batch.WaitEvidence
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
@@ -21,14 +23,18 @@ import org.dashfoundation.dashsdk.wallet.op
 class EmergencySwitches internal constructor(private val sdk: Sdk) {
 
     /**
-     * Where every switch that exists at the SDK's protocol version stands, in id order;
-     * empty below protocol version 16. A switch nobody has voted on is listed with the
-     * default status.
+     * Where every switch stands: the switches that exist at the protocol version of the block
+     * that answered the read, in id order, with that block's height and time. Rust picks the
+     * switches by that block's protocol version, not by the one the SDK has learned, and
+     * decides each one's [EmergencySwitchStatus.paused] against that block's time; when that
+     * version is newer than this SDK knows, it lists the switches of the newest version it
+     * knows. A switch nobody has voted on is listed with the default status. Throws on a
+     * network below protocol version 16, which refuses the query.
      */
-    suspend fun statuses(): List<EmergencySwitchStatus> = sdk.queryGate.op {
+    suspend fun snapshot(): EmergencySwitchSnapshot = sdk.queryGate.op {
         val json = mapNativeErrors { EmergencySwitchesNative.getSwitches(sdk.handle) }
             ?: throw DashSdkError.InternalError("EmergencySwitchesNative.getSwitches returned nothing")
-        EmergencySwitchStatus.listFromJson(json)
+        EmergencySwitchSnapshot.fromJson(json)
     }
 
     /**
@@ -68,7 +74,29 @@ class EmergencySwitches internal constructor(private val sdk: Sdk) {
         flipped: Boolean,
         proTxHash: ByteArray,
         votingPrivateKey: ByteArray,
-    ) = sdk.queryGate.op {
+    ) {
+        sendVote(emergencySwitch, flipped, proTxHash, votingPrivateKey, wantWaitResult = false)
+    }
+
+    /**
+     * [vote], also returning what Rust verified of the vote's wait: the receipt, the
+     * proof's guarantee and the state before the vote's block.
+     */
+    suspend fun voteWithWaitResult(
+        emergencySwitch: String,
+        flipped: Boolean,
+        proTxHash: ByteArray,
+        votingPrivateKey: ByteArray,
+    ): WaitEvidence =
+        waitEvidenceOf(sendVote(emergencySwitch, flipped, proTxHash, votingPrivateKey, wantWaitResult = true))
+
+    private suspend fun sendVote(
+        emergencySwitch: String,
+        flipped: Boolean,
+        proTxHash: ByteArray,
+        votingPrivateKey: ByteArray,
+        wantWaitResult: Boolean,
+    ): String? = sdk.queryGate.op {
         mapNativeErrors {
             EmergencySwitchesNative.vote(
                 sdk.handle,
@@ -77,6 +105,7 @@ class EmergencySwitches internal constructor(private val sdk: Sdk) {
                 proTxHash,
                 votingPrivateKey,
                 sdk.network.ffiValue,
+                wantWaitResult,
             )
         }
     }
@@ -99,7 +128,29 @@ class EmergencySwitches internal constructor(private val sdk: Sdk) {
         flipped: Boolean,
         proTxHash: ByteArray,
         voter: MasternodeVotingSigner,
-    ): Unit = voter.withSignerHandle { signerHandle ->
+    ) {
+        sendVote(emergencySwitch, flipped, proTxHash, voter, wantWaitResult = false)
+    }
+
+    /**
+     * [vote], also returning what Rust verified of the vote's wait: the receipt, the
+     * proof's guarantee and the state before the vote's block.
+     */
+    suspend fun voteWithWaitResult(
+        emergencySwitch: String,
+        flipped: Boolean,
+        proTxHash: ByteArray,
+        voter: MasternodeVotingSigner,
+    ): WaitEvidence =
+        waitEvidenceOf(sendVote(emergencySwitch, flipped, proTxHash, voter, wantWaitResult = true))
+
+    private suspend fun sendVote(
+        emergencySwitch: String,
+        flipped: Boolean,
+        proTxHash: ByteArray,
+        voter: MasternodeVotingSigner,
+        wantWaitResult: Boolean,
+    ): String? = voter.withSignerHandle { signerHandle ->
         sdk.queryGate.op {
             mapNativeErrors {
                 EmergencySwitchesNative.voteWithSigner(
@@ -109,6 +160,7 @@ class EmergencySwitches internal constructor(private val sdk: Sdk) {
                     proTxHash,
                     voter.votingAddress,
                     signerHandle,
+                    wantWaitResult,
                 )
             }
         }

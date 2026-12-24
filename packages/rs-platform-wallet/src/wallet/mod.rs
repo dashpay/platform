@@ -4,10 +4,12 @@ pub mod asset_lock;
 pub mod core;
 pub mod core_address_key;
 pub mod identity;
+pub(crate) mod ledger;
 pub mod masternode_vote;
 pub mod masternode_withdrawal;
 pub mod mnemonic;
 pub(crate) mod outpoint_locks;
+mod pending_operations;
 pub mod persister;
 pub mod platform_addresses;
 pub mod platform_wallet;
@@ -26,8 +28,10 @@ pub use apply::ApplyError;
 pub use core_address_key::CoreAddressPrivateKey;
 pub use identity::IdentityWallet;
 pub use platform_addresses::{
+    P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhAddressEntry, P2pqkhAddressHash,
+    P2pqkhAddressRecord, P2pqkhAddressSlot, P2pqkhBalance, P2pqkhSeedSigner,
     PerAccountPlatformAddressState, PerWalletPlatformAddressState, PlatformAddressTag,
-    PlatformAddressWallet,
+    PlatformAddressWallet, WithP2pqkhSigner, DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_GAP_LIMIT,
 };
 pub use platform_wallet::{
     PlatformWallet, PlatformWalletInfo, WalletId, WalletStateReadGuard, WalletStateWriteGuard,

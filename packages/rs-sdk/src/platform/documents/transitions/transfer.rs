@@ -1,4 +1,4 @@
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::Identifier;
 use crate::{Error, Sdk};
@@ -28,6 +28,9 @@ pub struct DocumentTransferTransitionBuilder {
     pub settings: Option<PutSettings>,
     pub user_fee_increase: Option<UserFeeIncrease>,
     pub state_transition_creation_options: Option<StateTransitionCreationOptions>,
+    /// The action fee agreement set with `with_action_fee_agreement`, applied over the
+    /// resolved creation options, whichever of the builder's own or the settings' they are.
+    pub action_fee_agreement: Option<DocumentActionFeeAgreement>,
 }
 
 impl DocumentTransferTransitionBuilder {
@@ -58,6 +61,7 @@ impl DocumentTransferTransitionBuilder {
             settings: None,
             user_fee_increase: None,
             state_transition_creation_options: None,
+            action_fee_agreement: None,
         }
     }
 
@@ -101,6 +105,7 @@ impl DocumentTransferTransitionBuilder {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         Self::new(data_contract, document_type_name, document, recipient_id)
@@ -170,8 +175,8 @@ impl DocumentTransferTransitionBuilder {
     /// shown with `DocumentActionFeeAgreement::for_document_type_action`, so that a fee changed
     /// since is refused instead of paid.
     ///
-    /// Call it after `with_state_transition_creation_options`, which replaces the options this
-    /// is kept in.
+    /// It applies over the creation options the transition is signed with, the builder's own or
+    /// those the put settings carry, so it keeps the signer and versions they name.
     ///
     /// # Arguments
     ///
@@ -184,10 +189,24 @@ impl DocumentTransferTransitionBuilder {
         mut self,
         action_fee_agreement: DocumentActionFeeAgreement,
     ) -> Self {
-        self.state_transition_creation_options
-            .get_or_insert_with(Default::default)
-            .action_fee_agreement = Some(action_fee_agreement);
+        self.action_fee_agreement = Some(action_fee_agreement);
         self
+    }
+
+    /// The creation options the transition is signed with: the builder's own when set,
+    /// otherwise those the put settings carry, so a caller handing over only settings (the wasm
+    /// and FFI wrappers do) signs as the identity and with the versions they name; with the
+    /// action fee agreement set on the builder, if any, over them.
+    pub(crate) fn creation_options(&self) -> Option<StateTransitionCreationOptions> {
+        let mut options = self.state_transition_creation_options.or(self
+            .settings
+            .and_then(|settings| settings.state_transition_creation_options));
+        if let Some(action_fee_agreement) = self.action_fee_agreement {
+            options
+                .get_or_insert_with(Default::default)
+                .action_fee_agreement = Some(action_fee_agreement);
+        }
+        options
     }
 
     /// Signs the document transfer transition
@@ -211,46 +230,59 @@ impl DocumentTransferTransitionBuilder {
     ) -> Result<StateTransition, Error> {
         // A local failure after the nonce is reserved would leave the cached nonce ahead of
         // Platform's, so what can be refused without it is refused first.
-        if let Some(creation_options) = &self.state_transition_creation_options {
+        let creation_options = self.creation_options();
+        if let Some(creation_options) = &creation_options {
             creation_options.validate_base_carries_action_fee_agreement(platform_version)?;
         }
-
-        let identity_contract_nonce = sdk
-            .get_identity_contract_nonce(
-                self.document.owner_id(),
-                self.data_contract.id(),
-                true,
-                self.settings,
-            )
-            .await?;
 
         let document_type = self
             .data_contract
             .document_type_for_name(&self.document_type_name)
             .map_err(|e| Error::Protocol(e.into()))?;
-
-        let state_transition = BatchTransition::new_document_transfer_transition_from_document(
-            self.document.clone(),
+        let signer_id = creation_options.unwrap_or_default().batch_owner_id(
             document_type,
-            self.recipient_id,
-            identity_public_key,
-            identity_contract_nonce,
-            self.user_fee_increase.unwrap_or_default(),
-            self.token_payment_info.clone(),
-            signer,
+            self.document.owner_id(),
             platform_version,
-            self.state_transition_creation_options,
-        )
-        .await?;
+        )?;
+        let contract_id = self.data_contract.id();
+        sdk.sign_with_identity_contract_nonce(
+            signer_id,
+            contract_id,
+            self.settings,
+            |identity_contract_nonce| async move {
+                let document_type = self
+                    .data_contract
+                    .document_type_for_name(&self.document_type_name)
+                    .map_err(|e| Error::Protocol(e.into()))?;
 
-        Ok(state_transition)
+                let state_transition =
+                    BatchTransition::new_document_transfer_transition_from_document(
+                        self.document.clone(),
+                        document_type,
+                        self.recipient_id,
+                        identity_public_key,
+                        identity_contract_nonce,
+                        self.user_fee_increase.unwrap_or_default(),
+                        self.token_payment_info.clone(),
+                        signer,
+                        platform_version,
+                        creation_options,
+                    )
+                    .await?;
+
+                Ok(state_transition)
+            },
+        )
+        .await
     }
 }
 
 /// Result types returned from document transfer operations.
 #[derive(Debug)]
 pub enum DocumentTransferResult {
-    /// Document transferred successfully, containing the document with new owner.
+    /// The document as the proof shows it, owned by the recipient. Where the proof shows only
+    /// the state the transfer leaves (see [`Sdk::document_transfer`]), this is ownership at
+    /// the proof's block, not a receipt that this transfer executed.
     Document(Document),
 }
 
@@ -259,6 +291,13 @@ impl Sdk {
     ///
     /// This method broadcasts a document transfer transition to change the ownership
     /// of an existing document to a new identity. The result contains the transferred document.
+    ///
+    /// The proof is taken with the guarantee it gives this write. On a document type with
+    /// permissions, or when the token cost is paid from a shielded pool, it shows the
+    /// recipient owning the document at the proof's block, not that this transfer executed:
+    /// no stronger proof exists for such a write. A caller that needs one waits strictly
+    /// (`BroadcastStateTransition::broadcast_and_wait`), which refuses such a proof with
+    /// `Error::ExecutionNotProved`.
     ///
     /// # Arguments
     ///
@@ -285,6 +324,24 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<DocumentTransferResult, Error> {
+        self.document_transfer_with_wait_result(
+            transfer_document_transition_builder,
+            signing_key,
+            signer,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+
+    /// [`Sdk::document_transfer`] that returns its result with what the wait established: the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    pub async fn document_transfer_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        transfer_document_transition_builder: DocumentTransferTransitionBuilder,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<DocumentTransferResult>, Error> {
         let platform_version = self.version();
 
         let put_settings = transfer_document_transition_builder.settings;
@@ -293,32 +350,37 @@ impl Sdk {
             .sign(self, signing_key, signer, platform_version)
             .await?;
 
-        let proof_result = state_transition
-            .broadcast_and_wait::<StateTransitionProofResult>(self, put_settings)
-            .await?;
-
-        match proof_result {
-            StateTransitionProofResult::VerifiedDocuments(documents) => {
-                if let Some((_, Some(document))) = documents.into_iter().next() {
-                    Ok(DocumentTransferResult::Document(document))
-                } else {
-                    Err(Error::DriveProofError(
-                        drive::error::proof::ProofError::UnexpectedResultProof(
-                            "Expected document in VerifiedDocuments result for transfer transition"
-                                .to_string(),
-                        ),
-                        vec![],
-                        Default::default(),
-                    ))
+        // The verifier tags the outcome with the guarantee the proof gives this write
+        // (`waitable::wait_for_document_and_owner_balance` explains the rule), and it is accepted
+        // as tagged
+        state_transition
+            .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
+                self,
+                put_settings,
+            )
+            .await?
+            .try_map(|proof_result| match proof_result {
+                StateTransitionProofResult::VerifiedDocuments(documents) => {
+                    if let Some((_, Some(document))) = documents.into_iter().next() {
+                        Ok(DocumentTransferResult::Document(document))
+                    } else {
+                        Err(Error::DriveProofError(
+                            drive::error::proof::ProofError::UnexpectedResultProof(
+                                "Expected document in VerifiedDocuments result for transfer transition"
+                                    .to_string(),
+                            ),
+                            vec![],
+                            Default::default(),
+                        ))
+                    }
                 }
-            }
-            _ => Err(Error::DriveProofError(
-                drive::error::proof::ProofError::UnexpectedResultProof(
-                    "Expected VerifiedDocuments for document transfer transition".to_string(),
-                ),
-                vec![],
-                Default::default(),
-            )),
-        }
+                _ => Err(Error::DriveProofError(
+                    drive::error::proof::ProofError::UnexpectedResultProof(
+                        "Expected VerifiedDocuments for document transfer transition".to_string(),
+                    ),
+                    vec![],
+                    Default::default(),
+                )),
+            })
     }
 }

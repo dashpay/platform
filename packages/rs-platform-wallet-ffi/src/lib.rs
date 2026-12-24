@@ -10,8 +10,10 @@
 #![allow(clippy::large_enum_variant)]
 
 pub mod address_private_key;
+pub mod app_transition;
 pub mod asset_lock;
 pub mod asset_lock_persistence;
+pub mod batch;
 pub mod contact;
 pub mod contact_info;
 pub mod contact_persistence;
@@ -32,6 +34,7 @@ pub mod derivation;
 pub mod derive_and_persist_callbacks;
 pub mod derive_connect_key;
 pub mod derive_identity_key_at_slot;
+pub mod derive_identity_key_of_type;
 pub mod document;
 pub mod dpns;
 pub mod dpns_marketplace;
@@ -49,11 +52,14 @@ pub mod identity_keys_from_mnemonic;
 pub mod identity_loading;
 pub mod identity_manager;
 pub mod identity_persistence;
+pub mod identity_private_key_match;
 pub mod identity_registration;
+pub mod identity_registration_account_addresses;
 pub mod identity_registration_funded_with_signer;
 pub mod identity_registration_with_signer;
 pub mod identity_removal;
 pub mod identity_sync;
+pub mod identity_temporary_key_bounds;
 pub mod identity_top_up;
 pub mod identity_transfer;
 pub mod identity_update;
@@ -61,6 +67,7 @@ pub mod identity_withdrawal;
 pub mod identity_withdrawals;
 pub mod invitation;
 pub mod invitation_persistence;
+pub mod key_exchange_secret_store;
 pub mod logging;
 pub mod managed_identity;
 pub mod manager;
@@ -73,9 +80,13 @@ pub mod masternode_withdrawal;
 pub mod memory_explorer;
 pub mod mnemonic_words;
 pub mod multiple_choice_proposal;
+pub mod new_identity_keys;
 pub mod outpoint_locks;
 pub mod parse_state_transition;
+pub mod pending_operation_store;
+pub mod pending_operations;
 pub mod persistence;
+pub mod platform_address_p2pqkh_types;
 pub mod platform_address_sync;
 pub mod platform_address_types;
 pub mod platform_addresses;
@@ -87,6 +98,8 @@ pub mod provider_key_at_index;
 mod runtime;
 pub mod secp256k1_primitives;
 #[cfg(feature = "shielded")]
+pub mod shielded_activity;
+#[cfg(feature = "shielded")]
 pub mod shielded_persistence;
 #[cfg(feature = "shielded")]
 pub mod shielded_send;
@@ -95,12 +108,18 @@ pub mod shielded_sync;
 #[cfg(feature = "shielded")]
 pub mod shielded_tip;
 #[cfg(feature = "shielded")]
+pub mod shielded_token_deposit;
+#[cfg(feature = "shielded")]
+pub mod shielded_token_identity_spend;
+#[cfg(feature = "shielded")]
 pub mod shielded_token_pools;
 pub mod shielded_types;
 #[cfg(feature = "shielded")]
 pub mod shielded_wallet_drain;
+pub mod sign_with_identity_key_at_path;
 pub mod sign_with_mnemonic_resolver;
 pub mod spv;
+pub mod state_transition_watch;
 #[cfg(test)]
 pub(crate) mod test_fixtures;
 pub mod token_persistence;
@@ -139,6 +158,7 @@ pub use derivation::*;
 pub use derive_and_persist_callbacks::*;
 pub use derive_connect_key::*;
 pub use derive_identity_key_at_slot::*;
+pub use derive_identity_key_of_type::*;
 pub use document::*;
 pub use dpns::*;
 pub use dpns_marketplace::*;
@@ -155,7 +175,9 @@ pub use identity_keys_from_mnemonic::*;
 pub use identity_loading::*;
 pub use identity_manager::*;
 pub use identity_persistence::*;
+pub use identity_private_key_match::*;
 pub use identity_registration::*;
+pub use identity_registration_account_addresses::*;
 pub use identity_registration_funded_with_signer::*;
 pub use identity_registration_with_signer::*;
 pub use identity_removal::*;
@@ -167,6 +189,7 @@ pub use identity_withdrawal::*;
 pub use identity_withdrawals::*;
 pub use invitation::*;
 pub use invitation_persistence::*;
+pub use key_exchange_secret_store::*;
 pub use logging::*;
 pub use managed_identity::*;
 pub use manager::*;
@@ -174,7 +197,16 @@ pub use manager_diagnostics::*;
 pub use memory_explorer::*;
 pub use mnemonic_words::*;
 pub use multiple_choice_proposal::*;
+pub use new_identity_keys::*;
 pub use outpoint_locks::*;
+pub use pending_operation_store::{
+    platform_wallet_pending_operation_store_check, PendingOperationBytesFFI,
+    PendingOperationRowFFI, PendingOperationSinkFn, PendingOperationStoreCallbacksFFI,
+    PENDING_OPERATION_STORE_FAILED, PENDING_OPERATION_STORE_GATE_HELD,
+    PENDING_OPERATION_STORE_INTENT_HELD, PENDING_OPERATION_STORE_NOT_FOUND,
+    PENDING_OPERATION_STORE_OK,
+};
+pub use pending_operations::*;
 pub use persistence::*;
 pub use platform_address_sync::*;
 pub use platform_address_types::*;
@@ -186,18 +218,26 @@ pub use private_documents::*;
 pub use provider_key_at_index::*;
 pub use secp256k1_primitives::*;
 #[cfg(feature = "shielded")]
+pub use shielded_activity::*;
+#[cfg(feature = "shielded")]
 pub use shielded_send::*;
 #[cfg(feature = "shielded")]
 pub use shielded_sync::*;
 #[cfg(feature = "shielded")]
 pub use shielded_tip::*;
 #[cfg(feature = "shielded")]
+pub use shielded_token_deposit::*;
+#[cfg(feature = "shielded")]
+pub use shielded_token_identity_spend::*;
+#[cfg(feature = "shielded")]
 pub use shielded_token_pools::*;
 pub use shielded_types::*;
 #[cfg(feature = "shielded")]
 pub use shielded_wallet_drain::*;
+pub use sign_with_identity_key_at_path::*;
 pub use sign_with_mnemonic_resolver::*;
 pub use spv::*;
+pub use state_transition_watch::*;
 pub use token_persistence::*;
 pub use tokens::*;
 pub use tx_decode::*;

@@ -24,7 +24,6 @@ let package = Package(
             name: "SwiftDashSDK",
             dependencies: ["DashSDKFFI"],
             path: "Sources/SwiftDashSDK",
-            exclude: ["PlatformWallet/README.md"],
             resources: [.copy("PrivacyInfo.xcprivacy")],
             linkerSettings: [.linkedFramework("SystemConfiguration")]
         ),

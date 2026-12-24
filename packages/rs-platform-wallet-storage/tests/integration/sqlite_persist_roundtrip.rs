@@ -9,6 +9,7 @@
 use crate::common;
 
 use common::{ensure_wallet_meta, fresh_persister, wid};
+use key_wallet::bip32::ChildIndex;
 use key_wallet::Network;
 use platform_wallet::changeset::{
     CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence, WalletMetadataEntry,
@@ -344,7 +345,7 @@ fn tc014_account_registration_roundtrip() {
     ).unwrap()).unwrap();
     let entry = AccountRegistrationEntry {
         account_type: AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         account_xpub: xpub,
@@ -407,6 +408,8 @@ fn tc010_asset_lock_roundtrip() {
         identity_index: 9,
         operation_id: None,
         shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
         amount_duffs: 12_345,
         status: AssetLockStatus::Built,
         proof: None,
@@ -474,6 +477,8 @@ async fn tc010b_recovered_from_chain_lock_roundtrip() {
         identity_index: 0,
         operation_id: None,
         shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
         amount_duffs: 500_000,
         status: AssetLockStatus::RecoveredFromChain,
         proof: Some(dpp::prelude::AssetLockProof::Chain(ChainAssetLockProof {
@@ -491,7 +496,7 @@ async fn tc010b_recovered_from_chain_lock_roundtrip() {
         ),
         "SQLite must support reconciliation of the asset-lock rows it restores"
     );
-    assert!(!persister
+    assert!(persister
         .persistence_capabilities()
         .contains(platform_wallet::changeset::PersistenceCapabilities::WALLET_RESTORE));
     let w = wid(0xFB);
@@ -580,6 +585,8 @@ fn tc010c_stale_recovery_snapshot_cannot_regress_consumed_row() {
         identity_index: 0,
         operation_id: None,
         shielded_recipient: None,
+        identity_recipient: None,
+        minimum_recipient_credits: None,
         amount_duffs: 1_000_000,
         status: status.clone(),
         proof: match status {

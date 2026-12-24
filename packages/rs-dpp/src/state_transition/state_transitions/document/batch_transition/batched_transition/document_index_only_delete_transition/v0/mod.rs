@@ -2,6 +2,8 @@ mod from_document;
 pub mod v0_methods;
 
 use crate::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
+use crate::state_transition::batch_transition::document_base_transition::DocumentBaseTransitionSplitContent;
+use platform_serialization_derive::PlatformSplitContent;
 use std::collections::BTreeMap;
 
 use bincode::{Decode, DecodeUntrusted, Encode};
@@ -34,9 +36,11 @@ pub use super::super::document_base_transition::IDENTIFIER_FIELDS;
     serde(rename_all = "camelCase")
 )]
 #[display("Base: {}, Data: {:?}", "base", "data")]
+#[derive(PlatformSplitContent)]
 pub struct DocumentIndexOnlyDeleteTransitionV0 {
     /// Document Base Transition
     #[cfg_attr(feature = "serde-conversion", serde(flatten))]
+    #[platform_split(nested)]
     pub base: DocumentBaseTransition,
 
     /// The property values of the indexOnly document being deleted.

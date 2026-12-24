@@ -6,13 +6,25 @@ use crate::identity::signer::Signer;
 use crate::identity::IdentityPublicKey;
 use crate::prelude::{Identifier, IdentityNonce, UserFeeIncrease};
 use crate::shielded::{token_unshield_extra_sighash_data, OrchardBundleParams};
+use crate::state_transition::batch_transition::batched_transition::TokenTransition;
 use crate::state_transition::batch_transition::methods::v1::DocumentsBatchTransitionMethodsV1;
+use crate::state_transition::batch_transition::token_unshield_transition::{
+    TokenUnshieldTransition, TokenUnshieldTransitionV0,
+};
 use crate::state_transition::batch_transition::BatchTransition;
+use crate::state_transition::split_form::RawStateTransition;
 use crate::state_transition::StateTransition;
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 
-use super::{build_spend_bundle, serialize_authorized_bundle, OrchardProver, SpendableNote};
+use super::split_form::{
+    check_pool_amount, check_value_balance, prove_and_sign_batch_bundles,
+    require_split_token_batch, sign_split_batch, single_bundle, spend_change, token_base,
+    unsigned_token_batch, UnprovenBundle,
+};
+use super::{
+    build_spend_bundle, serialize_authorized_bundle, spend_builder, OrchardProver, SpendableNote,
+};
 
 /// Builds a `TokenUnshield` batch transition: spends `spends` from the token's shielded pool,
 /// credits `amount` tokens to `recipient_id`, returns the remainder to `change_address` as a
@@ -119,6 +131,87 @@ pub async fn build_token_unshield_transition<S: Signer<IdentityPublicKey>, P: Or
         signer,
         platform_version,
         None,
+    )
+    .await
+}
+
+/// Builds the split form of a `TokenUnshield` batch transition: the transaction and its
+/// witness. The bundle, the outputs and the checks are those of
+/// [`build_token_unshield_transition`]. The bundle signs the split sighash of its slot, which
+/// binds through the signed part the token, the owner, the nonce, the recipient and the amount;
+/// the identity key signs its slot message. The split form must be available at
+/// `platform_version`; that is checked before proving.
+#[allow(clippy::too_many_arguments)]
+pub async fn build_split_token_unshield_transition<
+    S: Signer<IdentityPublicKey>,
+    P: OrchardProver,
+>(
+    token_id: Identifier,
+    owner_id: Identifier,
+    data_contract_id: Identifier,
+    token_contract_position: u16,
+    spends: Vec<SpendableNote>,
+    recipient_id: Identifier,
+    amount: TokenAmount,
+    change_address: &OrchardAddress,
+    fvk: &FullViewingKey,
+    ask: &SpendAuthorizingKey,
+    anchor: Anchor,
+    memo: [u8; 36],
+    identity_public_key: &IdentityPublicKey,
+    identity_contract_nonce: IdentityNonce,
+    user_fee_increase: UserFeeIncrease,
+    signer: &S,
+    prover: &P,
+    platform_version: &PlatformVersion,
+) -> Result<RawStateTransition, ProtocolError> {
+    require_split_token_batch(platform_version)?;
+    check_pool_amount("token unshield amount", amount)?;
+    let change_amount = spend_change("token unshield amount", &spends, amount)?;
+    // The unproved bundle is not `Send`; it ends with this block, before the signer is
+    // awaited, so the future stays `Send`.
+    let transition = {
+        let builder = spend_builder(spends, change_address, change_amount, memo, fvk, anchor)?;
+        let bundle = UnprovenBundle::build(builder, std::slice::from_ref(ask))?;
+        check_value_balance("token unshield", &bundle, amount as i64)?;
+        prove_and_sign_batch_bundles(
+            vec![bundle],
+            prover,
+            |bundles| {
+                let sb = single_bundle(bundles)?;
+                unsigned_token_batch(
+                    owner_id,
+                    TokenTransition::Unshield(TokenUnshieldTransition::V0(
+                        TokenUnshieldTransitionV0 {
+                            base: token_base(
+                                token_id,
+                                data_contract_id,
+                                token_contract_position,
+                                identity_contract_nonce,
+                                None,
+                            ),
+                            amount,
+                            recipient_id,
+                            actions: sb.actions,
+                            anchor: sb.anchor,
+                            proof: sb.proof,
+                            binding_signature: sb.binding_signature,
+                        },
+                    )),
+                    user_fee_increase,
+                    platform_version,
+                )
+            },
+            identity_public_key,
+            platform_version,
+        )?
+    };
+    sign_split_batch(
+        transition,
+        None,
+        identity_public_key,
+        signer,
+        platform_version,
     )
     .await
 }

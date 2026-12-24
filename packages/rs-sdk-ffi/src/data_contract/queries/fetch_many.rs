@@ -23,7 +23,9 @@ use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, FFIError};
 /// - `contract_ids`: Comma-separated list of Base58-encoded contract IDs
 ///
 /// # Returns
-/// JSON string containing contract IDs mapped to their data contracts
+/// JSON string containing contract IDs mapped to their data contracts, `null`
+/// for a contract Platform proved absent. A fetched contract that cannot be
+/// serialized fails the call, so `null` never stands for a serialization error.
 #[no_mangle]
 pub unsafe extern "C" fn dash_sdk_data_contracts_fetch_many(
     sdk_handle: *const SDKHandle,
@@ -90,13 +92,13 @@ pub unsafe extern "C" fn dash_sdk_data_contracts_fetch_many(
             .await
             .map_err(FFIError::from)?;
 
-        // Convert to JSON string
+        // Convert to JSON string. `null` means only that Platform proved the
+        // contract absent: a fetched contract that cannot be serialized fails
+        // the call instead of reading as absent.
         let mut json_parts = Vec::new();
         for (id, contract_opt) in contracts {
             let contract_json = match contract_opt {
-                Some(contract) => {
-                    serde_json::to_string(&contract).unwrap_or_else(|_| "null".to_string())
-                }
+                Some(contract) => serde_json::to_string(&contract)?,
                 None => "null".to_string(),
             };
             json_parts.push(format!(

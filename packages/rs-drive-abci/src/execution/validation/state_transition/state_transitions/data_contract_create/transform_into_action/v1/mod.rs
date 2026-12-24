@@ -52,6 +52,7 @@ mod tests {
     use crate::rpc::core::MockCoreRPCLike;
     use assert_matches::assert_matches;
     use dpp::consensus::basic::BasicError;
+    use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::edit_carried_schemas;
     use dpp::consensus::ConsensusError;
     use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
     use dpp::platform_value::Value;
@@ -71,14 +72,21 @@ mod tests {
         let data_contract =
             get_data_contract_fixture(None, identity_nonce, platform_version.protocol_version)
                 .data_contract_owned();
-        let mut carried: DataContractInSerializationFormat = data_contract
-            .try_into_platform_versioned(platform_version)
+        let mut carried: DataContractInSerializationFormat =
+            DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                &data_contract,
+                platform_version,
+            )
             .expect("failed to convert data contract");
         if let Some(item) = item {
-            carried
-                .document_schemas_mut()
-                .expect("expected a transport format's schemas")
-                .insert("item".to_string(), item);
+            // Schemas, or the typed definitions a transition carries from protocol version 16
+            edit_carried_schemas(
+                &mut carried,
+                |schemas, _| {
+                    schemas.insert("item".to_string(), item);
+                },
+                platform_version,
+            );
         }
         DataContractCreateTransitionV0 {
             data_contract: carried,
@@ -160,9 +168,13 @@ mod tests {
     }
 
     /// A contract the parse refuses keeps v0's refusal: the check reads only a parsed contract.
+    ///
+    /// Pinned to protocol version 15, the last one whose transitions carry schemas: the schema
+    /// the parse refuses here is `null`, which no typed definition holds, so from protocol
+    /// version 16 no transition can carry it.
     #[test]
     fn should_keep_the_refusal_of_a_contract_the_parse_refuses() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
         let transition = create_transition(Some(Value::Null), platform_version);
 
         let result = transform(&transition, ValidationMode::Validator, platform_version);

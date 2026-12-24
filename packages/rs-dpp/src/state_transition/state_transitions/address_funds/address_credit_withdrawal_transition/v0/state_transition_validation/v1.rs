@@ -2,7 +2,10 @@ use crate::consensus::basic::state_transition::WithdrawalBelowMinAmountError;
 use crate::consensus::basic::BasicError;
 use crate::state_transition::address_credit_withdrawal_transition::v0::AddressCreditWithdrawalTransitionV0;
 use crate::validation::SimpleConsensusValidationResult;
-use crate::withdrawal::{min_withdrawal_amount_with_core_fee, validate_core_fee_per_byte_cap};
+use crate::withdrawal::{
+    max_withdrawal_amount_with_core_fee_or_unsupported, min_withdrawal_amount_with_core_fee,
+    validate_core_fee_per_byte_cap,
+};
 use platform_version::version::PlatformVersion;
 
 impl AddressCreditWithdrawalTransitionV0 {
@@ -36,11 +39,21 @@ impl AddressCreditWithdrawalTransitionV0 {
         let min_withdrawal_amount =
             min_withdrawal_amount_with_core_fee(self.core_fee_per_byte, platform_version);
         if withdrawal_amount < min_withdrawal_amount {
+            // In-place change to a shipped generation, inert: the maximum this error reports is
+            // read through `max_withdrawal_amount_with_core_fee`, which is
+            // `system_limits.max_withdrawal_amount` at every protocol version up to 15.
+            let max_withdrawal_amount = match max_withdrawal_amount_with_core_fee_or_unsupported(
+                self.core_fee_per_byte,
+                platform_version,
+            ) {
+                Ok(max_withdrawal_amount) => max_withdrawal_amount,
+                Err(error) => return SimpleConsensusValidationResult::new_with_error(error),
+            };
             return SimpleConsensusValidationResult::new_with_error(
                 BasicError::WithdrawalBelowMinAmountError(WithdrawalBelowMinAmountError::new(
                     withdrawal_amount,
                     min_withdrawal_amount,
-                    platform_version.system_limits.max_withdrawal_amount,
+                    max_withdrawal_amount,
                 ))
                 .into(),
             );
@@ -118,5 +131,46 @@ mod tests {
                 BasicError::InputWitnessCountMismatchError(_)
             )]
         );
+    }
+
+    /// Protocol version 16 applies the largest withdrawal after the Core fee: the amount may
+    /// exceed `max_withdrawal_amount` by that fee and no more. Protocol version 15 holds the
+    /// amount itself to its limit.
+    #[test]
+    fn should_admit_the_core_fee_above_the_largest_withdrawal_only_from_protocol_version_16() {
+        use crate::withdrawal::core_fee_in_credits;
+
+        let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+        let latest = PlatformVersion::latest();
+
+        for core_fee_per_byte in [1, 6_765] {
+            let core_fee = core_fee_in_credits(core_fee_per_byte).expect("Core fee");
+
+            let largest = latest.system_limits.max_withdrawal_amount + core_fee;
+            assert!(transition(largest, core_fee_per_byte)
+                .validate_structure(latest)
+                .is_valid());
+            assert_matches!(
+                transition(largest + 1, core_fee_per_byte)
+                    .validate_structure(latest)
+                    .errors
+                    .as_slice(),
+                [ConsensusError::BasicError(BasicError::WithdrawalBelowMinAmountError(error))]
+                    if error.max_amount() == largest
+            );
+
+            let largest = version_15.system_limits.max_withdrawal_amount;
+            assert!(transition(largest, core_fee_per_byte)
+                .validate_structure(version_15)
+                .is_valid());
+            assert_matches!(
+                transition(largest + 1, core_fee_per_byte)
+                    .validate_structure(version_15)
+                    .errors
+                    .as_slice(),
+                [ConsensusError::BasicError(BasicError::WithdrawalBelowMinAmountError(error))]
+                    if error.max_amount() == largest
+            );
+        }
     }
 }

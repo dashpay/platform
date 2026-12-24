@@ -1,0 +1,123 @@
+//! Scripted proved reads and record lookups for tests of pending operations.
+
+use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
+use dash_sdk::platform::transition::outcome::TransitionOutcome;
+use dpp::state_transition::split_form::RawStateTransition;
+use dpp::state_transition::StateTransition;
+
+use crate::outbox::record::{OperationId, PendingOperation};
+use crate::outbox::resolve::OutcomeSource;
+use crate::wallet::platform_wallet::PlatformWallet;
+
+/// Proved reads that answer what the test tells them to, for whatever transition they are
+/// asked about.
+pub(crate) struct ScriptedReads {
+    receipt: Option<VerifiedTransactionReceipt>,
+    /// The transition the receipt must be asked for, when the test named it.
+    attempt: Option<[u8; 32]>,
+    outcome: Result<TransitionOutcome, &'static str>,
+}
+
+impl ScriptedReads {
+    /// A node that holds no receipt of the transition, and a read of what the transition
+    /// consumes (the identity's nonce, the input addresses) that answers `outcome`.
+    pub(crate) fn answering(outcome: TransitionOutcome) -> Self {
+        Self {
+            receipt: None,
+            attempt: None,
+            outcome: Ok(outcome),
+        }
+    }
+
+    /// No node answers any read.
+    pub(crate) fn unreachable() -> Self {
+        Self {
+            receipt: None,
+            attempt: None,
+            outcome: Err("no available addresses to use"),
+        }
+    }
+
+    /// A proved block at `height` holding the transition with result `code`.
+    pub(crate) fn in_block(code: u32, height: u64) -> Self {
+        Self {
+            receipt: Some(VerifiedTransactionReceipt {
+                block_height: height,
+                code,
+                gas_used: 0,
+            }),
+            attempt: None,
+            outcome: Err("what the transition consumes is not asked once a block decided"),
+        }
+    }
+
+    /// The receipt is asked for the last attempt of `record` and no other transition.
+    pub(crate) fn of(mut self, record: &PendingOperation) -> Self {
+        self.attempt = Some(record.attempts.last().expect("an attempt").hash);
+        self
+    }
+}
+
+impl OutcomeSource for ScriptedReads {
+    async fn receipt(
+        &self,
+        raw: &RawStateTransition,
+    ) -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error> {
+        if let (Some(attempt), Some(_)) = (self.attempt, self.receipt) {
+            assert_eq!(
+                raw.id(),
+                attempt,
+                "asked for the last attempt of the record"
+            );
+        }
+        Ok(self.receipt)
+    }
+
+    async fn outcome(&self, _: &StateTransition) -> Result<TransitionOutcome, dash_sdk::Error> {
+        self.outcome
+            .map_err(|error| dash_sdk::Error::Generic(error.to_string()))
+    }
+}
+
+/// The read shows the transition can still execute.
+pub(crate) fn still_possible() -> TransitionOutcome {
+    TransitionOutcome::StillPossible {
+        checked_at_height: 10,
+        anchors_recorded_at: None,
+        until_height: None,
+    }
+}
+
+/// What the transition consumes is used, as a read at `height` showed.
+pub(crate) fn consumed_by(height: u64) -> TransitionOutcome {
+    TransitionOutcome::ExecutedOrSuperseded {
+        consumed_by_height: height,
+    }
+}
+
+impl PlatformWallet {
+    /// The wallet's open pending operations, oldest first.
+    pub(crate) fn open_operations(&self) -> Vec<PendingOperation> {
+        self.outbox()
+            .open_operations(self.wallet_id())
+            .expect("listed")
+    }
+
+    /// The wallet's one open pending operation.
+    #[track_caller]
+    pub(crate) fn pending_operation(&self) -> PendingOperation {
+        let mut open = self.open_operations();
+        assert_eq!(open.len(), 1, "one open operation: {open:?}");
+        open.remove(0)
+    }
+
+    /// The operation `id` as the store holds it now, open or closed.
+    #[track_caller]
+    pub(crate) fn stored_operation(&self, id: OperationId) -> PendingOperation {
+        self.outbox()
+            .store()
+            .get(id)
+            .expect("read")
+            .expect("still stored")
+    }
+}

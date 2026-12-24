@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.voting
 
+import org.dashfoundation.dashsdk.batch.waitEvidenceOf
+import org.dashfoundation.dashsdk.batch.WaitEvidence
 import org.dashfoundation.dashsdk.wallet.op
 
 import kotlinx.coroutines.Dispatchers
@@ -77,7 +79,39 @@ class VoteCasting internal constructor() {
         proTxHash: ByteArray,
         votingPrivateKey: ByteArray,
         networkOrd: Int,
-    ) = sdk.queryGate.op {
+    ) {
+        sendCastVote(sdk, dataContractId, documentTypeName, indexName, indexValues, choice, proTxHash, votingPrivateKey, networkOrd, wantWaitResult = false)
+    }
+
+    /**
+     * [castVote], also returning what Rust verified of the vote's wait: the receipt, the
+     * proof's guarantee and the state before the vote's block.
+     */
+    suspend fun castVoteWithWaitResult(
+        sdk: org.dashfoundation.dashsdk.Sdk,
+        dataContractId: String,
+        documentTypeName: String,
+        indexName: String,
+        indexValues: List<String>,
+        choice: VoteChoice,
+        proTxHash: ByteArray,
+        votingPrivateKey: ByteArray,
+        networkOrd: Int,
+    ): WaitEvidence =
+        waitEvidenceOf(sendCastVote(sdk, dataContractId, documentTypeName, indexName, indexValues, choice, proTxHash, votingPrivateKey, networkOrd, wantWaitResult = true))
+
+    private suspend fun sendCastVote(
+        sdk: org.dashfoundation.dashsdk.Sdk,
+        dataContractId: String,
+        documentTypeName: String,
+        indexName: String,
+        indexValues: List<String>,
+        choice: VoteChoice,
+        proTxHash: ByteArray,
+        votingPrivateKey: ByteArray,
+        networkOrd: Int,
+        wantWaitResult: Boolean,
+    ): String? = sdk.queryGate.op {
         require(proTxHash.size == 32) { "proTxHash must be 32 bytes, got ${proTxHash.size}" }
         require(votingPrivateKey.size == 32) {
             "votingPrivateKey must be 32 bytes, got ${votingPrivateKey.size}"
@@ -95,6 +129,7 @@ class VoteCasting internal constructor() {
                 proTxHash,
                 votingPrivateKey,
                 networkOrd,
+                wantWaitResult,
             )
         }
     }
@@ -128,7 +163,37 @@ class VoteCasting internal constructor() {
         choice: VoteChoice,
         proTxHash: ByteArray,
         voter: MasternodeVotingSigner,
-    ): Unit = voter.withSignerHandle { signerHandle ->
+    ) {
+        sendCastVote(sdk, dataContractId, documentTypeName, indexName, indexValues, choice, proTxHash, voter, wantWaitResult = false)
+    }
+
+    /**
+     * [castVote], also returning what Rust verified of the vote's wait: the receipt, the
+     * proof's guarantee and the state before the vote's block.
+     */
+    suspend fun castVoteWithWaitResult(
+        sdk: org.dashfoundation.dashsdk.Sdk,
+        dataContractId: String,
+        documentTypeName: String,
+        indexName: String,
+        indexValues: List<String>,
+        choice: VoteChoice,
+        proTxHash: ByteArray,
+        voter: MasternodeVotingSigner,
+    ): WaitEvidence =
+        waitEvidenceOf(sendCastVote(sdk, dataContractId, documentTypeName, indexName, indexValues, choice, proTxHash, voter, wantWaitResult = true))
+
+    private suspend fun sendCastVote(
+        sdk: org.dashfoundation.dashsdk.Sdk,
+        dataContractId: String,
+        documentTypeName: String,
+        indexName: String,
+        indexValues: List<String>,
+        choice: VoteChoice,
+        proTxHash: ByteArray,
+        voter: MasternodeVotingSigner,
+        wantWaitResult: Boolean,
+    ): String? = voter.withSignerHandle { signerHandle ->
         sdk.queryGate.op {
             val contender = (choice as? VoteChoice.TowardsIdentity)?.contenderIdentityId
             mapNativeErrors {
@@ -143,6 +208,7 @@ class VoteCasting internal constructor() {
                     proTxHash,
                     voter.votingAddress,
                     signerHandle,
+                    wantWaitResult,
                 )
             }
         }

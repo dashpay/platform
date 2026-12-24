@@ -62,7 +62,8 @@ private final class MaskedMnemonicUTF8 {
 
 /// Swift bridge backing the Rust-side `MnemonicResolverHandle`.
 ///
-/// The Rust derivation loop in
+/// The Rust derivation loops in
+/// `platform_wallet_derive_and_persist_new_identity_keys` and
 /// `dash_sdk_derive_and_persist_identity_keys` (and the
 /// platform-address signing path in
 /// `dash_sdk_sign_with_mnemonic_resolver_and_path`) calls back
@@ -72,6 +73,17 @@ private final class MaskedMnemonicUTF8 {
 /// never round-trips back to Swift after this single read. On the
 /// Swift side the bytes are masked while idle, then deobfuscated only
 /// long enough to copy into the FFI output buffer.
+///
+/// # Passphrase
+///
+/// The handle is built with a second callback, so every derivation also
+/// reads the wallet's BIP-39 passphrase from `storage`
+/// (`WalletStorage.retrievePassphraseUTF8Bytes(for:)`) right after the
+/// mnemonic. A wallet without one, which is every wallet stored before
+/// passphrases existed, reports "no passphrase" and derives as before. A
+/// passphrase that should be there and is not, or cannot be read, fails the
+/// derivation: Rust derives nothing rather than the keys of the wallet
+/// without it. Swift only copies bytes; Rust judges them.
 ///
 /// # Lifetime contract
 ///
@@ -111,21 +123,22 @@ public final class MnemonicResolver: @unchecked Sendable {
     private let storage: WalletStorage
     private var handlePtr: UnsafeMutablePointer<MnemonicResolverHandle>?
 
-    /// - Parameter storage: source for the BIP-39 mnemonic per
-    ///   `walletId`. Defaults to a fresh `WalletStorage()` so
-    ///   tests can substitute a mock.
+    /// - Parameter storage: source for the BIP-39 mnemonic and
+    ///   passphrase per `walletId`. Defaults to a fresh
+    ///   `WalletStorage()` so tests can substitute a mock.
     public init(storage: WalletStorage = WalletStorage()) {
         self.storage = storage
 
         let ctx = Unmanaged.passUnretained(self).toOpaque()
-        self.handlePtr = dash_sdk_mnemonic_resolver_create(
+        self.handlePtr = dash_sdk_mnemonic_resolver_create_with_passphrase(
             ctx,
             mnemonicResolverResolveTrampoline,
+            mnemonicResolverResolvePassphraseTrampoline,
             mnemonicResolverDestroyTrampoline
         )
         precondition(
             handlePtr != nil,
-            "dash_sdk_mnemonic_resolver_create returned NULL"
+            "dash_sdk_mnemonic_resolver_create_with_passphrase returned NULL"
         )
     }
 
@@ -205,6 +218,58 @@ public final class MnemonicResolver: @unchecked Sendable {
             return .success
         }
     }
+
+    /// Trampoline-callable: the wallet's BIP-39 passphrase, copied into
+    /// Rust's buffer.
+    ///
+    /// `.success` with a length of 0 is "this wallet has no passphrase", and
+    /// is returned only when `storage` says so. Every failure to read is
+    /// `.other`, never an empty passphrase: Rust then derives nothing.
+    /// Whether the bytes are a passphrase a wallet can have (UTF-8, no NUL,
+    /// length) is Rust's check on what lands in its buffer.
+    ///
+    /// The passphrase is never logged and never becomes a `String`; the
+    /// Swift copies are zeroed once Rust's buffer holds the bytes.
+    fileprivate func resolvePassphrase(
+        walletId: Data,
+        outBuffer: UnsafeMutablePointer<CChar>,
+        outCapacity: UInt,
+        outLen: UnsafeMutablePointer<UInt>
+    ) -> MnemonicResolverResult {
+        var passphraseUTF8Bytes: Data
+        do {
+            guard let stored = try storage.retrievePassphraseUTF8Bytes(for: walletId) else {
+                outLen.pointee = 0
+                return .success
+            }
+            passphraseUTF8Bytes = stored
+        } catch {
+            return .other
+        }
+        var bytes = [UInt8](passphraseUTF8Bytes)
+        passphraseUTF8Bytes.resetBytes(in: 0..<passphraseUTF8Bytes.count)
+        defer { scrubBytes(&bytes) }
+
+        // A stored passphrase is never empty, and a length of 0 would tell
+        // Rust the wallet has none.
+        guard !bytes.isEmpty else {
+            return .other
+        }
+        // Need room for the data plus a trailing NUL byte.
+        guard UInt(bytes.count) + 1 <= outCapacity else {
+            return .bufferTooSmall
+        }
+        let passphraseLen = bytes.count
+        bytes.withUnsafeBufferPointer { source in
+            guard let srcBase = source.baseAddress else { return }
+            srcBase.withMemoryRebound(to: CChar.self, capacity: passphraseLen) { srcPtr in
+                outBuffer.update(from: srcPtr, count: passphraseLen)
+            }
+        }
+        (outBuffer + passphraseLen).pointee = 0
+        outLen.pointee = UInt(passphraseLen)
+        return .success
+    }
 }
 
 // MARK: - MnemonicResolver C trampolines
@@ -230,6 +295,27 @@ private func mnemonicResolverResolveTrampoline(
     return result.rawValue
 }
 
+private func mnemonicResolverResolvePassphraseTrampoline(
+    ctx: UnsafeRawPointer?,
+    walletIdBytes: UnsafePointer<UInt8>?,
+    outBuffer: UnsafeMutablePointer<CChar>?,
+    outCapacity: UInt,
+    outLen: UnsafeMutablePointer<UInt>?
+) -> Int32 {
+    guard let ctx, let walletIdBytes, let outBuffer, let outLen else {
+        return MnemonicResolverResult.other.rawValue
+    }
+    let resolver = Unmanaged<MnemonicResolver>.fromOpaque(ctx).takeUnretainedValue()
+    let walletId = Data(bytes: walletIdBytes, count: 32)
+    let result = resolver.resolvePassphrase(
+        walletId: walletId,
+        outBuffer: outBuffer,
+        outCapacity: outCapacity,
+        outLen: outLen
+    )
+    return result.rawValue
+}
+
 /// No-op destructor. The Swift `self` is held by ARC alone — the
 /// `passUnretained` ctx pointer carries no refcount to balance.
 /// Keeping the trampoline so the Rust vtable's `destroy` slot is
@@ -244,18 +330,46 @@ private func mnemonicResolverDestroyTrampoline(_: UnsafeMutableRawPointer?) {}
 /// payload; this class translates that into a
 /// `KeychainManager.storeIdentityPrivateKey(...)` call.
 ///
+/// The private key is `private_key_len` bytes, in the form dpp signs the
+/// key's type with (`KeyType::private_key_size`): 32 bytes for a secp256k1
+/// scalar or the seed of an ML-DSA-65 or ML-DSA-44 key pair, 80 bytes for an
+/// `ML_DSA_65_ECDSA_P384` key (the 32-byte ML-DSA-65 seed, then the 48-byte
+/// P-384 scalar), 48 bytes for the `ECDSA_P384` key that signs an identity's
+/// key exchanges (the P-384 scalar), and 112 bytes for the
+/// `ML_KEM_768_ECDH_P384` key an identity holds for key exchanges (the
+/// 64-byte ML-KEM seed, then the 48-byte P-384 scalar), which signs nothing.
+/// It is stored as Rust gave it, with the key's type in the item's metadata,
+/// so `KeychainSigner` signs it in that type's scheme; nothing here reads it
+/// as a secp256k1 scalar or assumes its size.
+///
 /// Per-key DPP metadata (key_type, purpose, security_level) is
 /// computed entirely on the Rust side — Swift just stamps
 /// whatever bytes it's told into Keychain. This is the inverse of
 /// the prior shape, where Swift hardcoded `keyId 0 -> MASTER,
 /// else HIGH` plus the DPP discriminant bytes.
 ///
+/// The item's owner is the identity the keys are for, when there is one: a
+/// persister made with an `identityId` (the key exchange keys of an existing
+/// identity) names it, Base58, so removing that identity from the device
+/// removes the keys even if the update adding them never landed. Without
+/// one (a new identity, whose id is not known yet) the owner is `pending`,
+/// and the key is linked to its identity by its public key once Platform
+/// accepted it.
+///
+/// For `platform_wallet_derive_and_persist_new_identity_keys` the callback
+/// runs while Rust holds the wallet's lifecycle gate, which a wallet removal
+/// (`PlatformWalletManager.deleteWallet`) waits for. So it writes the
+/// Keychain and nothing else: it calls no wallet or manager API, never
+/// removes the wallet (that would wait for itself), and does not wait on the
+/// main actor, where a deletion may be blocked waiting for this loop.
+///
 /// Same `passUnretained` lifetime contract as
 /// [`MnemonicResolver`] — see that type's docs.
 public final class IdentityKeyPersister: @unchecked Sendable {
     /// Per-key metadata captured as a side effect of each persist
-    /// callback firing during a `dash_sdk_derive_and_persist_identity_keys`
-    /// call. Read this AFTER the FFI returns to recover the
+    /// callback firing during a `platform_wallet_derive_and_persist_new_identity_keys`
+    /// or `dash_sdk_derive_and_persist_identity_keys` call. Read this
+    /// AFTER the FFI returns to recover the
     /// `(keyType, purpose, securityLevel)` triple Rust decided per
     /// key — useful for building `IdentityPubkey` rows without
     /// recreating the MASTER-vs-HIGH policy on the Swift side.
@@ -291,10 +405,31 @@ public final class IdentityKeyPersister: @unchecked Sendable {
     private var _persistedKeys: [PersistedKeyMetadata] = []
 
     private let keychain: KeychainManager
+    /// The owner written into each item's metadata: the Base58 id of the
+    /// identity the keys are for, or `pending` when it is not known yet.
+    private let owner: String
     private var handlePtr: UnsafeMutablePointer<IdentityKeyPersisterHandle>?
 
-    public init(keychain: KeychainManager = .shared) {
+    /// A persister for a new identity's keys, whose identity id is not known
+    /// yet: each item's owner is `pending`, and the key is linked to its
+    /// identity by its public key once Platform accepted it.
+    ///
+    /// - Parameter keychain: Where the private keys are stored.
+    public convenience init(keychain: KeychainManager = .shared) {
+        self.init(keychain: keychain, identityId: nil)
+    }
+
+    /// A persister for the keys of an existing identity (its key exchange
+    /// keys): each item names `identityId`, Base58, as its owner, so removing
+    /// the identity from the device removes the keys.
+    ///
+    /// - Parameters:
+    ///   - keychain: Where the private keys are stored.
+    ///   - identityId: The identity the keys are for. `nil` is the same as
+    ///     ``init(keychain:)``: items owned by `pending`.
+    public init(keychain: KeychainManager = .shared, identityId: Identifier?) {
         self.keychain = keychain
+        self.owner = identityId?.toBase58String() ?? "pending"
 
         let ctx = Unmanaged.passUnretained(self).toOpaque()
         self.handlePtr = dash_sdk_identity_key_persister_create(
@@ -317,6 +452,8 @@ public final class IdentityKeyPersister: @unchecked Sendable {
     /// Trampoline-callable internal. Returns `false` to abort
     /// the rest of the Rust derivation loop with an
     /// `ErrorWalletOperation`; returns `true` to let it continue.
+    /// A null pointer or an empty private key (`private_key_len` 0)
+    /// is refused: there is nothing to store.
     fileprivate func persist(args: UnsafePointer<PersistKeyArgs>) -> Bool {
         let a = args.pointee
         guard
@@ -324,7 +461,8 @@ public final class IdentityKeyPersister: @unchecked Sendable {
             let pathPtr = a.derivation_path_cstr,
             let pubKeyPtr = a.public_key_bytes,
             let pubHashPtr = a.public_key_hash_bytes,
-            let privKeyPtr = a.private_key_bytes
+            let privKeyPtr = a.private_key_bytes,
+            a.private_key_len > 0
         else {
             return false
         }
@@ -338,13 +476,14 @@ public final class IdentityKeyPersister: @unchecked Sendable {
         let publicKeyHashHex = publicKeyHashData
             .map { String(format: "%02x", $0) }
             .joined()
-        // The 32 raw private bytes have to enter Swift `Data` to hand
-        // to `KeychainManager.storeIdentityPrivateKey`, which takes
-        // `Data` (Keychain APIs are iOS-only and Rust can't call
-        // `SecItemAdd` directly). Swift `Data` cannot be securely
-        // zeroed, so we keep this allocation as the only place the
-        // secret bytes touch the Swift heap and let it drop with the
-        // function frame as soon as Keychain has taken its copy.
+        // The `private_key_len` raw private bytes (the size Rust gave
+        // for the key's type, never assumed here) have to enter Swift
+        // `Data` to hand to `KeychainManager.storeIdentityPrivateKey`,
+        // which takes `Data` (Keychain APIs are iOS-only and Rust can't
+        // call `SecItemAdd` directly). This allocation is the only place the
+        // secret bytes touch the Swift heap; it is zeroed once Keychain
+        // has taken its copy. Copies the Security framework makes are
+        // out of reach.
         //
         // Earlier revisions also hex-encoded the private bytes
         // into a `String` to call
@@ -356,14 +495,15 @@ public final class IdentityKeyPersister: @unchecked Sendable {
         // against ABI drift between the two sides — so the only
         // observable effect was an extra non-zeroizable Swift
         // `String` of the private scalar. Removed for that reason.
-        let privateKeyData = Data(bytes: privKeyPtr, count: 32)
+        var privateKeyData = Data(bytes: privKeyPtr, count: Int(a.private_key_len))
+        defer { privateKeyData.resetBytes(in: 0..<privateKeyData.count) }
 
-        // Identity-id is unknown pre-registration — Rust will
-        // recompute it from the input addresses at submit time.
-        // Use the marker `pending` so the keychain explorer makes
-        // it obvious which rows are pre-registered slots.
+        // A new identity's id is unknown pre-registration (Rust
+        // recomputes it from the input addresses at submit time), so its
+        // keys carry the marker `pending`, which the keychain explorer shows
+        // as pre-registered slots. An existing identity's keys name it.
         let metadata = KeychainManager.IdentityPrivateKeyMetadata(
-            identityId: "pending",
+            identityId: owner,
             keyId: a.key_id,
             walletId: walletIdHex,
             identityIndex: a.identity_index,

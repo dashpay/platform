@@ -34,7 +34,10 @@ pub struct FeeDocumentReferenceVersion {
     /// for it.
     pub choose_first_credits_per_candidate: u64,
     /// The credits per list element a `where` entry comparing typed arrays reads, on both
-    /// sides, against a document in state or a moderated document's removal record.
+    /// sides, against a document in state or a moderated document's removal record, and,
+    /// from protocol version 16 (document reference validation 2), per element of a list an
+    /// `inList` reference or role leaf collects, once per list for a write's references and
+    /// once for a permission decision's role leaves.
     pub where_list_credits_per_element: u64,
     /// The credits per comparison judging the document type a reference names through the
     /// referring document against its `documentTypeRequirements` takes

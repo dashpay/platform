@@ -56,25 +56,26 @@
 //! Combined, no private key bytes survive past the trait-method
 //! boundary.
 
-use std::ffi::c_void;
-use std::os::raw::c_char;
-
 use async_trait::async_trait;
 use dash_sdk::dpp::data_contract::DataContract;
-use dash_sdk::dpp::identity::{Identity, KeyID};
+use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dash_sdk::dpp::identity::{Identity, IdentityPublicKey, KeyID};
 use dash_sdk::dpp::platform_value::BinaryData;
 use dash_sdk::dpp::prelude::Identifier;
-use dash_sdk::dpp::secp256k1;
 use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::platform::dashpay::{
     seal_private_contact_request, PrivateContactRequest, PrivateContactRequestSender,
+};
+use dash_sdk::platform::identity_keys::{
+    decapsulate_with_seed_identity_key, sender_recovery_path, sign_with_seed_identity_key,
+    SeedIdentityKeyDecapsulation,
 };
 use dash_sdk::platform::private_document_entries::PrivateDocumentEntries;
 use dash_sdk::platform::private_document_scan::{PrivateDocumentScan, PrivateDocumentScanKeys};
 use dash_sdk::platform::private_document_seal::{
     seal_private_document, PrivateDocumentEntryRequest, PrivateDocumentSealError,
 };
-use key_wallet::bip32::{ChildNumber, DerivationPath, ExtendedPrivKey, ExtendedPubKey};
+use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath, ExtendedPrivKey, ExtendedPubKey};
 use key_wallet::dashcore::ecdsa::{EcdsaError, EcdsaPublicKey, EcdsaSecretKey, EcdsaSignature};
 use key_wallet::dip9::{
     DASHPAY_CONTACT_INFO_ENC_TO_USER_ID_CHILD, DASHPAY_CONTACT_INFO_PRIVATE_DATA_CHILD,
@@ -88,7 +89,7 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::mnemonic_resolver::{
-    mnemonic_resolver_result, MnemonicResolverHandle, MNEMONIC_RESOLVER_BUFFER_CAPACITY,
+    resolve_mnemonic_and_passphrase, MnemonicResolveError, MnemonicResolverHandle,
 };
 use crate::signer_simple::parse_mnemonic_any_language;
 
@@ -163,6 +164,14 @@ pub enum MnemonicResolverSignerError {
     #[error("invalid mnemonic phrase: {0}")]
     InvalidMnemonic(String),
 
+    /// The resolver's passphrase callback did not hand over the wallet's
+    /// BIP-39 passphrase: it failed, or returned a length or bytes its
+    /// contract forbids. Nothing was derived, because deriving without the
+    /// passphrase yields the keys of another wallet. Carries the resolve
+    /// error.
+    #[error("{0}")]
+    Passphrase(MnemonicResolveError),
+
     /// BIP-32 derivation failed — either the master key was
     /// non-conformant or the path produced an invalid child key. The
     /// inner message is the upstream `bip32` library's `Display`.
@@ -181,6 +190,17 @@ pub enum MnemonicResolverSignerError {
     #[error("ECDSA signature conversion failed: {0}")]
     SignatureConversion(#[source] EcdsaError),
 
+    /// The seed does not hold the key asked for: the key it derives at the slot is not the
+    /// one the identity registered there, as an identity whose key came from another
+    /// source has. Renders with the key-unavailable marker, as [`Self::NotFound`] does: the
+    /// key is missing from this wallet, and nothing is wrong with what names it.
+    #[error(
+        "{prefix}{reason}",
+        prefix = crate::signer::DASH_SDK_SIGNER_ERR_KEY_UNAVAILABLE_PREFIX,
+        reason = .0
+    )]
+    KeyNotHeld(String),
+
     /// The SDK refused to seal a private contact request with the derived
     /// key: a malformed request, a key the identity does not hold, a
     /// signature that is not the signing key's, or a contract without the
@@ -194,6 +214,17 @@ pub enum MnemonicResolverSignerError {
     /// a derived key that is not the sender key's.
     #[error("private document: {0}")]
     PrivateDocument(PrivateDocumentSealError),
+
+    /// A key exchange ciphertext the key it names does not decapsulate (an invalid P-384
+    /// point, for one): the exchange is an immutable document and never opens, unlike a key
+    /// this wallet does not hold ([`Self::KeyNotHeld`]) or a resolver it could not reach.
+    #[error("key exchange ciphertext does not decapsulate: {0}")]
+    InvalidKeyExchangeCiphertext(String),
+
+    /// The key derived for a key exchange's signature did not sign: dpp refused the private
+    /// key or the scheme failed. Nothing was signed.
+    #[error("key exchange signature: {0}")]
+    KeyExchangeSignature(String),
 }
 
 /// `key_wallet::signer::Signer` implementation that derives ECDSA
@@ -245,6 +276,23 @@ pub struct MnemonicResolverCoreSigner {
 // auto-traits derive from the `usize + [u8; 32] + Network` field
 // shape.
 
+impl From<MnemonicResolveError> for MnemonicResolverSignerError {
+    fn from(error: MnemonicResolveError) -> Self {
+        match error {
+            MnemonicResolveError::MnemonicNotFound => Self::NotFound,
+            MnemonicResolveError::MnemonicBufferTooSmall => Self::BufferTooSmall,
+            MnemonicResolveError::MnemonicResolverFailed(code) => Self::ResolverFailed(code),
+            MnemonicResolveError::InvalidMnemonicLength(len) => Self::InvalidMnemonicLength(len),
+            MnemonicResolveError::InvalidMnemonicUtf8 => Self::InvalidUtf8,
+            MnemonicResolveError::PassphraseBufferTooSmall
+            | MnemonicResolveError::PassphraseResolverFailed(_)
+            | MnemonicResolveError::InvalidPassphraseLength(_)
+            | MnemonicResolveError::InvalidPassphraseUtf8
+            | MnemonicResolveError::PassphraseContainsNul => Self::Passphrase(error),
+        }
+    }
+}
+
 impl MnemonicResolverCoreSigner {
     /// Construct a new `MnemonicResolverCoreSigner`.
     ///
@@ -270,15 +318,16 @@ impl MnemonicResolverCoreSigner {
         }
     }
 
-    /// Resolve the mnemonic from the Swift-side callback, build the BIP-32
-    /// master `ExtendedPrivKey`, and hand it *by reference* to `use_master`,
+    /// Resolve the mnemonic and the wallet's BIP-39 passphrase from the
+    /// Swift-side callbacks, build the BIP-32 master `ExtendedPrivKey` of
+    /// their seed, and hand it *by reference* to `use_master`,
     /// returning whatever `use_master` produces. An operation that needs keys
     /// at several paths derives them all from this one resolve.
     ///
     /// This is the single entry-point for all private-key material in this
-    /// signer. It handles the full stack: resolver FFI call → result-code
-    /// mapping → UTF-8 + word-list validation → BIP-39 seed → master
-    /// `ExtendedPrivKey`.
+    /// signer. It handles the full stack: resolver FFI calls
+    /// ([`resolve_mnemonic_and_passphrase`]) → word-list validation → BIP-39
+    /// seed → master `ExtendedPrivKey`.
     ///
     /// # Zeroization contract
     ///
@@ -301,66 +350,50 @@ impl MnemonicResolverCoreSigner {
         &self,
         use_master: impl FnOnce(&ExtendedPrivKey) -> Result<T, MnemonicResolverSignerError>,
     ) -> Result<T, MnemonicResolverSignerError> {
+        self.resolve_seed(|seed| {
+            let master = ExtendedPrivKey::new_master(self.network, seed).map_err(|e| {
+                MnemonicResolverSignerError::DerivationFailed(format!("master: {e}"))
+            })?;
+            use_master(&master)
+        })
+    }
+
+    /// Resolve the mnemonic and the wallet's BIP-39 passphrase from the host callbacks
+    /// ([`resolve_mnemonic_and_passphrase`]) and hand their 64-byte BIP-39 seed *by reference*
+    /// to `use_seed`, returning whatever `use_seed` produces: what [`Self::resolve_master`]
+    /// builds the BIP-32 master key from, and what the trees that derive from the seed alone
+    /// (the hardened tree of the post-quantum identity keys) take directly. The mnemonic and
+    /// seed buffers ride [`Zeroizing`] wrappers and are wiped when this returns; `use_seed`
+    /// only borrows the seed.
+    fn resolve_seed<T>(
+        &self,
+        use_seed: impl FnOnce(&[u8; 64]) -> Result<T, MnemonicResolverSignerError>,
+    ) -> Result<T, MnemonicResolverSignerError> {
         if self.resolver_addr == 0 {
             return Err(MnemonicResolverSignerError::NullHandle);
         }
 
-        // ---- Resolve mnemonic into a Zeroizing buffer -----------------------
-        let mut mnemonic_buf: Zeroizing<[u8; MNEMONIC_RESOLVER_BUFFER_CAPACITY]> =
-            Zeroizing::new([0u8; MNEMONIC_RESOLVER_BUFFER_CAPACITY]);
-        let mut mnemonic_len: usize = 0;
-
-        // SAFETY: We re-cast from `usize` to `*mut MnemonicResolverHandle`
+        // SAFETY: We re-cast from `usize` to `*const MnemonicResolverHandle`
         // here. The caller of `new()` guaranteed the original pointer
         // outlives this signer (see the unsafety contract on
         // `Self::new`). `MnemonicResolverHandle`'s vtable + ctx are
         // thread-stable per the same module's `unsafe impl Send +
         // Sync` justification.
-        let resolver = unsafe { &*(self.resolver_addr as *const MnemonicResolverHandle) };
-        let vtable = unsafe { &*resolver.vtable };
-        let rc = unsafe {
-            (vtable.resolve)(
-                resolver.ctx as *const c_void,
-                self.wallet_id.as_ptr(),
-                mnemonic_buf.as_mut_ptr() as *mut c_char,
-                MNEMONIC_RESOLVER_BUFFER_CAPACITY,
-                &mut mnemonic_len,
+        unsafe {
+            resolve_mnemonic_and_passphrase(
+                self.resolver_addr as *const MnemonicResolverHandle,
+                &self.wallet_id,
+                |mnemonic, passphrase| {
+                    let mnemonic = parse_mnemonic_any_language(mnemonic)
+                        .map_err(|e| MnemonicResolverSignerError::InvalidMnemonic(e.to_string()))?;
+                    // The wallet's BIP-39 seed: its mnemonic and its
+                    // passphrase, `""` when it has none.
+                    let seed: Zeroizing<[u8; 64]> = mnemonic.to_seed(passphrase);
+                    drop(mnemonic);
+                    use_seed(&seed)
+                },
             )
-        };
-        match rc {
-            x if x == mnemonic_resolver_result::SUCCESS => {}
-            x if x == mnemonic_resolver_result::NOT_FOUND => {
-                return Err(MnemonicResolverSignerError::NotFound);
-            }
-            x if x == mnemonic_resolver_result::BUFFER_TOO_SMALL => {
-                return Err(MnemonicResolverSignerError::BufferTooSmall);
-            }
-            other => {
-                return Err(MnemonicResolverSignerError::ResolverFailed(other));
-            }
-        }
-        if mnemonic_len == 0 || mnemonic_len > MNEMONIC_RESOLVER_BUFFER_CAPACITY {
-            return Err(MnemonicResolverSignerError::InvalidMnemonicLength(
-                mnemonic_len,
-            ));
-        }
-
-        // Parse mnemonic. UTF-8 validation runs on the prefix only —
-        // we never construct an owned `String` (the resulting buffer
-        // is dropped via Zeroizing).
-        let mnemonic_str = std::str::from_utf8(&mnemonic_buf[..mnemonic_len])
-            .map_err(|_| MnemonicResolverSignerError::InvalidUtf8)?;
-        let mnemonic = parse_mnemonic_any_language(mnemonic_str)
-            .map_err(|e| MnemonicResolverSignerError::InvalidMnemonic(e.to_string()))?;
-
-        // ---- Derive seed and BIP-32 key at `path` ---------------------------
-        let seed: Zeroizing<[u8; 64]> = mnemonic.to_seed("");
-        drop(mnemonic);
-
-        let master = ExtendedPrivKey::new_master(self.network, seed.as_ref())
-            .map_err(|e| MnemonicResolverSignerError::DerivationFailed(format!("master: {e}")))?;
-
-        use_master(&master)
+        }?
     }
 
     /// Resolve the mnemonic, derive the BIP-32 extended private key at
@@ -411,10 +444,9 @@ impl MnemonicResolverCoreSigner {
         &self,
         path: &DerivationPath,
     ) -> Result<Zeroizing<[u8; 32]>, MnemonicResolverSignerError> {
-        let purpose9 = ChildNumber::from_hardened_idx(FEATURE_PURPOSE)
-            .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))?;
-        let feature16 = ChildNumber::from_hardened_idx(FEATURE_PURPOSE_DASHPAY_AUTO_ACCEPT)
-            .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))?;
+        let purpose9 = ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE));
+        let feature16 =
+            ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_DASHPAY_AUTO_ACCEPT));
         let comps: &[ChildNumber] = path.as_ref();
         if comps.len() != 4 || comps[0] != purpose9 || comps[2] != feature16 {
             return Err(MnemonicResolverSignerError::DerivationFailed(
@@ -442,13 +474,11 @@ impl MnemonicResolverCoreSigner {
         &self,
         path: &DerivationPath,
     ) -> Result<Zeroizing<[u8; 32]>, MnemonicResolverSignerError> {
-        let purpose9 = ChildNumber::from_hardened_idx(FEATURE_PURPOSE)
-            .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))?;
-        let feature5 = ChildNumber::from_hardened_idx(FEATURE_PURPOSE_IDENTITIES)
-            .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))?;
-        let subfeature3 =
-            ChildNumber::from_hardened_idx(FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_INVITATIONS)
-                .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))?;
+        let purpose9 = ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE));
+        let feature5 = ChildNumber::Hardened(ChildIndex::new_const(FEATURE_PURPOSE_IDENTITIES));
+        let subfeature3 = ChildNumber::Hardened(ChildIndex::new_const(
+            FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_INVITATIONS,
+        ));
         let comps: &[ChildNumber] = path.as_ref();
         // Bind the fixed purpose / feature / sub-feature only. `coin_type`
         // (comps[1]) and `funding_index` (comps[4]) are deliberately left
@@ -541,6 +571,151 @@ impl MnemonicResolverCoreSigner {
         ))
     }
 
+    /// The shared secret of `kem_ciphertext`, the ciphertext of a key exchange written to
+    /// the identity (a `keyExchange` entry, protocol version 16), decapsulated in-process
+    /// with the private key the seed derives for `key`, the identity's `ML_KEM_768_ECDH_P384`
+    /// key, at `identity_index`. Only the 32-byte secret crosses the boundary, as the ECDH
+    /// product does for [`Self::ecdh_shared_secret`].
+    ///
+    /// The signer resolves the seed and translates; whether the seed holds `key`, and the
+    /// decapsulation, are the SDK's (`decapsulate_with_seed_identity_key`): a key the seed
+    /// does not derive is [`MnemonicResolverSignerError::KeyNotHeld`], and a ciphertext that
+    /// is not one [`MnemonicResolverSignerError::InvalidKeyExchangeCiphertext`].
+    pub fn key_exchange_shared_secret(
+        &self,
+        identity_index: u32,
+        key: &IdentityPublicKey,
+        kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
+    ) -> Result<Zeroizing<[u8; 32]>, MnemonicResolverSignerError> {
+        self.resolve_seed(|seed| {
+            match decapsulate_with_seed_identity_key(
+                seed,
+                self.network,
+                identity_index,
+                key,
+                kem_ciphertext,
+            )
+            .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))?
+            {
+                SeedIdentityKeyDecapsulation::Secret(secret) => Ok(secret),
+                SeedIdentityKeyDecapsulation::NotHeld => {
+                    Err(MnemonicResolverSignerError::KeyNotHeld(format!(
+                        "the seed does not derive the ML_KEM_768_ECDH_P384 key the identity at \
+                         index {identity_index} registered at key {}",
+                        key.id()
+                    )))
+                }
+                SeedIdentityKeyDecapsulation::InvalidCiphertext => {
+                    Err(MnemonicResolverSignerError::InvalidKeyExchangeCiphertext(
+                        "the key exchange ciphertext is not one".to_string(),
+                    ))
+                }
+            }
+        })
+    }
+
+    /// The sender recovery secret of the identity at `identity_index`: the 32-byte private key
+    /// at its sender recovery path, `m/9'/coin_type'/5'/8'/identity_index'`, built by the
+    /// SDK's one definition of the path (`dash_sdk::platform::identity_keys::sender_recovery_path`)
+    /// for this signer's network. Private: the secret opens every key exchange the identity
+    /// wrote, so it is only ever used inside this signer ([`Self::key_exchange_row`],
+    /// [`Self::open_key_exchange_recovery`]).
+    fn sender_recovery_secret(
+        &self,
+        identity_index: u32,
+    ) -> Result<Zeroizing<[u8; 32]>, MnemonicResolverSignerError> {
+        let path = sender_recovery_path(self.network, identity_index)
+            .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))?;
+        self.derive_priv(&path)
+    }
+
+    /// The private row of the identity at `identity_index`, whose id is `identity_id`, in the
+    /// 16 x 16 grid of key exchange buckets: the row its exchanges are written in
+    /// (`platform_encryption::key_exchange_row`), which takes the sender recovery secret, so
+    /// only this wallet computes it. The secret never leaves the signer; the row, four bits
+    /// that are public on every entry the identity writes, does.
+    pub fn key_exchange_row(
+        &self,
+        identity_index: u32,
+        identity_id: &[u8; 32],
+    ) -> Result<u8, MnemonicResolverSignerError> {
+        let secret = self.sender_recovery_secret(identity_index)?;
+        Ok(platform_encryption::key_exchange_row(&secret, identity_id))
+    }
+
+    /// The secret of the key exchange `entry`, opened with the sender recovery secret of the
+    /// identity at `identity_index` (`platform_encryption::open_key_exchange_recovery`):
+    /// `Some` when the identity wrote it, `None` when its recovery block does not open with
+    /// this secret (another writer's entry, or another identity's). An entry of another length
+    /// or an unknown format version is an error: it is not one this build can read, which is
+    /// not the same as not being this identity's. Only the 32-byte secret of this one
+    /// exchange crosses the boundary.
+    pub fn open_key_exchange_recovery(
+        &self,
+        identity_index: u32,
+        entry: &[u8],
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, MnemonicResolverSignerError> {
+        let secret = self.sender_recovery_secret(identity_index)?;
+        match platform_encryption::open_key_exchange_recovery(entry, &secret) {
+            Ok(shared_secret) => Ok(Some(Zeroizing::new(shared_secret))),
+            Err(platform_encryption::KeyExchangeEnvelopeError::RecoveryDoesNotOpen) => Ok(None),
+            Err(e) => Err(MnemonicResolverSignerError::InvalidKeyExchangeCiphertext(
+                e.to_string(),
+            )),
+        }
+    }
+
+    /// The recovery block of a key exchange the identity at `identity_index` is writing: the
+    /// exchange's `shared_secret` sealed under the identity's sender recovery secret and bound
+    /// to `kem_ciphertext` (`platform_encryption::key_exchange_recovery`), the 48 bytes
+    /// [`Self::open_key_exchange_recovery`] opens again. The sender recovery secret never
+    /// leaves the signer; the block, which every entry carries in clear, does.
+    pub fn seal_key_exchange_recovery(
+        &self,
+        identity_index: u32,
+        kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
+        shared_secret: &[u8; platform_encryption::KEY_EXCHANGE_SHARED_SECRET_LEN],
+    ) -> Result<[u8; platform_encryption::KEY_EXCHANGE_RECOVERY_LEN], MnemonicResolverSignerError>
+    {
+        let secret = self.sender_recovery_secret(identity_index)?;
+        Ok(platform_encryption::key_exchange_recovery(
+            &secret,
+            kem_ciphertext,
+            shared_secret,
+        ))
+    }
+
+    /// `message`, the 32 bytes a key exchange's initiator signs
+    /// (`platform_encryption::key_exchange_signing_message`), signed in-process with the
+    /// private key of `key`, a key of the identity at `identity_index`. Whether the seed
+    /// holds the key, and the signature, are the SDK's
+    /// (`dash_sdk::platform::identity_keys::sign_with_seed_identity_key`): this resolves the
+    /// seed and translates the answer, and decides nothing itself. The private key is wiped
+    /// before this returns; only the signature crosses the boundary.
+    ///
+    /// A key the SDK says the seed does not hold is
+    /// [`MnemonicResolverSignerError::KeyNotHeld`], as for
+    /// [`Self::key_exchange_shared_secret`]; any failure of the SDK's is
+    /// [`MnemonicResolverSignerError::KeyExchangeSignature`].
+    pub fn sign_key_exchange(
+        &self,
+        identity_index: u32,
+        key: &IdentityPublicKey,
+        message: &[u8; 32],
+    ) -> Result<Vec<u8>, MnemonicResolverSignerError> {
+        self.resolve_seed(|seed| {
+            sign_with_seed_identity_key(seed, self.network, identity_index, key, message)
+                .map_err(|e| MnemonicResolverSignerError::KeyExchangeSignature(e.to_string()))?
+                .ok_or_else(|| {
+                    MnemonicResolverSignerError::KeyNotHeld(format!(
+                        "the seed does not hold key {} of the identity at index \
+                         {identity_index}",
+                        key.id()
+                    ))
+                })
+        })
+    }
+
     /// Derive the 32-byte AES key for one DIP-15 contactInfo feature
     /// (`encToUserId` = 65536, `privateData` = 65537) at
     /// `root_path / feature' / derivation_index'`. The intermediate
@@ -553,12 +728,18 @@ impl MnemonicResolverCoreSigner {
         derivation_index: u32,
     ) -> Result<Zeroizing<[u8; 32]>, MnemonicResolverSignerError> {
         let path = root_path.clone().extend([
-            ChildNumber::from_hardened_idx(feature).map_err(|e| {
-                MnemonicResolverSignerError::DerivationFailed(format!("contactInfo feature: {e}"))
-            })?,
-            ChildNumber::from_hardened_idx(derivation_index).map_err(|e| {
-                MnemonicResolverSignerError::DerivationFailed(format!("contactInfo index: {e}"))
-            })?,
+            ChildIndex::new(feature)
+                .map(ChildNumber::Hardened)
+                .map_err(|e| {
+                    MnemonicResolverSignerError::DerivationFailed(format!(
+                        "contactInfo feature: {e}"
+                    ))
+                })?,
+            ChildIndex::new(derivation_index)
+                .map(ChildNumber::Hardened)
+                .map_err(|e| {
+                    MnemonicResolverSignerError::DerivationFailed(format!("contactInfo index: {e}"))
+                })?,
         ]);
         self.derive_priv(&path)
     }
@@ -877,8 +1058,15 @@ impl ExtendedPubKeySigner for MnemonicResolverCoreSigner {
 mod tests {
     use super::*;
     use crate::mnemonic_resolver::{
-        dash_sdk_mnemonic_resolver_create, dash_sdk_mnemonic_resolver_destroy,
+        dash_sdk_mnemonic_resolver_create, dash_sdk_mnemonic_resolver_create_with_passphrase,
+        dash_sdk_mnemonic_resolver_destroy, mnemonic_resolver_result,
     };
+    use dash_sdk::dpp::identity::identity_public_key::hardened_derivation::derive_seed_tree_identity_private_key;
+    use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dash_sdk::dpp::identity::{KeyType, Purpose, SecurityLevel};
+    use dash_sdk::dpp::util::{ecdsa_p384, ml_kem_768_ecdh_p384};
+    use std::ffi::c_void;
+    use std::os::raw::c_char;
     use std::str::FromStr;
 
     /// English BIP-39 test vector (all-zero entropy).
@@ -922,6 +1110,125 @@ mod tests {
 
     fn test_path() -> DerivationPath {
         DerivationPath::from_str("m/9'/1'/5'/0'/0'/0'/0'").expect("valid path")
+    }
+
+    unsafe extern "C" fn trezor_passphrase(
+        _ctx: *const c_void,
+        _wallet_id_bytes: *const u8,
+        out_buf: *mut c_char,
+        out_capacity: usize,
+        out_len: *mut usize,
+    ) -> i32 {
+        let passphrase = b"TREZOR";
+        assert!(passphrase.len() < out_capacity);
+        std::ptr::copy_nonoverlapping(passphrase.as_ptr(), out_buf.cast::<u8>(), passphrase.len());
+        *out_len = passphrase.len();
+        mnemonic_resolver_result::SUCCESS
+    }
+
+    unsafe extern "C" fn unreadable_passphrase(
+        _ctx: *const c_void,
+        _wallet_id_bytes: *const u8,
+        _out_buf: *mut c_char,
+        _out_capacity: usize,
+        _out_len: *mut usize,
+    ) -> i32 {
+        mnemonic_resolver_result::OTHER
+    }
+
+    fn make_passphrase_resolver(
+        passphrase: crate::mnemonic_resolver::MnemonicPassphraseResolveCallback,
+    ) -> *mut MnemonicResolverHandle {
+        unsafe {
+            dash_sdk_mnemonic_resolver_create_with_passphrase(
+                std::ptr::null_mut(),
+                english_resolve,
+                passphrase,
+                noop_destroy,
+            )
+        }
+    }
+
+    /// The scalar at [`test_path`] of the wallet of [`ENGLISH_PHRASE`] and
+    /// `passphrase`, derived without the signer.
+    fn expected_scalar(passphrase: &str) -> [u8; 32] {
+        let seed = parse_mnemonic_any_language(ENGLISH_PHRASE)
+            .expect("valid phrase")
+            .to_seed(passphrase);
+        *ExtendedPrivKey::new_master(Network::Testnet, seed.as_ref())
+            .expect("master")
+            .derive_priv(&test_path())
+            .expect("derived")
+            .private_key
+            .to_bytes()
+    }
+
+    #[tokio::test]
+    async fn should_sign_with_the_key_of_the_resolved_passphrase() {
+        let resolver = make_passphrase_resolver(trezor_passphrase);
+        let signer =
+            unsafe { MnemonicResolverCoreSigner::new(resolver, [0u8; 32], Network::Testnet) };
+
+        let scalar = expected_scalar("TREZOR");
+        assert_ne!(scalar, expected_scalar(""));
+        assert_eq!(*signer.derive_priv(&test_path()).expect("derived"), scalar);
+
+        let with_passphrase =
+            secp256k1::SecretKey::from_secret_bytes(scalar).expect("valid scalar");
+        let sighash = [0x5au8; 32];
+        let (sig, pk) = signer
+            .sign_ecdsa(&test_path(), sighash)
+            .await
+            .expect("signing succeeds");
+        assert_eq!(pk.to_compressed(), with_passphrase.public_key().serialize());
+        pk.verify(&sighash, sig)
+            .expect("signed by the passphrase wallet's key");
+        assert_eq!(
+            signer
+                .public_key(&test_path())
+                .await
+                .expect("public key")
+                .to_compressed(),
+            with_passphrase.public_key().serialize()
+        );
+
+        // A handle without a passphrase callback is the wallet without one.
+        let plain = make_resolver(english_resolve);
+        let plain_signer =
+            unsafe { MnemonicResolverCoreSigner::new(plain, [0u8; 32], Network::Testnet) };
+        assert_eq!(
+            *plain_signer.derive_priv(&test_path()).expect("derived"),
+            expected_scalar("")
+        );
+
+        unsafe {
+            dash_sdk_mnemonic_resolver_destroy(resolver);
+            dash_sdk_mnemonic_resolver_destroy(plain);
+        }
+    }
+
+    #[tokio::test]
+    async fn should_not_sign_when_the_passphrase_cannot_be_read() {
+        let resolver = make_passphrase_resolver(unreadable_passphrase);
+        let signer =
+            unsafe { MnemonicResolverCoreSigner::new(resolver, [0u8; 32], Network::Testnet) };
+
+        let unreadable =
+            MnemonicResolveError::PassphraseResolverFailed(mnemonic_resolver_result::OTHER);
+        assert!(matches!(
+            signer.sign_ecdsa(&test_path(), [1u8; 32]).await,
+            Err(MnemonicResolverSignerError::Passphrase(error)) if error == unreadable
+        ));
+        assert!(matches!(
+            signer.public_key(&test_path()).await,
+            Err(MnemonicResolverSignerError::Passphrase(error)) if error == unreadable
+        ));
+        assert!(matches!(
+            signer.derive_priv(&test_path()),
+            Err(MnemonicResolverSignerError::Passphrase(error)) if error == unreadable
+        ));
+
+        unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
     }
 
     #[tokio::test]
@@ -989,6 +1296,292 @@ mod tests {
                 "non-auto-accept path {bad} must be rejected, not exported"
             );
         }
+
+        unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    /// The signer opens a key exchange's ciphertext with the
+    /// `ML_KEM_768_ECDH_P384` key its seed derives in the hardened tree: the secret it
+    /// returns is the one the writer encapsulated to that key's public half, derived here
+    /// independently from the same seed. A ciphertext to another key of the identity gives
+    /// another secret and no error.
+    #[test]
+    fn key_exchange_shared_secret_decapsulates_with_the_seed_derived_ml_kem_key() {
+        let resolver = make_resolver(english_resolve);
+        let signer =
+            unsafe { MnemonicResolverCoreSigner::new(resolver, [0u8; 32], Network::Testnet) };
+        let seed = parse_mnemonic_any_language(ENGLISH_PHRASE)
+            .expect("the test mnemonic")
+            .to_seed("");
+        let encapsulation_key = |key_index: u32| {
+            let private_key = derive_seed_tree_identity_private_key(
+                &seed,
+                Network::Testnet,
+                KeyType::ML_KEM_768_ECDH_P384,
+                2,
+                key_index,
+            )
+            .expect("the ML-KEM key derives");
+            let private_key: &[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] =
+                private_key.as_slice().try_into().expect("112 bytes");
+            ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(private_key)
+                .expect("the encapsulation key")
+        };
+        let (kem_ciphertext, shared_secret) = ml_kem_768_ecdh_p384::encapsulate_deterministic(
+            &encapsulation_key(5),
+            &[0x33; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE],
+        )
+        .expect("the sender encapsulates");
+        let kem_ciphertext: [u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN] =
+            kem_ciphertext
+                .as_slice()
+                .try_into()
+                .expect("a ciphertext of 1137 bytes");
+
+        let registered = encapsulation_key(5);
+        let key_at = |key_index: u32| -> IdentityPublicKey {
+            IdentityPublicKeyV0 {
+                id: key_index,
+                key_type: KeyType::ML_KEM_768_ECDH_P384,
+                purpose: Purpose::DECRYPTION,
+                security_level: SecurityLevel::MEDIUM,
+                contract_bounds: None,
+                read_only: false,
+                data: registered.clone().into(),
+                disabled_at: None,
+            }
+            .into()
+        };
+        assert_eq!(
+            *signer
+                .key_exchange_shared_secret(2, &key_at(5), &kem_ciphertext)
+                .expect("the signer decapsulates"),
+            *shared_secret
+        );
+        // Another key of the identity, and the same key of another identity: the seed
+        // derives a key there that is not the registered one, so nothing is decapsulated,
+        // and the refusal is a key this wallet does not hold.
+        for (identity_index, key_index) in [(2, 6), (3, 5)] {
+            let refusal = signer
+                .key_exchange_shared_secret(identity_index, &key_at(key_index), &kem_ciphertext)
+                .expect_err("another slot's key is not the registered one");
+            assert!(
+                matches!(refusal, MnemonicResolverSignerError::KeyNotHeld(_)),
+                "{refusal}"
+            );
+            assert!(refusal
+                .to_string()
+                .starts_with(crate::signer::DASH_SDK_SIGNER_ERR_KEY_UNAVAILABLE_PREFIX));
+        }
+
+        unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    /// The sender recovery secret is the private key at the SDK's one sender recovery path,
+    /// `m/9'/coin'/5'/8'/identity'`, the identities feature's sub-feature 8, a sub-feature of
+    /// its own and no identity key slot. The
+    /// signer derives it from an identity index only, so no caller can point it at another
+    /// path. The row it gives is `platform_encryption::key_exchange_row` of that secret, and
+    /// it opens the recovery block of an entry sealed with that secret and no other: another
+    /// identity's entry is `None`, not an error.
+    #[test]
+    fn key_exchange_recovery_uses_the_sender_recovery_path_of_the_identity_index() {
+        let resolver = make_resolver(english_resolve);
+        let signer =
+            unsafe { MnemonicResolverCoreSigner::new(resolver, [0u8; 32], Network::Testnet) };
+        let identity_id = [0xAA; 32];
+
+        let recovery_path = DerivationPath::from_str("m/9'/1'/5'/8'/2'").expect("path");
+        assert_eq!(
+            sender_recovery_path(Network::Testnet, 2).expect("a path"),
+            recovery_path
+        );
+        assert_eq!(
+            sender_recovery_path(Network::Mainnet, 2).expect("a path"),
+            DerivationPath::from_str("m/9'/5'/5'/8'/2'").expect("path")
+        );
+        assert!(sender_recovery_path(Network::Testnet, 1 << 31).is_err());
+        assert!(signer.key_exchange_row(1 << 31, &identity_id).is_err());
+
+        let secret = signer.derive_priv(&recovery_path).expect("the secret");
+        assert_eq!(
+            signer.key_exchange_row(2, &identity_id).expect("a row"),
+            platform_encryption::key_exchange_row(&secret, &identity_id)
+        );
+        // The ECDSA identity key at slot 8 of the identity, an identity key slot with the same
+        // number, is not the secret
+        let slot_path = DerivationPath::from_str("m/9'/1'/5'/0'/0'/2'/8'").expect("path");
+        assert_ne!(
+            *signer.derive_priv(&slot_path).expect("a key"),
+            *secret,
+            "the secret is no identity key"
+        );
+
+        // An entry whose recovery block is sealed with identity 2's secret opens for it and
+        // for no other identity
+        let kem_ciphertext = [0x5A; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN];
+        let shared_secret = [0x6B; platform_encryption::KEY_EXCHANGE_SHARED_SECRET_LEN];
+        let recovery =
+            platform_encryption::key_exchange_recovery(&secret, &kem_ciphertext, &shared_secret);
+        let header = platform_encryption::KeyExchangeHeader {
+            initiator_id: identity_id,
+            recipient_id: [0xBB; 32],
+            initiator_key_id: 4,
+            recipient_key_id: 5,
+            bucket: 0x6C,
+        };
+        let entry = platform_encryption::seal_key_exchange_entry(
+            &header,
+            &kem_ciphertext,
+            &recovery,
+            &shared_secret,
+            &[0x7C; platform_encryption::KEY_EXCHANGE_SIGNATURE_LEN],
+        );
+        assert_eq!(
+            signer
+                .open_key_exchange_recovery(2, &entry)
+                .expect("an answer")
+                .as_deref(),
+            Some(&shared_secret)
+        );
+        assert!(signer
+            .open_key_exchange_recovery(3, &entry)
+            .expect("an answer")
+            .is_none());
+        assert!(matches!(
+            signer.open_key_exchange_recovery(2, &entry[..100]),
+            Err(MnemonicResolverSignerError::InvalidKeyExchangeCiphertext(_))
+        ));
+
+        unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    /// What the signer does for a key exchange its identity writes. The recovery block it
+    /// seals is `platform_encryption::key_exchange_recovery` under the secret at the sender
+    /// recovery path, so the signer opens it again from an entry that carries it, and no other
+    /// identity's secret does. Its signature is the `ECDSA_P384` key's the seed derives at
+    /// the key id, which dpp verifies against that key's data; for a key the seed does not
+    /// derive there, nothing is signed.
+    #[test]
+    fn should_seal_the_recovery_block_and_sign_a_key_exchange_with_the_p384_key() {
+        let resolver = make_resolver(english_resolve);
+        let signer =
+            unsafe { MnemonicResolverCoreSigner::new(resolver, [0u8; 32], Network::Testnet) };
+        let seed = parse_mnemonic_any_language(ENGLISH_PHRASE)
+            .expect("the test mnemonic")
+            .to_seed("");
+
+        let kem_ciphertext = [0x5A; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN];
+        let shared_secret = [0x6B; platform_encryption::KEY_EXCHANGE_SHARED_SECRET_LEN];
+        let secret = signer
+            .derive_priv(&sender_recovery_path(Network::Testnet, 2).expect("a path"))
+            .expect("the secret");
+        let recovery = signer
+            .seal_key_exchange_recovery(2, &kem_ciphertext, &shared_secret)
+            .expect("a recovery block");
+        assert_eq!(
+            recovery,
+            platform_encryption::key_exchange_recovery(&secret, &kem_ciphertext, &shared_secret)
+        );
+        assert!(signer
+            .seal_key_exchange_recovery(1 << 31, &kem_ciphertext, &shared_secret)
+            .is_err());
+
+        let public_key = |identity_index: u32, key_index: u32| {
+            let private_key = derive_seed_tree_identity_private_key(
+                &seed,
+                Network::Testnet,
+                KeyType::ECDSA_P384,
+                identity_index,
+                key_index,
+            )
+            .expect("the P-384 key derives");
+            KeyType::ECDSA_P384
+                .public_key_data_from_private_key_slice(&private_key, Network::Testnet)
+                .expect("its public key")
+        };
+        // The key as an identity registers it for its key exchanges, at key id `key_id`
+        let registered_at = |key_id: KeyID, data: &[u8]| {
+            IdentityPublicKey::V0(IdentityPublicKeyV0 {
+                id: key_id,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::MEDIUM,
+                contract_bounds: None,
+                key_type: KeyType::ECDSA_P384,
+                read_only: false,
+                data: BinaryData::new(data.to_vec()),
+                disabled_at: None,
+            })
+        };
+        let registered = public_key(2, 5);
+        let message = [0x4D; 32];
+        let signature = signer
+            .sign_key_exchange(2, &registered_at(5, &registered), &message)
+            .expect("the signer signs");
+        assert_eq!(
+            signature.len(),
+            platform_encryption::KEY_EXCHANGE_SIGNATURE_LEN
+        );
+        ecdsa_p384::verify_data_signature(&message, &signature, &registered)
+            .expect("it verifies against the registered key");
+        assert!(ecdsa_p384::verify_data_signature(&[0x4E; 32], &signature, &registered).is_err());
+
+        // An entry carrying the block and the signature opens again with the signer alone
+        let header = platform_encryption::KeyExchangeHeader {
+            initiator_id: [0xAA; 32],
+            recipient_id: [0xBB; 32],
+            initiator_key_id: 5,
+            recipient_key_id: 4,
+            bucket: 0x6C,
+        };
+        let signature: &[u8; platform_encryption::KEY_EXCHANGE_SIGNATURE_LEN] =
+            signature.as_slice().try_into().expect("96 bytes");
+        let entry = platform_encryption::seal_key_exchange_entry(
+            &header,
+            &kem_ciphertext,
+            &recovery,
+            &shared_secret,
+            signature,
+        );
+        assert_eq!(
+            signer
+                .open_key_exchange_recovery(2, &entry)
+                .expect("an answer")
+                .as_deref(),
+            Some(&shared_secret)
+        );
+        assert!(signer
+            .open_key_exchange_recovery(3, &entry)
+            .expect("an answer")
+            .is_none());
+
+        // Another key of the identity, the same key of another identity, and a key id the
+        // P-384 tree has no child for: the SDK says the seed does not hold them, so nothing
+        // is signed and a caller tries its next key
+        for (identity_index, key_index) in [(2, 6), (3, 5), (2, 1 << 31)] {
+            let refusal = signer
+                .sign_key_exchange(
+                    identity_index,
+                    &registered_at(key_index, &registered),
+                    &message,
+                )
+                .expect_err("another slot's key is not the registered one");
+            assert!(
+                matches!(refusal, MnemonicResolverSignerError::KeyNotHeld(_)),
+                "{refusal}"
+            );
+        }
+        // An identity index no seed derives at is a failure, not a key to pass over
+        let failure = signer
+            .sign_key_exchange(1 << 31, &registered_at(5, &registered), &message)
+            .expect_err("no identity at such an index");
+        assert!(
+            matches!(
+                failure,
+                MnemonicResolverSignerError::KeyExchangeSignature(_)
+            ),
+            "{failure}"
+        );
 
         unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
     }
@@ -1147,12 +1740,11 @@ mod tests {
         let recipient_id = [0x22u8; 32];
 
         let path = AccountType::DashpayReceivingFunds {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: sender_id,
             friend_identity_id: recipient_id,
         }
-        .derivation_path(Network::Testnet)
-        .expect("DashPay receiving path");
+        .derivation_path(Network::Testnet);
 
         // Old route: resident-seed wallet from the same mnemonic.
         let mnemonic = Mnemonic::from_phrase(ENGLISH_PHRASE).expect("valid mnemonic");
@@ -1356,8 +1948,10 @@ mod tests {
                 .expect("seeded wallet");
         let enc_key: Zeroizing<[u8; 32]> = {
             let path = root_path.clone().extend([
-                ChildNumber::from_hardened_idx(65536).unwrap(),
-                ChildNumber::from_hardened_idx(derivation_index).unwrap(),
+                ChildNumber::Hardened(ChildIndex::new_const(65536)),
+                ChildIndex::new(derivation_index)
+                    .map(ChildNumber::Hardened)
+                    .unwrap(),
             ]);
             wallet
                 .derive_extended_private_key(&path)

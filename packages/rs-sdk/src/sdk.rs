@@ -5,6 +5,7 @@ use crate::internal_cache::NonceCache;
 use crate::mock::MockResponse;
 #[cfg(feature = "mocks")]
 use crate::mock::{provider::GrpcContextProvider, MockDashPlatformSdk};
+use crate::platform::emergency_switches::LastSwitchesRead;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::types::epoch::resolve_current_epoch;
 use crate::platform::Identifier;
@@ -22,9 +23,14 @@ use dpp::bincode::error::DecodeError;
 use dpp::dashcore::Network;
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::prelude::IdentityNonce;
+#[cfg(feature = "mocks")]
+use dpp::state_transition::proof_result::StateTransitionProofOutcome;
+use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive::grovedb::operations::proof::GroveDBProof;
 use drive_proof_verifier::FromProof;
+#[cfg(feature = "mocks")]
+use drive_proof_verifier::StateBeforeBlockVerification;
 pub use http::Uri;
 #[cfg(feature = "mocks")]
 use rs_dapi_client::mock::MockDapiClient;
@@ -38,12 +44,14 @@ use rs_dapi_client::{
     transport::TransportRequest, DapiClient, DapiClientError, DapiRequestExecutor, ExecutionResult,
 };
 use std::fmt::Debug;
+use std::future::Future;
 #[cfg(feature = "mocks")]
 use std::num::NonZeroUsize;
 #[cfg(any(feature = "mocks", not(target_arch = "wasm32")))]
 use std::path::Path;
 #[cfg(feature = "mocks")]
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::{atomic, Arc};
 #[cfg(feature = "mocks")]
@@ -204,6 +212,7 @@ const DEFAULT_REQUEST_SETTINGS: RequestSettings = RequestSettings {
     ban_busy_address: None,
     connect_timeout: None,
     max_decoding_message_size: None,
+    outside_active_set: None,
 };
 
 /// Build the default DAPI bootstrap address list for `network` from
@@ -336,7 +345,12 @@ pub struct Sdk {
     proofs: bool,
 
     /// Nonce cache managed exclusively by the SDK.
-    nonce_cache: Arc<NonceCache>,
+    pub(crate) nonce_cache: Arc<NonceCache>,
+
+    /// Where the emergency switches stood when this SDK last read them, which it does itself
+    /// when a node refuses a state transition by the switch of a key type. Shared between
+    /// clones.
+    pub(crate) last_switches_read: Arc<LastSwitchesRead>,
 
     /// Context provider used by the SDK. All clones share it, so
     /// [`Sdk::set_context_provider`] on any clone replaces it for every one.
@@ -406,6 +420,7 @@ impl Clone for Sdk {
             inner: self.inner.clone(),
             proofs: self.proofs,
             nonce_cache: Arc::clone(&self.nonce_cache),
+            last_switches_read: Arc::clone(&self.last_switches_read),
             context_provider: Arc::clone(&self.context_provider),
             cancel_token: self.cancel_token.clone(),
             protocol_version: Arc::clone(&self.protocol_version),
@@ -798,8 +813,19 @@ impl Sdk {
         Ok(())
     }
 
+    /// The height of the latest block among the responses this SDK, or a clone of it, has
+    /// accepted as fresh: the mark a later response is held to, within the height tolerance.
+    /// 0 before the first response, or the trusted initial height the SDK was built with. An
+    /// SDK built without a height tolerance holds responses to no mark and does not move it.
+    ///
+    /// For a caller that must act on evidence no older than anything it has read: a read
+    /// proved at a block below this one is older than another answer this SDK already took.
+    pub fn last_seen_height(&self) -> u64 {
+        self.metadata_last_seen_height.load(Ordering::Acquire)
+    }
+
     /// The SDK's height and clock anchors now, for a response that has just arrived.
-    fn metadata_arrival(&self) -> MetadataArrival {
+    pub(crate) fn metadata_arrival(&self) -> MetadataArrival {
         MetadataArrival {
             height: self.metadata_last_seen_height.load(Ordering::Acquire),
             time_ms: chrono::Utc::now().timestamp_millis() as u64,
@@ -1030,6 +1056,21 @@ impl Sdk {
         }
     }
 
+    #[cfg(feature = "mocks")]
+    pub(crate) async fn take_mock_batch_snapshot(
+        &self,
+        id: &[u8; 32],
+    ) -> Option<(
+        StateTransitionProofOutcome,
+        ResponseMetadata,
+        StateBeforeBlockVerification,
+    )> {
+        match &self.inner {
+            SdkInstance::Mock { mock, .. } => lock_mock(mock).await.batch_snapshots.remove(id),
+            SdkInstance::Dapi { .. } => None,
+        }
+    }
+
     /// The mock DAPI client, for tests that answer a request with an error, which
     /// [`MockDashPlatformSdk`] expectations cannot express.
     #[cfg(all(test, feature = "mocks"))]
@@ -1044,6 +1085,20 @@ impl Sdk {
     /// Treats a missing nonce as `0` before applying the optional bump; on first
     /// interaction this may return `0` or `1` depending on `bump_first`. Does not
     /// verify identity existence.
+    ///
+    /// # Holding a nonce
+    ///
+    /// With `bump_first`, the nonce is reserved for one transition: send that
+    /// transition at once, or give it up. The cache's window ends 24 above the
+    /// nonce Platform reports, or at 23 when Platform reports 0 (Platform
+    /// stores none for an identity-contract pair before its first transition).
+    /// Once the window is full and a minute passes with no new nonce handed
+    /// out inside it, the cache presumes the ones Platform has not seen were
+    /// abandoned and hands them out again. A transition holding one of them
+    /// that Platform has not included by then can be refused, even if it was
+    /// already broadcast. Until that minute is up, the cache keeps counting
+    /// past the window. Platform can refuse those nonces as too far ahead, and
+    /// the cache does not hold them once it starts again.
     pub async fn get_identity_nonce(
         &self,
         identity_id: Identifier,
@@ -1070,6 +1125,9 @@ impl Sdk {
     /// Treats a missing nonce as `0` before applying the optional bump; on first
     /// interaction this may return `0` or `1` depending on `bump_first`. Does not
     /// verify identity or contract existence.
+    ///
+    /// How long a reserved nonce is held is described under "Holding a nonce"
+    /// on [`Sdk::get_identity_nonce`].
     pub async fn get_identity_contract_nonce(
         &self,
         identity_id: Identifier,
@@ -1081,6 +1139,89 @@ impl Sdk {
         self.nonce_cache
             .get_identity_contract_nonce(self, identity_id, contract_id, bump_first, &settings)
             .await
+    }
+
+    /// Reserve the next identity nonce of `identity_id` (as
+    /// [`Sdk::get_identity_nonce`] with a bump does), build and sign one state
+    /// transition on it with `sign`, and give the nonce back when `sign`
+    /// fails. The one path an SDK builder takes an identity nonce by.
+    ///
+    /// `sign` ends at the signature: it returns the signed transition, which
+    /// the caller broadcasts afterwards, so when it fails nothing that holds
+    /// the nonce reached the network, and the cache may hand the nonce out
+    /// again. The give-back is a compare-and-set: it applies only while the
+    /// nonce is still the newest the cache handed out for `identity_id`, so a
+    /// later reservation of a concurrent builder is never rolled back; when it
+    /// is not, the nonce stays unused, a gap Platform accepts and the
+    /// cache's window recovery (see "Holding a nonce" on
+    /// [`Sdk::get_identity_nonce`]) covers. A future dropped while `sign` runs
+    /// gives nothing back: the nonce stays unused, as a failed send leaves it.
+    ///
+    /// The whole operation is boxed: it holds `sign`, which owns what the builder signs, beside
+    /// the nonce read, and every write of the SDK awaits it.
+    pub(crate) fn sign_with_identity_nonce<'a, F, Fut, T: 'a>(
+        &'a self,
+        identity_id: Identifier,
+        settings: Option<PutSettings>,
+        sign: F,
+    ) -> Pin<Box<impl Future<Output = Result<T, Error>> + 'a>>
+    where
+        F: FnOnce(IdentityNonce) -> Fut + 'a,
+        Fut: Future<Output = Result<T, Error>> + 'a,
+    {
+        Box::pin(async move {
+            let reservation = self
+                .nonce_cache
+                .reserve_identity_nonce(self, identity_id, &settings.unwrap_or_default())
+                .await?;
+            match sign(reservation.nonce).await {
+                Ok(state_transition) => Ok(state_transition),
+                Err(error) => {
+                    self.nonce_cache
+                        .release_identity_nonce(identity_id, reservation)
+                        .await;
+                    Err(error)
+                }
+            }
+        })
+    }
+
+    /// [`Sdk::sign_with_identity_nonce`] for an identity-contract nonce of
+    /// `identity_id` on `contract_id` (as [`Sdk::get_identity_contract_nonce`]
+    /// with a bump reserves it). The one path an SDK builder takes an
+    /// identity-contract nonce by.
+    pub(crate) fn sign_with_identity_contract_nonce<'a, F, Fut>(
+        &'a self,
+        identity_id: Identifier,
+        contract_id: Identifier,
+        settings: Option<PutSettings>,
+        sign: F,
+    ) -> Pin<Box<impl Future<Output = Result<StateTransition, Error>> + 'a>>
+    where
+        F: FnOnce(IdentityNonce) -> Fut + 'a,
+        Fut: Future<Output = Result<StateTransition, Error>> + 'a,
+    {
+        // Boxed, as `sign_with_identity_nonce` is.
+        Box::pin(async move {
+            let reservation = self
+                .nonce_cache
+                .reserve_identity_contract_nonce(
+                    self,
+                    identity_id,
+                    contract_id,
+                    &settings.unwrap_or_default(),
+                )
+                .await?;
+            match sign(reservation.nonce).await {
+                Ok(state_transition) => Ok(state_transition),
+                Err(error) => {
+                    self.nonce_cache
+                        .release_identity_contract_nonce(identity_id, contract_id, reservation)
+                        .await;
+                    Err(error)
+                }
+            }
+        })
     }
 
     /// Marks identity nonce cache entries as stale so they are re-fetched from
@@ -1206,6 +1347,31 @@ impl Sdk {
             #[cfg(feature = "mocks")]
             SdkInstance::Mock { address_list, .. } => address_list,
         }
+    }
+
+    /// A copy of this SDK that sends every DAPI request to `address` alone.
+    ///
+    /// The copy shares everything else with this SDK (settings, proofs, context provider,
+    /// caches); this SDK's address list is not changed, so its own requests keep rotating over
+    /// its nodes. A request the node fails bans it in the copy's list only. Use it to ask one
+    /// node that already holds a transition about that transition, as the privacy note of
+    /// [`Sdk::state_transition_outcome`](crate::Sdk::state_transition_outcome) asks.
+    pub fn scoped_to_address(&self, address: Address) -> Sdk {
+        let mut addresses = AddressList::new();
+        addresses.add(address);
+        let mut scoped = self.clone();
+        scoped.inner = match &self.inner {
+            SdkInstance::Dapi { dapi } => SdkInstance::Dapi {
+                dapi: dapi.with_address_list(addresses),
+            },
+            #[cfg(feature = "mocks")]
+            SdkInstance::Mock { dapi, mock, .. } => SdkInstance::Mock {
+                dapi: Arc::clone(dapi),
+                mock: Arc::clone(mock),
+                address_list: addresses,
+            },
+        };
+        scoped
     }
 
     /// Return an owned snapshot of every DAPI address' ban state,
@@ -1852,6 +2018,7 @@ impl SdkBuilder {
                     context_provider: Arc::new(ArcSwap::from_pointee(context_provider)),
                     cancel_token: self.cancel_token,
                     nonce_cache: Default::default(),
+                    last_switches_read: Arc::default(),
                     // Seed atomic with the initial version; whether the version is
                     // pinned is controlled separately by `version_pinned`.
                     protocol_version: Arc::new(atomic::AtomicU32::new(initial_version.protocol_version)),
@@ -1903,6 +2070,7 @@ impl SdkBuilder {
                     dump_dir: self.dump_dir.clone(),
                     proofs:self.proofs,
                     nonce_cache: Default::default(),
+                    last_switches_read: Arc::default(),
                     protocol_version: Arc::new(atomic::AtomicU32::new(initial_version.protocol_version)),
                     version_pinned: self.version_pinned,
                     verified_protocol_version: Arc::new(atomic::AtomicU32::new(0)),
@@ -1997,6 +2165,26 @@ pub(crate) mod test {
     use test_case::test_matrix;
 
     use crate::SdkBuilder;
+
+    /// A scoped SDK selects only its one address, and leaves the SDK it was
+    /// made from with its own list.
+    #[test]
+    fn should_scope_requests_to_one_address_without_changing_the_shared_list() {
+        let shared: AddressList = "http://127.0.0.1:3000,http://127.0.0.1:3001"
+            .parse()
+            .expect("addresses");
+        let sdk = SdkBuilder::new(shared.clone())
+            .with_core("127.0.0.1", 1, "user", "password")
+            .build()
+            .expect("an sdk");
+        let address: rs_dapi_client::Address = "http://127.0.0.1:3001".parse().expect("address");
+
+        let scoped = sdk.scoped_to_address(address.clone());
+
+        assert_eq!(scoped.address_list().get_live_addresses(), vec![address]);
+        assert_eq!(sdk.address_list().len(), 2);
+        assert_eq!(shared.len(), 2);
+    }
 
     use super::{min_protocol_version, Network};
     use dash_context_provider::{ContextProvider, ContextProviderError};
@@ -2110,6 +2298,72 @@ pub(crate) mod test {
             super::SdkInstance::Dapi { dapi } => assert_eq!(dapi.proxy, Some(proxy)),
             super::SdkInstance::Mock { .. } => panic!("expected a network SDK"),
         }
+    }
+
+    /// A request that lacks its version is refused before a node is asked on the fetch paths
+    /// too: handing `fetch_many` a default-constructed request ends in INVALID_ARGUMENT, and
+    /// no node is banned for it.
+    #[cfg(all(feature = "mocks", not(target_arch = "wasm32")))]
+    #[tokio::test]
+    async fn should_refuse_a_fetch_of_a_request_without_a_version_before_asking_a_node() {
+        use crate::platform::FetchMany;
+        use dapi_grpc::platform::v0::GetDataContractsRequest;
+        use dapi_grpc::tonic::Code;
+        use rs_dapi_client::transport::TransportError;
+        use rs_dapi_client::DapiClientError;
+
+        let sdk = SdkBuilder::new(
+            "https://127.0.0.1:1443,https://127.0.0.1:1444"
+                .parse()
+                .expect("address list"),
+        )
+        .with_context_provider(dash_context_provider::MockContextProvider::new())
+        .build()
+        .expect("sdk");
+
+        let error = DataContract::fetch_many(&sdk, GetDataContractsRequest::default())
+            .await
+            .expect_err("a request without a version is refused");
+
+        assert!(
+            matches!(
+                &error,
+                crate::Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
+                    status
+                ))) if status.code() == Code::InvalidArgument
+                    && status.message() == "missing request version"
+            ),
+            "{error:?}"
+        );
+        let addresses = sdk.address_list();
+        assert_eq!(addresses.get_live_addresses().len(), 2);
+        assert!(addresses.ban_info().iter().all(|info| !info.banned));
+
+        // A request only nodes from protocol version 14 serve: without its version it
+        // declares no protocol requirement, so the SDK does not first ask the network
+        // which version it runs. Asking these addresses would fail and ban them.
+        use crate::platform::identity_keys_remaining_budgets::IdentityKeysRemainingBudgets;
+        use crate::platform::{Fetch, ProtocolRequirement};
+        use dapi_grpc::platform::v0::GetIdentityKeysRemainingBudgetsRequest;
+
+        let gated = GetIdentityKeysRemainingBudgetsRequest::default();
+        assert_eq!(gated.needs_protocol_version(), Some(14));
+        assert_eq!(ProtocolRequirement::of_request(&gated), None);
+        let error = IdentityKeysRemainingBudgets::fetch(&sdk, gated)
+            .await
+            .expect_err("a request without a version is refused");
+        assert!(
+            matches!(
+                &error,
+                crate::Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
+                    status
+                ))) if status.code() == Code::InvalidArgument
+                    && status.message() == "missing request version"
+            ),
+            "{error:?}"
+        );
+        assert_eq!(addresses.get_live_addresses().len(), 2);
+        assert!(addresses.ban_info().iter().all(|info| !info.banned));
     }
 
     #[test]
@@ -3518,5 +3772,188 @@ pub(crate) mod test {
             "a failed refresh must leave the stored version untouched (no fallback)"
         );
         assert_eq!(sdk.protocol_version_number(), starting);
+    }
+}
+
+#[cfg(test)]
+mod nonce_give_back_tests {
+    use crate::error::Error;
+    use crate::SdkBuilder;
+    use dpp::prelude::Identifier;
+    use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
+    use dpp::state_transition::StateTransition;
+    use drive_proof_verifier::types::{IdentityContractNonceFetcher, IdentityNonceFetcher};
+
+    fn signed() -> StateTransition {
+        StateTransition::IdentityCreditTransfer(
+            IdentityCreditTransferTransitionV0::default().into(),
+        )
+    }
+
+    /// A builder that fails to sign gives its nonce back: the next builder is
+    /// handed the same nonce. One that signs keeps it, whatever happens to the
+    /// transition after.
+    #[tokio::test]
+    async fn should_give_back_the_nonce_of_a_transition_that_failed_to_sign() {
+        let identity_id = Identifier::from([1; 32]);
+        let contract_id = Identifier::from([2; 32]);
+        let mut sdk = SdkBuilder::new_mock().build().expect("a mock SDK");
+        sdk.mock()
+            .expect_fetch(identity_id, Some(IdentityNonceFetcher(3)))
+            .await
+            .expect("expects the identity nonce read");
+        sdk.mock()
+            .expect_fetch(
+                (identity_id, contract_id),
+                Some(IdentityContractNonceFetcher(7)),
+            )
+            .await
+            .expect("expects the identity contract nonce read");
+
+        let failed = sdk
+            .sign_with_identity_nonce(identity_id, None, |nonce| async move {
+                assert_eq!(nonce, 4);
+                Err::<StateTransition, _>(Error::Generic("the signer refused".to_string()))
+            })
+            .await;
+        assert!(failed.is_err());
+        sdk.sign_with_identity_nonce(identity_id, None, |nonce| async move {
+            assert_eq!(nonce, 4, "the nonce given back is handed out again");
+            Ok(signed())
+        })
+        .await
+        .expect("signed");
+        assert_eq!(
+            sdk.get_identity_nonce(identity_id, true, None)
+                .await
+                .unwrap(),
+            5,
+            "a signed transition keeps its nonce"
+        );
+
+        let failed = sdk
+            .sign_with_identity_contract_nonce(identity_id, contract_id, None, |nonce| async move {
+                assert_eq!(nonce, 8);
+                Err::<StateTransition, _>(Error::Generic("the signer refused".to_string()))
+            })
+            .await;
+        assert!(failed.is_err());
+        sdk.sign_with_identity_contract_nonce(identity_id, contract_id, None, |nonce| async move {
+            assert_eq!(nonce, 8, "the nonce given back is handed out again");
+            Ok(signed())
+        })
+        .await
+        .expect("signed");
+        assert_eq!(
+            sdk.get_identity_contract_nonce(identity_id, contract_id, true, None)
+                .await
+                .unwrap(),
+            9
+        );
+    }
+
+    /// A builder dropped while it signs gives nothing back: the nonce stays
+    /// unused, as a failed send leaves it, and the next builder is handed the
+    /// one after it.
+    #[tokio::test]
+    async fn should_give_back_nothing_when_a_builder_is_dropped_while_it_signs() {
+        let identity_id = Identifier::from([1; 32]);
+        let mut sdk = SdkBuilder::new_mock().build().expect("a mock SDK");
+        sdk.mock()
+            .expect_fetch(identity_id, Some(IdentityNonceFetcher(3)))
+            .await
+            .expect("expects the identity nonce read");
+
+        let entered = tokio::sync::Notify::new();
+        {
+            let signing = sdk.sign_with_identity_nonce(identity_id, None, |_| async {
+                entered.notify_one();
+                std::future::pending::<Result<StateTransition, Error>>().await
+            });
+            tokio::select! {
+                _ = signing => unreachable!("the signer never answers"),
+                _ = entered.notified() => {}
+            }
+        }
+        assert_eq!(
+            sdk.get_identity_nonce(identity_id, true, None)
+                .await
+                .unwrap(),
+            5
+        );
+    }
+
+    /// Every SDK builder reserves its nonce through `sign_with_identity_nonce` or
+    /// `sign_with_identity_contract_nonce`, so a signing failure gives it back. Outside test
+    /// code, the crate reads the nonce cache directly only in these places, each for its
+    /// reason:
+    ///
+    /// * `sdk.rs`, twice: the public `Sdk::get_identity_nonce` and
+    ///   `Sdk::get_identity_contract_nonce`, for callers outside the SDK's builders, which the
+    ///   window recovery covers.
+    /// * `platform/transition/vote.rs`, twice: masternode votes, kept on their own path, which
+    ///   refreshes the nonce when a send fails.
+    ///
+    /// A builder added later that reads the cache directly fails this test: route it through
+    /// the helpers, or add it here with its reason.
+    #[test]
+    fn should_reserve_builder_nonces_only_through_the_signing_helpers() {
+        use std::collections::BTreeMap;
+        use std::path::{Path, PathBuf};
+
+        fn rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("a source directory") {
+                let path = entry.expect("a directory entry").path();
+                if path.is_dir() {
+                    rust_files(&path, files);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&source, &mut files);
+        let mut readers = BTreeMap::new();
+        for file in files {
+            let text = std::fs::read_to_string(&file).expect("a source file");
+            // A file's inline test modules follow its code: it is read up to the first one.
+            let lines: Vec<&str> = text.lines().collect();
+            let test_module = lines.iter().enumerate().position(|(at, line)| {
+                let line = line.trim_start();
+                (line.starts_with("#[cfg(test)]") || line.starts_with("#[cfg(all(test"))
+                    && lines[at + 1..]
+                        .iter()
+                        .map(|line| line.trim_start())
+                        .find(|line| !line.is_empty() && !line.starts_with("#["))
+                        .is_some_and(|line| {
+                            // An inline module: one declared here, kept in its own file, is
+                            // read as a file of its own.
+                            (line.starts_with("mod ")
+                                || line.starts_with("pub mod ")
+                                || line.starts_with("pub(crate) mod "))
+                                && line.ends_with('{')
+                        })
+            });
+            let code = lines[..test_module.unwrap_or(lines.len())].join("\n");
+            let calls = code.matches(".get_identity_nonce(").count()
+                + code.matches(".get_identity_contract_nonce(").count();
+            if calls > 0 {
+                let relative = file
+                    .strip_prefix(&source)
+                    .expect("under src")
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                readers.insert(relative, calls);
+            }
+        }
+        assert_eq!(
+            readers,
+            BTreeMap::from([
+                ("platform/transition/vote.rs".to_string(), 2),
+                ("sdk.rs".to_string(), 2),
+            ])
+        );
     }
 }

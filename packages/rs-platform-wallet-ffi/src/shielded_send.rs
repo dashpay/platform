@@ -44,31 +44,35 @@
 
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_void};
+use std::sync::Arc;
 
 use dpp::address_funds::{OrchardAddress, PlatformAddress};
 use dpp::prelude::Identifier;
-use dpp::shielded::{
-    compute_minimum_shielded_fee, compute_shielded_identity_balance_write_fee,
-    compute_shielded_identity_top_up_fee, compute_shielded_unshield_fee,
-    compute_shielded_withdrawal_fee, ShieldedMemo,
-};
+use dpp::shielded::ShieldedMemo;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::ProtocolError;
+use key_wallet::bip32::ChildIndex;
 use platform_wallet::wallet::asset_lock::AssetLockFunding;
 use platform_wallet::wallet::shielded::note_selection::{
-    compute_token_purchase_from_pool_fee, ShieldedSpendAmount, ShieldedSpendKind, ShieldedSpendPlan,
+    estimate_shield_from_identity_fee, ShieldedFeeKind, ShieldedSpendAmount, ShieldedSpendKind,
+    ShieldedSpendPlan,
 };
 use platform_wallet::wallet::shielded::operations::token_shielded_purchase_availability;
 use platform_wallet::wallet::shielded::{
     CachedOrchardProver, ShieldedTokenPurchaseAvailability, ShieldedTokenPurchaseOutcome,
     ShieldedTokenSpendOutcome, TokenPoolSpendKind,
 };
-use platform_wallet::{panicked_payment_class, PaymentDelivery, PlatformWalletError};
+use platform_wallet::{
+    panicked_payment_class, PaymentDelivery, PlatformWallet, PlatformWalletError,
+};
 use rs_sdk_ffi::{
     MnemonicResolverCoreSigner, MnemonicResolverHandle, SignerHandle, VTableSigner,
     DASH_SDK_SIGNER_ERR_KEY_UNAVAILABLE_PREFIX,
 };
 
+use zeroize::Zeroizing;
+
+use crate::asset_lock::fee_ceiling;
 use crate::asset_lock::{observer_ref, AssetLockBuiltCallback, AssetLockBuiltFn};
 use crate::check_ptr;
 use crate::core_wallet_types::OutPointFFI;
@@ -76,6 +80,7 @@ use crate::error::*;
 use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::identity_registration_with_signer::{decode_identity_pubkeys, IdentityPubkeyFFI};
+use crate::platform_address_types::decode_platform_address_destination;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime, runtime};
 use crate::shielded_sync::map_shielded_error;
 use crate::shielded_types::{
@@ -84,21 +89,26 @@ use crate::shielded_types::{
 use crate::types::read_identifier;
 use crate::unwrap_result_or_return;
 
-/// A serialized `PlatformAddress` is exactly 21 bytes (1-byte variant tag + 20-byte hash).
-const PLATFORM_ADDRESS_LEN: usize = 21;
+/// The storage bytes of a P2PKH or P2SH `PlatformAddress` (1-byte variant tag + 20-byte hash): what
+/// the fixed-size `send_to_address_on_creation_failure_bytes` parameter of
+/// [`platform_wallet_manager_shielded_identity_create_from_pool`] reads, as it takes no length.
+const FIXED_PLATFORM_ADDRESS_LEN: usize = 21;
 
 /// Parse an optional platform address supplied as raw `PlatformAddress`
-/// storage bytes (21 bytes: 1-byte variant tag + 20-byte hash — the
-/// encoding `PlatformAddress::to_bytes()` produces and
-/// `PlatformAddressWasm`/the Swift wrapper expose). Shared by the
-/// `surplus_output` and `send_to_address_on_creation_failure` params;
-/// `field_name` names the parameter in any error message.
+/// storage bytes: the type byte and the hash, as `PlatformAddress::to_bytes()`
+/// writes them, 21 bytes for a P2PKH or P2SH address and 33 for a P2PQKH or
+/// P2PQSH one (the encoding `PlatformAddressWasm` and the Swift wrapper
+/// expose). Shared by the `surplus_output` and
+/// `send_to_address_on_creation_failure` params; `field_name` names the
+/// parameter in any error message.
 ///
 /// `ptr == null` (or `len == 0`) means "no address" → `Ok(None)`.
-/// A non-null pointer is read for `len` bytes and decoded; a malformed
-/// address is surfaced as an `Err(PlatformWalletFFIResult)` so the
-/// caller fails fast rather than building a transition the wallet would
-/// reject.
+/// A non-null pointer is read for `len` bytes and decoded with
+/// `PlatformAddress::from_bytes_exact`, so bytes past the address are refused
+/// rather than dropped; a malformed address is surfaced as an
+/// `Err(PlatformWalletFFIResult)` so the caller fails fast rather than
+/// building a transition the wallet would reject. Whether the address may be
+/// credited is decided later by the wallet and the protocol.
 ///
 /// # Safety
 /// When `ptr` is non-null it must point to at least `len` readable
@@ -111,42 +121,31 @@ unsafe fn parse_optional_platform_address(
     if ptr.is_null() || len == 0 {
         return Ok(None);
     }
-    // A serialized PlatformAddress is exactly 21 bytes (1-byte variant tag + 20-byte hash).
-    // `from_bytes` decodes via bincode, which does NOT require full-slice consumption, so an
-    // over-length buffer with a valid 21-byte prefix would otherwise be silently accepted (and the
-    // trailing bytes dropped). Reject any non-21-byte input so a malformed/padded address fails fast
-    // here rather than being silently truncated before signing.
-    if len != PLATFORM_ADDRESS_LEN {
-        return Err(PlatformWalletFFIResult::err(
-            PlatformWalletFFIResultCode::ErrorInvalidParameter,
-            format!("{field_name} must be exactly {PLATFORM_ADDRESS_LEN} bytes, got {len}"),
-        ));
-    }
-    let bytes = std::slice::from_raw_parts(ptr, len);
-    match PlatformAddress::from_bytes(bytes) {
+    match decode_platform_address_destination(ptr, len) {
         Ok(addr) => Ok(Some(addr)),
         Err(e) => Err(PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorInvalidParameter,
-            format!("invalid {field_name} platform address: {e}"),
+            format!("{field_name}: {e}"),
         )),
     }
 }
 
-/// Decode a REQUIRED `PlatformAddress` from a raw pointer with no companion length argument over the
-/// C ABI — the caller's safety contract guarantees exactly [`PLATFORM_ADDRESS_LEN`] readable bytes.
-/// A null pointer or a malformed address is a hard error. `field_name` names the parameter in errors.
+/// Decode a REQUIRED `PlatformAddress` from storage bytes at `ptr` for `len` bytes (see
+/// [`parse_optional_platform_address`]). A null pointer, a zero length or a malformed address is a
+/// hard error. `field_name` names the parameter in errors.
 ///
 /// # Safety
-/// `ptr` must point to at least [`PLATFORM_ADDRESS_LEN`] readable bytes for the duration of the call.
+/// `ptr` must be null or point to at least `len` readable bytes for the duration of the call.
 unsafe fn parse_required_platform_address(
     ptr: *const u8,
+    len: usize,
     field_name: &str,
 ) -> Result<PlatformAddress, PlatformWalletFFIResult> {
-    match parse_optional_platform_address(ptr, PLATFORM_ADDRESS_LEN, field_name)? {
+    match parse_optional_platform_address(ptr, len, field_name)? {
         Some(addr) => Ok(addr),
         None => Err(PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorInvalidParameter,
-            format!("{field_name} is required ({PLATFORM_ADDRESS_LEN} PlatformAddress bytes)"),
+            format!("{field_name} is required (PlatformAddress storage bytes)"),
         )),
     }
 }
@@ -179,28 +178,29 @@ pub unsafe extern "C" fn platform_wallet_shielded_prover_is_ready() -> bool {
 }
 
 /// Map a fee `kind` byte to its consensus fee formula, or `None` for an
-/// unknown kind. All three formulas share the `(num_actions, version) →
+/// unknown kind. All formulas share the `(num_actions, version) →
 /// credits` shape, so the selection is version-independent and testable
 /// against any explicit [`PlatformVersion`].
 #[allow(clippy::type_complexity)]
 fn shielded_fee_formula(
     kind: u8,
 ) -> Option<
-    fn(usize, &dpp::version::PlatformVersion) -> Result<dpp::fee::Credits, dpp::ProtocolError>,
+    fn(usize, &dpp::version::PlatformVersion) -> Result<dpp::fee::Credits, PlatformWalletError>,
 > {
     match kind {
-        0 => Some(compute_minimum_shielded_fee),
-        1 => Some(compute_shielded_unshield_fee),
-        2 => Some(compute_shielded_withdrawal_fee),
-        3 => Some(compute_shielded_identity_balance_write_fee),
-        4 => Some(compute_shielded_identity_top_up_fee),
-        5 => Some(compute_token_purchase_from_pool_fee),
+        0 => Some(|n, pv| ShieldedFeeKind::Base.estimate(n, pv)),
+        1 => Some(|n, pv| ShieldedFeeKind::Unshield.estimate(n, pv)),
+        2 => Some(|n, pv| ShieldedFeeKind::Withdrawal.estimate(n, pv)),
+        3 => Some(estimate_shield_from_identity_fee),
+        4 => Some(|n, pv| ShieldedFeeKind::IdentityTopUp.estimate(n, pv)),
+        5 => Some(|n, pv| ShieldedFeeKind::TokenPurchase.estimate(n, pv)),
         _ => None,
     }
 }
 
-/// Estimate the consensus-pinned flat shielded fee (in credits) for a
-/// pool-paid shielded transition.
+/// Estimate a shielded fee in credits from the action count. For pool spends
+/// with archive pricing, this reserves the largest encoded public fields.
+/// The wallet prices the actual fields when selecting notes.
 ///
 /// `kind` selects the transition's fee formula:
 /// - `0` → ShieldedTransfer / Shield (`compute_minimum_shielded_fee` — the
@@ -222,20 +222,18 @@ fn shielded_fee_formula(
 ///   `num_actions` actions in the credit pool fee bundle).
 ///
 /// `num_actions` is the Orchard action count of the bundle the host will
-/// build (a single-note spend with change is 2 actions). The fee is
-/// computed at `handle`'s manager's network-tracked platform version
-/// (`sdk.version()`) — the same version the shielded builders in
-/// `platform-wallet` resolve — so the estimate can't drift from the fee
-/// the builder carves and the consensus gate validates, even when the
-/// connected network hasn't activated the client's latest protocol
-/// version yet.
+/// build (a single-note spend with change is 2 actions). The manager's
+/// network-tracked platform version selects the schedule. If the public
+/// fields need fewer bytes, the actual fee can be lower.
+///
 ///
 /// No network round-trip and no wallet resolution — just the handle →
 /// version lookup and a pure computation. Writes the fee to `out_fee` and
 /// returns `ok()`. An unknown `kind` returns `ErrorInvalidParameter` (and
 /// is checked before the handle, so it fails the same way regardless of
 /// handle validity); an unknown `handle` returns `ErrorInvalidHandle`; a
-/// fee-formula overflow returns `ErrorArithmeticOverflow`.
+/// fee-formula overflow returns `ErrorArithmeticOverflow`. An excessive
+/// action count returns `ErrorShieldedSpendTooManyNotes`.
 ///
 /// # Safety
 /// `out_fee` must point to 8 writable bytes (a `u64`).
@@ -267,10 +265,13 @@ pub unsafe extern "C" fn platform_wallet_shielded_estimate_fee(
             *out_fee = credits;
             PlatformWalletFFIResult::ok()
         }
-        Err(e) => PlatformWalletFFIResult::err(
+        Err(PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Overflow(
+            message,
+        )))) => PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorArithmeticOverflow,
-            format!("shielded fee estimation failed: {e}"),
+            message,
         ),
+        Err(e) => map_spend_result(Err(e), "shielded fee estimation"),
     }
 }
 
@@ -350,6 +351,9 @@ pub(crate) unsafe fn read_plan_digest(digest: *const u8) -> [u8; 32] {
 /// `ErrorWalletOperation`. Run the withdraw export with the same
 /// rate: another rate refuses with `ErrorShieldedPlanChanged`.
 ///
+/// A destination-free withdrawal assumes P2PKH. Use
+/// [`platform_wallet_manager_shielded_plan_withdrawal`] to confirm a P2SH withdrawal.
+///
 /// Writes the plan to `out_plan`. Run it with the spend's `_with_plan` export
 /// and the plan's `digest`, which refuses with `ErrorShieldedPlanChanged`
 /// when the notes moved since or the spend is priced at another protocol
@@ -388,6 +392,73 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_plan_spend(
             format!("unknown shielded spend kind {kind} (expected 0/1/2/4)"),
         );
     };
+    plan_spend_inner(
+        handle,
+        wallet_id_bytes,
+        account,
+        kind,
+        amount,
+        sweep_all,
+        None,
+        out_plan,
+    )
+}
+
+/// Plan a withdrawal with the exact Core script used by
+/// [`platform_wallet_manager_shielded_withdraw_with_plan`]. A sweep takes amount zero.
+/// Writes no allocation, reserves no notes and needs no signer.
+///
+/// # Safety
+/// The wallet ID points to 32 readable bytes, the address to a NUL-terminated
+/// UTF-8 string, and `out_plan` to a writable `ShieldedSpendPlanFFI`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_plan_withdrawal(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    account: u32,
+    to_core_address_cstr: *const c_char,
+    amount: u64,
+    sweep_all: bool,
+    core_fee_per_byte: u32,
+    out_plan: *mut ShieldedSpendPlanFFI,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_plan);
+    *out_plan = ShieldedSpendPlanFFI::default();
+    check_ptr!(wallet_id_bytes);
+    check_ptr!(to_core_address_cstr);
+    let address = match CStr::from_ptr(to_core_address_cstr).to_str() {
+        Ok(address) => address.to_owned(),
+        Err(e) => {
+            return PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorUtf8Conversion,
+                format!("to_core_address is not valid UTF-8: {e}"),
+            )
+        }
+    };
+    plan_spend_inner(
+        handle,
+        wallet_id_bytes,
+        account,
+        ShieldedSpendKind::Withdrawal { core_fee_per_byte },
+        amount,
+        sweep_all,
+        Some(address),
+        out_plan,
+    )
+}
+
+/// Both planners check the wallet ID and reset the result before calling this helper.
+#[allow(clippy::too_many_arguments)]
+unsafe fn plan_spend_inner(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    account: u32,
+    kind: ShieldedSpendKind,
+    amount: u64,
+    sweep_all: bool,
+    address: Option<String>,
+    out_plan: *mut ShieldedSpendPlanFFI,
+) -> PlatformWalletFFIResult {
     let amount = match (sweep_all, amount) {
         (false, amount) => ShieldedSpendAmount::Exact(amount),
         (true, 0) => ShieldedSpendAmount::Sweep,
@@ -407,9 +478,24 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_plan_spend(
             Err(result) => return result,
         };
         let result = block_on_worker(async move {
-            wallet
-                .shielded_plan_spend(&coordinator, account, kind, amount)
-                .await
+            match (kind, address) {
+                (ShieldedSpendKind::Withdrawal { core_fee_per_byte }, Some(address)) => {
+                    wallet
+                        .shielded_plan_withdrawal(
+                            &coordinator,
+                            account,
+                            &address,
+                            amount,
+                            core_fee_per_byte,
+                        )
+                        .await
+                }
+                _ => {
+                    wallet
+                        .shielded_plan_spend(&coordinator, account, kind, amount)
+                        .await
+                }
+            }
         });
         match result {
             Ok(plan) => {
@@ -626,8 +712,9 @@ unsafe fn shielded_transfer_inner(
     map_spend_result(result, "shielded transfer")
 }
 
-/// Unshield: spend shielded notes and send `amount` credits to a
-/// platform address.
+/// Unshield to a Platform address. V0 signs `amount` plus the quoted fee.
+/// A fee change while queued changes the recipient credit because the
+/// execution block's fee is deducted from that signed total.
 ///
 /// `to_platform_addr_cstr` is the recipient as a NUL-terminated
 /// UTF-8 bech32m string (e.g. `"dash1..."` on mainnet,
@@ -766,7 +853,8 @@ unsafe fn shielded_unshield_inner(
 /// Base58Check NUL-terminated UTF-8 string (e.g.
 /// `"yL...."` on testnet); the Rust side parses it and verifies
 /// the network matches the wallet's. `core_fee_per_byte` is the
-/// L1 fee rate in duffs/byte (`1` is the dashmate default).
+/// L1 fee rate in duffs/byte: a non-zero Fibonacci number, usually
+/// `platform_wallet_default_withdrawal_core_fee_per_byte()`.
 ///
 /// `mnemonic_resolver_handle` supplies the per-operation Orchard
 /// spend authority (see `platform_wallet_manager_shielded_transfer`).
@@ -1038,6 +1126,10 @@ fn spend_result_code(
         | Err(e @ PlatformWalletError::PrivateContactPaymentsNotRestored)
         | Err(e @ PlatformWalletError::PrivateContactRecoveryUnsupported)
         | Err(e @ PlatformWalletError::WalletRemovedBeforeSend(..))
+        // A private contact request whose document type the network's
+        // DashPay closes to new entries: refused before anything was
+        // signed, sealed or paid, with the code a public request gets.
+        | Err(e @ PlatformWalletError::DocumentTypeClosedToNewDocuments { .. })
         // A shielded tip refused before anything was selected, built or
         // sent, while another tip is being sent or an earlier payment to the
         // recipient may still execute: its own code, never the unconfirmed
@@ -1223,6 +1315,9 @@ fn catch_plan_panic(
 ///   floor. Do not surface "try a smaller amount" for the drain form.
 ///   `AssetLockFundsAwaitingFinality` shares code 29, as it does on the
 ///   non-shielded entry points.
+/// - `AssetLockFeeAboveCeiling` -> `ErrorAssetLockFeeAboveCeiling` (94). The
+///   build would pay more than the approved fee and was abandoned before it
+///   was tracked or broadcast; the message carries the fee as JSON.
 ///
 ///   Without this arm the shortfall flattened into the generic
 ///   `ErrorWalletOperation` (6) catch-all below, hiding a typed error behind
@@ -1272,6 +1367,7 @@ fn map_asset_lock_funding_result(
         // A caller argument refused below the boundary (an amount below the
         // pool-fee floor) crosses as the boundary's own invalid-parameter code.
         PlatformWalletError::InvalidParameter(_)
+        | PlatformWalletError::NetworkProtocolVersionUnsupported { .. }
         | PlatformWalletError::AssetLockAlreadyConsumed(_) => e.into(),
         PlatformWalletError::AssetLockNotTracked(_)
         | PlatformWalletError::AssetLockFundingMismatch { .. }
@@ -1280,9 +1376,13 @@ fn map_asset_lock_funding_result(
         | PlatformWalletError::AssetLockInputContested { .. } => e.into(),
         PlatformWalletError::AssetLockInsufficientFunds { .. }
         | PlatformWalletError::AssetLockTooManyInputs { .. }
-        | PlatformWalletError::AssetLockFundsAwaitingFinality { .. } => e.into(),
+        | PlatformWalletError::AssetLockFundsAwaitingFinality { .. }
+        | PlatformWalletError::AssetLockFeeAboveCeiling { .. } => e.into(),
         PlatformWalletError::TransactionBroadcast(_)
         | PlatformWalletError::TransactionBroadcastUnconfirmed(_) => e.into(),
+        // A lock whose recipient row could not be made durable was removed
+        // before anything was sent: code 93, as the CoinJoin drain reports.
+        PlatformWalletError::AssetLockAbandonedBeforeSend { .. } => e.into(),
         // The fold keeps the error's own payment-delivery class: a
         // `FinalityTimeout` here holds its asset lock (`LockHeld`), a
         // pre-dispatch failure never sent anything (`NotSent`).
@@ -1331,7 +1431,14 @@ fn map_asset_lock_funding_result(
 /// expose). If identity creation fails a stateful check (a public-key hash already registered to
 /// another identity) the spend is still finalized and the value is credited to this address minus a
 /// penalty, exactly like the asset-lock / address-funded identity-create penalties. It is bound into
-/// the transition sighash, so it cannot be redirected after signing.
+/// the transition sighash, so it cannot be redirected after signing. A create whose every published
+/// nullifier (a padding action's included) proven reads show spent by a height, and whose identity
+/// they show absent at that height or later, returns
+/// [`ErrorShieldedIdentityCreateInputsConsumed`]: that path is one possible cause and, for a create
+/// of two or more notes, the same notes spent by another transition is another; the result does not
+/// say which. A single-note create also carries a padding nullifier no other transition spends.
+///
+/// [`ErrorShieldedIdentityCreateInputsConsumed`]: crate::error::PlatformWalletFFIResultCode::ErrorShieldedIdentityCreateInputsConsumed
 ///
 /// `mnemonic_resolver_handle` supplies the per-operation Orchard spend authority (see
 /// `platform_wallet_manager_shielded_transfer`).
@@ -1350,6 +1457,13 @@ fn map_asset_lock_funding_result(
 /// - `out_identity_id` must point to 32 writable bytes. It is written on `Success` AND on the
 ///   `ErrorShieldedBroadcastUnconfirmed` result code (and only those); on all other codes it is
 ///   left untouched, so it need not be initialized.
+///
+/// ## Protocol version 16
+///
+/// The fixed 21 bytes name a P2PKH or P2SH address only, and from protocol version 16 neither may
+/// be credited, so a create through this entry point is then refused. Use
+/// [`platform_wallet_manager_shielded_identity_create_from_pool_typed`], which takes the fallback
+/// address with its length and so an address of any type.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_create_from_pool(
@@ -1362,6 +1476,91 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_create_from_p
     identity_pubkeys_count: usize,
     denomination: u64,
     send_to_address_on_creation_failure_bytes: *const u8,
+    signer_identity_handle: *mut SignerHandle,
+    out_identity_id: *mut [u8; 32],
+) -> PlatformWalletFFIResult {
+    identity_create_from_pool(
+        handle,
+        wallet_id_bytes,
+        mnemonic_resolver_handle,
+        account,
+        identity_index,
+        identity_pubkeys,
+        identity_pubkeys_count,
+        denomination,
+        send_to_address_on_creation_failure_bytes,
+        None,
+        signer_identity_handle,
+        out_identity_id,
+    )
+}
+
+/// IdentityCreateFromShieldedPool (Type 20) with a fallback address of any type.
+///
+/// Identical to [`platform_wallet_manager_shielded_identity_create_from_pool`] except for the
+/// fallback address, which comes with its length: `send_to_address_on_creation_failure` points to
+/// `send_to_address_on_creation_failure_len` storage bytes of a `PlatformAddress` (the type byte and
+/// the hash, as `PlatformAddress::to_bytes()` writes them: 21 bytes for a P2PKH or P2SH address, 33
+/// for a P2PQKH or P2PQSH one). Rust decodes them with `PlatformAddress::from_bytes_exact` and
+/// refuses a null pointer, a zero length or a malformed address with `ErrorInvalidParameter` before
+/// anything is spent. Whether an address of the decoded type may be credited is the wallet's and the
+/// protocol's decision: from protocol version 16 a P2PKH or P2SH fallback is refused with consensus
+/// error 10830.
+///
+/// # Safety
+/// As [`platform_wallet_manager_shielded_identity_create_from_pool`], except that
+/// `send_to_address_on_creation_failure` must point to `send_to_address_on_creation_failure_len`
+/// readable bytes for the duration of this call.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_create_from_pool_typed(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    denomination: u64,
+    send_to_address_on_creation_failure: *const u8,
+    send_to_address_on_creation_failure_len: usize,
+    signer_identity_handle: *mut SignerHandle,
+    out_identity_id: *mut [u8; 32],
+) -> PlatformWalletFFIResult {
+    identity_create_from_pool(
+        handle,
+        wallet_id_bytes,
+        mnemonic_resolver_handle,
+        account,
+        identity_index,
+        identity_pubkeys,
+        identity_pubkeys_count,
+        denomination,
+        send_to_address_on_creation_failure,
+        Some(send_to_address_on_creation_failure_len),
+        signer_identity_handle,
+        out_identity_id,
+    )
+}
+
+/// Body of the identity-create-from-pool exports. `fallback_len` is the length of the fallback
+/// address's storage bytes, or `None` for the fixed-size export, which reads
+/// [`FIXED_PLATFORM_ADDRESS_LEN`] bytes.
+///
+/// # Safety
+/// As the export that calls it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn identity_create_from_pool(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    account: u32,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    denomination: u64,
+    send_to_address_on_creation_failure_bytes: *const u8,
+    fallback_len: Option<usize>,
     signer_identity_handle: *mut SignerHandle,
     out_identity_id: *mut [u8; 32],
 ) -> PlatformWalletFFIResult {
@@ -1385,12 +1584,20 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_identity_create_from_p
             );
         }
 
-        // Decode the REQUIRED fallback failure address (raw `PlatformAddress` bytes: 1-byte variant tag +
-        // 20-byte hash). The fallback is mandatory for Type 20, so a null / malformed address is a hard
-        // error. No companion length arg crosses the C ABI — the helper enforces the 21-byte contract.
+        // Decode the REQUIRED fallback failure address (raw `PlatformAddress` storage bytes). The
+        // fallback is mandatory for Type 20, so a null / malformed address is a hard error. The
+        // fixed-size export passes no length, so its caller's contract is exactly 21 readable bytes.
+        let (fallback_len, fallback_name) = match fallback_len {
+            Some(len) => (len, "send_to_address_on_creation_failure"),
+            None => (
+                FIXED_PLATFORM_ADDRESS_LEN,
+                "send_to_address_on_creation_failure_bytes",
+            ),
+        };
         let send_to_address_on_creation_failure = match parse_required_platform_address(
             send_to_address_on_creation_failure_bytes,
-            "send_to_address_on_creation_failure_bytes",
+            fallback_len,
+            fallback_name,
         ) {
             Ok(addr) => addr,
             Err(result) => return result,
@@ -1512,6 +1719,16 @@ fn map_identity_create_result(
                 ),
             )
         }
+        // Proven unable to execute: every nullifier it publishes is spent and its identity is absent.
+        // No id is returned, as the identity does not exist.
+        Err(e @ PlatformWalletError::ShieldedIdentityCreateInputsConsumed { .. }) => e.into(),
+        // The wallet refused the new identity's keys before building anything: the classical
+        // DashPay pair on a network with key exchanges. It keeps its own code (105) and its
+        // key ids and protocol version, as on every other identity create.
+        Err(e @ PlatformWalletError::NewIdentityClassicalDashPayKeys { .. }) => e.into(),
+        // Keys Platform's own rules refuse at the network's version keep their code (117)
+        // too, as on every other identity create.
+        Err(e @ PlatformWalletError::NewIdentityKeysRefused(_)) => e.into(),
         // Everything else is a note spend's outcome like any other, so it
         // takes the spend contract's codes and messages.
         Err(e) => map_spend_result(Err(e), IDENTITY_CREATE_FROM_POOL_OPERATION),
@@ -1537,10 +1754,19 @@ fn map_identity_create_result(
 /// not globally optimized over later balances. No DAPI request, signing, proof
 /// construction, or broadcast is performed.
 ///
+/// That is the plan while no archive fee is charged. From protocol version 16
+/// the transition's bytes are paid for, so the plan is the one
+/// [`platform_wallet_manager_shielded_shield_preflight_with_p2pqkh`] describes,
+/// over the P2PKH addresses alone, and `fee_reserve_credits` includes the
+/// archive fee.
+///
 /// A normal no-capacity result writes all numeric fields (including the total
 /// account balance and zero usable/max capacity), returns `Success`, and carries
 /// an advisory reason in the result message. Bad handles, missing wallets or
-/// accounts, and arithmetic overflow remain FFI errors with `out` untouched.
+/// accounts, and arithmetic overflow remain FFI errors with `out` untouched,
+/// and so does a call from a thread of the wallet's runtime (a sync or
+/// persistence callback), refused with `ErrorWalletOperation`: call it after
+/// the callback has returned.
 ///
 /// # Safety
 /// - `wallet_id_bytes` must point to 32 readable bytes.
@@ -1552,8 +1778,70 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_preflight(
     payment_account: u32,
     out: *mut ShieldedShieldPreflightFFI,
 ) -> PlatformWalletFFIResult {
+    shield_preflight(handle, wallet_id_bytes, payment_account, false, out)
+}
+
+/// Preflight the shield
+/// [`platform_wallet_manager_shielded_shield_with_mnemonic_resolver`] and
+/// [`platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver`]
+/// make: [`platform_wallet_manager_shielded_shield_preflight`] with the
+/// account's P2PQKH addresses counted as well as its P2PKH ones.
+///
+/// A P2PQKH address counts with the balance Platform last proved for it; one
+/// the wallet holds no proven balance for counts for nothing, so read the
+/// balances first (`platform_address_wallet_refresh_p2pqkh_addresses`). While
+/// the network is below protocol version 16, which has no P2PQKH addresses,
+/// the result is the one
+/// [`platform_wallet_manager_shielded_shield_preflight`] gives.
+///
+/// The wallet chooses the inputs as
+/// [`platform_wallet_manager_shielded_shield_preflight`] does, over both kinds
+/// of address: in address order, in which P2PKH addresses sort before P2PQKH
+/// ones, each while it pays for its own bytes, the fee payer (input 0) keeps
+/// the reserve, and the shield stays within the inputs and the bytes one
+/// transition takes. `fee_reserve_credits` is what that set leaves on input
+/// 0: the shared fee reserve and, from protocol version 16, the archive fee
+/// of the whole transition, budgeted with the largest post-quantum witness
+/// (about 8 kB) for every P2PQKH input.
+/// No seed is read, nothing is signed and no DAPI request for balances is
+/// made; whether the network has the address type may be asked once.
+///
+/// The outcomes, and what is written to `out`, are as on
+/// [`platform_wallet_manager_shielded_shield_preflight`].
+///
+/// # Safety
+/// - `wallet_id_bytes` must point to 32 readable bytes.
+/// - `out` must point to a writable `ShieldedShieldPreflightFFI`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_preflight_with_p2pqkh(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    payment_account: u32,
+    out: *mut ShieldedShieldPreflightFFI,
+) -> PlatformWalletFFIResult {
+    shield_preflight(handle, wallet_id_bytes, payment_account, true, out)
+}
+
+/// Body of both shield preflights; `with_held_p2pqkh` says whether the
+/// account's P2PQKH addresses count.
+///
+/// # Safety
+/// As [`platform_wallet_manager_shielded_shield_preflight`].
+unsafe fn shield_preflight(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    payment_account: u32,
+    with_held_p2pqkh: bool,
+    out: *mut ShieldedShieldPreflightFFI,
+) -> PlatformWalletFFIResult {
     check_ptr!(wallet_id_bytes);
     check_ptr!(out);
+
+    // Blocking on the runtime panics inside a Tokio context, which a host's
+    // sync-completed callback runs in: refused there, with `out` untouched.
+    if let Err(result) = ensure_not_on_runtime("shielded shield preflight") {
+        return result;
+    }
 
     let mut wallet_id = [0u8; 32];
     std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
@@ -1562,8 +1850,15 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_preflight(
         Err(result) => return result,
     };
 
-    let result =
-        block_on_worker(async move { wallet.shielded_shield_preflight(payment_account).await });
+    let result = block_on_worker(async move {
+        if with_held_p2pqkh {
+            wallet
+                .shielded_shield_preflight_with_held_p2pqkh(payment_account)
+                .await
+        } else {
+            wallet.shielded_shield_preflight(payment_account).await
+        }
+    });
     match result {
         Ok(preflight) => {
             *out = ShieldedShieldPreflightFFI {
@@ -1589,8 +1884,10 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_preflight(
 /// the bound shielded sub-wallet receives the new note.
 /// `payment_account` selects which Platform Payment account on
 /// the transparent side funds the shield (auto-selects input
-/// addresses in lexicographic Platform-address order until the cumulative
-/// balance covers `amount + fee buffer`).
+/// addresses in lexicographic Platform-address order, as the plan
+/// [`platform_wallet_manager_shielded_shield_preflight`] describes, until
+/// the cumulative balance covers `amount` and the fee reserve that plan
+/// reports).
 ///
 /// `signer_address_handle` is a `*mut SignerHandle` produced by
 /// `dash_sdk_signer_create_with_ctx` (typically Swift's
@@ -1613,6 +1910,125 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield(
     signer_address_handle: *const SignerHandle,
 ) -> PlatformWalletFFIResult {
     catch_spend_panic("shielded shield", || unsafe {
+        shielded_shield_inner(
+            handle,
+            wallet_id_bytes,
+            shielded_account,
+            payment_account,
+            amount,
+            signer_address_handle,
+            None,
+        )
+    })
+}
+
+/// Shield into the wallet's own pool, spending from the account's P2PQKH
+/// addresses as well as its P2PKH ones.
+///
+/// [`platform_wallet_manager_shielded_shield`], signing for both kinds:
+/// `signer_address_handle` signs for P2PKH addresses as there, and the P2PQKH
+/// addresses the wallet holds are signed for in Rust, with keys derived from
+/// the wallet's seed, which is read through `mnemonic_resolver_handle` for
+/// this call and wiped after it.
+///
+/// The wallet chooses the inputs, as
+/// [`platform_wallet_manager_shielded_shield_preflight_with_p2pqkh`] describes
+/// and reports: every amount up to its `max_shieldable_credits` is one this
+/// call can make from the same cached balances.
+///
+/// The mnemonic is read only when the shield may spend from a P2PQKH address:
+/// the account has one with a proven balance above zero and the network has
+/// the address type. Otherwise, and while the network is below protocol
+/// version 16, this is [`platform_wallet_manager_shielded_shield`] and the
+/// resolver is not asked.
+///
+/// The codes are those of [`platform_wallet_manager_shielded_shield`], and
+/// with nothing sent also: what the resolver reports (no mnemonic stored, the
+/// keychain refusing), and a seed that is not this wallet's.
+///
+/// The balances of the addresses spent from are not written back: sync the
+/// account, and read the P2PQKH ones again with
+/// `platform_address_wallet_refresh_p2pqkh_addresses`, after the shield.
+///
+/// Both handles stay the caller's: this function destroys neither.
+///
+/// # Safety
+/// - `wallet_id_bytes` and `signer_address_handle` follow
+///   [`platform_wallet_manager_shielded_shield`].
+/// - `mnemonic_resolver_handle` must come from
+///   `dash_sdk_mnemonic_resolver_create` and stay valid for the duration of
+///   the call.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_with_mnemonic_resolver(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    amount: u64,
+    signer_address_handle: *const SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+) -> PlatformWalletFFIResult {
+    check_ptr!(mnemonic_resolver_handle);
+    catch_spend_panic("shielded shield", || unsafe {
+        shielded_shield_inner(
+            handle,
+            wallet_id_bytes,
+            shielded_account,
+            payment_account,
+            amount,
+            signer_address_handle,
+            Some(mnemonic_resolver_handle),
+        )
+    })
+}
+
+/// The seed a shield from `payment_account` signs its P2PQKH inputs with:
+/// read through `mnemonic_resolver_handle` only when the wallet says the shield
+/// may spend from such an address, and `None` otherwise. The wallet decides;
+/// this only fetches what it asks for.
+///
+/// # Safety
+/// `mnemonic_resolver_handle` must come from
+/// `dash_sdk_mnemonic_resolver_create` and stay valid for the duration of the
+/// call.
+unsafe fn shield_p2pqkh_seed(
+    wallet: &Arc<PlatformWallet>,
+    payment_account: u32,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    operation: &str,
+) -> Result<Option<Zeroizing<[u8; 64]>>, PlatformWalletFFIResult> {
+    let asked = Arc::clone(wallet);
+    let needed = block_on_worker(async move {
+        asked
+            .platform()
+            .shield_needs_p2pqkh_seed(payment_account)
+            .await
+    });
+    match needed {
+        Ok(true) => {
+            resolve_seed_from_resolver(mnemonic_resolver_handle, &wallet.wallet_id()).map(Some)
+        }
+        Ok(false) => Ok(None),
+        Err(error) => Err(map_spend_result(Err(error), operation)),
+    }
+}
+
+/// Body of [`platform_wallet_manager_shielded_shield`] and of
+/// [`platform_wallet_manager_shielded_shield_with_mnemonic_resolver`], which
+/// passes its `mnemonic_resolver_handle`.
+///
+/// # Safety
+/// Identical contract to the exports that call it.
+unsafe fn shielded_shield_inner(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    amount: u64,
+    signer_address_handle: *const SignerHandle,
+    mnemonic_resolver_handle: Option<*mut MnemonicResolverHandle>,
+) -> PlatformWalletFFIResult {
+    {
         check_ptr!(wallet_id_bytes);
         check_ptr!(signer_address_handle);
 
@@ -1645,6 +2061,19 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield(
         // synchronous (cancellation, timeout, alternate executor).
         let signer_addr = signer_address_handle as usize;
 
+        // Before the proof is made: a shield that needs no seed, or is
+        // refused, leaves the host's keychain alone.
+        let signs_for_p2pqkh = mnemonic_resolver_handle.is_some();
+        let seed = match mnemonic_resolver_handle {
+            None => None,
+            Some(resolver) => {
+                match shield_p2pqkh_seed(&wallet, payment_account, resolver, "shielded shield") {
+                    Ok(seed) => seed,
+                    Err(result) => return result,
+                }
+            }
+        };
+
         // Run the proof on a worker thread (8 MB stack). Halo 2 circuit
         // synthesis recurses past the ~512 KB iOS dispatch-thread stack
         // and crashes with EXC_BAD_ACCESS at the first
@@ -1656,6 +2085,19 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield(
             // this synchronously-awaited task.
             let address_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
             let prover = CachedOrchardProver::new();
+            if signs_for_p2pqkh {
+                return wallet
+                    .shielded_shield_from_account_with_p2pqkh_seed(
+                        &coordinator,
+                        shielded_account,
+                        payment_account,
+                        amount,
+                        seed,
+                        address_signer,
+                        &prover,
+                    )
+                    .await;
+            }
             wallet
                 .shielded_shield_from_account(
                     &coordinator,
@@ -1668,7 +2110,7 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield(
                 .await
         });
         map_spend_result(result, "shielded shield")
-    })
+    }
 }
 
 /// Shield credits from one of the wallet's Platform identities straight into
@@ -1927,10 +2369,9 @@ unsafe fn shielded_shield_from_identity_to_recipient_inner(
 }
 
 /// Top up an existing Platform identity's balance from the wallet's shielded
-/// notes: the Type 22 `IdentityTopUpFromShieldedPool` transition. The identity
-/// receives `amount`; the flat pool-paid fee (`platform_wallet_shielded_estimate_fee`
-/// kind 4) is spent from the notes on top. The identity only has to exist on
-/// Platform; it does not have to be managed by this wallet.
+/// notes. V0 signs `amount` plus the quoted fee (kind 4). The identity receives
+/// that total less the execution block's fee, which can change while queued.
+/// The identity only has to exist on Platform and may belong to another wallet.
 ///
 /// `identity_id` is the 32-byte identity id. `mnemonic_resolver_handle`
 /// supplies the transient spend authority exactly as for
@@ -2740,15 +3181,64 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient(
             amount,
             memo_text,
             signer_address_handle,
+            None,
         )
     })
 }
 
-/// Body of [`platform_wallet_manager_shielded_shield_to_recipient`], as an ordinary Rust
-/// function so a panic unwinds into [`catch_spend_panic`] instead of across the C ABI.
+/// Shield to a third party's pool address, spending from the account's
+/// P2PQKH addresses as well as its P2PKH ones.
+///
+/// [`platform_wallet_manager_shielded_shield_to_recipient`] with the inputs,
+/// the signing, the reading of the mnemonic and the codes of
+/// [`platform_wallet_manager_shielded_shield_with_mnemonic_resolver`].
 ///
 /// # Safety
-/// Identical contract to the export that calls it.
+/// - `wallet_id_bytes`, `recipient_raw_43`, `memo_text` and
+///   `signer_address_handle` follow
+///   [`platform_wallet_manager_shielded_shield_to_recipient`].
+/// - `mnemonic_resolver_handle` must come from
+///   `dash_sdk_mnemonic_resolver_create` and stay valid for the duration of
+///   the call.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    shielded_account: u32,
+    payment_account: u32,
+    recipient_raw_43: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    signer_address_handle: *const SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+) -> PlatformWalletFFIResult {
+    check_ptr!(mnemonic_resolver_handle);
+    catch_spend_panic("shielded shield to recipient", || {
+        if let Err(result) = ensure_not_on_runtime("shielded shield to recipient") {
+            return result;
+        }
+        shielded_shield_to_recipient_inner(
+            handle,
+            wallet_id_bytes,
+            shielded_account,
+            payment_account,
+            recipient_raw_43,
+            amount,
+            memo_text,
+            signer_address_handle,
+            Some(mnemonic_resolver_handle),
+        )
+    })
+}
+
+/// Body of [`platform_wallet_manager_shielded_shield_to_recipient`] and of
+/// [`platform_wallet_manager_shielded_shield_to_recipient_with_mnemonic_resolver`], which
+/// passes its `mnemonic_resolver_handle`, as an ordinary Rust function so a panic unwinds into
+/// [`catch_spend_panic`] instead of across the C ABI.
+///
+/// # Safety
+/// Identical contract to the exports that call it.
 #[allow(clippy::too_many_arguments)]
 unsafe fn shielded_shield_to_recipient_inner(
     handle: Handle,
@@ -2759,6 +3249,7 @@ unsafe fn shielded_shield_to_recipient_inner(
     amount: u64,
     memo_text: *const c_char,
     signer_address_handle: *const SignerHandle,
+    mnemonic_resolver_handle: Option<*mut MnemonicResolverHandle>,
 ) -> PlatformWalletFFIResult {
     check_ptr!(wallet_id_bytes);
     check_ptr!(recipient_raw_43);
@@ -2801,6 +3292,22 @@ unsafe fn shielded_shield_to_recipient_inner(
     // `platform_wallet_manager_shielded_shield`.
     let signer_addr = signer_address_handle as usize;
 
+    // Before the proof is made: a shield that needs no seed, or is refused,
+    // leaves the host's keychain alone.
+    let signs_for_p2pqkh = mnemonic_resolver_handle.is_some();
+    let seed = match mnemonic_resolver_handle {
+        None => None,
+        Some(resolver) => match shield_p2pqkh_seed(
+            &wallet,
+            payment_account,
+            resolver,
+            "shielded shield to recipient",
+        ) {
+            Ok(seed) => seed,
+            Err(result) => return result,
+        },
+    };
+
     // Run the proof on a worker thread (8 MB stack). Halo 2 circuit
     // synthesis recurses past the ~512 KB iOS dispatch-thread stack
     // and crashes with EXC_BAD_ACCESS at the first
@@ -2812,6 +3319,21 @@ unsafe fn shielded_shield_to_recipient_inner(
         // this synchronously-awaited task.
         let address_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
         let prover = CachedOrchardProver::new();
+        if signs_for_p2pqkh {
+            return wallet
+                .shielded_shield_from_account_to_recipient_with_p2pqkh_seed(
+                    &coordinator,
+                    shielded_account,
+                    payment_account,
+                    &recipient,
+                    amount,
+                    memo,
+                    seed,
+                    address_signer,
+                    &prover,
+                )
+                .await;
+        }
         wallet
             .shielded_shield_from_account_to_recipient(
                 &coordinator,
@@ -2846,21 +3368,24 @@ unsafe fn shielded_shield_to_recipient_inner(
 ///
 /// `recipient_raw_43` is the single Orchard recipient (same shape
 /// `platform_wallet_manager_shielded_default_address` returns); it
-/// receives the full `lock_value − pool_fee` credits.
+/// receives the largest shield amount the lock can fund after fees.
 ///
 /// `surplus_output_ptr` / `surplus_output_len` optionally supply a
-/// platform address (raw `PlatformAddress` bytes: 1-byte variant tag +
-/// 20-byte hash) to receive the asset-lock surplus
-/// (`lock_value − shield_amount − pool_fee`). Pass `null` / `0` for
-/// none. In this single-recipient "remainder" flow the wallet derives
-/// `shield_amount = lock_value − pool_fee`, so the surplus is always
-/// **zero** and a `null` surplus output is always valid; the parameter
-/// is plumbed for API completeness and forward-compatibility with
-/// multi-output / explicit-amount bundles.
+/// platform address (raw `PlatformAddress` storage bytes: the variant tag
+/// and the hash, 21 bytes for a P2PKH or P2SH address and 33 for a P2PQKH
+/// or P2PQSH one). Pass `null` / `0` for none. The wallet checks supplied
+/// addresses before funding. With archive pricing the single recipient
+/// receives the maximum shieldable amount and any encoding residual joins
+/// the fee within the implicit fee cap. There is no separate output.
 ///
 /// Multi-recipient with explicit per-recipient amounts is reserved
 /// for a future DPP-side Orchard multi-output bundle change; today
 /// the orchestration rejects anything but a single recipient.
+///
+/// `max_fee_duffs` is the highest Core miner fee the asset lock may pay: the
+/// fee the user approved. `u64::MAX` sets no ceiling. A selection that would pay more
+/// is refused before anything is tracked or broadcast, with
+/// `ErrorAssetLockFeeAboveCeiling` carrying the fee it would pay.
 ///
 /// # Safety
 /// - `wallet_id_bytes` must point to 32 readable bytes.
@@ -2883,6 +3408,7 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_fund_from_asset_lock(
     wallet_id_bytes: *const u8,
     account_index: u32,
     amount_duffs: u64,
+    max_fee_duffs: u64,
     recipient_raw_43: *const u8,
     surplus_output_ptr: *const u8,
     surplus_output_len: usize,
@@ -2898,6 +3424,7 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_fund_from_asset_lock(
             wallet_id_bytes,
             account_index,
             amount_duffs,
+            max_fee_duffs,
             recipient_raw_43,
             surplus_output_ptr,
             surplus_output_len,
@@ -2921,6 +3448,7 @@ unsafe fn platform_wallet_manager_shielded_fund_from_asset_lock_inner(
     wallet_id_bytes: *const u8,
     account_index: u32,
     amount_duffs: u64,
+    max_fee_duffs: u64,
     recipient_raw_43: *const u8,
     surplus_output_ptr: *const u8,
     surplus_output_len: usize,
@@ -2994,6 +3522,7 @@ unsafe fn platform_wallet_manager_shielded_fund_from_asset_lock_inner(
                 AssetLockFunding::FromWalletBalance {
                     amount_duffs,
                     account_index,
+                    max_fee_duffs: fee_ceiling(max_fee_duffs),
                 },
                 vec![(recipient, None)],
                 &asset_lock_signer,
@@ -3024,11 +3553,10 @@ unsafe fn platform_wallet_manager_shielded_fund_from_asset_lock_inner(
 ///    `Σ inputs − L1 fee`, computed by the builder. There is no amount
 ///    parameter, and the mixed coins never hop through a transparent BIP44
 ///    address — this is the CoinJoin → Shielded migration path.
-/// 2. **No surplus output**: the single-recipient remainder flow pins the
-///    consensus surplus to zero (see the resume sibling's doc), so the
-///    parameter is omitted rather than plumbed.
+/// 2. **No surplus output**. Any residual at an amount encoding boundary
+///    joins the fee within the implicit fee cap.
 ///
-/// The recipient receives `lock_value − pool_fee` credits. A stuck lock is
+/// The recipient receives the lock value less the total fee. A stuck lock is
 /// resumable via
 /// [`platform_wallet_manager_shielded_resume_fund_from_asset_lock`] exactly
 /// like a BIP44-funded one. The preflight rejects a drain whose balance
@@ -3110,6 +3638,15 @@ unsafe fn shielded_fund_from_asset_lock_coinjoin_drain_inner(
             );
         }
     };
+    let account_index = match ChildIndex::new(account_index) {
+        Ok(index) => index,
+        Err(e) => {
+            return PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
+                format!("invalid CoinJoin account index {account_index}: {e}"),
+            );
+        }
+    };
 
     // The Type 18 live activity recorder writes to the coordinator's
     // shared in-memory store, so resolve the coordinator alongside the
@@ -3155,8 +3692,7 @@ unsafe fn shielded_fund_from_asset_lock_coinjoin_drain_inner(
                 vec![(recipient, None)],
                 &asset_lock_signer,
                 prover,
-                // Single-recipient remainder flow: surplus is structurally
-                // zero, so no surplus output.
+                // Fold any encoding residual into the fee.
                 None,
                 // Single real note, no anonymity-set fillers.
                 0,
@@ -3188,37 +3724,11 @@ unsafe fn shielded_fund_from_asset_lock_coinjoin_drain_inner(
 /// left the lock in storage at `Broadcast` / `InstantSendLocked` /
 /// `ChainLocked` but the shield ST never completed.
 ///
-/// ## Resume / surplus-output desync — why no extra persistence is needed
+/// ## Surplus on resume
 ///
-/// The surplus destination is **signed over** on-chain (it sits before
-/// the ECDSA `signature` in the signable bytes), so two resume attempts
-/// that disagreed on the surplus would produce two different
-/// transitions. We avoid that desync by construction rather than by
-/// persisting the address with the in-flight lock:
-///
-/// - The orchestrated single-recipient flow always sets
-///   `shield_amount = lock_value − pool_fee`, which pins the consensus
-///   surplus (`lock_value − shield_amount − pool_fee`) to exactly
-///   **zero** on every attempt — fresh build or resume.
-/// - `shield_amount` is re-derived deterministically from the on-chain
-///   lock value (read back from the tracked lock / IS proof) and the
-///   versioned fee constants, so it is identical across restarts and
-///   independent of any per-call input.
-/// - With a zero surplus the `surplus_output` has no on-chain effect
-///   (the action routes 0 credits to it), and `null` is always
-///   consensus-valid (`0 ≤ shielded_implicit_fee_cap`). Each resume
-///   re-signs a freshly-randomized bundle anyway (the Halo 2 proof draws
-///   `OsRng` per build), so there is no "original signed transition" to
-///   replay — only a stream of consensus-equivalent ones.
-///
-/// Net: a resume cannot strand or misdirect a surplus regardless of the
-/// `surplus_output` passed here, so the surplus address is *not*
-/// persisted on the `TrackedAssetLock`. The parameter is accepted for
-/// signature parity with the fresh-build entry point; pass the same
-/// value (typically `null`) on resume. If a future change introduces a
-/// non-zero residual (e.g. explicit recipient amounts), the surplus
-/// address would have to be persisted on the tracked lock and read back
-/// here instead of trusted from the resume call.
+/// No surplus destination needs to be reconstructed. With archive pricing,
+/// supplying or omitting it cannot change the shield amount or redirect
+/// residual credits. The wallet still checks a supplied address.
 ///
 /// # Safety
 /// - `wallet_id_bytes` must point to 32 readable bytes.
@@ -3354,11 +3864,12 @@ unsafe fn platform_wallet_manager_shielded_resume_fund_from_asset_lock_inner(
 
 /// Seed the shielded pool's anonymity set up to `target_total_notes` by
 /// submitting a series of `ShieldFromAssetLock` (Type 18) batches, each
-/// adding up to 6 notes (1 real note to the wallet's own default
-/// shielded address + up to 5 zero-value anonymity-set fillers). 6 is
-/// `MAX_ACTIONS_PER_BATCH` in rs-platform-wallet's `seed_pool.rs` — the
-/// most that fits the 20 KiB `max_state_transition_size`, NOT the
-/// 16-action consensus cap.
+/// adding as many notes as one shielded transition carries at the
+/// network's protocol version (1 real note to the wallet's own default
+/// shielded address, the others zero-value anonymity-set fillers): 16,
+/// the consensus action cap, from protocol version 16, and before it the
+/// 6 that fit the 20 KiB `max_state_transition_size`. The bound is
+/// `max_actions_per_batch` in rs-platform-wallet's `seed_pool.rs`.
 ///
 /// Devnet/testnet ONLY — the Rust side hard-errors on `Network::Mainnet`
 /// (the mainnet pool is seeded at genesis via `DRIVE_SHIELDED_SNAPSHOT`).
@@ -3369,8 +3880,8 @@ unsafe fn platform_wallet_manager_shielded_resume_fund_from_asset_lock_inner(
 /// `MnemonicResolverHandle` — the raw key never crosses the FFI boundary.
 ///
 /// Batches run serially; each waits for proven execution before the next
-/// starts (so a 250-note seed is roughly 42 batches and can take an hour
-/// or more).
+/// starts (so a 250-note seed from an empty pool is 16 batches from
+/// protocol version 16, about 42 before it, and can take a long time).
 /// `progress_fn`, when non-null, is invoked before and after each batch
 /// with the live counters so the host can render a progress UI. It is
 /// called from a background worker thread — the host trampoline is
@@ -3742,8 +4253,71 @@ pub(crate) fn resolve_shielded_coordinator(
 }
 
 #[cfg(test)]
+mod shield_p2pqkh_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use dpp::version::PlatformVersion;
+    use platform_wallet::wallet::shielded::ShieldedNote;
+    use std::ptr::{null, null_mut};
+
+    /// The surplus and fallback parameters take an address of any type in
+    /// its storage form with its length: 21 bytes for P2PKH and P2SH, 33 for
+    /// P2PQKH and P2PQSH. Bytes past the address, a short form, or an
+    /// unknown type byte are refused; no bytes is "no address" for the
+    /// optional parameter and an error for the required one.
+    #[test]
+    fn should_parse_a_shielded_address_parameter_of_any_type_exactly() {
+        for address in [
+            PlatformAddress::P2pkh([0x11; 20]),
+            PlatformAddress::P2sh([0x22; 20]),
+            PlatformAddress::P2pqkh([0x33; 32]),
+            PlatformAddress::P2pqsh([0x44; 32]),
+        ] {
+            let bytes = address.to_bytes();
+            let parsed = unsafe {
+                parse_optional_platform_address(bytes.as_ptr(), bytes.len(), "surplus_output")
+            }
+            .expect("the storage form parses");
+            assert_eq!(parsed, Some(address));
+            let parsed =
+                unsafe { parse_required_platform_address(bytes.as_ptr(), bytes.len(), "fallback") }
+                    .expect("the storage form parses");
+            assert_eq!(parsed, address);
+        }
+
+        let mut padded = PlatformAddress::P2pqkh([0x33; 32]).to_bytes();
+        padded.push(0);
+        let unknown = [0x04u8; 33];
+        for bytes in [&padded[..], &padded[..32], &unknown[..]] {
+            let error = unsafe {
+                parse_optional_platform_address(bytes.as_ptr(), bytes.len(), "surplus_output")
+            }
+            .expect_err("a malformed address is refused");
+            assert_eq!(
+                error.code,
+                PlatformWalletFFIResultCode::ErrorInvalidParameter
+            );
+            assert!(
+                message_of(&error).starts_with("surplus_output: invalid platform address"),
+                "{}",
+                message_of(&error)
+            );
+        }
+
+        assert_eq!(
+            unsafe { parse_optional_platform_address(std::ptr::null(), 33, "surplus_output") }
+                .expect("null is no address"),
+            None
+        );
+        let error = unsafe { parse_required_platform_address(padded.as_ptr(), 0, "fallback") }
+            .expect_err("the fallback is required");
+        assert_eq!(
+            error.code,
+            PlatformWalletFFIResultCode::ErrorInvalidParameter
+        );
+    }
     use crate::event_handler::EventHandlerCallbacks;
     use crate::manager::{platform_wallet_manager_create, platform_wallet_manager_destroy};
     use crate::persistence::PersistenceCallbacks;
@@ -4539,9 +5113,17 @@ mod tests {
             0
         }
 
-        for (protocol_version, expected_transfer_fee) in
-            [(13u32, 162_851_200u64), (14, 114_140_000)]
-        {
+        for (protocol_version, expected_transfer_fee) in [
+            (13u32, 162_851_200u64),
+            (14, 114_140_000),
+            (15, 114_140_000),
+            (
+                PlatformVersion::latest().protocol_version,
+                ShieldedFeeKind::Base
+                    .estimate(2, PlatformVersion::latest())
+                    .unwrap(),
+            ),
+        ] {
             let version = dpp::version::PlatformVersion::get(protocol_version)
                 .expect("protocol version must exist");
             let sdk = dash_sdk::SdkBuilder::new_mock()
@@ -4591,6 +5173,18 @@ mod tests {
                 "2-action transfer fee quoted through a protocol-{protocol_version} manager"
             );
 
+            for (kind, actions) in [(0, 17), (1, 17), (2, 17), (3, 17), (4, 17), (5, 17), (5, 4)] {
+                if actions == 4 && protocol_version != 15 {
+                    continue;
+                }
+                let result = unsafe {
+                    platform_wallet_shielded_estimate_fee(handle, kind, actions, &mut fee)
+                };
+                assert_eq!(
+                    result.code,
+                    PlatformWalletFFIResultCode::ErrorShieldedSpendTooManyNotes
+                );
+            }
             let destroy = unsafe { crate::manager::platform_wallet_manager_destroy(handle) };
             assert_eq!(destroy.code, PlatformWalletFFIResultCode::Success);
         }
@@ -4620,6 +5214,29 @@ mod tests {
                 PlatformWalletFFIResultCode::ErrorInvalidHandle,
                 "a versionless fallback here would silently mis-quote — an \
                  unknown handle must be a hard error"
+            );
+        }
+    }
+
+    #[test]
+    fn should_limit_the_token_fee_bundle_to_the_wire_size() {
+        let estimate = shielded_fee_formula(5).unwrap();
+        let pv = dpp::version::PlatformVersion::get(15).unwrap();
+        assert!(estimate(3, pv).is_ok());
+        let error = estimate(4, pv).unwrap_err();
+        assert_eq!(map_spend_result(Err(error), "estimate").code as i32, 78);
+        assert!(estimate(4, PlatformVersion::latest()).is_ok());
+    }
+
+    #[test]
+    fn should_report_a_note_limit_before_dispatch_for_estimates_and_spends() {
+        for kind in 0..=5 {
+            let error =
+                shielded_fee_formula(kind).unwrap()(17, PlatformVersion::latest()).unwrap_err();
+            let result = map_spend_result(Err(error), "estimate");
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorShieldedSpendTooManyNotes
             );
         }
     }
@@ -4661,6 +5278,139 @@ mod tests {
                 PlatformWalletFFIResultCode::ErrorInvalidHandle
             );
             assert_eq!(out, ShieldedSpendPlanFFI::default(), "nothing written");
+        }
+    }
+
+    #[test]
+    fn should_check_withdrawal_plan_inputs_and_clear_stale_results() {
+        let wallet = [1; 32];
+        let id = wallet.as_ptr();
+        let addr = c"destination".as_ptr();
+        let call = |id, address, amount, sweep, out| unsafe {
+            platform_wallet_manager_shielded_plan_withdrawal(
+                0, id, 3, address, amount, sweep, 1, out,
+            )
+            .code
+        };
+        assert_eq!(
+            call(id, addr, 1, false, null_mut()),
+            PlatformWalletFFIResultCode::ErrorNullPointer
+        );
+        for (wallet, address, amount, sweep, code) in [
+            (
+                null(),
+                addr,
+                1,
+                false,
+                PlatformWalletFFIResultCode::ErrorNullPointer,
+            ),
+            (
+                id,
+                null(),
+                1,
+                false,
+                PlatformWalletFFIResultCode::ErrorNullPointer,
+            ),
+            (
+                id,
+                c"\xff".as_ptr(),
+                1,
+                false,
+                PlatformWalletFFIResultCode::ErrorUtf8Conversion,
+            ),
+            (
+                id,
+                addr,
+                1,
+                true,
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            ),
+            (
+                id,
+                addr,
+                0,
+                true,
+                PlatformWalletFFIResultCode::ErrorInvalidHandle,
+            ),
+            (
+                id,
+                addr,
+                1,
+                false,
+                PlatformWalletFFIResultCode::ErrorInvalidHandle,
+            ),
+        ] {
+            let mut out = ShieldedSpendPlanFFI {
+                digest: [7; 32],
+                fee: 10,
+                ..Default::default()
+            };
+            assert_eq!(call(wallet, address, amount, sweep, &mut out), code);
+            assert_eq!(out, ShieldedSpendPlanFFI::default());
+        }
+    }
+
+    #[test]
+    fn should_plan_exact_and_sweep_withdrawals_to_a_core_script_address() {
+        let fixture = IdentityShieldFixture::new(0);
+        let (wallet, coordinator) =
+            resolve_wallet_and_coordinator(fixture.handle, &fixture.wallet_id)
+                .unwrap_or_else(|_| panic!("bound wallet"));
+        let address = dashcore::Address::p2sh(
+            &dashcore::ScriptBuf::from(vec![0x51]),
+            dashcore::Network::Testnet,
+        )
+        .unwrap();
+        let address = address.to_string();
+        let destination = CString::new(address.as_str()).unwrap();
+        let id = SubwalletId::new(fixture.wallet_id, 0);
+        let note = ShieldedNote {
+            position: 0,
+            cmx: [1; 32],
+            nullifier: [2; 32],
+            block_height: 1,
+            is_spent: false,
+            value: 1_000_000_000_000,
+            note_data: vec![],
+        };
+        runtime().block_on(async {
+            coordinator
+                .store()
+                .write()
+                .await
+                .save_note(id, &note)
+                .unwrap()
+        });
+        for (amount, sweep, requested) in [
+            (
+                100_000_000_000,
+                false,
+                ShieldedSpendAmount::Exact(100_000_000_000),
+            ),
+            (0, true, ShieldedSpendAmount::Sweep),
+        ] {
+            let mut out = ShieldedSpendPlanFFI::default();
+            let result = unsafe {
+                platform_wallet_manager_shielded_plan_withdrawal(
+                    fixture.handle,
+                    fixture.wallet_id.as_ptr(),
+                    0,
+                    destination.as_ptr(),
+                    amount,
+                    sweep,
+                    1,
+                    &mut out,
+                )
+            };
+            assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+            let planned = runtime()
+                .block_on(wallet.shielded_plan_withdrawal(&coordinator, 0, &address, requested, 1))
+                .unwrap();
+            assert_eq!(out, ShieldedSpendPlanFFI::from(&planned));
+            assert_eq!(
+                out.amount,
+                if sweep { note.value - out.fee } else { amount }
+            );
         }
     }
 
@@ -4884,6 +5634,20 @@ mod tests {
             assert!(message_of(&result).contains("protocol version 99"));
         }
         assert_eq!(PlatformWalletFFIResult::from(unsupported()).code as i32, 81);
+        for (error, delivery) in [
+            (unsupported(), PlatformWalletFFIPaymentDelivery::NotSent),
+            (
+                PlatformWalletError::PaymentAlreadyDispatched {
+                    held_lock: None,
+                    source: Box::new(unsupported()),
+                },
+                PlatformWalletFFIPaymentDelivery::MaybeSent,
+            ),
+        ] {
+            let result = map_asset_lock_funding_result(Err(error), "shielded fund-from-asset-lock");
+            assert_eq!(result.code as i32, 81);
+            assert_eq!(result.payment_delivery, delivery);
+        }
     }
 
     /// A panic while planning is caught and reported as a failed read: planning reserves and
@@ -5822,6 +6586,7 @@ mod tests {
             expires_at: 0,
         };
         let fallback = [0u8; 21];
+        let typed_fallback = PlatformAddress::P2pqkh([0x33; 32]).to_bytes();
         let resolver = std::ptr::NonNull::<MnemonicResolverHandle>::dangling().as_ptr();
         let mut balance = 7u64;
         let mut identity_id = [9u8; 32];
@@ -5844,7 +6609,7 @@ mod tests {
                     fixture.signer,
                     &mut balance,
                 ),
-                _ => platform_wallet_manager_shielded_identity_create_from_pool(
+                2 => platform_wallet_manager_shielded_identity_create_from_pool(
                     fixture.handle,
                     fixture.wallet_id.as_ptr(),
                     resolver,
@@ -5857,15 +6622,29 @@ mod tests {
                     fixture.signer,
                     &mut identity_id,
                 ),
+                _ => platform_wallet_manager_shielded_identity_create_from_pool_typed(
+                    fixture.handle,
+                    fixture.wallet_id.as_ptr(),
+                    resolver,
+                    0,
+                    0,
+                    &key,
+                    1,
+                    1,
+                    typed_fallback.as_ptr(),
+                    typed_fallback.len(),
+                    fixture.signer,
+                    &mut identity_id,
+                ),
             }
         };
-        let results = [0, 1, 2].map(|export| {
+        let results = [0, 1, 2, 3].map(|export| {
             PANIC_ON_NEXT_USE.with(|panic| panic.set(true));
             call(export)
         });
         let refused = tokio::runtime::Runtime::new()
             .expect("runtime")
-            .block_on(async { [0, 1, 2].map(&mut call) });
+            .block_on(async { [0, 1, 2, 3].map(&mut call) });
         for result in &refused {
             assert_eq!(
                 result.code,
@@ -5880,6 +6659,7 @@ mod tests {
         for (result, operation) in results.iter().zip([
             "shielded shield",
             "shielded shield from identity",
+            IDENTITY_CREATE_FROM_POOL_OPERATION,
             IDENTITY_CREATE_FROM_POOL_OPERATION,
         ]) {
             let message = message_of(result);
@@ -6093,6 +6873,71 @@ mod tests {
         assert_eq!(written, None);
     }
 
+    /// The wallet's refusal of the classical DashPay pair keeps its own code and detail on an
+    /// identity create from the pool, as on the other creates, and says nothing was sent.
+    #[test]
+    fn should_keep_the_classical_dashpay_pair_refusal_on_an_identity_create_from_the_pool() {
+        let (refused, written) =
+            map_identity_create_result(Err(PlatformWalletError::NewIdentityClassicalDashPayKeys {
+                key_ids: vec![4, 5],
+                network_version: 16,
+            }));
+        assert_eq!(
+            refused.code,
+            PlatformWalletFFIResultCode::ErrorNewIdentityClassicalDashPayKeys
+        );
+        assert_eq!(
+            refused.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert_eq!(written, None);
+        assert_eq!(
+            message_of(&refused),
+            r#"{"keyIds":[4,5],"networkVersion":16}"#
+        );
+    }
+
+    /// A private contact request to a document type its contract closes keeps its own code on
+    /// the spend path, as a public one does, and says nothing was sent.
+    #[test]
+    fn should_keep_the_closed_document_type_result_on_a_private_contact_request() {
+        let refused = map_spend_result(
+            Err(PlatformWalletError::DocumentTypeClosedToNewDocuments {
+                contract_id: Identifier::from([7; 32]),
+                document_type_name: "privateContactRequest".to_string(),
+            }),
+            "private contact request",
+        );
+        assert_eq!(
+            refused.code,
+            PlatformWalletFFIResultCode::ErrorDocumentTypeClosedToNewDocuments
+        );
+        assert_eq!(
+            refused.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!refused.retryable);
+    }
+
+    /// A set of keys the network would refuse keeps its own code and message on an identity
+    /// create from the pool, as on the other creates, and says nothing was sent.
+    #[test]
+    fn should_keep_the_refused_keys_result_on_an_identity_create_from_the_pool() {
+        let (refused, written) = map_identity_create_result(Err(
+            PlatformWalletError::NewIdentityKeysRefused("key 3 is refused".to_string()),
+        ));
+        assert_eq!(
+            refused.code,
+            PlatformWalletFFIResultCode::ErrorNewIdentityKeysRefused
+        );
+        assert_eq!(
+            refused.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert_eq!(written, None);
+        assert_eq!(message_of(&refused), "key 3 is refused");
+    }
+
     /// A key-unavailable signer completion preserved under `Sdk` by the wallet
     /// layer must keep code 31 through `map_spend_result` (the shield from
     /// identity path) instead of flattening to `ErrorWalletOperation`; a
@@ -6273,6 +7118,50 @@ mod tests {
         assert_eq!(
             too_many_inputs.code,
             PlatformWalletFFIResultCode::ErrorAssetLockTooManyInputs
+        );
+
+        // The fee refusal of a lock built under a ceiling crosses with its own
+        // code, the fee and the ceiling as JSON, and as not sent, so the host
+        // can show the fee and fund again with it.
+        let fee_above_ceiling = map_asset_lock_funding_result(
+            Err(PlatformWalletError::AssetLockFeeAboveCeiling {
+                fee_duffs: 37_400,
+                max_fee_duffs: 22_600,
+            }),
+            "shielded fund-from-asset-lock",
+        );
+        assert_eq!(
+            fee_above_ceiling.code,
+            PlatformWalletFFIResultCode::ErrorAssetLockFeeAboveCeiling
+        );
+        assert_eq!(
+            fee_above_ceiling.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        let detail: serde_json::Value =
+            serde_json::from_str(&message_of(&fee_above_ceiling)).expect("JSON detail");
+        assert_eq!(
+            detail,
+            serde_json::json!({"feeDuffs": 37_400, "maxFeeDuffs": 22_600})
+        );
+
+        // A lock removed before send keeps its own code, not the generic
+        // wallet-operation fold, as the CoinJoin drain export reports it.
+        let abandoned = map_asset_lock_funding_result(
+            Err(PlatformWalletError::AssetLockAbandonedBeforeSend {
+                out_point,
+                reason: "recipient row not durable".to_string(),
+                retryable: false,
+            }),
+            "shielded fund-from-asset-lock",
+        );
+        assert_eq!(
+            abandoned.code,
+            PlatformWalletFFIResultCode::ErrorAssetLockAbandonedBeforeSend
+        );
+        assert_eq!(
+            abandoned.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
         );
 
         // The resume endpoint is where the double-spend screen fires, and
@@ -6468,6 +7357,15 @@ mod tests {
                 PlatformWalletFFIPaymentDelivery::MaybeSent,
             ),
             (
+                PlatformWalletError::ShieldedIdentityCreateInputsConsumed {
+                    identity_id: dpp::prelude::Identifier::from([5; 32]),
+                    consumed_by_height: 12,
+                    reason: "timeout".into(),
+                },
+                PlatformWalletFFIResultCode::ErrorShieldedIdentityCreateInputsConsumed,
+                PlatformWalletFFIPaymentDelivery::MaybeSent,
+            ),
+            (
                 PlatformWalletError::ShieldedNoRecordedAnchor("mid-block".into()),
                 PlatformWalletFFIResultCode::ErrorShieldedNoRecordedAnchor,
                 PlatformWalletFFIPaymentDelivery::NotSent,
@@ -6562,6 +7460,11 @@ mod tests {
             PlatformWalletError::ShieldedNoRecordedAnchor("mid-block".into()),
             PlatformWalletError::ShieldedBroadcastFailed("refused".into()),
             PlatformWalletError::ShieldedBroadcastMaybeDelivered("transport".into()),
+            PlatformWalletError::ShieldedIdentityCreateInputsConsumed {
+                identity_id: dpp::prelude::Identifier::from([5; 32]),
+                consumed_by_height: 12,
+                reason: "timeout".into(),
+            },
         ] {
             let rendered = format!("{error:?}");
             let (_, id) = map_identity_create_result(Err(error));

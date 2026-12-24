@@ -1,0 +1,1009 @@
+/**
+ * Shielded pool: the shielded (Orchard) pool beyond the calls `core.ts`
+ * already has: funding the pool from Core funds (an asset lock, or a whole
+ * wallet drain, "Max"), unshielding to a Platform address, withdrawing to
+ * Core, topping up or creating an identity from the pool, the Halo 2
+ * prover, fee estimates, recovery of identity debits, seeding the pool, and
+ * the token shielded pools. Native module `DashSdkShielded`
+ * (`NativeDashSdkShielded.ts`); `index.ts` re-exports this file.
+ *
+ * Every function forwards its arguments unchanged and returns what native
+ * returns; the conventions of `core.ts` apply. Each doc comment names the
+ * Swift call first, then the Kotlin call. The calls are on
+ * `PlatformWalletManager` in both SDKs (on Android the drain calls are its
+ * extension functions in `org.dashfoundation.dashsdk.wallet`). On iOS a call
+ * that spends notes reads the stored mnemonic through `MnemonicResolver()`,
+ * and an identity signs through `KeychainSigner(modelContainer:network:)`;
+ * on Android the manager holds both.
+ *
+ * A call marked "iOS only" exists only in the Swift SDK: on Android it reads
+ * its arguments and then rejects with a `bridge` error saying the Kotlin SDK
+ * has no such method, as KotlinExampleApp lacks the feature too.
+ */
+import NativeDashSdkShielded from './NativeDashSdkShielded';
+import { call } from './internal/call';
+import { registerEmitter } from './internal/events';
+import type {
+  Credits,
+  DashSdkErrorInfo,
+  Hex,
+  IdentityId,
+  ManagerId,
+  Network,
+  ShieldedAddress,
+  Txid,
+  UInt64String,
+  WalletId,
+} from './types';
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+/**
+ * The consensus fee formula a pool-paid shielded transition is charged
+ * under. Swift `PlatformWalletManager.ShieldedFeeKind`, Kotlin
+ * `ShieldedProver.FeeKind`.
+ *
+ * - `transfer`: a shielded transfer or a shield (Kotlin `TransferOrShield`).
+ * - `unshield`: an unshield to a Platform address.
+ * - `withdrawal`: a withdrawal to a Core address.
+ * - `shieldFromIdentity`: the fee floor an identity must hold on top of the
+ *   amount it shields.
+ * - `identityTopUpFromPool`: an identity top-up paid from the pool.
+ * - `tokenPurchaseFromPool`: a token purchase paid from the pool, on top of
+ *   the price.
+ */
+export type ShieldedFeeKind =
+  | 'transfer'
+  | 'unshield'
+  | 'withdrawal'
+  | 'shieldFromIdentity'
+  | 'identityTopUpFromPool'
+  | 'tokenPurchaseFromPool';
+
+/** Arguments of {@link shieldedUnshield}. */
+export interface ShieldedUnshieldArgs {
+  walletId: WalletId;
+  /** The shielded account whose notes pay. */
+  account: number;
+  /** The bech32m Platform address (`tdash1...` on testnet) that receives the credits. */
+  toPlatformAddress: string;
+  /** Credits the address receives; the fee is spent from the notes on top. */
+  amount: Credits;
+}
+
+/** Arguments of {@link shieldedWithdraw}. */
+export interface ShieldedWithdrawArgs {
+  walletId: WalletId;
+  account: number;
+  /** The Core address (base58) that receives the withdrawal. */
+  toCoreAddress: string;
+  /** Credits taken from the pool for the withdrawal (the reserve the Core fee is paid from). */
+  amount: Credits;
+  /** Core fee rate in duffs per byte. Omitted: the SDK's default (`WithdrawalFees.defaultCoreFeePerByte` in both SDKs). */
+  coreFeePerByte?: number;
+}
+
+/** Arguments of {@link shieldedIdentityTopUpFromPool}. */
+export interface ShieldedIdentityTopUpFromPoolArgs {
+  walletId: WalletId;
+  account: number;
+  /** Any identity on Platform; it does not have to belong to the wallet. */
+  identityId: IdentityId;
+  /** Credits the identity receives; the fee is spent from the notes on top. */
+  amount: Credits;
+}
+
+/**
+ * Contract bounds of a new identity key. Swift
+ * `ManagedPlatformWallet.ContractBounds`, Kotlin `ContractBounds`.
+ */
+export type ShieldedIdentityKeyBounds =
+  | { kind: 'singleContract'; contractId: Hex }
+  | { kind: 'singleContractDocumentType'; contractId: Hex; documentType: string }
+  | { kind: 'contractGroup'; contractGroupId: Hex };
+
+/**
+ * One public key of an identity to register: Swift
+ * `ManagedPlatformWallet.IdentityPubkey`, Kotlin `IdentityPubkey`. The
+ * numbers are the protocol's: `keyType` as rs-dpp numbers `KeyType`
+ * (0 ECDSA_SECP256K1 ... 13 ML_KEM_768_ECDH_P384), `purpose` (0 AUTHENTICATION ...
+ * 6 OWNER) and `securityLevel` (0 MASTER ... 3 MEDIUM).
+ */
+export interface ShieldedIdentityKey {
+  keyId: number;
+  keyType: number;
+  purpose: number;
+  securityLevel: number;
+  /** The serialized public key. */
+  publicKey: Hex;
+  readOnly: boolean;
+  contractBounds?: ShieldedIdentityKeyBounds;
+  /** Credits the key may take from the identity over its lifetime. */
+  totalBudget?: UInt64String;
+  /** Block time in milliseconds from which the key can no longer sign. */
+  expiresAt?: UInt64String;
+}
+
+/** Arguments of {@link shieldedIdentityCreateFromPool}. */
+export interface ShieldedIdentityCreateFromPoolArgs {
+  walletId: WalletId;
+  account: number;
+  /** The wallet's identity index the new identity takes. */
+  identityIndex: number;
+  /** The new identity's keys, whose private halves the SDK has already stored. */
+  keys: ShieldedIdentityKey[];
+  /** The note value spent, in credits: one of the active protocol version's exit denominations. */
+  denomination: Credits;
+  /**
+   * The Platform address, as its storage bytes (21 bytes for P2PKH or P2SH,
+   * 33 for P2PQKH or P2PQSH), that receives the value less a penalty if the
+   * creation fails a stateful check.
+   */
+  fallbackAddress: Hex;
+}
+
+/** Whether the wallet is retrying an identity-funded shield (Swift `ShieldedIdentityDebitRecoveryStatus`). */
+export type ShieldedIdentityDebitRecoveryStatus = 'retrying' | 'parked' | 'unknown';
+
+/**
+ * A durable identity-funded shield record. It is named by the wallet id plus
+ * `account` and `activityId`. `identityId`, `nonce` and `amount` are `null`
+ * when the record cannot be read in full.
+ */
+export interface ShieldedIdentityDebitRecoveryRecord {
+  account: number;
+  activityId: Hex;
+  identityId: IdentityId | null;
+  nonce: UInt64String | null;
+  amount: Credits | null;
+  status: ShieldedIdentityDebitRecoveryStatus;
+}
+
+/** Arguments of {@link abandonShieldedIdentityDebit}. */
+export interface AbandonShieldedIdentityDebitArgs {
+  walletId: WalletId;
+  account: number;
+  activityId: Hex;
+  /** The user's acknowledgement that the original payment may still execute; `false` is refused. */
+  acknowledgePossibleExecution: boolean;
+}
+
+/** Arguments of {@link shieldedFundFromAssetLock}. */
+export interface ShieldedFundFromAssetLockArgs {
+  walletId: WalletId;
+  /** The Core account index the asset lock is funded from. */
+  fundingAccount: number;
+  /** The asset lock's value in duffs. */
+  amountDuffs: UInt64String;
+  /** The 43-byte Orchard address that receives the lock value less the pool fee: the wallet's own, or anyone's. */
+  recipient: ShieldedAddress;
+  /** Optional Platform address, as storage bytes, for a surplus; structurally zero today. */
+  surplusOutput?: Hex;
+  /** Names this call's `shieldedAssetLockBuilt` event; chosen by the caller. */
+  operationId?: string;
+}
+
+/** Arguments of {@link shieldedResumeFundFromAssetLock}. */
+export interface ShieldedResumeFundFromAssetLockArgs {
+  walletId: WalletId;
+  /** The lock's txid in display order (see {@link Txid}): the txid part of its {@link ShieldedAssetLock.outPoint}. */
+  txid: Txid;
+  vout: number;
+  recipient: ShieldedAddress;
+  surplusOutput?: Hex;
+}
+
+/**
+ * A stored asset lock that funds the shielded pool (funding type 5), as the
+ * SDK stored it. Read with {@link shieldedAssetLocks}.
+ */
+export interface ShieldedAssetLock {
+  /** `<txid in display order>:<vout>`, the row's key. */
+  outPoint: string;
+  /** The SDK's stored status: 0 built, 1 broadcast, 2 InstantSend-locked, 3 chain-locked, 4 consumed, 5 recovered from chain, 6 drain-completed. */
+  status: number;
+  amountDuffs: UInt64String;
+  /** The Core account the lock was funded from. */
+  account: number;
+  /** The recipient the lock was built to pay, when it recorded one. */
+  recipient: ShieldedAddress | null;
+  /** The 16-byte operation id of the wallet drain that built the lock, as hex. */
+  operationId: Hex | null;
+  createdAtMs: UInt64String;
+  updatedAtMs: UInt64String;
+}
+
+/** Arguments of {@link seedShieldedPoolNotes}. */
+export interface SeedShieldedPoolNotesArgs {
+  walletId: WalletId;
+  /** The shielded account whose default address receives each batch's real note. */
+  account: number;
+  /** The pool note count to reach. */
+  targetTotalNotes: UInt64String;
+  /** The Core account index each batch's asset lock is funded from. */
+  fundingAccount: number;
+  /** Names this call's `shieldedSeedProgress` events; chosen by the caller. */
+  operationId?: string;
+}
+
+/** Status of a {@link WalletDrainPreview}. */
+export type WalletDrainPreviewStatus = 'ready' | 'insufficientFunds' | 'inputLimitMayBeExceeded';
+
+/** An estimate of a wallet drain ("Max"). Show every amount as an estimate. */
+export interface WalletDrainPreview {
+  status: WalletDrainPreviewStatus;
+  candidateInputCount: UInt64String;
+  candidateBalanceDuffs: UInt64String;
+  poolFeeCredits: Credits;
+  estimatedL1FeeDuffs: UInt64String | null;
+  /** Pass as `minimumRecipientCredits` when the user confirms. */
+  estimatedRecipientCredits: Credits | null;
+  /** Pass as `minimumLockDuffs` when the user confirms. */
+  estimatedLockDuffs: UInt64String | null;
+}
+
+/** Arguments of {@link shieldedFundFromWalletDrain}. */
+export interface ShieldedFundFromWalletDrainArgs {
+  walletId: WalletId;
+  /**
+   * The operation id, a UUID in its canonical text form. Store it durably
+   * before calling; a repeated id names the same operation, and it is never
+   * replaced by a new one after an unknown result.
+   */
+  operationId: string;
+  fundingAccount: number;
+  recipient: ShieldedAddress;
+  minimumLockDuffs?: UInt64String;
+  minimumRecipientCredits?: Credits;
+}
+
+/** State of a wallet drain operation. */
+export type WalletDrainState = 'notSent' | 'pending' | 'completed';
+
+/** The asset lock of a wallet drain. */
+export interface WalletDrainOutpoint {
+  /**
+   * The lock's txid in display order (see {@link Txid}): the txid part of
+   * its {@link ShieldedAssetLock.outPoint}, as {@link shieldedResumeFundFromAssetLock} takes it.
+   */
+  txid: Txid;
+  vout: number;
+}
+
+/**
+ * What the SDK reports for one wallet drain operation id. `error` is the
+ * error the call returned beside the outcome; it does not erase `outpoint`,
+ * and neither an error nor an absent outpoint allows a new drain.
+ */
+export interface WalletDrainOutcome {
+  state: WalletDrainState;
+  outpoint: WalletDrainOutpoint | null;
+  error: DashSdkErrorInfo | null;
+}
+
+/** One status read of a drain operation, as the drain rules take it. */
+export type WalletDrainStatusRead = { kind: 'reported'; state: WalletDrainState } | { kind: 'failed' };
+
+/** What a host offers for a stored drain operation id. */
+export type WalletDrainRecoveryAction = 'inProgress' | 'resume' | 'checkAgain';
+
+/** Where a tracked asset lock is listed, as far as wallet drains are concerned. */
+export type WalletDrainLockListing = 'unaffected' | 'hidden' | 'offered';
+
+/** Arguments of {@link walletDrainRecoveryAction}. */
+export interface WalletDrainRecoveryActionArgs {
+  attemptInFlight: boolean;
+  /** `null` before any status read has finished. */
+  lastRead: WalletDrainStatusRead | null;
+  readNamedAssetLock: boolean;
+}
+
+/** Arguments of {@link walletDrainKeepsStoredId}. */
+export interface WalletDrainKeepsStoredIdArgs {
+  read: WalletDrainStatusRead;
+  attemptOverlappedRead: boolean;
+}
+
+/** Arguments of {@link walletDrainLockListing}. */
+export interface WalletDrainLockListingArgs {
+  /** The stored lock's funding type. */
+  fundingType: number;
+  /** The stored lock's status. */
+  status: number;
+  hasOperationId: boolean;
+  hostHoldsStoredId: boolean;
+}
+
+/** One account's tokens in one watched token shielded pool. Amounts are in the token's smallest unit. */
+export interface ShieldedTokenPoolBalance {
+  tokenId: Hex;
+  dataContractId: Hex;
+  tokenPosition: number;
+  account: number;
+  /** Unspent notes no spend in flight holds: what a spend can use now. */
+  balance: UInt64String;
+  unspentNoteCount: number;
+  /** Unspent notes a spend in flight holds; not part of `balance`. */
+  reservedBalance: UInt64String;
+  scannedNoteCount: UInt64String | null;
+  poolNoteCount: UInt64String | null;
+  scannedHeight: UInt64String | null;
+  lastError: string | null;
+}
+
+/** Which token pool spend {@link shieldedTokenSpendPreview} asks about. */
+export type ShieldedTokenPoolSpendKind = 'shieldedTransfer' | 'unshield';
+
+/** What a token pool spend would take from an account's notes. */
+export interface ShieldedTokenSpendPreview {
+  tokenNotes: number;
+  feeNotes: number;
+  /** Credits, paid from the credit pool. */
+  fee: Credits;
+}
+
+/** Arguments of {@link shieldedTokenSpendPreview}. */
+export interface ShieldedTokenSpendPreviewArgs {
+  walletId: WalletId;
+  account: number;
+  contractId: Hex;
+  tokenPosition: number;
+  kind: ShieldedTokenPoolSpendKind;
+  amount: UInt64String;
+}
+
+/** Arguments of {@link shieldedTokenTransfer}. */
+export interface ShieldedTokenTransferArgs {
+  walletId: WalletId;
+  account: number;
+  contractId: Hex;
+  tokenPosition: number;
+  recipient: ShieldedAddress;
+  amount: UInt64String;
+}
+
+/** Arguments of {@link shieldedTokenUnshield}. */
+export interface ShieldedTokenUnshieldArgs {
+  walletId: WalletId;
+  account: number;
+  contractId: Hex;
+  tokenPosition: number;
+  /** The identity whose token balance receives the tokens. */
+  recipientIdentityId: IdentityId;
+  amount: UInt64String;
+}
+
+/** Whether a token can be bought with {@link shieldedTokenPurchaseFromPool}. */
+export type ShieldedTokenPurchaseAvailability = 'available' | 'noShieldedPool' | 'configurationUnreadable';
+
+/** Arguments of {@link shieldedTokenPurchaseFromPool}. */
+export interface ShieldedTokenPurchaseFromPoolArgs {
+  walletId: WalletId;
+  account: number;
+  contractId: Hex;
+  tokenPosition: number;
+  tokenCount: UInt64String;
+  /** The price the buyer agreed to, in credits. */
+  totalAgreedPrice: Credits;
+}
+
+/** Arguments of {@link shieldedTokenTransferFromIdentity}. */
+export interface ShieldedTokenTransferFromIdentityArgs extends ShieldedTokenTransferArgs {
+  /** The identity that signs and pays the fee in credits. */
+  identityId: IdentityId;
+}
+
+/** Arguments of {@link shieldedTokenUnshieldFromIdentity}. */
+export interface ShieldedTokenUnshieldFromIdentityArgs extends ShieldedTokenUnshieldArgs {
+  identityId: IdentityId;
+}
+
+/** Arguments of {@link shieldedTokenBurnFromPoolFromIdentity}. */
+export interface ShieldedTokenBurnFromPoolFromIdentityArgs {
+  walletId: WalletId;
+  account: number;
+  identityId: IdentityId;
+  contractId: Hex;
+  tokenPosition: number;
+  amount: UInt64String;
+}
+
+/** Arguments of {@link shieldedTokenShieldFromIdentity}. */
+export interface ShieldedTokenShieldFromIdentityArgs {
+  walletId: WalletId;
+  /** The shielded account whose default address receives the note. */
+  shieldedAccount: number;
+  identityId: IdentityId;
+  contractId: Hex;
+  tokenPosition: number;
+  amount: UInt64String;
+}
+
+/** Arguments of {@link shieldedTokenPurchaseToPoolFromIdentity}. */
+export interface ShieldedTokenPurchaseToPoolFromIdentityArgs {
+  walletId: WalletId;
+  shieldedAccount: number;
+  identityId: IdentityId;
+  contractId: Hex;
+  tokenPosition: number;
+  tokenCount: UInt64String;
+  totalAgreedPrice: Credits;
+}
+
+/** Arguments of {@link shieldedTokenMintToPoolFromIdentity}. */
+export interface ShieldedTokenMintToPoolFromIdentityArgs {
+  walletId: WalletId;
+  shieldedAccount: number;
+  identityId: IdentityId;
+  contractId: Hex;
+  tokenPosition: number;
+  amount: UInt64String;
+  /** The mint's public note; omitted or empty means none. */
+  publicNote?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+
+/**
+ * The events of `DashSdkShielded`, delivered to `addListener` with the other
+ * modules' events.
+ *
+ * - `shieldedAssetLockBuilt`: {@link shieldedFundFromAssetLock} built its
+ *   asset lock, before the lock was stored or broadcast. `txid` is in
+ *   display order (see {@link Txid}), the order
+ *   {@link shieldedResumeFundFromAssetLock} takes; `outPoint` is the stored
+ *   row's key ({@link ShieldedAssetLock}), `<txid>:<vout>`. Both SDKs
+ *   report it (Swift and Kotlin `onAssetLockBuilt`).
+ * - `shieldedSeedProgress`: {@link seedShieldedPoolNotes} is about to run,
+ *   or has run, batch `batchIndex`. Both SDKs report it before and after
+ *   each batch (Swift `progress`, Kotlin `onProgress`).
+ *
+ * `operationId` is the one the call was given, or `null`.
+ */
+export type ShieldedEvent =
+  | {
+      type: 'shieldedAssetLockBuilt';
+      managerId: ManagerId;
+      walletId: WalletId;
+      operationId: string | null;
+      txid: Txid;
+      vout: number;
+      outPoint: string;
+    }
+  | {
+      type: 'shieldedSeedProgress';
+      managerId: ManagerId;
+      walletId: WalletId;
+      operationId: string | null;
+      batchIndex: UInt64String;
+      batchesTotalEstimate: UInt64String;
+      poolNotesNow: UInt64String;
+      target: UInt64String;
+    };
+
+declare module './types' {
+  interface DashSdkAreaEvents {
+    shielded: ShieldedEvent;
+  }
+}
+
+registerEmitter((handler) => NativeDashSdkShielded.onEvent(handler));
+
+// ---------------------------------------------------------------------------
+// Prover and fees
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether the Halo 2 proving key has been built in this process. `false`
+ * does not make a shielded spend fail: the next one builds it first (about
+ * 30 seconds). No manager is needed: the key is process-wide.
+ * iOS: `PlatformWalletManager.isShieldedProverReady` (static).
+ * Android: `ShieldedProver.isReady()`.
+ */
+export function isShieldedProverReady(): Promise<boolean> {
+  return call(() => NativeDashSdkShielded.isShieldedProverReady());
+}
+
+/**
+ * Builds the Halo 2 proving key in the background, so the first shielded
+ * spend does not wait for it, and resolves once it is built. Calling it
+ * again resolves at once.
+ * iOS: `PlatformWalletManager.warmUpShieldedProver()` (static).
+ * Android: `ShieldedProver.warmUp()`.
+ */
+export function warmUpShieldedProver(): Promise<void> {
+  return call(() => NativeDashSdkShielded.warmUpShieldedProver());
+}
+
+/**
+ * The consensus fee, in credits, of a pool-paid shielded transition with
+ * `numActions` Orchard actions (a single-note spend with change is 2), at
+ * the protocol version the manager's network runs. No network request.
+ * iOS: `estimateShieldedFee(kind:numActions:)`.
+ * Android: `estimateShieldedFee(kind, numActions)`.
+ */
+export function estimateShieldedFee(
+  managerId: ManagerId,
+  kind: ShieldedFeeKind,
+  numActions: number,
+): Promise<Credits> {
+  return call(() => NativeDashSdkShielded.estimateShieldedFee(managerId, kind, numActions));
+}
+
+// ---------------------------------------------------------------------------
+// Spends from the pool
+// ---------------------------------------------------------------------------
+
+/**
+ * Spends notes of the wallet's shielded `account` to credit a Platform
+ * address. Reads the stored mnemonic. A rejection with `delivery:
+ * 'maybeSent'` (`shieldedSpendUnconfirmed`) may still execute: do not send
+ * it again; the notes stay reserved until a sync settles them.
+ * iOS: `shieldedUnshield(walletId:resolver:account:toPlatformAddress:amount:)`.
+ * Android: `shieldedUnshield(walletId, toPlatformAddress, amount, account)`.
+ */
+export function shieldedUnshield(managerId: ManagerId, args: ShieldedUnshieldArgs): Promise<void> {
+  return call(() => NativeDashSdkShielded.shieldedUnshield(managerId, args));
+}
+
+/**
+ * Spends notes of the wallet's shielded `account` to withdraw to a Core
+ * address. Reads the stored mnemonic. `maybeSent` as for
+ * {@link shieldedUnshield}.
+ * iOS: `shieldedWithdraw(walletId:resolver:account:toCoreAddress:amount:coreFeePerByte:)`.
+ * Android: `shieldedWithdraw(walletId, toCoreAddress, amount, coreFeePerByte, account)`.
+ */
+export function shieldedWithdraw(managerId: ManagerId, args: ShieldedWithdrawArgs): Promise<void> {
+  return call(() => NativeDashSdkShielded.shieldedWithdraw(managerId, args));
+}
+
+/**
+ * Tops up an existing identity's balance from the wallet's shielded notes
+ * (type 22). The identity does not have to belong to the wallet, and no
+ * identity key signs. Reads the stored mnemonic. `maybeSent` as for
+ * {@link shieldedUnshield}.
+ * iOS: `shieldedIdentityTopUpFromPool(walletId:resolver:account:identityId:amount:)`.
+ * Android: `shieldedIdentityTopUpFromPool(walletId, identityId, amount, account)`.
+ */
+export function shieldedIdentityTopUpFromPool(
+  managerId: ManagerId,
+  args: ShieldedIdentityTopUpFromPoolArgs,
+): Promise<void> {
+  return call(() => NativeDashSdkShielded.shieldedIdentityTopUpFromPool(managerId, args));
+}
+
+/**
+ * Creates an identity funded by one shielded note of `denomination`
+ * (type 20) and returns its id. The keys' private halves must already be
+ * stored by the SDK (the identity area's key preparation does that); the
+ * identity's new keys sign. Reads the stored mnemonic. Takes tens of seconds
+ * for the proof.
+ * iOS: `shieldedIdentityCreateFromPool(walletId:resolver:account:identityIndex:identityPubkeys:denomination:sendToAddressOnCreationFailure:identitySigner:)`.
+ * Android: `shieldedIdentityCreateFromPool(walletId, identityIndex, keys, denomination, fallbackAddress, account)`.
+ */
+export function shieldedIdentityCreateFromPool(
+  managerId: ManagerId,
+  args: ShieldedIdentityCreateFromPoolArgs,
+): Promise<IdentityId> {
+  return call(() => NativeDashSdkShielded.shieldedIdentityCreateFromPool(managerId, args));
+}
+
+// ---------------------------------------------------------------------------
+// Identity debit recovery
+// ---------------------------------------------------------------------------
+
+/**
+ * The wallet's durable records of identity-funded shields
+ * ({@link shieldFromIdentity}), active and archived: the ones the wallet
+ * retries, parked ones, and abandoned ones whose outcome is unknown. No
+ * private keys or signed bytes.
+ * `shieldedIdentityDebitRecoveryRecords(walletId)` in both SDKs.
+ */
+export function shieldedIdentityDebitRecoveryRecords(
+  managerId: ManagerId,
+  walletId: WalletId,
+): Promise<ShieldedIdentityDebitRecoveryRecord[]> {
+  return call(
+    () => NativeDashSdkShielded.shieldedIdentityDebitRecoveryRecords(managerId, walletId) as Promise<
+      ShieldedIdentityDebitRecoveryRecord[]
+    >,
+  );
+}
+
+/**
+ * Stops the automatic retry of one identity-funded shield and archives its
+ * record. It does not cancel a payment already relayed: a new shield may
+ * debit the identity again. Ask the user to acknowledge that first; Rust
+ * refuses `acknowledgePossibleExecution: false`.
+ * iOS: `abandonShieldedIdentityDebit(walletId:accountIndex:activityId:acknowledgePossibleExecution:)`.
+ * Android: `abandonShieldedIdentityDebit(walletId, accountIndex, activityId, acknowledgePossibleExecution)`.
+ */
+export function abandonShieldedIdentityDebit(
+  managerId: ManagerId,
+  args: AbandonShieldedIdentityDebitArgs,
+): Promise<void> {
+  return call(() => NativeDashSdkShielded.abandonShieldedIdentityDebit(managerId, args));
+}
+
+// ---------------------------------------------------------------------------
+// Funding the pool from Core
+// ---------------------------------------------------------------------------
+
+/**
+ * Funds the shielded pool from the wallet's Core funds: builds an asset lock
+ * of `amountDuffs`, waits for its InstantSend or ChainLock proof, and
+ * submits the shield (type 18) that pays `recipient` the lock value less the
+ * pool fee. The recipient may be the wallet's own address or anyone's. Reads
+ * the stored mnemonic. The note arrives with a later shielded sync. The wait
+ * for a ChainLock has no deadline.
+ *
+ * A failure after the lock was built leaves it stored: list it with
+ * {@link shieldedAssetLocks} and finish it with
+ * {@link shieldedResumeFundFromAssetLock}. A `shieldedAssetLockBuilt` event
+ * names the lock as soon as it is built.
+ *
+ * iOS: `shieldedFundFromAssetLock(walletId:fundingAccountIndex:amountDuffs:recipients:surplusOutput:onAssetLockBuilt:)`,
+ * one recipient with no explicit credits.
+ * Android: `shieldedFundFromAssetLock(walletId, recipientRaw43, amountDuffs, fundingAccountIndex, surplusOutput, onAssetLockBuilt)`.
+ */
+export function shieldedFundFromAssetLock(managerId: ManagerId, args: ShieldedFundFromAssetLockArgs): Promise<void> {
+  return call(() => NativeDashSdkShielded.shieldedFundFromAssetLock(managerId, args));
+}
+
+/**
+ * Finishes a shield funding from an asset lock the wallet already tracks,
+ * from whatever stage it reached. A lock that recorded its recipient pays
+ * only that one. Reads the stored mnemonic.
+ * iOS: `shieldedResumeFundFromAssetLock(walletId:outPointTxid:outPointVout:recipients:surplusOutput:)`.
+ * Android: `shieldedResumeFundFromAssetLock(walletId, outPointTxid, outPointVout, recipientRaw43, surplusOutput)`.
+ */
+export function shieldedResumeFundFromAssetLock(
+  managerId: ManagerId,
+  args: ShieldedResumeFundFromAssetLockArgs,
+): Promise<void> {
+  return call(() => NativeDashSdkShielded.shieldedResumeFundFromAssetLock(managerId, args));
+}
+
+/**
+ * Every asset lock the SDK has stored for the wallet that funds the shielded
+ * pool (funding type 5), in no particular order: shield fundings, wallet
+ * drains and seeding batches, finished or not. A local read of the SDK's own
+ * store, no network request.
+ * iOS: the `PersistentAssetLock` rows with `fundingTypeRaw == 5` of the wallet.
+ * Android: `AssetLockDao.observeByWalletAndFundingType(walletId, 5)`, its current value.
+ */
+export function shieldedAssetLocks(managerId: ManagerId, walletId: WalletId): Promise<ShieldedAssetLock[]> {
+  return call(() => NativeDashSdkShielded.shieldedAssetLocks(managerId, walletId));
+}
+
+/**
+ * Devnet and testnet only (Rust refuses mainnet): adds notes to the shielded
+ * pool until it holds `targetTotalNotes`, in batches of shields from Core
+ * asset locks, each with one real note to the wallet's own address and
+ * zero-value fillers. Batches run one after another and each waits for its
+ * proven execution, so this can take a long time. `shieldedSeedProgress`
+ * events report each batch. Reads the stored mnemonic.
+ * iOS: `seedShieldedPoolNotes(walletId:account:targetTotalNotes:fundingAccountIndex:progress:)`.
+ * Android: `seedShieldedPoolNotes(walletId, targetTotalNotes, account, fundingAccountIndex, onProgress)`.
+ */
+export function seedShieldedPoolNotes(managerId: ManagerId, args: SeedShieldedPoolNotesArgs): Promise<void> {
+  return call(() => NativeDashSdkShielded.seedShieldedPoolNotes(managerId, args));
+}
+
+// ---------------------------------------------------------------------------
+// Wallet drains ("Max")
+// ---------------------------------------------------------------------------
+
+/**
+ * Estimates a drain of the wallet's Core funds at `fundingAccount` into the
+ * pool, without reserving inputs, deriving addresses, signing or
+ * broadcasting.
+ * `shieldedWalletDrainPreview(walletId, fundingAccountIndex)` in both SDKs.
+ */
+export function shieldedWalletDrainPreview(
+  managerId: ManagerId,
+  walletId: WalletId,
+  fundingAccount: number,
+): Promise<WalletDrainPreview> {
+  return call(
+    () => NativeDashSdkShielded.shieldedWalletDrainPreview(managerId, walletId, fundingAccount) as Promise<
+      WalletDrainPreview
+    >,
+  );
+}
+
+/**
+ * Drains the wallet's permitted Core accounts at `fundingAccount` into one
+ * shielded recipient. Store `operationId` durably first; Rust picks the
+ * inputs and the amount and ties the asset lock to the id before sending.
+ * Ask {@link walletDrainStartOffered} before a new drain. Reads the stored
+ * mnemonic.
+ *
+ * A failed drain resolves: the outcome carries the state, the asset lock if
+ * one exists and the error together (`error` then holds the SDK error's
+ * fields). Do what the drain rules ({@link walletDrainAttemptFinished},
+ * {@link walletDrainRecoveryAction}) say for it. Only an argument the module
+ * cannot read rejects, before any SDK call.
+ * iOS: `shieldedFundFromWalletDrain(walletId:operationId:fundingAccountIndex:recipientRaw43:minimumLockDuffs:minimumRecipientCredits:)`.
+ * Android: `shieldedFundFromWalletDrain(walletId, operationId, fundingAccountIndex, recipientRaw43, minimumLockDuffs, minimumRecipientCredits)`.
+ */
+export function shieldedFundFromWalletDrain(
+  managerId: ManagerId,
+  args: ShieldedFundFromWalletDrainArgs,
+): Promise<WalletDrainOutcome> {
+  return call(
+    () => NativeDashSdkShielded.shieldedFundFromWalletDrain(managerId, args) as Promise<WalletDrainOutcome>,
+  );
+}
+
+/**
+ * Reads one drain operation by its id, also after a restart. Sends nothing.
+ * Rejects when the read fails; neither that nor a pending state is evidence
+ * that nothing was sent.
+ * `shieldedWalletDrainStatus(walletId, operationId)` in both SDKs.
+ */
+export function shieldedWalletDrainStatus(
+  managerId: ManagerId,
+  walletId: WalletId,
+  operationId: string,
+): Promise<WalletDrainOutcome> {
+  return call(
+    () => NativeDashSdkShielded.shieldedWalletDrainStatus(managerId, walletId, operationId) as Promise<
+      WalletDrainOutcome
+    >,
+  );
+}
+
+/**
+ * Whether a NEW drain is offered on `network` (Rust's rule). Recovering an
+ * existing one is offered everywhere and does not ask this.
+ * iOS: `WalletDrainRules.startOffered(on:)`. Android: `WalletDrainRules.startOffered(network)`.
+ */
+export function walletDrainStartOffered(network: Network): Promise<boolean> {
+  return call(() => NativeDashSdkShielded.walletDrainStartOffered(network));
+}
+
+/**
+ * Whether a drain may start after a preview with `status` (Rust's rule).
+ * `WalletDrainRules.previewAllowsStart(status)` in both SDKs.
+ */
+export function walletDrainPreviewAllowsStart(status: WalletDrainPreviewStatus): Promise<boolean> {
+  return call(() => NativeDashSdkShielded.walletDrainPreviewAllowsStart(status));
+}
+
+/**
+ * Whether a returned drain attempt in `state` needs nothing more (Rust's
+ * rule). An attempt that is not finished is shown as failed, with its error.
+ * `WalletDrainRules.attemptFinished(state)` in both SDKs.
+ */
+export function walletDrainAttemptFinished(state: WalletDrainState): Promise<boolean> {
+  return call(() => NativeDashSdkShielded.walletDrainAttemptFinished(state));
+}
+
+/**
+ * What the host offers for a stored drain operation id (Rust's rule):
+ * `resume` only for a pending report that named an asset lock.
+ * iOS: `WalletDrainRules.recoveryAction(attemptInFlight:lastRead:readNamedAssetLock:)`.
+ * Android: `WalletDrainRules.recoveryAction(attemptInFlight, lastRead, readNamedAssetLock)`.
+ */
+export function walletDrainRecoveryAction(args: WalletDrainRecoveryActionArgs): Promise<WalletDrainRecoveryAction> {
+  return call(() => NativeDashSdkShielded.walletDrainRecoveryAction(args) as Promise<WalletDrainRecoveryAction>);
+}
+
+/**
+ * Whether the host keeps a stored drain operation id after a status read
+ * (Rust's rule); `false` means remove it.
+ * iOS: `WalletDrainRules.keepsStoredId(after:attemptOverlappedRead:)`.
+ * Android: `WalletDrainRules.keepsStoredId(read, attemptOverlappedRead)`.
+ */
+export function walletDrainKeepsStoredId(args: WalletDrainKeepsStoredIdArgs): Promise<boolean> {
+  return call(() => NativeDashSdkShielded.walletDrainKeepsStoredId(args));
+}
+
+/**
+ * Where the host lists a stored asset lock, as far as wallet drains are
+ * concerned (Rust's rule), or `null` for a funding type or status Rust does
+ * not know: such a lock is offered nowhere.
+ * iOS: `WalletDrainRules.lockListingIfKnown(fundingTypeRaw:statusRaw:hasOperationId:hostHoldsStoredId:)`.
+ * Android: `WalletDrainRules.lockListingOrNull(fundingTypeRaw, statusRaw, hasOperationId, hostHoldsStoredId)`.
+ */
+export function walletDrainLockListing(args: WalletDrainLockListingArgs): Promise<WalletDrainLockListing | null> {
+  return call(
+    () => NativeDashSdkShielded.walletDrainLockListing(args) as Promise<WalletDrainLockListing | null>,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Token shielded pools
+// ---------------------------------------------------------------------------
+
+/**
+ * The wallet's tokens in every token shielded pool it watches, one entry per
+ * watched pool and bound account, as the local scan knows them.
+ * `shieldedTokenPoolBalances(walletId)` in both SDKs.
+ */
+export function shieldedTokenPoolBalances(
+  managerId: ManagerId,
+  walletId: WalletId,
+): Promise<ShieldedTokenPoolBalance[]> {
+  return call(() => NativeDashSdkShielded.shieldedTokenPoolBalances(managerId, walletId));
+}
+
+/**
+ * Starts watching the shielded pool of the token at `tokenPosition` of
+ * `contractId` for the wallet, and returns the token's id. The next
+ * shielded sync scans it.
+ * iOS: `shieldedTokenPoolWatch(walletId:dataContractId:tokenContractPosition:)`.
+ * Android: `shieldedTokenPoolWatch(walletId, contractId, tokenPosition)`.
+ */
+export function shieldedTokenPoolWatch(
+  managerId: ManagerId,
+  walletId: WalletId,
+  contractId: Hex,
+  tokenPosition: number,
+): Promise<Hex> {
+  return call(() => NativeDashSdkShielded.shieldedTokenPoolWatch(managerId, walletId, contractId, tokenPosition));
+}
+
+/** Stops watching a token's shielded pool. `shieldedTokenPoolUnwatch(walletId, tokenId)` in both SDKs. */
+export function shieldedTokenPoolUnwatch(managerId: ManagerId, walletId: WalletId, tokenId: Hex): Promise<void> {
+  return call(() => NativeDashSdkShielded.shieldedTokenPoolUnwatch(managerId, walletId, tokenId));
+}
+
+/**
+ * The notes a token pool spend of `amount` would use and its fee, as Rust
+ * picks them now. Nothing is reserved or sent.
+ * iOS: `shieldedTokenSpendPreview(walletId:account:dataContractId:tokenContractPosition:kind:amount:)`.
+ * Android: `shieldedTokenSpendPreview(walletId, contractId, tokenPosition, kind, amount, account)`.
+ */
+export function shieldedTokenSpendPreview(
+  managerId: ManagerId,
+  args: ShieldedTokenSpendPreviewArgs,
+): Promise<ShieldedTokenSpendPreview> {
+  return call(() => NativeDashSdkShielded.shieldedTokenSpendPreview(managerId, args));
+}
+
+/**
+ * Sends tokens within the token's shielded pool to a shielded address
+ * (type 26); the fee is paid from the wallet's credit notes. Reads the
+ * stored mnemonic. `maybeSent` as for {@link shieldedUnshield}.
+ * iOS: `shieldedTokenTransfer(walletId:resolver:account:dataContractId:tokenContractPosition:recipientRaw43:amount:)`.
+ * Android: `shieldedTokenTransfer(walletId, contractId, tokenPosition, recipientRaw43, amount, account)`.
+ */
+export function shieldedTokenTransfer(managerId: ManagerId, args: ShieldedTokenTransferArgs): Promise<void> {
+  return call(() => NativeDashSdkShielded.shieldedTokenTransfer(managerId, args));
+}
+
+/**
+ * Moves tokens out of the token's shielded pool into an identity's token
+ * balance (type 27). Reads the stored mnemonic. `maybeSent` as for
+ * {@link shieldedUnshield}.
+ * iOS: `shieldedTokenUnshield(walletId:resolver:account:dataContractId:tokenContractPosition:recipientIdentityId:amount:)`.
+ * Android: `shieldedTokenUnshield(walletId, contractId, tokenPosition, recipientIdentityId, amount, account)`.
+ */
+export function shieldedTokenUnshield(managerId: ManagerId, args: ShieldedTokenUnshieldArgs): Promise<void> {
+  return call(() => NativeDashSdkShielded.shieldedTokenUnshield(managerId, args));
+}
+
+/**
+ * Whether the token can be bought with
+ * {@link shieldedTokenPurchaseFromPool}, from the same proven read of its
+ * configuration the purchase refuses on.
+ * iOS: `shieldedTokenPurchaseAvailability(contractId:tokenPosition:)`.
+ * Android: `shieldedTokenPurchaseAvailability(contractId, tokenPosition)`.
+ */
+export function shieldedTokenPurchaseAvailability(
+  managerId: ManagerId,
+  contractId: Hex,
+  tokenPosition: number,
+): Promise<ShieldedTokenPurchaseAvailability> {
+  return call(
+    () => NativeDashSdkShielded.shieldedTokenPurchaseAvailability(managerId, contractId, tokenPosition) as Promise<
+      ShieldedTokenPurchaseAvailability
+    >,
+  );
+}
+
+/**
+ * Buys `tokenCount` tokens with the wallet's shielded credit notes
+ * (type 28); they are minted as a note to the wallet in the token's pool.
+ * Resolving means submitted, not confirmed: its activity stays pending until
+ * a sync sees it. Reads the stored mnemonic. `maybeSent` as for
+ * {@link shieldedUnshield}.
+ * iOS: `shieldedTokenPurchaseFromPool(walletId:resolver:account:contractId:tokenPosition:tokenCount:totalAgreedPrice:)`.
+ * Android: `shieldedTokenPurchaseFromPool(walletId, contractId, tokenPosition, tokenCount, totalAgreedPrice, account)`.
+ */
+export function shieldedTokenPurchaseFromPool(
+  managerId: ManagerId,
+  args: ShieldedTokenPurchaseFromPoolArgs,
+): Promise<void> {
+  return call(() => NativeDashSdkShielded.shieldedTokenPurchaseFromPool(managerId, args));
+}
+
+/**
+ * {@link shieldedTokenTransfer} with the fee paid by `identityId` in credits
+ * instead of from the credit pool; the identity signs. Reads the stored
+ * mnemonic for the note spend.
+ * iOS: `shieldedTokenTransferFromIdentity(walletId:resolver:account:identityId:dataContractId:tokenContractPosition:recipientRaw43:amount:identitySigner:)`.
+ * Android: `shieldedTokenTransferFromIdentity(walletId, identityId, contractId, tokenPosition, recipientRaw43, amount, account)`.
+ */
+export function shieldedTokenTransferFromIdentity(
+  managerId: ManagerId,
+  args: ShieldedTokenTransferFromIdentityArgs,
+): Promise<void> {
+  return call(() => NativeDashSdkShielded.shieldedTokenTransferFromIdentity(managerId, args));
+}
+
+/**
+ * {@link shieldedTokenUnshield} with the fee paid by `identityId` in
+ * credits; the identity signs.
+ * iOS: `shieldedTokenUnshieldFromIdentity(walletId:resolver:account:identityId:dataContractId:tokenContractPosition:recipientIdentityId:amount:identitySigner:)`.
+ * Android: `shieldedTokenUnshieldFromIdentity(walletId, identityId, contractId, tokenPosition, recipientIdentityId, amount, account)`.
+ */
+export function shieldedTokenUnshieldFromIdentity(
+  managerId: ManagerId,
+  args: ShieldedTokenUnshieldFromIdentityArgs,
+): Promise<void> {
+  return call(() => NativeDashSdkShielded.shieldedTokenUnshieldFromIdentity(managerId, args));
+}
+
+/**
+ * Burns tokens from the wallet's notes in the token's shielded pool;
+ * `identityId` signs and pays the fee in credits.
+ * iOS: `shieldedTokenBurnFromPoolFromIdentity(walletId:resolver:account:identityId:dataContractId:tokenContractPosition:amount:identitySigner:)`.
+ * Android: `shieldedTokenBurnFromPoolFromIdentity(walletId, identityId, contractId, tokenPosition, amount, account)`.
+ */
+export function shieldedTokenBurnFromPoolFromIdentity(
+  managerId: ManagerId,
+  args: ShieldedTokenBurnFromPoolFromIdentityArgs,
+): Promise<void> {
+  return call(() => NativeDashSdkShielded.shieldedTokenBurnFromPoolFromIdentity(managerId, args));
+}
+
+/**
+ * Moves `amount` of an identity's token balance into the token's shielded
+ * pool, as one note to `shieldedAccount`'s default address, and
+ * returns the identity's token balance the result proof shows. The identity
+ * signs and pays the fee. On a `maybeSent` rejection wait for a shielded
+ * sync before calling again.
+ * iOS: `shieldedTokenShieldFromIdentity(walletId:shieldedAccount:identityId:dataContractId:tokenContractPosition:amount:identitySigner:)`.
+ * Android: `shieldedTokenShieldFromIdentity(walletId, identityId, contractId, tokenPosition, amount, shieldedAccount)`.
+ */
+export function shieldedTokenShieldFromIdentity(
+  managerId: ManagerId,
+  args: ShieldedTokenShieldFromIdentityArgs,
+): Promise<UInt64String> {
+  return call(() => NativeDashSdkShielded.shieldedTokenShieldFromIdentity(managerId, args));
+}
+
+/**
+ * Buys tokens with an identity's credits and has them minted into the
+ * token's shielded pool as a note to `shieldedAccount`'s default address;
+ * the identity signs.
+ * iOS: `shieldedTokenPurchaseToPoolFromIdentity(walletId:shieldedAccount:identityId:dataContractId:tokenContractPosition:tokenCount:totalAgreedPrice:identitySigner:)`.
+ * Android: `shieldedTokenPurchaseToPoolFromIdentity(walletId, identityId, contractId, tokenPosition, tokenCount, totalAgreedPrice, shieldedAccount)`.
+ */
+export function shieldedTokenPurchaseToPoolFromIdentity(
+  managerId: ManagerId,
+  args: ShieldedTokenPurchaseToPoolFromIdentityArgs,
+): Promise<void> {
+  return call(() => NativeDashSdkShielded.shieldedTokenPurchaseToPoolFromIdentity(managerId, args));
+}
+
+/**
+ * Mints new tokens straight into the token's shielded pool, as a note to
+ * `shieldedAccount`'s default address; `identityId` must be allowed to mint
+ * into the pool by itself, signs and pays the fee.
+ * iOS: `shieldedTokenMintToPoolFromIdentity(walletId:shieldedAccount:identityId:dataContractId:tokenContractPosition:amount:publicNote:identitySigner:)`.
+ * Android: `shieldedTokenMintToPoolFromIdentity(walletId, identityId, contractId, tokenPosition, amount, publicNote, shieldedAccount)`.
+ */
+export function shieldedTokenMintToPoolFromIdentity(
+  managerId: ManagerId,
+  args: ShieldedTokenMintToPoolFromIdentityArgs,
+): Promise<void> {
+  return call(() => NativeDashSdkShielded.shieldedTokenMintToPoolFromIdentity(managerId, args));
+}

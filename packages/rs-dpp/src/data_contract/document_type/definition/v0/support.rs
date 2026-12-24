@@ -118,6 +118,13 @@ impl<T> OrderedMap<T> {
         self.0
     }
 
+    /// The entry at `index`, in the order of the entries.
+    pub fn get_at(&self, index: usize) -> Option<(&str, &T)> {
+        self.0
+            .get(index)
+            .map(|(name, value)| (name.as_str(), value))
+    }
+
     /// The entry named `name`.
     pub fn get(&self, name: &str) -> Option<&T> {
         self.0
@@ -474,6 +481,18 @@ pub enum Number {
     Signed(Negative),
     /// A number written with a fraction or an exponent.
     Float(Finite),
+}
+
+impl Number {
+    /// The number as the value a schema holds for it: an unsigned or a signed integer, or a
+    /// float.
+    pub(crate) fn to_value(self) -> Value {
+        match self {
+            Number::Unsigned(integer) => Value::U64(integer),
+            Number::Signed(integer) => Value::I64(integer.get()),
+            Number::Float(number) => Value::Float(number.get()),
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for Number {
