@@ -1139,6 +1139,26 @@ fn spend_result_code(
         | Err(e @ PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive { .. })) => {
             e.into()
         }
+        // A key exchange the wallet refused before anything was paid or sent
+        // (`platform_wallet_manager_send_key_exchange`): it keeps the code the
+        // blanket conversion gives it, with its own class, rather than the
+        // generic `ErrorWalletOperation` below.
+        Err(e @ PlatformWalletError::KeyExchangeNoShieldedFunds { .. })
+        | Err(e @ PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { .. })
+        | Err(e @ PlatformWalletError::KeyExchangeSigningKeyMissing { .. })
+        | Err(e @ PlatformWalletError::KeyExchangeSigningKeyNotHeld { .. })
+        | Err(e @ PlatformWalletError::KeyExchangeRecipientKeyMissing { .. })
+        | Err(e @ PlatformWalletError::KeyExchangeRecipientNotFound { .. })
+        | Err(e @ PlatformWalletError::KeyExchangeRecipientKeysUnsettled { .. })
+        | Err(e @ PlatformWalletError::KeyExchangeProofStale { .. })
+        | Err(e @ PlatformWalletError::KeyExchangeSameIdentity)
+        | Err(e @ PlatformWalletError::KeyExchangePending { .. })
+        | Err(e @ PlatformWalletError::KeyExchangeAlreadyEstablished { .. })
+        | Err(e @ PlatformWalletError::KeyExchangeScanBehind { .. })
+        | Err(e @ PlatformWalletError::KeyExchangeNotSealed(..))
+        | Err(e @ PlatformWalletError::KeyExchangeKeyNoLongerInForce { .. })
+        | Err(e @ PlatformWalletError::KeyExchangeSigningTurnedOff { .. })
+        | Err(e @ PlatformWalletError::KeyExchangeSigningCutOffStale { .. }) => e.into(),
         // The notes moved since the spend was planned: nothing was reserved
         // or built; the host plans again and confirms the new fee.
         Err(e @ PlatformWalletError::ShieldedPlanChanged { .. }) => e.into(),
