@@ -76,6 +76,7 @@ impl OwnSubmissions {
         Running {
             submissions: Arc::clone(self),
             id,
+            executed: false,
         }
     }
 
@@ -112,19 +113,19 @@ impl OwnSubmissions {
 pub struct Running {
     submissions: Arc<OwnSubmissions>,
     id: [u8; 32],
+    executed: bool,
 }
 
 impl Running {
     /// The wait returned a verified result.
-    pub fn executed(self) {
-        self.submissions.finished(&self.id, true);
-        std::mem::forget(self);
+    pub fn executed(mut self) {
+        self.executed = true;
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.submissions.finished(&self.id, false);
+        self.submissions.finished(&self.id, self.executed);
     }
 }
 
@@ -183,6 +184,15 @@ mod tests {
 
         drop(own.running(id(1)));
         assert_eq!(own.get(&id(1)), Some(OwnSubmission::Executed));
+    }
+
+    /// The record is freed with the SDK that holds it, whatever became of its transitions.
+    #[test]
+    fn should_not_keep_the_record_alive_once_a_send_or_wait_ended() {
+        let own = Arc::new(OwnSubmissions::default());
+        own.running(id(1)).executed();
+        drop(own.running(id(2)));
+        assert_eq!(Arc::strong_count(&own), 1);
     }
 
     #[test]
