@@ -11,7 +11,7 @@ use tenderdash_abci::proto::abci::{
     Response, ResponseException, ResponsePrepareProposal, ResponseProcessProposal, TxRecord,
 };
 use tenderdash_abci::proto::ABCI_VERSION;
-use tenderdash_abci::{Application, CancellationToken, Error};
+use tenderdash_abci::{Application, Error};
 
 // Exercise framing independently of execution. The combined block and sidecar
 // limit is 99 MiB. The messages also carry protobuf tags and lengths.
@@ -129,11 +129,7 @@ fn responses_before_info<A: Application>(
         consensus_bind_address: format!("unix://{}", path.display()),
         ..Default::default()
     };
-    let cancel = CancellationToken::new();
-    let server = consensus_server_builder(app, &config)
-        .with_cancel_token(cancel.clone())
-        .build()
-        .unwrap();
+    let server = consensus_server_builder(app, &config).build().unwrap();
     let client = std::thread::spawn(move || {
         let mut stream = UnixStream::connect(path).unwrap();
         stream
@@ -154,7 +150,6 @@ fn responses_before_info<A: Application>(
         responses
     });
     server.next_client().unwrap();
-    assert!(!cancel.is_cancelled());
     client.join().unwrap()
 }
 

@@ -178,8 +178,7 @@ impl BlockStateInfoV0Methods for BlockStateInfoV0 {
             && self.core_chain_locked_height == core_block_height
             && self.proposer_pro_tx_hash == proposer_pro_tx_hash
             && self.block_hash == Some(received_hash)
-            && self.app_hash.is_some()
-            && self.app_hash.unwrap_or_default() == received_app_hash)
+            && self.app_hash == Some(received_app_hash))
     }
 }
 
