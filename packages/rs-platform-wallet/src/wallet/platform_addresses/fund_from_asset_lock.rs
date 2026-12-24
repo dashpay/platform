@@ -404,12 +404,12 @@ impl PlatformAddressWallet {
             }
         }
 
+        // A new lock's refusal here sent nothing, whatever its variant alone would read as (a
+        // malformed recipient map, an account the wallet does not have); a resumed lock's is
+        // never `NotSent`.
         validate_recipient_addresses(self, platform_account_index, &addresses, ownership)
             .await
-            .map_err(|error| match &funding {
-                AssetLockFunding::FromExistingAssetLock { .. } => error.after_dispatch(),
-                _ => error,
-            })?;
+            .map_err(|error| funding.refused_before_funding(error))?;
 
         self.asset_locks
             .refuse_uncreditable_addresses_before_funding(
@@ -419,7 +419,8 @@ impl PlatformAddressWallet {
             )
             .await?;
 
-        let fee_strategy = remainder_fee_strategy(&addresses)?;
+        let fee_strategy = remainder_fee_strategy(&addresses)
+            .map_err(|error| funding.refused_before_funding(error))?;
 
         // DPP's structure rules for the transition this map becomes, before any lock is
         // resolved. The SDK runs them only after the lock is broadcast; a map refused there

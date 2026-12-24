@@ -1609,6 +1609,80 @@ async fn should_refuse_an_external_funding_on_a_backend_that_cannot_keep_its_rec
     }
 }
 
+/// A fresh funding refused for its recipients (no remainder, two remainders, a remainder the
+/// account does not hold) or for an account the wallet does not have built and sent nothing: it
+/// is `NotSent`, whatever the refusal's variant alone would read as, so the host corrects the
+/// request instead of waiting for a payment that has no lock.
+#[tokio::test]
+async fn should_class_a_fresh_funding_refused_for_its_recipients_as_not_sent() {
+    let funding =
+        external_funding_on(PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING).await;
+    let payee = (p2pkh(EXTERNAL_PAYEE), Some(1_000_000));
+    let own = *funding
+        .recipients
+        .iter()
+        .find(|(_, amount)| amount.is_none())
+        .unwrap()
+        .0;
+    let fund_on_account = |account: u32, recipients| {
+        let funding = &funding;
+        async move {
+            let seen = Mutex::new(Vec::new());
+            let observer = |out_point: OutPoint| seen.lock().unwrap().push(out_point);
+            let error = funding
+                .wallet
+                .platform()
+                .fund_from_asset_lock_external(
+                    AssetLockFunding::FromWalletBalance {
+                        amount_duffs: EXTERNAL_FUNDING_DUFFS,
+                        account_index: 0,
+                        max_fee_duffs: None,
+                    },
+                    account,
+                    recipients,
+                    &NullAddressSigner,
+                    &funding.signer,
+                    None,
+                    Some(&observer),
+                )
+                .await
+                .unwrap_err();
+            (error, seen.into_inner().unwrap())
+        }
+    };
+    for (account, recipients, what) in [
+        (0, BTreeMap::from([payee]), "no remainder"),
+        (
+            0,
+            BTreeMap::from([(own, None), (p2pkh(0x7A), None)]),
+            "two remainders",
+        ),
+        (
+            0,
+            BTreeMap::from([payee, (p2pkh(0x7A), None)]),
+            "a remainder the account does not hold",
+        ),
+        (7, funding.recipients.clone(), "no such account"),
+    ] {
+        let (error, built) = fund_on_account(account, recipients).await;
+
+        assert!(built.is_empty(), "{what}: a lock was built: {error:?}");
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{what}: {error:?}"
+        );
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::AddressOperation(_)
+                | PlatformWalletError::AddressNotFound(_)
+                | PlatformWalletError::AddressSync(_),
+            "{what}: {error:?}"
+        );
+        assert_eq!(funding.stored_lock_rows(), 0, "{what}");
+    }
+}
+
 /// A recipient map DPP's structure rules refuse (an explicit output below the minimum, more
 /// outputs than a transition takes) would be refused by the SDK only after the lock is broadcast,
 /// stranding Core funds in a lock that recorded recipients pin to this map. It is refused before
