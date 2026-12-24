@@ -42,6 +42,17 @@ pub trait Application: Send {
     ) -> Result<ResponsePrepareProposal, String> {
         Err("it completes no orders".to_string())
     }
+    /// The change of the validators that belongs to the orders [`LAG`](crate::LAG) heights after
+    /// this one, which the application ran. An application that hands the chain to another quorum
+    /// has to say so that many heights before its answer holds the change, so that one quorum
+    /// orders and completes a height. `now` is the change that its answer holds.
+    fn announced_validators(
+        &mut self,
+        _height: i64,
+        now: Option<ValidatorSetUpdate>,
+    ) -> Result<Option<ValidatorSetUpdate>, String> {
+        Ok(now)
+    }
     /// Runs a proposal.
     fn process_proposal(
         &mut self,

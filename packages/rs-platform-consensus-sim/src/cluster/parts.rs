@@ -15,13 +15,13 @@ use platform_consensus::proto::abci::{
     RequestInitChain, RequestOfferSnapshot, RequestPrepareProposal, RequestProcessProposal,
     RequestVerifyVoteExtension, ResponseApplySnapshotChunk, ResponseExtendVote,
     ResponseFinalizeBlock, ResponseInitChain, ResponseOfferSnapshot, ResponsePrepareProposal,
-    ResponseProcessProposal, ResponseVerifyVoteExtension,
+    ResponseProcessProposal, ResponseVerifyVoteExtension, ValidatorSetUpdate,
 };
 use platform_consensus::proto::types::CoreChainLock;
 use platform_consensus::{BlockId, Proposal, Time, Vote, VoteType, ORDER_SUFFIX};
 use platform_consensus_node::{
     AppInfo, Application, Batch, Database, LogStore, MemoryDatabase, MemoryLogs, MemoryPool,
-    Transactions,
+    Transactions, LAG,
 };
 use platform_consensus_safety::{
     QuorumSigner, Record, RecordStep, RecordStore, SignerError, SigningRequest,
@@ -99,6 +99,8 @@ pub struct AppDisk {
     pub app_hash: Vec<u8>,
     /// The state after each height that it committed or restored.
     pub past: Vec<(i64, Vec<u8>)>,
+    /// The changes of the validators that it announced, by the height that did.
+    pub announced: BTreeMap<i64, ValidatorSetUpdate>,
     /// The snapshot that it restores.
     pub restoring: Option<Restoring>,
 }
@@ -338,9 +340,27 @@ pub(super) struct SimulatedApp {
     pub(super) ran: Option<(i64, i32, Vec<u8>, Vec<u8>)>,
     /// How long it takes to run an order.
     pub(super) work: Duration,
+    /// Whether it announces a change of the validators before its answers hold it, and the one that
+    /// the block it ran last announces.
+    pub(super) announces: bool,
+    pub(super) announced: Option<ValidatorSetUpdate>,
 }
 
 impl SimulatedApp {
+    /// Holds a change of the validators back that this height announces, and gives the one that is
+    /// due.
+    fn hold_back(
+        &self,
+        height: i64,
+        change: &mut Option<ValidatorSetUpdate>,
+    ) -> Option<ValidatorSetUpdate> {
+        if !self.announces {
+            return None;
+        }
+        let due = lock(&self.disk).announced.get(&(height - LAG)).cloned();
+        std::mem::replace(change, due)
+    }
+
     fn knows(&self, height: i64, round: i32, hash: &[u8]) -> bool {
         self.ran
             .as_ref()
@@ -381,7 +401,9 @@ impl Application for SimulatedApp {
         core_chain_lock: Option<CoreChainLock>,
     ) -> Result<ResponsePrepareProposal, String> {
         sleep(self.work);
+        let height = request.height;
         let mut response = self.prepare_proposal(request)?;
+        self.hold_back(height, &mut response.validator_set_update);
         response.core_chain_lock_update = core_chain_lock;
         Ok(response)
     }
@@ -398,6 +420,7 @@ impl Application for SimulatedApp {
             .fate
             .run(|| self.app.process(&mut lock(&self.world), &request))?
             .map_err(|error| error.to_string())?;
+        self.announced = self.hold_back(request.height, &mut response.validator_set_update);
         // What a result says besides is up to each node, and to each of its lives.
         for result in &mut response.tx_results {
             result.info = format!("life {}", self.life);
@@ -411,6 +434,17 @@ impl Application for SimulatedApp {
             )
         });
         Ok(response)
+    }
+
+    fn announced_validators(
+        &mut self,
+        height: i64,
+        now: Option<ValidatorSetUpdate>,
+    ) -> Result<Option<ValidatorSetUpdate>, String> {
+        match self.announces {
+            true => Ok(lock(&self.disk).announced.get(&height).cloned()),
+            false => Ok(now),
+        }
     }
 
     fn extend_vote(&mut self, request: RequestExtendVote) -> Result<ResponseExtendVote, String> {
@@ -460,7 +494,11 @@ impl Application for SimulatedApp {
         }
         self.fate.run(|| {
             lock(&self.committed).push((height, hash));
-            lock(&self.disk).commit(height, app_hash);
+            let mut disk = lock(&self.disk);
+            disk.commit(height, app_hash);
+            if let Some(change) = self.announced.take() {
+                disk.announced.insert(height, change);
+            }
             self.app.finalize(&request)
         })
     }

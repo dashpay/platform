@@ -197,6 +197,8 @@ impl LiveNetwork {
             committed: self.committed.clone(),
             ran: None,
             work: self.settings.interleaved.unwrap_or_default(),
+            announces: self.settings.interleaved.is_some(),
+            announced: None,
         }
     }
 

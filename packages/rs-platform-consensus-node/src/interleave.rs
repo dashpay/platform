@@ -23,13 +23,13 @@ use platform_consensus::proto::abci::{
     CommitInfo, ExecTxResult, RequestExtendVote, RequestFinalizeBlock, RequestInitChain,
     RequestPrepareProposal, RequestProcessProposal, RequestVerifyVoteExtension, ResponseExtendVote,
     ResponseFinalizeBlock, ResponseInitChain, ResponsePrepareProposal, ResponseProcessProposal,
-    ResponseVerifyVoteExtension, TxRecord,
+    ResponseVerifyVoteExtension, TxRecord, ValidatorSetUpdate,
 };
 use platform_consensus::proto::types as pb;
 use platform_consensus::proto::version::Consensus;
 use platform_consensus::{
-    digest, Block, BlockId, ChainState, Changes, Commit, PartSet, SignatureScheme, Vote, VoteType,
-    Witnesses, ORDER_SUFFIX,
+    digest, is_envelope, Block, BlockId, ChainState, Changes, Commit, PartSet, SignatureScheme,
+    Vote, VoteType, Witnesses, ORDER_SUFFIX,
 };
 use platform_consensus_safety::Quorum;
 use prost::Message;
@@ -38,7 +38,7 @@ use tokio::sync::watch;
 use tracing::{error, info, warn};
 
 use crate::app::{AppInfo, Application, Genesis};
-use crate::completion::{Completions, COMPLETION_ROUND, KEPT};
+use crate::completion::{Completions, Waited, COMPLETION_ROUND, KEPT};
 use crate::host::Validator;
 use crate::recovery::{run, synchronize, LastAnswer, Stored};
 use crate::store::Store;
@@ -51,6 +51,9 @@ const CARRIER: u8 = 0xfe;
 /// The version of the block protocol.
 const BLOCK_PROTOCOL: u64 = 14;
 const STACK_SIZE: usize = 8 << 20;
+
+/// How long to wait before a signer that failed is asked again.
+const SIGN_AGAIN: Duration = Duration::from_secs(1);
 
 /// What a node asks Dash Core on its own account while it orders blocks.
 pub trait ChainLocks: Send {
@@ -89,7 +92,9 @@ pub struct InterleavedParts {
 struct Finished {
     block_id: BlockId,
     commit: Commit,
-    response: ResponseProcessProposal,
+    params: Option<pb::ConsensusParams>,
+    /// The change of the validators for the order after the next one that names this block.
+    validators: Option<ValidatorSetUpdate>,
     app_version: u64,
 }
 
@@ -221,6 +226,22 @@ fn mark(finished: Option<&Finished>) -> Vec<u8> {
         hash.update(finished.block_id.to_proto().encode_to_vec());
     }
     hash.finalize().to_vec()
+}
+
+/// Tells the signing record of the last completed block. Without a record that is what lets the
+/// validator sign one day.
+fn follow(validator: &mut Validator, chain: &ChainState) -> Result<(), String> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = platform_consensus::Time(now.unwrap_or_default().as_nanos() as i128);
+    validator
+        .guard
+        .follow_commit(
+            chain.last_height,
+            chain.last_block_time.into(),
+            chain.params.clock_precision(),
+            now.canonical(),
+        )
+        .map_err(text)
 }
 
 impl Runner {
@@ -400,10 +421,32 @@ impl Runner {
             return Err(format!("the application refuses its own block at {height}"));
         }
         thread::sleep(self.pause);
-        self.completions.expect(height, &self.chain.validators);
-        self.vote(&block)?;
-        let Some(commit) = self.completions.wait(height) else {
-            return Ok(false);
+        let extensions = self.app.extend_vote(RequestExtendVote {
+            hash: block.id.hash.clone(),
+            height,
+            round: COMPLETION_ROUND,
+        })?;
+        let extensions: Vec<_> = extensions
+            .vote_extensions
+            .into_iter()
+            .map(|extension| pb::VoteExtension {
+                r#type: extension.r#type,
+                extension: extension.extension,
+                signature: Vec::new(),
+                sign_request_id: extension.sign_request_id,
+            })
+            .collect();
+        let own = Some((&block.id, extensions.as_slice()));
+        self.completions.expect(height, &self.chain.validators, own);
+        let mut is_signed = false;
+        let commit = loop {
+            // The signer may be away for a while, and no later round asks again.
+            is_signed = is_signed || self.vote(&block, &extensions)?;
+            match self.completions.wait(height, SIGN_AGAIN) {
+                Waited::Commit(commit) => break commit,
+                Waited::Later => {}
+                Waited::Closed => return Ok(false),
+            }
         };
         if commit.block_id != block.id {
             // The application did not commit anything, so running the order again is safe.
@@ -431,6 +474,12 @@ impl Runner {
         .map_err(text)?;
         let chain = chain.ok_or("the application rejects the extensions of a completed block")?;
         self.chain = Arc::new(chain);
+        if let Some(validator) = &mut self.validator {
+            follow(validator, &self.chain)?;
+        }
+        let announced = self
+            .app
+            .announced_validators(height, response.validator_set_update)?;
         info!(
             height,
             hash = hex::encode(&block.id.hash),
@@ -442,7 +491,8 @@ impl Runner {
             let finished = Finished {
                 block_id: block.id.clone(),
                 commit: Commit::clone(&commit),
-                response,
+                params: response.consensus_param_updates,
+                validators: announced,
                 app_version: block.header.version.unwrap_or_default().app,
             };
             state.finished.insert(height, finished);
@@ -453,22 +503,18 @@ impl Runner {
         Ok(true)
     }
 
-    fn vote(&mut self, block: &Block) -> Result<(), String> {
+    /// Signs the block. Gives whether that is done, or not this node's to do.
+    fn vote(&mut self, block: &Block, extensions: &[pb::VoteExtension]) -> Result<bool, String> {
         let (chain, bls) = (&self.chain, self.bls.as_ref());
         let Some(validator) = &mut self.validator else {
-            return Ok(());
+            return Ok(true);
         };
         let Some(index) = chain.validators.index_of(&validator.pro_tx_hash) else {
-            return Ok(());
+            return Ok(true);
         };
         let Some(public_key) = chain.validators.validators[index].public_key.clone() else {
-            return Ok(());
+            return Ok(true);
         };
-        let extensions = self.app.extend_vote(RequestExtendVote {
-            hash: block.id.hash.clone(),
-            height: block.height(),
-            round: COMPLETION_ROUND,
-        })?;
         let mut vote = Vote {
             vote_type: VoteType::Precommit,
             height: block.height(),
@@ -477,16 +523,7 @@ impl Runner {
             pro_tx_hash: validator.pro_tx_hash,
             index: index as i32,
             signature: Vec::new(),
-            extensions: extensions
-                .vote_extensions
-                .into_iter()
-                .map(|extension| pb::VoteExtension {
-                    r#type: extension.r#type,
-                    extension: extension.extension,
-                    signature: Vec::new(),
-                    sign_request_id: extension.sign_request_id,
-                })
-                .collect(),
+            extensions: extensions.to_vec(),
         };
         let quorum = Quorum {
             chain_id: chain.chain_id.clone(),
@@ -511,11 +548,13 @@ impl Runner {
                     extension.signature = signature;
                 }
                 self.completions.add_own(vote);
+                Ok(true)
             }
-            // The others can do without it.
-            Err(error) => warn!(%error, "this node does not sign a completed block"),
+            Err(error) => {
+                warn!(%error, "this node does not sign a completed block yet");
+                Ok(false)
+            }
         }
-        Ok(())
     }
 }
 
@@ -562,14 +601,16 @@ impl Interleaved {
             // Others may still need the commit, and nobody votes on this height again.
             if let Some(validators) = validators {
                 completions.offer(commit.clone());
-                completions.expect(height, &validators);
+                completions.expect(height, &validators, None);
             }
+            let announced = app.announced_validators(height, response.validator_set_update)?;
             line.change(|state| {
                 let finished = Finished {
                     app_version: block.header.version.unwrap_or_default().app,
                     block_id: block.id.clone(),
                     commit,
-                    response,
+                    params: response.consensus_param_updates,
+                    validators: announced,
                 };
                 state.finished.insert(height, finished);
             });
@@ -590,17 +631,7 @@ impl Interleaved {
             state.progress.ordered = ordered;
         });
         if let Some(validator) = validator.as_mut().filter(|_| chain.last_height > 0) {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH);
-            let now = platform_consensus::Time(now.unwrap_or_default().as_nanos() as i128);
-            validator
-                .guard
-                .follow_commit(
-                    chain.last_height,
-                    chain.last_block_time.into(),
-                    chain.params.clock_precision(),
-                    now.canonical(),
-                )
-                .map_err(text)?;
+            follow(validator, &chain)?;
         }
         info!(ordered, completed = chain.last_height, "interleaving");
         let first = ResponseInitChain {
@@ -650,15 +681,12 @@ impl Interleaved {
     }
 
     fn answer(base: Option<&Finished>, transactions: usize) -> ResponseProcessProposal {
-        let response = base.map(|base| &base.response);
         ResponseProcessProposal {
             status: ProposalStatus::Accept.into(),
             app_hash: mark(base),
             tx_results: vec![ExecTxResult::default(); transactions],
-            consensus_param_updates: response
-                .and_then(|response| response.consensus_param_updates.clone()),
-            validator_set_update: response
-                .and_then(|response| response.validator_set_update.clone()),
+            consensus_param_updates: base.and_then(|base| base.params.clone()),
+            validator_set_update: base.and_then(|base| base.validators.clone()),
             events: Vec::new(),
         }
     }
@@ -684,6 +712,13 @@ impl Interleaved {
         let own = &request.txs[usize::from(base.is_some())..];
         if own.iter().any(|tx| tx.first() == Some(&CARRIER)) {
             return Ok(Some("it holds two commits"));
+        }
+        if own.iter().any(|tx| is_envelope(tx)) {
+            return Ok(Some("it holds a transaction with a witness"));
+        }
+        // Drive does not take back what it leaves out of the first block.
+        if request.height == self.initial_height && !own.is_empty() {
+            return Ok(Some("the first order holds transactions"));
         }
         if request.height > self.initial_height && !own.is_empty() {
             let before = self.orders.block(request.height - 1).map_err(text)?;
@@ -739,8 +774,11 @@ impl Application for Interleaved {
         }
         for tx in request.txs {
             room -= tx.len() as i64;
-            let action = match (tx.first(), room >= 0) {
+            let has_room = room >= 0 && request.height > self.initial_height;
+            let action = match (tx.first(), has_room) {
                 (Some(&CARRIER), _) => TxAction::Removed,
+                // The prototype orders no witnesses.
+                _ if is_envelope(&tx) => TxAction::Removed,
                 (_, true) => TxAction::Unmodified,
                 (_, false) => TxAction::Delayed,
             };

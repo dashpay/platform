@@ -528,6 +528,8 @@ impl Cluster {
                 committed: Committed::default(),
                 ran: None,
                 work: Default::default(),
+                announces: false,
+                announced: None,
             }),
             store: Store::new(Arc::new(disks())),
             logs: Box::new(disks()),

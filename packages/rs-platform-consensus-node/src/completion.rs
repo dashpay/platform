@@ -12,8 +12,9 @@ use std::time::Duration;
 
 use platform_consensus::proto::consensus as pb;
 use platform_consensus::proto::p2p::envelope::Sum;
+use platform_consensus::proto::types::VoteExtension;
 use platform_consensus::{
-    Commit, Electorate, SignatureScheme, ValidatorSet, Vote, VoteSet, VoteType,
+    BlockId, Commit, Electorate, SignatureScheme, ValidatorSet, Vote, VoteSet, VoteType,
 };
 use platform_consensus_p2p::{Channel, Event, Peer, Sent};
 use tokio::sync::{mpsc, Notify};
@@ -30,8 +31,37 @@ const AHEAD: i64 = 4;
 /// How often to repeat what peers may have missed.
 const REPEAT: Duration = Duration::from_millis(250);
 
+/// What a withdrawal or another extension asks the quorum to sign.
+type Extended = (i32, Vec<u8>, Option<Vec<u8>>);
+
+fn extended<'a>(extensions: impl IntoIterator<Item = &'a VoteExtension>) -> Vec<Extended> {
+    let content = |one: &VoteExtension| {
+        let request = one.sign_request_id.clone();
+        (one.r#type, one.extension.clone(), request)
+    };
+    // A commit holds none of the default type.
+    let is_recovered = |one: &&VoteExtension| one.r#type != 0;
+    extensions
+        .into_iter()
+        .filter(is_recovered)
+        .map(content)
+        .collect()
+}
+
+/// How a wait for a commit ends.
+pub(crate) enum Waited {
+    Commit(Arc<Commit>),
+    /// Not yet.
+    Later,
+    /// The node stops.
+    Closed,
+}
+
 struct Height {
     validators: ValidatorSet,
+    /// This node's own block, and the extensions that belong to it. The signature on a block does
+    /// not cover those, so a peer could leave them out.
+    own: Option<(BlockId, Vec<Extended>)>,
     votes: VoteSet,
     commit: Option<Arc<Commit>>,
 }
@@ -78,10 +108,16 @@ impl Completions {
     }
 
     /// Begins to count the votes for a height.
-    pub(crate) fn expect(&self, height: i64, validators: &ValidatorSet) {
+    pub(crate) fn expect(
+        &self,
+        height: i64,
+        validators: &ValidatorSet,
+        own: Option<(&BlockId, &[VoteExtension])>,
+    ) {
         let mut state = self.state();
         state.heights.entry(height).or_insert_with(|| Height {
             validators: validators.clone(),
+            own: own.map(|(block_id, extensions)| (block_id.clone(), extended(extensions))),
             votes: VoteSet::new(height, COMPLETION_ROUND, VoteType::Precommit, validators),
             commit: None,
         });
@@ -103,7 +139,10 @@ impl Completions {
         let Some(height) = state.heights.get_mut(&vote.height) else {
             return;
         };
-        if height.commit.is_some() {
+        let lacks_extensions = height.own.as_ref().is_some_and(|(block_id, extensions)| {
+            vote.block_id == *block_id && extended(&vote.extensions) != *extensions
+        });
+        if height.commit.is_some() || lacks_extensions {
             return;
         }
         let electorate = Electorate {
@@ -124,7 +163,12 @@ impl Completions {
         let Some(height) = state.heights.get_mut(&commit.height) else {
             return;
         };
+        let has_extensions = height.own.as_ref().is_none_or(|(block_id, extensions)| {
+            commit.block_id != *block_id
+                || extended(&commit.threshold_vote_extensions) == *extensions
+        });
         let is_good = height.commit.is_none()
+            && has_extensions
             && commit.round == COMPLETION_ROUND
             && height
                 .validators
@@ -164,19 +208,23 @@ impl Completions {
         self.0.news.notify_one();
     }
 
-    /// Waits for the commit that completes a height. Gives nothing when the node stops.
-    pub(crate) fn wait(&self, height: i64) -> Option<Arc<Commit>> {
-        let mut state = self.state();
-        loop {
-            if state.is_closed {
-                return None;
-            }
-            let commit = state.heights.get(&height).and_then(|at| at.commit.clone());
-            if commit.is_some() {
-                return commit;
-            }
-            let woken = self.0.completed.wait(state);
-            state = woken.unwrap_or_else(PoisonError::into_inner);
+    /// Waits a while for the commit that completes a height.
+    pub(crate) fn wait(&self, height: i64, patience: Duration) -> Waited {
+        let state = self.state();
+        let is_open = |state: &mut State| {
+            let commit = state.heights.get(&height).map(|at| at.commit.is_none());
+            !state.is_closed && commit.unwrap_or(true)
+        };
+        let woken = self
+            .0
+            .completed
+            .wait_timeout_while(state, patience, is_open);
+        let (state, _) = woken.unwrap_or_else(PoisonError::into_inner);
+        let commit = state.heights.get(&height).and_then(|at| at.commit.clone());
+        match (state.is_closed, commit) {
+            (true, _) => Waited::Closed,
+            (false, Some(commit)) => Waited::Commit(commit),
+            (false, None) => Waited::Later,
         }
     }
 

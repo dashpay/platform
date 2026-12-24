@@ -199,18 +199,31 @@ async fn should_wait_for_a_quorum_and_still_stop_at_once() {
     follow_as_ordinary_chain(&network, 1);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn should_hand_over_to_another_quorum() {
-    let mut network = network(5, 1, Duration::from_millis(40)).await;
+async fn hand_over(others: usize, transaction: &[u8]) {
+    let mut network = network(5, others, Duration::from_millis(40)).await;
     network.reach(3, PATIENCE).await.expect("blocks");
-    network.submit(0, b"quorum1").await.expect("it is good");
+    network.submit(0, transaction).await.expect("it is good");
     let height = network.height(0) + 10;
     network.reach(height, PATIENCE).await.expect("blocks");
     network.check().expect("one chain, and nobody signed twice");
     let blocks = network.completed(0);
-    let quorums: std::collections::BTreeSet<_> = (1..=height)
-        .map(|height| blocks.seen_commit(height).unwrap().unwrap().quorum_hash)
-        .collect();
+    let orders = network.node(0).expect("it runs").store().clone();
+    let quorum = |store: &Store, height| store.seen_commit(height).unwrap().unwrap().quorum_hash;
+    let quorums: std::collections::BTreeSet<_> =
+        (1..=height).map(|height| quorum(&blocks, height)).collect();
     assert_eq!(quorums.len(), 2);
+    for height in 1..=height {
+        assert_eq!(quorum(&blocks, height), quorum(&orders, height), "{height}");
+    }
     follow_as_ordinary_chain(&network, 5);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_hand_over_to_a_quorum_with_most_of_the_members() {
+    hand_over(1, b"quorum1").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_hand_over_to_a_quorum_of_other_members() {
+    hand_over(5, b"quorum5").await;
 }

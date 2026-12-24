@@ -147,6 +147,7 @@ fn interleave(
     bls: Arc<dyn SignatureScheme>,
 ) -> Result<Completing, Box<dyn Error>> {
     let database = Arc::new(RocksDatabase::open(&home.data.join("completed"))?);
+    let has_blocks = Store::new(database.clone()).range()?.is_some();
     let validator = (home.mode == Mode::Validator)
         .then(|| -> Result<Validator, Box<dyn Error>> {
             let (pro_tx_hash, signer, _) = home.signer.open()?;
@@ -158,7 +159,7 @@ fn interleave(
                 pro_tx_hash,
                 now()?,
             )?;
-            if is_new && guard.record().is_none() {
+            if is_new && !has_blocks && guard.record().is_none() {
                 guard.start_new_chain(genesis.chain.initial_height, 0)?;
             }
             Ok(Validator { pro_tx_hash, guard })
