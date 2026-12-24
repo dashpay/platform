@@ -328,12 +328,17 @@ struct WithdrawPlatformAddressView: View {
                 // rate. An empty field stays the separate full-balance
                 // withdrawal, which spends every address.
                 Button("Max") {
+                    // Rust's maximum for an amount, when the last answer has
+                    // one; otherwise the empty field, which asks Rust for
+                    // the whole balance.
                     if let maximum = shownMaxWithdrawable {
                         amountDash = KeyLimitsFormatting.dashNumber(maximum)
+                    } else {
+                        amountDash = ""
                     }
                 }
                     .buttonStyle(.borderless)
-                    .disabled(isSubmitting || shownMaxWithdrawable == nil)
+                    .disabled(isSubmitting || (shownMaxWithdrawable == nil && amountDash.isEmpty))
                     .accessibilityIdentifier("withdrawPlatform.maxButton")
             }
             if case .invalid = amountInput {
@@ -345,7 +350,7 @@ struct WithdrawPlatformAddressView: View {
         } header: {
             Text("Amount")
         } footer: {
-            Text("Leave empty, or tap Max, to withdraw the full balance. With an amount, the wallet chooses which addresses to draw from.")
+            Text("Leave empty to withdraw the full balance. With an amount, the wallet chooses which addresses to draw from, and Max fills in the largest amount it can pay.")
         }
     }
 

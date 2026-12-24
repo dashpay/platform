@@ -134,6 +134,9 @@ struct SendTransactionView: View {
             .onChange(of: platformSenderAccountIndex, initial: true) { _, accountIndex in
                 viewModel.platformSenderAccountIndex = accountIndex
             }
+            .onChange(of: platformSenderAccountAlternatives, initial: true) { _, accounts in
+                viewModel.platformSenderAccountAlternatives = accounts
+            }
             .task(id: viewModel.platformTransferRequest) {
                 await resolvePlatformTransferFee(debounce: true)
             }
@@ -940,8 +943,9 @@ struct SendTransactionView: View {
     /// address types) reach the amount, else the largest. Whether that
     /// account can really fund the transfer, with the fee, the per-input
     /// floor and a recipient that is one of its own addresses, is Rust's to
-    /// judge: `preflightTransferWithP2pqkh` answers for the chosen account
-    /// and Send stays closed until it says the transfer can go.
+    /// judge: `preflightTransferWithP2pqkh` answers for the offered account,
+    /// then for `platformSenderAccountAlternatives`, and Send stays closed
+    /// until it says one of them can pay.
     private var platformSenderAccountIndex: UInt32? {
         let candidates = platformFundsByAccount.values
             .filter { $0.total > 0 }
@@ -961,6 +965,15 @@ struct SendTransactionView: View {
         case .insufficient(let largestAccountIndex):
             return largestAccountIndex
         }
+    }
+
+    /// Every funded Platform payment account, largest first: the accounts
+    /// Rust is asked about when the offered one cannot pay.
+    private var platformSenderAccountAlternatives: [UInt32] {
+        platformFundsByAccount.values
+            .filter { $0.total > 0 }
+            .sorted { ($1.total, $0.accountIndex) < ($0.total, $1.accountIndex) }
+            .map(\.accountIndex)
     }
 
     private func availableSources(coreBalance: UInt64) -> [FundSource] {

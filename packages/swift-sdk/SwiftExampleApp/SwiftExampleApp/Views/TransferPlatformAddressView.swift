@@ -586,15 +586,15 @@ struct TransferPlatformAddressView: View {
     }
 
     /// The request the form states now. `nil` while the account, the
-    /// destination or the amount is missing, the amount is below the
-    /// per-output minimum Rust reported, or the destination is one of the
-    /// source account's funded P2PKH addresses.
+    /// destination or the amount is missing, or the amount is below the
+    /// per-output minimum Rust reported. A destination that is one of the
+    /// account's own funded addresses is fine: Rust leaves it out of the
+    /// inputs and says in the preflight whether the rest can pay.
     private var currentRequest: TransferRequest? {
         guard let accountIndex = sourceAccountIndex,
             let credits = parsedCredits,
             let minOutput = minOutputAmount, credits >= minOutput,
-            let destination = resolvedDestination,
-            !collidesWithSourceInput(destination)
+            let destination = resolvedDestination
         else { return nil }
         return TransferRequest(accountIndex: accountIndex, destination: destination, credits: credits)
     }
@@ -739,16 +739,6 @@ struct TransferPlatformAddressView: View {
         case .external:
             return parsedExternalRecipient
         }
-    }
-
-    /// Whether `destination` is a funded address of the source account, which
-    /// the transfer would use as an input. Only a P2PKH destination can be:
-    /// the source rows are P2PKH addresses.
-    private func collidesWithSourceInput(_ destination: Data) -> Bool {
-        guard let hash = PlatformRecipientInput.p2pkhHash(ofStorageBytes: destination) else {
-            return false
-        }
-        return sourceInputHashes.contains(hash)
     }
 
     /// Exact decimal→credits conversion. The amount is a value-transfer
@@ -969,15 +959,9 @@ struct TransferPlatformAddressView: View {
         guard
             let sourceAccount = sourceAccountIndex,
             parsedCredits != nil,
-            let dest = resolvedDestination
+            resolvedDestination != nil
         else { return }
 
-        guard !collidesWithSourceInput(dest) else {
-            submitError = SubmitError(
-                message: "The destination is a funded address on the source account, which the transfer uses as an input. Pick a different recipient."
-            )
-            return
-        }
         guard
             let request = currentRequest,
             // The fee the user saw for this request; Rust refuses a transfer

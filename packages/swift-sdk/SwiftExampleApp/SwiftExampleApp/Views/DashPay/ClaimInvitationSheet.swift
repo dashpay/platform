@@ -364,9 +364,6 @@ struct ClaimInvitationSheet: View {
                 return
             }
             do {
-                // Rust says whether the network still takes this request, before
-                // the inviter is looked up or anything is signed.
-                try await ContactRequestGate.require(wallet)
                 // The legacy link carries only the inviter's username, not their
                 // identity id — resolve it via DPNS before sending the request
                 // (mirrors Android's identityRepository.getUser(invite.user)).

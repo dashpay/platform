@@ -270,17 +270,11 @@ struct AddIdentityKeyView: View {
         !budgetText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && totalBudget == nil
     }
 
-    /// The dates the expiry picker offers: from now on, up to the lifetime
-    /// bound Rust reports when the network has one.
-    private var expiryRange: ClosedRange<Date> {
-        let now = Date()
-        var maxLifetime: UInt64?
-        if case .loaded(let bounds) = boundsLoad {
-            maxLifetime = bounds.maxLifetimeMilliseconds
-        }
-        let latest = TemporaryKeyBoundsText.latestExpiry(maxLifetimeMilliseconds: maxLifetime, now: now)
-        return now...(latest ?? .distantFuture)
-    }
+    /// The dates the expiry picker offers: any time from now on. The
+    /// lifetime bound Rust reports is shown next to it, not enforced here:
+    /// it binds temporary classical keys only, and which key that is, Rust
+    /// decides when it checks the update before signing.
+    private var expiryRange: PartialRangeFrom<Date> { Date()... }
 
     var body: some View {
         NavigationStack {

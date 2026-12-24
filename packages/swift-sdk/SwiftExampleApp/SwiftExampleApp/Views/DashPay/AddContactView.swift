@@ -656,9 +656,6 @@ struct AddContactView: View {
             defer { isSending = false }
             do {
                 let wallet = try requireWallet()
-                // Rust says whether the network still takes this request, before
-                // anything is signed.
-                try await ContactRequestGate.require(wallet)
                 let label = accountLabel.trimmingCharacters(in: .whitespacesAndNewlines)
                 // Both sends sign with the same identity signer.
                 let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
@@ -732,9 +729,6 @@ struct AddContactView: View {
             defer { isSending = false }
             do {
                 let wallet = try requireWallet()
-                // Rust says whether the network still takes this request, before
-                // anything is signed.
-                try await ContactRequestGate.require(wallet)
                 let managed = try wallet.managedIdentity(identityId: identity.identityId)
                 guard let request = try managed.getIncomingContactRequest(
                     senderId: recipient

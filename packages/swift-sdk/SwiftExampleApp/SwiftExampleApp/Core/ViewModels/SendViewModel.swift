@@ -309,26 +309,57 @@ class SendViewModel: ObservableObject {
         refreshEstimatedFee()
     }
 
+    /// The wallet's other funded Platform payment accounts, largest first,
+    /// pushed in by the view. Rust selects a transfer's inputs within one
+    /// account, so when it says the offered account cannot pay, these are
+    /// asked in turn.
+    var platformSenderAccountAlternatives: [UInt32] = []
+
     /// Ask Rust for the fee of the transfer the form describes now and
-    /// store the answer. One proof query; no mnemonic is read and nothing
-    /// is signed. An answer that arrives after the form moved on to another
-    /// request is dropped: answers can come back out of order.
+    /// store the answer. One proof query per account asked; no mnemonic is
+    /// read and nothing is signed.
+    ///
+    /// Which account can pay is Rust's to say (the fee, the per-input floor
+    /// and a recipient among the account's own addresses all count): the
+    /// offered account is asked first, then the alternatives, and the first
+    /// one Rust says can pay becomes the sender. When none can, the offered
+    /// account's answer is shown. An answer that arrives after the form
+    /// moved on is dropped: answers can come back out of order.
     func resolvePlatformTransferQuote(
         addressWallet: ManagedPlatformAddressWallet,
         signer: KeychainSigner
     ) async {
-        guard let request = platformTransferRequest else { return }
-        do {
-            let preflight = try await addressWallet.preflightTransferWithP2pqkh(
-                accountIndex: request.accountIndex,
-                destinations: request.destinations,
-                signer: signer
-            )
-            guard request == platformTransferRequest else { return }
-            applyPlatformTransferQuote(PlatformTransferQuote(request: request, preflight: preflight))
-        } catch {
-            guard request == platformTransferRequest else { return }
-            applyPlatformTransferQuoteFailure(PlatformRefusalText.describe(error), for: request)
+        guard let offered = platformTransferRequest, activePlatformTransferQuote == nil else { return }
+        let accounts = [offered.accountIndex]
+            + platformSenderAccountAlternatives.filter { $0 != offered.accountIndex }
+        var offeredQuote: PlatformTransferQuote?
+        var offeredError: Error?
+        for accountIndex in accounts {
+            let request = PlatformTransferQuote.Request(
+                accountIndex: accountIndex, destination: offered.destination, credits: offered.credits)
+            do {
+                let preflight = try await addressWallet.preflightTransferWithP2pqkh(
+                    accountIndex: request.accountIndex,
+                    destinations: request.destinations,
+                    signer: signer
+                )
+                guard offered == platformTransferRequest else { return }
+                let quote = PlatformTransferQuote(request: request, preflight: preflight)
+                if quote.canTransfer {
+                    platformSenderAccountIndex = accountIndex
+                    applyPlatformTransferQuote(quote)
+                    return
+                }
+                if accountIndex == offered.accountIndex { offeredQuote = quote }
+            } catch {
+                guard offered == platformTransferRequest else { return }
+                if accountIndex == offered.accountIndex { offeredError = error }
+            }
+        }
+        if let offeredQuote {
+            applyPlatformTransferQuote(offeredQuote)
+        } else if let offeredError {
+            applyPlatformTransferQuoteFailure(PlatformRefusalText.describe(offeredError), for: offered)
         }
     }
 
@@ -608,9 +639,10 @@ class SendViewModel: ObservableObject {
             // this exact transfer and said it can go.
             return activePlatformTransferQuote?.canTransfer == true
         case .platformToShielded:
-            // A known preflight that refuses the amount blocks; the spend
-            // reads it again in any case.
-            return (amountCredits ?? 0) > 0 && platformShieldRefusal == nil
+            // No send until Rust's preflight is in and does not refuse the
+            // amount; the spend reads it again in any case.
+            return (amountCredits ?? 0) > 0 && platformShieldQuote != nil
+                && platformShieldRefusal == nil
         case .shieldedToShielded, .shieldedToPlatform, .shieldedToCore:
             return (amountCredits ?? 0) > 0
         case .identityToShielded:

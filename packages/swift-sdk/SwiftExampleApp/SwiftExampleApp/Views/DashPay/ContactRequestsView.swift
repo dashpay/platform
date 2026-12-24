@@ -324,9 +324,6 @@ struct ContactRequestsView: View {
             defer { inFlightIds.remove(contactId) }
             do {
                 let wallet = try requireWallet()
-                // Rust says whether the network still takes this request, before
-                // anything is signed.
-                try await ContactRequestGate.require(wallet)
                 let managed = try wallet.managedIdentity(identityId: identity.identityId)
                 guard let request = try managed.getIncomingContactRequest(
                     senderId: contactId
