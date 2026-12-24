@@ -72,6 +72,38 @@ export interface IdentityKey {
   expiresAt: UInt64String | null;
 }
 
+/**
+ * A new identity the wallet provisioned ({@link provisionNewIdentity}): the
+ * slot it picked and holds, and the keys to register there, their private
+ * keys already stored.
+ */
+export interface ProvisionedIdentity {
+  /** The slot the wallet picked and holds for the identity. Register at it. */
+  identityIndex: number;
+  /**
+   * In key id order, as Rust decided them: the identity's own keys, then the
+   * classical DashPay pair when `includesClassicalDashPayKeys`. Register them
+   * unchanged.
+   */
+  keys: IdentityKey[];
+  /** Whether the network takes the classical DashPay pair (before protocol version 16). */
+  takesClassicalDashPayKeys: boolean;
+  /** Whether the pair is among `keys`: it was asked for and the network takes it. */
+  includesClassicalDashPayKeys: boolean;
+  /** The credits a lock funding exactly `keys` (the pair included) must hold, by Rust's estimate. */
+  fundingMinimumCredits: Credits;
+}
+
+/** What {@link provisionNewIdentity} takes. */
+export interface ProvisionNewIdentityOptions {
+  /**
+   * Add the classical DashPay pair after the own keys where the network takes
+   * it (before protocol version 16); the wallet adds none where it does not.
+   * `false` for a reclaim of an invitation, which sends no contact request.
+   */
+  withClassicalDashPayKeys: boolean;
+}
+
 /** The keys a new identity at `identityIndex` registers, their private keys already stored. */
 export interface NewIdentityKeySet {
   identityIndex: number;
@@ -121,7 +153,10 @@ export interface RegisterIdentityWithFundingArgs {
   /** The standard account index whose funds the lock pools. */
   accountIndex: number;
   identityIndex: number;
-  /** The rows of {@link prepareNewIdentityKeys}, then any DashPay pair. */
+  /**
+   * The rows of {@link provisionNewIdentity}, or of
+   * {@link prepareNewIdentityKeys} then any DashPay pair.
+   */
   keys: IdentityKey[];
 }
 
@@ -439,10 +474,97 @@ export function newIdentityFundingMinimumCredits(
 }
 
 /**
+ * Provisions a new identity of the wallet: the wallet picks its slot and
+ * holds it, derives the keys it registers there and stores each private key
+ * where the SDK's signer finds it. Register the result's `keys` unchanged at
+ * its `identityIndex`: {@link registerIdentityWithFunding},
+ * {@link registerIdentityFromAddresses}, `claimInvitation`,
+ * `reclaimInvitationAsNewIdentity` or `shieldedIdentityCreateFromPool`. The
+ * private keys never cross the bridge.
+ *
+ * The wallet (Rust, beneath both SDKs) decides both; neither native module
+ * checks anything:
+ *
+ * - The slot: the lowest one that the identities the wallet stores, the
+ *   registration asset locks it tracks and has not consumed, and the slots
+ *   other provisionings of this process hold leave free, so a slot given
+ *   back is taken again by the next call. It is picked and held at once, so
+ *   two calls never get the same slot. The wallet also looks the slot up on Platform first and skips one
+ *   that already holds an identity. The hold ends when the registration,
+ *   claim, reclaim or creation from the pool at that slot fails with
+ *   `delivery` `notSent`, or with {@link releaseProvisionedIdentitySlot}; it
+ *   stays, until the process ends, when one succeeds or may have sent
+ *   something. Nothing is held across a restart.
+ * - The keys: those {@link prepareNewIdentityKeys} gives at that slot, then,
+ *   with `withClassicalDashPayKeys` and only where the network takes it
+ *   (before protocol version 16), the classical DashPay pair. From protocol
+ *   version 16 no pair is added: the keys already hold the two for key
+ *   exchanges.
+ *
+ * For a custom key set, or to resume a registration at a tracked lock's slot,
+ * use {@link prepareNewIdentityKeys} and {@link deriveAndStoreIdentityKey}.
+ *
+ * iOS: `ManagedPlatformWallet.provisionNewIdentity(withClassicalDashPayKeys:)`,
+ * which stores the keys in the Keychain itself. Android:
+ * `identityRegistration.provisionNewIdentity(walletHandle, mnemonicResolverHandle, withClassicalDashPayKeys)`,
+ * then `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId)`
+ * for each key, as the Kotlin SDK asks its caller to, then
+ * `NewIdentityKeySet.close()`, which zeroes the private keys; if a key cannot
+ * be stored or the result cannot be converted, the module gives the slot back
+ * (`releaseProvisionedIdentitySlot`) before it rejects with that error, as
+ * JavaScript never learns the slot. A key stored before a failure stays
+ * stored on both platforms.
+ */
+export function provisionNewIdentity(
+  managerId: ManagerId,
+  walletId: WalletId,
+  options: ProvisionNewIdentityOptions,
+): Promise<ProvisionedIdentity> {
+  return call(
+    () => NativeDashSdkIdentities.provisionNewIdentity(
+        managerId,
+        walletId,
+        options,
+      ) as Promise<ProvisionedIdentity>,
+  );
+}
+
+/**
+ * Ends the wallet's hold on a slot {@link provisionNewIdentity} handed out,
+ * for a host that will register nothing there: the user gave up, or the
+ * host's own check refused before any registration, claim, reclaim or
+ * creation from the pool was called. Resolves whether a hold was ended
+ * (`false` for a slot the wallet does not hold). The next provisioning may
+ * then take the slot again.
+ *
+ * Never call it while such a flow at the slot may run, or after one returned:
+ * that flow ends the hold itself when nothing was sent, and the slot may by
+ * then be held by another provisioning, whose hold this call would end. The
+ * keys stored for the slot stay stored; provisioning the slot again stores
+ * the same keys over them. Nothing is sent.
+ *
+ * iOS: `ManagedPlatformWallet.releaseProvisionedIdentitySlot(_:)`. Android:
+ * `identityRegistration.releaseProvisionedIdentitySlot(walletHandle, identityIndex)`.
+ */
+export function releaseProvisionedIdentitySlot(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityIndex: number,
+): Promise<boolean> {
+  return call(() => NativeDashSdkIdentities.releaseProvisionedIdentitySlot(
+      managerId,
+      walletId,
+      identityIndex,
+    ));
+}
+
+/**
  * Derives the keys a new identity at `identityIndex` registers, as Rust
  * decides them for the network's protocol version, and stores each private
  * key where the SDK's signer finds it. Call it before a registration; the
- * private keys never cross the bridge.
+ * private keys never cross the bridge. The lower-level call: the caller picks
+ * the slot and adds any DashPay pair, and the wallet holds nothing. A new
+ * identity usually takes {@link provisionNewIdentity} instead.
  *
  * iOS: `ManagedPlatformWallet.prePersistIdentityKeysForRegistration(identityIndex:)`,
  * which stores the keys in the Keychain itself. Android:

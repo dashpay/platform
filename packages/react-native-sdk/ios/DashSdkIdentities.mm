@@ -53,6 +53,16 @@ RCT_EXPORT_MODULE(DashSdkIdentities)
   [_impl newIdentityFundingMinimumCredits:managerId walletId:walletId includeDashPayKeys:includeDashPayKeys resolve:resolve reject:reject];
 }
 
+- (void)provisionNewIdentity:(NSString *)managerId walletId:(NSString *)walletId options:(NSDictionary *)options resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl provisionNewIdentity:managerId walletId:walletId options:options resolve:resolve reject:reject];
+}
+
+- (void)releaseProvisionedIdentitySlot:(NSString *)managerId walletId:(NSString *)walletId identityIndex:(NSNumber *)identityIndex resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl releaseProvisionedIdentitySlot:managerId walletId:walletId identityIndex:identityIndex resolve:resolve reject:reject];
+}
+
 - (void)prepareNewIdentityKeys:(NSString *)managerId walletId:(NSString *)walletId identityIndex:(NSNumber *)identityIndex resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl prepareNewIdentityKeys:managerId walletId:walletId identityIndex:identityIndex resolve:resolve reject:reject];

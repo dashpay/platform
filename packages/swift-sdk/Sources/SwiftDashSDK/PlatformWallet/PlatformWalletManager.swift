@@ -3292,8 +3292,9 @@ public class PlatformWalletManager: ObservableObject {
     /// The wallet is removed in Rust before the Keychain is swept, so no
     /// new identity key of this wallet lands in the Keychain after the
     /// sweep: the removal waits for a key-storing loop
-    /// (`ManagedPlatformWallet.prePersistIdentityKeysForRegistration`) that
-    /// already started, and one that starts after it stores nothing.
+    /// (`ManagedPlatformWallet.prePersistIdentityKeysForRegistration`,
+    /// `provisionNewIdentity`) that already started, and one that starts
+    /// after it stores nothing.
     ///
     /// A stored wallet this manager cannot show is its own network's is
     /// refused before anything is deleted: a wallet id belongs to one
