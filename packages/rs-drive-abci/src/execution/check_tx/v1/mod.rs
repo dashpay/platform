@@ -37,9 +37,9 @@ use dpp::ProtocolError;
 
 const PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE: u64 = 1_000_000;
 
-fn priority(st: &StateTransition, transaction_len: usize) -> u32 {
+fn priority(st: &StateTransition, split: &SplitStateTransitionV0) -> u32 {
     ((u64::from(st.user_fee_increase()) * PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE)
-        / (transaction_len as u64).max(1))
+        / (split.transaction_len() as u64).max(1))
     .min(u64::from(u32::MAX)) as u32
 }
 
@@ -215,14 +215,14 @@ impl<C: CoreRPCLike> Platform<C> {
         let increase = st.user_fee_increase();
         let accepted = |mut result: CheckTxResult| {
             result.unique_identifiers = st.unique_identifiers();
-            result.priority = priority(st, split.transaction_len());
+            result.priority = priority(st, split);
             ConsensusValidationResult::new_with_data(result)
         };
         // Both admission paths finish with the same signed bundles, proof permits
         // and nonce lifetime. Only ordinary transitions have a single event to bill.
         let priced_event = if eligible(st, platform_version) {
             result.unique_identifiers = st.unique_identifiers();
-            result.priority = priority(st, split.transaction_len());
+            result.priority = priority(st, split);
             let mut errors =
                 self.check_batch(&input, &auth, &mut result, platform, platform_version)?;
             if errors.is_empty() && input.has_split_batch_bundles() {

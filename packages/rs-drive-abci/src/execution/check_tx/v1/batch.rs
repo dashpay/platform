@@ -1,6 +1,5 @@
 //! Mempool admission prices isolated item views against committed state.
 //! Only block execution judges the effects of earlier items.
-use super::priority;
 use crate::execution::validation::state_transition::batch::charge_drive_operations;
 #[cfg(test)]
 use crate::execution::platform_events::state_transition_processing::process_batch::v0::tests::check_tx::OMIT_POOL_READ_COST;
@@ -8,13 +7,8 @@ use crate::error::{execution::ExecutionError, Error};
 use crate::execution::check_tx::v0::{committed_nonce, gas_wanted_without_reservations};
 use crate::execution::check_tx::{CheckTxLevel, CheckTxResult};
 use crate::execution::platform_events::state_transition_processing::process_batch::v0::gates;
-use crate::execution::platform_events::state_transition_processing::process_batch::{
-    eligible, enabled,
-};
+use crate::execution::platform_events::state_transition_processing::process_batch::eligible;
 use crate::execution::types::execution_event::ExecutionEvent;
-use crate::execution::types::state_transition_container::v0::{
-    DecodedStateTransition, SuccessfullyDecodedStateTransition,
-};
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
@@ -50,45 +44,29 @@ impl<C: CoreRPCLike> Platform<C> {
         platform: &PlatformRef<C>,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<CheckTxResult>, Error> {
-        // Generation 0 decodes for itself, so nothing is decoded here while batches are off.
-        if enabled(platform_version) {
-            let raw = [raw_tx];
-            let decoded: Vec<DecodedStateTransition> = self
-                .decode_raw_state_transitions(&raw, platform_version)?
-                .into();
-            if let [DecodedStateTransition::SuccessfullyDecoded(
-                SuccessfullyDecodedStateTransition {
-                    decoded: transition,
-                    ..
-                },
-            )] = decoded.as_slice()
-            {
-                if eligible(transition, platform_version) {
-                    let mut result = CheckTxResult {
-                        item_index: None,
-                        level,
-                        fee_result: None,
-                        gas_wanted: 0,
-                        unique_identifiers: transition.unique_identifiers(),
-                        priority: priority(transition, raw_tx.len()),
-                        state_transition_name: Some(transition.name().to_string()),
-                        state_transition_hash: tracing::enabled!(tracing::Level::TRACE)
-                            .then(|| hash_single(raw_tx)),
-                    };
-                    let errors = self.check_legacy_batch(
-                        transition,
-                        raw_tx,
-                        &mut result,
-                        platform,
-                        platform_version,
-                    )?;
-                    return Ok(ConsensusValidationResult::new_with_data_and_errors(
-                        result, errors,
-                    ));
-                }
+        let (mut result, decoded) = self.decode_for_check_tx(raw_tx, level, platform_version)?;
+        let errors = match decoded {
+            Ok(transition) if eligible(&transition, platform_version) => self.check_legacy_batch(
+                &transition,
+                raw_tx,
+                &mut result,
+                platform,
+                platform_version,
+            )?,
+            Ok(transition) => {
+                return self.check_decoded_tx(
+                    raw_tx,
+                    transition,
+                    result,
+                    platform,
+                    platform_version,
+                )
             }
-        }
-        self.check_tx_v0(raw_tx, level, platform, platform_version)
+            Err(error) => vec![error],
+        };
+        Ok(ConsensusValidationResult::new_with_data_and_errors(
+            result, errors,
+        ))
     }
 
     fn check_legacy_batch(

@@ -205,8 +205,8 @@ mod authorization_split_tests {
             let processing = &methods.state_transition_processing;
             assert!(
                 processing.process_batch.is_none()
-                    || (processing.process_raw_state_transitions >= 1
-                        && methods.engine.check_tx >= 1),
+                    || (processing.process_raw_state_transitions == 1
+                        && methods.engine.check_tx == 1),
                 "protocol version {}",
                 version.protocol_version
             );
