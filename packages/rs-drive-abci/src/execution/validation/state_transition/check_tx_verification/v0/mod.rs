@@ -1230,7 +1230,8 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
 /// (`permission_reservation`: an allowance for each role leaf and total a decision may read,
 /// and the fetch of each other contract a leaf reads), the read of whether the recipient
 /// of each of its transfers is an identity (`transfer_recipient_reservation`), and an allowance
-/// for each repeated unique index the write may probe.
+/// for each repeated unique index the write may probe. From protocol version 12, each create
+/// also reserves one allowance for its by-id read or, for an index-only type, its index probes.
 /// Fee validation holds the payer to all of them; the gas check tx reports leaves out the
 /// bounds (see `CheckTxReservation`).
 ///
@@ -1257,6 +1258,13 @@ pub(in crate::execution) fn reserve_unvalidated_state_work<C>(
             .fee_version
             .document_reference
             .lookup_query_credits_reserved;
+        let existing_document_read_is_billed = platform_version
+            .drive_abci
+            .validation_and_processing
+            .state_transitions
+            .batch_state_transition
+            .fetch_document_with_id
+            != 0;
         for transition in batch.transitions() {
             let BatchedTransitionAction::DocumentAction(document) = transition else {
                 continue;
@@ -1277,8 +1285,16 @@ pub(in crate::execution) fn reserve_unvalidated_state_work<C>(
                         .billed
                         .extend(transfer_recipient_reservation(platform_version)?);
                 }
-                DocumentTransitionAction::CreateAction(_)
-                | DocumentTransitionAction::ReplaceAction(_)
+                DocumentTransitionAction::CreateAction(_) => {
+                    if existing_document_read_is_billed {
+                        reserved
+                            .bounds
+                            .push(ValidationOperation::PrecalculatedOperation(
+                                FeeResult::new_from_processing_fee(allowance),
+                            ));
+                    }
+                }
+                DocumentTransitionAction::ReplaceAction(_)
                 | DocumentTransitionAction::PurchaseAction(_)
                 | DocumentTransitionAction::UpdatePriceAction(_) => {}
             }
