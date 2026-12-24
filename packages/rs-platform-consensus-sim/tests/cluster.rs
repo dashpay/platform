@@ -18,6 +18,7 @@ fn settings(seed: u64) -> Settings {
         lost_logs: false,
         partitions: true,
         quiet: false,
+        interval: 0,
         real_signatures: false,
         seconds: 40,
         initial_height: if seed.is_multiple_of(2) { 1 } else { 100 },

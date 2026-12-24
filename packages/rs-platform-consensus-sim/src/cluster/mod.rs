@@ -58,6 +58,8 @@ pub struct Settings {
     /// Whether transactions are rare and blocks wait for them, so that silent proposers are
     /// skipped.
     pub quiet: bool,
+    /// How many milliseconds a block without transactions waits.
+    pub interval: i64,
     /// Whether to use real signatures.
     pub real_signatures: bool,
     /// The height of the first block.
@@ -452,6 +454,8 @@ impl Cluster {
                 self.schedule(pause * MILLISECOND, Event::Gossip);
                 self.gossip()
             }
+            // They would make blocks come before the interval is over.
+            Event::Transaction if self.latency.is_some() && self.settings.interval > 0 => Ok(()),
             Event::Transaction => self.add_transaction(),
             Event::Restart(index) => {
                 if self.members[index].node.is_none() {
@@ -511,7 +515,7 @@ impl Cluster {
         let parts = Parts {
             config: Config {
                 create_empty_blocks: !settings.quiet,
-                create_empty_blocks_interval: 0,
+                create_empty_blocks_interval: settings.interval * MILLISECOND,
                 proposed_app_version: 7,
             },
             genesis: self.genesis.clone(),

@@ -1,5 +1,5 @@
 //! Measures, in simulated time, how fast the engine's own code decides blocks between nodes at given
-//! places: `pace GEO_JSON NODES HEIGHTS SEED`. Nothing takes processor time in it.
+//! places: `pace GEO_JSON NODES HEIGHTS SEED [INTERVAL]`. Nothing takes processor time in it.
 use platform_consensus_sim::cluster::{Cluster, Settings};
 use serde_json::Value;
 
@@ -56,6 +56,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         lost_logs: false,
         partitions: false,
         quiet: false,
+        interval: arguments
+            .get(4)
+            .map_or(Ok(0), |interval| interval.parse())?,
         real_signatures: false,
         initial_height: 1,
         seconds: 0,

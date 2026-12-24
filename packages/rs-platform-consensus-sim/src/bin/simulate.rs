@@ -48,6 +48,7 @@ fn settings(arguments: &Arguments, seed: u64) -> Settings {
         lost_logs: byzantine == 0 && validators > 1 && seed % 3 != 2,
         partitions: !seed.is_multiple_of(3),
         quiet: seed.is_multiple_of(3),
+        interval: 0,
         real_signatures: arguments.real_signatures,
         seconds: arguments.seconds,
         initial_height: if seed % 5 == 1 || seed.is_multiple_of(7) {
