@@ -337,7 +337,7 @@ impl TryFromPlatformVersioned<PlatformStateForSaving> for PlatformState {
             PlatformStateForSaving::V0(retired) => match retired {},
             PlatformStateForSaving::V1(v1) => {
                 match platform_version.drive_abci.structs.platform_state_structure {
-                    0 => Ok(PlatformState::from(v1)),
+                    0 => PlatformState::try_from(v1),
                     version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                         method:
                             "PlatformState::try_from_platform_versioned(PlatformStateForSavingV1)"
@@ -411,6 +411,29 @@ mod tests {
                 )),
                 "079e5cb38c07a9e1818a4a71a40fe8936e7c93bf2fec39c7d346afa215b76679"
             );
+        }
+
+        #[test]
+        fn should_reject_a_saved_state_with_an_unknown_fee_version() {
+            let bytes = hex::decode(PLATFORM_STATE_V8_DEVNET_SUPPORTED.deref()).unwrap();
+            let state = PlatformState::versioned_deserialize_trusted(&bytes, &PLATFORM_V9).unwrap();
+
+            let mut v1 = PlatformStateForSavingV1::try_from(&state).unwrap();
+            v1.previous_fee_versions.insert(7, 1);
+            assert!(PlatformState::try_from(v1.clone()).is_ok());
+            v1.previous_fee_versions.insert(7, u32::MAX);
+            let error = PlatformState::try_from(v1).expect_err("expected an error");
+            assert!(error.to_string().contains("no fee version"), "{error}");
+
+            let mut v2 = PlatformStateForSavingV2::from(&state);
+            v2.validator_set_quorum_hashes.clear();
+            v2.previous_fee_versions.insert(7, 1);
+            assert!(v2.clone().into_platform_state(vec![], vec![]).is_ok());
+            v2.previous_fee_versions.insert(7, u32::MAX);
+            let error = v2
+                .into_platform_state(vec![], vec![])
+                .expect_err("expected an error");
+            assert!(error.to_string().contains("no fee version"), "{error}");
         }
 
         #[test]

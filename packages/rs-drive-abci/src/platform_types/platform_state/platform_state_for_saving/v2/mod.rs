@@ -234,13 +234,9 @@ impl PlatformStateForSavingV2 {
                 .previous_fee_versions
                 .into_iter()
                 .map(|(epoch_index, fee_version_number)| {
-                    (
-                        epoch_index,
-                        FeeVersion::get(fee_version_number)
-                            .expect("expected fee version number to exist"),
-                    )
+                    Ok((epoch_index, FeeVersion::get(fee_version_number)?))
                 })
-                .collect(),
+                .collect::<Result<_, Error>>()?,
             // The record was written under structure 1, so its entries are on
             // disk and match it: nothing is pending. The flag only drives the
             // structure 0 store, which starts from a full write after a restart.

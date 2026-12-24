@@ -127,10 +127,13 @@ where
                     index = (index + 1) % count;
                     // We can't just take the next item because it might no longer be in the state
                     while index != start_index {
+                        // Every step wraps the index before the count, so this never fails
                         let (quorum_hash, _) = platform_state
                             .validator_sets()
                             .get_index(index)
-                            .expect("expected next validator set");
+                            .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                                "rotation: the next validator set index must be in range",
+                            )))?;
 
                         // We still have it in the state
                         if let Some(new_validator_set) = block_execution_context

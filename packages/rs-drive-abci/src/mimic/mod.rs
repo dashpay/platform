@@ -528,16 +528,16 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
                     r#type,
                     extension,
                     sign_request_id,
-                } = tx_to_extend_vote_extension(tx);
+                } = tx_to_extend_vote_extension(tx)?;
 
-                VoteExtension {
+                Ok(VoteExtension {
                     r#type,
                     extension,
                     sign_request_id,
                     signature: vec![0; 96], //todo: signature
-                }
+                })
             })
-            .collect();
+            .collect::<Result<_, Error>>()?;
 
         let withdrawal_transactions = block_execution_context
             .unsigned_withdrawal_transactions

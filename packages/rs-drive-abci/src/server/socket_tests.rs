@@ -1,14 +1,17 @@
 use super::consensus_server_builder;
+use crate::abci::app::{ConsensusAbciApplication, FullAbciApplication};
 use crate::abci::config::AbciConfig;
+use crate::test::helpers::setup::TestPlatformBuilder;
 use prost::{encode_length_delimiter, Message};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 use tenderdash_abci::proto::abci::{
-    request, response, Request, RequestPrepareProposal, RequestProcessProposal, Response,
-    ResponseException, ResponsePrepareProposal, ResponseProcessProposal, TxRecord,
+    request, response, Request, RequestInfo, RequestPrepareProposal, RequestProcessProposal,
+    Response, ResponseException, ResponsePrepareProposal, ResponseProcessProposal, TxRecord,
 };
-use tenderdash_abci::{Application, Error};
+use tenderdash_abci::proto::ABCI_VERSION;
+use tenderdash_abci::{Application, CancellationToken, Error};
 
 // Exercise framing independently of execution. The combined block and sidecar
 // limit is 99 MiB. The messages also carry protobuf tags and lengths.
@@ -112,4 +115,78 @@ fn should_carry_limit_proposals_over_the_consensus_socket_and_close_on_oversize(
         Err(error) => panic!("unexpected consensus socket error: {error}"),
     }
     client.join().unwrap();
+}
+
+/// Serves `app` on a socket, sends it `requests` and then `info` on one connection, and returns
+/// the responses to `requests`.
+fn responses_before_info<A: Application>(
+    app: A,
+    requests: Vec<request::Value>,
+) -> Vec<response::Value> {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let path = dir.path().join("abci.sock");
+    let config = AbciConfig {
+        consensus_bind_address: format!("unix://{}", path.display()),
+        ..Default::default()
+    };
+    let cancel = CancellationToken::new();
+    let server = consensus_server_builder(app, &config)
+        .with_cancel_token(cancel.clone())
+        .build()
+        .unwrap();
+    let client = std::thread::spawn(move || {
+        let mut stream = UnixStream::connect(path).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        let responses = requests
+            .into_iter()
+            .map(|request| exchange(&mut stream, request))
+            .collect();
+        let info = exchange(
+            &mut stream,
+            request::Value::Info(RequestInfo {
+                abci_version: ABCI_VERSION.to_string(),
+                ..Default::default()
+            }),
+        );
+        assert!(matches!(info, response::Value::Info(_)), "{info:?}");
+        responses
+    });
+    server.next_client().unwrap();
+    assert!(!cancel.is_cancelled());
+    client.join().unwrap()
+}
+
+#[test]
+fn should_answer_unsupported_methods_with_an_error_code() {
+    let platform = TestPlatformBuilder::new()
+        .with_latest_protocol_version()
+        .build_with_mock_rpc();
+    // `HandlerErrorCode::Unimplemented`
+    let unimplemented = 12;
+
+    let responses = responses_before_info(
+        ConsensusAbciApplication::new(&platform.platform),
+        vec![
+            request::Value::Query(Default::default()),
+            request::Value::CheckTx(Default::default()),
+        ],
+    );
+    let [response::Value::Query(query), response::Value::CheckTx(check_tx)] = &responses[..] else {
+        panic!("expected a query and a check tx response, got {responses:?}")
+    };
+    assert_eq!(query.code, unimplemented);
+    assert!(query.log.contains("not supported"), "{}", query.log);
+    assert_eq!(check_tx.code, unimplemented);
+
+    let responses = responses_before_info(
+        FullAbciApplication::new(&platform.platform),
+        vec![request::Value::Query(Default::default())],
+    );
+    let [response::Value::Query(query)] = &responses[..] else {
+        panic!("expected a query response, got {responses:?}")
+    };
+    assert_eq!(query.code, unimplemented);
+    assert!(query.log.contains("not supported"), "{}", query.log);
 }

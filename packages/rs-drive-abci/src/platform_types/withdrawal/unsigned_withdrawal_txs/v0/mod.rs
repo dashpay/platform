@@ -1,6 +1,8 @@
 //! Withdrawal transactions definitions and processing
 
-use dpp::dashcore::consensus::{serialize, Encodable};
+use crate::error::execution::ExecutionError;
+use crate::error::Error;
+use dpp::dashcore::consensus::serialize;
 use dpp::dashcore::hashes::sha256d;
 use dpp::dashcore::transaction::special_transaction::TransactionPayload::AssetUnlockPayloadType;
 use dpp::dashcore::{Transaction, VarInt};
@@ -52,12 +54,13 @@ impl UnsignedWithdrawalTxs {
     /// Verifies that the collection of unsigned withdrawal transactions matches the given votes extensions
     /// created based on these transactions.
     /// Returns a mapping from transactions to their corresponding vote extensions if they match, or `None` if they don't.
+    /// Fails when one of these transactions is not an asset unlock, which no vote extension can be built for.
     pub fn verify_and_match_with_vote_extensions<'a>(
         &'a self,
         other: &'a [VoteExtension],
-    ) -> Option<BTreeMap<&'a Transaction, &'a VoteExtension>> {
+    ) -> Result<Option<BTreeMap<&'a Transaction, &'a VoteExtension>>, Error> {
         if self.0.len() != other.len() {
-            return None;
+            return Ok(None);
         }
 
         // Build a map from sign_request_id to VoteExtension
@@ -65,14 +68,14 @@ impl UnsignedWithdrawalTxs {
         for vote_extension in other {
             // Ensure that each signature is 96 bytes (size of a bls sig)
             if vote_extension.signature.len() != 96 {
-                return None;
+                return Ok(None);
             }
             // Ensure sign_request_id is Some
             if let Some(sign_request_id) = &vote_extension.sign_request_id {
                 vote_extension_map.insert(sign_request_id.clone(), vote_extension);
             } else {
                 // If sign_request_id is None, we cannot match, return None
-                return None;
+                return Ok(None);
             }
         }
 
@@ -80,12 +83,12 @@ impl UnsignedWithdrawalTxs {
 
         // For each transaction, check if a matching vote extension exists
         for tx in &self.0 {
-            let extend_vote_extension = tx_to_extend_vote_extension(tx);
+            let extend_vote_extension = tx_to_extend_vote_extension(tx)?;
             let sign_request_id = match &extend_vote_extension.sign_request_id {
                 Some(id) => id,
                 None => {
                     // If sign_request_id is None, we cannot match, return None
-                    return None;
+                    return Ok(None);
                 }
             };
 
@@ -94,7 +97,7 @@ impl UnsignedWithdrawalTxs {
                     if vote_extension.r#type != extend_vote_extension.r#type
                         || vote_extension.extension != extend_vote_extension.extension
                     {
-                        return None;
+                        return Ok(None);
                     } else {
                         // All good, insert into map
                         tx_to_vote_extension_map.insert(tx, *vote_extension);
@@ -102,12 +105,12 @@ impl UnsignedWithdrawalTxs {
                 }
                 None => {
                     // No matching vote extension found
-                    return None;
+                    return Ok(None);
                 }
             }
         }
 
-        Some(tx_to_vote_extension_map)
+        Ok(Some(tx_to_vote_extension_map))
     }
 }
 
@@ -131,65 +134,46 @@ impl Display for UnsignedWithdrawalTxs {
     }
 }
 
-impl PartialEq<[ExtendVoteExtension]> for UnsignedWithdrawalTxs {
-    fn eq(&self, other: &[ExtendVoteExtension]) -> bool {
-        if self.0.len() != other.len() {
-            return false;
-        };
+impl TryFrom<&UnsignedWithdrawalTxs> for Vec<ExtendVoteExtension> {
+    type Error = Error;
 
-        !self
-            .0
-            .iter()
-            .zip(other.iter())
-            .any(|(tx, other_vote_extension)| {
-                let self_vote_extension = tx_to_extend_vote_extension(tx);
-
-                &self_vote_extension != other_vote_extension
-            })
+    fn try_from(value: &UnsignedWithdrawalTxs) -> Result<Self, Self::Error> {
+        value.0.iter().map(tx_to_extend_vote_extension).collect()
     }
 }
 
-impl From<&UnsignedWithdrawalTxs> for Vec<ExtendVoteExtension> {
-    fn from(value: &UnsignedWithdrawalTxs) -> Self {
-        value
-            .0
-            .iter()
-            .map(tx_to_extend_vote_extension)
-            .collect::<Vec<_>>()
-    }
-}
-
-pub(crate) fn tx_to_extend_vote_extension(tx: &Transaction) -> ExtendVoteExtension {
-    let request_id = make_extend_vote_request_id(tx);
+pub(crate) fn tx_to_extend_vote_extension(tx: &Transaction) -> Result<ExtendVoteExtension, Error> {
+    let request_id = make_extend_vote_request_id(tx)?;
     // `tx` must be unsigned. Core verifies `quorumSig` against the hash of the full serialization
     // with only `quorumSig` zeroed, so the message covers `requestedHeight` and `quorumHash`. For
     // a version 1 asset unlock this hash is the txid; the txid of a version 2 asset unlock leaves
     // those fields out, so it is not the signed message.
     let extension = sha256d::Hash::hash(&serialize(tx)).to_byte_array().to_vec();
 
-    ExtendVoteExtension {
+    Ok(ExtendVoteExtension {
         r#type: VoteExtensionType::ThresholdRecoverRaw as i32,
         extension,
         sign_request_id: Some(request_id),
-    }
+    })
 }
 
-pub(crate) fn make_extend_vote_request_id(asset_unlock_tx: &Transaction) -> Vec<u8> {
+pub(crate) fn make_extend_vote_request_id(asset_unlock_tx: &Transaction) -> Result<Vec<u8>, Error> {
     let Some(AssetUnlockPayloadType(ref payload)) = asset_unlock_tx.special_transaction_payload
     else {
-        panic!("expected to get AssetUnlockPayloadType");
+        return Err(Error::Execution(ExecutionError::CorruptedCachedState(
+            "withdrawal transaction payload must be AssetUnlockPayloadType".to_string(),
+        )));
     };
 
-    let mut request_id = vec![];
     const ASSET_UNLOCK_REQUEST_ID_PREFIX: &str = "plwdtx";
     let prefix_len = VarInt(ASSET_UNLOCK_REQUEST_ID_PREFIX.len() as u64);
     let index = payload.base.index.to_le_bytes();
 
-    prefix_len.consensus_encode(&mut request_id).unwrap();
+    let mut request_id = serialize(&prefix_len);
     request_id.extend_from_slice(ASSET_UNLOCK_REQUEST_ID_PREFIX.as_bytes());
     request_id.extend_from_slice(&index);
 
-    request_id
+    Ok(request_id)
 }
 
 #[cfg(test)]
@@ -233,6 +217,13 @@ mod tests {
         }
     }
 
+    /// The message a validator signs for `transaction`.
+    fn signed_message(transaction: &Transaction) -> Vec<u8> {
+        tx_to_extend_vote_extension(transaction)
+            .expect("expected an asset unlock transaction")
+            .extension
+    }
+
     /// Parses a hash displayed in reversed byte order, as Core prints it, into raw bytes.
     fn displayed_hash_bytes(displayed: &str) -> Vec<u8> {
         sha256d::Hash::from_str(displayed)
@@ -252,17 +243,14 @@ mod tests {
         // With the signing info zeroed the message and the txid coincide, which pins the
         // serialization and byte order of the message to Core's.
         let zeroed_signing_info = unsigned_version_2_asset_unlock(101, 0, [0; 32]);
-        assert_eq!(
-            tx_to_extend_vote_extension(&zeroed_signing_info).extension,
-            dip_0027_txid
-        );
+        assert_eq!(signed_message(&zeroed_signing_info), dip_0027_txid);
 
         // The worked example is requested at height 500 by quorum hash one. Core's message
         // covers both, so it is the hash of the serialization that includes them, not the txid.
         let mut quorum_hash_one = [0; 32];
         quorum_hash_one[0] = 1;
         let worked_example = unsigned_version_2_asset_unlock(101, 500, quorum_hash_one);
-        let extension = tx_to_extend_vote_extension(&worked_example).extension;
+        let extension = signed_message(&worked_example);
 
         assert_ne!(extension, dip_0027_txid);
         assert_eq!(
@@ -282,16 +270,53 @@ mod tests {
         let re_signed_at_new_height = unsigned_version_2_asset_unlock(101, 700, [1; 32]);
         let re_signed_by_new_quorum = unsigned_version_2_asset_unlock(101, 500, [2; 32]);
 
-        let first_extension = tx_to_extend_vote_extension(&first_instance).extension;
+        let first_extension = signed_message(&first_instance);
 
-        assert_ne!(
-            tx_to_extend_vote_extension(&re_signed_at_new_height).extension,
-            first_extension
+        assert_ne!(signed_message(&re_signed_at_new_height), first_extension);
+        assert_ne!(signed_message(&re_signed_by_new_quorum), first_extension);
+    }
+
+    #[test]
+    fn should_keep_the_request_id_of_an_asset_unlock() {
+        let transaction = unsigned_version_2_asset_unlock(101, 500, [1; 32]);
+
+        // The compact size of the prefix, the prefix, and the index in little endian.
+        let mut expected = vec![6];
+        expected.extend_from_slice(b"plwdtx");
+        expected.extend_from_slice(&101u64.to_le_bytes());
+
+        assert_eq!(
+            make_extend_vote_request_id(&transaction).expect("expected a request id"),
+            expected
         );
-        assert_ne!(
-            tx_to_extend_vote_extension(&re_signed_by_new_quorum).extension,
-            first_extension
-        );
+    }
+
+    #[test]
+    fn should_return_an_error_for_a_transaction_that_is_not_an_asset_unlock() {
+        fn assert_corrupted<T: std::fmt::Debug>(result: Result<T, Error>) {
+            assert!(
+                matches!(
+                    result,
+                    Err(Error::Execution(ExecutionError::CorruptedCachedState(_)))
+                ),
+                "{result:?}"
+            );
+        }
+
+        let mut transaction = unsigned_version_2_asset_unlock(101, 500, [1; 32]);
+        transaction.special_transaction_payload = None;
+        let transactions = UnsignedWithdrawalTxs::from_vec(vec![transaction]);
+
+        // What `process_proposal` keeps for the vote extensions of an accepted block.
+        assert_corrupted(Vec::<ExtendVoteExtension>::try_from(&transactions));
+
+        // What `finalize_block` compares the commit with.
+        let vote_extensions = [VoteExtension {
+            signature: vec![0; 96],
+            sign_request_id: Some(vec![]),
+            ..Default::default()
+        }];
+        assert_corrupted(transactions.verify_and_match_with_vote_extensions(&vote_extensions));
     }
 
     #[test]
@@ -302,7 +327,7 @@ mod tests {
 
         for transaction in transactions.iter() {
             assert_eq!(
-                tx_to_extend_vote_extension(transaction).extension,
+                signed_message(transaction),
                 transaction.txid().to_byte_array().to_vec()
             );
         }

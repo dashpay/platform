@@ -138,10 +138,7 @@ impl BlockStateInfoV0Methods for BlockStateInfoV0 {
             ))
         })?;
         // the order is important here, don't verify commit hash before height and round
-        Ok(self.height == height
-            && self.round == round
-            && self.block_hash.is_some()
-            && self.block_hash.unwrap() == received_hash)
+        Ok(self.height == height && self.round == round && self.block_hash == Some(received_hash))
     }
 
     /// Does this match a height and round?
@@ -180,8 +177,7 @@ impl BlockStateInfoV0Methods for BlockStateInfoV0 {
             && self.round == round
             && self.core_chain_locked_height == core_block_height
             && self.proposer_pro_tx_hash == proposer_pro_tx_hash
-            && self.block_hash.is_some()
-            && self.block_hash.unwrap() == received_hash
+            && self.block_hash == Some(received_hash)
             && self.app_hash.is_some()
             && self.app_hash.unwrap_or_default() == received_app_hash)
     }

@@ -182,7 +182,7 @@ fn store_transaction_failures(
     // Get the current timestamp
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .expect("expected system time to be after unix epoch time")
+        .map_err(std::io::Error::other)?
         .as_secs();
 
     for (tx_id, transaction) in failures {
