@@ -50,7 +50,16 @@ export default function generateEnvsFactory(configFile, homeDir, getConfigProfil
       'dynamic-compose.yml',
     );
 
-    const dockerComposeFiles = ['docker-compose.yml', dynamicComposePath];
+    const isEmbedded = isEmbeddedConsensus(config);
+
+    const dockerComposeFiles = ['docker-compose.yml'];
+
+    if (isEmbedded && config.get('platform.enable')) {
+      dockerComposeFiles.push('docker-compose.embedded_consensus.yml');
+    }
+
+    // After the engine's file, as it can have another command for the engine
+    dockerComposeFiles.push(dynamicComposePath);
 
     const profiles = getConfigProfiles(config);
 
@@ -58,13 +67,7 @@ export default function generateEnvsFactory(configFile, homeDir, getConfigProfil
       dockerComposeFiles.push('docker-compose.build.dashmate_helper.yml');
     }
 
-    const isEmbedded = isEmbeddedConsensus(config);
-
     if (config.get('platform.enable')) {
-      if (isEmbedded) {
-        dockerComposeFiles.push('docker-compose.embedded_consensus.yml');
-      }
-
       if (config.get('platform.drive.abci.docker.build.enabled')) {
         dockerComposeFiles.push(
           isEmbedded
@@ -185,7 +188,9 @@ export default function generateEnvsFactory(configFile, homeDir, getConfigProfil
     if (isEmbedded) {
       envs.PLATFORM_DRIVE_TENDERDASH_COMPOSE_PROFILE = 'platform-tenderdash';
       envs.PLATFORM_DAPI_RS_DAPI_DEPENDS_ON = 'drive_abci';
-      envs.PLATFORM_DRIVE_ABCI_DOCKER_IMAGE = getEmbeddedConsensusImage(config);
+      if (!pins.drive_abci) {
+        envs.PLATFORM_DRIVE_ABCI_DOCKER_IMAGE = getEmbeddedConsensusImage(config);
+      }
 
       const configuredTarget = config.get('platform.drive.abci.docker.build.target');
       envs.PLATFORM_DRIVE_EMBEDDED_DOCKER_BUILD_TARGET = !configuredTarget || configuredTarget === 'drive-abci'

@@ -189,6 +189,7 @@ impl TransactionGate {
                 max: self.mempool.settings().max_transaction,
                 actual: offered.transaction.len() + offered.witness.len(),
             }),
+            Admission::NoRoom(error) => Err(error.into()),
             Admission::BadWitness(error) => Err(error.into()),
         }
     }

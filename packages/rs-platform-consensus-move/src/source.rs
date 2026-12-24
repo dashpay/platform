@@ -232,7 +232,7 @@ impl Tenderdash {
                 .map_or(0, |version| version.app),
             last_validators,
             validators,
-            params: ConsensusParams::from_proto(&params).map_err(at(height))?,
+            params: ConsensusParams::from_stored(&params).map_err(at(height))?,
             last_app_hash: stored.app_hash,
             last_results_hash: stored.last_results_hash,
         };
@@ -523,7 +523,7 @@ fn has_params(info: &ParamsInfo) -> bool {
 
 fn read_params(height: i64, encoded: Vec<u8>) -> Result<Params, MoveError> {
     let params = decode(height, "parameters", &encoded)?;
-    let params = ConsensusParams::from_proto(&params).map_err(at(height))?;
+    let params = ConsensusParams::from_stored(&params).map_err(at(height))?;
     Ok((Arc::new(encoded), Arc::new(params)))
 }
 

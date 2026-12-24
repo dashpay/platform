@@ -59,6 +59,21 @@ export function buildExportScript() {
 }
 
 /**
+ * Shell script that adds the embedded engine's blocks to Tenderdash's index of transactions. The
+ * export notes where they begin, and the note stays until they are all in.
+ *
+ * @return {string}
+ */
+export function buildReindexScript() {
+  return [
+    'from=/tenderdash/data/reindex-from',
+    '[ -f "$from" ] || exit 0',
+    'tenderdash reindex-event --home /tenderdash --start-height "$(cat "$from")"',
+    'rm "$from"',
+  ].join('\n');
+}
+
+/**
  * @param {Docker} docker
  * @param {generateEnvs} generateEnvs
  * @param {HomeDir} homeDir
@@ -87,12 +102,13 @@ export default function syncConsensusEngineDataTaskFactory(docker, generateEnvs,
    * @param {string} image
    * @param {string} script
    * @param {string[]} binds
+   * @param {string} [user] - the image's own when empty
    * @return {Promise<void>}
    */
-  async function runOneShotMigration(image, script, binds) {
+  async function runOneShotMigration(image, script, binds, user = '0:0') {
     const container = await docker.createContainer({
       Image: image,
-      User: '0:0',
+      User: user,
       Tty: true,
       Entrypoint: ['/bin/sh', '-ec'],
       Cmd: [script],
@@ -131,7 +147,7 @@ export default function syncConsensusEngineDataTaskFactory(docker, generateEnvs,
           ? 'Share Tenderdash data with the embedded consensus engine'
           : 'Export embedded consensus data back to Tenderdash',
         enabled: () => isSyncNeeded(config),
-        task: async () => {
+        task: async (ctx, task) => {
           const hostMarkerPath = getHostEmbeddedMarkerPath(homeDir, config);
           const image = embedded || !fs.existsSync(hostMarkerPath)
             ? getEmbeddedConsensusImage(config)
@@ -156,15 +172,30 @@ export default function syncConsensusEngineDataTaskFactory(docker, generateEnvs,
             volumeExists = false;
           }
 
+          const binds = [
+            `${volumeName}:/tenderdash`,
+            `${homeDir.joinPath(config.getName(), 'platform', 'drive', 'tenderdash')}:/tenderdash/config:ro`,
+          ];
+
           if (volumeExists) {
             await runOneShotMigration(
               image,
               embedded ? buildShareScript() : buildExportScript(),
-              [
-                `${volumeName}:/tenderdash`,
-                `${homeDir.joinPath(config.getName(), 'platform', 'drive', 'tenderdash')}:/tenderdash/config:ro`,
-              ],
+              binds,
             );
+          }
+
+          if (volumeExists && !embedded) {
+            try {
+              await runOneShotMigration(envs.PLATFORM_DRIVE_TENDERDASH_DOCKER_IMAGE, buildReindexScript(), binds, '');
+            } catch (e) {
+              // Tenderdash can run without it. The marker stays, so that the next start tries again.
+              // eslint-disable-next-line no-param-reassign
+              task.title = `${task.title}, without older transactions in its index`;
+              process.stderr.write(`Tenderdash's index lacks transactions of the embedded engine. The next start tries again to add them: ${e.message}\n`);
+
+              return;
+            }
           }
 
           if (!embedded) {

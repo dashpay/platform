@@ -121,6 +121,9 @@ impl From<SubmitError> for RpcError {
                 Self::new(-32002, "Mempool is full", error)
             }
             SubmitError::Dropped(Dropped::BadWitness(error)) => error.into(),
+            SubmitError::Dropped(Dropped::TooBig { .. } | Dropped::TooMuchGas { .. }) => {
+                Self::internal(error)
+            }
             SubmitError::TooLarge { .. } => Self::new(-32001, "Tx too large", error),
             SubmitError::BadWitness(error) => error.into(),
             SubmitError::Busy => Self::new(-32004, "Too many requests", error),

@@ -392,7 +392,10 @@ fn take_signatures(
         ))
     })?;
     let old = store.load()?;
-    let old = old.filter(|old| old.chain_id == node.chain_id && Some(old.pro_tx_hash) == me);
+    // Nothing says that the record is of another validator while Dash Core does not know this one.
+    let is_ours =
+        |old: &Record| old.chain_id == node.chain_id && me.is_none_or(|me| me == old.pro_tx_hash);
+    let old = old.filter(is_ours);
     let me = me.ok_or_else(|| "the masternode is not registered yet".to_string());
     let found = me.and_then(|me| match (last < engine, state) {
         // Tenderdash is behind the engine, whose own record is the newest.

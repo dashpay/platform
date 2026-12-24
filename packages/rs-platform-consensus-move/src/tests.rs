@@ -868,13 +868,26 @@ fn should_stay_stopped_while_another_process_may_vote() {
     assert!(record.position.height > 1);
     assert_eq!(record.stopped, stopped.stopped);
 
-    // Also when nobody can tell any more what was signed.
+    // Also when nobody can tell any more what was signed, or who this validator is.
     home.export().expect_err("it may still vote");
     fs::remove_file(home.places.engine.join("owner.json")).expect("it goes");
     fs::remove_dir_all(home.places.blocks()).expect("it goes");
     fs::remove_file(&home.places.wal).expect("it goes");
-    let signing = signing(home.import().expect("it is imported"));
-    assert!(matches!(signing, Signing::Stopped(_)), "{signing:?}");
+    let nobody = || Ok(None);
+    let unknown = Node {
+        voter: Some(&nobody),
+        ..home.full()
+    };
+    let imported = import(&unknown, true).expect("it is imported");
+    assert!(matches!(signing(imported), Signing::Stopped(_)));
+    fs::remove_file(home.places.engine.join("owner.json")).expect("it goes");
+    fs::remove_dir_all(home.places.blocks()).expect("it goes");
+    let imported = home.import().expect("it is imported");
+    assert!(matches!(signing(imported), Signing::Stopped(_)));
+    assert_eq!(home.record().expect("a record").stopped, stopped.stopped);
+
+    // And after the node was no validator for a while.
+    export(&home.full()).expect("it signs nothing");
     assert_eq!(home.record().expect("a record").stopped, stopped.stopped);
 }
 

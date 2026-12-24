@@ -49,7 +49,7 @@ describe('embedded consensus engine configuration and compose wiring', () => {
     getTestnetConfig = getTestnetConfigFactory(homeDir, getBaseConfig);
     getMainnetConfig = getMainnetConfigFactory(homeDir, getBaseConfig);
 
-    const configFile = new ConfigFile([getBaseConfig()], '5.2.0-dev.6', 'abcdef12', 'base', null);
+    const configFile = new ConfigFile([getBaseConfig()], '5.2.0-dev.9', 'abcdef12', 'base', null);
     getConfigProfiles = getConfigProfilesFactory();
     generateEnvs = generateEnvsFactory(configFile, homeDir, getConfigProfiles);
     getServiceList = getServiceListFactory(generateEnvs, getConfigProfiles);
@@ -175,6 +175,35 @@ describe('embedded consensus engine configuration and compose wiring', () => {
     expect(overlay.services.drive_abci.command).to.deep.equal(['node', '--home', '/tenderdash', '--import']);
   });
 
+  it('should let the engine of a new network start its chain', () => {
+    const config = getLocalConfig();
+    config.set('platform.drive.tenderdash.engine', CONSENSUS_ENGINE_EMBEDDED);
+    config.set('platform.drive.tenderdash.mode', 'validator');
+
+    // Compose takes a service's command from the last file that has one
+    const command = generateEnvs(config).COMPOSE_FILE.split(':')
+      .map((file) => (file.endsWith('dynamic-compose.yml')
+        ? renderServiceTemplates(config)['dynamic-compose.yml']
+        : fs.readFileSync(path.join(PACKAGE_ROOT_DIR, file), 'utf8')))
+      .map((text) => yaml.load(text).services?.drive_abci?.command)
+      .filter(Boolean)
+      .at(-1);
+
+    expect(command).to.include('--new-chain');
+  });
+
+  it('should take the image that was prepared for the engine', () => {
+    const config = getLocalConfig();
+    config.set('platform.drive.tenderdash.engine', CONSENSUS_ENGINE_EMBEDDED);
+
+    const drive = getServiceList(config).find(({ name }) => name === 'drive_abci');
+    expect(drive.isBuiltLocally).to.be.true();
+    expect(drive.localBuildImage).to.equal(EMBEDDED_CONSENSUS_DOCKER_IMAGE);
+
+    const envs = generateEnvs(config, { drive_abci: { displayRef: 'example.com/drive@sha256:1' } });
+    expect(envs.PLATFORM_DRIVE_ABCI_DOCKER_IMAGE).to.equal('example.com/drive@sha256:1');
+  });
+
   it('should emit --new-chain in dynamic-compose.yml only for embedded local and devnet validators', () => {
     for (const network of [NETWORK_LOCAL, NETWORK_DEVNET]) {
       const validator = getLocalConfig();
@@ -256,7 +285,7 @@ describe('embedded consensus engine configuration and compose wiring', () => {
     expect(embeddedResolved.services.drive_abci.image).to.equal(EMBEDDED_CONSENSUS_DOCKER_IMAGE);
   });
 
-  it('should migrate 5.2.0-dev.5 configs to default engine tenderdash while preserving embedded', () => {
+  it('should migrate 5.2.0-dev.8 configs to default engine tenderdash while preserving embedded', () => {
     const defaults = new Map([
       ['base', getBaseConfig()],
       ['local', getLocalConfig()],
@@ -273,9 +302,9 @@ describe('embedded consensus engine configuration and compose wiring', () => {
     delete configs.mainnet.platform.drive.tenderdash.engine;
     configs.local.platform.drive.tenderdash.engine = CONSENSUS_ENGINE_EMBEDDED;
 
-    const migrated = migrateConfigFile({ configs }, '5.2.0-dev.5', '5.2.0-dev.6');
+    const migrated = migrateConfigFile({ configs }, '5.2.0-dev.8', '5.2.0-dev.9');
 
-    expect(migrated.configFormatVersion).to.equal('5.2.0-dev.6');
+    expect(migrated.configFormatVersion).to.equal('5.2.0-dev.9');
     expect(migrated.configs.testnet.platform.drive.tenderdash.engine)
       .to.equal(CONSENSUS_ENGINE_TENDERDASH);
     expect(migrated.configs.mainnet.platform.drive.tenderdash.engine)

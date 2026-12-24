@@ -66,6 +66,8 @@ pub enum Admission {
     Refused(Box<ResponseCheckTx>),
     /// It is too large.
     TooLarge,
+    /// No block has room for it.
+    NoRoom(Dropped),
     /// No block may hold it with its witness, or without the one it needs.
     BadWitness(WitnessError),
 }
@@ -161,6 +163,64 @@ pub enum Dropped {
     /// The chain's rules for witnesses changed meanwhile.
     #[error(transparent)]
     BadWitness(WitnessError),
+    /// It takes more than all transactions of a block may.
+    #[error("tx size is too big: {size}, max: {max}")]
+    TooBig {
+        /// The size it takes in a block.
+        size: i64,
+        /// The limit.
+        max: i64,
+    },
+    /// It wants more gas than a block has, or less than none.
+    #[error("gas wanted {wanted} is negative or greater than max gas {max}")]
+    TooMuchGas {
+        /// What it wants.
+        wanted: i64,
+        /// The limit.
+        max: i64,
+    },
+}
+
+/// What one block has room for. Something larger would keep all that is less important waiting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Room {
+    bytes: i64,
+    /// Without a limit when negative.
+    gas: i64,
+}
+
+impl Default for Room {
+    fn default() -> Self {
+        Self {
+            bytes: i64::MAX,
+            gas: -1,
+        }
+    }
+}
+
+impl Room {
+    fn of(params: &ConsensusParams) -> Self {
+        Self {
+            bytes: params.room_for_transactions().unwrap_or_default(),
+            gas: params.block_max_gas,
+        }
+    }
+
+    fn check_size(self, transaction: &[u8]) -> Result<(), Dropped> {
+        let (size, max) = (encoded_size(transaction), self.bytes);
+        match size > max {
+            true => Err(Dropped::TooBig { size, max }),
+            false => Ok(()),
+        }
+    }
+
+    fn check_gas(self, wanted: i64) -> Result<(), Dropped> {
+        let max = self.gas;
+        match max >= 0 && !(0..=max).contains(&wanted) {
+            true => Err(Dropped::TooMuchGas { wanted, max }),
+            false => Ok(()),
+        }
+    }
 }
 
 type Hash = [u8; 32];
@@ -193,6 +253,7 @@ struct State {
     committed_order: VecDeque<Hash>,
     height: i64,
     witness_rules: WitnessRules,
+    room: Room,
     /// Whether the node was told at this height that transactions wait.
     is_announced: bool,
 }
@@ -369,6 +430,9 @@ impl Mempool {
             }
             (Ok(()), None) => {}
         }
+        if let Err(error) = state.room.check_size(&offered.transaction) {
+            return Admission::NoRoom(error);
+        }
         if state.is_waiting(&hash, peer) {
             return Admission::Known;
         }
@@ -418,6 +482,16 @@ impl Mempool {
         if let Err(error) = state.witness_rules.check(&offered) {
             state.forget(&hash);
             return Err(Dropped::BadWitness(error));
+        }
+        if let Err(error) = state.room.check_size(&offered.transaction) {
+            state.forget(&hash);
+            return Err(error);
+        }
+        if let Err(error) = state.room.check_gas(answer.gas_wanted) {
+            if !self.settings.remembers_refused {
+                state.forget(&hash);
+            }
+            return Err(error);
         }
         if !state.make_room(size, answer.priority, &self.settings) {
             state.forget(&hash);
@@ -481,14 +555,19 @@ impl Mempool {
         let Some(number) = state.by_hash.get(&hash).copied() else {
             return;
         };
-        if answer.code == 0 {
+        let has_room = state.room.check_gas(answer.gas_wanted).is_ok();
+        if answer.code == 0 && has_room {
             if let Some(waiting) = state.waiting.get_mut(&number) {
                 waiting.priority = answer.priority;
             }
             return;
         }
         state.remove(number);
-        state.refuse(&hash, answer, self.settings.remembers_refused);
+        if answer.code != 0 {
+            state.refuse(&hash, answer, self.settings.remembers_refused);
+        } else if !self.settings.remembers_refused {
+            state.forget(&hash);
+        }
     }
 
     /// A transaction that waits, by its hash.
@@ -553,6 +632,14 @@ impl Mempool {
     /// Follows the parameters that hold for the next block. What waits and cannot be in it goes.
     pub fn follow_params(&self, params: &ConsensusParams) {
         let mut state = self.state();
+        let room = Room::of(params);
+        if state.room != room {
+            state.room = room;
+            state.remove_and_forget_if(|waiting| {
+                let size = room.check_size(&waiting.offered.transaction);
+                size.and_then(|()| room.check_gas(waiting.gas)).is_err()
+            });
+        }
         let (old, new) = (state.witness_rules, WitnessRules::of(params));
         if old == new {
             return;
@@ -837,6 +924,8 @@ mod tests {
     fn params(max_witness_bytes: i64) -> ConsensusParams {
         ConsensusParams {
             consensus_version: 3,
+            block_max_bytes: 10_000,
+            block_max_gas: -1,
             max_witness_bytes,
             ..ConsensusParams::default()
         }
@@ -882,6 +971,45 @@ mod tests {
         );
         mempool.follow_params(&params(0));
         refused(&good, WitnessError::Forbidden);
+    }
+
+    #[test]
+    fn should_not_keep_a_transaction_that_no_block_has_room_for() {
+        let mut mempool = mempool(MempoolSettings::default());
+        let overhead: i64 = 11 + 726 + 132 + 260;
+        let params = |bytes: i64, block_max_gas| ConsensusParams {
+            block_max_bytes: overhead + bytes,
+            block_max_gas,
+            ..ConsensusParams::default()
+        };
+        mempool.follow_params(&params(6, 10));
+        assert_eq!(
+            mempool.admit(&plain(b"large"), None),
+            Admission::NoRoom(Dropped::TooBig { size: 7, max: 6 })
+        );
+        let costly = |gas_wanted| {
+            let answer = ResponseCheckTx {
+                gas_wanted,
+                ..answer(9).unwrap()
+            };
+            let offered = plain(b"gas");
+            assert_eq!(mempool.admit(&offered, None), Admission::Check);
+            mempool.insert(offered, None, Ok(answer), 0)
+        };
+        assert!(costly(11).is_err());
+        assert!(costly(-1).is_err());
+        assert!(add(&mempool, b"four", 5));
+        assert!(add(&mempool, b"one", 1));
+
+        // What does not fit any more makes way, also when a check says so.
+        mempool.follow_params(&params(5, 10));
+        assert_eq!(take(&mut mempool, 5, 10), [b"one"]);
+        let answer = ResponseCheckTx {
+            gas_wanted: 11,
+            ..answer(1).unwrap()
+        };
+        mempool.checked_again(b"one", answer);
+        assert_eq!(mempool.size(), (0, 0));
     }
 
     #[test]

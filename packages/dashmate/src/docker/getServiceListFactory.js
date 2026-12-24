@@ -2,7 +2,11 @@ import yaml from 'js-yaml';
 import fs from 'fs';
 import path from 'path';
 import lodash from 'lodash';
-import { DASHMATE_HELPER_DOCKER_IMAGE, PACKAGE_ROOT_DIR } from '../constants.js';
+import {
+  DASHMATE_HELPER_DOCKER_IMAGE,
+  EMBEDDED_CONSENSUS_DOCKER_IMAGE,
+  PACKAGE_ROOT_DIR,
+} from '../constants.js';
 
 /**
  * Expand simple `${ENV_VAR:-default}` compose profile placeholders using envs.
@@ -70,12 +74,14 @@ export default function getServiceListFactory(generateEnvs, getConfigProfiles) {
           throw new Error(`Label for dashmate service ${serviceName} is not defined`);
         }
 
-        // A service with a build section is built from sources on this host,
-        // so its image exists only locally and can't be pulled from a registry
-        const isBuiltLocally = Boolean(serviceBuild);
-
         const serviceImageEnv = serviceImage.match(/([A-Z_]+)/);
         const composeImage = serviceImageEnv ? envs[serviceImageEnv[0]] : serviceImage;
+
+        // A service with a build section is built from sources on this host,
+        // so its image exists only locally and can't be pulled from a registry.
+        // No registry has the embedded consensus engine either.
+        const isBuiltLocally = Boolean(serviceBuild)
+          || composeImage === EMBEDDED_CONSENSUS_DOCKER_IMAGE;
 
         const resolvedProfiles = (serviceProfiles ?? [])
           .map((profile) => resolveProfileEnv(profile, envs))

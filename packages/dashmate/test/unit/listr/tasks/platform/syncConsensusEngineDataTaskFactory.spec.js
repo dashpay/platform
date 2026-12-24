@@ -39,6 +39,7 @@ describe('syncConsensusEngineDataTaskFactory', () => {
     };
     generateEnvs = this.sinon.stub().returns({
       COMPOSE_PROJECT_NAME: 'dashmate_local',
+      PLATFORM_DRIVE_TENDERDASH_DOCKER_IMAGE: 'dashpay/tenderdash:3',
     });
 
     syncConsensusEngineDataTask = syncConsensusEngineDataTaskFactory(
@@ -103,7 +104,11 @@ describe('syncConsensusEngineDataTaskFactory', () => {
 
     await syncConsensusEngineDataTask(config).run();
 
-    expect(docker.createContainer).to.have.been.calledTwice();
+    expect(docker.createContainer).to.have.been.calledThrice();
+    const reindexOpts = docker.createContainer.thirdCall.firstArg;
+    expect(reindexOpts.Image).to.equal('dashpay/tenderdash:3');
+    expect(reindexOpts.User).to.equal('');
+    expect(reindexOpts.Cmd[0]).to.include('tenderdash reindex-event');
     const exportOpts = docker.createContainer.secondCall.firstArg;
     expect(exportOpts.Image).to.equal(customImage);
     expect(exportOpts.Cmd[0]).to.include('/usr/bin/platform-consensus-drive export --home /tenderdash');
@@ -125,6 +130,21 @@ describe('syncConsensusEngineDataTaskFactory', () => {
       .to.be.rejectedWith(/failed with exit code 1[\s\S]*stop it after the next block/);
 
     expect(container.remove).to.have.been.calledTwice();
+    expect(syncConsensusEngineDataTask.isSyncNeeded(config)).to.be.true();
+  });
+
+  it('should start without the index of transactions and try it again', async function run() {
+    config.set('platform.drive.tenderdash.engine', CONSENSUS_ENGINE_EMBEDDED);
+    await syncConsensusEngineDataTask(config).run();
+
+    config.set('platform.drive.tenderdash.engine', CONSENSUS_ENGINE_TENDERDASH);
+    container.wait.onSecondCall().resolves({ StatusCode: 0 });
+    container.wait.onThirdCall().resolves({ StatusCode: 1 });
+    const write = this.sinon.stub(process.stderr, 'write');
+    await syncConsensusEngineDataTask(config).run();
+    write.restore();
+
+    expect(write).to.have.been.calledWithMatch('index lacks transactions');
     expect(syncConsensusEngineDataTask.isSyncNeeded(config)).to.be.true();
   });
 
