@@ -508,7 +508,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             return Err(PlatformWalletError::AssetLockTransaction(
                 "another wallet drain is pending; resume that transfer before starting a new one"
                     .into(),
-            ));
+            )
+            .before_dispatch());
         }
         operation.set(AssetLockOperationState::Pending, None);
         Ok(None)

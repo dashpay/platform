@@ -11,6 +11,8 @@ use crate::tests::fixtures::document_permissions::contract_json;
 use platform_version::version::PlatformVersion;
 use serde_json::{json, Value};
 
+mod stored_documents;
+
 /// The contract at `version` whose one type, `item`, is mutable with the given `properties`,
 /// `required` list, `permissions` and further keywords.
 fn item_with(

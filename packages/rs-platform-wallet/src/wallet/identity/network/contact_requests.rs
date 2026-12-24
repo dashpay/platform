@@ -32,8 +32,12 @@ use super::contacts::{ExternalAccountRegistration, RegisterExternalError};
 use super::sdk_writer::SendContactRequestParams;
 use super::*;
 use crate::broadcaster::TransactionBroadcaster;
-use crate::changeset::{ContactChangeSet, SentContactRequestKey};
+use crate::changeset::{
+    upsert_pending_contact_crypto, ContactChangeSet, PendingContactCrypto, PendingContactCryptoOp,
+    PlatformWalletChangeSet, SentContactRequestKey,
+};
 use crate::error::PlatformWalletError;
+use crate::util::now_ms;
 pub(super) use crate::wallet::identity::state::managed_identity::predates;
 use crate::wallet::identity::state::managed_identity::{freshness, SentContactRequestOutcome};
 use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
@@ -2073,6 +2077,41 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
     }
 
+    /// Queue the account builds a restored wallet's contacts are missing, for the drain that
+    /// follows the load.
+    ///
+    /// The queue lives in memory, and no host hands it back. A host drains when it unlocks the
+    /// wallet it loaded, before the first sweep could fill the queue again, so without this a
+    /// contact whose accounts were never built stays without them on every launch: the Core sync
+    /// never watches the addresses the contact pays to (dashpay/platform#7338).
+    ///
+    /// Nothing is stored: the queue is derived from the contacts and accounts on file.
+    pub(crate) fn queue_missing_contact_accounts(info: &mut PlatformWalletInfo) -> usize {
+        let enqueued_at_ms = now_ms();
+        let mut queued = 0;
+        for owner in info.identity_manager.identity_ids() {
+            let is_ours = info
+                .identity_manager
+                .managed_identity(&owner)
+                .is_some_and(|managed| managed.identity_index.is_some());
+            if !is_ours {
+                continue;
+            }
+            let builds: Vec<_> = Self::collect_account_build_candidates(info, &owner)
+                .iter()
+                .flat_map(|candidate| candidate.account_builds(&owner, enqueued_at_ms))
+                .collect();
+            let Some(managed) = info.identity_manager.managed_identity_mut(&owner) else {
+                continue;
+            };
+            queued += builds.len();
+            for build in builds {
+                upsert_pending_contact_crypto(managed.dashpay_pending_contact_crypto_mut(), build);
+            }
+        }
+        queued
+    }
+
     pub(super) fn collect_account_build_candidates(
         info: &crate::wallet::platform_wallet::PlatformWalletInfo,
         identity_id: &Identifier,
@@ -2183,30 +2222,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         identity_id: &Identifier,
         candidate: &AccountBuildCandidate,
     ) {
-        use crate::changeset::{
-            upsert_pending_contact_crypto, PendingContactCrypto, PendingContactCryptoOp,
-            PlatformWalletChangeSet,
-        };
-        let enqueued_at_ms = crate::util::now_ms();
-
-        let mut entries = vec![PendingContactCrypto {
-            owner_identity_id: *identity_id,
-            contact_id: candidate.contact_id,
-            op: PendingContactCryptoOp::RegisterReceiving,
-            enqueued_at_ms,
-        }];
-        if let Some(external) = &candidate.external {
-            entries.push(PendingContactCrypto {
-                owner_identity_id: *identity_id,
-                contact_id: candidate.contact_id,
-                op: PendingContactCryptoOp::RegisterExternal {
-                    encrypted_public_key: external.encrypted_public_key.clone(),
-                    our_decryption_key_index: external.our_decryption_key_index,
-                    contact_encryption_key_index: external.contact_encryption_key_index,
-                },
-                enqueued_at_ms,
-            });
-        }
+        let entries = candidate.account_builds(identity_id, now_ms());
 
         let Ok(mut info) = self.core.ledger().write().await else {
             return;
@@ -3396,6 +3412,29 @@ pub(super) struct AccountBuildCandidate {
     external: Option<ExternalAccountBuild>,
 }
 
+impl AccountBuildCandidate {
+    /// The queue entries that build this contact's missing accounts.
+    fn account_builds(&self, owner: &Identifier, enqueued_at_ms: u64) -> Vec<PendingContactCrypto> {
+        let external =
+            self.external
+                .as_ref()
+                .map(|external| PendingContactCryptoOp::RegisterExternal {
+                    encrypted_public_key: external.encrypted_public_key.clone(),
+                    our_decryption_key_index: external.our_decryption_key_index,
+                    contact_encryption_key_index: external.contact_encryption_key_index,
+                });
+        std::iter::once(PendingContactCryptoOp::RegisterReceiving)
+            .chain(external)
+            .map(|op| PendingContactCrypto {
+                owner_identity_id: *owner,
+                contact_id: self.contact_id,
+                op,
+                enqueued_at_ms,
+            })
+            .collect()
+    }
+}
+
 /// Public request material needed to build an external sending account.
 struct ExternalAccountBuild {
     encrypted_public_key: Vec<u8>,
@@ -4191,8 +4230,8 @@ mod pending_enqueue_tests {
 #[cfg(test)]
 mod contact_request_key_tests {
     use super::super::key_selection::tests::{bound_key, identity, key};
-    use super::super::signing_key::tests::KeyFilter;
     use super::*;
+    use crate::test_support::signing::KeyFilter;
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contracts::SystemDataContract;
     use dpp::identity::identity_public_key::contract_bounds::ContractBounds;

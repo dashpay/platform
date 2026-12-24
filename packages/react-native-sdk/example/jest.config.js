@@ -6,6 +6,10 @@ module.exports = {
   moduleNameMapper: {
     '^@dashevo/react-native-sdk$': '<rootDir>/../src/index.ts',
   },
+  // A test here renders the whole app and drives it through many screens:
+  // seconds on a developer's machine, and more than Jest's default of 5 s on
+  // a CI runner that runs a test file per core.
+  testTimeout: 60_000,
   testPathIgnorePatterns: [
     '/node_modules/',
     '<rootDir>/android/',

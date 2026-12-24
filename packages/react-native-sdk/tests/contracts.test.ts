@@ -16,6 +16,7 @@ import type {
   NativeDataContractUpdatePreview,
   NativeDataContractUpdateSource,
   NativeDataContractWithSerialization,
+  NativeSavedDataContract,
   NativeDocumentEraseOutcome,
   NativeDocumentLifecycle,
   NativeDocumentPropertyConstraint,
@@ -43,6 +44,7 @@ import type {
   DataContractUpdatePreview,
   DataContractUpdateSource,
   DataContractWithSerialization,
+  SavedDataContract,
   DocumentEraseOutcome,
   DocumentLifecycle,
   DocumentPropertyConstraint,
@@ -60,6 +62,7 @@ describe('native shapes of DashSdkContracts', () => {
   it('should keep every public result type within its plain native shape, field for field', () => {
     const checks = [
       shape<DataContractWithSerialization, NativeDataContractWithSerialization>(true),
+      shape<SavedDataContract, NativeSavedDataContract>(true),
       shape<DocumentPropertyConstraint, NativeDocumentPropertyConstraint>(true),
       shape<PropertyConstraintViolation, NativePropertyConstraintViolation>(true),
       shape<DataContractUpdateSource, NativeDataContractUpdateSource>(true),

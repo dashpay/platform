@@ -28,7 +28,7 @@ import {
 } from '../jest/nativeDashSdkMock';
 import { RESULTS } from '../jest/results/platform';
 import { homeOf } from '../src/navigation/registry';
-import { diagnosticQueries, TEST_DATA } from '../src/screens/platform/DiagnosticsScreen';
+import { diagnosticQueries, TEST_DATA } from '../src/screens/platform/diagnosticQueries';
 
 beforeEach(async () => {
   resetNativeModule();

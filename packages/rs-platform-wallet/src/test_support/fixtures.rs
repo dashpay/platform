@@ -4,7 +4,7 @@ use crate::wallet::core::WalletGeneration;
 use crate::wallet::identity::{ContactRequest, ManagedIdentity};
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
-use dashcore::{Transaction, TxIn, TxOut};
+use dashcore::{Address, Network, Transaction, TxIn, TxOut};
 use dpp::identity::{v0::IdentityV0, Identity, IdentityPublicKey};
 use dpp::prelude::Identifier;
 use dpp::version::PlatformVersion;
@@ -115,6 +115,17 @@ pub(crate) fn identity(id: Identifier, public_keys: BTreeMap<u32, IdentityPublic
         balance: 0,
         revision: 0,
     })
+}
+
+/// A testnet Core address: the one of the secp256k1 generator point.
+pub(crate) fn core_address() -> Address {
+    let generator = [
+        0x02, 0x79, 0xBE, 0x66, 0x7E, 0xF9, 0xDC, 0xBB, 0xAC, 0x55, 0xA0, 0x62, 0x95, 0xCE, 0x87,
+        0x0B, 0x07, 0x02, 0x9B, 0xFC, 0xDB, 0x2D, 0xCE, 0x28, 0xD9, 0x59, 0xF2, 0x81, 0x5B, 0x16,
+        0xF8, 0x17, 0x98,
+    ];
+    let public = dashcore::PublicKey::from_slice(&generator).unwrap();
+    Address::p2pkh(&public, Network::Testnet)
 }
 
 pub(crate) fn transaction(version: u16, input: Vec<TxIn>, output: Vec<TxOut>) -> Transaction {

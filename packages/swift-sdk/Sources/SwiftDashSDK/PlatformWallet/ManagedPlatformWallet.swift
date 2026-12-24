@@ -4963,14 +4963,28 @@ extension ManagedPlatformWallet {
     /// `IdentityUpdateTransition` with the identity's MASTER auth key
     /// via the supplied `KeychainSigner`.
     ///
-    /// `addPublicKeys` rows MUST already have their matching private
-    /// material persisted to the signer's store BEFORE calling this —
-    /// otherwise subsequent operations that try to sign with the
-    /// newly-added keys will fail. The signer here only signs the
-    /// update transition itself with an existing MASTER key.
+    /// An added key of a type that signs, such as `ecdsaSecp256k1`, signs
+    /// the update too, to prove who holds it. Its private key MUST already
+    /// be in the signer's store BEFORE calling this, also when
+    /// `externalKeyIds` names it. A key of a hash type, such as the
+    /// `ecdsaHash160` login key of a browser, or of an encryption type
+    /// proves nothing: store its private key only if this wallet is to use
+    /// the key later.
+    ///
+    /// `externalKeyIds` names the added keys that are not the key the
+    /// wallet derives at the identity's index and the key's id: a key
+    /// generated or received outside the wallet, or derived at another
+    /// path, such as an app's session key. They are stored without a
+    /// derivation path, so `KeychainSigner` does not take them for keys it
+    /// can derive. Any other added key of type `ecdsaSecp256k1`,
+    /// `ecdsaHash160` or `eddsa25519Hash160` is stored with the path of its
+    /// slot, and a key of another type never is. Rust cannot tell an
+    /// external key apart by itself, so name every such key. An id that
+    /// names no added key throws before anything is signed.
     public func updateIdentity(
         identityId: Identifier,
         addPublicKeys: [ManagedPlatformWallet.IdentityPubkey] = [],
+        externalKeyIds: [UInt32] = [],
         disablePublicKeyIds: [UInt32] = [],
         signer: KeychainSigner
     ) async throws {
@@ -4980,6 +4994,7 @@ extension ManagedPlatformWallet {
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         let addPubkeys = addPublicKeys
+        let externalIds = externalKeyIds
         let disableIds = disablePublicKeyIds
         try await Task.detached(priority: .userInitiated) {
             _ = signer
@@ -4989,31 +5004,37 @@ extension ManagedPlatformWallet {
             let pubkeyBuffers: [Data] = addPubkeys.map { $0.pubkeyBytes }
             let result = try idBytes.withUnsafeBufferPointer {
                 idBp -> PlatformWalletFFIResult in
-                try disableIds.withUnsafeBufferPointer { disableBp in
-                    if addPubkeys.isEmpty {
-                        return platform_wallet_update_identity_with_signer(
-                            handle,
-                            idBp.baseAddress!,
-                            nil,
-                            0,
-                            disableIds.isEmpty ? nil : disableBp.baseAddress,
-                            UInt(disableIds.count),
-                            signerHandle
-                        )
-                    }
-                    return try ManagedPlatformWallet.withPubkeyFFIArray(
-                        addPubkeys,
-                        buffers: pubkeyBuffers
-                    ) { ffiRowsPtr, ffiRowsCount in
-                        platform_wallet_update_identity_with_signer(
-                            handle,
-                            idBp.baseAddress!,
-                            ffiRowsPtr,
-                            UInt(ffiRowsCount),
-                            disableIds.isEmpty ? nil : disableBp.baseAddress,
-                            UInt(disableIds.count),
-                            signerHandle
-                        )
+                try externalIds.withUnsafeBufferPointer { externalBp -> PlatformWalletFFIResult in
+                    try disableIds.withUnsafeBufferPointer { disableBp -> PlatformWalletFFIResult in
+                        if addPubkeys.isEmpty {
+                            return platform_wallet_update_identity_with_signer(
+                                handle,
+                                idBp.baseAddress!,
+                                nil,
+                                0,
+                                externalIds.isEmpty ? nil : externalBp.baseAddress,
+                                UInt(externalIds.count),
+                                disableIds.isEmpty ? nil : disableBp.baseAddress,
+                                UInt(disableIds.count),
+                                signerHandle
+                            )
+                        }
+                        return try ManagedPlatformWallet.withPubkeyFFIArray(
+                            addPubkeys,
+                            buffers: pubkeyBuffers
+                        ) { ffiRowsPtr, ffiRowsCount in
+                            platform_wallet_update_identity_with_signer(
+                                handle,
+                                idBp.baseAddress!,
+                                ffiRowsPtr,
+                                UInt(ffiRowsCount),
+                                externalIds.isEmpty ? nil : externalBp.baseAddress,
+                                UInt(externalIds.count),
+                                disableIds.isEmpty ? nil : disableBp.baseAddress,
+                                UInt(disableIds.count),
+                                signerHandle
+                            )
+                        }
                     }
                 }
             }
@@ -5233,6 +5254,61 @@ extension ManagedPlatformWallet {
                 }
                 try result.check()
                 return IdentityKeyLimitsUpdatePreview(ffi: out)
+            }
+        }.value
+    }
+
+    /// The bounds the network holds a temporary classical key to, as
+    /// `temporaryClassicalKeyBounds()` reports them (a temporary classical
+    /// key as dpp defines one, such as a login key shared with another
+    /// device). Both values come from Rust, which reads them from the
+    /// tables of the protocol version the network runs; `nil` means the
+    /// network holds such a key to no bound of that kind (before protocol
+    /// version 16).
+    public struct TemporaryClassicalKeyBounds: Equatable, Sendable {
+        /// Longest the key may last, in milliseconds, counted from the time
+        /// of the block that adds the key or moves its expiry.
+        public let maxLifetimeMilliseconds: UInt64?
+        /// Most credits the key may carry as its total budget.
+        public let maxTotalBudget: UInt64?
+
+        public init(maxLifetimeMilliseconds: UInt64?, maxTotalBudget: UInt64?) {
+            self.maxLifetimeMilliseconds = maxLifetimeMilliseconds
+            self.maxTotalBudget = maxTotalBudget
+        }
+
+        init(ffi: TemporaryClassicalKeyBoundsFFI) {
+            self.init(
+                maxLifetimeMilliseconds: ffi.has_max_lifetime_ms ? ffi.max_lifetime_ms : nil,
+                maxTotalBudget: ffi.has_max_total_budget ? ffi.max_total_budget : nil
+            )
+        }
+    }
+
+    /// The bounds the network holds a temporary classical key to as of this
+    /// call, for a screen to show and to check a request against before it
+    /// asks for a key. Bridges
+    /// `platform_wallet_temporary_classical_key_bounds`: Rust reads them at
+    /// the protocol version the network proves now
+    /// (`IdentityWallet::temporary_classical_key_bounds`). Nothing is signed
+    /// or sent, and the wallet and the network still judge the key itself.
+    ///
+    /// The call blocks on the network, so it runs on a detached task, off the
+    /// caller's actor.
+    ///
+    /// - Throws: `PlatformWalletError`: `.notFound` for a wallet handle Rust
+    ///   does not know, `.walletOperation` when called inside the Rust
+    ///   runtime, `.networkProtocolVersionUnsupported` (81), or the
+    ///   SDK's error when the network's version could not be proved. The
+    ///   bounds are then not known.
+    public func temporaryClassicalKeyBounds() async throws -> TemporaryClassicalKeyBounds {
+        let handle = self.handle
+        return try await Task.detached(priority: .userInitiated) { [self] in
+            // Pins the wallet, whose `deinit` destroys `handle`, for the call.
+            try withExtendedLifetime(self) {
+                var out = TemporaryClassicalKeyBoundsFFI()
+                try platform_wallet_temporary_classical_key_bounds(handle, &out).check()
+                return TemporaryClassicalKeyBounds(ffi: out)
             }
         }.value
     }

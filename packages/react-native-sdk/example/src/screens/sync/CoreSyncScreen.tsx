@@ -9,10 +9,17 @@
  * running" reads `isSpvRunning` once a second, as KotlinExampleApp does,
  * until it is switched off. The card shows the session's manager only: it
  * starts over when that manager changes or is closed here.
+ *
+ * The masternodes row is hidden for an SDK built with the trusted quorum
+ * source, which does not use the masternode list, as SwiftExampleApp hides
+ * it. Only the Swift SDK says how it was built (`getSdkStatus`), so the check
+ * is there on iOS alone; KotlinExampleApp always shows the row.
  */
 import React, { useEffect, useState } from 'react';
+import { Platform } from 'react-native';
 import {
   clearSpvStorage,
+  getSdkStatus,
   isSpvRunning,
   rescanSpvFilters,
   spvSyncProgress,
@@ -25,6 +32,7 @@ import { Action } from '../../components/Action';
 import { Button, ChoiceField, Section, TextField } from '../../components/fields';
 import { numberArg, optionalText, requiredNumberArg, withoutOmitted } from '../../inputs';
 import { useSession } from '../../session';
+import { Flow } from '../wallet/parts';
 import { ago, heights, percent, StatusRow, useManagerEvents, useManagerState } from './syncShared';
 
 const NETWORKS = ['testnet', 'mainnet'] as const;
@@ -70,6 +78,7 @@ export function CoreSyncScreen() {
   const [progress, setProgress] = useManagerState<SpvSyncProgress | null>(null);
   const [tip, setTip] = useManagerState<string | null | undefined>(undefined);
   const [running, setRunning] = useManagerState<boolean | undefined>(undefined);
+  const [sdkMode, setSdkMode] = useManagerState<string | null>(null);
   const [poll, setPoll] = useState<(typeof POLL)[number]>('off');
 
   const [network, setNetwork] = useState<Network>('testnet');
@@ -134,7 +143,9 @@ export function CoreSyncScreen() {
         />
         <StatusRow testID="syncCore-headers" label="Headers" value={heights(progress?.headers)} />
         <StatusRow testID="syncCore-filterHeaders" label="Filter headers" value={heights(progress?.filterHeaders)} />
-        <StatusRow testID="syncCore-masternodes" label="Masternodes" value={heights(progress?.masternodes)} />
+        {sdkMode === 'trusted' ? null : (
+          <StatusRow testID="syncCore-masternodes" label="Masternodes" value={heights(progress?.masternodes)} />
+        )}
         <StatusRow testID="syncCore-filters" label="Filters" value={heights(progress?.filters)} />
         <StatusRow testID="syncCore-tip" label="Block time" value={tip === null ? 'none' : ago(tip)} />
         <ChoiceField
@@ -144,6 +155,17 @@ export function CoreSyncScreen() {
           value={poll}
           onChange={setPoll}
         />
+        {Platform.OS === 'ios' ? (
+          <Flow
+            name="syncCore-sdkMode"
+            title="Read the SDK's mode"
+            run={async () => {
+              const mode = (await getSdkStatus(managerId))?.mode ?? null;
+              setSdkMode(mode);
+              return mode;
+            }}
+          />
+        ) : null}
       </Section>
 
       <Action

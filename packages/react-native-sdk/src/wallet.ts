@@ -149,17 +149,15 @@ export interface StoredTxo {
 }
 
 /**
- * One stored transaction as one wallet sees it: on iOS a `WalletTransaction`
- * (the shared `PersistentTransaction` row with that wallet's
- * `PersistentTransactionAccounting`), on Android a `TransactionEntity`.
- * `txid` and `blockHash` are in display order (see {@link Txid}), as block
- * explorers show them; the SDKs store them reversed.
+ * One stored transaction as one wallet sees it: the `WalletTransaction` of
+ * either SDK, the row every wallet shares (`PersistentTransaction` on iOS,
+ * `TransactionEntity` on Android) with that wallet's own accounting
+ * (`PersistentTransactionAccounting`, `TransactionAccountingEntity`). `txid`
+ * and `blockHash` are in display order (see {@link Txid}), as block explorers
+ * show them; the SDKs store them reversed.
  *
  * A payment between two wallets of one manager is Outgoing for the payer and
- * Incoming for the payee. On Android the Kotlin SDK keeps only one row per
- * txid, so `direction`, `netAmount` and `fee` are those of the wallet whose
- * update was stored last, whichever wallet asked
- * (https://github.com/dashpay/platform/issues/7352).
+ * Incoming for the payee.
  */
 export interface StoredTransaction {
   txid: Txid;
@@ -175,7 +173,7 @@ export interface StoredTransaction {
   /**
    * For this wallet: 0 incoming, 1 outgoing, 2 internal, 3 CoinJoin. `null`
    * while the SDK has not yet worked out this wallet's side of the
-   * transaction (iOS only; it is filled in later, never guessed).
+   * transaction (it is filled in later, never guessed).
    */
   direction: number | null;
   transactionType: string;
@@ -543,11 +541,10 @@ export function walletTxos(managerId: ManagerId, walletId: WalletId): Promise<St
  * that created or spent its outputs.
  *
  * iOS: `WalletTransaction.history(for: walletId, from:)` of the
- * `PersistentTransaction` row of each txid, so a txid the wallet has no part
- * in is left out too. Android: `transactionDao().getByTxids(txids)`; it
- * checks `walletId` but cannot use it yet
- * (https://github.com/dashpay/platform/issues/7352). Both look the txids up
- * in the wire order the rows are keyed by.
+ * `PersistentTransaction` row of each txid. Android:
+ * `transactionDao().getWalletTransactions(walletId, txids)`. Both leave out a
+ * txid the wallet has no part in, and look the txids up in the wire order the
+ * rows are keyed by.
  */
 export function storedTransactions(
   managerId: ManagerId,

@@ -90,8 +90,8 @@ pub use wallet::identity::network::{
     ModeratorsPotTeam, OpenedPrivateDocument, PaymentStarted, PreparedDashPayPayment,
     PrivateContactReadiness, PrivateContactSyncReport, PrivateDocumentCursor,
     PrivateDocumentDirection, PrivateDocumentKeyPaths, PrivateDocumentRead,
-    SeedBindingVerification, SigningBoundsCheck, SigningScope, IDENTITY_GAP_LIMIT,
-    MASTER_KEY_INDEX, PLATFORM_SIGNING_KEY_TYPES, WALLET_SIGNING_KEY_TYPES,
+    SeedBindingVerification, SigningBoundsCheck, SigningScope, TemporaryClassicalKeyBounds,
+    IDENTITY_GAP_LIMIT, MASTER_KEY_INDEX, PLATFORM_SIGNING_KEY_TYPES, WALLET_SIGNING_KEY_TYPES,
 };
 pub use wallet::identity::network::{
     classical_new_identity_keys, invitation_amount_check, invitation_minimum_duffs,

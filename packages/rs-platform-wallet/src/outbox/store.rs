@@ -163,7 +163,10 @@ pub trait OutboxStore: Send + Sync + 'static {
     /// is refused.
     fn insert(&self, new: NewOperation) -> Result<InsertOutcome, OutboxStoreError>;
 
-    /// Keep `attempt`'s bytes, before anything is dispatched.
+    /// Keep `attempt`'s bytes, before any dispatch of them: the first
+    /// attempt of a recorded operation, or a further one of a dispatched
+    /// operation whose kind allows it
+    /// ([`PendingOperation::record_attempt`] has the rule).
     fn record_attempt(&self, id: OperationId, attempt: Attempt) -> Result<(), OutboxStoreError>;
 
     /// Mark the operation dispatched. It must be durable before this
@@ -179,8 +182,9 @@ pub trait OutboxStore: Send + Sync + 'static {
         dispatch: DispatchState,
     ) -> Result<(), OutboxStoreError>;
 
-    /// Remove an operation of which nothing final is known and which no node
-    /// admitted, with its gates.
+    /// Remove an operation of which nothing final is known, which no node
+    /// admitted, and which was neither sent again nor signed again since its
+    /// dispatch ([`PendingOperation::check_withdraw`]), with its gates.
     fn withdraw(&self, id: OperationId) -> Result<(), OutboxStoreError>;
 
     /// Set the outcome of a dispatched operation.
@@ -190,7 +194,7 @@ pub trait OutboxStore: Send + Sync + 'static {
     /// Close the operation, releasing its intent key and its gates.
     fn mark_applied(&self, id: OperationId, at: u64) -> Result<(), OutboxStoreError>;
 
-    /// Count one more send of the same bytes.
+    /// Count one more send of the latest attempt's bytes.
     fn note_rebroadcast(&self, id: OperationId, at: u64) -> Result<(), OutboxStoreError>;
 
     /// Close a dispatched operation of `wallet_id` without an outcome

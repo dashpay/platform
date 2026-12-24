@@ -152,18 +152,9 @@ fun WalletDetailScreen(
         // Null until the first query result: not yet known to hold none.
     }.collectAsStateWithLifecycle(initialValue = null)
 
-    // Distinct on-chain transactions this wallet participates in — union
-    // of every TXO's creating and spending tx (WalletDetailView's
-    // transactionCount).
+    // What the transaction list shows (WalletDetailView's transactionCount).
     val transactionCount by remember(walletIdHex) {
-        container.database.txoDao().observeByWallet(walletId).map { txos ->
-            val seen = HashSet<String>()
-            txos.forEach { txo ->
-                txo.txid?.let { seen.add(it.toHexString()) }
-                txo.spendingTxid?.let { seen.add(it.toHexString()) }
-            }
-            seen.size
-        }
+        container.database.transactionDao().countWalletTransactions(walletId)
     }.collectAsStateWithLifecycle(initialValue = 0)
 
     var showReceiveSheet by remember { mutableStateOf(false) }

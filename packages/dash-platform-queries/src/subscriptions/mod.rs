@@ -30,6 +30,8 @@ pub use resolved::{FilterMatch, ResolvedFilters};
 pub const MAX_FILTERS: usize = 16;
 /// Most addresses one address filter may watch.
 pub const MAX_ADDRESSES_PER_FILTER: usize = 256;
+/// Most identities one identity filter may watch.
+pub const MAX_IDENTITIES_PER_FILTER: usize = 64;
 /// Most owner ids (transfer recipients or buyers) one action match may list.
 pub const MAX_OWNER_IDS_PER_ACTION: usize = 64;
 /// Most action matches one document filter may carry.
@@ -67,17 +69,19 @@ pub fn decode_committed_state_transition(
     }
 }
 
-/// Which side of a transition a watched address must be on.
+/// Which side of a transition a watched address or identity must be on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum Role {
     /// Either side.
     #[default]
     Any,
-    /// An address input the transition spends from.
+    /// An address input the transition spends from, or the identity that signed the transition.
     Sender,
     /// An address the transition names as an output or change output. It is credited what
     /// execution leaves for it, which can be nothing: a shield from an asset lock names
     /// where its surplus goes and may leave none.
+    ///
+    /// Or the identity a credit transfer or a top-up credits.
     Recipient,
 }
 
@@ -219,6 +223,34 @@ pub enum StateTransitionFilter {
         /// The side they must be on.
         role: Role,
     },
+    /// Transitions one of these identities is on the `role` side of: exactly the two closed
+    /// lists below.
+    ///
+    /// [`Role::Sender`] matches the identity that signed the transition: Batch,
+    /// DataContractCreate, DataContractUpdate, ContractUserModeration, ContractFeeClaim,
+    /// IdentityCreditWithdrawal, IdentityUpdate, IdentityKeyLimitsUpdate,
+    /// IdentityCreditTransfer, IdentityCreditTransferToAddresses, ShieldFromIdentity,
+    /// MasternodeVote (the voter identity).
+    ///
+    /// [`Role::Recipient`] matches the identity the transition credits: IdentityCreditTransfer
+    /// (its recipient_id), IdentityTopUp, IdentityTopUpFromAddresses,
+    /// IdentityTopUpFromShieldedPool (their identity_id).
+    ///
+    /// Nothing else is reported:
+    /// - the creation of an identity, by its transition or as a credit of its starting balance;
+    /// - who paid for a top-up;
+    /// - a change of an identity's balance the transition does not name as a credit, for example
+    ///   moderator-pot payouts, storage refunds, sale proceeds paid to a seller or contract
+    ///   owner, and what a gas sponsor pays;
+    /// - an identity that a transition signed by another names without crediting it, for example
+    ///   the recipient of a document or of tokens;
+    /// - a transition that failed, though it can cost its signer a fee.
+    Identities {
+        /// The watched identities.
+        identity_ids: Vec<Identifier>,
+        /// The side they must be on.
+        role: Role,
+    },
 }
 
 impl StateTransitionFilter {
@@ -226,7 +258,9 @@ impl StateTransitionFilter {
     pub fn document_data_contract_id(&self) -> Option<Identifier> {
         match self {
             StateTransitionFilter::Documents(filter) => Some(filter.data_contract_id),
-            StateTransitionFilter::Addresses { .. } => None,
+            StateTransitionFilter::Addresses { .. } | StateTransitionFilter::Identities { .. } => {
+                None
+            }
         }
     }
 }

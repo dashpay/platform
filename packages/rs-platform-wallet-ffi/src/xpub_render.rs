@@ -7,6 +7,7 @@ use key_wallet::bip32::ExtendedPubKey;
 use std::ffi::CString;
 use std::os::raw::c_char;
 use std::ptr;
+use zeroize::Zeroize;
 
 use crate::error::{PlatformWalletFFIResult, PlatformWalletFFIResultCode};
 use crate::persistence::ACCOUNT_XPUB_DECODE_LIMIT_BYTES;
@@ -48,11 +49,14 @@ pub unsafe extern "C" fn platform_wallet_account_xpub_to_string(
     PlatformWalletFFIResult::ok()
 }
 
-/// Free a C string returned by [`platform_wallet_account_xpub_to_string`].
+/// Free a C string returned by [`platform_wallet_account_xpub_to_string`]
+/// or by another function whose docs name this one. It zeroes the string
+/// before freeing it, so a caller that frees a recovery phrase here leaves no
+/// copy of it in freed memory.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_free_string(s: *mut c_char) {
     if s.is_null() {
         return;
     }
-    drop(CString::from_raw(s));
+    CString::from_raw(s).into_bytes_with_nul().zeroize();
 }

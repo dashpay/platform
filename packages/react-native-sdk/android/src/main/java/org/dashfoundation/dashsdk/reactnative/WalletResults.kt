@@ -2,11 +2,11 @@ package org.dashfoundation.dashsdk.reactnative
 
 import java.util.Date
 import org.dashfoundation.dashsdk.faucet.TestnetFaucetOutcome
+import org.dashfoundation.dashsdk.persistence.WalletTransaction
 import org.dashfoundation.dashsdk.persistence.entities.AccountEntity
 import org.dashfoundation.dashsdk.persistence.entities.CoreAddressEntity
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
 import org.dashfoundation.dashsdk.persistence.entities.PublicKeyEntity
-import org.dashfoundation.dashsdk.persistence.entities.TransactionEntity
 import org.dashfoundation.dashsdk.persistence.entities.TxoEntity
 import org.dashfoundation.dashsdk.persistence.entities.WalletEntity
 import org.dashfoundation.dashsdk.security.WalletMetadata
@@ -101,27 +101,29 @@ internal object WalletResults {
     )
 
     /**
-     * `StoredTransaction` from a `TransactionEntity` row; `netAmount` is
-     * signed. The txid and block hash are stored in wire order and written
-     * in display order ([Marshal.displayHex]).
+     * `StoredTransaction` from one wallet's view of a transaction:
+     * `direction`, `netAmount` (signed) and `fee` are that wallet's own, null
+     * while the SDK has not worked them out; every other field is the shared
+     * row's. The txid and block hash are stored in wire order and written in
+     * display order ([Marshal.displayHex]).
      */
-    fun storedTransaction(row: TransactionEntity): Map<String, Any?> = mapOf(
-        "txid" to Marshal.displayHex(row.txid),
-        "transactionData" to Marshal.hex(row.transactionData),
-        "context" to row.context,
-        "blockHeight" to row.blockHeight,
-        "blockHash" to Marshal.displayHexOrNull(row.blockHash),
-        "blockTimestamp" to row.blockTimestamp,
-        "blockPosition" to if (row.hasBlockPosition) row.blockPosition else null,
-        "direction" to row.direction,
-        "transactionType" to row.transactionType,
-        "transactionTypeKind" to row.transactionTypeKind,
-        "netAmount" to row.netAmount.toString(),
-        "fee" to row.fee?.let(Marshal::decimal),
-        "label" to row.label,
-        "firstSeen" to Marshal.decimal(row.firstSeen),
-        "createdAtMs" to millis(row.createdAt),
-        "lastUpdatedMs" to millis(row.lastUpdated),
+    fun storedTransaction(entry: WalletTransaction): Map<String, Any?> = mapOf(
+        "txid" to Marshal.displayHex(entry.record.txid),
+        "transactionData" to Marshal.hex(entry.record.transactionData),
+        "context" to entry.record.context,
+        "blockHeight" to entry.record.blockHeight,
+        "blockHash" to Marshal.displayHexOrNull(entry.record.blockHash),
+        "blockTimestamp" to entry.record.blockTimestamp,
+        "blockPosition" to if (entry.record.hasBlockPosition) entry.record.blockPosition else null,
+        "direction" to entry.direction,
+        "transactionType" to entry.record.transactionType,
+        "transactionTypeKind" to entry.record.transactionTypeKind,
+        "netAmount" to entry.netAmount?.toString(),
+        "fee" to entry.fee?.let(Marshal::decimal),
+        "label" to entry.record.label,
+        "firstSeen" to Marshal.decimal(entry.record.firstSeen),
+        "createdAtMs" to millis(entry.record.createdAt),
+        "lastUpdatedMs" to millis(entry.record.lastUpdated),
     )
 
     /** `WalletIdentityKey` from a `PublicKeyEntity` row of [identity]. */

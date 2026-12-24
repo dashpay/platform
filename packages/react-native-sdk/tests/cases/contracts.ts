@@ -13,6 +13,8 @@ const D = 'ee'.repeat(32);
 const CONTRACT_JSON = '{"id":"GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec","version":1}';
 const DOCUMENTS_JSON = '{"documents":[],"total_count":0}';
 
+const savedContract = { contractId: C, name: 'coin Token Contract', version: 1, change: 'added' };
+
 const sections = { ownerIdentityId: I, documentSchemasJson: '{}' };
 const allSections = {
   ownerIdentityId: I,
@@ -63,6 +65,14 @@ export const cases: ForwardCase[] = [
     M,
     [{ contractId: B58, serialization: '00ff' }],
   ], undefined),
+  forward('saveDataContract', [M, B58], 'saveDataContract', [M, B58, null], savedContract, 'no options'),
+  forward(
+    'saveDataContract',
+    [M, B58, { name: 'Mine', minimumVersion: 3 }],
+    'saveDataContract',
+    [M, B58, { name: 'Mine', minimumVersion: 3 }],
+    { ...savedContract, name: 'Mine', version: 3, change: 'updated' },
+  ),
   forward('fetchDataContractHistory', [M, B58], 'fetchDataContractHistory', [M, B58, null], '[]', 'no options'),
   forward(
     'fetchDataContractHistory',

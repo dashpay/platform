@@ -21,7 +21,7 @@ use rand::{rngs::OsRng, RngCore};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    activity::ShieldedActivityEntry,
+    activity::{ShieldedActivityEntry, ShieldedActivityKind},
     balance::{ShieldedBalanceSource, ShieldedLocalBalanceState},
     keys::AccountViewingKeys,
     NetworkShieldedCoordinator, ShieldedStore, SubwalletId,
@@ -32,11 +32,15 @@ pub(super) const WALLET: [u8; 32] = [7; 32];
 const FIRST_VALUE: u64 = 100;
 const SECOND_VALUE: u64 = 200;
 
+/// The part of a refused changeset a host wrote before it refused it.
+pub(super) type PartlyWritten = fn(ShieldedChangeSet) -> ShieldedChangeSet;
+
 /// A host persister that keeps every shielded changeset it was handed,
 /// and can hand them back as the start state a cold bind would restore.
 #[derive(Default)]
 pub(super) struct RecordingPersistence {
     changesets: Mutex<Vec<ShieldedChangeSet>>,
+    refusal: Mutex<Option<PartlyWritten>>,
 }
 
 impl PlatformWalletPersistence for RecordingPersistence {
@@ -45,16 +49,30 @@ impl PlatformWalletPersistence for RecordingPersistence {
         _wallet_id: WalletId,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
+        let refusal = *self.refusal.lock().unwrap();
         if let Some(shielded) = changeset.shielded {
-            self.changesets.lock().unwrap().push(shielded);
+            let written = match refusal {
+                Some(written) => written(shielded),
+                None => shielded,
+            };
+            self.changesets.lock().unwrap().push(written);
         }
-        Ok(())
+        match refusal {
+            Some(_) => Err(PersistenceError::backend("the store was refused")),
+            None => Ok(()),
+        }
     }
 
     noop_persistence!(flush, load);
 }
 
 impl RecordingPersistence {
+    /// Refuse every store from now on, keeping what `written` leaves of it, or take them again
+    /// when given `None`.
+    pub(super) fn refuse(&self, written: Option<PartlyWritten>) {
+        *self.refusal.lock().unwrap() = written;
+    }
+
     fn recorded(&self) -> Vec<ShieldedChangeSet> {
         self.changesets.lock().unwrap().clone()
     }
@@ -92,7 +110,7 @@ impl RecordingPersistence {
     }
 }
 
-fn tree_path() -> PathBuf {
+pub(super) fn tree_path() -> PathBuf {
     static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let nonce = std::time::SystemTime::now()
@@ -105,11 +123,11 @@ fn tree_path() -> PathBuf {
     ))
 }
 
-fn viewing_keys() -> AccountViewingKeys {
+pub(super) fn viewing_keys() -> AccountViewingKeys {
     fixtures::orchard_keys(&[42; 64], 0).viewing_keys()
 }
 
-fn owned_note(keys: &AccountViewingKeys, value: u64) -> ShieldedEncryptedNote {
+pub(super) fn owned_note(keys: &AccountViewingKeys, value: u64) -> ShieldedEncryptedNote {
     owned_note_with_nullifier(keys, value).0
 }
 
@@ -133,16 +151,25 @@ fn note_parts_to(
     value: u64,
 ) -> (ShieldedEncryptedNote, Note) {
     let mut rng = OsRng;
-    let (nf, rho) = loop {
+    let nullifier = loop {
         let mut b = [0u8; 32];
         rng.fill_bytes(&mut b);
-        if let (Some(nf), Some(rho)) = (
-            Nullifier::from_bytes(&b).into_option(),
-            Rho::from_bytes(&b).into_option(),
-        ) {
-            break (nf, rho);
+        if Nullifier::from_bytes(&b).into_option().is_some() {
+            break b;
         }
     };
+    note_parts_spending(nullifier, recipient, value)
+}
+
+/// The action that spends the note with `nullifier` and pays `value` to `recipient`.
+pub(super) fn note_parts_spending(
+    nullifier: [u8; 32],
+    recipient: grovedb_commitment_tree::PaymentAddress,
+    value: u64,
+) -> (ShieldedEncryptedNote, Note) {
+    let mut rng = OsRng;
+    let nf = Nullifier::from_bytes(&nullifier).into_option().unwrap();
+    let rho = Rho::from_bytes(&nullifier).into_option().unwrap();
     let rseed = loop {
         let mut b = [0u8; 32];
         rng.fill_bytes(&mut b);
@@ -203,7 +230,16 @@ async fn two_chunk_pool(
 }
 
 pub(super) async fn chunked_pool(leading: &[Vec<ShieldedEncryptedNote>]) -> (Arc<Sdk>, u64) {
+    chunked_pool_at(leading, 0).await
+}
+
+/// [`chunked_pool`] whose every chunk is proven at block `height`.
+pub(super) async fn chunked_pool_at(
+    leading: &[Vec<ShieldedEncryptedNote>],
+    height: u64,
+) -> (Arc<Sdk>, u64) {
     let mut sdk = Sdk::new_mock();
+    sdk.mock().set_response_height(height);
     let count = 2048
         * u64::from(
             sdk.version()
@@ -311,7 +347,9 @@ pub(super) fn host_note_values(host: &RecordingPersistence, sub: SubwalletId) ->
     values
 }
 
-async fn activity(coordinator: &NetworkShieldedCoordinator) -> Vec<ShieldedActivityEntry> {
+pub(super) async fn activity(
+    coordinator: &NetworkShieldedCoordinator,
+) -> Vec<ShieldedActivityEntry> {
     let mut entries = coordinator
         .store()
         .read()
@@ -347,9 +385,15 @@ async fn should_publish_nothing_when_cancelled_and_match_an_uninterrupted_scan_a
         "the uninterrupted scan finds both receipts: {summary:?}"
     );
     let expected = activity(&baseline).await;
-    assert_eq!(expected.len(), 1);
-    assert_eq!(expected[0].amount, FIRST_VALUE + SECOND_VALUE);
-    assert_eq!(expected[0].note_cmxs.len(), 2);
+    assert_eq!(expected.len(), 2);
+    for (note, amount) in [(&first, FIRST_VALUE), (&second, SECOND_VALUE)] {
+        assert!(expected.iter().any(|row| {
+            row.kind == ShieldedActivityKind::Received
+                && row.amount == amount
+                && row.note_cmxs.len() == 1
+                && row.note_cmxs[0].as_slice() == note.cmx.as_slice()
+        }));
+    }
 
     let (sdk, count) = two_chunk_pool(&first, &second).await;
     let (coordinator, host) = coordinator_over(sdk, &keys).await;

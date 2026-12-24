@@ -303,6 +303,7 @@ fn seed_asset_lock_status_drift(
         shielded_recipient: None,
         identity_recipient: None,
         minimum_recipient_credits: None,
+        platform_address_recipients: None,
         amount_duffs: 1_000,
         status: AssetLockStatus::Consumed,
         proof: None,

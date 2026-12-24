@@ -228,7 +228,8 @@ impl PlatformWallet {
                 surplus_output.as_ref(),
             )
             .await?;
-        validate_shielded_recipients(&recipients)?;
+        validate_shielded_recipients(&recipients)
+            .map_err(|error| funding.refused_before_funding(error))?;
         let (requested_recipient, _) = *recipients.first().expect("preflight enforces len() == 1");
 
         // A resume pays the recipient its lock was built for. The row recorded

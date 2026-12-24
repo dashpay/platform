@@ -186,6 +186,7 @@ impl PlatformWallet {
             PlatformWalletError::ShieldedBuildError(
                 "invalid Orchard payment address bytes".to_string(),
             )
+            .before_dispatch()
         })?;
         self.shielded_shield_from_account_impl(
             coordinator,
@@ -219,9 +220,10 @@ impl PlatformWallet {
         P: dpp::shielded::builder::OrchardProver,
     {
         if amount == 0 {
-            return Err(PlatformWalletError::ShieldedBuildError(
-                "amount must be > 0".to_string(),
-            ));
+            return Err(
+                PlatformWalletError::ShieldedBuildError("amount must be > 0".to_string())
+                    .before_dispatch(),
+            );
         }
 
         let (_admission, _shield_guard) =
@@ -233,7 +235,8 @@ impl PlatformWallet {
                 kinds,
                 Some(&|address| signer.can_sign_with(address)),
             )
-            .await?
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?
             .select_inputs(amount)?;
         // Before the proof is paid for: an operation sent with an unknown outcome may still spend
         // from these addresses, with the nonce the shield would sign.
@@ -372,6 +375,7 @@ impl PlatformWallet {
             PlatformWalletError::ShieldedBuildError(
                 "invalid Orchard payment address bytes".to_string(),
             )
+            .before_dispatch()
         })?;
         self.shielded_shield_from_identity_impl(
             coordinator,
@@ -403,9 +407,10 @@ impl PlatformWallet {
         P: dpp::shielded::builder::OrchardProver,
     {
         if amount == 0 {
-            return Err(PlatformWalletError::ShieldedBuildError(
-                "amount must be > 0".to_string(),
-            ));
+            return Err(
+                PlatformWalletError::ShieldedBuildError("amount must be > 0".to_string())
+                    .before_dispatch(),
+            );
         }
 
         let (_admission, _shield_guard) =
@@ -416,6 +421,7 @@ impl PlatformWallet {
                 PlatformWalletError::WalletNotFound(
                     "Wallet info not found in wallet manager".to_string(),
                 )
+                .before_dispatch()
             })?;
             info.identity_manager
                 .identity(identity_id)

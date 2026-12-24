@@ -332,16 +332,18 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
         Marshal.decimal(manager(managerId).parseShieldedTipAmount(Marshal.present(text, "text")))
     }
 
-    /** `PlatformWalletManager.reviewShieldedTip(walletId, username, contactIdentityId)`. */
+    /** `PlatformWalletManager.reviewShieldedTip(walletId, source, username, contactIdentityId)`. */
     override fun reviewShieldedTip(
         managerId: String?,
         walletId: String?,
+        source: ReadableMap?,
         username: String?,
         contactIdentityId: String?,
         promise: Promise,
     ) = call(promise) {
         val review = manager(managerId).reviewShieldedTip(
             walletIdBytes(walletId),
+            tipSource(Args.of(source, "source"), "source"),
             Marshal.present(username, "username"),
             contactIdentityId?.let { Marshal.bytes(it, "contactIdentityId", ByteLength.IDENTITY_ID) },
         )
@@ -352,16 +354,10 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
     override fun sendShieldedTip(managerId: String?, args: ReadableMap?, promise: Promise) = call(promise) {
         val manager = manager(managerId)
         val tip = Args.of(args, "args")
-        val source = tip.obj("source")
-        val tipSource = when (source.string("kind")) {
-            "identity" -> ShieldedTipSource.Identity(source.hex("identityId", ByteLength.IDENTITY_ID))
-            "account" -> ShieldedTipSource.Account(source.count("account"))
-            else -> throw BridgeException("args.source.kind must be 'identity' or 'account'")
-        }
         val expected = tip.obj("expectedRecipient")
         manager.sendShieldedTip(
             walletId = tip.hex("walletId", ByteLength.WALLET_ID),
-            source = tipSource,
+            source = tipSource(tip.obj("source"), "args.source"),
             username = tip.string("username"),
             expectedRecipient = ShieldedTipRecipient(
                 identityId = expected.hex("identityId", ByteLength.IDENTITY_ID),
@@ -372,6 +368,13 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
             contactIdentityId = tip.optHex("contactIdentityId", ByteLength.IDENTITY_ID),
         )
         null
+    }
+
+    /** `ShieldedTipSource`, from its tag and the field that tag carries. */
+    private fun tipSource(source: Args, name: String): ShieldedTipSource = when (source.string("kind")) {
+        "identity" -> ShieldedTipSource.Identity(source.hex("identityId", ByteLength.IDENTITY_ID))
+        "account" -> ShieldedTipSource.Account(source.count("account"))
+        else -> throw BridgeException("$name.kind must be 'identity' or 'account'")
     }
 
     /** `PlatformWalletManager.shieldedTransfer(walletId, recipientRaw43, amount, account, memo)`. */

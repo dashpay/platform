@@ -90,9 +90,9 @@ class SelectRunnerRoutingTests(unittest.TestCase):
         changes = jobs(WORKFLOWS / "tests.yml")["changes"]
         outputs = children(changes, 4)["outputs"]
         self.assertEqual(scalar(outputs, 6, "runner-image-changed"),
-                         "${{ steps.filter-rs-workflows.outputs.runner-image }}")
+                         "${{ steps.filter-runner-images.outputs.runner-image }}")
         text = "\n".join(changes) + "\n"
-        step = re.split(r"\n {6}- ", text[text.index("id: filter-rs-workflows"):])[0] + "\n"
+        step = re.split(r"\n {6}- ", text[text.index("id: filter-runner-images"):])[0] + "\n"
         paths = re.search(r"^( +)runner-image:\n((?:\1 +- .*\n)+)", step, re.MULTILINE)
         self.assertIsNotNone(paths)
         self.assertEqual(re.findall(r"- (\S+)", paths.group(2)), [runner.MANIFEST])

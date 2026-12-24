@@ -1181,6 +1181,19 @@ pub enum PlatformWalletError {
         document_type_name: String,
     },
 
+    /// Platform's rules for an identity's keys, at the protocol version the network runs,
+    /// refuse a key an identity update adds, or the limits a key limits update would leave a
+    /// key with: a key type that may no longer be added (an `ECDSA_HASH160` key from protocol
+    /// version 16), a temporary classical key whose total budget or expiry is beyond what
+    /// such a key may carry, or a key whose expiry has already passed. The network charges for
+    /// refusing an expiry that is too late. The wallet asks Platform's own check and reads the
+    /// bounds from the version's tables, and refuses before anything is signed or sent, so
+    /// nothing was charged. The message names the key and the reason. A retry of the same
+    /// change meets the same refusal; an expiry refused for the age of the last proved block
+    /// time passes once the identity is refreshed.
+    #[error("{0}")]
+    IdentityKeysUpdateRefused(String),
+
     /// The keys of a new identity include the classical DashPay pair (`key_ids`): an
     /// `ECDSA_SECP256K1` ENCRYPTION or DECRYPTION key bound to DashPay's `contactRequest`
     /// documents, which a new identity no longer registers where the network has the key
@@ -1438,6 +1451,45 @@ pub enum PlatformWalletError {
         /// The identity the name resolves to.
         resolved: Identifier,
     },
+
+    /// A shielded tip was reviewed or sent for `username`, and no DPNS name
+    /// of that label exists. Nothing was sent. Not
+    /// [`Self::DpnsNameNotFound`], which the name-trading lookups return.
+    #[error("The username '{username}' was not found; this tip was not sent")]
+    ShieldedTipNameNotFound {
+        /// The username as the caller passed it, trimmed.
+        username: String,
+    },
+
+    /// A shielded tip was reviewed or sent for `username`, and the identity
+    /// the name resolves to has no DashPay profile, or its profile publishes
+    /// no shielded address or one that is not valid. Proven by the profile
+    /// read: a read that failed keeps its own error. Nothing was sent.
+    #[error(
+        "The username '{username}' has no DashPay profile with a valid shielded address; \
+         this tip was not sent"
+    )]
+    ShieldedTipNoShieldedAddress {
+        /// The username as the caller passed it, trimmed.
+        username: String,
+    },
+
+    /// A shielded tip was sent against a reviewed recipient, and the name now
+    /// resolves to another recipient: another identity, another shielded
+    /// address, or both. Nothing was sent. The user reviews and confirms the
+    /// payment again. When the caller names the identity it expects (a saved
+    /// contact's), a name that moved to another identity is
+    /// [`Self::ShieldedTipRecipientMismatch`] instead, so this one then means
+    /// another address of the same identity.
+    ///
+    /// Compared with the recipient the user just reviewed, so only a send
+    /// returns it. A review compares with the recipient last confirmed for
+    /// the name and reports a difference in its result
+    /// (`ShieldedTipRecipientChange::Changed`), not as an error.
+    #[error(
+        "The tip recipient changed; review and confirm the payment again. This tip was not sent"
+    )]
+    ShieldedTipRecipientChanged,
 
     /// Durable recovery data cannot safely identify or reconstruct a payment.
     #[error("shielded recovery record is damaged (account {account_index:?}): {reason}; restore a known-good backup or inspect recovery records before explicitly accepting an unknown payment outcome")]

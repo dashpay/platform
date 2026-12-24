@@ -286,6 +286,21 @@ fn single_domain_changeset(domain: Domain) -> PlatformWalletChangeSet {
                 ..Default::default()
             });
         }
+        Domain::DashPayBackfill => {
+            use platform_wallet::changeset::{
+                DashPayBackfillCoveredContact, DashPayBackfillRecord,
+            };
+            cs.dashpay_backfill = Some(DashPayBackfillRecord::from_entries(
+                10,
+                20,
+                vec![DashPayBackfillCoveredContact {
+                    owner: Identifier::from([0x11; 32]),
+                    contact: Identifier::from([0x12; 32]),
+                    account_index: 0,
+                    covered_from: 10,
+                }],
+            ));
+        }
         #[cfg(feature = "shielded")]
         Domain::ShieldedViewingKeys => {
             let mut shielded = ShieldedChangeSet::default();
@@ -384,6 +399,7 @@ fn asset_lock_changeset() -> AssetLockChangeSet {
             shielded_recipient: None,
             identity_recipient: None,
             minimum_recipient_credits: None,
+            platform_address_recipients: None,
             amount_duffs: 1,
             status: AssetLockStatus::Built,
             proof: None,
@@ -401,7 +417,7 @@ fn every_domain_maps_and_isolates() {
     use std::collections::BTreeSet;
     assert_eq!(
         Domain::ALL.len(),
-        if cfg!(feature = "shielded") { 18 } else { 17 },
+        if cfg!(feature = "shielded") { 19 } else { 18 },
         "every compiled persistence domain must be covered"
     );
     let mut covered = BTreeSet::new();

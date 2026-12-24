@@ -1,4 +1,5 @@
-//! Generation 4 of document type update validation: generation 3, then the permission rules.
+//! Generation 4 of document type update validation checks what stored documents can add
+//! ([`stored_documents`]) and what the type's permission rules cover after generation 3.
 //!
 //! A type's permissions are frozen: an update can neither add, remove nor change a rule, nor
 //! give `permissions` to a type that has none or take them from one that has. Generation 3
@@ -15,6 +16,7 @@
 //! covers would leave a type nobody can write.
 
 mod required_coverage;
+mod stored_documents;
 
 use crate::consensus::state::data_contract::document_type_update_error::DocumentTypeUpdateError;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;

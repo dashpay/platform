@@ -1,8 +1,8 @@
 /**
  * One masternode, as SwiftExampleApp's masternode detail shows it: its
  * fields, the withdrawal keys the wallet holds for it, the masternodes that
- * vote with its voting key, and the claim (withdrawal) of its Platform
- * credits.
+ * vote with its voting key, its claimable balance (the credits of its
+ * Platform identity), and the claim (withdrawal) of them.
  *
  * Opened from the masternode list with the masternode as JSON
  * (`params.masternode`); every field stays editable without it.
@@ -18,6 +18,7 @@
  */
 import React, { useRef, useState } from 'react';
 import {
+  getIdentityBalance,
   isDashSdkError,
   masternodeProTxHashes,
   masternodeWithdraw,
@@ -32,7 +33,11 @@ import { Action } from '../../components/Action';
 import { ChoiceField, Section, TextField } from '../../components/fields';
 import { numberArg } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
+import { useScoped } from '../../scoped';
 import { useSession } from '../../session';
+import { base58OfHex } from '../identities/format';
+import { creditsAsDash } from '../names/Rows';
+import { Flow } from '../wallet/parts';
 import { masternodeStatus, masternodeTitle } from './MasternodesScreen';
 import { reversedHex, StatusRow } from './syncShared';
 
@@ -64,6 +69,12 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
   const [signingKey, setSigningKey] = useState<SigningKeyChoice>('omitted');
   const [destination, setDestination] = useState('');
   const [unconfirmed, setUnconfirmed] = useState(false);
+  // Counts the not-confirmed withdrawals, so a balance read ends the warning
+  // only of one that came before the read began.
+  const unconfirmedCount = useRef(0);
+  const [claimable, setClaimable] = useScoped<string>(
+    `${managerId}\n${proTxHash}`,
+  );
 
   // What the keys, the key choice and the destination were loaded or typed
   // for; `generation` counts the changes and clears the keys lookup.
@@ -272,6 +283,41 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
         </Section>
       )}
 
+      <Section
+        title="Claimable balance"
+        note="Uses managerId and proTxHash: the credit balance of the masternode's identity, as Platform proves it. A read made after a withdrawal that was not confirmed ends its warning."
+      >
+        <StatusRow
+          testID="masternodeDetail-claimable"
+          label="Claimable"
+          value={
+            claimable === null
+              ? '-'
+              : `${claimable} credits (${creditsAsDash(claimable)})`
+          }
+        />
+        <Flow
+          name="masternodeDetail-claimable-read"
+          title="Read the balance"
+          run={async () => {
+            const seen = unconfirmed ? unconfirmedCount.current : null;
+            setClaimable(null);
+            const balance = await getIdentityBalance(
+              managerId,
+              base58OfHex(reversedHex(proTxHash)),
+            );
+            if (typeof balance !== 'string') {
+              throw new Error('this masternode has no Platform identity yet');
+            }
+            setClaimable(balance);
+            if (seen !== null && seen === unconfirmedCount.current) {
+              setUnconfirmed(false);
+            }
+            return balance;
+          }}
+        />
+      </Section>
+
       <Action
         call="masternodeWithdraw"
         note="Uses managerId, walletId, proTxHash and ownerKeyIndexHint. Pays: the destination is sent only with the transfer key, as SwiftExampleApp does; left empty, the SDK pays the registered payout address."
@@ -294,6 +340,7 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
               error.delivery === 'maybeSent' &&
               currentSelection.current === sentFor
             ) {
+              unconfirmedCount.current += 1;
               setUnconfirmed(true);
             }
             throw error;

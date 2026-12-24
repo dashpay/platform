@@ -35,6 +35,10 @@ pub(crate) struct PendingPrivateReply {
 /// outcome no proof settled yet ([`DashPayState::public_contact_request_unconfirmed`]): the signed
 /// transition, which a retry broadcasts again, and what recording the request takes once it is
 /// proved on Platform. Only the attempt that held it settles it.
+///
+/// Held in memory only: a restart, or removing the wallet, drops it. After a restart nothing holds
+/// back a private request to the pair while this one may still execute and publish it. One that
+/// never lands and whose nonce is never used holds the pair, and the sender's removal, until then.
 #[derive(Debug, Clone)]
 pub(crate) struct UnconfirmedPublicRequest {
     pub(crate) attempt: u64,
@@ -126,6 +130,25 @@ pub struct DashPayState {
     /// state. Populated by `sync_contact_profiles`; public-data only (never `contactInfo`-derived).
     pub contact_profiles: BTreeMap<Identifier, ContactProfileEntry>,
 
+    /// The block height of the proof each entry of `contact_profiles` was
+    /// taken from, so a proof from a node behind it is refused rather than
+    /// reverting a newer profile. In-memory only: a relaunch starts empty and
+    /// takes the first answer.
+    pub(crate) contact_profile_heights: BTreeMap<Identifier, u64>,
+
+    /// The block a state transition stream reported each contact's profile
+    /// to have changed in, the latest per contact, until a profile read is
+    /// proved at that height or above. Such a contact is due at every
+    /// contact-profile sweep, whatever its check time. In-memory only, and
+    /// only ever holds contacts of this identity.
+    pub(crate) contact_profile_changes: BTreeMap<Identifier, u64>,
+
+    /// `contact_profiles` changed since the last store of it confirmed
+    /// durable. A failed or unconfirmed store leaves it set, and every sweep
+    /// stores a fresh snapshot until one is confirmed. In-memory only: a
+    /// relaunch loads what is persisted.
+    pub(crate) contact_profiles_unsettled: bool,
+
     /// Contacts handled by this process's historical-payment reconciliation.
     /// Only outgoing request changes clear the mark. Durable coverage decides
     /// whether to rewind; a process-local mark alone never certifies a scan.
@@ -169,6 +192,26 @@ impl DashPayState {
     /// Incoming contact requests (not yet accepted) keyed by sender id.
     pub fn incoming_contact_requests(&self) -> &BTreeMap<Identifier, ContactRequest> {
         &self.incoming_contact_requests
+    }
+
+    /// The identities whose profile the contact-profile sweep keeps for this
+    /// identity: established contacts and the senders of pending incoming
+    /// requests. One both ways is named twice.
+    pub(crate) fn contact_profile_targets(&self) -> impl Iterator<Item = &Identifier> {
+        self.established_contacts
+            .keys()
+            .chain(self.incoming_contact_requests.keys())
+    }
+
+    /// Whether a change of `contact_id`'s profile in the block at `height`
+    /// leaves a read owed: this identity keeps that profile, and the cached
+    /// one was not proved at `height` or above.
+    pub(crate) fn owes_contact_profile_read(&self, contact_id: &Identifier, height: u64) -> bool {
+        self.contact_profile_targets().any(|id| id == contact_id)
+            && self
+                .contact_profile_heights
+                .get(contact_id)
+                .is_none_or(|proved_at| *proved_at < height)
     }
 
     /// Senders this identity has chosen to ignore (per-sender mute).

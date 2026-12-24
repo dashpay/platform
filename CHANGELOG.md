@@ -111,6 +111,37 @@
   from a contract of protocol version 16 shows the names, so a client that
   switches on `"integer"` to find integer fields has to take the eight names
   too. Protocol version 15 and below are unchanged, and refuse the names.
+- **platform-wallet:** what an identity of the wallet did on another device
+  shows within seconds, where it took up to two minutes while the stream
+  worked. From protocol version 16 the wallet's state transition watch also
+  subscribes to what the wallets' own identities sign and to the credit
+  transfers and top-ups they receive, and reads only what a match may have
+  changed: the identity's balance, and by the kind of transition its DashPay
+  documents, names, token balances, keys, Platform addresses or shielded
+  notes. While the stream reports them, the DashPay sync also reads the
+  balance and revision of every own identity every two minutes, and the keys
+  when the revision moved; without a stream nothing reads them on a timer, as
+  before. The documents, names and keys of a transition this wallet sent itself
+  and saw proved to have executed are not read again, raised key limits
+  excepted. A sync a match wakes now rests five seconds between two
+  passes that matches asked for.
+- **sdk:** `Sdk::own_submission` says whether this SDK sent a state transition
+  and saw its execution proved (`OwnSubmission::InFlight`, `OwnSubmission::Executed`),
+  from a record of the last 512 it sent, kept in memory only.
+- **platform-wallet (breaking):** a contact's new DashPay profile shows when
+  it changes, where it took up to an hour. From protocol version 16 the
+  wallet's state transition watch also subscribes to every profile change on
+  the network, with a filter that names no contact, and reads a contact's
+  profile when a match shows it changed; a profile the stream covers is
+  otherwise refetched once an hour. While no stream works (interrupted, or
+  below protocol version 16) every contact's profile is refetched at most
+  once a minute. A profile is stored when it changed; a store that fails or
+  is not confirmed durable is retried on every sweep until one is.
+  A cached contact profile is not replaced by an answer proved at a lower
+  block height within a session. `ManagedIdentity::dashpay_contact_profiles_mut`
+  is removed: to restore cached contact profiles, pass each
+  `(contact_id, entry)` to `ManagedIdentity::restore_dashpay_contact_profile`,
+  which also keeps the profile's proof height in step with it.
 - **dpp (breaking API):** rules and references may read `$actorId`, the
   identity that signs the transition (protocol version 16). The Rust API
   changes at every protocol version, though consensus changes at 16 only:

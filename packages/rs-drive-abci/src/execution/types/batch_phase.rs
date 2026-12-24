@@ -44,16 +44,6 @@ impl<'a> BatchPhase<'a> {
     pub(crate) fn authorizes(self) -> bool {
         matches!(self, Self::PrepareProposal(_) | Self::ProcessProposal(_))
     }
-
-    pub(crate) fn witness(self, index: usize) -> Option<Vec<u8>> {
-        match self {
-            Self::PrepareProposal(witnesses) | Self::ProcessProposal(witnesses) => witnesses
-                .get(index)
-                .filter(|bytes| !bytes.is_empty())
-                .cloned(),
-            Self::ProcessProposalWithoutWitnesses | Self::FinalizeBlock(_) => None,
-        }
-    }
 }
 
 /// A boolean selects a legacy proposal phase. Missing witnesses never

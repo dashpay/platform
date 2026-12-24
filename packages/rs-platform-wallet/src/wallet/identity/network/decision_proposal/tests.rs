@@ -1,8 +1,8 @@
-use super::super::signing_key::tests::{
+use super::*;
+use crate::test_support::signing::{
     assert_sent_once_with_the_next_key, available, identity, lock_checking_signer,
     wallet_with_signing_keys_on, MismatchedStoredKeys,
 };
-use super::*;
 use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, test_support::prelude::*};
 use async_trait::async_trait;
 use dash_sdk::{

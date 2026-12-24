@@ -353,13 +353,10 @@ pub struct IdentityRestoreEntryFFI {
     /// DashPay cached **contact** profiles owned by this identity,
     /// assembled from the per-identity `PersistentDashpayContactProfile`
     /// SwiftData rows. Restores the managed identity's contact-profile cache
-    /// (present entries only) at load — without this the contact-profile
-    /// cache starts empty on every relaunch and the requests/contacts UI
-    /// shows raw identity ids until the next profile sweep re-fetches
-    /// every contact (write amplification + a visible cold-start flicker).
-    /// Only **present** profiles are persisted/restored; the
-    /// confirmed-absent negative cache rebuilds harmlessly on the next
-    /// sweep. Swift-owned for the callback window; the strings ride the
+    /// (present entries only) at load, so the requests/contacts UI shows
+    /// names and avatars before the first profile sweep instead of raw
+    /// identity ids. When a contact is refetched is decided by
+    /// `sync_contact_profiles`. Swift-owned for the callback window; the strings ride the
     /// load allocation, NOT the Rust destructors. `null` / `0` when the
     /// identity has no cached contact profiles.
     pub contact_profiles: *const ContactProfileRestoreEntryFFI,
@@ -396,7 +393,7 @@ pub struct PaymentRestoreEntryFFI {
 /// [`crate::identity_persistence::ContactProfileRowFFI`] field-for-field
 /// (the leading `contact_id` key, the public profile fields with
 /// their `_present` byte-array flags, and the trailing `checked_at_ms`
-/// self-heal timestamp).
+/// check time).
 ///
 /// Only **present** profiles ride this struct — the confirmed-absent
 /// negative cache is never persisted, so every restored entry rebuilds
@@ -447,8 +444,8 @@ pub struct ContactProfileRestoreEntryFFI {
     pub shielded_address_present: bool,
     /// NUL-terminated `publicMessage`, or null when `None`.
     pub public_message: *const std::os::raw::c_char,
-    /// Wall-clock ms of the last fetch attempt — the
-    /// `ContactProfileEntry::checked_at_ms` self-heal timestamp.
+    /// Wall-clock ms of the last check —
+    /// `ContactProfileEntry::checked_at_ms`, which gates the next refetch.
     pub checked_at_ms: u64,
 }
 

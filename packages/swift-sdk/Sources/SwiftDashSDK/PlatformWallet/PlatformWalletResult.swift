@@ -3,7 +3,8 @@ import DashSDKFFI
 
 // MARK: - Typed result code
 
-/// Swift mirror of the Rust `PlatformWalletFFIResultCode` enum.
+/// Swift mirror of the Rust `PlatformWalletFFIResultCode` enum, whose doc comment in
+/// `packages/rs-platform-wallet-ffi/src/error.rs` has the rules for adding a code.
 public enum PlatformWalletResultCode: Int32, Sendable {
     case success = 0
     case errorInvalidHandle = 1
@@ -65,7 +66,6 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// running or masternode sync incomplete), so a list-backed query such
     /// as `locateMasternode` has nothing to search. Transient: retry once
     /// `spvProgress.masternodes` reports the list synced.
-    /// (46 — 43/44/45 are held by the shielded-invite error trio, #4313.)
     case errorMasternodeListUnavailable = 46
     /// Address-nonce race: Platform rejected an address-funds transition (a
     /// transfer or withdrawal from Platform addresses, or an identity
@@ -133,18 +133,6 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// wallet does not own — or owns only watch-only, a DashPay *external*
     /// account holding a contact's addresses.
     case errorSigningKeyUnavailable = 31
-    // Codes 27-33 are claimed outside this PR — except 29, mirrored above —
-    // and must not be reused here: 27 errorShutdownIncomplete
-    // (dashpay/platform#4268, merged), 29 errorAssetLockInsufficientFunds
-    // (claimed by #4184, which was closed unmerged along with its successor
-    // #4316; this PR salvages the code at its reserved number, so the mirror
-    // above matches the Rust discriminant rather than trailing it), 31
-    // errorSigningKeyUnavailable (#4183/#4259), 32 errorTransactionBuild
-    // (#4247/#4256), 33 errorTransactionSigning (#4256); 28 and 30 are free.
-    // The deferred-token trio therefore occupies the contiguous block 34-36.
-    // These raw values MUST match `PlatformWalletFFIResultCode` in
-    // packages/rs-platform-wallet-ffi/src/error.rs — there is no compile-time
-    // check across the ABI. See ERROR_CODE_REGISTRY.md (#4261).
     /// A deferred (BIP70/BIP270) reservation token has outlived its funding
     /// reservation's lifetime: key-wallet's TTL may already have swept and
     /// re-selected the inputs, so acting on it could touch a newer, unrelated
@@ -452,6 +440,19 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// tracked or broadcast, with its inputs released: nothing was sent. The
     /// message is JSON (`feeDuffs`, `maxFeeDuffs`); the typed case decodes it.
     case errorAssetLockFeeAboveCeiling = 94
+    /// A shielded tip was reviewed or sent for a username that has no DPNS
+    /// name. Nothing was sent.
+    case errorShieldedTipNameNotFound = 95
+    /// The identity a shielded tip's username resolves to has no DashPay
+    /// profile, or its profile publishes no valid shielded address, as the
+    /// profile read proved. Nothing was sent. Never the code of a read that
+    /// failed.
+    case errorShieldedTipNoShieldedAddress = 96
+    /// A shielded tip was sent against a reviewed recipient, and the username
+    /// now resolves to another one: another identity, another shielded
+    /// address, or both. Nothing was sent; the user reviews and confirms the
+    /// payment again.
+    case errorShieldedTipRecipientChanged = 97
     /// The named thing does not exist. Besides the handle/lookup failures this
     /// has always covered, BOTH deferred-send paths report the
     /// wallet-was-REMOVED case here.
@@ -568,6 +569,12 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// or a version 1 private contact request. Not retryable. The message
     /// names the document type and the contract.
     case errorDocumentTypeClosedToNewDocuments = 118
+    /// Platform's rules for an identity's keys, at the protocol version the
+    /// network runs, refuse a key an identity update adds or the limits a key
+    /// limits update would leave a key with. Refused before anything was
+    /// signed or sent. Not retryable as it is. The message names the key and
+    /// the reason.
+    case errorIdentityKeysUpdateRefused = 119
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -739,6 +746,12 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorAssetLockAbandonedBeforeSend
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_FEE_ABOVE_CEILING:
             self = .errorAssetLockFeeAboveCeiling
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TIP_NAME_NOT_FOUND:
+            self = .errorShieldedTipNameNotFound
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TIP_NO_SHIELDED_ADDRESS:
+            self = .errorShieldedTipNoShieldedAddress
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_TIP_RECIPIENT_CHANGED:
+            self = .errorShieldedTipRecipientChanged
         case PLATFORM_WALLET_FFI_RESULT_CODE_NOT_FOUND:
             self = .notFound
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNKNOWN:
@@ -779,6 +792,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorNewIdentityKeysRefused
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_DOCUMENT_TYPE_CLOSED_TO_NEW_DOCUMENTS:
             self = .errorDocumentTypeClosedToNewDocuments
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_KEYS_UPDATE_REFUSED:
+            self = .errorIdentityKeysUpdateRefused
         default:
             self = .errorUnknown
         }
@@ -1230,6 +1245,16 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// version 1 private contact request ends here. The same send meets the
     /// same refusal. The message names the document type and the contract.
     case documentTypeClosedToNewDocuments(String, payment: PlatformPaymentClass? = nil)
+    /// Platform's rules for an identity's keys, at the protocol version the
+    /// network runs, refuse a key an identity update adds or the limits a key
+    /// limits update would leave a key with (code 119): a key type that may
+    /// no longer be added, or a temporary key with a budget or an expiry
+    /// beyond what such a key may carry. Rust refused before anything was
+    /// signed or sent: `payment` is `.notSent` and nothing was charged.
+    /// Change the key or the limits; an expiry refused for the age of the
+    /// last proved block time passes once the identity is refreshed. The
+    /// message names the key and the reason.
+    case identityKeysUpdateRefused(String, payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
@@ -1448,6 +1473,19 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// the recipient again; a tip to the name's new owner starts from the
     /// name, not from the contact.
     case shieldedTipRecipientMismatch(String, payment: PlatformPaymentClass? = nil)
+    /// A shielded tip was reviewed or sent for a username that has no DPNS
+    /// name. Nothing was sent.
+    case shieldedTipNameNotFound(String, payment: PlatformPaymentClass? = nil)
+    /// The identity a shielded tip's username resolves to has no DashPay
+    /// profile, or its profile publishes no valid shielded address: proven by
+    /// the profile read, not a read that failed. Nothing was sent.
+    case shieldedTipNoShieldedAddress(String, payment: PlatformPaymentClass? = nil)
+    /// `sendShieldedTip` found that the username now resolves to another
+    /// recipient than the reviewed one: another identity, another shielded
+    /// address, or both. Nothing was sent; the user reviews and confirms the
+    /// payment again. When the tip started from a saved contact, a name that
+    /// moved to another identity is `shieldedTipRecipientMismatch` instead.
+    case shieldedTipRecipientChanged(String, payment: PlatformPaymentClass? = nil)
     /// `shieldedIdentityBalance` did not finish within its wait budget (the
     /// wallet's state or its shielded store was held, by a scan for
     /// instance). Nothing failed and nothing changed: keep the last
@@ -1781,6 +1819,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .addressFeeAboveLimit(_, _, let payment),
              .newIdentityKeysRefused(_, let payment),
              .documentTypeClosedToNewDocuments(_, let payment),
+             .identityKeysUpdateRefused(_, let payment),
              .assetLockRecipientMismatch(_, let payment),
              .assetLockNotChainLocked(_, let payment),
              .invitationKeysAlreadyRegistered(_, _, let payment),
@@ -1804,6 +1843,9 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .balanceHistoryInconsistentHeights(_, let payment),
              .shieldedTipPending(_, let payment),
              .shieldedTipRecipientMismatch(_, let payment),
+             .shieldedTipNameNotFound(_, let payment),
+             .shieldedTipNoShieldedAddress(_, let payment),
+             .shieldedTipRecipientChanged(_, let payment),
              .shieldedBalanceBusy(_, let payment),
              .walletAlreadyExists(_, let payment),
              .shieldedBroadcastFailed(_, let payment),
@@ -1918,6 +1960,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .addressFeeAboveLimit: return .errorAddressFeeAboveLimit
         case .newIdentityKeysRefused: return .errorNewIdentityKeysRefused
         case .documentTypeClosedToNewDocuments: return .errorDocumentTypeClosedToNewDocuments
+        case .identityKeysUpdateRefused: return .errorIdentityKeysUpdateRefused
         case .assetLockRecipientMismatch: return .errorAssetLockRecipientMismatch
         case .assetLockRecipientUnknown: return .errorAssetLockRecipientUnknown
         case .assetLockConsumptionUnknown: return .errorAssetLockConsumptionUnknown
@@ -1944,6 +1987,9 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .balanceHistoryInconsistentHeights: return .errorBalanceHistoryInconsistentHeights
         case .shieldedTipPending: return .errorShieldedTipPending
         case .shieldedTipRecipientMismatch: return .errorShieldedTipRecipientMismatch
+        case .shieldedTipNameNotFound: return .errorShieldedTipNameNotFound
+        case .shieldedTipNoShieldedAddress: return .errorShieldedTipNoShieldedAddress
+        case .shieldedTipRecipientChanged: return .errorShieldedTipRecipientChanged
         case .shieldedBalanceBusy: return .errorShieldedBalanceBusy
         case .walletAlreadyExists: return .errorWalletAlreadyExists
         case .shieldedBroadcastFailed: return .errorShieldedBroadcastFailed
@@ -2015,12 +2061,15 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .privateContactStoreNotRead(let m, _), .sdkPinnedBelowProtocolVersion(let m, _),
              .newIdentityKeysRefused(let m, _),
              .documentTypeClosedToNewDocuments(let m, _),
+             .identityKeysUpdateRefused(let m, _),
              .publicContactRequestUnconfirmed(let m, _), .shieldedPlanChanged(let m, _),
              .shieldedSpendTooManyNotes(let m, _), .shieldedWithdrawalAmountOutOfRange(let m, _),
              .networkProtocolVersionUnsupported(let m, _),
              .identityLookupFailed(let m, _),
              .balanceHistoryInconsistentHeights(let m, _),
              .shieldedTipPending(let m, _), .shieldedTipRecipientMismatch(let m, _),
+             .shieldedTipNameNotFound(let m, _), .shieldedTipNoShieldedAddress(let m, _),
+             .shieldedTipRecipientChanged(let m, _),
              .shieldedBalanceBusy(let m, _),
              .walletAlreadyExists(let m, _), .shieldedBroadcastFailed(let m, _),
              .shieldedBroadcastUnconfirmed(let m, _), .shieldedSpendUnconfirmed(let m, _),
@@ -2311,6 +2360,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             self = .newIdentityKeysRefused(detail, payment: payment)
         case .errorDocumentTypeClosedToNewDocuments:
             self = .documentTypeClosedToNewDocuments(detail, payment: payment)
+        case .errorIdentityKeysUpdateRefused:
+            self = .identityKeysUpdateRefused(detail, payment: payment)
         case .errorAssetLockRecipientMismatch:
             self = .assetLockRecipientMismatch(detail, payment: payment)
         case .errorAssetLockNotChainLocked:
@@ -2376,6 +2427,12 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             self = .shieldedTipPending(detail, payment: payment)
         case .errorShieldedTipRecipientMismatch:
             self = .shieldedTipRecipientMismatch(detail, payment: payment)
+        case .errorShieldedTipNameNotFound:
+            self = .shieldedTipNameNotFound(detail, payment: payment)
+        case .errorShieldedTipNoShieldedAddress:
+            self = .shieldedTipNoShieldedAddress(detail, payment: payment)
+        case .errorShieldedTipRecipientChanged:
+            self = .shieldedTipRecipientChanged(detail, payment: payment)
         case .errorShieldedBalanceBusy:
             self = .shieldedBalanceBusy(detail, payment: payment)
         case .errorWalletAlreadyExists: self = .walletAlreadyExists(detail, payment: payment)

@@ -15,6 +15,7 @@ import { Section, TextField } from '../../components/fields';
 import { requiredNumberArg } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
+import { StartSpv } from '../sync/StartSpv';
 import { Field, outPointOf, SPV_FIRST, storageBytesOf } from './common';
 
 export function ResumeTopUpScreen({ params }: ScreenProps) {
@@ -35,6 +36,7 @@ export function ResumeTopUpScreen({ params }: ScreenProps) {
   return (
     <>
       <Section title="Before you resume" note={SPV_FIRST} testID="resumeFundPlatformAddresses-spv" />
+      <StartSpv name="resumeFundPlatformAddresses" managerId={managerId} />
 
       <Section title="Tracked lock" testID="resumeFundPlatformAddresses-form">
         <TextField

@@ -140,6 +140,24 @@ impl DriveAbciValidationConstants {
 pub struct DriveAbciStateTransitionValidationVersion {
     pub basic_structure: OptionalFeatureVersion,
     pub advanced_structure: OptionalFeatureVersion,
+    /// The check of the proofs of possession of the keys a transition registers: that each new
+    /// key signed the transition. It is read for three transitions:
+    /// - identity create, by `advanced_structure` 0, 1 and 2;
+    /// - identity create from addresses, by `advanced_structure` 0 and 1;
+    /// - identity update, by `advanced_structure` 1 and, at every protocol version, by check tx.
+    ///
+    /// The later `advanced_structure` generations of the three verify the proofs through the
+    /// transition's authorization instead, and `advanced_structure` 0 of identity update has the
+    /// check in its own body. Check tx still reads the slot for an identity update then, so it
+    /// stays `Some` there.
+    ///
+    /// Nothing reads it for any other transition. `DRIVE_ABCI_VALIDATION_VERSIONS_V10` also sets
+    /// `Some(0)` for identity key limits update, contract user moderation, contract fee claim and
+    /// shield from identity. These register no key, so there is no such check to select: the
+    /// signature of the identity that sends them is verified by
+    /// `validate_state_transition_identity_signed`, as for the other transitions an identity
+    /// signs, which have `None` here. Identity create from the shielded pool registers keys and
+    /// has `None`: its proofs of possession are verified with its shielded proof.
     pub identity_signatures: OptionalFeatureVersion,
     pub nonce: OptionalFeatureVersion,
     pub state: FeatureVersion,
@@ -234,6 +252,14 @@ pub struct PenaltyAmounts {
 pub struct DriveAbciAssetLockValidationVersions {
     pub fetch_asset_lock_transaction_output_sync: FeatureVersion,
     pub verify_asset_lock_is_not_spent_and_has_enough_balance: FeatureVersion,
+    /// Validation of an instant asset lock proof: the asset lock has enough left to spend, and a
+    /// recent quorum signed its instant lock. The generation says when the signature is not checked:
+    /// 0 skips it for a partly spent asset lock and on a mempool recheck.
+    pub validate_instant_asset_lock_proof: FeatureVersion,
+    /// Validation of a chain asset lock proof: Platform has reached the core height the proof
+    /// names, and the asset lock has enough left to spend. The generation says when the height is
+    /// not checked: 0 skips it on a mempool recheck.
+    pub validate_chain_asset_lock_proof: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

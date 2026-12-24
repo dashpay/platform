@@ -1163,7 +1163,9 @@ async fn should_refuse_a_spend_when_the_protocol_version_moved_during_the_anchor
                         "a moved version quotes no selection it did not make ({kind:?})"
                     )
                 }
-                (false, Err(PlatformWalletError::ShieldedBuildError(message))) => {
+                (false, Err(error @ PlatformWalletError::RefusedBeforeDispatch { source })) => {
+                    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+                    let message = source.to_string();
                     assert!(
                         message.contains(&start_version(kind).to_string())
                             && message

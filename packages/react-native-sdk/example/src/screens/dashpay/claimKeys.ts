@@ -1,6 +1,7 @@
 /**
- * The keys a new identity registers when this app claims an invitation, or
- * reclaims one as a new identity, prepared as both reference apps prepare
+ * The keys a new identity registers when this app claims an invitation,
+ * reclaims one as a new identity, or creates one from the shielded pool,
+ * prepared as both reference apps prepare
  * them before their SDK call (SwiftExampleApp `ClaimInvitationSheet` and
  * `ReclaimInvitationSheet` with `IdentityRegistrationKeys`; KotlinExampleApp
  * `ClaimInvitationSheet` and `ReclaimInvitationSheet` with
@@ -17,7 +18,7 @@
  * 2. The identity's own keys, as Rust decides them for the network's
  *    protocol version, each private key stored by the SDK:
  *    `prepareNewIdentityKeys`, its rows kept unchanged.
- * 3. For a claim, and only where that key set's `takesClassicalDashPayKeys`
+ * 3. For a claim or a creation from the pool, and only where that key set's `takesClassicalDashPayKeys`
  *    is `true` (before protocol version 16): the classical DashPay pair at
  *    the two key ids after the own keys, each derived and stored with
  *    `deriveAndStoreIdentityKey` and its row built here. A reclaim adds no
@@ -30,6 +31,7 @@
  */
 import {
   deriveAndStoreIdentityKey,
+  isDashSdkError,
   prepareNewIdentityKeys,
   storedIdentities,
   trackedAssetLocks,
@@ -40,6 +42,11 @@ import {
   DASHPAY_DOCUMENT_TYPE,
 } from '../identities/CreateIdentityScreen';
 import { isResumable } from '../identities/format';
+import { useIdentitiesState } from '../identities/state';
+
+/** What the prepare steps do, the part they share. */
+export const PREPARE_NOTE =
+  "This app's step, not a package call: it takes the typed slot or the wallet's next unused one, past its stored identities (storedIdentities) and its unconsumed registration locks (trackedAssetLocks), then the identity's own keys as Rust decides them, each private key stored by the SDK (prepareNewIdentityKeys). No private key reaches JavaScript.";
 
 /** DPP numbers of the classical DashPay pair's keys. */
 const ECDSA_SECP256K1 = 0;
@@ -182,10 +189,27 @@ export function preparedUnder(
     : null;
 }
 
-/** Slots claims and reclaims of this session hold while they run. */
+/**
+ * The slots registrations started on the Identities screens still hold for
+ * the wallet: a registration's identity is stored only once Platform
+ * accepts it.
+ */
+export function useRegisteringSlots(managerId: string, walletId: string): number[] {
+  const { registrations } = useIdentitiesState();
+  return registrations
+    .filter(
+      entry =>
+        entry.phase === 'registering' &&
+        entry.managerId === managerId &&
+        entry.walletId === walletId,
+    )
+    .map(entry => entry.identityIndex);
+}
+
+/** Slots claims, reclaims and creations from the pool of this session hold while they run. */
 const held: { managerId: string; walletId: string; identityIndex: number }[] = [];
 
-/** The slots of the wallet that claims and reclaims still running hold. */
+/** The slots of the wallet that those calls still running hold. */
 export function heldSlots(managerId: string, walletId: string): number[] {
   return held
     .filter(entry => entry.managerId === managerId && entry.walletId === walletId)
@@ -193,21 +217,33 @@ export function heldSlots(managerId: string, walletId: string): number[] {
 }
 
 /**
- * Runs a claim or reclaim that registers an identity at the slot, holding
+ * Runs a call that registers an identity at the slot, holding
  * the slot until it settles, so another preparation does not pick it before
  * the SDK stores the identity. Returns or rethrows what the call did.
+ *
+ * With `keepIfMaybeSent`, a call that may have been sent (`delivery`
+ * `maybeSent`) keeps its slot for the rest of the session: its identity may
+ * exist already, and registering the same keys again would be refused at a
+ * cost. KotlinExampleApp holds the slot of an unconfirmed creation the same way.
  */
 export async function holdingSlot<T>(
   managerId: string,
   walletId: string,
   identityIndex: number,
   run: () => Promise<T>,
+  { keepIfMaybeSent = false }: { keepIfMaybeSent?: boolean } = {},
 ): Promise<T> {
   const entry = { managerId, walletId, identityIndex };
   held.push(entry);
+  let keep = false;
   try {
     return await run();
+  } catch (error) {
+    keep = keepIfMaybeSent && isDashSdkError(error) && error.delivery === 'maybeSent';
+    throw error;
   } finally {
-    held.splice(held.indexOf(entry), 1);
+    if (!keep) {
+      held.splice(held.indexOf(entry), 1);
+    }
   }
 }

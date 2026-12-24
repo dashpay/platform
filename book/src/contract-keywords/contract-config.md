@@ -87,7 +87,7 @@ The keyword search system contract indexes each contract by its keywords and des
 - At most 50 keywords (10262).
 - Each keyword is 3 to 50 bytes of UTF-8 (10270) and contains no whitespace or control character (10269).
 - No keyword appears twice (10263).
-- A description is 3 to 100 bytes of UTF-8 (10264).
+- A description is 3 to 100 long, counted in bytes of UTF-8 in a new contract and in characters in an update (10264). The two differ for text that is not ASCII.
 
 ## `config`
 

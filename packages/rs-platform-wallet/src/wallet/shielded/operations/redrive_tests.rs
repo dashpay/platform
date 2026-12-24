@@ -431,8 +431,11 @@ async fn should_refuse_a_zero_pool_top_up_before_the_activation_check() {
     .await;
 
     match result {
-        Err(PlatformWalletError::ShieldedBuildError(reason)) => {
-            assert!(reason.contains("amount must be > 0"), "{reason}")
+        Err(PlatformWalletError::RefusedBeforeDispatch { source }) => {
+            assert!(
+                source.to_string().contains("amount must be > 0"),
+                "{source}"
+            )
         }
         other => panic!("expected the zero-amount refusal, got {other:?}"),
     }
@@ -576,11 +579,24 @@ async fn should_keep_delayed_identity_debit_guard_when_nonce_is_unused_then_fina
 async fn should_abort_before_broadcast_when_pending_activity_is_missing() {
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
     let id = SubwalletId::new([4; 32], 0);
-    let error =
-        arm_identity_shield_redrive(&store, id, &None, &identity_shield_transition([5; 32], 1))
-            .await
-            .unwrap_err();
-    assert_matches!(error, PlatformWalletError::ShieldedBuildError(_));
+    let error = arm_identity_shield_redrive(
+        &store,
+        None,
+        id,
+        &None,
+        &identity_shield_transition([5; 32], 1),
+    )
+    .await
+    .unwrap_err();
+    assert_matches!(
+        &error,
+        PlatformWalletError::RefusedBeforeDispatch { source }
+            if matches!(**source, PlatformWalletError::ShieldedBuildError(_))
+    );
+    assert_eq!(
+        error.payment_delivery(),
+        crate::error::PaymentDelivery::NotSent
+    );
     assert!(store.read().await.pending_redrives(id).unwrap().is_empty());
 }
 
@@ -1945,6 +1961,7 @@ impl SpendPath {
                 sdk,
                 &dispatch_check,
                 &spend.store,
+                None,
                 id,
                 &spend.entry,
                 SPEND_ANCHOR,
@@ -1954,12 +1971,14 @@ impl SpendPath {
                 &transition,
                 "transfer",
                 SpendResultWait::ExecutionProved,
+                None,
             )
             .await
             .map(|_| ()),
             Self::IdentityCreate => broadcast_identity_create_with_redrive(
                 sdk,
                 &spend.store,
+                None,
                 id,
                 &spend.entry,
                 SPEND_ANCHOR,
@@ -2122,6 +2141,7 @@ async fn should_restore_a_spend_that_exited_between_its_broadcast_and_its_result
     let mut cx = Context::from_waker(Waker::noop());
     let mut spend = Box::pin(save_spend_then_broadcast(
         &store,
+        None,
         id,
         &entry,
         SPEND_ANCHOR,
@@ -2130,6 +2150,7 @@ async fn should_restore_a_spend_that_exited_between_its_broadcast_and_its_result
         &mut reservation,
         &transition,
         "transfer",
+        None,
         None,
         || Ok(()),
         || {
@@ -2216,6 +2237,7 @@ async fn should_release_a_failed_spend_s_notes_only_when_its_transition_cannot_e
         let store = Arc::clone(&spend.store);
         let result: Result<(), SpendFailure> = save_spend_then_broadcast(
             &spend.store,
+            None,
             id,
             &spend.entry,
             SPEND_ANCHOR,
@@ -2224,6 +2246,7 @@ async fn should_release_a_failed_spend_s_notes_only_when_its_transition_cannot_e
             &mut spend.reservation,
             &transition,
             "transfer",
+            None,
             None,
             || Ok(()),
             || async {
@@ -3069,6 +3092,7 @@ async fn should_keep_an_identity_create_reported_inputs_consumed_for_the_scan() 
     broadcast_identity_create_with_redrive(
         &sdk,
         &spend.store,
+        None,
         id,
         &spend.entry,
         SPEND_ANCHOR,
@@ -3417,6 +3441,7 @@ async fn should_not_redrive_after_a_restart_a_spend_refused_right_after_its_reco
     let mut cx = Context::from_waker(Waker::noop());
     let mut spend = Box::pin(save_spend_then_broadcast(
         &store,
+        None,
         id,
         &entry,
         SPEND_ANCHOR,
@@ -3425,6 +3450,7 @@ async fn should_not_redrive_after_a_restart_a_spend_refused_right_after_its_reco
         &mut reservation,
         &transition,
         "transfer",
+        None,
         Some(context),
         || Err(moved),
         || async {
@@ -3498,6 +3524,417 @@ async fn should_stop_an_address_shield_pinned_below_the_verified_version() {
     assert_eq!(
         shield_status(&store, id, &activity_id).await,
         ShieldedActivityStatus::Failed
+    );
+}
+
+/// The host's persister, and the ids of the Pending rows it was handed, each with whether its
+/// spend's record is saved on disk.
+fn host_for(
+    id: SubwalletId,
+) -> (
+    Arc<crate::test_support::RecordingPersister>,
+    WalletPersister,
+) {
+    let host = Arc::new(crate::test_support::RecordingPersister::new());
+    let persister = WalletPersister::new(id.wallet_id, Arc::clone(&host) as _);
+    (host, persister)
+}
+
+fn pending_rows_handed_over(
+    host: &crate::test_support::RecordingPersister,
+    path: &std::path::Path,
+    id: SubwalletId,
+) -> Vec<([u8; 32], bool)> {
+    let records = FileBackedShieldedStore::open_file_view(path, 100)
+        .unwrap()
+        .pending_redrives(id)
+        .unwrap();
+    host.stored_changesets()
+        .into_iter()
+        .flat_map(|changeset| changeset.shielded)
+        .flat_map(|shielded| shielded.activity_entries.into_values().flatten())
+        .filter(|row| row.status == ShieldedActivityStatus::Pending)
+        .map(|row| {
+            let saved = records.iter().any(|record| record.activity_id == row.id);
+            (row.id, saved)
+        })
+        .collect()
+}
+
+/// Where a spend is stopped before or after its record is saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordStop {
+    DroppedWaitingForTheStore,
+    RecordNotSaved,
+    DroppedWaitingForTheBroadcast,
+}
+
+const RECORD_STOPS: [RecordStop; 3] = [
+    RecordStop::DroppedWaitingForTheStore,
+    RecordStop::RecordNotSaved,
+    RecordStop::DroppedWaitingForTheBroadcast,
+];
+
+#[tokio::test]
+async fn should_hand_a_spend_s_pending_row_to_the_host_only_once_its_record_is_saved() {
+    use std::task::{Context, Waker};
+
+    let wallet_id = [0x73; 32];
+    let id = SubwalletId::new(wallet_id, 0);
+    let activity_id = [0x7C; 32];
+    let transition = SpendPath::Shared.transition();
+    for stop in RECORD_STOPS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tree.sqlite");
+        let (host, persister) = host_for(id);
+        let mut spend = ReservedSpend::at(&path, id, activity_id).await;
+        if stop == RecordStop::RecordNotSaved {
+            refuse_record_saves(&path);
+        }
+        let store = Arc::clone(&spend.store);
+        let held = match stop {
+            RecordStop::DroppedWaitingForTheStore => Some(store.write().await),
+            RecordStop::RecordNotSaved | RecordStop::DroppedWaitingForTheBroadcast => None,
+        };
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut attempt = Box::pin(save_spend_then_broadcast(
+            &spend.store,
+            Some(&persister),
+            id,
+            &spend.entry,
+            SPEND_ANCHOR,
+            SPEND_ANCHOR_HEIGHT,
+            &spend.notes,
+            &mut spend.reservation,
+            &transition,
+            "transfer",
+            None,
+            None,
+            || Ok(()),
+            || {
+                assert_eq!(
+                    pending_rows_handed_over(&host, &path, id),
+                    vec![(activity_id, true)],
+                    "the row reaches the host, after its record, before the broadcast"
+                );
+                std::future::pending::<Result<(), SpendFailure>>()
+            },
+        ));
+        let polled = attempt.as_mut().poll(&mut cx);
+        drop(attempt);
+        drop(held);
+        let handed_over = pending_rows_handed_over(&host, &path, id);
+        match stop {
+            RecordStop::DroppedWaitingForTheStore => {
+                assert!(polled.is_pending(), "{stop:?}");
+                assert_eq!(handed_over, vec![], "{stop:?}");
+            }
+            RecordStop::RecordNotSaved => {
+                assert!(matches!(polled, Poll::Ready(Err(_))), "{stop:?}");
+                assert_eq!(handed_over, vec![], "{stop:?}");
+            }
+            RecordStop::DroppedWaitingForTheBroadcast => {
+                assert!(polled.is_pending(), "{stop:?}");
+                assert_eq!(handed_over, vec![(activity_id, true)], "{stop:?}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn should_hand_shield_from_identity_s_pending_row_to_the_host_only_once_its_guard_is_saved() {
+    let id = SubwalletId::new([0x74; 32], 0);
+    let entry = Some(pending_entry([0x7D; 32]));
+    for refused in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tree.sqlite");
+        let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
+        store
+            .write()
+            .await
+            .save_activity(id, entry.as_ref().unwrap())
+            .unwrap();
+        if refused {
+            refuse_record_saves(&path);
+        }
+        let (host, persister) = host_for(id);
+        let armed = arm_identity_shield_redrive(
+            &store,
+            Some(&persister),
+            id,
+            &entry,
+            &identity_shield_transition([5; 32], 1),
+        )
+        .await;
+        let handed_over = pending_rows_handed_over(&host, &path, id);
+        let status = store
+            .read()
+            .await
+            .get_activity_by_entry_id(id, &[0x7D; 32])
+            .unwrap()
+            .unwrap()
+            .status;
+        if refused {
+            assert!(armed.is_err());
+            assert_eq!(handed_over, vec![]);
+            assert_eq!(status, ShieldedActivityStatus::Failed, "nothing was sent");
+        } else {
+            assert_eq!(status, ShieldedActivityStatus::Pending);
+            assert_eq!(armed.unwrap(), [0x7D; 32]);
+            assert_eq!(handed_over, vec![([0x7D; 32], true)]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn should_hand_a_private_payment_s_pending_row_to_the_host_only_once_its_record_is_saved() {
+    use std::task::{Context, Waker};
+
+    let sdk = fixtures::mock_sdk();
+    let wallet_id = [0x76; 32];
+    let id = SubwalletId::new(wallet_id, 0);
+    let activity_id = [0x7F; 32];
+    let action = SerializedAction {
+        nullifier: [1; 32],
+        rk: [2; 32],
+        cmx: [3; 32],
+        encrypted_note: vec![4; 216],
+        cv_net: [5; 32],
+        spend_auth_sig: [6; 64],
+    };
+    for stop in RECORD_STOPS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tree.sqlite");
+        let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
+        let note = fixtures::note([1; 32], [0x5E; 32], 1_000_000_000_000, vec![]);
+        store.write().await.save_note(id, &note).unwrap();
+        let (selected, _, _, reservation) =
+            reserve_notes_covering(&store, id, 1, 2, ShieldedFeeKind::Base, sdk.version())
+                .await
+                .unwrap();
+        let entry = pending_entry(activity_id);
+        store.write().await.save_activity(id, &entry).unwrap();
+        if stop == RecordStop::RecordNotSaved {
+            refuse_record_saves(&path);
+        }
+        let transition = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
+            SystemDataContract::Dashpay.id(),
+            "privateContactRequest".to_string(),
+            vec![BinaryData::new(vec![9; 589])],
+            vec![action.clone(), action.clone()],
+            0,
+            [7; 32],
+            vec![8; 64],
+            [9; 64],
+            PlatformVersion::latest(),
+        )
+        .unwrap();
+        let (host, persister) = host_for(id);
+        let started = PaymentStarted::default();
+        let held = match stop {
+            RecordStop::DroppedWaitingForTheStore => Some(store.write().await),
+            RecordStop::RecordNotSaved | RecordStop::DroppedWaitingForTheBroadcast => None,
+        };
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut submitted = Box::pin(submit_private_document_payment(
+            PrivateDocumentSubmission {
+                store: &store,
+                persister: Some(&persister),
+                wallet_id,
+                id,
+                pending_entry: Some(entry),
+                selected_notes: &selected,
+                reservation,
+                spend_context: test_document_context(&transition),
+                state_transition: transition,
+                anchor: [7; 32],
+                anchor_height: 0,
+                private_contact: Some(PrivateContactPayment {
+                    sender: [0xB1; 32],
+                    recipient: [0xA1; 32],
+                    account_reference: 5,
+                }),
+                journaled: Some(&[[9; 32]]),
+                payment_started: &started,
+            },
+            |_| {
+                assert_eq!(
+                    pending_rows_handed_over(&host, &path, id),
+                    vec![(activity_id, true)],
+                    "the row reaches the host, after its record, before the broadcast"
+                );
+                std::future::pending::<
+                    Result<(StateTransitionProofResult, ResponseMetadata), SpendFailure>,
+                >()
+            },
+        ));
+        let polled = submitted.as_mut().poll(&mut cx);
+        drop(submitted);
+        drop(held);
+        let handed_over = pending_rows_handed_over(&host, &path, id);
+        match stop {
+            RecordStop::DroppedWaitingForTheBroadcast => {
+                assert!(polled.is_pending(), "{stop:?}");
+                assert_eq!(handed_over, vec![(activity_id, true)], "{stop:?}");
+            }
+            RecordStop::DroppedWaitingForTheStore => {
+                assert!(polled.is_pending(), "{stop:?}");
+                assert_eq!(handed_over, vec![], "{stop:?}");
+            }
+            RecordStop::RecordNotSaved => {
+                assert!(!polled.is_pending(), "{stop:?}");
+                assert_eq!(handed_over, vec![], "{stop:?}");
+            }
+        }
+    }
+}
+
+/// A spend stopped before its record was saved, then a restart from what the host kept: after
+/// the first completed pass no row of it is Pending, in the store or on the host.
+#[tokio::test]
+async fn should_leave_no_pending_row_after_a_restart_from_a_spend_stopped_before_its_record() {
+    use crate::changeset::{ShieldedSubwalletStartState, ShieldedSyncStartState};
+    use crate::wallet::shielded::{activity::compute_activity_id, NetworkShieldedCoordinator};
+    use std::task::{Context, Waker};
+
+    let wallet_id = [0x11; 32];
+    let id = SubwalletId::new(wallet_id, 0);
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let host = Arc::new(crate::test_support::RecordingPersister::new());
+    let open = || async {
+        let coordinator = NetworkShieldedCoordinator::new(
+            Arc::new(dash_sdk::Sdk::new_mock()),
+            Network::Testnet,
+            path.clone(),
+            fixtures::open_store(&path),
+        );
+        coordinator
+            .register_wallet(
+                wallet_id,
+                BTreeMap::from([(0u32, views.clone())]),
+                WalletPersister::new(wallet_id, Arc::clone(&host) as _),
+            )
+            .await
+            .unwrap();
+        coordinator
+    };
+
+    let coordinator = open().await;
+    let store = Arc::clone(coordinator.store());
+    store.write().await.save_note(id, &spend_note()).unwrap();
+    let sdk = fixtures::mock_sdk();
+    let (notes, _, _, mut reservation) =
+        reserve_notes_covering(&store, id, 1, 2, ShieldedFeeKind::Base, sdk.version())
+            .await
+            .unwrap();
+    let change = [0x7E; 32];
+    let entry = ShieldedActivityEntry {
+        fee: Some(0),
+        note_cmxs: vec![change],
+        spent_nullifiers: notes.iter().map(|note| note.nullifier).collect(),
+        ..fixtures::outgoing(
+            compute_activity_id(&[change]),
+            ShieldedActivityKind::ShieldedSpend,
+            0,
+        )
+    };
+    store.write().await.save_activity(id, &entry).unwrap();
+    let persister = WalletPersister::new(wallet_id, Arc::clone(&host) as _);
+    let transition = SpendPath::Shared.transition();
+    let pending = Some(entry.clone());
+    {
+        let held = store.write().await;
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut attempt = Box::pin(save_spend_then_broadcast(
+            &store,
+            Some(&persister),
+            id,
+            &pending,
+            SPEND_ANCHOR,
+            SPEND_ANCHOR_HEIGHT,
+            &notes,
+            &mut reservation,
+            &transition,
+            "transfer",
+            None,
+            None,
+            || Ok(()),
+            std::future::pending::<Result<(), SpendFailure>>,
+        ));
+        assert!(attempt.as_mut().poll(&mut cx).is_pending());
+        drop(attempt);
+        drop(held);
+    }
+    drop(reservation);
+    drop(store);
+    drop(coordinator);
+
+    let kept: Vec<ShieldedActivityEntry> = host
+        .stored_changesets()
+        .into_iter()
+        .flat_map(|changeset| changeset.shielded)
+        .flat_map(|shielded| shielded.activity_entries.into_values().flatten())
+        .collect();
+    let coordinator = open().await;
+    coordinator
+        .restore_for_wallet(
+            wallet_id,
+            &ShieldedSyncStartState {
+                per_subwallet: BTreeMap::from([(
+                    id,
+                    ShieldedSubwalletStartState {
+                        notes: vec![spend_note()],
+                        activity: kept,
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    coordinator
+        .settle_activity(
+            &coordinator.epoch_watch(),
+            &[(id, views.clone())],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &mut ShieldedChangeSet::default(),
+            None,
+            &CancellationToken::new(),
+        )
+        .await;
+
+    let stored = coordinator
+        .store()
+        .read()
+        .await
+        .get_activity_by_entry_id(id, &entry.id)
+        .unwrap();
+    assert!(
+        stored
+            .as_ref()
+            .is_none_or(|row| row.status != ShieldedActivityStatus::Pending),
+        "{stored:?}"
+    );
+    let host_last = host
+        .stored_changesets()
+        .into_iter()
+        .flat_map(|changeset| changeset.shielded)
+        .flat_map(|shielded| shielded.activity_entries.into_values().flatten())
+        .filter(|row| row.id == entry.id)
+        .map(|row| row.status)
+        .next_back();
+    assert_ne!(host_last, Some(ShieldedActivityStatus::Pending));
+}
+
+#[test]
+fn should_report_a_spend_whose_activity_row_was_not_saved_as_not_sent() {
+    assert_eq!(
+        unsaved_pending_row(&"injected").payment_delivery(),
+        crate::error::PaymentDelivery::NotSent
     );
 }
 
@@ -3643,4 +4080,68 @@ async fn should_read_a_created_identity_whole_without_proof_that_its_create_exec
     assert_eq!(identity, other_device);
 
     assert_unread(await_identity_create_at_revision(0, false, None).await);
+}
+
+/// The id of a create of two or more notes says which notes were spent, not by whom: another
+/// device with the seed that spends the same notes makes the same id with its own slot's keys.
+/// The identity found under the id is this create's only while it holds every key submitted;
+/// keys it gained since do not matter. One with other keys leaves the create unconfirmed.
+#[tokio::test(start_paused = true)]
+async fn should_not_take_an_identity_another_create_of_the_same_notes_made() {
+    let identity_id = Identifier::from(CREATED_IDENTITY);
+    let transition = identity_create_spending(&[spend_note()]);
+    let node: dash_sdk::sdk::Address = ENDPOINT.parse().unwrap();
+    let submitted = named_keys();
+    let other = Identity::random_identity(3, Some(43), PlatformVersion::latest())
+        .unwrap()
+        .public_keys()
+        .clone();
+    let mut later = submitted.clone();
+    let added = other.iter().find(|(id, _)| !submitted.contains_key(id));
+    later.extend(added.map(|(id, key)| (*id, key.clone())));
+    assert_eq!(later.len(), submitted.len() + 1);
+    let mut one_differs = submitted.clone();
+    one_differs.insert(0, other[&0].clone());
+    let mut one_missing = submitted.clone();
+    one_missing.pop_last();
+
+    for (what, on_chain, own) in [
+        ("its own", submitted.clone(), true),
+        ("its own, a key added since", later, true),
+        ("another create's", other, false),
+        ("one key differs", one_differs, false),
+        ("one key missing", one_missing, false),
+    ] {
+        let mut sdk = fixtures::latest_sdk();
+        let on_chain =
+            Identity::new_with_id_and_keys(identity_id, on_chain, sdk.version()).unwrap();
+        sdk.mock()
+            .expect_fetch(identity_id, Some(on_chain.clone()))
+            .await
+            .unwrap();
+        let result = await_identity_create(
+            &Arc::new(sdk),
+            Some(&node),
+            &transition,
+            identity_id,
+            submitted.clone(),
+        )
+        .await;
+        if own {
+            let created = result.map_err(|failure| failure.error).unwrap();
+            assert_eq!(created, (identity_id, on_chain), "{what}");
+            continue;
+        }
+        let Err(failure) = result else {
+            panic!("{what}: not this create's identity");
+        };
+        assert!(!failure.never_delivered, "{what}: it was sent");
+        assert_matches!(
+            &failure.error,
+            PlatformWalletError::ShieldedBroadcastUnconfirmed { reason, .. }
+                if reason.contains("other keys than the ones submitted"),
+            "{what}: {:?}",
+            failure.error
+        );
+    }
 }

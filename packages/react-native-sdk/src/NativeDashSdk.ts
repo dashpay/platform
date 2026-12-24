@@ -85,10 +85,11 @@ export type NativeShieldedTipRecipient = {
   address: string;
 };
 
-/** Plain shape of `ShieldedTipRecipientChange`: `kind` is `new`, `unchanged` or `changed`; `previous` only for `changed`. */
+/** Plain shape of `ShieldedTipRecipientChange`: `kind` is `new`, `unchanged`, `changed` or `maybePaid`; `previous` only for `changed`, `recipient` only for `maybePaid`. */
 export type NativeShieldedTipRecipientChange = {
   kind: string;
   previous?: NativeShieldedTipRecipient;
+  recipient?: NativeShieldedTipRecipient;
 };
 
 /** Plain shape of `ShieldedTipReview`. */
@@ -231,6 +232,7 @@ export interface Spec extends TurboModule {
   reviewShieldedTip(
     managerId: string,
     walletId: string,
+    source: CodegenTypes.UnsafeObject,
     username: string,
     contactIdentityId: string | null,
   ): Promise<NativeShieldedTipReview>;

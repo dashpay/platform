@@ -84,8 +84,13 @@ impl<C> Platform<C> {
                 platform_version,
             ));
             get_emergency_switch_flips_response_v0::Result::Proof(
-                self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)
-                    .map(|(_, proof)| proof)?,
+                self.response_proof(
+                    platform_state,
+                    proof,
+                    GroveDBToUse::Current,
+                    platform_version,
+                )
+                .map(|(_, proof)| proof)?,
             )
         } else {
             let flips = check_validation_result_with_data!(query.execute_no_proof(
@@ -108,7 +113,11 @@ impl<C> Platform<C> {
         Ok(QueryValidationResult::new_with_data(
             GetEmergencySwitchFlipsResponseV0 {
                 result: Some(result),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             },
         ))
     }
