@@ -605,7 +605,7 @@ fn should_reject_conflicting_document_directions_even_when_the_page_is_empty() {
                 assert!(result
                     .unwrap_err()
                     .to_string()
-                    .contains("must match the page's direction"));
+                    .contains("must be ascending"));
             }
         }
     }
@@ -1420,6 +1420,135 @@ fn should_check_count_and_document_descents_against_the_actual_bound_values() {
         vec![POST_D]
     );
     assert_eq!(verified.sub_results, materialized.sub_results);
+}
+
+/// What a composite page's direction is, for the page of a feed ordered newest
+/// first. The direction is the one its proof walks the page's outermost index
+/// level in, not the page's `orderBy`: with equality clauses only, that level is
+/// the last equality's, which is walked ascending, and a range clause (the cursor
+/// of the next page) makes it the range's own, walked as ordered. The merged proof
+/// is built in that direction, so changing it for a protocol version that serves
+/// composite queries breaks proofs between releases; this pins it, with what it
+/// means for a lookup and a sibling.
+#[test]
+fn should_walk_a_page_with_only_equalities_ascending_whatever_its_order_by() {
+    let (drive, feed, dashpay) = setup();
+    seed_feed(&drive, &feed, &dashpay);
+    let pv = platform_version();
+    let next_page = || timeline_page(&feed, "dash", 10);
+    let first_page = || {
+        let mut page = next_page();
+        page.internal_clauses.range_clause = None;
+        page
+    };
+    let order = |field: &str, ascending: bool| OrderClause {
+        field: field.into(),
+        ascending,
+    };
+    let lookup = |ascending: Option<bool>| {
+        let mut lookup = bound(
+            &feed,
+            "repost",
+            SubQueryKind::Documents,
+            BindingSource::Page,
+            "$id",
+            "postId",
+            Some(1),
+        );
+        lookup.order_by = ascending
+            .map(|ascending| order("postId", ascending))
+            .into_iter()
+            .collect();
+        lookup
+    };
+    // Owner 1's reposts, of which there is one: post B's.
+    let sibling = |ascending: bool| DriveSubQuery {
+        contract: &feed,
+        document_type: feed.document_type_for_name("repost").expect("repost"),
+        kind: SubQueryKind::Documents,
+        where_clauses: vec![WhereClause {
+            field: "$ownerId".into(),
+            operator: WhereOperator::Equal,
+            value: Value::Identifier(OWNER_1),
+        }],
+        order_by: vec![order("$ownerId", true), order("postId", ascending)],
+        limit: Some(5),
+        binding: None,
+    };
+    let verified = |query: &DriveDocumentQuery| {
+        let (proof, _) = drive.query_composite_documents_with_proof(query, pv)?;
+        let (_, result) = query.verify_composite_documents_proof(&proof, pv)?;
+        assert_eq!(
+            ids(&result.page_documents),
+            vec![POST_C, POST_B, POST_A],
+            "both pages are newest first"
+        );
+        Ok::<_, Error>(result)
+    };
+    let refusal = |query: DriveDocumentQuery| {
+        let Err(Error::Query(error)) = verified(&query) else {
+            panic!("the ordering is refused");
+        };
+        error.to_string()
+    };
+
+    for (page, ascending, reposted) in [(first_page(), true, POST_A), (next_page(), false, POST_B)]
+    {
+        assert_eq!(
+            page.construct_path_query(None, pv)
+                .expect("the page lowers")
+                .query
+                .query
+                .left_to_right,
+            ascending
+        );
+        // A lookup left unordered walks as one ordered in the direction, which
+        // decides the rows its limit keeps.
+        for order_by in [None, Some(ascending)] {
+            let result = verified(&page.clone().with_sub_queries(vec![lookup(order_by)]))
+                .expect("a lookup in the page's direction verifies");
+            assert_eq!(
+                post_ids_of(&result.sub_results[0], "postId"),
+                vec![reposted]
+            );
+        }
+        // The other direction is refused, naming the one to use.
+        let expected = if ascending {
+            "must be ascending"
+        } else {
+            "must be descending"
+        };
+        let message = refusal(
+            page.clone()
+                .with_sub_queries(vec![lookup(Some(!ascending))]),
+        );
+        assert!(message.contains(expected), "{message}");
+
+        // A sibling is held to its own outermost level too, so with equality
+        // clauses only it fits the first page alone, however it is ordered.
+        for sibling_ascending in [true, false] {
+            let query = page
+                .clone()
+                .with_sub_queries(vec![sibling(sibling_ascending)]);
+            if ascending {
+                let result = verified(&query).expect("the sibling verifies");
+                assert_eq!(post_ids_of(&result.sub_results[0], "postId"), vec![POST_B]);
+            } else {
+                let message = refusal(query);
+                assert!(message.contains(expected), "{message}");
+            }
+        }
+        // A range clause on its ordering property makes it follow its `orderBy`.
+        let mut ranged = sibling(ascending);
+        ranged.where_clauses.push(WhereClause {
+            field: "postId".into(),
+            operator: WhereOperator::GreaterThan,
+            value: Value::Identifier([0; 32]),
+        });
+        let result = verified(&page.with_sub_queries(vec![ranged]))
+            .expect("a sibling ranged on its ordering verifies");
+        assert_eq!(post_ids_of(&result.sub_results[0], "postId"), vec![POST_B]);
+    }
 }
 
 /// A minimal request never conflicts with the page's direction: a

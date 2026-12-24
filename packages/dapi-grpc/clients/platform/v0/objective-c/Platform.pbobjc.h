@@ -6877,7 +6877,9 @@ GPB_FINAL @interface GetDocumentsRequest_GetDocumentsRequestV1_SubQuery : GPBMes
  * is appended in that direction by the node and the verifier
  * alike, and an ordering that disagrees with the page's direction
  * is refused (turning a limited lookup around would change the
- * rows it returns).
+ * rows it returns). That direction is ascending for a page with
+ * equality clauses only, whatever the page's own ordering is, and
+ * the ordering of the `in` or range clause for a page that has one.
  **/
 @property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetDocumentsRequest_OrderClause*> *orderByArray;
 /** The number of items in @c orderByArray without causing the array to be created. */

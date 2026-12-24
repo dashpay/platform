@@ -91,7 +91,9 @@ export interface CompositeSubQuery {
    * Ordering (documents only), same shape as a documents query's `orderBy`.
    * Every component walks in the page's direction: leave the bound field
    * unordered and it inherits that direction; an ordering that disagrees
-   * with the page's direction is refused.
+   * with the page's direction is refused. That direction is not always the
+   * page's `orderBy`: a page with equality clauses only counts as ascending,
+   * and a page with an `in` or range clause as that clause's field is ordered.
    */
   orderBy?: any[];
   /**
