@@ -34,6 +34,7 @@ import {
   PREPARE_NOTE,
   isWithdrawn,
   markSent,
+  markSpent,
   usePrepareIdentityKeys,
 } from '../dashpay/claimKeys';
 import type { PreparedIdentityKeys } from '../dashpay/claimKeys';
@@ -59,10 +60,16 @@ export function ShieldedIdentityPoolScreen() {
   const [topUpAmount, setTopUpAmount] = useState('');
 
   const [createAccount, setCreateAccount] = useState('0');
-  const [registration, setRegistration] = useScoped<Registration>(`${managerId}\n${walletId}`);
+  const [scoped, setRegistration] = useScoped<Registration>(`${managerId}\n${walletId}`);
+  // Keys a creation used up are never offered again, also when useScoped
+  // brings back a wallet's earlier state.
+  const registration =
+    scoped !== null && scoped.prepared !== null && isWithdrawn(scoped.prepared) ? null : scoped;
   const { identityIndex, keys, prepared } = registration ?? NOTHING_PREPARED;
   const shownKeys = useRef(keys);
   shownKeys.current = keys;
+  const shownPrepared = useRef(prepared);
+  shownPrepared.current = prepared;
   const prepareKeys = usePrepareIdentityKeys();
   const [denomination, setDenomination] = useState('');
   const [fallbackAddress, setFallbackAddress] = useState('');
@@ -143,22 +150,32 @@ export function ShieldedIdentityPoolScreen() {
           if (atProvisionedSlot) {
             markSent(prepared);
           }
-          const sentKeys = keys;
-          return shieldedIdentityCreateFromPool(managerId, args).catch((error: unknown) => {
-            // Nothing was sent at the provisioned slot: the wallet gave it
-            // back, so these keys are spent. After one at an edited slot the
-            // provisioned slot is still held, and the form keeps it. Keys
-            // prepared again meanwhile are kept.
-            if (
-              atProvisionedSlot &&
-              isDashSdkError(error) &&
-              error.delivery === 'notSent' &&
-              shownKeys.current === sentKeys
-            ) {
-              setRegistration(null);
+          // The submitted preparation, used up: withdrawn by identity, so
+          // neither edited text nor a hidden wallet's state offers it again.
+          // Keys prepared again meanwhile are kept.
+          const spend = () => {
+            if (atProvisionedSlot) {
+              markSpent(prepared);
+              if (shownPrepared.current === prepared) {
+                setRegistration(null);
+              }
             }
-            throw error;
-          });
+          };
+          return shieldedIdentityCreateFromPool(managerId, args).then(
+            created => {
+              spend();
+              return created;
+            },
+            (error: unknown) => {
+              // Nothing was sent at the provisioned slot: the wallet gave it
+              // back. After one at an edited slot the provisioned slot is
+              // still held, and the form keeps it.
+              if (isDashSdkError(error) && error.delivery === 'notSent') {
+                spend();
+              }
+              throw error;
+            },
+          );
         }}
         onSuccess={created => {
           if (typeof created === 'string') {

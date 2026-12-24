@@ -62,7 +62,15 @@ export function markSent(prepared: PreparedIdentityKeys): void {
   sent.add(prepared);
 }
 
-/** Whether the keys are withdrawn, their slot given back or to be: they are not offered again. */
+/**
+ * Withdraws keys a flow at their slot used up: it succeeded, or it sent
+ * nothing and the wallet gave the slot back. A retry needs a new preparation.
+ */
+export function markSpent(prepared: PreparedIdentityKeys): void {
+  withdrawn.add(prepared);
+}
+
+/** Whether the keys are withdrawn, their slot used up, given back or to be: they are not offered again. */
 export function isWithdrawn(prepared: PreparedIdentityKeys): boolean {
   return withdrawn.has(prepared);
 }

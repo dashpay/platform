@@ -379,6 +379,61 @@ describe('an identity created from the shielded pool', () => {
     ).toBe('4');
   });
 
+  test('should never retry with keys whose creation sent nothing, also after whitespace was added to them while it ran', async () => {
+    provisions(4, false);
+    let refuse: (error: unknown) => void = () => undefined;
+    nativeModule.shieldedIdentityCreateFromPool.mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        refuse = reject;
+      }),
+    );
+    await open('shieldedIdentityPool');
+    await press('prepareShieldedIdentityKeys-button');
+    await press('shieldedIdentityCreateFromPool-button');
+    await type(
+      'shieldedIdentityCreateFromPool-keys-input',
+      `${inputValue('shieldedIdentityCreateFromPool-keys-input')} `,
+    );
+    await settle(() => refuse(sdkError('notSent')));
+
+    // The wallet gave slot 4 back: its keys are gone, edited or not.
+    expect(inputValue('shieldedIdentityCreateFromPool-keys-input')).toBe('');
+    expect(
+      inputValue('shieldedIdentityCreateFromPool-identityIndex-input'),
+    ).toBe('');
+    await press('shieldedIdentityCreateFromPool-button');
+    const [, retry] = callsOf('shieldedIdentityCreateFromPool')[1] as [
+      string,
+      { identityIndex: unknown; keys: unknown },
+    ];
+    expect(retry.identityIndex).toBeUndefined();
+    expect(retry.keys).toBeUndefined();
+  });
+
+  test('should not bring back keys whose creation sent nothing while another wallet was shown', async () => {
+    provisions(4, false);
+    let refuse: (error: unknown) => void = () => undefined;
+    nativeModule.shieldedIdentityCreateFromPool.mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        refuse = reject;
+      }),
+    );
+    await open('shieldedIdentityPool');
+    await press('prepareShieldedIdentityKeys-button');
+    await press('shieldedIdentityCreateFromPool-button');
+    await type('session-walletId-input', W2);
+    await settle(() => refuse(sdkError('notSent')));
+    await type('session-walletId-input', W);
+
+    expect(inputValue('shieldedIdentityCreateFromPool-keys-input')).toBe('');
+    expect(
+      inputValue('shieldedIdentityCreateFromPool-identityIndex-input'),
+    ).toBe('');
+    // Sent once: the slot is the wallet's to settle, never given back here.
+    await press('back-button');
+    expect(callsOf('releaseProvisionedIdentitySlot')).toHaveLength(0);
+  });
+
   test('should keep the provisioned keys after a creation at an edited slot sent nothing, and give back the provisioned slot, never the edited one', async () => {
     provisions(4, false);
     nativeModule.releaseProvisionedIdentitySlot.mockResolvedValue(true);
