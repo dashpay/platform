@@ -4754,6 +4754,56 @@ async fn should_keep_an_executed_spend_s_record_until_its_confirmed_row_reaches_
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A host that buffers its writes answers a store before the row is on disk. The spend's saved
+/// record is dropped only once the Confirmed row is: when the flush fails, the record stays.
+#[tokio::test]
+async fn should_drop_an_executed_spend_s_record_only_once_its_confirmed_row_is_on_disk() {
+    for flush_fails in [false, true] {
+        let dir = temp_dir("confirmed_row_buffered");
+        let (coordinator, host, id, _, row) =
+            coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::ShieldedSpend).await;
+        let record = saved_transfer(vec![LEFT_INPUT_NF], row.id);
+        let input = {
+            let mut store = coordinator.store().write().await;
+            store.mark_pending(id, &LEFT_INPUT_NF).unwrap();
+            store.arm_redrive(id, record.clone()).unwrap();
+            store.get_note(id, &LEFT_INPUT_NF).unwrap().unwrap()
+        };
+        if flush_fails {
+            host.fail_next_write(crate::changeset::PersistenceErrorKind::Transient);
+        }
+        settle_affected_state_spend(
+            coordinator.store(),
+            Some(&WalletPersister::new(id.wallet_id, Arc::clone(&host) as _)),
+            id.wallet_id,
+            id,
+            &Some(row.clone()),
+            std::slice::from_ref(&input),
+            None,
+            "identity top up from shielded pool",
+        )
+        .await
+        .expect("the spend executed");
+
+        let confirmed_on_disk = host
+            .committed(&id.wallet_id)
+            .into_iter()
+            .flat_map(|changeset| changeset.shielded)
+            .filter_map(|shielded| shielded.activity_entries.get(&id).cloned())
+            .flatten()
+            .any(|kept| kept.id == row.id && kept.status == ShieldedActivityStatus::Confirmed);
+        let records = coordinator
+            .store()
+            .read()
+            .await
+            .pending_redrives(id)
+            .unwrap();
+        assert_eq!(confirmed_on_disk, !flush_fails);
+        assert_eq!(records, if flush_fails { vec![record] } else { vec![] });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// The search for a row's output reads the whole commitment tree, so a row it was found for is not
 /// searched for again: emptying the tree afterwards changes nothing.
 #[tokio::test]

@@ -27,6 +27,34 @@ pub(in crate::wallet::shielded) fn queue_shielded_changeset(
     true
 }
 
+/// Hand a row's new status to the host's persister and have it on disk. False when it is not known
+/// to be: refused, or taken by a backend that only buffered it and whose flush did not settle.
+fn store_activity_status_durably(
+    persister: Option<&WalletPersister>,
+    wallet_id: WalletId,
+    id: SubwalletId,
+    entry: ShieldedActivityEntry,
+) -> bool {
+    let Some(persister) = persister else {
+        return true;
+    };
+    let entry_id = entry.id;
+    let full = PlatformWalletChangeSet {
+        shielded: Some(changeset_for_entry(id, entry)),
+        ..Default::default()
+    };
+    if let Err(e) = persister.store_durably(full) {
+        warn!(
+            wallet_id = %hex::encode(wallet_id),
+            entry_id = %hex::encode(entry_id),
+            error = %e,
+            "the host does not durably hold a shielded activity status"
+        );
+        return false;
+    }
+    true
+}
+
 pub(in crate::wallet::shielded) async fn queue_shielded_activity<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -177,12 +205,12 @@ impl ExecutionAmounts {
 /// Where a status write left a row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActivityWrite {
-    /// The store and the host hold it, or there was nothing to write.
+    /// The store and the host hold it, the host durably, or there was nothing to write.
     Recorded,
     /// The row was already proved failed, and was left so.
     ProvedFailed,
-    /// The store's row was not read, or the host refused it: after a restart the host hands the
-    /// row back with the status it had before.
+    /// The store's row was not read, or the host refused it or may have it in memory only: after a
+    /// restart the host can hand the row back with the status it had before.
     NotRecorded,
 }
 
@@ -292,7 +320,9 @@ pub(super) async fn write_activity_status<S: ShieldedStore>(
         }
         next
     };
-    if queue_shielded_changeset(persister, wallet_id, changeset_for_entry(id, next)) {
+    // Durably, since a Confirmed row lets its caller drop the spend's saved record: a buffered row
+    // lost at a stop would leave the host with a Pending row nothing else can resolve.
+    if store_activity_status_durably(persister, wallet_id, id, next) {
         ActivityWrite::Recorded
     } else {
         ActivityWrite::NotRecorded
