@@ -1,9 +1,9 @@
 pub(crate) mod identity_retrieval;
-mod structure;
 mod transform_into_action;
 
 use dpp::dashcore::Network;
 use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
+use dpp::state_transition::StateTransitionBaseStructureValidation;
 use dpp::validation::{ConsensusValidationResult, SimpleConsensusValidationResult};
 use dpp::version::PlatformVersion;
 
@@ -20,7 +20,6 @@ use crate::execution::validation::state_transition::authorization::{
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
 
-use crate::execution::validation::state_transition::identity_top_up::structure::v0::IdentityTopUpStateTransitionStructureValidationV0;
 use crate::execution::validation::state_transition::identity_top_up::transform_into_action::v0::IdentityTopUpStateTransitionStateValidationV0;
 use crate::execution::validation::state_transition::identity_top_up::transform_into_action::v1::IdentityTopUpStateTransitionTransformIntoActionV1;
 
@@ -94,7 +93,7 @@ impl StateTransitionIdentityTopUpTransitionActionTransformer for IdentityTopUpTr
 impl StateTransitionBasicStructureValidationV0 for IdentityTopUpTransition {
     fn validate_basic_structure(
         &self,
-        _network_type: Network,
+        network_type: Network,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         match platform_version
@@ -104,15 +103,9 @@ impl StateTransitionBasicStructureValidationV0 for IdentityTopUpTransition {
             .identity_top_up_state_transition
             .basic_structure
         {
-            Some(0) => {
-                // There is nothing expensive here, so need to ask users to pay for anything
-                self.validate_basic_structure_v0(platform_version)
-            }
-            Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
-                method: "identity top up transition: validate_basic_structure".to_string(),
-                known_versions: vec![0],
-                received: version,
-            })),
+            Some(_) => self
+                .validate_base_structure(network_type, platform_version)
+                .map_err(Error::Protocol),
             None => Err(Error::Execution(ExecutionError::VersionNotActive {
                 method: "identity top up transition: validate_basic_structure".to_string(),
                 known_versions: vec![0],

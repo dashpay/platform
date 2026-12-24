@@ -1,5 +1,4 @@
 mod advanced_structure;
-mod basic_structure;
 pub(crate) mod identity_and_signatures;
 mod state;
 mod transform_into_action;
@@ -9,8 +8,6 @@ use dpp::dashcore::Network;
 
 use crate::error::execution::ExecutionError;
 
-use crate::execution::validation::state_transition::identity_create::basic_structure::v0::IdentityCreateStateTransitionBasicStructureValidationV0;
-use crate::execution::validation::state_transition::identity_create::basic_structure::v1::IdentityCreateStateTransitionBasicStructureValidationV1;
 use crate::execution::validation::state_transition::identity_create::state::v0::IdentityCreateStateTransitionStateValidationV0;
 use crate::execution::validation::state_transition::identity_create::state::v1::IdentityCreateStateTransitionStateValidationV1;
 use crate::execution::validation::state_transition::identity_create::transform_into_action::v1::IdentityCreateStateTransitionTransformIntoActionV1;
@@ -20,6 +17,7 @@ use crate::rpc::core::CoreRPCLike;
 
 use dpp::prelude::ConsensusValidationResult;
 use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
+use dpp::state_transition::StateTransitionBaseStructureValidation;
 
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
@@ -104,7 +102,7 @@ impl StateTransitionActionTransformerForIdentityCreateTransitionV0 for IdentityC
 impl StateTransitionBasicStructureValidationV0 for IdentityCreateTransition {
     fn validate_basic_structure(
         &self,
-        _network_type: Network,
+        network_type: Network,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         match platform_version
@@ -114,16 +112,9 @@ impl StateTransitionBasicStructureValidationV0 for IdentityCreateTransition {
             .identity_create_state_transition
             .basic_structure
         {
-            Some(0) => {
-                // There is nothing expensive to add as validation methods to the execution context
-                self.validate_basic_structure_v0(platform_version)
-            }
-            Some(1) => self.validate_basic_structure_v1(platform_version),
-            Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
-                method: "identity create transition: validate_basic_structure".to_string(),
-                known_versions: vec![0, 1],
-                received: version,
-            })),
+            Some(_) => self
+                .validate_base_structure(network_type, platform_version)
+                .map_err(Error::Protocol),
             None => Err(Error::Execution(ExecutionError::VersionNotActive {
                 method: "identity create transition: validate_basic_structure".to_string(),
                 known_versions: vec![0, 1],

@@ -12,6 +12,8 @@ mod state_transition_estimated_fee_validation;
 mod state_transition_like;
 pub mod v0;
 pub mod v1;
+#[cfg(all(feature = "state-transition-validation", feature = "validation"))]
+mod validate_base_structure;
 mod version;
 
 use crate::state_transition::identity_credit_withdrawal_transition::v0::IdentityCreditWithdrawalTransitionV0Signable;

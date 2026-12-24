@@ -16,6 +16,8 @@ pub mod methods;
 mod state_transition_estimated_fee_validation;
 mod state_transition_like;
 pub mod v0;
+#[cfg(all(feature = "state-transition-validation", feature = "validation"))]
+mod validate_base_structure;
 mod version;
 
 #[cfg(feature = "json-conversion")]

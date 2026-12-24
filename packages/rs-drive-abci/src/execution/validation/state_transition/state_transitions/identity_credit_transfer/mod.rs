@@ -1,6 +1,7 @@
+#[cfg(test)]
+mod basic_structure_tests;
 mod nonce;
 mod state;
-mod structure;
 
 use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
@@ -8,6 +9,7 @@ use dpp::dashcore::Network;
 use dpp::fee::Credits;
 use dpp::prelude::AddressNonce;
 use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
+use dpp::state_transition::StateTransitionBaseStructureValidation;
 use dpp::validation::{ConsensusValidationResult, SimpleConsensusValidationResult};
 use dpp::version::PlatformVersion;
 use drive::state_transition_action::StateTransitionAction;
@@ -22,7 +24,6 @@ use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
 
 use crate::execution::validation::state_transition::identity_credit_transfer::state::v0::IdentityCreditTransferStateTransitionStateValidationV0;
-use crate::execution::validation::state_transition::identity_credit_transfer::structure::v0::IdentityCreditTransferStateTransitionStructureValidationV0;
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
 use crate::execution::validation::state_transition::processor::state::StateTransitionStateValidation;
 use crate::execution::validation::state_transition::transformer::StateTransitionActionTransformer;
@@ -63,7 +64,7 @@ impl StateTransitionActionTransformer for IdentityCreditTransferTransition {
 impl StateTransitionBasicStructureValidationV0 for IdentityCreditTransferTransition {
     fn validate_basic_structure(
         &self,
-        _network_type: Network,
+        network_type: Network,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         match platform_version
@@ -73,15 +74,9 @@ impl StateTransitionBasicStructureValidationV0 for IdentityCreditTransferTransit
             .identity_credit_transfer_state_transition
             .basic_structure
         {
-            Some(0) => {
-                // There is nothing expensive here
-                self.validate_basic_structure_v0(platform_version)
-            }
-            Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
-                method: "identity credit transfer transition: validate_basic_structure".to_string(),
-                known_versions: vec![0],
-                received: version,
-            })),
+            Some(_) => self
+                .validate_base_structure(network_type, platform_version)
+                .map_err(Error::Protocol),
             None => Err(Error::Execution(ExecutionError::VersionNotActive {
                 method: "identity credit transfer transition: validate_basic_structure".to_string(),
                 known_versions: vec![0],
