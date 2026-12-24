@@ -130,6 +130,9 @@ fun WalletDetailScreen(
     // Null until read for this manager and wallet: not read is not none, so
     // Delete Wallet keeps its warning until the count is known.
     var openPendingOperations by remember(manager, walletIdHex) { mutableStateOf<Int?>(null) }
+    // Reads can overlap (entering the screen, an event, Delete Wallet): only the one
+    // started last may set the count, so an older answer never replaces a newer question.
+    val countReads = remember(manager, walletIdHex) { LatestRead() }
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(manager, walletIdHex) {
         val current = manager
@@ -139,7 +142,9 @@ fun WalletDetailScreen(
         }
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             current.lastResolvedPendingOperation.collectLatest {
-                openPendingOperations = openPendingOperationCount(current, walletId)
+                val read = countReads.begin()
+                val count = openPendingOperationCount(current, walletId)
+                if (countReads.isLatest(read)) openPendingOperations = count
             }
         }
     }
@@ -501,11 +506,16 @@ fun WalletDetailScreen(
                     onClick = {
                         // An operation can have started since the count was read (a top-up
                         // from another screen raises no event here). The confirmation keeps
-                        // its warning until the count is read again.
+                        // its warning until the count is read again. Beginning a read here
+                        // also drops the answer of one still running from before the tap.
+                        val read = countReads.begin()
                         openPendingOperations = null
                         showDeleteConfirmation = true
                         manager?.let { current ->
-                            scope.launch { openPendingOperations = openPendingOperationCount(current, walletId) }
+                            scope.launch {
+                                val count = openPendingOperationCount(current, walletId)
+                                if (countReads.isLatest(read)) openPendingOperations = count
+                            }
                         }
                     },
                     enabled = !isDeleting,
@@ -793,3 +803,16 @@ private suspend fun openPendingOperationCount(manager: PlatformWalletManager, wa
     } catch (e: Exception) {
         null
     }
+
+/**
+ * Tells the read started last from the ones before it. Used from the main thread only.
+ */
+internal class LatestRead {
+    private var latest = 0
+
+    /** A read starts; what it returns identifies it. */
+    fun begin(): Int = ++latest
+
+    /** Whether no read started after [read]. */
+    fun isLatest(read: Int): Boolean = read == latest
+}
