@@ -229,13 +229,11 @@ pub const PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS:
 /// asset-lock persist callback, the wallet-list restore pair and the
 /// begin/end pair, and also declares `ATOMIC_CHANGESETS`: the row and its
 /// recipients arrive in separate callbacks, and only an atomic round commits
-/// them as one unit. In this revision the bit covers storing and restoring
-/// the recipients only: the wallet neither builds an external
-/// Platform-address funding nor offers a resume of one, for any host. The
-/// bit with `ATOMIC_CHANGESETS`, `ASSET_LOCK_FUNDING_INDICES`, `WALLET_RESTORE` and
-/// `TRACKED_ASSET_LOCKS` (`EXTERNAL_PLATFORM_ADDRESS_FUNDING`) is the
-/// prerequisite the later payment workflow will require, so a host allowed
-/// to fund one can also restore it and record its completion. A host that
+/// them as one unit. The wallet builds an external Platform-address funding
+/// only for a host attested this bit with `ATOMIC_CHANGESETS`,
+/// `ASSET_LOCK_FUNDING_INDICES`, `WALLET_RESTORE` and `TRACKED_ASSET_LOCKS`
+/// (`EXTERNAL_PLATFORM_ADDRESS_FUNDING`), so a host allowed to fund one can
+/// also restore it and record its completion. A host that
 /// declares the bit must wire the loader: `load` refuses it otherwise, since
 /// its recorded locks would come back without their payees. A host not
 /// attested the bit is sent no recipients, and `load` refuses any it hands
