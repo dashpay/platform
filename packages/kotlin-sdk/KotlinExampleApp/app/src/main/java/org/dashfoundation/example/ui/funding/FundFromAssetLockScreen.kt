@@ -117,6 +117,13 @@ fun FundFromAssetLockScreen(
         )
     }
 
+    // An attempt of this session to complete that payment. While it runs, and
+    // when its outcome is unknown, the payment may not run again.
+    val fundings by container.addressFundCoordinator.controllers.collectAsStateWithLifecycle()
+    val recordedPhase = remember(fundings, resumeOutPointHex) {
+        resumeOutPointHex?.let { container.addressFundCoordinator.recordedPayment(walletId, it) }
+    }?.phase?.collectAsStateWithLifecycle()?.value
+
     // The lock the user confirmed was not a payment to someone else. Not
     // saved: each opened form asks again (← Swift `confirmedOwnOutPoint`).
     var confirmedOwnOutPoint by remember(resumeOutPointHex) { mutableStateOf<String?>(null) }
@@ -146,6 +153,7 @@ fun FundFromAssetLockScreen(
         confirmedOutPointHex = confirmedOwnOutPoint,
         hasOwnAddress = recipient != null,
         amountDuffs = amount,
+        recordedPhase = recordedPhase,
     )
 
     Scaffold(
@@ -230,6 +238,7 @@ fun FundFromAssetLockScreen(
             val lockToConfirm = resumeLock?.takeUnless { it.paysRecordedRecipients }
             if (isRecordedPayment) {
                 RecordedPayeesSection(recordedPayees, network, onRetry = { payeesAttempt++ })
+                if (!permitsCompletion(resumeLock?.outPointHex, recordedPhase)) CompletionHeldNote()
             } else if (lockToConfirm != null) {
                 UnknownPayeeSection(
                     confirmed = lockToConfirm.allowsOwnedResume(confirmedOwnOutPoint),

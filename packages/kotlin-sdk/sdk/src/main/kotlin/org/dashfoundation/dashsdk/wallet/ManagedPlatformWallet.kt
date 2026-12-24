@@ -1284,8 +1284,10 @@ class ManagedPlatformWallet internal constructor(
      *
      * @param outPointTxid 32-byte raw txid (little-endian wire order).
      * @param outPointVout funding output index.
-     * @return updated balances for the recorded recipients that belong to
-     *   this wallet, in practice the remainder address, never a payee's.
+     * @return updated balances of this wallet's own P2PKH addresses, in
+     *   practice the remainder address, never a payee's. Empty after a success
+     *   when the remainder is a P2PQKH address: read its balance with
+     *   [p2pqkhAddresses] or [p2pqkhBalance].
      * @throws IllegalArgumentException for a txid that is not 32 bytes or a
      *   negative vout; nothing is submitted then.
      */

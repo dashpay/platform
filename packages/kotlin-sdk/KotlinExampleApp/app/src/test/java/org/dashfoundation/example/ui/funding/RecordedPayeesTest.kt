@@ -3,10 +3,14 @@ package org.dashfoundation.example.ui.funding
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.dashfoundation.dashsdk.Network
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.persistence.entities.AssetLockEntity
 import org.dashfoundation.dashsdk.wallet.PlatformAddressDestination
 import org.dashfoundation.dashsdk.wallet.PlatformAddressDestinationFunding
 import org.dashfoundation.example.services.assetlock.AddressFundFromAssetLockController.Phase
+import org.dashfoundation.example.util.PaymentFailure
+import org.dashfoundation.example.util.toHex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -43,7 +47,8 @@ class RecordedPayeesTest {
         payees: RecordedPayeesLoad = RecordedPayeesLoad.WaitingForWallet,
         confirmed: String? = null,
         hasOwnAddress: Boolean = true,
-    ) = canSubmitFunding(true, lock, payees, confirmed, hasOwnAddress, amountDuffs = null)
+        phase: Phase? = null,
+    ) = canSubmitFunding(true, lock, payees, confirmed, hasOwnAddress, amountDuffs = null, phase)
 
     // ── Reading the payees ────────────────────────────────────────────
 
@@ -107,6 +112,31 @@ class RecordedPayeesTest {
         assertFalse("no longer tracked", canSubmitResume(null, loaded, confirmed = outPointHex))
     }
 
+    /** A payment that may have gone through is not offered again; the resume of its held lock is. */
+    @Test
+    fun `an earlier attempt decides whether the payment may be completed again`() {
+        // The raw outpoint of `outPointHex`: the wire txid, then the index 1 in little endian.
+        val held = ByteArray(32) { 0xab.toByte() } + byteArrayOf(1, 0, 0, 0)
+        fun failed(error: Throwable) = Phase.Failed(PaymentFailure.of(error))
+        fun failed(delivery: Int, heldOutPoint: ByteArray? = null) = failed(
+            DashSdkError.fromNative(
+                DashSDKException(
+                    DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 6, "lost", 0, 0, delivery, false, heldOutPoint,
+                ),
+            ),
+        )
+        fun mayComplete(phase: Phase?) = canSubmitResume(lock(byteArrayOf(1)), loaded, phase = phase)
+
+        assertTrue(mayComplete(null))
+        assertTrue("not sent", mayComplete(failed(delivery = 1)))
+        assertFalse("maybe sent", mayComplete(failed(delivery = 2)))
+        assertTrue("its lock is held", mayComplete(failed(delivery = 3, heldOutPoint = held)))
+        assertFalse("another lock is held", mayComplete(failed(delivery = 3, heldOutPoint = ByteArray(36))))
+        assertFalse("no class", mayComplete(failed(RuntimeException("unclassified"))))
+        assertFalse(mayComplete(Phase.InFlight))
+        assertFalse(mayComplete(Phase.Completed(null)))
+    }
+
     @Test
     fun `a lock that records its recipients is never credited to this wallet`() {
         assertFalse(lock(byteArrayOf(1)).allowsOwnedResume(outPointHex))
@@ -127,29 +157,24 @@ class RecordedPayeesTest {
     // ── What the user reads ───────────────────────────────────────────
 
     /**
-     * The whole address, of either length, as its owner would give it out.
-     * The texts are the ones `AddressPublicKeysSection` sends to Rust.
+     * The whole text Rust writes for the payee's storage bytes, on the form's
+     * network. `FfiSmokeTest.profilePaymentAddressSymbolsBindAndConvert` pins
+     * the text itself.
      */
     @Test
     fun `a payee is shown by its whole address and exact credits`() {
-        val texts = mapOf(
-            "tdash1qqenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenx2m592q" to p2pqkh,
-            "tdash1kqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zy6dv7vl" to p2pkh,
-        )
-        val decode: (String) -> ByteArray = { requireNotNull(texts[it]) }
-        assertEquals(texts.keys.first(), payeeAddress(payee, Network.TESTNET, decode))
-        assertEquals(texts.keys.last(), payeeAddress(remainder, Network.TESTNET, decode))
+        val render: (ByteArray, Network) -> String? = { storage, network -> "$network:${storage.toHex()}" }
+        assertEquals("TESTNET:02" + "33".repeat(32), payeeAddress(payee, Network.TESTNET, render))
+        assertEquals("MAINNET:00" + "11".repeat(20), payeeAddress(remainder, Network.MAINNET, render))
         assertTrue(payeeAmount(payee).startsWith("5000 credits"))
         assertEquals("Remainder (this wallet)", payeeAmount(remainder))
     }
 
     @Test
-    fun `an address Rust does not read back is shown as its full bytes`() {
+    fun `bytes Rust reads no address in are shown in full`() {
         val hex = "02" + "33".repeat(32)
-        assertEquals(hex, payeeAddress(payee, Network.TESTNET) { p2pkh })
-        assertEquals(hex, payeeAddress(payee, Network.TESTNET) { error("not an address") })
-        val unknownType = PlatformAddressDestinationFunding(PlatformAddressDestination(byteArrayOf(9, 1)), 1)
-        assertEquals("0901", payeeAddress(unknownType, Network.TESTNET) { byteArrayOf(9, 1) })
+        assertEquals(hex, payeeAddress(payee, Network.TESTNET) { _, _ -> null })
+        assertEquals(hex, payeeAddress(payee, Network.TESTNET) { _, _ -> error("not loaded") })
     }
 
     @Test

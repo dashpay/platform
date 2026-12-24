@@ -120,12 +120,12 @@ class AddressFundFromAssetLockCoordinator(
         // balance: report none.
         return start(key, resuming = lock, body = { body(); null }) {
             AddressFundFromAssetLockController(
-                walletId,
+                walletId = walletId,
                 platformAccountIndex = null,
                 recipientHash = null,
                 recipientType = null,
-                scope,
-                now,
+                scope = scope,
+                now = now,
                 recordedLockOutPointHex = lock.outPointHex,
             )
         }

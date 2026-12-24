@@ -1592,7 +1592,8 @@ class FfiSmokeTest {
      * `DashpayNative` declares. The pure conversions answer without a
      * wallet: stored Core bytes render as a testnet address that converts
      * back to the same bytes, the same address is refused on mainnet and in
-     * the Platform field, and bytes that are not an address render as null.
+     * the Platform field, stored Platform bytes of either length render as
+     * their bech32m text, and bytes that are not an address render as null.
      * The support read and the profile write reach their C functions, which
      * refuse an unknown wallet and a null signer.
      */
@@ -1615,6 +1616,18 @@ class FfiSmokeTest {
         assertThrows(DashSDKException::class.java) {
             DashpayNative.paymentAddressFromString(0, "not an address", Network.TESTNET.ffiValue)
         }
+        // The strings of `PlatformAddressTextBindingTest`: an address of either length.
+        for ((address, storage) in listOf(
+            "tdash1kqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zy6dv7vl" to byteArrayOf(0x00) + ByteArray(20) { 0x11 },
+            "tdash1qqenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenx2m592q" to
+                byteArrayOf(0x02) + ByteArray(32) { 0x33 },
+        )) {
+            assertEquals(
+                address,
+                DashPayPaymentAddresses.string(DashPayPaymentAddressKind.PLATFORM, storage, Network.TESTNET),
+            )
+        }
+        assertNull(DashpayNative.paymentAddressToString(1, byteArrayOf(9, 1), Network.TESTNET.ffiValue))
         assertNull(DashpayNative.paymentAddressToString(0, ByteArray(21) { 0x02 }, Network.TESTNET.ffiValue))
         assertNull(DashpayNative.paymentAddressToString(2, ByteArray(0), Network.TESTNET.ffiValue))
         assertThrows(DashSDKException::class.java) {

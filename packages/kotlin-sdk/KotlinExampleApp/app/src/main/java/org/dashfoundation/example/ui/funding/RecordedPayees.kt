@@ -12,10 +12,12 @@ import androidx.compose.ui.text.font.FontFamily
 import kotlinx.coroutines.CancellationException
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.persistence.entities.AssetLockEntity
-import org.dashfoundation.dashsdk.queries.PlatformAddressText
+import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
+import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddresses
 import org.dashfoundation.dashsdk.wallet.PlatformAddressDestinationFunding
+import org.dashfoundation.example.services.assetlock.AddressFundFromAssetLockController
 import org.dashfoundation.example.ui.components.FormSection
-import org.dashfoundation.example.util.DashAddress
+import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.formatCredits
 import org.dashfoundation.example.util.toHex
 
@@ -67,8 +69,10 @@ internal suspend fun readRecordedPayees(
 
 /**
  * Whether the funding form may submit. Completing a payment to someone else
- * needs its recorded payees on screen and nothing else: no address of this
- * wallet is picked for it. Crediting a lock to this wallet needs
+ * needs its recorded payees on screen, and that the phase of an earlier
+ * attempt in this session, [recordedPhase], permits the resume: one whose
+ * outcome is unknown does not. No address of this wallet is picked for it.
+ * Crediting a lock to this wallet needs
  * [hasOwnAddress] and [allowsOwnedResume]; a fresh funding [hasOwnAddress] and
  * a positive [amountDuffs].
  */
@@ -79,24 +83,41 @@ internal fun canSubmitFunding(
     confirmedOutPointHex: String?,
     hasOwnAddress: Boolean,
     amountDuffs: Long?,
+    recordedPhase: AddressFundFromAssetLockController.Phase? = null,
 ): Boolean = when {
     !isResume -> hasOwnAddress && amountDuffs != null && amountDuffs > 0
     lock == null -> false
-    lock.paysRecordedRecipients -> payees is RecordedPayeesLoad.Loaded
+    lock.paysRecordedRecipients ->
+        payees is RecordedPayeesLoad.Loaded && permitsCompletion(lock.outPointHex, recordedPhase)
     else -> hasOwnAddress && lock.allowsOwnedResume(confirmedOutPointHex)
 }
 
 /**
  * The whole address of [payee], as the text its owner would give out: a
- * prefix cannot be compared with the payment request. Its full storage bytes
- * in hex when it has no such text.
+ * prefix cannot be compared with the payment request. Rust writes the text
+ * ([render]); its full storage bytes in hex when Rust reads no address in
+ * them. JVM tests, which do not load the native library, pass their own.
+ * ← Swift `PlatformRecipientInput.displayAddress`.
  */
 internal fun payeeAddress(
     payee: PlatformAddressDestinationFunding,
     network: Network,
-    decode: (String) -> ByteArray = PlatformAddressText::storageBytes,
+    render: (ByteArray, Network) -> String? = ::platformAddressText,
 ): String = payee.destination.storageBytes.let { storage ->
-    DashAddress.encodePlatform(storage, network, decode) ?: storage.toHex()
+    runCatching { render(storage, network) }.getOrNull() ?: storage.toHex()
+}
+
+private fun platformAddressText(storage: ByteArray, network: Network): String? =
+    DashPayPaymentAddresses.string(DashPayPaymentAddressKind.PLATFORM, storage, network)
+
+/** Whether [phase], of an earlier attempt to complete the payment of a lock, lets it run again. */
+internal fun permitsCompletion(
+    outPointHex: String?,
+    phase: AddressFundFromAssetLockController.Phase?,
+): Boolean {
+    if (phase == null) return true
+    val (txid, vout) = outPointHex?.let(::parseOutPoint) ?: return false
+    return phase.permitsSubmit(PaymentFailure.outPoint(txid, vout))
 }
 
 /** What [payee] receives: its exact credits, or the remainder, which is this wallet's change. */
@@ -146,6 +167,14 @@ internal fun RecordedPayeesSection(load: RecordedPayeesLoad, network: Network, o
         }
     }
 }
+
+/** Why the button is off while an earlier attempt holds the payment, and where that attempt is. */
+@Composable
+internal fun CompletionHeldNote() = Note(
+    "This payment was already started here. It may have gone through, so it is not sent again. " +
+        "Open it under Pending Platform Top Ups to see where it stands.",
+    "held",
+)
 
 @Composable
 private fun Note(text: String, tag: String, isError: Boolean = false) = Text(
