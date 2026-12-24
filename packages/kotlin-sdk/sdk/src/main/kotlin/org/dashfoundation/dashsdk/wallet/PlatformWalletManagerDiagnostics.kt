@@ -71,6 +71,15 @@ class TrackedAssetLockSnapshot(
     val identityRecipient: ByteArray?,
     /** An unbound identity top-up at a live status that records no identity (Rust decides it). */
     val identityRecipientUnassigned: Boolean,
+    /**
+     * An external Platform-address funding ([lockType] 4) that recorded the addresses it pays:
+     * it resumes only to those, through
+     * [ManagedPlatformWallet.resumeFundFromAssetLockToRecordedRecipients]. Read them with
+     * [ManagedPlatformWallet.assetLockPlatformAddressRecipients]. False is no proof that a lock
+     * funds this wallet: a payment to someone else tracked before recipients were recorded, or
+     * rebuilt from the chain, has none either.
+     */
+    val hasPlatformAddressRecipients: Boolean = false,
 ) {
     internal companion object {
         fun fromNative(row: TrackedAssetLockNativeData) = TrackedAssetLockSnapshot(
@@ -83,6 +92,7 @@ class TrackedAssetLockSnapshot(
             chainLockHeight = row.chainLockHeight.toUInt().toLong(),
             identityRecipient = row.identityRecipient,
             identityRecipientUnassigned = row.identityRecipientUnassigned,
+            hasPlatformAddressRecipients = row.hasPlatformAddressRecipients,
         )
     }
 }

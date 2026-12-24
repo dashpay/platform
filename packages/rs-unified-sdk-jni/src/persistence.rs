@@ -66,6 +66,7 @@ use platform_wallet_ffi::{
     TokenBalanceUpsertFFI, TransactionAccountingFFI, TransactionRecordFFI,
     UnresolvedAssetLockTxRecordFFI, UtxoCreditVerdictFFI, UtxoEntryFFI, UtxoRestoreEntryFFI,
     WalletChangeSetFFI, WalletRestoreEntryFFI,
+    PLATFORM_WALLET_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN,
 };
 use std::ffi::{c_void, CStr, CString};
 use std::os::raw::c_char;
@@ -257,7 +258,27 @@ pub(crate) fn build_vtable(context: *mut c_void) -> PersistenceCallbacks {
 /// to pay one identity, so a resume would pay whichever identity it is
 /// handed. Unwired, the wallet builds no unbound top-up lock and assigns no
 /// recipient.
+///
+/// The Platform-address-recipients store is wired the same way, only when the
+/// bridge OVERRIDES `onPersistAssetLockPlatformAddressRecipients`,
+/// `onLoadAssetLockPlatformAddressRecipients` and `onPersistAssetLockUpsert`:
+/// an inherited no-op store would acknowledge recipients it never kept, and
+/// the lock would come back after a restart as an owned funding. Unwired, the
+/// capability is not derived and an external Platform-address funding is
+/// refused before anything is built. Its load is wired whenever the bridge
+/// OVERRIDES it, whatever else it does: `FFIPersister` reads recipients
+/// through any wired loader and refuses the ones a host without the
+/// capability hands back, where an unwired loader would leave a stored
+/// external payment looking like the wallet's own. A bridge that declares the
+/// capability and whose loader could not be probed fails its load instead of
+/// losing them.
 pub(crate) fn build_extension(env: &mut JNIEnv, bridge: &JObject) -> PersistenceCallbacksExtension {
+    let loads_asset_lock_platform_address_recipients = bridge_overrides(
+        env,
+        bridge,
+        "onLoadAssetLockPlatformAddressRecipients",
+        LOAD_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_DESCRIPTOR,
+    );
     extension_for(BridgeOverrides {
         sweeps: bridge_overrides(
             env,
@@ -346,6 +367,19 @@ pub(crate) fn build_extension(env: &mut JNIEnv, bridge: &JObject) -> Persistence
             "onPersistAssetLockUpsert",
             ASSET_LOCK_UPSERT_DESCRIPTOR,
         ),
+        asset_lock_platform_address_recipients: bridge_overrides(
+            env,
+            bridge,
+            "onPersistAssetLockPlatformAddressRecipients",
+            PERSIST_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_DESCRIPTOR,
+        ) && loads_asset_lock_platform_address_recipients
+            && bridge_overrides(
+                env,
+                bridge,
+                "onPersistAssetLockUpsert",
+                ASSET_LOCK_UPSERT_DESCRIPTOR,
+            ),
+        loads_asset_lock_platform_address_recipients,
         p2pqkh_addresses: bridge_overrides(
             env,
             bridge,
@@ -405,7 +439,7 @@ fn gate_account_writers(vtable: &mut PersistenceCallbacks, registrations: bool, 
 
 /// Which optional `NativePersistenceBridge` callbacks the concrete bridge
 /// supplies its own body for (see [`bridge_overrides`]).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct BridgeOverrides {
     /// `onWalletChangesetTransactionsSwept`.
     sweeps: bool,
@@ -432,6 +466,14 @@ struct BridgeOverrides {
     /// `onLoadAssetLockIdentityRecipient` and `onPersistAssetLockUpsert`:
     /// the identity an unbound top-up pays is stored on the row as well.
     asset_lock_identity_recipients: bool,
+    /// `onPersistAssetLockPlatformAddressRecipients`,
+    /// `onLoadAssetLockPlatformAddressRecipients` and
+    /// `onPersistAssetLockUpsert`: the Platform addresses an external funding
+    /// pays are stored on the row as well.
+    asset_lock_platform_address_recipients: bool,
+    /// `onLoadAssetLockPlatformAddressRecipients` alone, whatever the bridge
+    /// does with the store: recipients a store holds are never left unread.
+    loads_asset_lock_platform_address_recipients: bool,
     /// `onPersistP2pqkhAddresses` and `onLoadWalletP2pqkhAddresses`: an
     /// inherited no-op store would acknowledge an address it never kept,
     /// and the wallet could not watch it after a restart.
@@ -489,6 +531,12 @@ fn extension_for(overrides: BridgeOverrides) -> PersistenceCallbacksExtension {
         on_load_asset_lock_identity_recipient_fn: overrides
             .asset_lock_identity_recipients
             .then_some(tramp_load_asset_lock_identity_recipient),
+        on_persist_asset_lock_platform_address_recipients_fn: overrides
+            .asset_lock_platform_address_recipients
+            .then_some(tramp_persist_asset_lock_platform_address_recipients),
+        on_load_asset_lock_platform_address_recipients_fn: overrides
+            .loads_asset_lock_platform_address_recipients
+            .then_some(tramp_load_asset_lock_platform_address_recipients),
         on_persist_p2pqkh_addresses_fn: overrides
             .p2pqkh_addresses
             .then_some(tramp_persist_p2pqkh_addresses),
@@ -2827,6 +2875,16 @@ const LOAD_ASSET_LOCK_IDENTITY_RECIPIENT_DESCRIPTOR: &str = "([B[B)[B";
 /// Width of an identity id.
 const ASSET_LOCK_IDENTITY_RECIPIENT_LEN: usize = 32;
 
+/// Descriptor of
+/// `NativePersistenceBridge.onPersistAssetLockPlatformAddressRecipients`:
+/// `(walletId, outPoint, recipients)`.
+const PERSIST_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_DESCRIPTOR: &str = "([B[B[B)I";
+
+/// Descriptor of
+/// `NativePersistenceBridge.onLoadAssetLockPlatformAddressRecipients`:
+/// `(walletId, outPoint) -> recipients`, JVM null when the row has none.
+const LOAD_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_DESCRIPTOR: &str = "([B[B)[B";
+
 /// Width of an asset-lock operation id (a UUID's bytes).
 const ASSET_LOCK_OPERATION_ID_LEN: usize = 16;
 
@@ -2866,9 +2924,50 @@ fn sidecar_length_accepted<const N: usize>(length: i32) -> bool {
 }
 
 /// Call the bridge's `(walletId, outPoint) -> ByteArray?` sidecar load
-/// `method` for one restored asset lock and hand its `N`-byte value to Rust.
-/// A thrown exception (an unreadable store, a row that is gone) or a value
-/// of another length returns `ERR_JNI`, which fails the whole load.
+/// `method` for one restored asset lock: `Ok(None)` when the row has no
+/// value, else its bytes. `Err` for a thrown exception (an unreadable store, a
+/// row that is gone) or a value whose length `accepted` refuses, judged before
+/// any of it is copied; the caller then fails the whole load.
+///
+/// # Safety
+/// `wallet_id` and `out_point` must be readable for 32 and 36 bytes, as the
+/// FFI load slots promise.
+unsafe fn read_asset_lock_sidecar(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    out_point: *const u8,
+    method: &str,
+    descriptor: &str,
+    accepted: impl Fn(i32) -> bool,
+) -> Result<Option<Vec<u8>>, ()> {
+    with_bridge_load(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        let out_point = bytes(env, out_point, RAW_OUT_POINT_LEN)?;
+        let returned = env
+            .call_method(
+                bridge,
+                method,
+                descriptor,
+                &[(&wid).into(), (&out_point).into()],
+            )?
+            .l()?;
+        if returned.is_null() {
+            return Ok(Ok(None));
+        }
+        let returned: JByteArray = returned.into();
+        // The length first: a malformed value is refused without copying it.
+        if !accepted(env.get_array_length(&returned)?) {
+            return Ok(Err(()));
+        }
+        env.convert_byte_array(&returned)
+            .map(|value| Ok(Some(value)))
+    })
+    .unwrap_or(Err(()))
+}
+
+/// [`read_asset_lock_sidecar`] of an `N`-byte value, handed to Rust through a
+/// fixed-width load slot. Any failure returns `ERR_JNI`, which fails the whole
+/// load.
 ///
 /// # Safety
 /// `wallet_id` and `out_point` must be readable for 32 and 36 bytes,
@@ -2888,32 +2987,14 @@ unsafe fn load_asset_lock_sidecar<const N: usize>(
         return ERR_JNI;
     }
     *out_found = false;
-    let loaded = with_bridge_load(context, |env, bridge| {
-        let wid = id32(env, wallet_id)?;
-        let out_point = bytes(env, out_point, RAW_OUT_POINT_LEN)?;
-        let returned = env
-            .call_method(
-                bridge,
-                method,
-                descriptor,
-                &[(&wid).into(), (&out_point).into()],
-            )?
-            .l()?;
-        if returned.is_null() {
-            return Ok(Ok(None));
-        }
-        let returned: JByteArray = returned.into();
-        // The width first: a malformed value is refused without copying it.
-        if !sidecar_length_accepted::<N>(env.get_array_length(&returned)?) {
-            return Ok(Err(()));
-        }
-        let mut value = [0i8; N];
-        env.get_byte_array_region(&returned, 0, &mut value)?;
-        Ok(Ok(Some(value.map(|b| b as u8))))
-    });
-    let Some(loaded) = loaded else {
-        return ERR_JNI;
-    };
+    let loaded = read_asset_lock_sidecar(
+        context,
+        wallet_id,
+        out_point,
+        method,
+        descriptor,
+        sidecar_length_accepted::<N>,
+    );
     match loaded {
         Ok(Some(value)) => {
             ptr::copy_nonoverlapping(value.as_ptr(), out_value, N);
@@ -3039,6 +3120,84 @@ unsafe extern "C" fn tramp_load_asset_lock_identity_recipient(
         "onLoadAssetLockIdentityRecipient",
         LOAD_ASSET_LOCK_IDENTITY_RECIPIENT_DESCRIPTOR,
     )
+}
+
+/// Whether a Platform-address recipient record of `length` bytes is one the
+/// wallet can have written and fits a buffer of `capacity` bytes. JVM null is
+/// "this lock has none"; an empty array is a malformed row, like an over-long
+/// one.
+fn platform_address_recipients_length_accepted(length: i32, capacity: usize) -> bool {
+    usize::try_from(length).is_ok_and(|length| {
+        (1..=PLATFORM_WALLET_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN.min(capacity))
+            .contains(&length)
+    })
+}
+
+/// Store the Platform addresses an external Platform-address funding pays on
+/// its tracked asset lock (see `PersistAssetLockPlatformAddressRecipientsFn`):
+/// the wallet's own opaque record, handed over as given. Fires after the
+/// lock's upsert in the same round, so the row and its recipients commit or
+/// roll back together. The bridge's non-zero return (no row, or the row
+/// records others) fails the round.
+unsafe extern "C" fn tramp_persist_asset_lock_platform_address_recipients(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    out_point: *const u8,
+    recipients: *const u8,
+    recipients_len: usize,
+) -> i32 {
+    with_bridge(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        let out_point = bytes(env, out_point, RAW_OUT_POINT_LEN)?;
+        let recipients = bytes(env, recipients, recipients_len)?;
+        env.call_method(
+            bridge,
+            "onPersistAssetLockPlatformAddressRecipients",
+            PERSIST_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_DESCRIPTOR,
+            &[(&wid).into(), (&out_point).into(), (&recipients).into()],
+        )?
+        .i()
+    })
+}
+
+/// Read a restored asset lock's Platform-address recipients (see
+/// `LoadAssetLockPlatformAddressRecipientsFn`). A failed or malformed read
+/// fails the whole load: recipients read as absent would let a resume return
+/// someone else's payment to this wallet.
+unsafe extern "C" fn tramp_load_asset_lock_platform_address_recipients(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    out_point: *const u8,
+    out_found: *mut bool,
+    out_recipients: *mut u8,
+    recipients_capacity: usize,
+    out_recipients_len: *mut usize,
+) -> i32 {
+    // A caller that cannot receive the answer gets a failed load, never
+    // recipients read as absent.
+    if out_found.is_null() || out_recipients.is_null() || out_recipients_len.is_null() {
+        return ERR_JNI;
+    }
+    *out_found = false;
+    *out_recipients_len = 0;
+    let loaded = read_asset_lock_sidecar(
+        context,
+        wallet_id,
+        out_point,
+        "onLoadAssetLockPlatformAddressRecipients",
+        LOAD_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_DESCRIPTOR,
+        |length| platform_address_recipients_length_accepted(length, recipients_capacity),
+    );
+    match loaded {
+        Ok(Some(value)) => {
+            ptr::copy_nonoverlapping(value.as_ptr(), out_recipients, value.len());
+            *out_recipients_len = value.len();
+            *out_found = true;
+            0
+        }
+        Ok(None) => 0,
+        Err(()) => ERR_JNI,
+    }
 }
 
 unsafe extern "C" fn tramp_persist_asset_locks(
@@ -6290,6 +6449,17 @@ const BRIDGE_METHOD_TABLE: &[(&str, &str)] = &[
         LOAD_ASSET_LOCK_IDENTITY_RECIPIENT_DESCRIPTOR,
     ),
     // Wired the same way; a drifted descriptor would silently drop the
+    // recipient slots, the capability and every external Platform-address
+    // funding.
+    (
+        "onPersistAssetLockPlatformAddressRecipients",
+        PERSIST_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_DESCRIPTOR,
+    ),
+    (
+        "onLoadAssetLockPlatformAddressRecipients",
+        LOAD_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_DESCRIPTOR,
+    ),
+    // Wired the same way; a drifted descriptor would silently drop the
     // P2PQKH address slots and the capability, and with them every address.
     (
         "onPersistP2pqkhAddresses",
@@ -6522,6 +6692,8 @@ mod tests {
                 asset_lock_operation_ids: false,
                 asset_lock_shielded_recipients: false,
                 asset_lock_identity_recipients: false,
+                asset_lock_platform_address_recipients: false,
+                loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
             });
             assert_eq!(
@@ -6538,6 +6710,8 @@ mod tests {
             asset_lock_operation_ids: false,
             asset_lock_shielded_recipients: false,
             asset_lock_identity_recipients: false,
+            asset_lock_platform_address_recipients: false,
+            loads_asset_lock_platform_address_recipients: false,
             p2pqkh_addresses: false,
         });
         assert!(sweeps_only.on_persist_wallet_changeset_sweeps_fn.is_some());
@@ -6559,6 +6733,8 @@ mod tests {
                 asset_lock_operation_ids: false,
                 asset_lock_shielded_recipients: false,
                 asset_lock_identity_recipients: false,
+                asset_lock_platform_address_recipients: false,
+                loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
             });
             assert_eq!(
@@ -6627,6 +6803,8 @@ mod tests {
                 asset_lock_operation_ids: wired,
                 asset_lock_shielded_recipients: false,
                 asset_lock_identity_recipients: false,
+                asset_lock_platform_address_recipients: false,
+                loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
             });
             assert_eq!(
@@ -6677,6 +6855,8 @@ mod tests {
                 asset_lock_operation_ids: false,
                 asset_lock_shielded_recipients: wired,
                 asset_lock_identity_recipients: false,
+                asset_lock_platform_address_recipients: false,
+                loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
             });
             assert_eq!(
@@ -6736,6 +6916,8 @@ mod tests {
                 asset_lock_operation_ids: false,
                 asset_lock_shielded_recipients: false,
                 asset_lock_identity_recipients: wired,
+                asset_lock_platform_address_recipients: false,
+                loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
             });
             assert_eq!(
@@ -6771,6 +6953,132 @@ mod tests {
         );
     }
 
+    /// The Platform-address-recipient store is wired only for a bridge that
+    /// supplies every callback it depends on, and `FFIPersister` attests
+    /// `ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS` only with it wired and both
+    /// the capability and atomic rounds declared: the row and its recipients
+    /// arrive in separate callbacks. The load is wired whenever the bridge
+    /// has one, so recipients a store holds are never left unread.
+    #[test]
+    fn should_wire_the_platform_address_recipient_slots_only_for_a_bridge_that_supplies_them() {
+        use platform_wallet_ffi::manager::effective_persistence_capabilities;
+        use platform_wallet_ffi::{
+            PersistenceCapabilitiesFFI, PLATFORM_WALLET_PERSISTENCE_CAPABILITIES_VERSION,
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS as RECIPIENTS,
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ATOMIC_CHANGESETS as ATOMIC,
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_TRACKED_ASSET_LOCKS,
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_WALLET_RESTORE,
+        };
+        for (stores, loads, declared, attested) in [
+            (false, false, ATOMIC | RECIPIENTS, false),
+            (false, true, ATOMIC | RECIPIENTS, false),
+            (true, true, ATOMIC | RECIPIENTS, true),
+            (true, true, RECIPIENTS, false),
+            (true, true, ATOMIC, false),
+        ] {
+            let extension = extension_for(BridgeOverrides {
+                asset_lock_platform_address_recipients: stores,
+                loads_asset_lock_platform_address_recipients: loads,
+                ..BridgeOverrides::default()
+            });
+            assert_eq!(
+                extension
+                    .on_persist_asset_lock_platform_address_recipients_fn
+                    .is_some(),
+                stores
+            );
+            assert_eq!(
+                extension
+                    .on_load_asset_lock_platform_address_recipients_fn
+                    .is_some(),
+                loads
+            );
+            assert!(extension
+                .on_persist_asset_lock_identity_recipient_fn
+                .is_none());
+
+            let declared = PersistenceCapabilitiesFFI {
+                version: PLATFORM_WALLET_PERSISTENCE_CAPABILITIES_VERSION,
+                reserved: 0,
+                bits: declared
+                    | PLATFORM_WALLET_PERSISTENCE_CAPABILITY_WALLET_RESTORE
+                    | PLATFORM_WALLET_PERSISTENCE_CAPABILITY_TRACKED_ASSET_LOCKS,
+            };
+            let mut vtable = build_vtable(ptr::null_mut());
+            // `release_fn` must not run on the null context.
+            vtable.release_fn = None;
+            let bits =
+                unsafe { effective_persistence_capabilities(vtable, &declared, &extension) }.bits();
+            assert_eq!(
+                bits & RECIPIENTS != 0,
+                attested,
+                "stores {stores}, loads {loads}, declared {:#x}",
+                declared.bits
+            );
+        }
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            method_descriptor(&names(&["[B", "[B", "[B"]), "int"),
+            PERSIST_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_DESCRIPTOR
+        );
+        assert_eq!(
+            method_descriptor(&names(&["[B", "[B"]), "[B"),
+            LOAD_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_DESCRIPTOR
+        );
+    }
+
+    /// A loaded recipient record is accepted only at a length the wallet can
+    /// have written and the caller's buffer holds; any other fails the load
+    /// before the array is copied.
+    #[test]
+    fn should_accept_loaded_platform_address_recipients_only_within_the_record_bounds() {
+        const MAX: usize = PLATFORM_WALLET_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN;
+        let accepted = platform_address_recipients_length_accepted;
+        for length in [1, 25, 5371, MAX as i32] {
+            assert!(accepted(length, MAX), "length {length}");
+        }
+        for length in [0, -1, MAX as i32 + 1, i32::MAX] {
+            assert!(!accepted(length, MAX), "length {length}");
+            assert!(!accepted(length, usize::MAX), "length {length}");
+        }
+        assert!(accepted(30, 30));
+        assert!(!accepted(31, 30));
+    }
+
+    /// A caller that cannot receive the recipients gets a failed load, never
+    /// a success that reads as a lock without any.
+    #[test]
+    fn should_fail_a_platform_address_recipients_load_without_an_output() {
+        let wallet_id = [0u8; 32];
+        let out_point = [0u8; RAW_OUT_POINT_LEN];
+        let mut found = false;
+        let mut buffer = [0u8; 64];
+        let mut len = 0usize;
+        let (found, value, len) = (
+            &mut found as *mut bool,
+            buffer.as_mut_ptr(),
+            &mut len as *mut usize,
+        );
+        for (found, value, len) in [
+            (ptr::null_mut(), value, len),
+            (found, ptr::null_mut(), len),
+            (found, value, ptr::null_mut()),
+        ] {
+            let code = unsafe {
+                tramp_load_asset_lock_platform_address_recipients(
+                    ptr::null_mut(),
+                    wallet_id.as_ptr(),
+                    out_point.as_ptr(),
+                    found,
+                    value,
+                    64,
+                    len,
+                )
+            };
+            assert_eq!(code, ERR_JNI);
+        }
+    }
+
     /// The `P2pqkh` address trio is wired only for a bridge that stores and
     /// loads them; `FFIPersister` attests `PLATFORM_P2PQKH_ADDRESSES`
     /// (declared by the host) only with it wired, since an inherited no-op
@@ -6800,6 +7108,8 @@ mod tests {
                 asset_lock_operation_ids: false,
                 asset_lock_shielded_recipients: false,
                 asset_lock_identity_recipients: false,
+                asset_lock_platform_address_recipients: false,
+                loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: wired,
             });
             assert_eq!(extension.on_persist_p2pqkh_addresses_fn.is_some(), wired);
@@ -7079,6 +7389,8 @@ mod tests {
             asset_lock_operation_ids: false,
             asset_lock_shielded_recipients: false,
             asset_lock_identity_recipients: false,
+            asset_lock_platform_address_recipients: false,
+            loads_asset_lock_platform_address_recipients: false,
             p2pqkh_addresses: false,
         });
         assert!(extension.on_persist_transaction_accounting_fn.is_some());

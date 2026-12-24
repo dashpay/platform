@@ -288,9 +288,22 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
  * shared `transactions` row are whichever wallet's were stored last, so they
  * are not copied. Rust computes each wallet's rows at its next load
  * (`onLoadCoreHistoryForAccounting`); until then they read as unavailable.
+ *
+ * Version 26 (recipients of an external Platform-address funding,
+ * dashpay/platform#5824): adds the nullable
+ * `asset_locks.platformAddressRecipients` column, the opaque record of the
+ * Platform addresses such a lock was built to pay, which native writes
+ * through `onPersistAssetLockPlatformAddressRecipients` and reads back
+ * through `onLoadAssetLockPlatformAddressRecipients` (SQLite
+ * `V033__asset_lock_platform_address_recipients`). NULL for every
+ * pre-existing lock, which says nothing about whom it pays: an owned funding
+ * records none, and neither does a payment to someone else tracked before
+ * this column, whose payees only its host saved. A trigger refuses changing
+ * a stored record, and triggers refuse storing one that is not a blob of 1 to
+ * 8192 bytes (see `createPlatformAddressRecipientsTriggers`).
  */
 @Database(
-    version = 25,
+    version = 26,
     exportSchema = true,
     entities = [
         WalletEntity::class,
@@ -1030,7 +1043,7 @@ abstract class DashDatabase : RoomDatabase() {
          * handler checks both before it gets here; these stop any other
          * writer, the public DAO's included. Room does not describe triggers
          * in its schema, so [MIGRATION_22_23] creates them for an upgraded
-         * database and [identityRecipientTriggerCallback] for a new one.
+         * database and [assetLockRecipientTriggersCallback] for a new one.
          */
         internal fun createIdentityRecipientTrigger(db: SupportSQLiteDatabase) {
             for (event in listOf("INSERT", "UPDATE OF `identityRecipientId`")) {
@@ -1053,10 +1066,54 @@ abstract class DashDatabase : RoomDatabase() {
             )
         }
 
-        /** Installs [createIdentityRecipientTrigger] on a newly created database. */
-        private val identityRecipientTriggerCallback = object : RoomDatabase.Callback() {
+        /**
+         * v25 -> v26: the nullable `asset_locks.platformAddressRecipients`
+         * column, see the version-26 class doc above. NULL for every
+         * pre-existing lock.
+         */
+        val MIGRATION_25_26: Migration = object : Migration(25, 26) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `asset_locks` ADD COLUMN `platformAddressRecipients` BLOB")
+                createPlatformAddressRecipientsTriggers(db)
+            }
+        }
+
+        /**
+         * [createIdentityRecipientTrigger]'s rule for the Platform addresses
+         * an external funding pays: the record is a blob of 1 to 8192 bytes,
+         * permanent once stored, as the SQLite store's
+         * `V033__asset_lock_platform_address_recipients` makes it.
+         * [MIGRATION_25_26] creates the triggers for an upgraded database and
+         * [assetLockRecipientTriggersCallback] for a new one.
+         */
+        internal fun createPlatformAddressRecipientsTriggers(db: SupportSQLiteDatabase) {
+            for (event in listOf("INSERT", "UPDATE OF `platformAddressRecipients`")) {
+                val name = if (event == "INSERT") "insert" else "update"
+                db.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS `asset_locks_platformAddressRecipients_size_$name` " +
+                        "BEFORE $event ON `asset_locks` " +
+                        "WHEN NEW.`platformAddressRecipients` IS NOT NULL " +
+                        "AND (typeof(NEW.`platformAddressRecipients`) != 'blob' " +
+                        "OR length(NEW.`platformAddressRecipients`) NOT BETWEEN 1 AND 8192) " +
+                        "BEGIN SELECT RAISE(ABORT, " +
+                        "'asset lock platform address recipients must be 1 to 8192 bytes'); END",
+                )
+            }
+            db.execSQL(
+                "CREATE TRIGGER IF NOT EXISTS `asset_locks_platformAddressRecipients_immutable` " +
+                    "BEFORE UPDATE OF `platformAddressRecipients` ON `asset_locks` " +
+                    "WHEN OLD.`platformAddressRecipients` IS NOT NULL " +
+                    "AND NEW.`platformAddressRecipients` IS NOT OLD.`platformAddressRecipients` " +
+                    "BEGIN SELECT RAISE(ABORT, " +
+                    "'asset lock platform address recipients cannot change'); END",
+            )
+        }
+
+        /** Installs the recipient triggers of `asset_locks` on a newly created database. */
+        private val assetLockRecipientTriggersCallback = object : RoomDatabase.Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 createIdentityRecipientTrigger(db)
+                createPlatformAddressRecipientsTriggers(db)
             }
         }
 
@@ -1100,15 +1157,16 @@ abstract class DashDatabase : RoomDatabase() {
                     MIGRATION_22_23,
                     MIGRATION_23_24,
                     MIGRATION_24_25,
+                    MIGRATION_25_26,
                 )
-                .addCallback(identityRecipientTriggerCallback)
+                .addCallback(assetLockRecipientTriggersCallback)
                 .build()
 
         /** In-memory variant for tests. */
         fun createInMemory(context: Context): DashDatabase =
             Room.inMemoryDatabaseBuilder(context, DashDatabase::class.java)
                 .allowMainThreadQueries()
-                .addCallback(identityRecipientTriggerCallback)
+                .addCallback(assetLockRecipientTriggersCallback)
                 .build()
     }
 }

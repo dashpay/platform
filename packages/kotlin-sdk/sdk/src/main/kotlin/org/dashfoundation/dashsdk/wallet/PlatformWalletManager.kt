@@ -132,6 +132,18 @@ data class PlatformWalletPersistenceCapabilities(
          */
         const val ASSET_LOCK_IDENTITY_RECIPIENTS: Long =
             NativePersistenceBridge.CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS
+
+        /**
+         * The Platform addresses an external Platform-address funding pays
+         * survive store and load with its row. Required before native builds
+         * one ([ManagedPlatformWallet.fundFromAssetLockExternal],
+         * [ManagedPlatformWallet.fundFromAssetLockExternalToDestinations]).
+         * Mirrors
+         * `PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS`
+         * (bit 19).
+         */
+        const val ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS: Long =
+            NativePersistenceBridge.CAPABILITY_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS
     }
 }
 

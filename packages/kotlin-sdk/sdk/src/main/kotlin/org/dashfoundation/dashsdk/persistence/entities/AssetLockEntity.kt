@@ -103,4 +103,21 @@ data class AssetLockEntity(
      * another.
      */
     val identityRecipientId: ByteArray? = null,
+    /**
+     * The Platform addresses an external Platform-address funding
+     * (`fundingTypeRaw == 4`) was built to pay, as native's opaque record of
+     * 1 to 8192 bytes (SQLite `V033__asset_lock_platform_address_recipients`).
+     * Never parse it: read a lock's recipients with
+     * `ManagedPlatformWallet.assetLockPlatformAddressRecipients`. Written by
+     * `onPersistAssetLockPlatformAddressRecipients` in the same round as the
+     * row, never changed afterwards, and kept through later status upserts
+     * and on the terminal row: a resume after a restart pays exactly those
+     * addresses.
+     *
+     * Non-null means the lock pays someone else. Null does not mean the
+     * opposite: beside an owned funding, a payment to someone else tracked
+     * before recipients were recorded, or rebuilt from the chain, has none
+     * either.
+     */
+    val platformAddressRecipients: ByteArray? = null,
 )

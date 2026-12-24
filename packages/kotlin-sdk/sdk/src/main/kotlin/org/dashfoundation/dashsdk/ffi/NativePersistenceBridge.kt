@@ -168,6 +168,30 @@ abstract class NativePersistenceBridge {
         const val ASSET_LOCK_IDENTITY_RECIPIENT_SIZE: Int = 32
 
         /**
+         * `PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS`
+         * (bit 19, `0x80000`): the Platform addresses an external
+         * Platform-address funding pays survive store and load with its row,
+         * consumed rows included, so a resume after a restart pays exactly
+         * those and never returns the payment to this wallet. Required, not
+         * reported: together with `ATOMIC_CHANGESETS`,
+         * `ASSET_LOCK_FUNDING_INDICES`, `WALLET_RESTORE` and
+         * `TRACKED_ASSET_LOCKS`, native builds no external Platform-address
+         * funding for a host without it. A store declaring it implements
+         * [onPersistAssetLockPlatformAddressRecipients] and
+         * [onLoadAssetLockPlatformAddressRecipients]: native refuses the
+         * wallet load of a bridge that declares it without the load. The one
+         * Kotlin home of this bit, aliased by the public diagnostic mirror.
+         */
+        const val CAPABILITY_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS: Long = 1L shl 19
+
+        /**
+         * The most bytes a Platform-address recipient record takes
+         * (`PLATFORM_WALLET_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN`).
+         * It is never empty.
+         */
+        const val ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_SIZE: Int = 8192
+
+        /**
          * `PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES` (bit 17,
          * `0x20000`): the wallets' own post-quantum (P2PQKH) Platform
          * addresses are stored and restored. Declaring it is what makes a
@@ -1085,6 +1109,45 @@ abstract class NativePersistenceBridge {
      */
     open fun onLoadAssetLockIdentityRecipient(walletId: ByteArray, outPoint: ByteArray): ByteArray? =
         null
+
+    /**
+     * `on_persist_asset_lock_platform_address_recipients_fn`: associate the
+     * Platform addresses an external Platform-address funding pays with the
+     * tracked lock at [outPoint] (36 raw bytes). [recipients] is native's own
+     * opaque record, 1 to [ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_SIZE]
+     * bytes, stored as given and handed back on load: a host never reads it
+     * (`ManagedPlatformWallet.assetLockPlatformAddressRecipients` shows a
+     * lock's recipients). Descriptor `([B[B[B)I`. Fires after the lock's
+     * [onPersistAssetLockUpsert] in the same round, so the row and its
+     * recipients commit or roll back together. A stored record never changes:
+     * return non-zero for a lock with no row or whose row holds other bytes;
+     * the same bytes again succeed. A later upsert of the row (consumption
+     * included) keeps it.
+     *
+     * Delivered only to a bridge that overrides this,
+     * [onLoadAssetLockPlatformAddressRecipients] and
+     * [onPersistAssetLockUpsert]. See
+     * [CAPABILITY_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS].
+     */
+    open fun onPersistAssetLockPlatformAddressRecipients(
+        walletId: ByteArray,
+        outPoint: ByteArray,
+        recipients: ByteArray,
+    ): Int = 0
+
+    /**
+     * `on_load_asset_lock_platform_address_recipients_fn`: the record stored
+     * for the restored lock at [outPoint], byte for byte, or null when that
+     * lock has none. Descriptor `([B[B)[B`. Asked once per restored lock,
+     * terminal rows included. Throw on a store that cannot be read, on a
+     * lock that is not there and on a stored value of an impossible size:
+     * recipients read as absent would let a resume return someone else's
+     * payment to this wallet, so the whole load fails instead.
+     */
+    open fun onLoadAssetLockPlatformAddressRecipients(
+        walletId: ByteArray,
+        outPoint: ByteArray,
+    ): ByteArray? = null
 
     // ── Invitations (DIP-13) ──────────────────────────────────────────
 

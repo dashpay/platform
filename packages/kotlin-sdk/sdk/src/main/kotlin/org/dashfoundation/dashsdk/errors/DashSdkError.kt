@@ -358,6 +358,12 @@ sealed class DashSdkError(
          * resumable, on a resume and on an assignment that names another
          * identity alike: for a lock recovered from the chain it is maybe
          * sent, with no held lock, and needs reconciliation instead.
+         *
+         * Also a Platform-address lock that recorded the addresses it pays,
+         * resumed to any others or as an owned funding
+         * (`PlatformWalletError::AssetLockPlatformAddressRecipientMismatch`,
+         * dashpay/platform#5824): this call submitted nothing. Resume it with
+         * [org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.resumeFundFromAssetLockToRecordedRecipients].
          */
         class AssetLockRecipientMismatch(message: String, cause: Throwable? = null) :
             PlatformWallet(message, cause)

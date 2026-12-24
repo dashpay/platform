@@ -844,6 +844,14 @@ class ManagedPlatformWallet internal constructor(
      * Resume a stuck Platform-address asset-lock funding from an already-
      * tracked lock — port of `ManagedPlatformAddressWallet.resumeFundFromAssetLock`.
      *
+     * This credits the lock to the wallet's own addresses. Call it only for a
+     * lock known, or confirmed by the user, not to be a payment to someone
+     * else. One that records its recipients is refused with
+     * [AssetLockRecipientMismatch][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockRecipientMismatch],
+     * but one that records none is accepted and is no proof of an owned
+     * funding: a payment to someone else tracked before recipients were
+     * recorded, or rebuilt from the chain, records none either.
+     *
      * @param outPointTxid 32-byte raw txid (little-endian wire order).
      */
     suspend fun resumeFundFromAssetLock(
@@ -894,27 +902,25 @@ class ManagedPlatformWallet internal constructor(
      * rejected before anything is broadcast, while here it is a valid and
      * IRREVERSIBLE payment to a stranger.
      *
-     * ## Failure and resume — bind the recipients to the lock
-     * The lock is tracked as `AssetLockFundingType.AssetLockAddressTopUp`,
-     * exactly like an owned funding. The tracked lock stores NO recipients
-     * and NO owned/external flag: Rust only knows the outpoint, its status
-     * and its proof. If the Platform step fails, the lock stays non-Consumed
-     * and shows as resumable, and resume takes the recipients from the caller
-     * again. Therefore:
-     * - Persist the recipient list (address and amount) under an id of your
-     *   own BEFORE calling this.
-     * - In [onAssetLockBuilt], durably record the reported outpoint against
-     *   that id. It is the only link between the persisted recipients and
-     *   the lock: with more than one funding in flight, matching by amount
-     *   or timing can pick the wrong lock after a restart.
-     * - Resume a lock recorded this way with exactly its list through
-     *   [resumeFundFromAssetLockExternal]. Any other route is wrong:
-     *   [resumeFundFromAssetLock] with this list fails closed (its owned-only
-     *   pre-flight rejects the third-party output before submit), but with an
-     *   owned-only list — e.g. a generic "resume top-up" screen that picks a
-     *   fresh own address — it succeeds and returns the whole lock to the
-     *   wallet, leaving the payee unpaid; and resuming with a different list
-     *   silently pays the new list.
+     * ## Failure and resume
+     * The wallet records the recipients with the asset lock, in the round
+     * that stores its row and before the lock is sent, so a host associates
+     * nothing itself. A persister that does not attest
+     * [PlatformWalletPersistenceCapabilities.ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS]
+     * is refused before anything is built; the SDK's Room handler attests it.
+     *
+     * A lock left behind by a failed or interrupted call is resumed with
+     * [resumeFundFromAssetLockToRecordedRecipients], which pays exactly the
+     * recorded recipients. Show them first with
+     * [assetLockPlatformAddressRecipients]. Any resume to others, and
+     * [resumeFundFromAssetLock], is refused with
+     * [AssetLockRecipientMismatch][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockRecipientMismatch]
+     * before anything is submitted. Never start a new funding while the
+     * outcome of this one is unknown: it could pay a second time.
+     *
+     * A payment whose lock was built by an SDK that did not record recipients
+     * keeps the older rule: resume it to the list the host saved for it,
+     * through [resumeFundFromAssetLockExternal].
      *
      * @param amountDuffs amount to lock, in Core duffs.
      * @param fundingAccountIndex standard-family source index — see
@@ -932,11 +938,11 @@ class ManagedPlatformWallet internal constructor(
      * @param onAssetLockBuilt called at most once with the new lock's
      *   outpoint, after the lock transaction is signed and before the lock's
      *   row is persisted or the lock is broadcast; it is not called when the
-     *   build itself fails. It runs on the SDK's runtime thread, inside this
-     *   call: record the outpoint synchronously (durably, to survive a
-     *   restart) before returning, keep it short, and do not call any wallet
-     *   or SDK function from it. It cannot stop the funding: an exception it
-     *   throws is discarded and the lock is still broadcast and submitted.
+     *   build itself fails. Informational: recovery does not depend on it. It
+     *   runs on the SDK's runtime thread, inside this call: keep it short,
+     *   and do not call any wallet or SDK function from it. It cannot stop
+     *   the funding: an exception it throws is discarded and the lock is
+     *   still broadcast and submitted.
      * @return updated balances for the recipients that belong to this wallet
      *   — in practice only the remainder address. The third party's credit
      *   is proven on Platform but has no local row, so it is not included.
@@ -986,18 +992,23 @@ class ManagedPlatformWallet internal constructor(
      * Sibling of [resumeFundFromAssetLock] (same resume-by-outpoint shape)
      * and of [fundFromAssetLockExternal] (same relaxed recipient rules).
      *
-     * The recipients are a PARAMETER, not something recovered from the
-     * tracked lock: Rust never learns the destination of an address-funding
-     * asset lock. Pass exactly the list persisted before the original
-     * [fundFromAssetLockExternal] call, found through the outpoint its
-     * `onAssetLockBuilt` reported. The asset lock is a bearer input,
-     * not a commitment to a destination, so a different list pays the new
-     * list.
+     * A lock that recorded its recipients pays only exactly those: pass the
+     * list [assetLockPlatformAddressRecipients] returns, or use
+     * [resumeFundFromAssetLockToRecordedRecipients], which takes none. Any
+     * other list is refused with
+     * [AssetLockRecipientMismatch][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockRecipientMismatch]
+     * before anything is submitted.
+     *
+     * A lock that records none pays whatever list you pass: it is an owned
+     * funding, or a payment tracked before recipients were recorded, which
+     * the wallet cannot tell apart. Resume the latter with exactly the list
+     * saved for it before the original call.
      *
      * @param outPointTxid 32-byte raw txid (little-endian wire order).
      * @param outPointVout funding output index.
-     * @param recipients the persisted list; `platform-wallet` applies the
-     *   same rules as [fundFromAssetLockExternal] before submitting.
+     * @param recipients the recorded or saved list; `platform-wallet`
+     *   applies the same rules as [fundFromAssetLockExternal] before
+     *   submitting.
      * @throws IllegalArgumentException for a txid that is not 32 bytes or a
      *   negative vout or index; nothing is submitted then.
      */
@@ -1136,10 +1147,10 @@ class ManagedPlatformWallet internal constructor(
      * [fundFromAssetLockExternal] with recipients carried as typed
      * destinations (see [fundFromAssetLockToDestinations], including which
      * recipients the wallet funds today): the explicit-amount payees may be
-     * third parties, the `null` remainder must be this wallet's. The binding
-     * of persisted recipients to the reported outpoint is as on
+     * third parties, the `null` remainder must be this wallet's. The wallet
+     * records the recipients with the lock, as on
      * [fundFromAssetLockExternal]; resume with
-     * [resumeFundFromAssetLockExternalToDestinations]. Port of Swift's
+     * [resumeFundFromAssetLockToRecordedRecipients]. Port of Swift's
      * `ManagedPlatformAddressWallet.fundFromAssetLockExternal(destinations:)`.
      * Cancellation as for [fundFromAssetLockToDestinations].
      */
@@ -1181,7 +1192,8 @@ class ManagedPlatformWallet internal constructor(
     /**
      * [resumeFundFromAssetLockExternal] with recipients carried as typed
      * destinations (see [fundFromAssetLockExternalToDestinations]). Pass
-     * exactly the list persisted before the original call. Port of Swift's
+     * exactly the list the lock recorded, or, for one that records none, the
+     * list saved before the original call. Port of Swift's
      * `ManagedPlatformAddressWallet.resumeFundFromAssetLockExternal(destinations:)`.
      * Cancellation as for [fundFromAssetLockToDestinations].
      *
@@ -1209,6 +1221,89 @@ class ManagedPlatformWallet internal constructor(
                 outPointVout = outPointVout,
                 platformAccountIndex = platformAccountIndex,
                 recipientsBlob = encodeDestinationFundings(destinations),
+                signerHandle = signerHandle,
+                coreSignerHandle = coreSignerHandle,
+            )
+        }
+        decodeChangeset(blob)
+    }
+
+    /**
+     * The Platform addresses the tracked asset lock at the outpoint recorded
+     * when [fundFromAssetLockExternal] or
+     * [fundFromAssetLockExternalToDestinations] built it, in the order the
+     * wallet stores them; the one with `credits == null` is this wallet's own
+     * remainder. Port of Swift's
+     * `ManagedPlatformWallet.assetLockPlatformAddressRecipients`.
+     *
+     * Null when the lock records none, or is not tracked. Null does not mean
+     * the lock funds this wallet: a payment to someone else tracked before
+     * recipients were recorded, or rebuilt from the chain, records none
+     * either. No network call is made.
+     *
+     * @param outPointTxid 32-byte raw txid (little-endian wire order).
+     * @param outPointVout funding output index.
+     */
+    suspend fun assetLockPlatformAddressRecipients(
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+    ): List<PlatformAddressDestinationFunding>? = gate.op {
+        require(outPointTxid.size == 32) {
+            "outPointTxid must be exactly 32 bytes, got ${outPointTxid.size}"
+        }
+        require(outPointVout >= 0) { "outPointVout must be non-negative, got $outPointVout" }
+        mapNativeErrors {
+            WalletManagerNative.walletAssetLockPlatformAddressRecipients(
+                walletHandle = handle,
+                outPointTxid = outPointTxid,
+                outPointVout = outPointVout,
+            )
+        }?.let(::decodeDestinationFundings)
+    }
+
+    /**
+     * Resume an interrupted payment to someone else's Platform address to the
+     * recipients its tracked lock recorded. The caller names none, so a
+     * recovery can neither redirect the payment nor return it to this wallet.
+     * Port of Swift's
+     * `ManagedPlatformAddressWallet.resumeFundFromAssetLockToRecordedRecipients`.
+     *
+     * `platform-wallet` decides which locks may be resumed. Refused before
+     * anything is submitted, as a
+     * [org.dashfoundation.dashsdk.errors.DashSdkError]: a lock that is not
+     * tracked (which alone does not establish that nothing was sent: do not
+     * fund another payment on it), of another funding type, already consumed,
+     * whose remainder address no account of the wallet holds, or that records
+     * no recipients. The last is an owned funding or a payment tracked before
+     * recipients were recorded: resume the latter to the list saved for it
+     * with [resumeFundFromAssetLockExternal], and use
+     * [resumeFundFromAssetLock] only for a lock known to fund this wallet.
+     *
+     * Cancellation as for [fundFromAssetLockToDestinations]: a payment that
+     * completed after the caller was cancelled still returns its result.
+     *
+     * @param outPointTxid 32-byte raw txid (little-endian wire order).
+     * @param outPointVout funding output index.
+     * @return updated balances for the recorded recipients that belong to
+     *   this wallet, in practice the remainder address, never a payee's.
+     * @throws IllegalArgumentException for a txid that is not 32 bytes or a
+     *   negative vout; nothing is submitted then.
+     */
+    suspend fun resumeFundFromAssetLockToRecordedRecipients(
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): List<UpdatedBalance> = gate.opReturningCompletedResult {
+        require(outPointTxid.size == 32) {
+            "outPointTxid must be exactly 32 bytes, got ${outPointTxid.size}"
+        }
+        require(outPointVout >= 0) { "outPointVout must be non-negative, got $outPointVout" }
+        val blob = mapNativeErrors {
+            WalletManagerNative.walletResumeFundFromAssetLockToRecordedRecipients(
+                walletHandle = handle,
+                outPointTxid = outPointTxid,
+                outPointVout = outPointVout,
                 signerHandle = signerHandle,
                 coreSignerHandle = coreSignerHandle,
             )
