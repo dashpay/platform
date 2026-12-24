@@ -4,6 +4,10 @@ use crate::balances::credits::TokenAmount;
 use crate::data_contract::associated_token::token_configuration_item::TokenConfigurationChangeItem;
 #[cfg(feature = "state-transition-signing")]
 use crate::data_contract::associated_token::token_distribution_key::TokenDistributionType;
+#[cfg(feature = "state-transition-signing")]
+use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+#[cfg(feature = "state-transition-signing")]
+use crate::data_contract::document_type::accessors::DocumentTypeV1Getters;
 use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use crate::data_contract::document_type::action_fees::agreement::DocumentActionFeeAgreement;
 use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
@@ -53,6 +57,8 @@ use platform_version::version::PlatformVersion;
 
 #[cfg(feature = "state-transition-signing")]
 mod from_transitions;
+#[cfg(feature = "state-transition-signing")]
+mod token_payment_signing_key;
 pub mod v0;
 pub mod v1;
 
@@ -337,6 +343,18 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransition {
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
         let resolved_options = options.unwrap_or_default();
+        // Platform charges no token for an action its type declares no cost for
+        if let Some(payment) = token_payment_info
+            .as_ref()
+            .filter(|_| document_type.document_creation_token_cost().is_some())
+        {
+            payment.verify_signing_key(
+                document_type.data_contract_id(),
+                identity_public_key,
+                resolved_options.signing_options,
+                platform_version,
+            )?;
+        }
         match resolved_options.batch_feature_version.unwrap_or(
             platform_version
                 .dpp
@@ -395,6 +413,18 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransition {
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
         let resolved_options = options.unwrap_or_default();
+        // Platform charges no token for an action its type declares no cost for
+        if let Some(payment) = token_payment_info
+            .as_ref()
+            .filter(|_| document_type.document_replacement_token_cost().is_some())
+        {
+            payment.verify_signing_key(
+                document_type.data_contract_id(),
+                identity_public_key,
+                resolved_options.signing_options,
+                platform_version,
+            )?;
+        }
         match resolved_options.batch_feature_version.unwrap_or(
             platform_version
                 .dpp
@@ -510,6 +540,18 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransition {
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
         let resolved_options = options.unwrap_or_default();
+        // Platform charges no token for an action its type declares no cost for
+        if let Some(payment) = token_payment_info
+            .as_ref()
+            .filter(|_| document_type.document_transfer_token_cost().is_some())
+        {
+            payment.verify_signing_key(
+                document_type.data_contract_id(),
+                identity_public_key,
+                resolved_options.signing_options,
+                platform_version,
+            )?;
+        }
         match resolved_options.batch_feature_version.unwrap_or(
             platform_version
                 .dpp
@@ -570,6 +612,18 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransition {
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
         let resolved_options = options.unwrap_or_default();
+        // Platform charges no token for an action its type declares no cost for
+        if let Some(payment) = token_payment_info
+            .as_ref()
+            .filter(|_| document_type.document_deletion_token_cost().is_some())
+        {
+            payment.verify_signing_key(
+                document_type.data_contract_id(),
+                identity_public_key,
+                resolved_options.signing_options,
+                platform_version,
+            )?;
+        }
         match resolved_options.batch_feature_version.unwrap_or(
             platform_version
                 .dpp
@@ -628,6 +682,18 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransition {
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
         let resolved_options = options.unwrap_or_default();
+        // Platform charges no token for an action its type declares no cost for
+        if let Some(payment) = token_payment_info
+            .as_ref()
+            .filter(|_| document_type.document_update_price_token_cost().is_some())
+        {
+            payment.verify_signing_key(
+                document_type.data_contract_id(),
+                identity_public_key,
+                resolved_options.signing_options,
+                platform_version,
+            )?;
+        }
         match resolved_options.batch_feature_version.unwrap_or(
             platform_version
                 .dpp
@@ -690,6 +756,18 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransition {
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
         let resolved_options = options.unwrap_or_default();
+        // Platform charges no token for an action its type declares no cost for
+        if let Some(payment) = token_payment_info
+            .as_ref()
+            .filter(|_| document_type.document_purchase_token_cost().is_some())
+        {
+            payment.verify_signing_key(
+                document_type.data_contract_id(),
+                identity_public_key,
+                resolved_options.signing_options,
+                platform_version,
+            )?;
+        }
         match resolved_options.batch_feature_version.unwrap_or(
             platform_version
                 .dpp

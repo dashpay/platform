@@ -79,6 +79,12 @@ use super::{
 ///   and a transfer, a price update and a purchase no rule could permit are refused before
 ///   any read and carry the stored document. Every replace names its stored owner. Every
 ///   other type is transformed as before.
+///   For a key bound to a contract group it also reads the group memberships of the contract
+///   issuing a token of another contract that a document action's cost is paid in.
+/// - the batch `advanced_structure`, 3 rather than 2: a batch paying a document action's token
+///   cost out of the signer's balance in another contract's token is refused, with a fee, unless
+///   its signing key could transfer that token: the key is `CRITICAL`, and the token lies
+///   inside its contract bounds.
 /// - the batch `contract_moderation_gate`, `Some(1)` rather than `Some(0)`: a barred signer's
 ///   deletion on a document type with permissions carries the bar on.
 /// - the batch create structure validation, 3 rather than 2: a create on a document type with
@@ -246,6 +252,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                 revision: 1, // check the count before reading contract nonces
                 token_claim_to_pool_transition_structure_validation: 1, // bounds the signed amount of a version 1 claim
                 document_reference_validation: 2, // a reference reading `$actorId` reads the signer
+                advanced_structure: 3, // a cost in another contract's token is signed for like a transfer of it
                 transform_into_action: 3, // the per-document generation 1 on types with permissions
                 contract_moderation_gate: Some(1), // a barred deletion on a permission type carries the bar
                 document_create_transition_structure_validation: 3, // the read-free create refusal

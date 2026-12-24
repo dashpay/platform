@@ -269,12 +269,20 @@ impl<C> Platform<C> {
                     Err(e) => return Err(e.into()),
                 };
 
-            let (grovedb_used, proof) =
-                self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)?;
+            let (grovedb_used, proof) = self.response_proof(
+                platform_state,
+                proof,
+                GroveDBToUse::Current,
+                platform_version,
+            )?;
 
             GetDocumentsResponseV0 {
                 result: Some(get_documents_response_v0::Result::Proof(proof)),
-                metadata: Some(self.response_metadata_v0(platform_state, grovedb_used)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    grovedb_used,
+                    platform_version,
+                )?),
             }
         } else {
             let results = match drive_query.execute_raw_results_no_proof(
@@ -296,7 +304,11 @@ impl<C> Platform<C> {
                 result: Some(get_documents_response_v0::Result::Documents(
                     get_documents_response_v0::Documents { documents: results },
                 )),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         };
 

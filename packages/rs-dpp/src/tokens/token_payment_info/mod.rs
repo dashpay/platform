@@ -132,6 +132,27 @@ impl ValueConvertible for TokenPaymentInfo {}
 
 impl TokenPaymentInfoMethodsV0 for TokenPaymentInfo {}
 
+impl TokenPaymentInfo {
+    /// The token, as the contract issuing it and its position there, that this payment moves out
+    /// of the signer's balance when another contract than `data_contract_id`, the document's,
+    /// issues it.
+    ///
+    /// `None` for a payment in a token of the document's own contract, even one naming that
+    /// contract, and for one out of a token's shielded pool: the spend bundle authorizes that
+    /// one, and no identity's balance pays it.
+    pub fn external_token_payment(
+        &self,
+        data_contract_id: Identifier,
+    ) -> Option<(Identifier, TokenContractPosition)> {
+        if self.shielded_payment().is_some() {
+            return None;
+        }
+        self.payment_token_contract_id()
+            .filter(|contract_id| *contract_id != data_contract_id)
+            .map(|contract_id| (contract_id, self.token_contract_position()))
+    }
+}
+
 impl TokenPaymentInfoAccessorsV1 for TokenPaymentInfo {
     fn shielded_payment(&self) -> Option<&TokenShieldedPayment> {
         match self {

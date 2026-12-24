@@ -62,6 +62,7 @@ impl DocumentBaseTransitionActionV0 {
             },
         );
         let mut shielded_token_payment = None;
+        let mut external_token_payment = None;
         if let Some(document_action_token_cost) = document_action_token_cost {
             let token_id: Identifier = calculate_token_id(
                 document_action_token_cost
@@ -114,6 +115,13 @@ impl DocumentBaseTransitionActionV0 {
                     ),
                 ));
             }
+            // The payment info names the cost's own token, checked above, so it also says whose
+            // token the payment moves. This body runs at every protocol version, and only the
+            // batch transformer and advanced structure validation of protocol version 16 read
+            // the field.
+            external_token_payment = token_payment_info
+                .external_token_payment(data_contract_id)
+                .map(Box::new);
             // A shielded payment pays exactly what its bundle proves: the document type's cost,
             // or the document is rejected before the proof is verified.
             //
@@ -194,6 +202,7 @@ impl DocumentBaseTransitionActionV0 {
             contract_gas_fees_paid_by,
             declared_action_fee,
             shielded_token_payment,
+            external_token_payment,
         }
         .into())
     }

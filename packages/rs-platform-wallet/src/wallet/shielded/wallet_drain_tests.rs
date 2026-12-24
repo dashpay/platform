@@ -96,6 +96,7 @@ fn drain_lock_worth(amount: u64) -> (TrackedAssetLock, BTreeMap<u32, AccountView
     (
         TrackedAssetLock {
             identity_recipient: None,
+            platform_address_recipients: None,
             operation_id: Some(OPERATION_ID),
             out_point,
             transaction,
@@ -230,6 +231,7 @@ impl PlatformWalletPersistence for RecoveryPersistence {
                 (
                     *out_point,
                     TrackedAssetLock {
+                        platform_address_recipients: None,
                         operation_id: row.operation_id,
                         out_point: *out_point,
                         transaction: row.transaction.clone(),
