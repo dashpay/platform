@@ -1,21 +1,20 @@
+mod v0;
+
+use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::validation::state_transition::common::asset_lock::proof::validate::instant::v0::InstantAssetLockProofValidationV0;
+use crate::execution::validation::state_transition::common::asset_lock::proof::validate::AssetLockProofValidation;
+use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
 use dpp::asset_lock::reduced_asset_lock_value::AssetLockValue;
-use dpp::consensus::basic::identity::InvalidInstantAssetLockProofSignatureError;
 use dpp::fee::Credits;
 use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
 use dpp::state_transition::signable_bytes_hasher::SignableBytesHasher;
-
 use dpp::validation::ConsensusValidationResult;
 use dpp::version::PlatformVersion;
 use drive::grovedb::TransactionArg;
-use crate::execution::platform_events::core_instant_send_lock::verify_recent_signature_locally::VerifyInstantLockSignature;
-use crate::execution::validation::state_transition::common::asset_lock::proof::validate::AssetLockProofValidation;
-use crate::execution::validation::state_transition::common::asset_lock::proof::verify_is_not_spent::AssetLockProofVerifyIsNotSpent;
-use crate::execution::validation::state_transition::ValidationMode;
 
-// TODO: Versioning
 impl AssetLockProofValidation for InstantAssetLockProof {
     fn validate<C: CoreRPCLike>(
         &self,
@@ -26,53 +25,96 @@ impl AssetLockProofValidation for InstantAssetLockProof {
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<AssetLockValue>, Error> {
-        // Verify instant lock signature with Core
-
-        let validation_result = self.verify_is_not_spent_and_has_enough_balance(
-            platform_ref,
-            signable_bytes_hasher,
-            required_balance,
-            transaction,
-            platform_version,
-        )?;
-
-        if !validation_result.is_valid() {
-            return Ok(validation_result);
+        match platform_version
+            .drive_abci
+            .validation_and_processing
+            .state_transitions
+            .common_validation_methods
+            .asset_locks
+            .validate_instant_asset_lock_proof
+        {
+            0 => self.validate_instant_asset_lock_proof_v0(
+                platform_ref,
+                signable_bytes_hasher,
+                required_balance,
+                validation_mode,
+                transaction,
+                platform_version,
+            ),
+            version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+                method: "validate_instant_asset_lock_proof".to_string(),
+                known_versions: vec![0],
+                received: version,
+            })),
         }
+    }
+}
 
-        // If we have a partially spent asset lock then we do not need to verify the signature of the instant lock
-        // As we know this outpoint was already considered final and locked.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test::helpers::setup::TestPlatformBuilder;
+    use assert_matches::assert_matches;
+    use dpp::consensus::basic::BasicError;
+    use dpp::consensus::ConsensusError;
+    use dpp::tests::fixtures::raw_instant_asset_lock_proof_fixture;
+    use platform_version::version::FeatureVersion;
 
-        if validation_mode != ValidationMode::RecheckTx && !validation_result.has_data() {
-            // We should be able to disable instant lock versification for integration tests
-            #[cfg(feature = "testing-config")]
-            if platform_ref
-                .config
-                .testing_configs
-                .disable_instant_lock_signature_verification
-            {
-                return Ok(validation_result);
-            }
+    #[test]
+    fn should_refuse_an_unsigned_instant_lock_and_a_generation_it_does_not_know() {
+        let platform = TestPlatformBuilder::new()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let platform_state = platform.state.load();
+        let platform_ref = PlatformRef {
+            drive: &platform.drive,
+            state: &platform_state,
+            config: &platform.config,
+            core_rpc: &platform.core_rpc,
+        };
+        let fixture = raw_instant_asset_lock_proof_fixture(None, None);
+        let mut instant_lock = fixture.instant_lock().clone();
+        instant_lock.signature = [0; 96].into();
+        let proof = InstantAssetLockProof::new(
+            instant_lock,
+            fixture.transaction().clone(),
+            fixture.output_index(),
+        );
 
-            // TODO: Shouldn't we add an operation for fees?
+        let mut platform_version = PlatformVersion::latest().clone();
+        let mut validate = |generation| {
+            platform_version
+                .drive_abci
+                .validation_and_processing
+                .state_transitions
+                .common_validation_methods
+                .asset_locks
+                .validate_instant_asset_lock_proof = generation;
+            proof.validate(
+                &platform_ref,
+                &mut SignableBytesHasher::Bytes(vec![]),
+                0,
+                ValidationMode::Validator,
+                None,
+                &platform_version,
+            )
+        };
 
-            // This is a limited verification and will work properly only for recently signed instant locks.
-            // Even valid instant locks that was signed some time ago will be considered invalid due to limited
-            // quorum information in the platform state. In turn, this verification doesn't use Core RPC or any other
-            // IO. This is done to prevent DoS attacks on slow verify instant lock signature Core RPC method.
-            // In case of failed signature verification (or any knowing the fact that signing quorum is old),
-            // we expect clients to use ChainAssetLockProof.
-            let is_valid = self
-                .instant_lock()
-                .verify_recent_signature_locally(platform_ref.state, platform_version)?;
-
-            if !is_valid {
-                return Ok(ConsensusValidationResult::new_with_error(
-                    InvalidInstantAssetLockProofSignatureError::new().into(),
-                ));
-            }
-        }
-
-        Ok(validation_result)
+        assert_matches!(
+            validate(0)
+                .expect("expected a validation result")
+                .errors
+                .as_slice(),
+            [ConsensusError::BasicError(
+                BasicError::InvalidInstantAssetLockProofSignatureError(_)
+            )]
+        );
+        assert_matches!(
+            validate(FeatureVersion::MAX),
+            Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+                received: FeatureVersion::MAX,
+                ..
+            }))
+        );
     }
 }

@@ -26,6 +26,8 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V8: DriveAbciValidationVersions =
                 asset_locks: DriveAbciAssetLockValidationVersions {
                     fetch_asset_lock_transaction_output_sync: 0,
                     verify_asset_lock_is_not_spent_and_has_enough_balance: 0,
+                    validate_instant_asset_lock_proof: 0,
+                    validate_chain_asset_lock_proof: 0,
                 },
                 validate_identity_public_key_contract_bounds: 1,
                 validate_identity_public_keys_limits: None,

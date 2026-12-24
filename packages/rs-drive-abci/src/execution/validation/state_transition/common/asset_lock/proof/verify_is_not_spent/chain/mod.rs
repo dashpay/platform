@@ -11,7 +11,7 @@ use crate::execution::validation::state_transition::common::asset_lock::proof::v
 
 use super::verify_asset_lock_is_not_spent_and_has_enough_balance;
 
-// TODO: Versioning
+// The rule is in `verify_asset_lock_is_not_spent_and_has_enough_balance`, which is versioned.
 impl AssetLockProofVerifyIsNotSpent for ChainAssetLockProof {
     fn verify_is_not_spent_and_has_enough_balance<C>(
         &self,
