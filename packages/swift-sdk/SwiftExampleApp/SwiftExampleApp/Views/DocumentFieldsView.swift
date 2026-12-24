@@ -98,8 +98,8 @@ struct DocumentFieldsView: View {
                     Text("*")
                         .foregroundColor(.red)
                 }
-                if lock != .editable {
-                    Text(lock == .frozen ? "Immutable" : "Immutable once set")
+                if let badge = lockBadge(lock) {
+                    Text(badge)
                         .font(.caption2)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -192,18 +192,37 @@ struct DocumentFieldsView: View {
                     .foregroundColor(.secondary)
             }
 
-            if lock == .frozen {
-                Text("Frozen at creation: a replace cannot change, add or remove it.")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-            } else if lock == .settableOnce {
-                Text("May be set once while the stored document has no value for it.")
+            if let note = lockNote(lock) {
+                Text(note)
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
         }
         .disabled(lock == .frozen)
         .opacity(lock == .frozen ? 0.6 : 1)
+    }
+
+    private func lockBadge(_ lock: DocumentTypeImmutability.PropertyLock) -> String? {
+        switch lock {
+        case .editable: return nil
+        case .frozen: return "Immutable"
+        case .settableOnce: return "Immutable once set"
+        case .conditional: return "Immutable under a condition"
+        }
+    }
+
+    private func lockNote(_ lock: DocumentTypeImmutability.PropertyLock) -> String? {
+        switch lock {
+        case .editable:
+            return nil
+        case .frozen:
+            return "Frozen at creation: a replace cannot change, add or remove it."
+        case .settableOnce:
+            return "May be set once while the stored document has no value for it."
+        case let .conditional(condition):
+            return "Platform refuses a replace that changes, adds or removes it, and still charges for it, "
+                + "when \(condition) holds. Leaving it blank removes it."
+        }
     }
 
     private func placeholderText(for property: PersistentProperty) -> String {
@@ -407,9 +426,10 @@ extension Bool: DefaultInitializable {
 extension DocumentFieldsView {
     @ViewBuilder
     private func byteArrayField(for property: PersistentProperty) -> some View {
-        let expectedBytes = property.minItems ?? property.maxItems ?? 32 // Default to 32 if not specified
-        let expectedHexLength = expectedBytes * 2
+        let element = property.byteArrayElement ?? .byteArray(minSize: nil, maxSize: nil)
         let currentValue = textFields[property.name] ?? ""
+        let result = element.value(fromInput: currentValue)
+        let isValid = (try? result.get()) != nil
 
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -433,41 +453,40 @@ extension DocumentFieldsView {
 
                 // Validation indicator
                 if !currentValue.isEmpty {
-                    Image(systemName: isValidHex(currentValue, expectedLength: expectedHexLength) ? "checkmark.circle.fill" : "xmark.circle.fill")
-                        .foregroundColor(isValidHex(currentValue, expectedLength: expectedHexLength) ? .green : .red)
+                    Image(systemName: isValid ? "checkmark.circle.fill" : "xmark.circle.fill")
+                        .foregroundColor(isValid ? .green : .red)
                 }
             }
 
             // Help text
-            Text("Enter a valid \(expectedBytes) byte array in hex format (\(expectedHexLength) characters)")
+            Text("Enter a \(element.summary)")
                 .font(.caption2)
                 .foregroundColor(.secondary)
+                .accessibilityIdentifier("createDocument.field.\(property.name).size")
 
             // Current status
             if !currentValue.isEmpty {
-                HStack {
-                    Text("\(currentValue.count)/\(expectedHexLength) characters")
-                        .font(.caption2)
-                        .foregroundColor(currentValue.count == expectedHexLength ? .green : .orange)
-
-                    Spacer()
-
-                    if currentValue.count == expectedHexLength {
-                        Text("✓ Valid hex data")
-                            .font(.caption2)
-                            .foregroundColor(.green)
-                    }
-                }
+                Text(byteArrayStatus(result))
+                    .font(.caption2)
+                    .foregroundColor(isValid ? .green : .orange)
+                    .accessibilityIdentifier("createDocument.field.\(property.name).status")
             }
         }
     }
 
-    private func isValidHex(_ string: String, expectedLength: Int) -> Bool {
-        // Check if string contains only hex characters
-        let hexCharacterSet = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
-        let stringCharacterSet = CharacterSet(charactersIn: string)
-
-        return stringCharacterSet.isSubset(of: hexCharacterSet) && string.count == expectedLength
+    /// The verdict on the entered bytes. The allowed size is in the help text
+    /// above it.
+    private func byteArrayStatus(
+        _ result: Result<DocumentTypedArray.ElementValue, DocumentTypedArray.ElementInputError>
+    ) -> String {
+        switch result {
+        case .success:
+            return "✓ Valid hex data"
+        case let .failure(.wrongByteCount(count, _, _)):
+            return count == 1 ? "1 byte entered" : "\(count) bytes entered"
+        case let .failure(error):
+            return error.localizedDescription
+        }
     }
 }
 
