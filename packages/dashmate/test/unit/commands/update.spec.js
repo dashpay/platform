@@ -1346,6 +1346,34 @@ describe('Update command', () => {
       expect(updateNode).not.to.have.been.called();
     });
 
+    it('should report a failed explicit upgrade when release discovery fails while apt offers nothing', async () => {
+      selectDeb();
+      updater.manualPackageUpgrade.resolves({
+        outcome: 'unknown',
+        packageState: 'unchanged',
+        stage: 'pre-install',
+        installedVersion: DASHMATE_VERSION,
+        message: 'Release source returned HTTP 503',
+      });
+      const report = await run({ upgrade: true });
+      expect(stderr).to.contain('Release source returned HTTP 503');
+      expect(report.ok).to.equal(false);
+      expect(report.dashmate).to.include({ package: 'unknown', packageState: 'unchanged' });
+      expect(process.exitCode).to.equal(1);
+      expect(spawn).not.to.have.been.called();
+    });
+
+    it('should print the installer warning when the verified upgrade succeeds', async () => {
+      selectDeb();
+      const warning = 'The Dash apt pool package was unusable (Package SHA-256 differs from the signed manifest); '
+        + 'used the identical signed package from GitHub.';
+      updater.manualPackageUpgrade.resolves({ outcome: 'upgraded', version: next, message: warning });
+      await run({ upgrade: true });
+      expect(stderr).to.contain(warning);
+      expect(spawn).to.have.been.calledOnce();
+      expect(spawn.firstCall.args[2].env.DASHMATE_EXPECTED_VERSION).to.equal(next);
+    });
+
     it('should stop before apply if the verified installer fails', async () => {
       selectDeb();
       updater.manualPackageUpgrade.rejects(new Error('Dash apt source unavailable'));
