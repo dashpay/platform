@@ -315,7 +315,7 @@ pub struct DocumentTypeSchemaVersions {
     /// transitions are accepted. `None` refuses the function at registration, which every
     /// table does for now, protocol version 17's included: block execution does not draw the
     /// values yet (`draw_random_document_properties` waits for the beacon Tenderdash
-    /// delivers), so a document would keep its placeholder for good. 0 parses it.
+    /// delivers), so a document would wait for its value for good. 0 parses it.
     pub random_generated_from: OptionalFeatureVersion,
     /// `DocumentType::expand_property_type_shorthands`: rewrites the property
     /// type shorthands of a document type schema and of the contract's

@@ -42,8 +42,8 @@ const MODERATORS_CHANGE: &str = "the contract's moderators change";
 /// reference by id: a replace may clear it once its document is deleted.
 const CLEARED_ONCE_DELETED: &str = "a replace can clear once its document is deleted";
 
-/// Why a key part moves when it is drawn at random (`sys.random`): the draw replaces the
-/// placeholder its document was created with once the block's transitions are accepted.
+/// Why a key part moves when it is drawn at random (`sys.random`): the draw writes it into its
+/// document once the block's transitions are accepted.
 const DRAWN_AT_RANDOM: &str = "the draw from the block's random beacon changes";
 use crate::data_contract::document_type::{property_names, DocumentTypeRef, Index};
 use crate::data_contract::errors::DataContractError;
@@ -1197,9 +1197,9 @@ pub(crate) fn why_value_can_change(
 /// write it (`moderatorAbilities.changeFields`, which the parser keeps apart
 /// from `immutable`). A property listed under `immutable` with a condition is
 /// not fixed: a replace may change it while its condition does not hold. Nor is
-/// a property drawn at random ([`is_drawn_at_random`]): the draw replaces the
-/// placeholder once the block's transitions are accepted, after a value read
-/// from it was written, and moves nothing that read it. The
+/// a property drawn at random ([`is_drawn_at_random`]): the draw writes it once
+/// the block's transitions are accepted, after a document reading it could be
+/// written, and moves nothing that read it. The
 /// flags and the moderators' fields are immutable on contract update and the
 /// properties `immutable` lists without a condition may only grow, so the
 /// answer holds for good. The one rule
@@ -1210,8 +1210,8 @@ pub(crate) fn schema_property_is_fixed_once_written(
     path: &str,
 ) -> bool {
     let top_level = top_level_property(path);
-    // In place, inert before protocol version 15: no type parsed earlier declares a
-    // `sys.random` function, and none does from it until `random_generated_from` admits one
+    // In place, inert before protocol version 17, the first whose `random_generated_from`
+    // admits a `sys.random` function
     (!document_type.documents_mutable() || document_type.immutable_fields().contains(top_level))
         && !document_type
             .moderator_changeable_fields()

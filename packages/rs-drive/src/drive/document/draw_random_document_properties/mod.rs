@@ -3,6 +3,7 @@ mod v0;
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
+use bincode::{Decode, Encode};
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::DataContract;
@@ -12,10 +13,9 @@ use dpp::prelude::Identifier;
 use dpp::version::PlatformVersion;
 use grovedb::TransactionArg;
 
-/// A document a block created, whose `sys.random` properties the block's random beacon fills in.
-/// Recorded for every document a block creates; the draw reads the document's type, and leaves
-/// alone one that declares no such property.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A document a block created, whose pending `sys.random` properties the block's random beacon
+/// fills in.
+#[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub struct RandomDocumentRequest {
     /// The contract defining the document's type.
     pub contract_id: Identifier,
@@ -26,22 +26,25 @@ pub struct RandomDocumentRequest {
 }
 
 impl Drive {
-    /// Fills each `sys.random` property of the documents `requests` names with a value drawn
-    /// from `beacon`, the block's random beacon (the threshold signature the block's prevotes
-    /// combine into), once every transition of the block is accepted. Each document was written
-    /// with the placeholder, its range's minimum (`generate_random_properties`), and is
-    /// rewritten in place: its primary storage, and each index entry the drawn value moves.
-    /// A document a later transition of the block deleted is skipped. Nobody pays: the
-    /// document's creation paid for writing the placeholder, and prepaid the index entries the
-    /// draw may create ([`Self::prepay_random_document_index_entries`]), so the draw is free.
+    /// Writes the pending `sys.random` properties of the documents `requests` names
+    /// (`DocumentTypeBasicMethods::pending_random_properties`), each with a value drawn from
+    /// `beacon`, the random beacon of the block that created them. A document lacks such a
+    /// property until this draw, which rewrites the document in place: its primary storage, and
+    /// each index entry the value moves. A document deleted since its creation is skipped.
+    /// Nobody pays: the document's creation prepaid the draw
+    /// ([`Self::prepay_random_document_draw`]).
+    ///
+    /// The contracts are read without entering the block cache, so a draw at the protocol
+    /// version of the last block leaves no definition parsed under it for a block at the next.
     ///
     /// # Parameters
-    /// - `beacon`: the block's random beacon.
+    /// - `beacon`: the random beacon of the block that created the documents.
     /// - `requests`: the documents the block created, in the order the block created them.
-    /// - `block_info`: the block.
-    /// - `transaction`: the block's transaction.
-    /// - `platform_version`: selects the method version; `None` before protocol version 16
-    ///   (`DRIVE_VERSION_V11`), the first whose Drive draws a `sys.random` property.
+    /// - `block_info`: the block that created them, whose epoch the draw writes in.
+    /// - `transaction`: the transaction to draw in.
+    /// - `platform_version`: selects the method version, that of the block that created them;
+    ///   `None` before protocol version 17, the first whose Drive draws a `sys.random`
+    ///   property.
     ///
     /// # Returns
     /// How many documents had properties drawn.
@@ -79,31 +82,36 @@ impl Drive {
     }
 
     /// What a create of `document`, of `document_type` in `contract`, written by `owner_id`,
-    /// pays in advance for the draw of its `sys.random` properties
-    /// ([`Self::draw_random_document_properties`]). The draw moves the document's entry in each
-    /// index holding such a property from the placeholder's value to the drawn one, and the
-    /// branch it moves into may not exist yet: the draw creates it, its elements carrying the
-    /// document's storage flags, so its owner is refunded for them on delete, and the draw
-    /// itself is not billed. So the create pays for those entries once more, at what Drive's
-    /// fee estimation gives for inserting the document's entries into those indexes without
-    /// reading state: the average layer information it prices a dry run with, as if the
-    /// branches had to be created (the average case, whatever the draw finds). Selected by the
-    /// draw's method version, whose cost model it is part of.
+    /// pays in advance for the draw of its pending `sys.random` properties
+    /// ([`Self::draw_random_document_properties`]), which nobody pays for then:
+    ///
+    /// * the bytes the drawn values add to the stored document;
+    /// * the entries the document takes in each index holding such a property. The draw moves
+    ///   them to the drawn value, or creates them where the index skips a document without it,
+    ///   and the branch they move into may not exist yet: its elements carry the document's
+    ///   storage flags, so its owner is refunded for them on delete. They are priced at what
+    ///   Drive's fee estimation gives for inserting them without reading state: the average
+    ///   layer information it prices a dry run with, as if the branches had to be created (the
+    ///   average case, whatever the draw finds);
+    /// * the draw's work (`DocumentTypeBasicMethods::random_draw_work`) and the seed, at the
+    ///   schedule's `random_draw` fees.
+    ///
+    /// Selected by the draw's method version, whose cost model it is part of.
     ///
     /// # Parameters
-    /// - `document`: the document the create writes, holding the placeholders.
+    /// - `document`: the document the create writes, without the values.
     /// - `owner_id`: its owner, whose storage flags the entries carry.
     /// - `contract`: the contract defining its type.
     /// - `document_type`: its type.
     /// - `block_info`: the block, whose epoch prices the entries.
     /// - `transaction`: the block's transaction.
-    /// - `platform_version`: selects the method version; `None` before protocol version 16
-    ///   (`DRIVE_VERSION_V11`), the first whose Drive draws a `sys.random` property.
+    /// - `platform_version`: selects the method version; `None` before protocol version 17, the
+    ///   first whose Drive draws a `sys.random` property.
     ///
     /// # Returns
-    /// The fee of those entries; zero when no index of the type holds such a property.
+    /// The fee; zero for a document that waits for no value.
     #[allow(clippy::too_many_arguments)]
-    pub fn prepay_random_document_index_entries(
+    pub fn prepay_random_document_draw(
         &self,
         document: &Document,
         owner_id: Identifier,
@@ -119,7 +127,7 @@ impl Drive {
             .document
             .draw_random_document_properties
         {
-            Some(0) => self.prepay_random_document_index_entries_v0(
+            Some(0) => self.prepay_random_document_draw_v0(
                 document,
                 owner_id,
                 contract,
@@ -129,12 +137,12 @@ impl Drive {
                 platform_version,
             ),
             Some(version) => Err(Error::Drive(DriveError::UnknownVersionMismatch {
-                method: "prepay_random_document_index_entries".to_string(),
+                method: "prepay_random_document_draw".to_string(),
                 known_versions: vec![0],
                 received: version,
             })),
             None => Err(Error::Drive(DriveError::VersionNotActive {
-                method: "prepay_random_document_index_entries".to_string(),
+                method: "prepay_random_document_draw".to_string(),
                 known_versions: vec![0],
             })),
         }

@@ -3,8 +3,8 @@
 //! are accepted. The parse is `apply_generated_from` 1 and the checks against the rest of the
 //! type are `validate_generated_from_declarations`; the rules reading such a property are
 //! refused where their reads are checked, and a value of another type read from it is not
-//! fixed once written. A create writes the placeholder and a replace keeps the stored value
-//! (`generate_random_properties`), a client leaves the value out
+//! fixed once written. A create leaves the value pending and a replace keeps the stored one
+//! (`keep_random_properties`), a client leaves the value out
 //! (`regenerate_generated_properties`), and a proof verifier takes it from the proved document
 //! (`adopt_state_generated_properties`).
 //!
@@ -18,7 +18,9 @@ use super::typed_array_test_helpers::{
 };
 use super::*;
 use crate::data_contract::config::moderation::{ContractModerationConfig, ContractModerators};
-use crate::data_contract::document_type::methods::DocumentTypeBasicMethods;
+use crate::data_contract::document_type::methods::{
+    with_pending_random_stand_ins, with_state_generated_stand_ins, DocumentTypeBasicMethods,
+};
 use crate::data_contract::document_type::{
     GeneratedFrom, RandomFunction, RandomRange, SystemFunction,
 };
@@ -44,7 +46,7 @@ fn card_schema() -> Value {
             "name": { "type": "string", "maxLength": 32, "position": 0 },
             "rarity": rarity_property()
         },
-        "required": ["name", "rarity"],
+        "required": ["name"],
         "additionalProperties": false
     })
 }
@@ -232,7 +234,7 @@ fn should_parse_sys_random_uniform_onto_a_bounded_integer_property() {
 #[test]
 fn should_refuse_sys_random_uniform_while_no_protocol_version_draws_the_values() {
     // `random_generated_from` is `None` at every protocol version: nothing draws the values
-    // yet, so a document would keep its placeholder. The schema check does not know the name
+    // yet, so a document would wait for its value for good. The schema check does not know the name
     // where the function is not admitted, as at the versions before it existed, so a
     // validating parse refuses it as an unknown function; the parser alone refuses it as
     // inactive
@@ -338,7 +340,7 @@ fn should_admit_sys_random_uniform_in_an_ordinary_index_and_refuse_it_in_a_uniqu
 fn should_refuse_sys_random_uniform_on_a_type_that_keeps_no_document_or_keeps_history() {
     expect_refused(
         card_schema_with("documentsKeepHistory", Value::Bool(true)),
-        "would keep the placeholder",
+        "would keep the document as it was without it",
     );
 
     let index_only = platform_value!({
@@ -347,8 +349,14 @@ fn should_refuse_sys_random_uniform_on_a_type_that_keeps_no_document_or_keeps_hi
         "documentsMutable": false,
         "indices": [
             {
+                "name": "byName",
+                "properties": [{ "name": "asc" }],
+                "terminal": "$ownerId"
+            },
+            {
                 "name": "byRarity",
                 "properties": [{ "name": "asc" }, { "rarity": "asc" }],
+                "skipIfAbsent": true,
                 "terminal": "$ownerId"
             }
         ],
@@ -356,25 +364,28 @@ fn should_refuse_sys_random_uniform_on_a_type_that_keeps_no_document_or_keeps_hi
             "name": { "type": "string", "maxLength": 32, "position": 0 },
             "rarity": rarity_property()
         },
-        "required": ["name", "rarity"],
+        "required": ["name"],
         "additionalProperties": false
     });
     expect_refused(index_only, "an indexOnly type keeps no document");
 }
 
 #[test]
-fn should_write_the_placeholder_on_a_create_and_refuse_a_sent_value() {
+fn should_leave_the_value_pending_on_a_create_and_refuse_a_sent_one() {
     let document_type = parse(card_schema());
 
     let mut created = data(vec![("name", Value::Text("Ace".to_string()))]);
     assert_eq!(
         document_type
             .as_ref()
-            .generate_random_properties(&mut created, None),
+            .keep_random_properties(&mut created, None),
         None
     );
-    // The placeholder is the range's minimum, stored at the property's width
-    assert_eq!(created.get("rarity"), Some(&Value::U8(1)));
+    assert_eq!(created.get("rarity"), None);
+    assert_eq!(
+        document_type.pending_random_properties(&created),
+        vec!["rarity"]
+    );
 
     // A client cannot pick the value
     let mut sent = data(vec![
@@ -383,7 +394,7 @@ fn should_write_the_placeholder_on_a_create_and_refuse_a_sent_value() {
     ]);
     assert!(document_type
         .as_ref()
-        .generate_random_properties(&mut sent, None)
+        .keep_random_properties(&mut sent, None)
         .is_some());
 }
 
@@ -394,13 +405,14 @@ fn should_keep_the_stored_value_on_a_replace() {
         ("name", Value::Text("Ace".to_string())),
         ("rarity", Value::U8(73)),
     ]);
+    assert!(document_type.pending_random_properties(&stored).is_empty());
 
     // Left out, the stored value is written back
     let mut replaced = data(vec![("name", Value::Text("King".to_string()))]);
     assert_eq!(
         document_type
             .as_ref()
-            .generate_random_properties(&mut replaced, Some(&stored)),
+            .keep_random_properties(&mut replaced, Some(&stored)),
         None
     );
     assert_eq!(replaced.get("rarity"), Some(&Value::U8(73)));
@@ -413,7 +425,7 @@ fn should_keep_the_stored_value_on_a_replace() {
     assert_eq!(
         document_type
             .as_ref()
-            .generate_random_properties(&mut kept, Some(&stored)),
+            .keep_random_properties(&mut kept, Some(&stored)),
         None
     );
     let mut rerolled = data(vec![
@@ -422,8 +434,247 @@ fn should_keep_the_stored_value_on_a_replace() {
     ]);
     assert!(document_type
         .as_ref()
-        .generate_random_properties(&mut rerolled, Some(&stored))
+        .keep_random_properties(&mut rerolled, Some(&stored))
         .is_some());
+}
+
+#[test]
+fn should_keep_a_pending_value_absent_on_a_replace_and_refuse_a_sent_one() {
+    let document_type = parse(card_schema());
+    let stored = data(vec![("name", Value::Text("Ace".to_string()))]);
+
+    let mut replaced = data(vec![("name", Value::Text("King".to_string()))]);
+    assert_eq!(
+        document_type
+            .as_ref()
+            .keep_random_properties(&mut replaced, Some(&stored)),
+        None
+    );
+    assert_eq!(
+        document_type.pending_random_properties(&replaced),
+        vec!["rarity"]
+    );
+
+    let mut sent = data(vec![
+        ("name", Value::Text("King".to_string())),
+        ("rarity", Value::U8(73)),
+    ]);
+    assert!(document_type
+        .as_ref()
+        .keep_random_properties(&mut sent, Some(&stored))
+        .is_some());
+}
+
+/// A card holding its drawn `rarity` in `stats`, which `required` and `requiredSince` put
+/// around every document or not.
+fn nested_card_schema(stats_required: bool, required_since: Option<u32>) -> Value {
+    let mut stats = platform_value!({
+        "type": "object",
+        "properties": {
+            "rarity": {
+                "type": "u8",
+                "minimum": 1,
+                "maximum": 100,
+                "generatedFrom": { "function": UNIFORM, "params": [] },
+                "position": 0
+            }
+        },
+        "additionalProperties": false,
+        "position": 1
+    });
+    if let Some(version) = required_since {
+        stats
+            .insert("requiredSince".to_string(), Value::U32(version))
+            .expect("stats is a map");
+    }
+    let required = if stats_required {
+        platform_value!(["name", "stats"])
+    } else {
+        platform_value!(["name"])
+    };
+    platform_value!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string", "maxLength": 32, "position": 0 },
+            "stats": stats
+        },
+        "required": required,
+        "additionalProperties": false
+    })
+}
+
+#[test]
+fn should_refuse_a_required_property_drawn_at_random_and_an_optional_object_around_one() {
+    expect_refused(
+        card_schema_with("required", platform_value!(["name", "rarity"])),
+        "so the property may not be required",
+    );
+    let mut since = rarity_property();
+    since
+        .insert("requiredSince".to_string(), Value::U32(1))
+        .expect("the property is a map");
+    let mut required_since = card_schema_with_rarity(since);
+    required_since
+        .insert("required".to_string(), platform_value!(["name", "rarity"]))
+        .expect("the schema is a map");
+    expect_refused(required_since, "so the property may not be required");
+
+    for schema in [
+        nested_card_schema(false, None),
+        nested_card_schema(true, Some(1)),
+    ] {
+        expect_refused(schema, "every document must hold the object");
+    }
+    let document_type = parse(nested_card_schema(true, None));
+    let created = data(vec![
+        ("name", Value::Text("Ace".to_string())),
+        ("stats", platform_value!({})),
+    ]);
+    assert_eq!(
+        document_type.pending_random_properties(&created),
+        vec!["stats.rarity"]
+    );
+}
+
+#[test]
+fn should_count_the_values_drawn_and_the_index_entries_they_move() {
+    let work = |indices: Value| parse(card_schema_with("indices", indices)).random_draw_work();
+    let by_rarity = platform_value!({ "name": "byRarity", "properties": [{ "rarity": "asc" }] });
+    let by_name = platform_value!({ "name": "byName", "properties": [{ "name": "asc" }] });
+    let by_name_and_rarity = platform_value!({
+        "name": "byNameAndRarity",
+        "properties": [{ "name": "asc" }, { "rarity": "asc" }]
+    });
+    assert_eq!(parse(card_schema()).random_draw_work(), 1);
+    assert_eq!(work(Value::Array(vec![by_name.clone()])), 1);
+    assert_eq!(work(Value::Array(vec![by_rarity.clone()])), 1 + 2);
+    assert_eq!(
+        work(Value::Array(vec![by_rarity, by_name, by_name_and_rarity])),
+        1 + 2 + 3
+    );
+
+    // A window index files the document in every window: 24 entries of a two-property index
+    let windowed = card_schema_with_property_and_indices(
+        "price",
+        platform_value!({ "type": "integer", "minimum": 0, "maximum": 1000, "position": 2 }),
+        true,
+        platform_value!([{
+            "name": "byPriceWindowAndRarity",
+            "properties": [{ "price": "asc" }, { "rarity": "asc" }],
+            "integerRange": { "on": "price", "range": 80u64, "step": 10u64 }
+        }]),
+    );
+    let mut immutable = windowed;
+    immutable
+        .insert("documentsMutable".to_string(), Value::Bool(false))
+        .expect("the schema is a map");
+    assert_eq!(parse(immutable).random_draw_work(), 1 + 8 * 3);
+
+    // A type drawing nothing takes no work
+    let plain = platform_value!({
+        "type": "object",
+        "properties": { "name": { "type": "string", "maxLength": 32, "position": 0 } },
+        "indices": [{ "name": "byName", "properties": [{ "name": "asc" }] }],
+        "additionalProperties": false
+    });
+    assert_eq!(parse(plain).random_draw_work(), 0);
+}
+
+#[test]
+fn should_refuse_a_type_whose_documents_take_too_much_draw_work_only_at_registration() {
+    let platform_version = drawing_platform_version();
+    let indices: Vec<Value> = (0..9)
+        .map(|index| {
+            platform_value!({
+                "name": format!("byRarity{index}"),
+                "properties": [{ "rarity": "asc" }, { "name": "asc" }, { format!("extra{index}"): "asc" }]
+            })
+        })
+        .collect();
+    let mut schema = card_schema_with("indices", Value::Array(indices));
+    let properties = schema
+        .get_mut("properties")
+        .expect("properties")
+        .expect("properties are present");
+    for index in 0..9u64 {
+        properties
+            .insert(
+                format!("extra{index}"),
+                platform_value!({ "type": "string", "maxLength": 8, "position": 2 + index }),
+            )
+            .expect("properties are a map");
+    }
+    // Nine indexes of three properties: 1 + 9 * 4 units, over the 32 a document may take
+    expect_structure_error(
+        parse_dispatched(schema.clone(), &platform_version, true),
+        "takes 37 units of work, over the maximum of 32",
+    );
+    // A type read back from state registered under the limit of its time
+    assert_eq!(
+        parse_dispatched(schema, &platform_version, false)
+            .expect("the stored type reads back")
+            .random_draw_work(),
+        37
+    );
+}
+
+#[test]
+fn should_freeze_the_range_and_the_properties_drawn_at_random_on_an_update() {
+    let platform_version = &drawing_platform_version();
+    let update = |old: Value, new: Value| {
+        let old = parse(old);
+        let new = parse(new);
+        old.as_ref()
+            .validate_update(new.as_ref(), 2, platform_version)
+            .expect("the update is judged")
+    };
+    let with_range = |minimum: u64, maximum: u64| {
+        card_schema_with_rarity(platform_value!({
+            "type": "u8",
+            "minimum": minimum,
+            "maximum": maximum,
+            "generatedFrom": { "function": UNIFORM, "params": [] },
+            "position": 1
+        }))
+    };
+    let mut plain = with_range(1, 100);
+    plain
+        .get_mut("properties")
+        .expect("properties")
+        .expect("properties are present")
+        .remove("rarity")
+        .expect("rarity is there");
+
+    assert!(update(with_range(1, 100), with_range(1, 100)).is_valid());
+    // Widening the range is an ordinary change of a property a client writes
+    for (minimum, maximum) in [(0, 100), (1, 101), (2, 100), (1, 99)] {
+        let result = update(with_range(1, 100), with_range(minimum, maximum));
+        let error = result.errors.first().expect("the range is frozen");
+        assert!(
+            error
+                .to_string()
+                .contains("the range its value is drawn from"),
+            "{error}"
+        );
+    }
+    let result = update(plain.clone(), with_range(1, 100));
+    let error = result.errors.first().expect("the addition is refused");
+    assert!(error.to_string().contains("drawn at random"), "{error}");
+    assert!(!update(with_range(1, 100), plain).is_valid());
+}
+
+#[test]
+fn should_judge_a_pending_document_as_it_stands_once_drawn() {
+    // The schema check counts the value the draw adds, for consensus as for a client
+    let document_type = parse(nested_card_schema(true, None));
+    let fields = document_type.generated_from_fields();
+    let pending = platform_value!({ "name": "Ace", "stats": {} });
+    let drawn_shape = platform_value!({ "name": "Ace", "stats": { "rarity": 1i64 } });
+    assert_eq!(
+        with_pending_random_stand_ins(fields, pending.clone()),
+        drawn_shape
+    );
+    assert_eq!(with_state_generated_stand_ins(fields, pending), drawn_shape);
 }
 
 #[test]
@@ -472,12 +723,20 @@ fn should_take_the_proved_value_into_a_rebuilt_document() {
         .as_ref()
         .adopt_state_generated_properties(&mut rebuilt, &proved);
     assert_eq!(rebuilt, proved);
+
+    // A proof of the document before its draw leaves the value pending
+    let pending = data(vec![("name", Value::Text("Ace".to_string()))]);
+    let mut rebuilt = pending.clone();
+    document_type
+        .as_ref()
+        .adopt_state_generated_properties(&mut rebuilt, &pending);
+    assert_eq!(rebuilt, pending);
 }
 
 #[test]
 fn should_refuse_sys_random_uniform_on_a_type_with_a_contested_index() {
     // The contested index is on another property: the document a contest awards would still
-    // keep the placeholder
+    // never be drawn
     let contested = platform_value!([{
         "name": "byName",
         "properties": [{ "name": "asc" }],
@@ -495,9 +754,11 @@ fn should_refuse_sys_random_uniform_on_a_type_with_a_contested_index() {
 
 #[test]
 fn should_refuse_summing_or_averaging_a_property_drawn_at_random() {
+    // A summed property has to be required, which a drawn one may not be
+    let unsummable = "must be listed in the document type's `required` array";
     expect_refused(
         card_schema_with("documentsSummable", Value::Text("rarity".to_string())),
-        "as documentsSummable does",
+        unsummable,
     );
     for keyword in ["summable", "averageable"] {
         let mut index = platform_value!({ "name": "byName", "properties": [{ "name": "asc" }] });
@@ -506,7 +767,7 @@ fn should_refuse_summing_or_averaging_a_property_drawn_at_random() {
             .expect("the index is a map");
         expect_refused(
             card_schema_with("indices", Value::Array(vec![index])),
-            "as index \"byName\" does",
+            unsummable,
         );
     }
 }
@@ -551,7 +812,7 @@ fn should_refuse_an_index_holding_a_property_drawn_at_random_that_sums_or_window
         ),
         "index \"byRarity\" holding the property may not sum or average \"amount\"",
     );
-    // A drawn rarity sits in more windows than the placeholder at the bottom of the range
+    // One rarity sits in more windows than another
     expect_refused(
         card_schema_with(
             "indices",
@@ -575,7 +836,7 @@ fn should_refuse_a_window_index_holding_a_property_drawn_at_random_on_a_mutable_
         platform_value!([{
             "name": "byPriceWindowAndRarity",
             "properties": [{ "price": "asc" }, { "rarity": "asc" }],
-            "integerRange": { "on": "price", "range": 240u64, "step": 10u64 }
+            "integerRange": { "on": "price", "range": 80u64, "step": 10u64 }
         }]),
     );
     expect_refused(
@@ -678,7 +939,7 @@ fn should_refuse_skipping_beside_a_property_drawn_at_random_on_what_a_moderator_
 
 #[test]
 fn should_refuse_a_property_drawn_at_random_on_a_type_whose_moderators_keep_removal_records() {
-    // A restore would put back a card removed before the draw, placeholder included
+    // A restore would put back a card removed before the draw, which nothing draws after
     let with_moderator_delete = |abilities: Value| {
         let mut schema = card_schema_with(
             "indices",
@@ -784,7 +1045,7 @@ fn should_refuse_a_rule_reading_a_property_drawn_at_random() {
         );
     }
     // A rule judging the owner's delete, which a delete in the block that created the
-    // document would judge against the placeholder
+    // document would judge before the draw
     expect_refused(
         card_schema_with(
             "deleteConstraints",
@@ -858,7 +1119,7 @@ fn should_refuse_a_rule_of_another_type_reading_a_property_drawn_at_random() {
 #[test]
 fn should_refuse_a_derived_index_property_reading_a_property_drawn_at_random() {
     // The card is immutable and never deleted, so its rarity would be fixed once written but
-    // for the draw, which moves no entry another type keyed by the placeholder
+    // for the draw, which moves no entry of another type
     let binder = |index_property: &str| {
         platform_value!({
             "type": "object",

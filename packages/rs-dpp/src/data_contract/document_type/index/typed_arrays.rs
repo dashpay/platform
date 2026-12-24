@@ -39,4 +39,16 @@ impl Index {
         typed_array_property(flattened_properties, array)
             .map(|typed_array| (position, typed_array.max_items))
     }
+
+    /// The most entries one document writes in this index: one, times its windows, times the
+    /// `maxItems` of the typed array it keys its documents by.
+    pub fn entries_per_document(
+        &self,
+        flattened_properties: &IndexMap<String, DocumentProperty>,
+    ) -> u64 {
+        let elements = self
+            .indexed_array_fan_out(flattened_properties)
+            .map_or(1, |(_, max_items)| u64::from(max_items).max(1));
+        self.windows_per_document().saturating_mul(elements)
+    }
 }

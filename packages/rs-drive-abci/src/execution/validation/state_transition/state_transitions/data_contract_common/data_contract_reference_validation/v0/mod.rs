@@ -54,7 +54,7 @@ fn same_value_kind(a: &DocumentPropertyType, b: &DocumentPropertyType) -> bool {
 /// `referenced_contract`, `None` when it does: `$creatorId` on a type that
 /// records none, a property the type does not define, or one no stored
 /// document carries, or one drawn at random, which a document created in the
-/// same block holds as its placeholder. `$ownerId` and `$id` always hold one.
+/// same block lacks. `$ownerId` and `$id` always hold one.
 /// Inert before protocol version 14, which alone reaches this module (contract
 /// create and update state validation 1).
 fn referenced_side_error(
@@ -96,14 +96,13 @@ fn referenced_side_error(
              document carries its value, so none could be compared with",
         ));
     }
-    // In place, inert before protocol version 15: no type parsed earlier declares a
-    // `sys.random` function, and none does from it until `random_generated_from` admits one
+    // In place, inert before protocol version 17, the first whose `random_generated_from`
+    // admits a `sys.random` function
     if is_drawn_at_random(referenced_document_type, referenced_property) {
         return Ok(Some(
             "the referenced property is drawn at random once the block's transitions are \
              accepted: a referring document written in the block that created the referenced \
-             one would be compared with its placeholder, and one written later with the drawn \
-             value",
+             one would find no value to compare with, and one written later the drawn value",
         ));
     }
     Ok(None)
@@ -1478,7 +1477,7 @@ mod tests {
                                 "position": 1,
                             },
                         },
-                        "required": ["name", "rarity"],
+                        "required": ["name"],
                         "additionalProperties": false,
                     },
                 },

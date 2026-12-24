@@ -240,7 +240,7 @@ mod tests {
                     "position": 1
                 }
             },
-            "required": ["name", "rarity"],
+            "required": ["name"],
             "additionalProperties": false
         });
         if indexed {
@@ -255,7 +255,7 @@ mod tests {
     }
 
     /// The precalculated fees the state validation of a create of a `document_type_name`
-    /// document charged, and what `Drive::prepay_random_document_index_entries` prices for
+    /// document charged, and what `Drive::prepay_random_document_draw` prices for
     /// its document.
     fn state_validation_charges(document_type_name: &str) -> (Vec<FeeResult>, FeeResult) {
         let platform_version = drawing_platform_version();
@@ -362,7 +362,7 @@ mod tests {
         .expect("the document");
         let prepayment = platform
             .drive
-            .prepay_random_document_index_entries(
+            .prepay_random_document_draw(
                 &document,
                 Identifier::from(OWNER),
                 &fetch_info.contract,
@@ -384,9 +384,8 @@ mod tests {
         // that indexes none: the prepayment rides on the document's insert, so a create
         // refused at a later stage, whose document is never inserted, prepays nothing
         let (indexed, prepayment) = state_validation_charges("card");
-        let (unindexed, nothing) = state_validation_charges("looseCard");
-        assert_ne!(prepayment, FeeResult::default());
-        assert_eq!(nothing, FeeResult::default());
+        let (unindexed, smaller_prepayment) = state_validation_charges("looseCard");
+        assert!(prepayment.storage_fee > smaller_prepayment.storage_fee);
         assert_eq!(indexed, unindexed);
     }
 }

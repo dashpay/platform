@@ -2197,15 +2197,10 @@ fn validate_index_entries_per_document(
     let mut has_indexed_array = false;
     let mut entries: u64 = 0;
     for index in indices.values() {
-        let elements = index
+        has_indexed_array |= index
             .indexed_array_fan_out(flattened_document_properties)
-            .map(|(_, max_items)| u64::from(max_items));
-        has_indexed_array |= elements.is_some();
-        entries = entries.saturating_add(
-            index
-                .windows_per_document()
-                .saturating_mul(elements.unwrap_or(1).max(1)),
-        );
+            .is_some();
+        entries = entries.saturating_add(index.entries_per_document(flattened_document_properties));
     }
     if has_indexed_array && entries > u64::from(limit) {
         return Err(consensus_or_protocol_data_contract_error(

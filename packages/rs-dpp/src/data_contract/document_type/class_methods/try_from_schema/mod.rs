@@ -4037,9 +4037,8 @@ where
                 .schema
                 .random_generated_from
             {
-                // Nothing draws the values yet: block execution does not call
-                // `draw_random_document_properties` until Tenderdash delivers the block's
-                // random beacon, so a document would keep its placeholder for good
+                // No block of these protocol versions is followed by a draw, so a document
+                // would wait for its value for good
                 None => {
                     return Err(DataContractError::InvalidContractStructure(format!(
                         "generatedFrom function {function} is not active at this protocol \
@@ -4414,20 +4413,21 @@ fn refuse_state_generated_schema_path(schema: &Value, path: &str) -> Result<(), 
 ///
 /// A `sys.random` function takes no parameters. A client cannot know
 /// the value either, so the same in-place declaration is required, and the type may not be
-/// indexOnly. The platform fills the value after every transition of the block is accepted,
-/// when nothing can be refused any more, so the property may not be in a unique index, where
+/// indexOnly. A document lacks the property until the draw that follows its block, which is what
+/// marks it as pending, so the property may not be required, and every object around it must be,
+/// so that the document holds the object the draw writes into. The draw comes when nothing can
+/// be refused any more, so the property may not be in a unique index, where
 /// two drawn values could collide, and the type may not keep history, which would keep the
-/// placeholder. Nor may the type have a contested index, anywhere: a contested create waits in
-/// its contest, outside the documents the draw rewrites, and the document a contest awards
-/// would keep the placeholder. The property may not be summed, by `documentsSummable` or as the
-/// `summable` (or averaged) property of an index: the total would take the drawn value when
-/// nothing can be refused any more, past `i64::MAX` included. Nor may an index holding it sum
-/// another property, since the draw moves the document's contribution into the group of the
-/// drawn value, whose total could pass `i64::MAX` the same way. A create prepays the entries
+/// document without its value. Nor may the type have a contested index, anywhere: a contested
+/// create waits in its contest, outside the documents the draw rewrites, and the document a
+/// contest awards would never be drawn. The property may not be summed either, since a summed
+/// property has to be required. Nor may an index holding it sum another property, since the
+/// draw moves the document's contribution into the group of the drawn value, whose total could
+/// pass `i64::MAX` when nothing can be refused any more. A create prepays the entries
 /// the draw may create in the indexes holding it, priced on the document it writes
-/// (`prepay_random_document_index_entries`), so the draw may not create more entries than the
+/// (`prepay_random_document_draw`), so the draw may not create more entries than the
 /// create wrote: such an index may not be an `integerRange` index on it, which files a value
-/// in every window holding it, more for a drawn value than for the placeholder (the inputs a
+/// in every window holding it, more for some drawn values than for others (the inputs a
 /// replace or a moderator could change are judged once the moderators' abilities are known,
 /// [`validate_random_declarations_after_moderation`]).
 /// And nothing a write is judged by may read it: not a reference declared on the type (the property holding it, a `where`
@@ -4506,6 +4506,29 @@ pub(super) fn validate_generated_from_declarations(
         }
 
         if let SystemFunction::Random(_) = generated_from.function {
+            if property.required {
+                return Err(structure_error(format!(
+                    "function {} draws a value the platform writes after the block that creates \
+                     the document, which lacks the property until then, so the property may not \
+                     be required",
+                    generated_from.function
+                )));
+            }
+            if let Some(object) =
+                path.match_indices('.')
+                    .map(|(end, _)| &path[..end])
+                    .find(|object| {
+                        !property_at_path(&document_type.properties, object)
+                            .is_some_and(DocumentProperty::always_required)
+                    })
+            {
+                return Err(structure_error(format!(
+                    "function {} draws a value the platform writes into the object \"{object}\" \
+                     after the block that creates the document, so every document must hold the \
+                     object: list it in required, without requiredSince",
+                    generated_from.function
+                )));
+            }
             if document_type.index_only {
                 return Err(structure_error(format!(
                     "function {} draws a value the platform keeps from the document's creation, \
@@ -4517,7 +4540,7 @@ pub(super) fn validate_generated_from_declarations(
             if document_type.documents_keep_history {
                 return Err(structure_error(format!(
                     "function {} draws a value the platform writes once the block is accepted, \
-                     and a type that keeps history would keep the placeholder written before it",
+                     and a type that keeps history would keep the document as it was without it",
                     generated_from.function
                 )));
             }
@@ -4536,7 +4559,7 @@ pub(super) fn validate_generated_from_declarations(
                 )));
             }
             // A contested create waits in its contest, outside the documents tree the draw
-            // rewrites, so the document a contest awards would keep the placeholder
+            // rewrites, so the document a contest awards would never be drawn
             if let Some(index) = document_type
                 .indices
                 .values()
@@ -4545,27 +4568,8 @@ pub(super) fn validate_generated_from_declarations(
                 return Err(structure_error(format!(
                     "function {} draws a value into the documents a block stored, and the type \
                      has contested index \"{}\": a contested document waits in its contest \
-                     until it is awarded, so it would keep the placeholder",
+                     until it is awarded, so it would never be drawn",
                     generated_from.function, index.name
-                )));
-            }
-            // A total takes the drawn value once nothing can be refused any more, so it could
-            // not be held below i64::MAX
-            let summed_by = if document_type.documents_summable.as_deref() == Some(path.as_str()) {
-                Some("documentsSummable".to_string())
-            } else {
-                document_type
-                    .indices
-                    .values()
-                    .find(|index| index.summable.as_deref() == Some(path.as_str()))
-                    .map(|index| format!("index \"{}\"", index.name))
-            };
-            if let Some(summed_by) = summed_by {
-                return Err(structure_error(format!(
-                    "function {} draws a value once the block is accepted, when nothing can be \
-                     refused any more, so the property may not be summed or averaged, as \
-                     {summed_by} does: the total could not be held to its bounds",
-                    generated_from.function
                 )));
             }
             for index in document_type.indices.values().filter(|index| {
@@ -4602,8 +4606,8 @@ pub(super) fn validate_generated_from_declarations(
             {
                 return Err(structure_error(format!(
                     "function {} draws a value once the block is accepted, and a reference \
-                     declared on the type reads the property: it would be judged with the \
-                     placeholder written before the draw",
+                     declared on the type reads the property: it would be judged before the \
+                     value is drawn",
                     generated_from.function
                 )));
             }
@@ -4617,8 +4621,8 @@ pub(super) fn validate_generated_from_declarations(
             }) {
                 return Err(structure_error(format!(
                     "function {} draws a value once the block is accepted, and the encryptedFor \
-                     of \"{holder}\" names the property as a key: the ciphertext was made for \
-                     the key the placeholder names",
+                     of \"{holder}\" names the property as a key: the ciphertext is made \
+                     before the key it names is drawn",
                     generated_from.function
                 )));
             }
@@ -4723,28 +4727,45 @@ pub(super) fn validate_generated_from_declarations(
     Ok(())
 }
 
-/// What a `sys.random` property (protocol version 15) needs of the rest of its type once the
+/// What a `sys.random` property (protocol version 17) needs of the rest of its type once the
 /// moderators' abilities are applied (`apply_moderator_abilities`) and the derived index
 /// properties are (`apply_derived_index_properties`), both after
 /// [`validate_generated_from_declarations`].
 ///
 /// A create prepays the entries the draw may create in the indexes holding the property,
-/// priced on the document it writes (`prepay_random_document_index_entries`), so no write
+/// priced on the document it writes (`prepay_random_document_draw`), so no write
 /// between the create and the draw may make the draw create more: an index holding it may not
-/// skip documents on a stored property a replace or a moderator's change could add before the
-/// draw (`skipIfAbsent`, or a typed array), nor be an `integerRange` index whose source either
+/// skip documents on another stored property a replace or a moderator's change could add before
+/// the draw (`skipIfAbsent`, or a typed array), nor be an `integerRange` index whose source either
 /// could move into more windows. A property is safe there only when it is fixed once written
 /// (`schema_property_is_fixed_once_written`: the type's documents are immutable, or it lists
 /// the property `immutable`, and no moderator may change it). And a moderator may not delete
 /// such a document keeping a record of it (`deleteKeepsRecord`, on by default): a restore puts
-/// the removed document back as it was, with the placeholder if the block's draw had not
-/// reached it yet, and nothing draws it after.
+/// the removed document back as it was, still pending if the draw had not reached it yet, and
+/// nothing draws it after.
+///
+/// `max_draw_work` is the most work the draw of one document may take
+/// (`SystemLimits::max_random_draw_work_per_document`), so that a block can always hold one.
+/// `None` for a type read back from state, which registered under the limit of its time.
 ///
 /// Owned by parser generation 3: the only generation that admits the keyword.
 pub(super) fn validate_random_declarations_after_moderation(
     document_type: &DocumentTypeV2,
     document_type_name: &str,
+    max_draw_work: Option<u32>,
 ) -> Result<(), DataContractError> {
+    if let Some(maximum) = max_draw_work {
+        let work = DocumentTypeRef::V2(document_type).random_draw_work();
+        if work > maximum {
+            return Err(DataContractError::InvalidContractStructure(format!(
+                "drawing the random values of one document of type \"{document_type_name}\" \
+                 takes {work} units of work, over the maximum of {maximum}: one for each value, \
+                 and for each entry of the document in an index holding one, one for the entry \
+                 and one for each property of the index. Index the drawn properties in fewer or \
+                 shorter indexes"
+            )));
+        }
+    }
     for (path, property) in &document_type.flattened_properties {
         let Some(generated_from) = &property.generated_from else {
             continue;
@@ -4765,8 +4786,8 @@ pub(super) fn validate_random_declarations_after_moderation(
             return Err(structure_error(format!(
                 "function {} draws a value once the block is accepted, and the type's \
                  moderators delete its documents keeping a record of them, from which a \
-                 restore puts a removed document back as it was, with the placeholder if it \
-                 was removed before the draw: set deleteKeepsRecord to false",
+                 restore puts a removed document back as it was, never to be drawn if it was \
+                 removed before the draw: set deleteKeepsRecord to false",
                 generated_from.function
             )));
         }
@@ -4798,11 +4819,13 @@ pub(super) fn validate_random_declarations_after_moderation(
                 )));
             }
             // A derived property is fixed once written, so only a stored one a replace or a
-            // moderator's change can change can be added
+            // moderator's change can change can be added. The draw adds the drawn ones, whose
+            // entries the create prepays
             if let Some(skipped_on) = index.skip_if_absent_properties.iter().find(|skipped_on| {
-                !document_type
-                    .derived_index_properties
-                    .contains_key(skipped_on.as_str())
+                !is_drawn_at_random(DocumentTypeRef::V2(document_type), skipped_on)
+                    && !document_type
+                        .derived_index_properties
+                        .contains_key(skipped_on.as_str())
                     && !fixed_once_written(skipped_on)
             }) {
                 return Err(structure_error(format!(
@@ -5515,15 +5538,14 @@ pub(super) fn property_read_error(
              could not be held to the rule"
         ));
     }
-    // A value drawn once the block's transitions are accepted is the placeholder while they
-    // are judged. In place, inert before protocol version 15: no type parsed earlier declares
-    // a `sys.random` function (`apply_generated_from` 0 refuses every function but a string
-    // transformation), and none does from it until `random_generated_from` admits one
+    // A value drawn once the block's transitions are accepted is absent while they are judged.
+    // In place, inert before protocol version 17, the first whose `random_generated_from`
+    // admits a `sys.random` function
     if is_drawn_at_random(document_type, lookup) {
         return Some(format!(
             "{subject} {reads} \"{path}\", which the platform draws at random once the \
-             block's transitions are accepted: a write would be judged against the placeholder \
-             written before the draw"
+             block's transitions are accepted: a write would be judged before the value is \
+             drawn"
         ));
     }
     None
@@ -6863,14 +6885,14 @@ fn validate_property_constraint_aggregates_with(
                                  \"{counted_name}\" (a nested one is named by its dotted path)"
                             )));
                         };
-                        // The documents a block created hold their placeholder while the block's
-                        // writes are judged. In place, inert before protocol version 15, where no
+                        // The documents a block created lack their value while the block's
+                        // writes are judged. In place, inert before protocol version 17, where no
                         // type declares a `sys.random` function
                         if is_drawn_at_random(counted, key) {
                             return Err(error(format!(
                                 "{totals} by \"{key}\", which \"{counted_name}\" draws at random \
                                  once the block's transitions are accepted: the total would \
-                                 count the documents the block created under their placeholder"
+                                 miss the documents the block created"
                             )));
                         }
                         let Some(kind) = (grammar.kind_of)(&property.property_type) else {

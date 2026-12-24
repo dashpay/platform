@@ -103,15 +103,15 @@ impl DocumentReplaceTransitionActionV0 {
             transaction,
             platform_version,
         )?;
-        // Added in place at protocol version 15, inert before it, where no type declares a
+        // Added in place, inert before protocol version 17, where no type declares a
         // `sys.random` function: every such property keeps the stored value, written back when
-        // left out and refused when sent with another, so a replace cannot draw again. A
-        // refusal bumps the nonce.
+        // left out and refused when sent with another, so a replace cannot draw again, and
+        // stays absent while the stored document waits for its draw. A refusal bumps the nonce.
         let refusal = match refusal {
             Some(error) => Some(error),
             None => base
                 .document_type()?
-                .generate_random_properties(&mut data, Some(original_document.properties())),
+                .keep_random_properties(&mut data, Some(original_document.properties())),
         };
         if let Some(error) = refusal {
             let bump_action =

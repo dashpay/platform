@@ -115,6 +115,9 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
                 },
                 fetch_core_fork_activation_height: None,
                 store_core_fork_activation_height: None,
+                store_pending_random_requests: None,
+                fetch_pending_random_requests: None,
+                delete_pending_random_requests: None,
             },
             operations: DriveOperationsMethodVersion {
                 rollback_transaction: 0,
@@ -741,6 +744,8 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_role_delegation_depth: 4, // read only by validate_permissions 0
         max_role_classification_steps: 2_000_000, // read only by validate_permissions 0
         max_p2pqsh_keys: None, // read only from protocol version 16
+        max_random_draw_work_per_block: None, // no type draws a value before protocol version 17
+        max_random_draw_work_per_document: None, // no type draws a value before protocol version 17
     },
     consensus: ConsensusVersions {
         tenderdash_consensus_version: 0,

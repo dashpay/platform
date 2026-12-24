@@ -491,7 +491,7 @@ impl DocumentTypeRef<'_> {
     /// its index structure built from those indexes alone, as the parse builds the structure of
     /// a type declaring only them. Drive prices with it the entries a document takes in some of
     /// its type's indexes: a create of a type with a property drawn at random prepays the
-    /// entries of the indexes holding one (`Drive::prepay_random_document_index_entries`).
+    /// entries of the indexes holding one (`Drive::prepay_random_document_draw`).
     pub fn with_only_indexes(
         &self,
         keep: impl Fn(&Index) -> bool,

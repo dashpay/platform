@@ -877,8 +877,12 @@ fn parse_generation_3(
     apply_derived_index_properties(&mut v2, data_contract_id, name, full_validation)?;
     // After `apply_moderator_abilities` and `apply_derived_index_properties`: an index holding a
     // `sys.random` property may only key what neither a replace nor a moderator's change can
-    // add or move before the draw, and a moderator's restore may not bring back a placeholder.
-    validate_random_declarations_after_moderation(&v2, name)
+    // add or move before the draw, and a moderator's restore may not bring back a pending value.
+    let max_draw_work = platform_version
+        .system_limits
+        .max_random_draw_work_per_document
+        .filter(|_| full_validation);
+    validate_random_declarations_after_moderation(&v2, name, max_draw_work)
         .map_err(consensus_or_protocol_data_contract_error)?;
 
     if generation.admit_lifecycle {
@@ -1529,9 +1533,8 @@ fn derived_index_field_error(
         if is_drawn_at_random(referenced, path) {
             return Some(format!(
                 "\"{path}\" of \"{referenced_name}\" is drawn at random once the block's \
-                 transitions are accepted, which moves no entry another type keyed by the \
-                 placeholder, so the entry would no longer be found under the value it was \
-                 written under"
+                 transitions are accepted, which moves no entry of another type, so the entry \
+                 would not be found under the drawn value"
             ));
         }
         return Some(format!(

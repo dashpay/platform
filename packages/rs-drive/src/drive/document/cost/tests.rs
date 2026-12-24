@@ -578,7 +578,7 @@ fn should_refuse_the_cost_of_a_type_indexing_a_property_drawn_at_random() {
                         }
                     },
                     "indices": [{ "name": "byRarity", "properties": [{ "rarity": "asc" }] }],
-                    "required": ["name", "rarity"],
+                    "required": ["name"],
                     "additionalProperties": false
                 }
             }
@@ -588,7 +588,7 @@ fn should_refuse_the_cost_of_a_type_indexing_a_property_drawn_at_random() {
     )
     .expect("the contract parses");
     let card = contract.document_type_for_name("card").expect("card");
-    // The create also prepays the draw's index entries, which the estimate does not price
+    // The create also prepays the draw, which the estimate does not price
     assert!(matches!(
         document_type_create_cost(
             &contract,

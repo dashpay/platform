@@ -104,12 +104,11 @@ impl DocumentCreateTransitionActionV0 {
             transaction,
             platform_version,
         )?;
-        // Added in place at protocol version 15, inert before it, where no type declares a
-        // `sys.random` function: every such property is written with its placeholder here,
-        // which the draw from the block's random beacon replaces before the block commits, and
-        // a sent value is refused, before the contest resolution and every later check read
-        // the data. A refusal bumps the nonce.
-        let refusal = refusal.or_else(|| document_type.generate_random_properties(&mut data, None));
+        // Added in place, inert before protocol version 17, where no type declares a
+        // `sys.random` function: such a property stays absent until the draw from the block's
+        // random beacon, and a sent value is refused, before the contest resolution and every
+        // later check read the data. A refusal bumps the nonce.
+        let refusal = refusal.or_else(|| document_type.keep_random_properties(&mut data, None));
         if let Some(error) = refusal {
             let bump_action =
                 BumpIdentityDataContractNonceAction::from_borrowed_document_base_transition_action(
@@ -318,7 +317,7 @@ mod tests {
                     "position": 1
                 }
             },
-            "required": ["name", "rarity"],
+            "required": ["name"],
             "additionalProperties": false
         });
         if indexed {
@@ -448,7 +447,7 @@ mod tests {
     /// Builds the action of a create of a `document_type_name` document of the contract
     /// `contract` builds, holding `data` (a name `Ace` unless `data` names one), and returns
     /// what building it bills and, when its document is valid, what its insert prepays for the
-    /// draw: `Drive::prepay_random_document_index_entries` of the document the action writes.
+    /// draw: `Drive::prepay_random_document_draw` of the document the action writes.
     fn create(
         contract: fn(&PlatformVersion) -> Arc<DataContractFetchInfo>,
         document_type_name: &str,
@@ -499,7 +498,7 @@ mod tests {
         )
         .expect("the document");
         let prepayment = drive
-            .prepay_random_document_index_entries(
+            .prepay_random_document_draw(
                 &document,
                 Identifier::from(OWNER),
                 &contract.contract,
@@ -534,8 +533,8 @@ mod tests {
         assert_eq!(
             indexed,
             FeeResult {
-                storage_fee: 13_392_000,
-                processing_fee: 6_650_100,
+                storage_fee: 13_392_000 + GROWTH_STORAGE_FEE,
+                processing_fee: 6_650_100 + draw_processing_fee(3),
                 ..Default::default()
             }
         );
@@ -558,8 +557,8 @@ mod tests {
         assert_eq!(
             fee,
             FeeResult {
-                storage_fee: 20_574_000,
-                processing_fee: 9_003_340,
+                storage_fee: 20_574_000 + GROWTH_STORAGE_FEE,
+                processing_fee: 9_003_340 + draw_processing_fee(4),
                 ..Default::default()
             }
         );
@@ -624,7 +623,24 @@ mod tests {
     }
 
     #[test]
-    fn should_prepay_nothing_for_a_random_property_in_no_index() {
-        assert_eq!(prepayment("looseCard"), FeeResult::default());
+    fn should_prepay_the_value_and_the_draw_of_a_random_property_in_no_index() {
+        assert_eq!(
+            prepayment("looseCard"),
+            FeeResult {
+                storage_fee: GROWTH_STORAGE_FEE,
+                processing_fee: draw_processing_fee(1),
+                ..Default::default()
+            }
+        );
+    }
+
+    /// The storage of the byte a drawn rarity adds to its card, and of the byte each of the two
+    /// lengths beside it may grow by.
+    const GROWTH_STORAGE_FEE: u64 = 3 * 27_000;
+
+    /// The processing of writing those bytes, of `work` units of draw work and of the seed.
+    fn draw_processing_fee(work: u64) -> u64 {
+        let fees = &PlatformVersion::latest().fee_version.random_draw;
+        3 * 400 + work * fees.draw_processing_per_work + fees.seed_price
     }
 }

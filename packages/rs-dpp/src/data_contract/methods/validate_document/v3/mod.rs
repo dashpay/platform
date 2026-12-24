@@ -11,7 +11,8 @@ use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
 use crate::data_contract::document_type::methods::{
-    with_state_generated_stand_ins, DocumentTypeBasicMethods, DocumentTypeV0Methods,
+    with_pending_random_stand_ins, with_state_generated_stand_ins, DocumentTypeBasicMethods,
+    DocumentTypeV0Methods,
 };
 use crate::data_contract::document_type::property_constraints::DocumentSystemValues;
 use crate::data_contract::document_type::schema::validation_schema::EnumViolationListing;
@@ -154,9 +155,11 @@ impl DataContract {
             document_type.validate_property_constraints(&value, system, platform_version)?;
 
         // A client's schema check reads a value a property generated from state admits in
-        // the place of one the document leaves out; consensus checks the value written
+        // the place of one the document leaves out; consensus checks the value written, and
+        // reads one for a value it has yet to draw. That one is inert before protocol version
+        // 17, where no type draws a value
         let value = if system.consensus {
-            value
+            with_pending_random_stand_ins(document_type.generated_from_fields(), value)
         } else {
             with_state_generated_stand_ins(document_type.generated_from_fields(), value)
         };

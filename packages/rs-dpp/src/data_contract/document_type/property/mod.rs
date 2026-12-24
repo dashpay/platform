@@ -1829,11 +1829,11 @@ pub fn is_transient(document_type: DocumentTypeRef, path: &str) -> bool {
 }
 
 /// Whether the property at the dotted `path` of `document_type` is drawn at random
-/// (`generatedFrom` with a `sys.random` function, protocol version 15): written with a
-/// placeholder when its document is created, and drawn from the block's random beacon once the
-/// block's transitions are accepted, when nothing can be refused any more. A rule judging a
-/// write that reads it would judge the placeholder, and a value read from it would move with the
-/// draw, so registration refuses both. `false` on every type parsed before protocol version 15,
+/// (`generatedFrom` with a `sys.random` function, protocol version 17): absent when its document
+/// is created, and drawn from the block's random beacon once the block's transitions are
+/// accepted, when nothing can be refused any more. A rule judging a write that reads it would
+/// judge the document before its draw, and a value read from it would move with the draw, so
+/// registration refuses both. `false` on every type parsed before protocol version 17,
 /// whose parsers admit no such function.
 pub fn is_drawn_at_random(document_type: DocumentTypeRef, path: &str) -> bool {
     document_type

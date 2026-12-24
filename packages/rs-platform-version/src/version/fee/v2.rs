@@ -5,6 +5,7 @@ use crate::version::fee::document_ttl::v1::FEE_DOCUMENT_TTL_VERSION1;
 use crate::version::fee::hashing::v1::FEE_HASHING_VERSION1;
 use crate::version::fee::private_document::v1::FEE_PRIVATE_DOCUMENT_VERSION1;
 use crate::version::fee::processing::v1::FEE_PROCESSING_VERSION1;
+use crate::version::fee::random_draw::v1::FEE_RANDOM_DRAW_VERSION1;
 use crate::version::fee::signature::v1::FEE_SIGNATURE_VERSION1;
 use crate::version::fee::state_transition_min_fees::v1::STATE_TRANSITION_MIN_FEES_VERSION1;
 use crate::version::fee::storage::v1::FEE_STORAGE_VERSION1;
@@ -29,4 +30,5 @@ pub const FEE_VERSION2: FeeVersion = FeeVersion {
     document_reference: FEE_DOCUMENT_REFERENCE_VERSION1,
     // Unread before protocol version 15: no private document entry is admitted there.
     private_document: FEE_PRIVATE_DOCUMENT_VERSION1,
+    random_draw: FEE_RANDOM_DRAW_VERSION1,
 };

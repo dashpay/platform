@@ -126,6 +126,9 @@ pub const DRIVE_VERSION_V9: DriveVersion = DriveVersion {
             },
             fetch_core_fork_activation_height: None,
             store_core_fork_activation_height: None,
+            store_pending_random_requests: None,
+            fetch_pending_random_requests: None,
+            delete_pending_random_requests: None,
         },
         operations: DriveOperationsMethodVersion {
             rollback_transaction: 0,

@@ -1,7 +1,9 @@
 use crate::version::drive_abci_versions::drive_abci_method_versions::v13::DRIVE_ABCI_METHOD_VERSIONS_V13;
 use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v12::DRIVE_VERSION_V12;
+use crate::version::fee::v5::FEE_VERSION5;
 use crate::version::protocol_version::PlatformVersion;
+use crate::version::system_limits::v7::SYSTEM_LIMITS_V7;
 use crate::version::v16::PLATFORM_V16;
 use crate::version::ProtocolVersion;
 
@@ -20,19 +22,23 @@ pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;
 ///    property of at most 64 bits declaring both a `minimum` and a `maximum` inside its type
 ///    and no `enum`, `const`, `exclusiveMinimum`, `exclusiveMaximum` or `multipleOf`: the
 ///    platform draws its value from that range, both included, out of the block's random
-///    beacon once the block's transitions are accepted (`draw_random_document_properties` 0,
-///    `DRIVE_VERSION_V12`, `None` in every earlier Drive version). A create writes the
-///    placeholder, the range's minimum, and refuses a sent value; a replace keeps the stored
-///    value, written back when left out and refused when sent with another
-///    (`DocumentPropertyNotGeneratedError`); clients leave the property out and take it from
-///    the proof. Registration refuses it on an indexOnly type, on a type that keeps history or
-///    has a contested index, in a unique index, summed or averaged, read by a reference or a
-///    rule, by an `encryptedFor` key, or by another type through a reference (a derived index
-///    property, a lookup, a `where` entry). A create of a type indexing such a property
-///    prepays, at Drive's estimate without reading state, the entries those indexes take,
-///    which the draw writes again unbilled (`prepay_random_document_index_entries` 0). The
-///    compiled form of a contract (format version 2) stores the range with the declaration,
-///    and reading one back refuses a range upside down or of more than 2^64 values.
+///    beacon (`draw_random_document_properties` 0, `DRIVE_VERSION_V12`, `None` in every earlier
+///    Drive version). A document lacks the property until its draw, which is what marks the
+///    value as pending (`pending_random_properties`), so the property may not be `required` and
+///    every object around it must be. A create refuses a sent value; a replace keeps the stored
+///    value, written back when left out and refused when sent with another, and keeps a pending
+///    one pending (`DocumentPropertyNotGeneratedError`); clients leave the property out and take
+///    it from the proof. Registration refuses it on an indexOnly type, on a type that keeps
+///    history or has a contested index, in a unique index or one that sums, read by a reference
+///    or a rule, by an `encryptedFor` key, or by another type through a reference (a derived
+///    index property, a lookup, a `where` entry), and on a type one document of which takes more
+///    draw work than `max_random_draw_work_per_document` (32, `SYSTEM_LIMITS_V7`). A contract
+///    update may not change the range of a declared property, nor add one to an existing type.
+///    A create prepays the draw (`prepay_random_document_draw` 0): the bytes the values add and
+///    the entries the indexes holding them take, at Drive's estimate without reading state, and
+///    the draw's work and the seed at the fees of `random_draw` (`FEE_VERSION5`). The compiled
+///    form of a contract (format version 2) stores the range with the declaration, and reading
+///    one back refuses a range upside down or of more than 2^64 values.
 ///
 ///    The typed definitions of a contract name the function from this version
 ///    (`RANDOM_GENERATED_FROM_INITIAL_PROTOCOL_VERSION`): it is appended to their
@@ -51,17 +57,31 @@ pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;
 ///    checks, the reference validation's referenced side, the create's prepay) are inert at
 ///    every version, where no type declares such a function.
 ///
-/// 2. A block collects the documents its applied transitions create, and
-///    `Platform::apply_random_beacon` draws their `sys.random` properties:
-///    `block_end.apply_random_beacon` 0 in `DRIVE_ABCI_METHOD_VERSIONS_V13`. Nothing hands a
-///    block its beacon yet, so nothing calls the step, and note 1 keeps every random request
-///    inactive.
+/// 2. **Draws in the next block**: a block stores the documents it creates with values to draw,
+///    with its block info and protocol version, in one item of `Misc`
+///    (`block_end.store_random_requests` 0 in `DRIVE_ABCI_METHOD_VERSIONS_V13`), and says that
+///    the next block needs its seed, a threshold signature its quorum makes once it is
+///    committed. The next block carries that seed, and draws the values from it before it
+///    changes anything else, a protocol change included, as the block that asked would have
+///    (`block_start.draw_pending_random_requests` 0, selected by the version of the last block).
+///    A block carrying a seed nothing waits for, or lacking the one the requests wait for, is
+///    refused. A block may ask for `max_random_draw_work_per_block` units of draw work (256,
+///    `SYSTEM_LIMITS_V7`, `None` before), counted before a transition is executed: a proposer
+///    keeps a create that does not fit for a later block, and a validator refuses a block holding
+///    one. It may ask for none when the next block could not carry its seed: under a Tenderdash
+///    consensus version below 4, as the block that switches to this version runs, and when it
+///    hands the chain over to another quorum. For the latter the next quorum is decided before
+///    the state transitions (`block_start.decide_validator_set_rotation` 0) and announced as
+///    decided at the end of the block (`block_end.validator_set_update` 3), the decision being
+///    that of `validator_set_update` 2.
 pub const PLATFORM_V17: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_17,
-    drive: DRIVE_VERSION_V12, // changed: draw_random_document_properties Some(0) draws the sys.random properties of a block's documents and prices what their create prepays, which nothing calls while the function is inactive (note 1)
+    drive: DRIVE_VERSION_V12, // changed: draw_random_document_properties Some(0) draws the sys.random properties of a block's documents and prices what their create prepays (note 1), and the pending random requests are stored, read and deleted (note 2)
     drive_abci: DriveAbciVersion {
-        methods: DRIVE_ABCI_METHOD_VERSIONS_V13, // changed: block_end.apply_random_beacon 0 draws what a block collected for its random beacon, which nothing calls yet (note 2)
+        methods: DRIVE_ABCI_METHOD_VERSIONS_V13, // changed: a block draws what the last one asked for, stores its own requests and decides the next quorum before its state transitions (note 2)
         ..PLATFORM_V16.drive_abci
     },
+    fee_version: FEE_VERSION5, // changed: a create of a document drawing a value at random prepays the draw and the seed (note 1)
+    system_limits: SYSTEM_LIMITS_V7, // changed: max_random_draw_work_per_block and max_random_draw_work_per_document bound the random draws a document and a block ask for (notes 1 and 2)
     ..PLATFORM_V16
 };

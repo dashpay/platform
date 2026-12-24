@@ -1,12 +1,11 @@
 //! `sys.random`: system functions that draw a value nobody can know when the document is
-//! sent (protocol version 15).
+//! sent (protocol version 17).
 //!
-//! A property one of them generates is written with a placeholder when the document is
-//! created, and the platform replaces the placeholder before the block commits, with a value
-//! derived from the block's random beacon: the threshold signature the validators' prevotes
-//! for the block combine into, which no one can compute before the block is accepted. The
-//! value is kept after: a replace leaves it as it is. A client cannot know it, so it leaves
-//! the property out, like a property generated from state.
+//! A document is created without the property one of them generates, which marks the value as
+//! pending. The platform writes it at the start of the next block, derived from the block's
+//! random beacon: a threshold signature the block's quorum makes once the block is committed,
+//! which no one can compute before. The value is kept after: a replace leaves it as it is. A
+//! client cannot know it, so it leaves the property out, like a property generated from state.
 
 use crate::data_contract::document_type::DocumentPropertyType;
 use platform_value::Value;
@@ -41,7 +40,7 @@ impl RandomFunction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", try_from = "UncheckedRandomRange")]
 pub struct RandomRange {
-    /// The smallest value drawn, and the placeholder the document holds until the draw.
+    /// The smallest value drawn.
     minimum: i128,
     /// The largest value drawn.
     maximum: i128,
@@ -84,7 +83,7 @@ impl RandomRange {
             .then_some(RandomRange { minimum, maximum })
     }
 
-    /// The smallest value drawn, and the placeholder the document holds until the draw.
+    /// The smallest value drawn.
     pub fn minimum(&self) -> i128 {
         self.minimum
     }

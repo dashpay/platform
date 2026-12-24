@@ -1,3 +1,4 @@
+use crate::drive::contract::DataContractFetchInfo;
 use crate::drive::document::draw_random_document_properties::RandomDocumentRequest;
 use crate::drive::document::expiration::pricing::{
     document_remaining_lifetime_ms, document_ttl_pricing,
@@ -5,8 +6,9 @@ use crate::drive::document::expiration::pricing::{
 use crate::drive::document::paths::contract_documents_primary_key_path;
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
+use crate::error::fee::FeeError;
 use crate::error::Error;
-use crate::fees::op::LowLevelDriveOperation;
+use crate::fees::op::{EphemeralPricing, LowLevelDriveOperation};
 use crate::util::estimated_layers::EstimatedLayers;
 use crate::util::grove_operations::DirectQueryType;
 use crate::util::object_size_info::DocumentInfo::{DocumentOwnedInfo, DocumentRefInfo};
@@ -15,9 +17,9 @@ use crate::util::storage_flags::StorageFlags;
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
+use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use dpp::data_contract::document_type::{
-    indexes_a_random_property, integer_value_for_type, DocumentPropertyType, DocumentTypeRef,
-    Index, RandomRange, SystemFunction,
+    indexes_a_random_property, integer_value_for_type, DocumentTypeRef, Index, RandomRange,
 };
 use dpp::data_contract::DataContract;
 use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
@@ -28,7 +30,13 @@ use dpp::prelude::Identifier;
 use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
 use grovedb::{Element, TransactionArg};
+use grovedb_costs::storage_cost::StorageCost;
+use grovedb_costs::OperationCost;
+use integer_encoding::VarInt;
 use std::borrow::Cow;
+use std::collections::btree_map::Entry;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// The domain of a draw's seed, so a beacon never seeds anything else the same way.
 const DRAW_DOMAIN: &[u8] = b"dash-platform-random-v1";
@@ -46,11 +54,29 @@ impl Drive {
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<u32, Error> {
+        let mut contracts: BTreeMap<Identifier, Arc<DataContractFetchInfo>> = BTreeMap::new();
         let mut drawn = 0u32;
         for request in requests {
+            let contract = match contracts.entry(request.contract_id) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let contract = self
+                        .get_contract_with_fetch_info(
+                            request.contract_id.to_buffer(),
+                            false,
+                            transaction,
+                            platform_version,
+                        )?
+                        .ok_or(Error::Drive(DriveError::CorruptedCodeExecution(
+                            "the contract of a document the block created exists",
+                        )))?;
+                    entry.insert(contract)
+                }
+            };
             if self.draw_random_document_v0(
                 beacon,
                 request,
+                &contract.contract,
                 block_info,
                 transaction,
                 platform_version,
@@ -61,18 +87,12 @@ impl Drive {
         Ok(drawn)
     }
 
-    /// Generation 0 of [`Self::prepay_random_document_index_entries`]: the indexes of
-    /// `document_type` holding a `sys.random` property, alone in a copy of the type
-    /// (`with_only_indexes`), and the document's entries in them gathered as the insert gathers
-    /// a document's index entries in a dry run, with the layers above the type estimated as for
-    /// any document insert and the storage flags the create writes them with, then priced as
-    /// the dry run's operations are. As the insert, the dry run first completes the document
-    /// with the values of the derived index properties (`with_derived_index_values`), which a
-    /// create's document does not carry yet, estimated: nothing is read, and the reads are
-    /// priced by their worst case.
+    /// Generation 0 of [`Self::prepay_random_document_draw`], priced on the document holding a
+    /// value of its range in the place of each pending one: every value of an integer type
+    /// takes the same bytes, in the document and in an index key.
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
-    pub(super) fn prepay_random_document_index_entries_v0(
+    pub(super) fn prepay_random_document_draw_v0(
         &self,
         document: &Document,
         owner_id: Identifier,
@@ -82,9 +102,104 @@ impl Drive {
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<FeeResult, Error> {
+        let mut drawn_document = document.clone();
+        if !write_pending_values_v0(&mut drawn_document, document_type, |_, range| {
+            Some(range.minimum())
+        })? {
+            return Ok(FeeResult::default());
+        }
+
+        // A type whose documents expire prices the draw's bytes by the lifetime the document
+        // has left, as its insert prices its own (`add_document_ttl_operations`): they live as
+        // long as the document
+        let ttl_pricing = document_type
+            .documents_ttl_seconds()
+            .map(|ttl_seconds| {
+                document_ttl_pricing(
+                    document_remaining_lifetime_ms(
+                        document.created_at(),
+                        ttl_seconds,
+                        block_info.time_ms,
+                    )?,
+                    self.config.epoch_time_length_s,
+                    self.config.epochs_per_era,
+                    &platform_version.fee_version,
+                )
+            })
+            .transpose()?;
+
+        let stored_length = document
+            .serialize(document_type, contract, platform_version)?
+            .len();
+        let drawn_length = drawn_document
+            .serialize(document_type, contract, platform_version)?
+            .len();
+        let growth = LowLevelDriveOperation::CalculatedCostOperation(OperationCost {
+            storage_cost: StorageCost {
+                added_bytes: item_growth(stored_length, drawn_length),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let mut drive_operations = vec![match ttl_pricing {
+            Some(pricing) => growth.retag_ephemeral_with(pricing),
+            None => growth,
+        }];
+
+        self.add_estimated_drawn_index_entries_v0(
+            &drawn_document,
+            owner_id,
+            contract,
+            document_type,
+            ttl_pricing,
+            block_info,
+            transaction,
+            &mut drive_operations,
+            platform_version,
+        )?;
+
+        let mut prepayment = self.calculate_fee(
+            None,
+            Some(drive_operations),
+            &block_info.epoch,
+            platform_version,
+        )?;
+        let fees = &platform_version.fee_version.random_draw;
+        let processing_fee = u64::from(document_type.random_draw_work())
+            .checked_mul(fees.draw_processing_per_work)
+            .and_then(|draw| draw.checked_add(fees.seed_price))
+            .ok_or(Error::Fee(FeeError::Overflow(
+                "overflow pricing the random draw of a document",
+            )))?;
+        prepayment.checked_add_assign(FeeResult::default_with_fees(0, processing_fee))?;
+        Ok(prepayment)
+    }
+
+    /// Adds to `drive_operations` the estimated cost of the entries `document` takes in the
+    /// indexes of `document_type` holding a `sys.random` property: those indexes stand alone in
+    /// a copy of the type (`with_only_indexes`), and the entries are gathered as the insert
+    /// gathers a document's index entries in a dry run, with the layers above the type
+    /// estimated as for any document insert and the storage flags the create writes them with.
+    /// As the insert, the dry run first completes the document with the values of the derived
+    /// index properties (`with_derived_index_values`), which a create's document does not carry
+    /// yet, estimated: nothing is read, and the reads are priced by their worst case. Adds
+    /// nothing when no index holds such a property.
+    #[allow(clippy::too_many_arguments)]
+    fn add_estimated_drawn_index_entries_v0(
+        &self,
+        document: &Document,
+        owner_id: Identifier,
+        contract: &DataContract,
+        document_type: DocumentTypeRef,
+        ttl_pricing: Option<EphemeralPricing>,
+        block_info: &BlockInfo,
+        transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
         let drawn_into = |index: &Index| indexes_a_random_property(document_type, index);
         if !document_type.indexes().values().any(drawn_into) {
-            return Ok(FeeResult::default());
+            return Ok(());
         }
         let indexes_drawn_into = document_type.with_only_indexes(drawn_into, platform_version)?;
         let owner = owner_id.to_buffer();
@@ -124,97 +239,46 @@ impl Drive {
             &mut batch_operations,
             platform_version,
         )?;
-        // A type whose documents expire prices the entries by the lifetime the document has
-        // left, as its insert prices its own (`add_document_ttl_operations`): the entries the
-        // draw moves live as long as the document
-        if let Some(ttl_seconds) = document_type.documents_ttl_seconds() {
-            let pricing = document_ttl_pricing(
-                document_remaining_lifetime_ms(
-                    document.created_at(),
-                    ttl_seconds,
-                    block_info.time_ms,
-                )?,
-                self.config.epoch_time_length_s,
-                self.config.epochs_per_era,
-                &platform_version.fee_version,
-            )?;
+        if let Some(pricing) = ttl_pricing {
             batch_operations = batch_operations
                 .into_iter()
                 .map(|operation| operation.retag_document_ttl(pricing))
                 .collect();
         }
-        let mut drive_operations: Vec<LowLevelDriveOperation> = vec![];
         self.apply_batch_low_level_drive_operations(
             estimated_costs_only_with_layer_info,
             transaction,
             batch_operations,
-            &mut drive_operations,
+            drive_operations,
             &platform_version.drive,
-        )?;
-        self.calculate_fee(
-            None,
-            Some(drive_operations),
-            &block_info.epoch,
-            platform_version,
         )
     }
 
-    /// Draws the `sys.random` properties of the document `request` names and rewrites it;
-    /// `false` when there is nothing to draw: its type declares no such property, or a later
-    /// transition of the block deleted it.
+    /// Draws the pending `sys.random` properties of the document `request` names, of
+    /// `contract`, and rewrites it; `false` when there is nothing to draw: its type declares no
+    /// such property, or it was deleted since its creation.
     fn draw_random_document_v0(
         &self,
         beacon: &[u8],
         request: &RandomDocumentRequest,
+        contract: &DataContract,
         block_info: &BlockInfo,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<bool, Error> {
-        // Unbilled, like the rest of the draw: the creation that recorded the request paid for
-        // its write.
-        let (_, Some(contract)) = self.get_contract_with_fetch_info_and_fee(
-            request.contract_id.to_buffer(),
-            None,
-            true,
-            transaction,
-            platform_version,
-        )?
-        else {
-            return Err(Error::Drive(DriveError::CorruptedCodeExecution(
-                "the contract of a document the block created exists",
-            )));
-        };
         let document_type = contract
-            .contract
             .document_type_for_name(&request.document_type_name)
             .map_err(|_| {
                 Error::Drive(DriveError::CorruptedCodeExecution(
                     "the type of a document the block created exists",
                 ))
             })?;
-        let draws: Vec<(String, RandomRange, DocumentPropertyType)> = document_type
-            .generated_from_fields()
-            .iter()
-            .filter_map(|(path, generated_from)| {
-                let (SystemFunction::Random(_), Some(range)) =
-                    (generated_from.function, generated_from.range)
-                else {
-                    return None;
-                };
-                let property_type = document_type
-                    .flattened_properties()
-                    .get(path)?
-                    .property_type
-                    .clone();
-                Some((path.clone(), range, property_type))
-            })
-            .collect();
-        if draws.is_empty() {
+        if document_type.random_draw_work() == 0 {
             return Ok(false);
         }
 
         let primary_key_path = contract_documents_primary_key_path(
-            contract.contract.id_ref().as_bytes(),
+            contract.id_ref().as_bytes(),
             document_type.name().as_str(),
         );
         let element = self.grove_get_raw_optional(
@@ -228,7 +292,7 @@ impl Drive {
         let (serialized, element_flags) = match element {
             Some(Element::Item(serialized, flags))
             | Some(Element::ItemWithSumItem(serialized, _, flags)) => (serialized, flags),
-            // A later transition of the block deleted it
+            // Deleted since its creation
             None => return Ok(false),
             Some(_) => {
                 return Err(Error::Drive(DriveError::CorruptedDocumentNotItem(
@@ -239,25 +303,10 @@ impl Drive {
         let mut document = Document::from_bytes(&serialized, document_type, platform_version)?;
         let storage_flags = StorageFlags::map_some_element_flags_ref(&element_flags)?;
 
-        for (path, range, property_type) in &draws {
-            let drawn = draw_v0(beacon, request, path, *range).ok_or(Error::Drive(
-                DriveError::CorruptedCodeExecution("a range holds every offset below its size"),
-            ))?;
-            let value = integer_value_for_type(property_type, drawn).ok_or(Error::Drive(
-                DriveError::CorruptedCodeExecution(
-                    "registration admits sys.random only on an integer type holding its range",
-                ),
-            ))?;
-            // The document holds the placeholder at the path, so the objects on the way are
-            // maps
-            document
-                .properties_mut()
-                .insert_at_path(path, value)
-                .map_err(|_| {
-                    Error::Drive(DriveError::CorruptedCodeExecution(
-                        "a document holding a placeholder holds the objects on its path",
-                    ))
-                })?;
+        if !write_pending_values_v0(&mut document, document_type, |path, range| {
+            draw_v0(beacon, request, path, range)
+        })? {
+            return Ok(false);
         }
 
         let owner_id = document.owner_id().to_buffer();
@@ -267,7 +316,7 @@ impl Drive {
                     document_info: DocumentOwnedInfo((document, storage_flags.map(Cow::Owned))),
                     owner_id: Some(owner_id),
                 },
-                contract: &contract.contract,
+                contract,
                 document_type,
             },
             true,
@@ -278,7 +327,7 @@ impl Drive {
             transaction,
             platform_version,
         )?;
-        // No fee: the creation paid for the placeholder's write, which takes the same storage
+        // No fee: the creation prepaid the draw
         self.apply_batch_low_level_drive_operations(
             None,
             transaction,
@@ -288,6 +337,61 @@ impl Drive {
         )?;
         Ok(true)
     }
+}
+
+/// Writes into `document`, of `document_type`, each `sys.random` property it still waits for,
+/// with what `value_of` gives for its path and range, at the property's width. Returns whether
+/// there was one.
+fn write_pending_values_v0(
+    document: &mut Document,
+    document_type: DocumentTypeRef,
+    value_of: impl Fn(&str, RandomRange) -> Option<i128>,
+) -> Result<bool, Error> {
+    let pending = document_type.pending_random_properties(document.properties());
+    for path in &pending {
+        let property = document_type
+            .flattened_properties()
+            .get(*path)
+            .ok_or(Error::Drive(DriveError::CorruptedCodeExecution(
+                "a property drawn at random is one of its type's",
+            )))?;
+        let range = property
+            .generated_from
+            .as_ref()
+            .and_then(|generated_from| generated_from.range)
+            .ok_or(Error::Drive(DriveError::CorruptedCodeExecution(
+                "registration reads the range of a property drawn at random",
+            )))?;
+        let value = value_of(path, range)
+            .and_then(|value| integer_value_for_type(&property.property_type, value))
+            .ok_or(Error::Drive(DriveError::CorruptedCodeExecution(
+                "registration admits sys.random only on an integer type holding its range",
+            )))?;
+        document
+            .properties_mut()
+            .insert_at_path(path, value)
+            .map_err(|_| {
+                Error::Drive(DriveError::CorruptedCodeExecution(
+                    "registration requires the objects around a property drawn at random",
+                ))
+            })?;
+    }
+    Ok(!pending.is_empty())
+}
+
+/// The bytes an item takes more when its value grows from `from` to `to` bytes: the value's,
+/// and what the two lengths written beside it, the element's and the node's, may grow by. Each
+/// counts a few bytes more than the value, so it may need one byte more where the value's own
+/// length does not.
+fn item_growth(from: usize, to: usize) -> u32 {
+    let prefix_growth = to
+        .required_space()
+        .saturating_sub(from.required_space())
+        .saturating_add(1);
+    let growth = to
+        .saturating_sub(from)
+        .saturating_add(prefix_growth.saturating_mul(2));
+    u32::try_from(growth).unwrap_or(u32::MAX)
 }
 
 /// The value the property at `path` of the document `request` names draws from `beacon`:
@@ -344,7 +448,6 @@ mod tests {
     use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
     use dpp::document::{DocumentV0, DocumentV0Setters};
     use dpp::platform_value::{platform_value, Value};
-    use std::collections::BTreeMap;
 
     const OWNER: [u8; 32] = [42; 32];
     const BEACON: [u8; 96] = [7; 96];
@@ -386,7 +489,7 @@ mod tests {
                             }
                         },
                         "indices": [{ "name": "byRarity", "properties": [{ "rarity": "asc" }] }],
-                        "required": ["name", "rarity"],
+                        "required": ["name"],
                         "additionalProperties": false
                     },
                     "namedCard": {
@@ -406,7 +509,7 @@ mod tests {
                             { "name": "byRarity", "properties": [{ "rarity": "asc" }] },
                             { "name": "byName", "properties": [{ "name": "asc" }] }
                         ],
-                        "required": ["name", "rarity"],
+                        "required": ["name"],
                         "additionalProperties": false
                     },
                     "mutableCard": {
@@ -425,7 +528,53 @@ mod tests {
                             { "name": "byRarity", "properties": [{ "rarity": "asc" }] },
                             { "name": "byName", "properties": [{ "name": "asc" }] }
                         ],
-                        "required": ["name", "rarity"],
+                        "required": ["name"],
+                        "additionalProperties": false
+                    },
+                    "hiddenCard": {
+                        "type": "object",
+                        "properties": {
+                            "name": { "type": "string", "maxLength": 32, "position": 0 },
+                            "rarity": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 100,
+                                "generatedFrom": { "function": "sys.random.uniform", "params": [] },
+                                "position": 1
+                            }
+                        },
+                        "indices": [{
+                            "name": "byRarity",
+                            "properties": [{ "rarity": "asc" }],
+                            "nullSearchable": false
+                        }],
+                        "required": ["name"],
+                        "additionalProperties": false
+                    },
+                    "nestedCard": {
+                        "type": "object",
+                        "properties": {
+                            "name": { "type": "string", "maxLength": 32, "position": 0 },
+                            "stats": {
+                                "type": "object",
+                                "properties": {
+                                    "rarity": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 100,
+                                        "generatedFrom": { "function": "sys.random.uniform", "params": [] },
+                                        "position": 0
+                                    }
+                                },
+                                "additionalProperties": false,
+                                "position": 1
+                            }
+                        },
+                        "indices": [{
+                            "name": "byRarityAndName",
+                            "properties": [{ "stats.rarity": "asc" }, { "name": "asc" }]
+                        }],
+                        "required": ["name", "stats"],
                         "additionalProperties": false
                     },
                     "plain": {
@@ -452,7 +601,7 @@ mod tests {
                             }
                         },
                         "indices": [{ "name": "byRarity", "properties": [{ "rarity": "asc" }] }],
-                        "required": ["name", "rarity", "$createdAt"],
+                        "required": ["name", "$createdAt"],
                         "additionalProperties": false
                     }
                 }
@@ -479,39 +628,79 @@ mod tests {
         (drive, contract)
     }
 
-    /// A `card` holding the placeholder, the way a create transition writes it.
+    /// A card waiting for its rarity, the way a create transition writes it.
     fn card(marker: u8) -> Document {
         Document::V0(DocumentV0 {
             id: Identifier::from([marker; 32]),
             owner_id: Identifier::from(OWNER),
-            properties: BTreeMap::from([
-                ("name".to_string(), Value::Text("Ace".to_string())),
-                ("rarity".to_string(), Value::U8(1)),
-            ]),
+            properties: BTreeMap::from([("name".to_string(), Value::Text("Ace".to_string()))]),
             ..Default::default()
         })
     }
 
-    /// Inserts a `card` holding the placeholder, the way a create transition writes it.
-    fn insert_card(
+    /// [`card`] as a document of `document_type_name`, with the path of its rarity.
+    fn pending_card(document_type_name: &str) -> (Document, &'static str) {
+        let mut pending = card(1);
+        if document_type_name == "nestedCard" {
+            pending.set("stats", platform_value!({}));
+        }
+        if matches!(
+            document_type_name,
+            "mutableCard" | "hiddenCard" | "nestedCard"
+        ) {
+            pending.set_revision(Some(1));
+        }
+        let path = if document_type_name == "nestedCard" {
+            "stats.rarity"
+        } else {
+            "rarity"
+        };
+        (pending, path)
+    }
+
+    /// `pending` holding `rarity` at `path`.
+    fn holding(pending: &Document, path: &str, rarity: i128) -> Document {
+        let mut document = pending.clone();
+        document
+            .properties_mut()
+            .insert_at_path(
+                path,
+                Value::U8(u8::try_from(rarity).expect("a rarity is at most 100")),
+            )
+            .expect("the object around the rarity is there");
+        document
+    }
+
+    const DRAWING_TYPES: [&str; 5] = [
+        "card",
+        "namedCard",
+        "mutableCard",
+        "hiddenCard",
+        "nestedCard",
+    ];
+
+    /// Inserts `document`, of `document_type_name`, in the first epoch.
+    fn insert(
         drive: &Drive,
         contract: &DataContract,
-        marker: u8,
+        document_type_name: &str,
+        document: &Document,
         platform_version: &PlatformVersion,
-    ) -> Identifier {
-        let document = card(marker);
+    ) -> FeeResult {
         drive
             .add_document_for_contract(
                 DocumentAndContractInfo {
                     owned_document_info: OwnedDocumentInfo {
                         document_info: DocumentRefInfo((
-                            &document,
+                            document,
                             Some(Cow::Owned(StorageFlags::new_single_epoch(0, Some(OWNER)))),
                         )),
                         owner_id: Some(OWNER),
                     },
                     contract,
-                    document_type: contract.document_type_for_name("card").expect("card"),
+                    document_type: contract
+                        .document_type_for_name(document_type_name)
+                        .expect("the type"),
                 },
                 false,
                 BlockInfo::default(),
@@ -519,7 +708,18 @@ mod tests {
                 None,
                 platform_version,
             )
-            .expect("the card inserts");
+            .expect("the document inserts")
+    }
+
+    /// Inserts a `card` waiting for its rarity, the way a create transition writes it.
+    fn insert_card(
+        drive: &Drive,
+        contract: &DataContract,
+        marker: u8,
+        platform_version: &PlatformVersion,
+    ) -> Identifier {
+        let document = card(marker);
+        insert(drive, contract, "card", &document, platform_version);
         document.id()
     }
 
@@ -542,8 +742,28 @@ mod tests {
         rarity: i128,
         platform_version: &PlatformVersion,
     ) -> Vec<Document> {
+        let filter = format!("rarity = {rarity}");
+        cards_where(drive, contract, &filter, platform_version)
+    }
+
+    fn cards_where(
+        drive: &Drive,
+        contract: &DataContract,
+        filter: &str,
+        platform_version: &PlatformVersion,
+    ) -> Vec<Document> {
+        cards_of_type_where(drive, contract, "card", filter, platform_version)
+    }
+
+    fn cards_of_type_where(
+        drive: &Drive,
+        contract: &DataContract,
+        document_type_name: &str,
+        filter: &str,
+        platform_version: &PlatformVersion,
+    ) -> Vec<Document> {
         let query = DriveDocumentQuery::from_sql_expr(
-            &format!("select * from card where rarity = {rarity}"),
+            &format!("select * from {document_type_name} where {filter}"),
             contract,
             Some(&DriveConfig::default()),
             platform_version,
@@ -552,10 +772,14 @@ mod tests {
         let (results, _, _) = query
             .execute_raw_results_no_proof(drive, None, None, platform_version)
             .expect("the query runs");
-        let card = contract.document_type_for_name("card").expect("card");
+        let document_type = contract
+            .document_type_for_name(document_type_name)
+            .expect("the type");
         results
             .iter()
-            .map(|bytes| Document::from_bytes(bytes, card, platform_version).expect("decodes"))
+            .map(|bytes| {
+                Document::from_bytes(bytes, document_type, platform_version).expect("decodes")
+            })
             .collect()
     }
 
@@ -568,6 +792,33 @@ mod tests {
         let platform_version = drawing_platform_version();
         let (drive, contract) = setup(&platform_version);
         let id = insert_card(&drive, &contract, 1, &platform_version);
+        // Until the draw no query by rarity finds the card, and a proof shows it without one
+        for filter in ["rarity = 1", "rarity >= 1 order by rarity asc"] {
+            assert!(cards_where(&drive, &contract, filter, &platform_version).is_empty());
+        }
+        let query = DriveDocumentQuery::from_sql_expr(
+            "select * from card",
+            &contract,
+            Some(&DriveConfig::default()),
+            &platform_version,
+        )
+        .expect("the query builds");
+        let (proof, _) = query
+            .clone()
+            .execute_with_proof(&drive, None, None, &platform_version)
+            .expect("the query proves");
+        let (_, proved) = query
+            .verify_proof(&proof, &platform_version)
+            .expect("the proof verifies");
+        assert_eq!(proved.len(), 1);
+        assert_eq!(
+            contract
+                .document_type_for_name("card")
+                .expect("card")
+                .pending_random_properties(proved[0].properties()),
+            vec!["rarity"]
+        );
+
         let request = request(contract.id(), "card", id);
         let expected = draw_v0(&BEACON, &request, "rarity", rarity_range()).expect("draws");
         assert!((1..=100).contains(&expected));
@@ -592,9 +843,26 @@ mod tests {
                 .and_then(|rarity| rarity.to_integer::<i128>().ok()),
             Some(expected)
         );
-        if expected != 1 {
-            assert!(cards_with_rarity(&drive, &contract, 1, &platform_version).is_empty());
-        }
+
+        // A second draw of the same request finds nothing pending and changes nothing
+        let drawn_again = drive
+            .draw_random_document_properties(
+                &[8; 96],
+                &[RandomDocumentRequest {
+                    contract_id: contract.id(),
+                    document_type_name: "card".to_string(),
+                    document_id: id,
+                }],
+                &BlockInfo::default(),
+                None,
+                &platform_version,
+            )
+            .expect("the draw runs");
+        assert_eq!(drawn_again, 0);
+        assert_eq!(
+            cards_with_rarity(&drive, &contract, expected, &platform_version).len(),
+            1
+        );
     }
 
     /// What a draw leaves is what an insert of the drawn value writes, down to the storage
@@ -605,50 +873,25 @@ mod tests {
     fn should_leave_the_index_elements_an_insert_of_the_drawn_value_writes() {
         let platform_version = drawing_platform_version();
         let grove_version = &platform_version.drive.grove_version;
-        for document_type_name in ["card", "namedCard", "mutableCard"] {
+        // An insert of any document an index with `nullSearchable: false` leaves out writes the
+        // branch of the missing value, empty, which nothing removes: a `hiddenCard` leaves it
+        for document_type_name in DRAWING_TYPES
+            .into_iter()
+            .filter(|document_type_name| *document_type_name != "hiddenCard")
+        {
             let (drawn_drive, contract) = setup(&platform_version);
-            let document_type = contract
-                .document_type_for_name(document_type_name)
-                .expect("the type");
-            let mut placeholder = card(1);
-            let mut holding_the_draw = card(1);
-            if document_type_name == "mutableCard" {
-                placeholder.set_revision(Some(1));
-                holding_the_draw.set_revision(Some(1));
-            }
-            let request = request(contract.id(), document_type_name, placeholder.id());
-            let expected = draw_v0(&BEACON, &request, "rarity", rarity_range()).expect("draws");
-            holding_the_draw.set(
-                "rarity",
-                Value::U8(u8::try_from(expected).expect("a rarity is at most 100")),
-            );
+            let (pending, path) = pending_card(document_type_name);
+            let request = request(contract.id(), document_type_name, pending.id());
+            let expected = draw_v0(&BEACON, &request, path, rarity_range()).expect("draws");
+            let holding_the_draw = holding(&pending, path, expected);
 
-            let insert = |drive: &Drive, document: &Document| {
-                drive
-                    .add_document_for_contract(
-                        DocumentAndContractInfo {
-                            owned_document_info: OwnedDocumentInfo {
-                                document_info: DocumentRefInfo((
-                                    document,
-                                    Some(Cow::Owned(StorageFlags::new_single_epoch(
-                                        0,
-                                        Some(OWNER),
-                                    ))),
-                                )),
-                                owner_id: Some(OWNER),
-                            },
-                            contract: &contract,
-                            document_type,
-                        },
-                        false,
-                        BlockInfo::default(),
-                        true,
-                        None,
-                        &platform_version,
-                    )
-                    .expect("the document inserts");
-            };
-            insert(&drawn_drive, &placeholder);
+            insert(
+                &drawn_drive,
+                &contract,
+                document_type_name,
+                &pending,
+                &platform_version,
+            );
             drawn_drive
                 .draw_random_document_properties(
                     &BEACON,
@@ -660,7 +903,13 @@ mod tests {
                 .expect("the draw runs");
 
             let (inserted_drive, _) = setup(&platform_version);
-            insert(&inserted_drive, &holding_the_draw);
+            insert(
+                &inserted_drive,
+                &contract,
+                document_type_name,
+                &holding_the_draw,
+                &platform_version,
+            );
 
             let root_hash = |drive: &Drive| {
                 drive
@@ -678,7 +927,7 @@ mod tests {
             let delete_fee = |drive: &Drive| {
                 drive
                     .delete_document_for_contract(
-                        placeholder.id(),
+                        pending.id(),
                         &contract,
                         document_type_name,
                         BlockInfo::default(),
@@ -694,6 +943,34 @@ mod tests {
                 "removing a drawn {document_type_name} returns what removing an inserted one does"
             );
         }
+    }
+
+    /// The draw enters a card into an index that left it out while its rarity was missing.
+    #[test]
+    fn should_enter_the_document_into_an_index_that_leaves_out_pending_ones() {
+        let platform_version = drawing_platform_version();
+        let (drive, contract) = setup(&platform_version);
+        let (pending, path) = pending_card("hiddenCard");
+        insert(&drive, &contract, "hiddenCard", &pending, &platform_version);
+        let found = |filter: &str| {
+            cards_of_type_where(&drive, &contract, "hiddenCard", filter, &platform_version)
+        };
+        assert!(found("rarity >= 1 order by rarity asc").is_empty());
+
+        let request = request(contract.id(), "hiddenCard", pending.id());
+        let expected = draw_v0(&BEACON, &request, path, rarity_range()).expect("draws");
+        drive
+            .draw_random_document_properties(
+                &BEACON,
+                &[request],
+                &BlockInfo::default(),
+                None,
+                &platform_version,
+            )
+            .expect("the draw runs");
+        let cards = found(&format!("rarity = {expected}"));
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0], holding(&pending, path, expected));
     }
 
     #[test]
@@ -753,8 +1030,8 @@ mod tests {
 
     #[test]
     fn should_skip_a_card_a_later_transition_of_the_block_deleted() {
-        // The card was stored with its placeholder, then deleted before the draw: the draw
-        // finds nothing to rewrite, and writes nothing back
+        // The card is deleted before the draw, which finds nothing to rewrite and writes
+        // nothing back
         let platform_version = drawing_platform_version();
         let (drive, contract) = setup(&platform_version);
         let id = insert_card(&drive, &contract, 1, &platform_version);
@@ -796,14 +1073,14 @@ mod tests {
     }
 
     #[test]
-    fn should_not_draw_before_protocol_version_15() {
+    fn should_not_draw_before_protocol_version_17() {
         let (drive, _contract) = setup(&drawing_platform_version());
         let result = drive.draw_random_document_properties(
             &BEACON,
             &[],
             &BlockInfo::default(),
             None,
-            PlatformVersion::get(14).expect("protocol version 14"),
+            PlatformVersion::get(16).expect("protocol version 16"),
         );
         assert!(matches!(
             result,
@@ -825,7 +1102,12 @@ mod tests {
             .draw_random_document_properties = None;
         let mut fleeting_card = card(2);
         fleeting_card.set_created_at(Some(0));
-        for (document_type_name, document) in [("card", card(1)), ("fleetingCard", fleeting_card)] {
+        let (nested_card, _) = pending_card("nestedCard");
+        for (document_type_name, document) in [
+            ("card", card(1)),
+            ("fleetingCard", fleeting_card),
+            ("nestedCard", nested_card),
+        ] {
             let insert_fee = |platform_version: &PlatformVersion| {
                 let (drive, contract) = setup(platform_version);
                 drive
@@ -856,7 +1138,7 @@ mod tests {
             };
             let (drive, contract) = setup(&platform_version);
             let prepayment = drive
-                .prepay_random_document_index_entries(
+                .prepay_random_document_draw(
                     &document,
                     Identifier::from(OWNER),
                     &contract,
@@ -893,7 +1175,7 @@ mod tests {
         let (drive, contract) = setup(&platform_version);
         let prepay = |document_type_name: &str, document: &Document| {
             drive
-                .prepay_random_document_index_entries(
+                .prepay_random_document_draw(
                     document,
                     Identifier::from(OWNER),
                     &contract,
@@ -921,14 +1203,35 @@ mod tests {
         );
     }
 
+    /// The create pays for every byte the draw adds to an empty state, where no index branch
+    /// exists yet: the value in the document and the entries it moves or creates.
     #[test]
-    fn should_prepay_the_entries_of_the_indexes_holding_a_random_property_only() {
+    fn should_prepay_at_least_the_storage_the_draw_adds() {
         let platform_version = drawing_platform_version();
-        let (drive, contract) = setup(&platform_version);
-        let prepay = |document: &Document, document_type_name: &str| {
-            drive
-                .prepay_random_document_index_entries(
+        let mut without_prepayment = platform_version.clone();
+        without_prepayment
+            .drive
+            .methods
+            .document
+            .draw_random_document_properties = None;
+        for document_type_name in DRAWING_TYPES {
+            let (pending, path) = pending_card(document_type_name);
+            let storage_fee = |document: &Document| {
+                let (drive, contract) = setup(&without_prepayment);
+                insert(
+                    &drive,
+                    &contract,
+                    document_type_name,
                     document,
+                    &without_prepayment,
+                )
+                .storage_fee
+            };
+            let added = storage_fee(&holding(&pending, path, 73)) - storage_fee(&pending);
+            let (drive, contract) = setup(&platform_version);
+            let prepaid = drive
+                .prepay_random_document_draw(
+                    &pending,
                     Identifier::from(OWNER),
                     &contract,
                     contract
@@ -939,18 +1242,67 @@ mod tests {
                     &platform_version,
                 )
                 .expect("the prepayment is priced")
-        };
-        let card_prepayment = prepay(&card(5), "card");
-        assert!(card_prepayment.storage_fee > 0);
-        assert!(card_prepayment.processing_fee > 0);
+                .storage_fee;
+            assert!(
+                added > 0 && prepaid >= added,
+                "a {document_type_name} prepays {prepaid} for the {added} its draw adds"
+            );
+        }
+    }
 
-        // Indexed, but by nothing drawn
-        let plain = Document::V0(DocumentV0 {
-            id: Identifier::from([6; 32]),
-            owner_id: Identifier::from(OWNER),
-            properties: BTreeMap::from([("name".to_string(), Value::Text("Ace".to_string()))]),
-            ..Default::default()
-        });
-        assert_eq!(prepay(&plain, "plain"), FeeResult::default());
+    #[test]
+    fn should_prepay_the_work_and_the_seed_of_a_draw() {
+        let platform_version = drawing_platform_version();
+        let mut free_draw = platform_version.clone();
+        free_draw.fee_version.random_draw = Default::default();
+        let (drive, contract) = setup(&platform_version);
+        let prepay = |platform_version: &PlatformVersion| {
+            drive
+                .prepay_random_document_draw(
+                    &card(1),
+                    Identifier::from(OWNER),
+                    &contract,
+                    contract.document_type_for_name("card").expect("card"),
+                    &BlockInfo::default(),
+                    None,
+                    platform_version,
+                )
+                .expect("the prepayment is priced")
+        };
+        // One value, and one entry of an index of one property
+        let fees = &platform_version.fee_version.random_draw;
+        let (priced, free) = (prepay(&platform_version), prepay(&free_draw));
+        assert_eq!(
+            priced.processing_fee - free.processing_fee,
+            fees.seed_price + 3 * fees.draw_processing_per_work
+        );
+        assert_eq!(priced.storage_fee, free.storage_fee);
+    }
+
+    #[test]
+    fn should_prepay_nothing_for_a_document_that_waits_for_no_value() {
+        let platform_version = drawing_platform_version();
+        let (drive, contract) = setup(&platform_version);
+        for document_type_name in ["plain", "card"] {
+            let document = if document_type_name == "plain" {
+                card(6)
+            } else {
+                holding(&card(6), "rarity", 5)
+            };
+            let prepayment = drive
+                .prepay_random_document_draw(
+                    &document,
+                    Identifier::from(OWNER),
+                    &contract,
+                    contract
+                        .document_type_for_name(document_type_name)
+                        .expect("the type"),
+                    &BlockInfo::default(),
+                    None,
+                    &platform_version,
+                )
+                .expect("the prepayment is priced");
+            assert_eq!(prepayment, FeeResult::default(), "{document_type_name}");
+        }
     }
 }
