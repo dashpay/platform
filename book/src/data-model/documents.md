@@ -348,7 +348,7 @@ A `deletableDocument` reference may carry `findBy` too, and then promises less t
 - `"."`, the value of the property that carries the reference, or the element. It appears exactly once: without it every value would resolve to the same document;
 - a function, at most one (see [Commit and reveal](#commit-and-reveal-a-findby-function)).
 
-`findBy` names no index. The index is the unique one of the referenced document type whose properties are exactly those `findBy` names in any order. From protocol version 16, registration checks that an index covers every key even if the first candidate found by `DocumentReferenceLookup::resolve_index` repeats a property. A type's indexes can never be added, removed or changed by a contract update, so the same `findBy` always resolves to the same index.
+`findBy` names no index. The index is the unique one of the referenced document type whose properties are exactly those `findBy` names in any order. From protocol version 16, registration checks that an index covers every key even if the first candidate found by `DocumentReferenceLookup::resolve_index` repeats a property. A type's indexes can never be added, removed or changed by a contract update.
 
 What is checked when the contract enters the chain, on registration and on update:
 

@@ -306,7 +306,7 @@ The found preorder must be within its `ttl` and valid, or the reference finds no
 
 **The referenced type** must exist (`ReferencedDocumentTypeNotFoundError`, 40121). A `permanentDocument` found by `findBy` in a type whose documents can disappear is refused with `ReferencedDocumentTypeDeletableError` (40122), and a `deletableDocument` found by `findBy` in one whose documents cannot with `ReferencedDocumentTypeNotDeletableError` (40131).
 
-A contract update cannot change index definitions or the flags these rules read. Whether an index can serve a particular lookup also depends on the key values. For example, if an index skips documents where `name` is absent (`skipIfAbsent`), Drive cannot use that index to look up `name` by an empty string.
+A contract update cannot change index definitions or the flags these rules read. Whether an index can serve a particular lookup also depends on the key values.
 
 The keyword `lookup`, which named the index and mapped its properties under `keys`, was replaced by `findBy` before protocol version 14 shipped. A declaration still carrying it is refused on every parse, with a message saying to map every property of the unique index to its source and leave the index name out.
 

@@ -1373,7 +1373,7 @@ impl<'a> SkipIfAbsentBinding<'a> {
 /// property accepts (bytes, an array, base64 text). A string's `""` encodes
 /// apart, but a binding does not know the property's type, so it is read
 /// the cautious way.
-/// From protocol version 16 this check affects block validation, so changes need a version gate.
+/// Block validation depends on this, so changes need a version gate.
 #[cfg(any(feature = "server", feature = "verify"))]
 fn may_encode_as_missing(value: &Value) -> bool {
     match value {

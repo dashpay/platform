@@ -200,7 +200,7 @@ async fn should_refuse_a_lookup_missing_an_index_key_as_not_found() {
 }
 
 #[tokio::test]
-async fn should_refuse_an_empty_lookup_key_on_a_sparse_index_as_not_found() {
+async fn should_refuse_a_lookup_its_index_cannot_serve_as_not_found() {
     check_lookup(Index::Sparse).await;
 }
 
