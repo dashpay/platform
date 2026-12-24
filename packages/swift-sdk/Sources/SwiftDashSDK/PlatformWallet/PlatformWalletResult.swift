@@ -359,9 +359,10 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// no note stays reserved. A retry does not help: ask the user to update
     /// the app.
     case errorNetworkProtocolVersionUnsupported = 81
-    /// Platform could not be asked for an identity the operation names (the
-    /// lookup failed, which is not Platform's answer that it does not exist,
-    /// 7). Nothing was reserved or broadcast. The operation can be retried.
+    /// An identity or key lookup failed. A proved absent identity has code 7.
+    /// Key exchanges and other pre-funding lookups are unsent and retryable.
+    /// For a top-up resuming a funded asset lock, check the payment delivery
+    /// and retry flag before retrying. Delivery can be `.lockHeld` or `.maybeSent`.
     case errorIdentityLookupFailed = 80
     /// The balance history could not read a page of Platform's address
     /// balance changes at a height consistent with the pages it had already
@@ -604,9 +605,9 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     case errorKeyExchangeAlreadyEstablished = 125
     /// A key exchange was not written because what Rust read to decide it was
     /// not settled: the buckets are not read to their end, a proof was too
-    /// old, a key became unusable, or the recipient's keys could not be
-    /// settled. Refused before anything was paid or sent. The
-    /// result's `retryable` says whether to call again.
+    /// old, the switch refresh failed, a key became unusable, or the
+    /// recipient's keys could not be settled. Nothing was paid or sent.
+    /// The result's `retryable` says whether to call again.
     case errorKeyExchangeReadNotSettled = 126
     /// The network turned ECDSA P-384 off, and no reader accepts a key
     /// exchange appended after that. Refused before anything was paid or
@@ -1339,7 +1340,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     case keyExchangeAlreadyEstablished(String, payment: PlatformPaymentClass? = nil)
     /// A key exchange was not written because what Rust read to decide it was
     /// not settled: the buckets are not read to their end, a proof was too
-    /// old, or the recipient's keys could not be settled. Never a verdict on
+    /// old, the switch refresh failed, a key became unusable, or the
+    /// recipient's keys could not be settled. Never a verdict on
     /// either identity. Refused before anything was paid or sent. The
     /// result's `retryable` says whether to call again. Code 126; the message is Rust's.
     case keyExchangeReadNotSettled(String, payment: PlatformPaymentClass? = nil)
@@ -1539,10 +1541,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// built or broadcast and no note stays reserved; only an app update
     /// lifts it.
     case networkProtocolVersionUnsupported(String, payment: PlatformPaymentClass? = nil)
-    /// Platform could not be asked for an identity the operation names (code
-    /// 80): the lookup itself failed, before anything was reserved or
-    /// broadcast. Not sent, so it may be retried as it is; unlike an unmapped
-    /// SDK error it is never a possibly delivered operation.
+    /// An identity or key lookup failed (code 80). Key exchanges and other
+    /// pre-funding lookups are unsent and retryable. A top-up resuming a
+    /// funded asset lock can be `.lockHeld` or `.maybeSent`. Check
+    /// `payment?.delivery` and `isRetryable` before retrying.
     case identityLookupFailed(String, payment: PlatformPaymentClass? = nil)
     /// `ManagedPlatformAddressWallet.balanceHistory(includeCompacted:)` kept
     /// getting a page of Platform's address balance changes proved below a

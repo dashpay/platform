@@ -703,8 +703,9 @@ pub enum PlatformWalletError {
     #[error("SDK error: {0}")]
     Sdk(#[from] dash_sdk::Error),
 
-    /// A proved lookup of an identity or its key failed before payment. An exchange may
-    /// already be signed, but nothing was reserved or broadcast. The call may be retried. Distinct
+    /// A proved lookup of an identity or its key failed. For key exchanges and other
+    /// pre-funding lookups the call is unsent and retryable. A resumed top-up can wrap
+    /// this in [`Self::PaymentAlreadyDispatched`] for an already funded lock. Distinct
     /// from [`Self::Sdk`], which a host that treats an unknown error as "may have gone through"
     /// cannot tell from a failure after a dispatch, and from [`Self::IdentityNotFound`], which is
     /// Platform's answer that the identity does not exist. `source` is the SDK's error.
@@ -1859,8 +1860,8 @@ pub enum PlatformWalletError {
     /// A key exchange was not written: `identity`, the writer or the
     /// recipient, was proved at `proved_at_height`, a block too old to write
     /// an exchange from. Its block time is further from the device clock than
-    /// the wallet allows, the signing key read is behind an earlier read of
-    /// the send, or it is before the block of an exchange the wallet
+    /// the wallet allows, the signing key read is behind another proof
+    /// of the send, or it is before the block of an exchange the wallet
     /// keeps with that identity, whose keys it was read to judge. A key
     /// changed since would make an exchange its readers refuse, or hide one
     /// the pair already has. The node is behind, or the device clock is wrong.
@@ -1991,6 +1992,14 @@ pub enum PlatformWalletError {
     KeyExchangeSigningCutOffStale {
         proved_at_height: u64,
         needed_height: u64,
+    },
+
+    /// The wallet could not prove the ECDSA P-384 switch again after signing.
+    /// Nothing was paid or sent. A retry can obtain a new proof.
+    #[error("could not refresh the ECDSA P-384 switch before paying for a key exchange: {source}")]
+    KeyExchangeSigningCutOffRefreshFailed {
+        #[source]
+        source: dash_sdk::Error,
     },
 }
 

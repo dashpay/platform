@@ -21,7 +21,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 185;
+const VARIANT_COUNT: usize = 186;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -211,6 +211,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::ShieldedTipNoShieldedAddress { .. } => 182,
         E::ShieldedTipRecipientChanged => 183,
         E::AssetLockPlatformAddressRecipientMismatch { .. } => 184,
+        E::KeyExchangeSigningCutOffRefreshFailed { .. } => 185,
     }
 }
 
@@ -982,6 +983,12 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::KeyExchangeSigningKeyNotHeld { identity: id() }, NotSent),
         (E::KeyExchangeSigningTurnedOff { off_since_ms: 1 }, NotSent),
         (
+            E::KeyExchangeSigningCutOffRefreshFailed {
+                source: sdk_generic(),
+            },
+            NotSent,
+        ),
+        (
             E::KeyExchangeSigningCutOffStale {
                 proved_at_height: 1,
                 needed_height: 2,
@@ -1085,7 +1092,8 @@ fn retryable_when_not_sent(error: &PlatformWalletError) -> bool {
             // A paying account no scan of this process has read yet.
             | PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { .. }
             | PlatformWalletError::KeyExchangeKeyNoLongerInForce { .. }
-            // A node behind on the switch: the next send reads it again.
+            // A failed or stale switch refresh: the next send reads it again.
+            | PlatformWalletError::KeyExchangeSigningCutOffRefreshFailed { .. }
             | PlatformWalletError::KeyExchangeSigningCutOffStale { .. }
             | PlatformWalletError::KeyExchangeRecipientKeysUnsettled {
                 more_keys: false,

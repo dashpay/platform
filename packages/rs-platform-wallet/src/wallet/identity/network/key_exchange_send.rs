@@ -243,11 +243,12 @@ impl KeyExchangeSendOutcome {
 #[async_trait::async_trait]
 pub(crate) trait KeyExchangeWriteSource: Send + Sync {
     /// The writer's signing key alone, proved at hand-over, or proof it is absent.
+    /// A failed lookup returns retryable [`PlatformWalletError::IdentityLookupFailed`].
     async fn signing_key(
         &self,
         id: Identifier,
         key_id: KeyID,
-    ) -> Result<(Option<IdentityPublicKey>, KeyExchangeProvedAt), dash_sdk::Error>;
+    ) -> Result<(Option<IdentityPublicKey>, KeyExchangeProvedAt), PlatformWalletError>;
 
     /// The writer's own identity `id` whole, as the network proves it, `None` when it is proved
     /// absent, with the block the proof is of. The writer controls its keys, so it is read
@@ -289,10 +290,14 @@ impl KeyExchangeWriteSource for dash_sdk::Sdk {
         &self,
         id: Identifier,
         key_id: KeyID,
-    ) -> Result<(Option<IdentityPublicKey>, KeyExchangeProvedAt), dash_sdk::Error> {
+    ) -> Result<(Option<IdentityPublicKey>, KeyExchangeProvedAt), PlatformWalletError> {
         let query = IdentityKeysQuery::new(id, vec![key_id]);
-        let (mut keys, metadata) =
-            IdentityPublicKey::fetch_many_with_metadata(self, query, None).await?;
+        let (mut keys, metadata) = IdentityPublicKey::fetch_many_with_metadata(self, query, None)
+            .await
+            .map_err(|source| PlatformWalletError::IdentityLookupFailed {
+                identity_id: id,
+                source,
+            })?;
         Ok((
             keys.swap_remove(&key_id).flatten(),
             KeyExchangeProvedAt {
@@ -375,8 +380,8 @@ fn refuse_stale_proof(
 }
 
 /// The signing cut-off as `source` proves it now, refused when ECDSA P-384 is off
-/// ([`PlatformWalletError::KeyExchangeSigningTurnedOff`], final). A failed read is the error,
-/// marked as made before anything was dispatched.
+/// ([`PlatformWalletError::KeyExchangeSigningTurnedOff`], final). The caller classifies
+/// a failed read according to whether this was the post-signing refresh.
 ///
 /// The SDK's read never goes back (`Sdk::fetch_key_exchange_signing_cut_off`): it answers from
 /// the latest block it has read the switches at. The send's own reading of its buckets, which
@@ -386,10 +391,7 @@ fn refuse_stale_proof(
 async fn read_signing_cut_off(
     source: &dyn KeyExchangeWriteSource,
 ) -> Result<KeyExchangeSigningCutOff, PlatformWalletError> {
-    let cut_off = source
-        .signing_cut_off()
-        .await
-        .map_err(PlatformWalletError::before_dispatch)?;
+    let cut_off = source.signing_cut_off().await?;
     match cut_off.off_since_ms() {
         Some(off_since_ms) => {
             Err(PlatformWalletError::KeyExchangeSigningTurnedOff { off_since_ms })
@@ -913,6 +915,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// | [`PlatformWalletError::KeyExchangeRecipientKeysUnsettled`] | cannot tell: the keys read prove nothing of the rest |
     /// | [`PlatformWalletError::KeyExchangeProofStale`] | try again: the node is behind |
     /// | [`PlatformWalletError::KeyExchangeSigningCutOffStale`] | try again: the node that served the ECDSA P-384 switch is behind another read of the send |
+    /// | [`PlatformWalletError::KeyExchangeSigningCutOffRefreshFailed`] | try again: the switch could not be proved after signing |
     /// | [`PlatformWalletError::KeyExchangeKeyNoLongerInForce`] | try again: the signing key changed or either key stopped being usable |
     /// | [`PlatformWalletError::IdentityLookupFailed`] | try again: the signing key could not be proved at hand-over |
     /// | another failed read (the SDK's error, wrapped as [`PlatformWalletError::RefusedBeforeDispatch`]) | nothing was sent; `is_retryable()` is false for the wrapper whatever failed, so the caller decides whether to call again |
@@ -936,7 +939,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     {
         let initiator_id = initiator.id();
         // Read first: once ECDSA P-384 is off, nothing else about the send matters.
-        let cut_off = read_signing_cut_off(source).await?;
+        let cut_off = read_signing_cut_off(source)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
         let (recipient_key, recipient_proved_at) = match source
             .recipient_key(*recipient_id, now())
             .await
@@ -970,7 +975,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             }
         };
         let identity_height = initiator_proved_at.height.max(recipient_proved_at.height);
-        let cut_off = ensure_signing_cut_off_current(source, cut_off, identity_height).await?;
+        let cut_off = ensure_signing_cut_off_current(source, cut_off, identity_height)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
         let at_ms = now()
             .max(initiator_proved_at.time_ms)
             .max(recipient_proved_at.time_ms);
@@ -1051,22 +1058,32 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
 
             // Another device may have disabled the key while the signer was waiting.
             // Prove the key that actually signed, even if the signer passed over earlier keys.
-            let (key, proved_at) = source
-                .signing_key(initiator_id, signing_key_id)
-                .await
-                .map_err(|source| PlatformWalletError::IdentityLookupFailed {
-                    identity_id: initiator_id,
-                    source,
-                })?;
+            let (key, proved_at) = source.signing_key(initiator_id, signing_key_id).await?;
             // Refuse a stale answer before asking the switch to cover its block.
             refuse_stale_proof(initiator_id, proved_at, now)?;
-            if proved_at.height < identity_height.max(source.latest_proved_height()) {
-                return Err(PlatformWalletError::KeyExchangeProofStale {
-                    identity: initiator_id,
-                    proved_at_height: proved_at.height,
-                });
-            }
-            ensure_signing_cut_off_current(source, cut_off, proved_at.height).await?;
+            let check_height = |cut_off: KeyExchangeSigningCutOff| {
+                let needed = identity_height
+                    .max(source.latest_proved_height())
+                    .max(cut_off.proved_at_height());
+                if proved_at.height < needed {
+                    return Err(PlatformWalletError::KeyExchangeProofStale {
+                        identity: initiator_id,
+                        proved_at_height: proved_at.height,
+                    });
+                }
+                Ok(())
+            };
+            check_height(cut_off)?;
+            let cut_off = ensure_signing_cut_off_current(source, cut_off, proved_at.height)
+                .await
+                .map_err(|error| match error {
+                    PlatformWalletError::Sdk(source) => {
+                        PlatformWalletError::KeyExchangeSigningCutOffRefreshFailed { source }
+                    }
+                    other => other.before_dispatch(),
+                })?;
+            // The switch refresh itself can prove a later block than the signing key.
+            check_height(cut_off)?;
             // No more awaits before hand-over. Even the earlier proofs must still be recent.
             refuse_stale_proof(initiator_id, initiator_proved_at, now)?;
             refuse_stale_proof(*recipient_id, recipient_proved_at, now)?;

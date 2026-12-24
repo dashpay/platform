@@ -871,10 +871,10 @@ pub enum PlatformWalletFFIResultCode {
     /// Maps `PlatformWalletError::IdentityLookupFailed`: Platform could not be
     /// asked for an identity the operation names (a transport or proof
     /// failure of the lookup, not Platform's answer that the identity does not
-    /// exist, which is [`Self::ErrorIdentityNotFound`] (7)). Returned by
-    /// identity top-ups from Platform addresses before signing and by a
-    /// key exchange when the signing key cannot be read back after signing.
-    /// Nothing was reserved or broadcast, so the operation may be retried.
+    /// exist, which is [`Self::ErrorIdentityNotFound`] (7)). Key exchanges
+    /// and other pre-funding lookups are unsent and retryable. A top-up
+    /// resuming a funded asset lock can be `LockHeld` or `MaybeSent`.
+    /// Check `payment_delivery` and `retryable` before retrying.
     ErrorIdentityLookupFailed = 80,
     /// Maps `PlatformWalletError::ShieldedIdentityCreateInputsConsumed`: an
     /// identity create from the shielded pool did not create its identity and
@@ -1399,7 +1399,8 @@ pub enum PlatformWalletFFIResultCode {
     /// it was not settled: its reading of the buckets is not at their end
     /// (`KeyExchangeScanBehind`), an identity or the ECDSA P-384 switch was
     /// proved at too old a block (`KeyExchangeProofStale`,
-    /// `KeyExchangeSigningCutOffStale`), either key became unusable while
+    /// `KeyExchangeSigningCutOffStale`), the switch refresh failed
+    /// (`KeyExchangeSigningCutOffRefreshFailed`), either key became unusable while
     /// the entry was signed (`KeyExchangeKeyNoLongerInForce`), or the read of
     /// the recipient's keys found none and does not prove there is none
     /// (`KeyExchangeRecipientKeysUnsettled`). Never a verdict on either
@@ -2742,6 +2743,7 @@ impl PlatformWalletFFIResult {
             PlatformWalletError::KeyExchangeScanBehind { .. }
             | PlatformWalletError::KeyExchangeProofStale { .. }
             | PlatformWalletError::KeyExchangeSigningCutOffStale { .. }
+            | PlatformWalletError::KeyExchangeSigningCutOffRefreshFailed { .. }
             | PlatformWalletError::KeyExchangeKeyNoLongerInForce { .. }
             | PlatformWalletError::KeyExchangeRecipientKeysUnsettled { .. } => {
                 PlatformWalletFFIResultCode::ErrorKeyExchangeReadNotSettled
@@ -5935,6 +5937,14 @@ mod private_contact_request_error_tests {
                 PlatformWalletError::KeyExchangeProofStale {
                     identity: id,
                     proved_at_height: 9,
+                },
+                Code::ErrorKeyExchangeReadNotSettled,
+                126,
+                true,
+            ),
+            (
+                PlatformWalletError::KeyExchangeSigningCutOffRefreshFailed {
+                    source: dash_sdk::Error::Generic("switch transport failed".into()),
                 },
                 Code::ErrorKeyExchangeReadNotSettled,
                 126,

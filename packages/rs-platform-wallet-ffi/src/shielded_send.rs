@@ -1159,6 +1159,7 @@ fn spend_result_code(
         | Err(e @ PlatformWalletError::KeyExchangeNotSealed(..))
         | Err(e @ PlatformWalletError::KeyExchangeKeyNoLongerInForce { .. })
         | Err(e @ PlatformWalletError::KeyExchangeSigningTurnedOff { .. })
+        | Err(e @ PlatformWalletError::KeyExchangeSigningCutOffRefreshFailed { .. })
         | Err(e @ PlatformWalletError::KeyExchangeSigningCutOffStale { .. }) => e.into(),
         // The notes moved since the spend was planned: nothing was reserved
         // or built; the host plans again and confirms the new fee.
