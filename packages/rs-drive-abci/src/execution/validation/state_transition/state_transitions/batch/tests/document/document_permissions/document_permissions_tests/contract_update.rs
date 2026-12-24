@@ -174,6 +174,99 @@ fn assert_refused_with(
     }
 }
 
+/// A wildcard replace rule lets the owner set a category, but a moderator changing the
+/// verdict has to leave it absent on older items.
+#[tokio::test]
+async fn should_refuse_a_required_property_when_moderators_change_fields() {
+    let mut contract = items(json!({
+        "ownerEdits": { "roles": "$owner", "actions": ["replace"], "fields": ["*"] }
+    }));
+    contract["config"]["moderation"] =
+        json!({ "moderators": { "$type": "contractOwner" }, "banlist": true });
+    let item = &mut contract["documentSchemas"]["item"];
+    item["moderatorAbilities"] = json!({ "changeFields": ["verdict"] });
+    item["properties"]["verdict"] = json!({ "type": "string", "maxLength": 20, "position": 3 });
+    let mut setup = Setup::with_contract(contract.clone()).await;
+    setup.author_item().await;
+    let result = setup
+        .update(updated(contract, |item| {
+            requiring_a_category(item);
+            item["properties"]["category"]["position"] = json!(4);
+        }))
+        .await;
+    assert_refused_with(
+        &result,
+        10276,
+        "moderators change fields",
+        "a moderator cannot add category",
+    );
+}
+
+#[tokio::test]
+async fn should_refuse_freezing_a_required_property_or_its_generated_output() {
+    for frozen in ["category", "normalized"] {
+        let contract = items(json!({
+            "ownerEdits": { "roles": "$owner", "actions": ["replace"], "fields": ["*"] }
+        }));
+        let mut setup = Setup::with_contract(contract.clone()).await;
+        let item = setup.author_item().await;
+        let result = setup
+            .update(updated(contract, |item| {
+                requiring_a_category(item);
+                if frozen == "normalized" {
+                    item["properties"]["normalized"] = json!({
+                        "type": "string", "maxLength": 20, "position": 4,
+                        "generatedFrom": {
+                            "function": "sys.stringTransformations.lowercase", "params": ["category"]
+                        }
+                    });
+                }
+                item["immutable"] = json!([frozen]);
+            }))
+            .await;
+        assert_refused_with(
+            &result,
+            10276,
+            frozen,
+            "a replace must set the frozen field",
+        );
+        let result = setup
+            .edit(Who::Author, &item, &[("title", "Gold ring".into())])
+            .await;
+        assert_successful(&result, "the item still uses the previous contract");
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_a_required_property_generated_from_an_immutable_object() {
+    let mut contract = items(json!({
+        "ownerEdits": { "roles": "$owner", "actions": ["replace"], "fields": ["*"] }
+    }));
+    contract["documentSchemas"]["item"]["immutable"] = json!(["meta"]);
+    let mut setup = Setup::with_contract(contract.clone()).await;
+    let item = setup.author_item().await;
+    let result = setup
+        .update(updated(contract, |item| {
+            requiring_a_category(item);
+            item["properties"]["meta"]["properties"]["label"] =
+                json!({ "type": "string", "maxLength": 20, "position": 1 });
+            item["properties"]["category"]["generatedFrom"] = json!({
+                "function": "sys.stringTransformations.lowercase", "params": ["meta.label"]
+            });
+        }))
+        .await;
+    assert_refused_with(
+        &result,
+        10276,
+        "meta.label",
+        "a replace cannot add the label",
+    );
+    let result = setup
+        .edit(Who::Author, &item, &[("title", "Gold ring".into())])
+        .await;
+    assert_successful(&result, "the stored item can still be replaced");
+}
+
 /// A create rule naming its fields could permit no create once a property it does not cover is
 /// required, so the update is refused though another rule covers it, and anyone still lists.
 #[tokio::test]

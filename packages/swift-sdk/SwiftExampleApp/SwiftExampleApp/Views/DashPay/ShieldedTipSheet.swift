@@ -43,8 +43,8 @@ struct ShieldedTipSheet: View {
         }
     }
 
-    /// The flow's wallet calls: parse, review, and send from the identity
-    /// the user acts as (`.identity`) to the recipient they reviewed.
+    /// The flow's wallet calls: parse, review and send from the identity the
+    /// user acts as (`.identity`), sending to the recipient they reviewed.
     @MainActor
     static func makeFlow(
         walletManager: PlatformWalletManager,
@@ -60,7 +60,8 @@ struct ShieldedTipSheet: View {
                 parseAmount: { try PlatformWalletManager.parseShieldedTipAmount($0) },
                 review: { name, contactId in
                     try await walletManager.reviewShieldedTip(
-                        walletId: walletId, username: name, contactIdentityId: contactId)
+                        walletId: walletId, source: .identity(identityId), username: name,
+                        contactIdentityId: contactId)
                 },
                 send: { tip in
                     try await walletManager.sendShieldedTip(

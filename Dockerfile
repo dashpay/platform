@@ -769,6 +769,24 @@ RUN --mount=type=cache,sharing=shared,id=cargo_registry_index,target=${CARGO_HOM
     export SKIP_GRPC_PROTO_BUILD=1 && \
     # Build JS Dash SDK and dependencies
     yarn run ultra -r --filter '+dash' --build && \
+    if [[ -x /usr/bin/sccache ]]; then sccache --show-stats; fi && \
+    # Remove target directory to save space
+    rm -rf target
+
+#
+# STAGE: BUILD EVO SDK
+#
+# Apart from build-js: the release build of wasm-sdk takes longer than all the
+# rest, and the dashmate helper does not use it.
+FROM build-js AS build-evo-sdk
+
+RUN --mount=type=cache,sharing=shared,id=cargo_registry_index,target=${CARGO_HOME}/registry/index \
+    --mount=type=cache,sharing=shared,id=cargo_registry_cache,target=${CARGO_HOME}/registry/cache \
+    --mount=type=cache,sharing=locked,id=cargo_git,target=${CARGO_HOME}/git/db \
+    --mount=type=secret,id=AWS \
+    source /root/env && \
+    unset CFLAGS CXXFLAGS && \
+    export SKIP_GRPC_PROTO_BUILD=1 && \
     # Build Evo SDK (and wasm-sdk) — the platform test suite's proof verifier
     yarn run ultra -r --filter '+@dashevo/evo-sdk' --build && \
     if [[ -x /usr/bin/sccache ]]; then sccache --show-stats; fi && \
@@ -901,7 +919,7 @@ ENTRYPOINT ["/platform/packages/dashmate/docker/entrypoint.sh"]
 #
 # STAGE: TEST SUITE BUILD
 #
-FROM build-js AS build-test-suite
+FROM build-evo-sdk AS build-test-suite
 
 COPY packages/platform-test-suite packages/platform-test-suite
 

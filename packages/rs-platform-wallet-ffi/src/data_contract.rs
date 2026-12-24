@@ -1,5 +1,6 @@
 //! FFI bindings for data-contract create / update operations on
-//! `IdentityWallet`, and for previewing what an update changes.
+//! `IdentityWallet`, for previewing what an update changes, and for planning
+//! how a host stores a contract it fetched.
 
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -9,8 +10,8 @@ use std::slice;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::prelude::Identifier;
 use platform_wallet::wallet::identity::network::{
-    split_contract_update_source, ContractSectionChanges, ContractUpdateSource,
-    DataContractUpdatePreview,
+    plan_contract_save, split_contract_update_source, ContractSavePlan, ContractSectionChanges,
+    ContractUpdateSource, DataContractUpdatePreview, StoredContract,
 };
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
 use serde_json::json;
@@ -371,6 +372,102 @@ unsafe fn split_contract_update_source_inner(
     PlatformWalletFFIResult::ok()
 }
 
+/// Decide how a host stores a data contract it fetched.
+///
+/// Goes through `plan_contract_save`. `contract_json` is the contract as
+/// `dash_sdk_data_contract_fetch_with_serialization` returns it, fetched for
+/// the 32-byte `contract_id`. `has_stored` says whether the host already has
+/// a row under that id; if so, `stored_version` is its version (0 when it
+/// records none) and `stored_on_this_network` whether it was stored for the
+/// network the contract was fetched from. Both are ignored otherwise.
+/// `minimum_version` is the version the host knows Platform holds, such as
+/// that of an update just confirmed, or 0.
+///
+/// On success `*out_plan_json` receives a JSON object; release it with
+/// `platform_wallet_string_free`. On any error it is left null and the host
+/// writes nothing. The shape:
+///
+/// ```json
+/// {"change":"added","version":3,"defaultName":"Coin Token Contract"}
+/// ```
+///
+/// `change` is `added` (insert the row, named `defaultName` unless the user
+/// gave a name), `updated` or `unchanged` (write the definition over the
+/// stored row, which keeps its name), or `keptNewer` (leave the stored row as
+/// it is: the node that answered is behind). `version` is the fetched one.
+///
+/// # Safety
+/// - `contract_json` must be a NUL-terminated UTF-8 string.
+/// - `contract_id` must point to 32 readable bytes.
+/// - `out_plan_json` must be a valid, writable pointer.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_plan_contract_save(
+    contract_json: *const c_char,
+    contract_id: *const u8,
+    has_stored: bool,
+    stored_version: u32,
+    stored_on_this_network: bool,
+    minimum_version: u32,
+    out_plan_json: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    let stored = has_stored.then_some(StoredContract {
+        version: stored_version,
+        on_this_network: stored_on_this_network,
+    });
+    catch_panic_to_code(
+        "platform_wallet_plan_contract_save",
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
+        "Nothing was changed; fetch the contract again.",
+        || unsafe {
+            plan_contract_save_inner(
+                contract_json,
+                contract_id,
+                stored,
+                minimum_version,
+                out_plan_json,
+            )
+        },
+    )
+}
+
+/// The body of `platform_wallet_plan_contract_save`, run inside its panic
+/// guard.
+///
+/// # Safety
+/// As `platform_wallet_plan_contract_save`.
+unsafe fn plan_contract_save_inner(
+    contract_json: *const c_char,
+    contract_id: *const u8,
+    stored: Option<StoredContract>,
+    minimum_version: u32,
+    out_plan_json: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_plan_json);
+    *out_plan_json = ptr::null_mut();
+    check_ptr!(contract_json);
+    let contract_json = unwrap_result_or_return!(CStr::from_ptr(contract_json).to_str());
+    let contract_id = unwrap_result_or_return!(read_identifier(contract_id));
+    let plan = unwrap_result_or_return!(plan_contract_save(
+        contract_json,
+        contract_id,
+        stored,
+        minimum_version,
+    ));
+    let json = save_plan_to_json(&plan).to_string();
+    *out_plan_json = unwrap_result_or_return!(CString::new(json)).into_raw();
+    PlatformWalletFFIResult::ok()
+}
+
+/// `plan` in the JSON shape `platform_wallet_plan_contract_save` documents.
+fn save_plan_to_json(plan: &ContractSavePlan) -> serde_json::Value {
+    json!({
+        "change": plan.change.as_str(),
+        "version": plan.version,
+        "defaultName": plan.default_name,
+    })
+}
+
 /// `sections` in the JSON shape `platform_wallet_split_contract_update_source`
 /// documents.
 fn source_to_json(sections: &ContractUpdateSource) -> serde_json::Value {
@@ -527,6 +624,62 @@ mod tests {
             unsafe { platform_wallet_split_contract_update_source(text.as_ptr(), &mut out) };
 
         assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
+        assert!(out.is_null());
+    }
+
+    /// Plans the save of a version 2 contract over a stored row of `stored_version`.
+    fn plan_over(
+        stored_version: Option<u32>,
+        minimum_version: u32,
+        out: &mut *mut c_char,
+    ) -> PlatformWalletFFIResult {
+        let id = [7u8; 32];
+        let base58 =
+            Identifier::from(id).to_string(dpp::platform_value::string_encoding::Encoding::Base58);
+        let contract =
+            CString::new(json!({ "id": base58, "version": 2, "tokens": { "0": {} } }).to_string())
+                .unwrap();
+        unsafe {
+            platform_wallet_plan_contract_save(
+                contract.as_ptr(),
+                id.as_ptr(),
+                stored_version.is_some(),
+                stored_version.unwrap_or_default(),
+                true,
+                minimum_version,
+                out,
+            )
+        }
+    }
+
+    #[test]
+    fn should_hand_over_the_plan_for_storing_a_fetched_contract() {
+        for (stored_version, change) in [
+            (None, "added"),
+            (Some(1), "updated"),
+            (Some(2), "unchanged"),
+            (Some(3), "keptNewer"),
+        ] {
+            let mut out: *mut c_char = ptr::null_mut();
+            let result = plan_over(stored_version, 0, &mut out);
+            assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+            let json = unsafe { CString::from_raw(out) }.into_string().unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&json).unwrap(),
+                json!({ "change": change, "version": 2, "defaultName": "Token Contract" })
+            );
+        }
+    }
+
+    #[test]
+    fn should_leave_the_plan_null_when_the_contract_is_refused() {
+        let mut sentinel: c_char = 0;
+        let mut out: *mut c_char = &mut sentinel;
+        let result = plan_over(None, 3, &mut out);
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorInvalidParameter
+        );
         assert!(out.is_null());
     }
 

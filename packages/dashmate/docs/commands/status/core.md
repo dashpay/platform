@@ -58,7 +58,7 @@ Chain: test
 Docker Status: running
 Service Status: syncing
 Difficulty: 4194304
-Latest version: testnet
+Latest version: 19.2.0
 Sync asset: MASTERNODE_SYNC_FINISHED
 Peer count: 8
 P2P service: up

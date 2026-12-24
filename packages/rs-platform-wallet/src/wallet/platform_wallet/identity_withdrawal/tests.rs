@@ -1,11 +1,7 @@
 //! A withdrawal of identity credits as a pending operation, against a mock SDK and scripted
 //! proved reads.
 
-use std::sync::Mutex;
-
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
-use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
-use dash_sdk::platform::transition::outcome::TransitionOutcome;
 use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 use dash_sdk::platform::DataContract;
 use dash_sdk::query_types::IdentityNonceFetcher;
@@ -14,7 +10,6 @@ use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::document::DocumentV0;
-use dpp::identity::KeyID;
 use dpp::platform_value::{platform_value, Value};
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::ProtocolError;
@@ -22,50 +17,21 @@ use drive_proof_verifier::block_proof::fixtures::TestQuorum;
 
 use super::*;
 use crate::error::PaymentDelivery;
-use crate::events::EventHandler;
 use crate::outbox::kind::OperationKind;
 use crate::outbox::policy::ResumePolicy;
 use crate::outbox::record::{CannotLandReason, DispatchState, OperationSummary};
 use crate::outbox::view::{PendingOperationInfo, PendingOperationKind};
+use crate::test_support::fixtures::core_address;
+use crate::test_support::outbox::{consumed_by, still_possible, ScriptedReads};
 use crate::test_support::prelude::*;
+use crate::test_support::scenario::WalletScenario;
+use crate::test_support::signing::MismatchedStoredKeys;
 use crate::wallet::core::WalletGeneration;
 
 const AMOUNT: u64 = 1_000_000;
 /// The nonce Platform holds for the identity; the withdrawal signs the next one.
 const NONCE_ON_PLATFORM: u64 = 3;
 const BALANCE_AFTER: u64 = 41_000_000;
-
-struct NoopEvents;
-impl EventHandler for NoopEvents {}
-impl PlatformEventHandler for NoopEvents {}
-
-/// A host signer that signs with any key and counts the keys it was asked for.
-#[derive(Debug, Default)]
-struct CountingSigner(Mutex<Vec<KeyID>>);
-
-impl CountingSigner {
-    fn asked(&self) -> usize {
-        self.0.lock().unwrap().len()
-    }
-}
-
-#[async_trait::async_trait]
-impl Signer<IdentityPublicKey> for CountingSigner {
-    async fn sign(&self, key: &IdentityPublicKey, _: &[u8]) -> Result<BinaryData, ProtocolError> {
-        self.0.lock().unwrap().push(key.id());
-        Ok(BinaryData::new(vec![7; 65]))
-    }
-    async fn sign_create_witness(
-        &self,
-        _: &IdentityPublicKey,
-        _: &[u8],
-    ) -> Result<AddressWitness, ProtocolError> {
-        panic!("an identity operation creates no witness")
-    }
-    fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
-        true
-    }
-}
 
 /// A host signer whose user declined to sign.
 #[derive(Debug)]
@@ -88,74 +54,6 @@ impl Signer<IdentityPublicKey> for DecliningSigner {
     }
 }
 
-/// Proved reads that answer what the test tells them to, for whatever transition they are
-/// asked about.
-struct ScriptedReads {
-    receipt: Option<VerifiedTransactionReceipt>,
-    outcome: Result<TransitionOutcome, &'static str>,
-}
-
-impl ScriptedReads {
-    /// A node that holds no receipt of the transition, and a nonce that answers `outcome`.
-    fn nonce(outcome: TransitionOutcome) -> Self {
-        Self {
-            receipt: None,
-            outcome: Ok(outcome),
-        }
-    }
-
-    /// A proved block at `height` holding the transition with result `code`.
-    fn in_block(code: u32, height: u64) -> Self {
-        Self {
-            receipt: Some(VerifiedTransactionReceipt {
-                block_height: height,
-                code,
-                gas_used: 0,
-            }),
-            outcome: Err("the nonce is not asked once a block decided"),
-        }
-    }
-}
-
-impl OutcomeSource for ScriptedReads {
-    async fn receipt(
-        &self,
-        _: &RawStateTransition,
-    ) -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error> {
-        Ok(self.receipt)
-    }
-
-    async fn outcome(&self, _: &StateTransition) -> Result<TransitionOutcome, dash_sdk::Error> {
-        self.outcome
-            .map_err(|error| dash_sdk::Error::Generic(error.to_string()))
-    }
-}
-
-fn still_possible() -> TransitionOutcome {
-    TransitionOutcome::StillPossible {
-        checked_at_height: 10,
-        anchors_recorded_at: None,
-        until_height: None,
-    }
-}
-
-/// The nonce is used, as a read at `height` showed. The mock proves every read at height 0.
-fn nonce_used_by(height: u64) -> TransitionOutcome {
-    TransitionOutcome::ExecutedOrSuperseded {
-        consumed_by_height: height,
-    }
-}
-
-fn core_address() -> DashAddress {
-    let generator = [
-        0x02, 0x79, 0xBE, 0x66, 0x7E, 0xF9, 0xDC, 0xBB, 0xAC, 0x55, 0xA0, 0x62, 0x95, 0xCE, 0x87,
-        0x0B, 0x07, 0x02, 0x9B, 0xFC, 0xDB, 0x2D, 0xCE, 0x28, 0xD9, 0x59, 0xF2, 0x81, 0x5B, 0x16,
-        0xF8, 0x17, 0x98,
-    ];
-    let public = dashcore::PublicKey::from_slice(&generator).unwrap();
-    DashAddress::p2pkh(&public, Network::Testnet)
-}
-
 fn output_script() -> CoreScript {
     CoreScript::new(core_address().script_pubkey())
 }
@@ -166,7 +64,7 @@ struct Fixture {
     wallet: Arc<PlatformWallet>,
     sdk: dash_sdk::Sdk,
     identity_id: Identifier,
-    signer: CountingSigner,
+    signer: MismatchedStoredKeys,
 }
 
 impl Fixture {
@@ -178,20 +76,6 @@ impl Fixture {
         sdk.set_context_provider(TestQuorum::new()).unwrap();
         sdk.mock()
             .expect_fetch(identity_id, Some(IdentityNonceFetcher(NONCE_ON_PLATFORM)))
-            .await
-            .unwrap();
-        let manager = PlatformWalletManager::new(
-            Arc::new(sdk.clone()),
-            Arc::new(NoPlatformPersistence),
-            Arc::new(NoopEvents),
-        );
-        let wallet = manager
-            .create_wallet_from_seed_bytes(
-                Network::Testnet,
-                &[7; 64],
-                WalletAccountCreationOptions::Default,
-                Some(0),
-            )
             .await
             .unwrap();
         let mut identity = Identity::V0(IdentityV0 {
@@ -211,19 +95,15 @@ impl Fixture {
             }
             .into(),
         );
-        wallet
-            .wallet_manager()
-            .write()
-            .await
-            .info_mut(&wallet.wallet_id())
-            .identity_manager
-            .add_identity(identity, 0, wallet.wallet_id(), wallet.persister())
-            .unwrap();
+        let wallet = WalletScenario::on(sdk.clone())
+            .managing(identity)
+            .wallet()
+            .await;
         Self {
             wallet,
             sdk,
             identity_id,
-            signer: CountingSigner::default(),
+            signer: MismatchedStoredKeys::holding_every_key(),
         }
     }
 
@@ -271,30 +151,6 @@ impl Fixture {
                 },
             )
             .await
-    }
-
-    /// The wallet's open pending operations.
-    fn open(&self) -> Vec<PendingOperation> {
-        self.wallet
-            .outbox()
-            .open_operations(self.wallet.wallet_id())
-            .expect("listed")
-    }
-
-    /// The wallet's one open pending operation.
-    fn pending(&self) -> PendingOperation {
-        let mut open = self.open();
-        assert_eq!(open.len(), 1, "one open operation: {open:?}");
-        open.remove(0)
-    }
-
-    fn stored(&self, record: &PendingOperation) -> PendingOperation {
-        self.wallet
-            .outbox()
-            .store()
-            .get(record.id)
-            .expect("read")
-            .expect("still stored")
     }
 
     async fn resolve(&self, record: &PendingOperation, reads: &ScriptedReads) -> Resolution {
@@ -358,17 +214,7 @@ impl Fixture {
     }
 
     async fn balance(&self) -> u64 {
-        self.wallet
-            .wallet_manager()
-            .read()
-            .await
-            .get_wallet_info(&self.wallet.wallet_id())
-            .unwrap()
-            .identity_manager
-            .managed_identity(&self.identity_id)
-            .unwrap()
-            .identity
-            .balance()
+        self.wallet.managed_balance(&self.identity_id).await
     }
 }
 
@@ -441,8 +287,8 @@ async fn should_keep_an_unconfirmed_withdrawal_recorded_with_its_signed_bytes() 
         PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(_))
     );
     assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
-    assert_eq!(fixture.signer.asked(), 1);
-    let record = fixture.pending();
+    assert_eq!(fixture.signer.asked().len(), 1);
+    let record = fixture.wallet.pending_operation();
     assert_eq!(
         record.kind,
         OperationKind::IdentityCreditWithdrawal(IdentityWithdrawal {
@@ -481,7 +327,7 @@ async fn should_refuse_a_second_withdrawal_while_the_first_may_still_execute() {
     fixture.withdraw().await.unwrap_err();
 
     let refused = fixture
-        .withdraw_with(&ScriptedReads::nonce(still_possible()), Ok(None))
+        .withdraw_with(&ScriptedReads::answering(still_possible()), Ok(None))
         .await
         .unwrap_err();
 
@@ -490,8 +336,8 @@ async fn should_refuse_a_second_withdrawal_while_the_first_may_still_execute() {
         PlatformWalletError::PendingOperationInProgress { .. }
     );
     assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
-    assert_eq!(fixture.signer.asked(), 1);
-    assert_eq!(fixture.open().len(), 1);
+    assert_eq!(fixture.signer.asked().len(), 1);
+    assert_eq!(fixture.wallet.open_operations().len(), 1);
 }
 
 /// The nonce is used and the withdrawal's document is on Platform with the signed amount: the
@@ -500,12 +346,12 @@ async fn should_refuse_a_second_withdrawal_while_the_first_may_still_execute() {
 async fn should_close_a_withdrawal_as_landed_when_its_document_is_proved() {
     let mut fixture = Fixture::new().await;
     fixture.withdraw().await.unwrap_err();
-    let record = fixture.pending();
+    let record = fixture.wallet.pending_operation();
     fixture.expect_withdrawal_document(Some(AMOUNT)).await;
     fixture.expect_balance_on_platform().await;
 
     let resolution = fixture
-        .resolve(&record, &ScriptedReads::nonce(nonce_used_by(0)))
+        .resolve(&record, &ScriptedReads::answering(consumed_by(0)))
         .await;
 
     assert_matches!(
@@ -513,7 +359,7 @@ async fn should_close_a_withdrawal_as_landed_when_its_document_is_proved() {
         Resolution::Closed(OperationState::Landed { .. })
     );
     assert_eq!(fixture.balance().await, BALANCE_AFTER);
-    assert!(fixture.open().is_empty());
+    assert!(fixture.wallet.open_operations().is_empty());
 }
 
 /// The nonce is used and Platform holds no such document, or one of another amount (another
@@ -523,12 +369,12 @@ async fn should_close_a_withdrawal_as_not_executed_when_its_document_is_not_its_
     for on_platform in [None, Some(AMOUNT + 1)] {
         let mut fixture = Fixture::new().await;
         fixture.withdraw().await.unwrap_err();
-        let record = fixture.pending();
+        let record = fixture.wallet.pending_operation();
         let before = fixture.balance().await;
         fixture.expect_withdrawal_document(on_platform).await;
 
         let resolution = fixture
-            .resolve(&record, &ScriptedReads::nonce(nonce_used_by(0)))
+            .resolve(&record, &ScriptedReads::answering(consumed_by(0)))
             .await;
 
         assert_matches!(
@@ -540,7 +386,7 @@ async fn should_close_a_withdrawal_as_not_executed_when_its_document_is_not_its_
             "document amount {on_platform:?}"
         );
         assert_eq!(fixture.balance().await, before);
-        assert!(fixture.open().is_empty());
+        assert!(fixture.wallet.open_operations().is_empty());
     }
 }
 
@@ -550,11 +396,11 @@ async fn should_close_a_withdrawal_as_not_executed_when_its_document_is_not_its_
 async fn should_keep_a_withdrawal_open_when_its_document_is_read_before_the_nonce_was_used() {
     let mut fixture = Fixture::new().await;
     fixture.withdraw().await.unwrap_err();
-    let record = fixture.pending();
+    let record = fixture.wallet.pending_operation();
     fixture.expect_withdrawal_document(None).await;
 
     let resolution = fixture
-        .resolve(&record, &ScriptedReads::nonce(nonce_used_by(7)))
+        .resolve(&record, &ScriptedReads::answering(consumed_by(7)))
         .await;
 
     assert_matches!(
@@ -563,7 +409,10 @@ async fn should_keep_a_withdrawal_open_when_its_document_is_read_before_the_nonc
             consumed_by_height: 7
         }
     );
-    assert_eq!(fixture.stored(&record).state, OperationState::Dispatched);
+    assert_eq!(
+        fixture.wallet.stored_operation(record.id).state,
+        OperationState::Dispatched
+    );
 }
 
 /// A proved block holding the transition with an error closes the record as paid and failed,
@@ -572,7 +421,7 @@ async fn should_keep_a_withdrawal_open_when_its_document_is_read_before_the_nonc
 async fn should_close_a_withdrawal_included_with_an_error_as_failed_and_paid() {
     let mut fixture = Fixture::new().await;
     fixture.withdraw().await.unwrap_err();
-    let record = fixture.pending();
+    let record = fixture.wallet.pending_operation();
     fixture.expect_balance_on_platform().await;
 
     let resolution = fixture
@@ -588,7 +437,7 @@ async fn should_close_a_withdrawal_included_with_an_error_as_failed_and_paid() {
     );
     // The fee it paid is in the stored balance.
     assert_eq!(fixture.balance().await, BALANCE_AFTER);
-    assert!(fixture.open().is_empty());
+    assert!(fixture.wallet.open_operations().is_empty());
 }
 
 /// A caller asking again after an earlier withdrawal that turns out to have executed is told
@@ -601,14 +450,14 @@ async fn should_report_an_earlier_withdrawal_that_executed_instead_of_withdrawin
     fixture.expect_balance_on_platform().await;
 
     let error = fixture
-        .withdraw_with(&ScriptedReads::nonce(nonce_used_by(0)), Ok(None))
+        .withdraw_with(&ScriptedReads::answering(consumed_by(0)), Ok(None))
         .await
         .unwrap_err();
 
     assert_matches!(error, PlatformWalletError::EarlierOperationExecuted { .. });
-    assert_eq!(fixture.signer.asked(), 1);
+    assert_eq!(fixture.signer.asked().len(), 1);
     assert_eq!(fixture.balance().await, BALANCE_AFTER);
-    assert!(fixture.open().is_empty());
+    assert!(fixture.wallet.open_operations().is_empty());
 }
 
 /// The proved reads show the withdrawal executed in the same call: it succeeds and the record
@@ -620,12 +469,12 @@ async fn should_succeed_when_proved_reads_show_the_withdrawal_executed() {
     fixture.expect_balance_on_platform().await;
 
     fixture
-        .withdraw_with(&ScriptedReads::nonce(nonce_used_by(0)), Ok(None))
+        .withdraw_with(&ScriptedReads::answering(consumed_by(0)), Ok(None))
         .await
         .expect("the withdrawal executed");
 
     assert_eq!(fixture.balance().await, BALANCE_AFTER);
-    assert!(fixture.open().is_empty());
+    assert!(fixture.wallet.open_operations().is_empty());
 }
 
 /// The node answered the result wait and no proved read shows the withdrawal yet. The wait
@@ -637,7 +486,7 @@ async fn should_stay_unconfirmed_when_only_the_result_wait_answers() {
 
     let error = fixture
         .withdraw_with(
-            &ScriptedReads::nonce(still_possible()),
+            &ScriptedReads::answering(still_possible()),
             Ok(Some((BALANCE_AFTER, ResponseMetadata::default()))),
         )
         .await
@@ -649,7 +498,10 @@ async fn should_stay_unconfirmed_when_only_the_result_wait_answers() {
     );
     assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
     assert_eq!(fixture.balance().await, BALANCE_AFTER);
-    assert_eq!(fixture.pending().state, OperationState::Dispatched);
+    assert_eq!(
+        fixture.wallet.pending_operation().state,
+        OperationState::Dispatched
+    );
 }
 
 /// Proved executed while the balance cannot be read yet: the withdrawal executed, so the call
@@ -661,13 +513,16 @@ async fn should_succeed_when_the_withdrawal_is_proved_and_its_balance_is_not_sto
 
     fixture
         .withdraw_with(
-            &ScriptedReads::nonce(nonce_used_by(0)),
+            &ScriptedReads::answering(consumed_by(0)),
             Err(dash_sdk::Error::Generic("the wait timed out".to_string())),
         )
         .await
         .expect("the withdrawal is proved executed");
 
-    assert_matches!(fixture.pending().state, OperationState::Landed { .. });
+    assert_matches!(
+        fixture.wallet.pending_operation().state,
+        OperationState::Landed { .. }
+    );
 }
 
 /// A node's own refusal is returned as the failure it names. It is not proved, so the record
@@ -678,7 +533,7 @@ async fn should_return_a_nodes_refusal_and_keep_the_withdrawal_recorded() {
 
     let error = fixture
         .withdraw_with(
-            &ScriptedReads::nonce(still_possible()),
+            &ScriptedReads::answering(still_possible()),
             Err(insufficient_balance()),
         )
         .await
@@ -688,16 +543,19 @@ async fn should_return_a_nodes_refusal_and_keep_the_withdrawal_recorded() {
         error,
         PlatformWalletError::InsufficientIdentityCredits { .. }
     );
-    assert_eq!(fixture.pending().state, OperationState::Dispatched);
+    assert_eq!(
+        fixture.wallet.pending_operation().state,
+        OperationState::Dispatched
+    );
     let second = fixture
-        .withdraw_with(&ScriptedReads::nonce(still_possible()), Ok(None))
+        .withdraw_with(&ScriptedReads::answering(still_possible()), Ok(None))
         .await
         .unwrap_err();
     assert_matches!(
         second,
         PlatformWalletError::PendingOperationInProgress { .. }
     );
-    assert_eq!(fixture.signer.asked(), 1);
+    assert_eq!(fixture.signer.asked().len(), 1);
 }
 
 /// A proved block holding the withdrawal with an error fails the call with the refusal the
@@ -719,7 +577,7 @@ async fn should_fail_and_close_when_a_proved_block_holds_the_withdrawal_with_an_
         error,
         PlatformWalletError::InsufficientIdentityCredits { .. }
     );
-    assert!(fixture.open().is_empty());
+    assert!(fixture.wallet.open_operations().is_empty());
 }
 
 /// Proved included with an error while the balance cannot be read yet: the call reports the
@@ -742,7 +600,7 @@ async fn should_report_a_proved_paid_failure_whose_balance_is_not_stored_yet() {
             && message.contains("its fee was paid")
             && message.contains("the wait timed out"));
     assert_matches!(
-        fixture.pending().state,
+        fixture.wallet.pending_operation().state,
         OperationState::FailedPaid { code: 40_000, .. }
     );
 }
@@ -770,7 +628,7 @@ async fn should_leave_no_record_when_the_signer_does_not_sign() {
         PaymentDelivery::NotSent,
         "{error:?}"
     );
-    assert!(fixture.open().is_empty());
+    assert!(fixture.wallet.open_operations().is_empty());
 }
 
 /// A wallet removed and imported again is another generation: the old handle signs nothing.
@@ -788,5 +646,5 @@ async fn should_sign_nothing_once_the_wallet_was_removed() {
     let error = fixture.withdraw().await.unwrap_err();
 
     assert_matches!(error, PlatformWalletError::WalletRemovedBeforeSend(_));
-    assert_eq!(fixture.signer.asked(), 0);
+    assert_eq!(fixture.signer.asked().len(), 0);
 }
