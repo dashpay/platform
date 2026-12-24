@@ -34,7 +34,7 @@ export function describeAutoUpdate({
   const locked = lockIn?.latest < next ? `protocol ${next} is locked in, ` : '';
   const prefix = `${label} · ${check} · `;
   if (outcome === 'drive-outdated') {
-    return `${prefix}Dashmate ${installedVersion} is running, but Drive still supports only protocol ${lockIn?.latest}. Check its image`;
+    return `${prefix}Dashmate ${installedVersion} is running, but Drive still supports only ${lockIn?.latest ? `protocol ${lockIn.latest}` : 'an older protocol'}. Check its image`;
   }
   if (outcome === 'manual-only') {
     return `${prefix}Dashmate ${installedVersion} is installed and must be applied by hand. Read its release notes, then run dashmate update --apply`;

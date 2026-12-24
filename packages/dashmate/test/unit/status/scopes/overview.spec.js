@@ -251,6 +251,12 @@ describe('auto-update status', () => {
     })).to.include('protocol 17 is locked in, Dashmate 5.3.0 has 1 of 2 signatures');
   });
 
+  it('should describe an outdated Drive when the protocol observation is missing', () => {
+    const status = { mode: 'on-lock-in', outcome: 'drive-outdated', installedVersion: '5.3.0', lockIn: null };
+    expect(describeAutoUpdate(status)).to.include('Drive still supports only an older protocol. Check its image');
+    expect(describeAutoUpdate({ ...status, lockIn: { latest: 16 } })).to.include('Drive still supports only protocol 16');
+  });
+
   it('should explain a manual release even during lock-in', () => {
     const message = describeAutoUpdate({
       mode: 'on-lock-in',
