@@ -707,7 +707,7 @@ fn restart_with(store: Arc<DurableStore>, nonce: u64) -> Handle {
 
 fn restart_at(store: Arc<DurableStore>, nonce: u64, version: &'static PlatformVersion) -> Handle {
     let mut sdk = SdkBuilder::new_mock()
-        .with_network(dashcore::Network::Testnet)
+        .with_network(dashcore::Network::Regtest)
         .with_version(version)
         .build()
         .unwrap();

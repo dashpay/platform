@@ -18,7 +18,7 @@ impl FromProof<GetTokenStatusesRequest> for TokenStatuses {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -54,7 +54,7 @@ impl FromProof<GetTokenStatusesRequest> for TokenStatuses {
         )
         .map_drive_error(&proof, &metadata)?;
 
-        verify_tenderdash_proof(&proof, &metadata, &root_hash, provider)?;
+        verify_tenderdash_proof(&proof, &metadata, &root_hash, network, provider)?;
 
         Ok((Some(result), metadata, proof))
     }

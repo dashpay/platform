@@ -16,6 +16,7 @@ use dapi_grpc::platform::v0::{
 };
 use dash_context_provider::ContextProvider;
 use dash_context_provider::{ContextProviderError, QuorumKeyFuture};
+use dpp::dashcore::Network;
 use dpp::data_contract::TokenConfiguration;
 use dpp::prelude::{CoreBlockHeight, DataContract};
 use dpp::serialization::PlatformSerializable;
@@ -176,6 +177,50 @@ fn should_ask_for_proofs_as_the_sdk_is_set_up() {
     }
 }
 
+/// Both block queries verify for the network of the SDK: the test quorum is a local
+/// network's, so an SDK of another network refuses its blocks.
+#[tokio::test]
+async fn should_verify_blocks_for_the_network_of_the_sdk() {
+    let is_refused = |error: &Error| {
+        matches!(
+            error,
+            Error::Proof(drive_proof_verifier::Error::UnexpectedQuorumType {
+                quorum_type: QUORUM_TYPE,
+                network: Network::Testnet,
+            })
+        )
+    };
+    let testnet = || SdkBuilder::new_mock().with_network(Network::Testnet);
+
+    let query = BlocksQuery {
+        start_height: HEIGHT,
+        count: 1,
+    };
+    let response = blocks_response(vec![block_answer(HEIGHT, &block_transactions())]);
+    let error = sdk_answering(testnet(), &query, response, TestQuorum::new())
+        .await
+        .fetch_blocks_with_settings(query, no_retries())
+        .await
+        .expect_err("a block of another network");
+    assert!(is_refused(&error), "{error:?}");
+
+    let query = OwnerTransactionsInBlockQuery {
+        height: HEIGHT,
+        owner_id: ALICE,
+    };
+    let response = GetOwnerTransactionsInBlockResponse {
+        version: Some(get_owner_transactions_in_block_response::Version::V0(
+            owner_answer(HEIGHT, &block_transactions(), &[1]),
+        )),
+    };
+    let error = sdk_answering(testnet(), &query, response, TestQuorum::new())
+        .await
+        .fetch_owner_transactions_in_block_with_settings(query, no_retries())
+        .await
+        .expect_err("transactions of another network");
+    assert!(is_refused(&error), "{error:?}");
+}
+
 /// The blocks are far below the trusted height and years old: a block is what it is
 /// at any age, so no freshness tolerance applies to it.
 #[tokio::test]
@@ -189,6 +234,7 @@ async fn should_fetch_proved_blocks_however_old() {
         block_answer(HEIGHT + 1, &[]),
     ]);
     let builder = SdkBuilder::new_mock()
+        .with_network(Network::Regtest)
         .with_height_tolerance(Some(1))
         .with_trusted_initial_height(1_000_000);
     let sdk = sdk_answering(builder, &query, response, TestQuorum::new()).await;
@@ -218,7 +264,7 @@ async fn should_refuse_blocks_whose_contents_their_signed_header_does_not_commit
     let mut block = block_answer(HEIGHT, &block_transactions());
     block.transactions[1].code = 0;
     let sdk = sdk_answering(
-        SdkBuilder::new_mock(),
+        SdkBuilder::new_mock().with_network(Network::Regtest),
         &query,
         blocks_response(vec![block]),
         TestQuorum::new(),
@@ -243,7 +289,7 @@ async fn should_refuse_a_block_signed_with_another_key_than_the_quorums() {
         count: 1,
     };
     let sdk = sdk_answering(
-        SdkBuilder::new_mock(),
+        SdkBuilder::new_mock().with_network(Network::Regtest),
         &query,
         blocks_response(vec![block_answer(HEIGHT, &block_transactions())]),
         TestQuorum::with_another_key(),
@@ -343,7 +389,13 @@ async fn should_fetch_the_key_of_every_quorum_that_signed_a_page_of_blocks() {
         block_answer_by(other_quorum, HEIGHT + 2, &[]),
     ]);
     let provider = FetchingQuorums::default();
-    let sdk = sdk_answering(SdkBuilder::new_mock(), &query, response, provider.clone()).await;
+    let sdk = sdk_answering(
+        SdkBuilder::new_mock().with_network(Network::Regtest),
+        &query,
+        response,
+        provider.clone(),
+    )
+    .await;
 
     let Blocks(blocks) = sdk.fetch_blocks(query).await.expect("verified blocks");
 
@@ -370,7 +422,13 @@ async fn should_refuse_a_block_naming_a_quorum_the_trusted_source_does_not_list(
         unknown: vec![other_quorum],
         ..Default::default()
     };
-    let sdk = sdk_answering(SdkBuilder::new_mock(), &query, response, provider).await;
+    let sdk = sdk_answering(
+        SdkBuilder::new_mock().with_network(Network::Regtest),
+        &query,
+        response,
+        provider,
+    )
+    .await;
 
     let error = sdk
         .fetch_blocks_with_settings(query, no_retries())
@@ -475,7 +533,13 @@ async fn should_fetch_a_quorums_key_again_for_a_core_height_its_fetch_does_not_s
         block_answer_of(QUORUM_HASH, later, &[]),
     ]);
     let provider = HeightBoundQuorums::default();
-    let sdk = sdk_answering(SdkBuilder::new_mock(), &query, response, provider.clone()).await;
+    let sdk = sdk_answering(
+        SdkBuilder::new_mock().with_network(Network::Regtest),
+        &query,
+        response,
+        provider.clone(),
+    )
+    .await;
 
     let Blocks(blocks) = sdk
         .fetch_blocks_with_settings(query, no_retries())
@@ -501,7 +565,7 @@ async fn should_not_blame_a_node_for_a_committed_transaction_that_does_not_decod
         count: 1,
     };
     let sdk = sdk_answering(
-        SdkBuilder::new_mock(),
+        SdkBuilder::new_mock().with_network(Network::Regtest),
         &query,
         blocks_response(vec![block_answer(HEIGHT, &transactions)]),
         TestQuorum::new(),
@@ -531,7 +595,13 @@ async fn should_fetch_the_proved_transactions_of_an_owner() {
             owner_answer(HEIGHT, &block_transactions(), &[1]),
         )),
     };
-    let sdk = sdk_answering(SdkBuilder::new_mock(), &query, response, TestQuorum::new()).await;
+    let sdk = sdk_answering(
+        SdkBuilder::new_mock().with_network(Network::Regtest),
+        &query,
+        response,
+        TestQuorum::new(),
+    )
+    .await;
 
     let answer = sdk
         .fetch_owner_transactions_in_block(query)
@@ -557,7 +627,13 @@ async fn should_refuse_a_transaction_of_the_block_that_another_identity_owns() {
             owner_answer(HEIGHT, &block_transactions(), &[1, 2]),
         )),
     };
-    let sdk = sdk_answering(SdkBuilder::new_mock(), &query, response, TestQuorum::new()).await;
+    let sdk = sdk_answering(
+        SdkBuilder::new_mock().with_network(Network::Regtest),
+        &query,
+        response,
+        TestQuorum::new(),
+    )
+    .await;
 
     let error = sdk
         .fetch_owner_transactions_in_block_with_settings(query, no_retries())
@@ -586,7 +662,13 @@ async fn should_refuse_a_proved_answer_that_carries_no_proof() {
             answer,
         )),
     };
-    let sdk = sdk_answering(SdkBuilder::new_mock(), &query, response, TestQuorum::new()).await;
+    let sdk = sdk_answering(
+        SdkBuilder::new_mock().with_network(Network::Regtest),
+        &query,
+        response,
+        TestQuorum::new(),
+    )
+    .await;
 
     let error = sdk
         .fetch_owner_transactions_in_block_with_settings(query, no_retries())

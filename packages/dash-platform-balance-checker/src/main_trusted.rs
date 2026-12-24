@@ -48,6 +48,7 @@ async fn main() -> Result<()> {
 
     // Build SDK with mock core (context provider will handle everything)
     let sdk = SdkBuilder::new(AddressList::from_iter(addresses))
+        .with_network(Network::Testnet)
         .with_core("127.0.0.1", 1, "mock", "mock") // Mock values, won't be used
         .build()?;
 

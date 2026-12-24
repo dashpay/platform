@@ -158,7 +158,7 @@ fn fetch_vote(
     <Vote as FromProof<GetContestedResourceIdentityVotesRequest>>::maybe_from_proof(
         request,
         response,
-        Network::Testnet,
+        Network::Regtest,
         version,
         &ContractProvider(Arc::new(contract.clone())),
     )

@@ -14,6 +14,7 @@ use dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, Proof, ResponseMetadata, TenderdashBlockProof,
     TenderdashTransactionProof, WaitForStateTransitionResultResponse,
 };
+use dpp::dashcore::Network;
 use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
 use dpp::bls::SecretKey;
@@ -528,6 +529,7 @@ fn verify_with(
     verify_state_transition_result_around_block(
         request,
         response,
+        Network::Regtest,
         provider,
         PlatformVersion::latest(),
     )
@@ -632,14 +634,20 @@ fn should_return_the_receipt_of_the_transition_in_the_block_between_the_two_stat
 fn should_read_the_pair_beside_a_receipt_the_caller_verified() {
     let fixture = fixture();
     let response = response(fixture.after, Some(fixture.before));
-    let inclusion = verify_wait_inclusion(&fixture.request.state_transition, &response, &Provider)
-        .expect("expected the receipt to verify")
-        .expect("expected the answer to carry the receipt");
+    let inclusion = verify_wait_inclusion(
+        &fixture.request.state_transition,
+        &response,
+        Network::Regtest,
+        &Provider,
+    )
+    .expect("expected the receipt to verify")
+    .expect("expected the answer to carry the receipt");
 
     let verified = verify_state_transition_result_around_verified_inclusion(
         fixture.request.clone(),
         response.clone(),
         Some(inclusion.clone()),
+        Network::Regtest,
         &Provider,
         PlatformVersion::latest(),
     )
@@ -654,6 +662,7 @@ fn should_read_the_pair_beside_a_receipt_the_caller_verified() {
         fixture.request,
         response,
         None,
+        Network::Regtest,
         &Provider,
         PlatformVersion::latest(),
     )

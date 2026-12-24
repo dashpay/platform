@@ -108,7 +108,7 @@ fn verify(
     <AddressPublicKeys as FromProof<GetAddressesPublicKeysRequest>>::maybe_from_proof_with_metadata(
         request,
         response,
-        Network::Testnet,
+        Network::Regtest,
         PlatformVersion::latest(),
         &Provider,
     )

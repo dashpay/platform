@@ -183,7 +183,7 @@ fn signed_proof(drive: &Drive, bytes: Vec<u8>, metadata: &ResponseMetadata) -> P
     let digest = vote
         .calculate_sign_hash(
             &metadata.chain_id,
-            106,
+            6,
             &[0x46; 32],
             metadata.height as i64,
             0,
@@ -199,7 +199,7 @@ fn signed_proof(drive: &Drive, bytes: Vec<u8>, metadata: &ResponseMetadata) -> P
             .to_vec(),
         round: 0,
         block_id_hash: vote.block_id,
-        quorum_type: 106,
+        quorum_type: 6,
     }
 }
 
@@ -458,7 +458,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "update_nonce": 1, "owner_write_nonce": 2, "non_owner_write_nonce": 1,
             "chain_id": "dash-test-chain", "core_height": 1, "height": 100, "time_ms": 1_000_000,
             "older_height": 99, "older_time_ms": 990_000,
-            "block_id": vec![0x45u8;32], "quorum_hash": vec![0x46u8;32], "quorum_type": 106,
+            "block_id": vec![0x45u8;32], "quorum_hash": vec![0x46u8;32], "quorum_type": 6,
         },
         "roots": { "owner_update": owner_update, "owner_write": owner_write,
             "non_owner_update": non_owner_update, "non_owner_write": non_owner_write, "older_contract_fetch": root(&drive) },

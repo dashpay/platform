@@ -5,6 +5,7 @@ use dapi_grpc::platform::v0::{
     get_vote_polls_by_end_date_request as polls_request,
     get_vote_polls_by_end_date_response as polls_response, GetDataContractsRequest,
 };
+use dpp::dashcore::Network;
 use drive_proof_verifier::types::{
     DataContracts, ResourceVotesByIdentity, VotePollsGroupedByTimestamp,
 };
@@ -219,6 +220,7 @@ async fn should_bind_a_raw_proved_request_when_sdk_default_proofs_are_disabled()
     dump.save(&dir.path().join(dump.filename().unwrap()))
         .unwrap();
     let sdk = SdkBuilder::new_mock()
+        .with_network(Network::Regtest)
         .with_proofs(false)
         .with_version(version)
         .with_context_provider(Provider(Arc::new(contract.clone()), quorum_key(false)))

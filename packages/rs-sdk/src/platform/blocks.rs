@@ -28,6 +28,7 @@ use dapi_grpc::platform::v0::{
     GetBlocksResponse, GetOwnerTransactionsInBlockRequest, GetOwnerTransactionsInBlockResponse,
 };
 use dash_context_provider::ContextProvider;
+use dpp::dashcore::Network;
 use dpp::version::PlatformVersion;
 pub use drive_proof_verifier::types::blocks::{
     Block, BlockTransaction, Blocks, OwnerTransactionsInBlock, MAX_BLOCKS_PER_REQUEST,
@@ -102,6 +103,7 @@ trait BlockRequest: TransportRequest + Clone {
     fn proved_answer(
         &self,
         response: &Self::Response,
+        network: Network,
         provider: &dyn ContextProvider,
     ) -> Result<Self::Answer, drive_proof_verifier::Error>;
 
@@ -123,9 +125,10 @@ impl BlockRequest for GetOwnerTransactionsInBlockRequest {
     fn proved_answer(
         &self,
         response: &GetOwnerTransactionsInBlockResponse,
+        network: Network,
         provider: &dyn ContextProvider,
     ) -> Result<Self::Answer, drive_proof_verifier::Error> {
-        OwnerTransactionsInBlock::from_proved_response(self, response, provider)
+        OwnerTransactionsInBlock::from_proved_response(self, response, network, provider)
     }
 
     fn unproved_answer(
@@ -154,9 +157,10 @@ impl BlockRequest for GetBlocksRequest {
     fn proved_answer(
         &self,
         response: &GetBlocksResponse,
+        network: Network,
         provider: &dyn ContextProvider,
     ) -> Result<Self::Answer, drive_proof_verifier::Error> {
-        Blocks::from_proved_response(self, response, provider)
+        Blocks::from_proved_response(self, response, network, provider)
     }
 
     fn unproved_answer(
@@ -231,8 +235,8 @@ impl Sdk {
                 count: 1,
             },
             settings,
-            |request, response, provider| {
-                Blocks::transaction_receipt(request, response, transaction, provider)
+            |request, response, network, provider| {
+                Blocks::transaction_receipt(request, response, transaction, network, provider)
             },
             |_, _, _| Err(drive_proof_verifier::Error::NoProofInResult),
         )
@@ -259,7 +263,12 @@ impl Sdk {
         &self,
         query: Q,
         request_settings: RequestSettings,
-        proved: impl Fn(&R, &R::Response, &dyn ContextProvider) -> Result<T, drive_proof_verifier::Error>
+        proved: impl Fn(
+                &R,
+                &R::Response,
+                Network,
+                &dyn ContextProvider,
+            ) -> Result<T, drive_proof_verifier::Error>
             + Sync,
         unproved: impl Fn(&R, &R::Response, &PlatformVersion) -> Result<T, drive_proof_verifier::Error>
             + Sync,
@@ -288,7 +297,7 @@ impl Sdk {
 
             let answer = if prove {
                 self.verify_block_answer(request.max_blocks(), |provider| {
-                    proved(request, &response, provider)
+                    proved(request, &response, self.network, provider)
                 })
                 .await
             } else {

@@ -22,6 +22,7 @@ use dapi_grpc::platform::v0::{
     get_owner_transactions_in_block_response, GetBlocksRequest, GetBlocksResponse,
     GetOwnerTransactionsInBlockRequest, GetOwnerTransactionsInBlockResponse,
 };
+use dpp::dashcore::Network;
 use dpp::platform_value::Identifier;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
@@ -193,6 +194,7 @@ impl OwnerTransactionsInBlock {
     pub fn from_proved_response(
         request: &GetOwnerTransactionsInBlockRequest,
         response: &GetOwnerTransactionsInBlockResponse,
+        network: Network,
         provider: &dyn ContextProvider,
     ) -> Result<Self, Error> {
         let (height, owner_id) = owner_request(request)?;
@@ -203,7 +205,7 @@ impl OwnerTransactionsInBlock {
         };
         let proof = response.proof.as_ref().ok_or(Error::NoProofInResult)?;
 
-        let header = verify_block_proof(proof, provider)?;
+        let header = verify_block_proof(proof, network, provider)?;
         if header.height != height {
             return Err(BlockProofError::WrongBlock {
                 requested: height,
@@ -327,10 +329,11 @@ fn wrong_block(requested: u64, proved: u64) -> Error {
 fn verify_block<'a>(
     height: u64,
     block: &'a BlockProto,
+    network: Network,
     provider: &dyn ContextProvider,
 ) -> Result<(&'a Header, Vec<[u8; 32]>), Error> {
     let proof = block.proof.as_ref().ok_or(Error::NoProofInResult)?;
-    let header = verify_block_proof(proof, provider)?;
+    let header = verify_block_proof(proof, network, provider)?;
     if header.height != height {
         return Err(wrong_block(height, header.height));
     }
@@ -360,9 +363,10 @@ fn verify_block<'a>(
 fn proved_block(
     height: u64,
     block: &BlockProto,
+    network: Network,
     provider: &dyn ContextProvider,
 ) -> Result<Block, Error> {
-    let (header, hashes) = verify_block(height, block, provider)?;
+    let (header, hashes) = verify_block(height, block, network, provider)?;
     let platform_version = block_platform_version(header)?;
     let transactions = block
         .transactions
@@ -405,6 +409,7 @@ impl Blocks {
         request: &GetBlocksRequest,
         response: &GetBlocksResponse,
         tx_bytes: &[u8],
+        network: Network,
         provider: &dyn ContextProvider,
     ) -> Result<Option<VerifiedTransactionReceipt>, Error> {
         let (height, count, blocks) = blocks_of_response(request, response)?;
@@ -424,7 +429,7 @@ impl Blocks {
                 .into())
             }
         };
-        let (header, _) = verify_block(height, block, provider)?;
+        let (header, _) = verify_block(height, block, network, provider)?;
         Ok(block
             .transactions
             .iter()
@@ -456,6 +461,7 @@ impl Blocks {
     pub fn from_proved_response(
         request: &GetBlocksRequest,
         response: &GetBlocksResponse,
+        network: Network,
         provider: &dyn ContextProvider,
     ) -> Result<Self, Error> {
         let (start_height, count, blocks) = blocks_of_response(request, response)?;
@@ -470,7 +476,12 @@ impl Blocks {
             .iter()
             .enumerate()
             .map(|(position, block)| {
-                proved_block(expected_height(start_height, position)?, block, provider)
+                proved_block(
+                    expected_height(start_height, position)?,
+                    block,
+                    network,
+                    provider,
+                )
             })
             .collect::<Result<Vec<_>, Error>>()
             .map(Self)
@@ -653,6 +664,7 @@ mod tests {
                     answer,
                 )),
             },
+            Network::Regtest,
             &TestQuorum::new(),
         )
     }
@@ -714,6 +726,7 @@ mod tests {
             OwnerTransactionsInBlock::from_proved_response(
                 &request,
                 &response,
+                Network::Regtest,
                 &TestQuorum::with_another_key()
             ),
             Err(Error::InvalidSignature { .. })
@@ -731,6 +744,7 @@ mod tests {
         let result = OwnerTransactionsInBlock::from_proved_response(
             &owner_request(HEIGHT + 1, ALICE),
             &response,
+            Network::Regtest,
             &TestQuorum::new(),
         );
 
@@ -940,6 +954,7 @@ mod tests {
                     blocks,
                 })),
             },
+            Network::Regtest,
             &TestQuorum::new(),
         )
     }
@@ -959,6 +974,7 @@ mod tests {
                     })),
                 },
                 tx,
+                Network::Regtest,
                 &TestQuorum::new(),
             )
         };
@@ -985,6 +1001,7 @@ mod tests {
                     blocks: answered,
                 })),
             },
+            Network::Regtest,
             &quorum,
         )
         .unwrap();
@@ -1238,7 +1255,8 @@ mod tests {
         // enabled independently of the network version selected by the header.
         let app = u64::from(version.protocol_version);
         let block = block_answer_of(QUORUM_HASH, header_under(app, &transactions), &transactions);
-        let (_, hashes) = verify_block(HEIGHT, &block, &TestQuorum::new()).unwrap();
+        let (_, hashes) =
+            verify_block(HEIGHT, &block, Network::Regtest, &TestQuorum::new()).unwrap();
         let decoded = AnsweredTransaction::from(&block.transactions[1])
             .decode(hashes[1], &version)
             .unwrap();

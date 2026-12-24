@@ -294,7 +294,7 @@ fn node() -> Address {
     "http://127.0.0.1:9000".parse().unwrap()
 }
 
-/// A testnet mock SDK that enforces the gate, seeded (or pinned) at `seed`, that has
+/// A local-network mock SDK that enforces the gate, seeded (or pinned) at `seed`, that has
 /// verified answers signed up to `verified` (0: none yet).
 fn mock_sdk(seed: u32, pinned: bool, verified: u32) -> Sdk {
     sdk_with_proofs(seed, pinned, verified, true)
@@ -313,7 +313,7 @@ fn sdk_with_provider<C: ContextProvider + 'static>(
 ) -> Sdk {
     let version = PlatformVersion::get(seed).unwrap();
     let builder = SdkBuilder::new_mock()
-        .with_network(dpp::dashcore::Network::Testnet)
+        .with_network(dpp::dashcore::Network::Regtest)
         .with_context_provider(provider)
         .with_proofs(proofs)
         // The vectors are signed at height 10, mock expectations at 0.

@@ -141,6 +141,7 @@ pub fn verify_composite_documents_proof(
     query: &DriveDocumentQuery,
     proof: &Proof,
     mtd: &ResponseMetadata,
+    network: Network,
     platform_version: &PlatformVersion,
     provider: &dyn ContextProvider,
 ) -> Result<(RootHash, CompositeDocuments), Error> {
@@ -149,9 +150,9 @@ pub fn verify_composite_documents_proof(
             document_query_proof_bytes(proof, mtd, platform_version)?,
             platform_version,
         )
-        .map_proved_budget_error(proof, mtd, provider)?;
+        .map_proved_budget_error(proof, mtd, network, provider)?;
 
-    verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+    verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
     Ok((
         root_hash,
@@ -175,7 +176,7 @@ where
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -199,8 +200,14 @@ where
         let proof = response.proof().or(Err(Error::NoProofInResult))?;
         let mtd = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
 
-        let (_root_hash, composite) =
-            verify_composite_documents_proof(&query, proof, mtd, platform_version, provider)?;
+        let (_root_hash, composite) = verify_composite_documents_proof(
+            &query,
+            proof,
+            mtd,
+            network,
+            platform_version,
+            provider,
+        )?;
 
         // An empty page is a valid, proven "nothing here" — surface it
         // as Some(empty) rather than None so callers can tell it apart

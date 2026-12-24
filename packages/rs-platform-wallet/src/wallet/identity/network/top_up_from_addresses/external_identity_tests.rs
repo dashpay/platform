@@ -201,6 +201,7 @@ impl Fixture {
         pending_operations: Arc<dyn OutboxStore>,
     ) -> Self {
         let mut sdk = SdkBuilder::new_mock()
+            .with_network(Network::Regtest)
             .with_version(version)
             .with_time_tolerance(None)
             .with_settings(RequestSettings {

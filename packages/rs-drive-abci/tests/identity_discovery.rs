@@ -244,7 +244,7 @@ fn verify_as(
     <Identity as FromProof<GetIdentityByNonUniquePublicKeyHashRequest>>::maybe_from_proof(
         request(lookup, hash, after),
         response,
-        Network::Testnet,
+        Network::Regtest,
         verifier,
         &Provider,
     )
@@ -701,7 +701,7 @@ fn should_return_the_signed_proof_of_either_version() {
         >>::maybe_from_proof_with_metadata(
             request(lookup, f.hash, None),
             response,
-            Network::Testnet,
+            Network::Regtest,
             PlatformVersion::latest(),
             &Provider,
         )

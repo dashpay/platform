@@ -22,6 +22,7 @@ use crate::documents::document_query::DocumentQuery;
 use dapi_grpc::platform::v0::{GetDocumentsResponse, Proof, ResponseMetadata};
 use dapi_grpc::platform::VersionedGrpcResponse;
 use dash_context_provider::ContextProvider;
+use dpp::dashcore::Network;
 use dpp::data_contract::document_type::{DocumentTypeRef, Index};
 use dpp::version::PlatformVersion;
 use dpp::{
@@ -162,6 +163,7 @@ pub(super) fn check_having_request(
 pub(super) fn verify_having_query(
     mut request: DocumentQuery,
     response: GetDocumentsResponse,
+    network: Network,
     platform_version: &PlatformVersion,
     provider: &dyn ContextProvider,
 ) -> Result<(Option<Vec<RankedEntry>>, ResponseMetadata, Proof), drive_proof_verifier::Error> {
@@ -198,8 +200,14 @@ pub(super) fn verify_having_query(
 
     // Binds the reconstructed grovedb root hash to the quorum-signed
     // app hash before returning — see the module docs.
-    let (root_hash, entries) =
-        verify_having_range_proof(&having_query, proof, mtd, platform_version, provider)?;
+    let (root_hash, entries) = verify_having_range_proof(
+        &having_query,
+        proof,
+        mtd,
+        network,
+        platform_version,
+        provider,
+    )?;
 
     tracing::trace!(
         target: "dash_sdk::having_query",

@@ -256,7 +256,7 @@ fn assert_envelope(metadata: &ResponseMetadata, proof: &Proof, older: bool) {
     assert_eq!(metadata.core_chain_locked_height, 1);
     assert_eq!(metadata.chain_id, "dash-test-chain");
     assert_eq!(proof.quorum_hash, vec![0x46; 32]);
-    assert_eq!(proof.quorum_type, 106);
+    assert_eq!(proof.quorum_type, 6);
     assert_eq!(proof.round, 0);
     assert_eq!(proof.block_id_hash, vec![0x45; 32]);
     assert_eq!(proof.signature.len(), 96);
@@ -290,7 +290,7 @@ fn vectors() -> ContractCacheVectors {
             "update_nonce": 1, "owner_write_nonce": 2, "non_owner_write_nonce": 1,
             "chain_id": "dash-test-chain", "core_height": 1, "height": 100, "time_ms": 1_000_000,
             "older_height": 99, "older_time_ms": 990_000,
-            "block_id": vec![0x45u8;32], "quorum_hash": vec![0x46u8;32], "quorum_type": 106,
+            "block_id": vec![0x45u8;32], "quorum_hash": vec![0x46u8;32], "quorum_type": 6,
         })
     );
     assert_eq!(vectors.roots.len(), 5);

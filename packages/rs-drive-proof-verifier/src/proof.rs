@@ -373,7 +373,7 @@ impl FromProof<platform::GetIdentityRequest> for Identity {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -394,7 +394,7 @@ impl FromProof<platform::GetIdentityRequest> for Identity {
         {
             require_request_version_served(mtd, 1, |queries| &queries.identity)?;
             let identity = query
-                .verify(proof, mtd, platform_version, provider)?
+                .verify(proof, mtd, network, platform_version, provider)?
                 .map(|answer| query.whole_identity(answer))
                 .transpose()?;
             return Ok((identity, mtd.clone(), proof.clone()));
@@ -422,7 +422,7 @@ impl FromProof<platform::GetIdentityRequest> for Identity {
         )
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         Ok((maybe_identity, mtd.clone(), proof.clone()))
     }
@@ -436,7 +436,7 @@ impl FromProof<platform::GetIdentityByPublicKeyHashRequest> for Identity {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -459,7 +459,7 @@ impl FromProof<platform::GetIdentityByPublicKeyHashRequest> for Identity {
                 &queries.identity_by_unique_public_key_hash
             })?;
             let identity = query
-                .verify(proof, mtd, platform_version, provider)?
+                .verify(proof, mtd, network, platform_version, provider)?
                 .map(|answer| query.whole_identity(answer))
                 .transpose()?;
             return Ok((identity, mtd.clone(), proof.clone()));
@@ -490,7 +490,7 @@ impl FromProof<platform::GetIdentityByPublicKeyHashRequest> for Identity {
         )
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         Ok((maybe_identity, mtd.clone(), proof.clone()))
     }
@@ -602,7 +602,7 @@ impl FromProof<platform::GetIdentityByNonUniquePublicKeyHashRequest> for Identit
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -623,7 +623,7 @@ impl FromProof<platform::GetIdentityByNonUniquePublicKeyHashRequest> for Identit
                 &queries.identity_by_non_unique_public_key_hash
             })?;
             let identity = query
-                .verify(proof, mtd, platform_version, provider)?
+                .verify(proof, mtd, network, platform_version, provider)?
                 .map(|answer| query.whole_identity(answer))
                 .transpose()?;
             return Ok((identity, mtd.clone(), proof.clone()));
@@ -719,7 +719,7 @@ impl FromProof<platform::GetIdentityByNonUniquePublicKeyHashRequest> for Identit
             )
         };
         let (root_hash, maybe_identity) = verified.map_drive_error(proof, mtd)?;
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
         Ok((maybe_identity, mtd.clone(), proof.clone()))
     }
 }
@@ -731,7 +731,7 @@ impl FromProof<platform::GetIdentityKeysRequest> for IdentityPublicKeys {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -760,7 +760,7 @@ impl FromProof<platform::GetIdentityKeysRequest> for IdentityPublicKeys {
         // the request asked for only when it is not full: a full one names the key the next
         // page starts after, which this type cannot carry.
         if let Some(query) = IdentityWithKeysQuery::from_keys_request(&request)? {
-            let keys = match query.verify(proof, mtd, platform_version, provider)? {
+            let keys = match query.verify(proof, mtd, network, platform_version, provider)? {
                 Some(page) if page.next_start_after.is_some() => {
                     return Err(Error::UnusableVerifiedResult {
                         reason: "the answer holds one page of the identity's keys: read it as an identity with keys, and the next pages after it".to_string(),
@@ -850,7 +850,7 @@ impl FromProof<platform::GetIdentityKeysRequest> for IdentityPublicKeys {
             None
         };
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         Ok((maybe_keys, mtd.clone(), proof.clone()))
     }
@@ -919,7 +919,7 @@ impl FromProof<platform::GetIdentityNonceRequest> for IdentityNonceFetcher {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -952,7 +952,7 @@ impl FromProof<platform::GetIdentityNonceRequest> for IdentityNonceFetcher {
         )
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         Ok((
             maybe_nonce.map(IdentityNonceFetcher),
@@ -969,7 +969,7 @@ impl FromProof<platform::GetIdentityContractNonceRequest> for IdentityContractNo
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -1007,7 +1007,7 @@ impl FromProof<platform::GetIdentityContractNonceRequest> for IdentityContractNo
         )
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         Ok((
             maybe_identity.map(IdentityContractNonceFetcher),
@@ -1024,7 +1024,7 @@ impl FromProof<platform::GetIdentityBalanceRequest> for IdentityBalance {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -1055,7 +1055,7 @@ impl FromProof<platform::GetIdentityBalanceRequest> for IdentityBalance {
         )
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         Ok((maybe_identity, mtd.clone(), proof.clone()))
     }
@@ -1068,7 +1068,7 @@ impl FromProof<platform::GetIdentitiesBalancesRequest> for IdentityBalances {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -1104,7 +1104,7 @@ impl FromProof<platform::GetIdentitiesBalancesRequest> for IdentityBalances {
         )
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         Ok((Some(balances), mtd.clone(), proof.clone()))
     }
@@ -1117,7 +1117,7 @@ impl FromProof<platform::GetIdentityBalanceAndRevisionRequest> for IdentityBalan
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -1150,7 +1150,7 @@ impl FromProof<platform::GetIdentityBalanceAndRevisionRequest> for IdentityBalan
             )
             .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         Ok((maybe_identity, mtd.clone(), proof.clone()))
     }
@@ -1163,7 +1163,7 @@ impl FromProof<platform::GetAddressInfoRequest> for AddressInfo {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -1191,7 +1191,7 @@ impl FromProof<platform::GetAddressInfoRequest> for AddressInfo {
         )
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         let info = maybe_info.map(|(nonce, balance)| AddressInfo {
             address,
@@ -1210,7 +1210,7 @@ impl FromProof<platform::GetAddressesInfosRequest> for AddressInfos {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -1247,7 +1247,7 @@ impl FromProof<platform::GetAddressesInfosRequest> for AddressInfos {
         )
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         let infos = entries
             .into_iter()
@@ -1272,7 +1272,7 @@ impl FromProof<platform::GetRecentAddressBalanceChangesRequest> for RecentAddres
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -1325,7 +1325,7 @@ impl FromProof<platform::GetRecentAddressBalanceChangesRequest> for RecentAddres
             .map_drive_error(proof, mtd)?
         };
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         let result = RecentAddressBalanceChanges(
             verified_changes
@@ -1350,7 +1350,7 @@ impl FromProof<platform::GetRecentCompactedAddressBalanceChangesRequest>
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -1401,7 +1401,7 @@ impl FromProof<platform::GetRecentCompactedAddressBalanceChangesRequest>
         )
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_signature(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_signature(proof, mtd, &root_hash, network, provider)?;
 
         let result = RecentCompactedAddressBalanceChanges(
             verified_changes
@@ -1427,7 +1427,7 @@ impl FromProof<platform::GetAddressesTrunkStateRequest> for GroveTrunkQueryResul
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         _request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -1445,7 +1445,7 @@ impl FromProof<platform::GetAddressesTrunkStateRequest> for GroveTrunkQueryResul
         )
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_signature(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_signature(proof, mtd, &root_hash, network, provider)?;
 
         Ok((Some(trunk_result), mtd.clone(), proof.clone()))
     }
@@ -1482,7 +1482,7 @@ impl FromProof<platform::GetDataContractRequest> for DataContract {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -1516,7 +1516,7 @@ impl FromProof<platform::GetDataContractRequest> for DataContract {
         )
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         // The root is the signed one: the contract is built from bytes a node stored
         let maybe_contract = maybe_contract_bytes
@@ -1535,7 +1535,7 @@ impl FromProof<platform::GetDataContractRequest> for (DataContract, Vec<u8>) {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -1569,7 +1569,7 @@ impl FromProof<platform::GetDataContractRequest> for (DataContract, Vec<u8>) {
         )
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         // The root is the signed one: the contract is built from bytes a node stored
         let maybe_contract = maybe_contract_bytes
@@ -1588,7 +1588,7 @@ impl FromProof<platform::GetDataContractsRequest> for DataContracts {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -1624,7 +1624,7 @@ impl FromProof<platform::GetDataContractsRequest> for DataContracts {
         )
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         // The root is the signed one: each contract is built from bytes a node stored
         let contracts = contracts_bytes
@@ -1658,7 +1658,7 @@ impl FromProof<platform::GetDataContractHistoryRequest> for DataContractHistory 
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -1696,7 +1696,7 @@ impl FromProof<platform::GetDataContractHistoryRequest> for DataContractHistory 
         )
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         // The root is the signed one: each revision is built from bytes a node stored
         let maybe_history = maybe_history_bytes
@@ -1716,6 +1716,7 @@ impl FromProof<platform::GetDataContractHistoryRequest> for DataContractHistory 
 fn verify_document_history_response_v0(
     request: platform::get_document_history_request::GetDocumentHistoryRequestV0,
     response: &platform::GetDocumentHistoryResponse,
+    network: Network,
     platform_version: &PlatformVersion,
     provider: &dyn ContextProvider,
 ) -> Result<(Option<DocumentHistory>, ResponseMetadata, Proof), Error> {
@@ -1752,8 +1753,8 @@ fn verify_document_history_response_v0(
         offset,
         query_version,
     )
-    .map_proved_budget_error(proof, metadata, provider)?;
-    verify_tenderdash_proof(proof, metadata, &root, provider)?;
+    .map_proved_budget_error(proof, metadata, network, provider)?;
+    verify_tenderdash_proof(proof, metadata, &root, network, provider)?;
     Ok((
         history.map(|history| DocumentHistory {
             entries: history
@@ -1774,6 +1775,7 @@ fn verify_document_history_response_v0(
 fn verify_document_history_response_v1(
     request: platform::get_document_history_request::GetDocumentHistoryRequestV1,
     response: &platform::GetDocumentHistoryResponse,
+    network: Network,
     platform_version: &PlatformVersion,
     provider: &dyn ContextProvider,
 ) -> Result<(Option<DocumentHistory>, ResponseMetadata, Proof), Error> {
@@ -1832,7 +1834,7 @@ fn verify_document_history_response_v1(
         query_version,
     )
     .map_drive_error(proof, metadata)?;
-    verify_tenderdash_proof(proof, metadata, &root, provider)?;
+    verify_tenderdash_proof(proof, metadata, &root, network, provider)?;
     let history = serialized_history
         .into_documents(&query.document_id, document_type, query_version)
         .map_err(|error| Error::UnusableVerifiedResult {
@@ -1941,7 +1943,7 @@ impl FromProof<platform::GetDocumentHistoryRequest> for DocumentHistory {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -1961,15 +1963,23 @@ impl FromProof<platform::GetDocumentHistoryRequest> for DocumentHistory {
             (
                 get_document_history_request::Version::V0(request),
                 Some(platform::get_document_history_response::Version::V0(_)),
-            ) => {
-                verify_document_history_response_v0(request, &response, platform_version, provider)
-            }
+            ) => verify_document_history_response_v0(
+                request,
+                &response,
+                network,
+                platform_version,
+                provider,
+            ),
             (
                 get_document_history_request::Version::V1(request),
                 Some(platform::get_document_history_response::Version::V1(_)),
-            ) => {
-                verify_document_history_response_v1(request, &response, platform_version, provider)
-            }
+            ) => verify_document_history_response_v1(
+                request,
+                &response,
+                network,
+                platform_version,
+                provider,
+            ),
             _ => Err(Error::ResponseDecodeError {
                 error: "document history response version must match its request".to_owned(),
             }),
@@ -1984,7 +1994,7 @@ impl FromProof<platform::BroadcastStateTransitionRequest> for StateTransitionPro
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -2005,10 +2015,11 @@ impl FromProof<platform::BroadcastStateTransitionRequest> for StateTransitionPro
             error: e.to_string(),
         })?;
 
-        verify_wait_transaction_receipt(&request.state_transition, &response, provider)?;
+        verify_wait_transaction_receipt(&request.state_transition, &response, network, provider)?;
         let (outcome, metadata, proof) = verify_state_transition_proof_outcome(
             &state_transition,
             &response,
+            network,
             provider,
             platform_version,
         )?;
@@ -2031,6 +2042,7 @@ fn extract_wait_response_proof(
 fn verify_state_transition_proof_outcome<'r>(
     state_transition: &StateTransition,
     response: &'r platform::WaitForStateTransitionResultResponse,
+    network: Network,
     provider: &dyn ContextProvider,
     platform_version: &PlatformVersion,
 ) -> Result<(StateTransitionProofOutcome, &'r ResponseMetadata, &'r Proof), Error> {
@@ -2046,6 +2058,7 @@ fn verify_state_transition_proof_outcome<'r>(
     verify_state_transition_proof_outcome_for_query_version(
         state_transition,
         response,
+        network,
         provider,
         query_platform_version,
         platform_version,
@@ -2071,6 +2084,7 @@ fn proof_block_info(metadata: &ResponseMetadata) -> BlockInfo {
 fn verify_state_transition_proof_outcome_for_query_version<'r>(
     state_transition: &StateTransition,
     response: &'r platform::WaitForStateTransitionResultResponse,
+    network: Network,
     provider: &dyn ContextProvider,
     query_platform_version: &PlatformVersion,
     platform_version: &PlatformVersion,
@@ -2107,7 +2121,7 @@ fn verify_state_transition_proof_outcome_for_query_version<'r>(
     .map_drive_error(proof, mtd)?
     {
         Some(root_hash) => {
-            verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+            verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
             Some(root_hash)
         }
         None => None,
@@ -2131,12 +2145,12 @@ fn verify_state_transition_proof_outcome_for_query_version<'r>(
                 query_platform_version,
                 platform_version,
             )
-            .map_proved_budget_error(proof, mtd, provider)
+            .map_proved_budget_error(proof, mtd, network, provider)
         })?;
 
     // A root checked above is not checked again; any other is checked here.
     if signed_root_hash != Some(root_hash) {
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
     }
 
     Ok((outcome, mtd, proof))
@@ -2185,7 +2199,7 @@ impl FromProof<platform::GetEpochsInfoRequest> for ExtendedEpochInfos {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -2241,7 +2255,7 @@ impl FromProof<platform::GetEpochsInfoRequest> for ExtendedEpochInfos {
             })
             .collect::<ExtendedEpochInfos>();
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         Ok((epoch_info.into_option(), mtd.clone(), proof.clone()))
     }
@@ -2268,7 +2282,7 @@ impl FromProof<platform::GetFinalizedEpochInfosRequest> for FinalizedEpochInfos 
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -2314,7 +2328,7 @@ impl FromProof<platform::GetFinalizedEpochInfosRequest> for FinalizedEpochInfos 
             .map(|(epoch_index, finalized_epoch_info)| (epoch_index, Some(finalized_epoch_info)))
             .collect::<FinalizedEpochInfos>();
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         Ok((epoch_info.into_option(), mtd.clone(), proof.clone()))
     }
@@ -2334,7 +2348,7 @@ impl FromProof<GetProtocolVersionUpgradeStateRequest> for ProtocolVersionUpgrade
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         _request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -2350,7 +2364,7 @@ impl FromProof<GetProtocolVersionUpgradeStateRequest> for ProtocolVersionUpgrade
             Drive::verify_upgrade_state(supported_grovedb_proof_bytes(proof)?, platform_version)
                 .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         // Convert objects to a map of Option values
         let response: Self = objects.into_iter().map(|(k, v)| (k, Some(v))).collect();
@@ -2366,7 +2380,7 @@ impl FromProof<GetProtocolVersionUpgradeVoteStatusRequest> for MasternodeProtoco
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -2404,7 +2418,7 @@ impl FromProof<GetProtocolVersionUpgradeVoteStatusRequest> for MasternodeProtoco
         )
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         if objects.is_empty() {
             return Ok((None, mtd.clone(), proof.clone()));
@@ -2439,7 +2453,7 @@ impl FromProof<GetPathElementsRequest> for Elements {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -2468,7 +2482,7 @@ impl FromProof<GetPathElementsRequest> for Elements {
         )?;
         let elements: Elements = Elements::from_iter(objects);
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         Ok((elements.into_option(), mtd.clone(), proof.clone()))
     }
@@ -2521,7 +2535,7 @@ where
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -2549,14 +2563,14 @@ where
                 document_query_proof_bytes(proof, mtd, platform_version)?,
                 platform_version,
             )
-            .map_proved_budget_error(proof, mtd, provider)?;
+            .map_proved_budget_error(proof, mtd, network, provider)?;
 
         let documents = documents
             .into_iter()
             .map(|d| (d.id(), Some(d)))
             .collect::<Documents>();
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         Ok((documents.into_option(), mtd.clone(), proof.clone()))
     }
@@ -2569,7 +2583,7 @@ impl FromProof<platform::GetIdentitiesContractKeysRequest> for IdentitiesContrac
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -2633,7 +2647,7 @@ impl FromProof<platform::GetIdentitiesContractKeysRequest> for IdentitiesContrac
         )
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         if identities_contract_keys.is_empty() {
             return Ok((None, mtd.clone(), proof.clone()));
@@ -2650,7 +2664,7 @@ impl FromProof<platform::GetContestedResourcesRequest> for ContestedResources {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -2680,7 +2694,7 @@ impl FromProof<platform::GetContestedResourcesRequest> for ContestedResources {
         })
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         let resources: ContestedResources = items.into_iter().map(ContestedResource).collect();
 
@@ -2696,7 +2710,7 @@ impl FromProof<platform::GetContestedResourceVoteStateRequest> for Contenders {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -2729,7 +2743,7 @@ impl FromProof<platform::GetContestedResourceVoteStateRequest> for Contenders {
             })
             .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         let contenders = contested_resource_vote_state
             .contenders
@@ -2754,7 +2768,7 @@ impl FromProof<GetContestedResourceVotersForIdentityRequest> for Voters {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -2786,7 +2800,7 @@ impl FromProof<GetContestedResourceVotersForIdentityRequest> for Voters {
         })
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         if voters.is_empty() {
             return Ok((None, mtd.clone(), proof.clone()));
@@ -2804,7 +2818,7 @@ impl FromProof<platform::GetContestedResourceIdentityVotesRequest> for ResourceV
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -2839,7 +2853,7 @@ impl FromProof<platform::GetContestedResourceIdentityVotesRequest> for ResourceV
                 .map_drive_error(proof, mtd)
             })?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         let response: ResourceVotesByIdentity = voters
             .into_iter()
@@ -2865,7 +2879,7 @@ impl FromProof<platform::GetVotePollsByEndDateRequest> for VotePollsGroupedByTim
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -2893,7 +2907,7 @@ impl FromProof<platform::GetVotePollsByEndDateRequest> for VotePollsGroupedByTim
         })
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         let response = VotePollsGroupedByTimestamp(vote_polls).sorted(drive_query.order_ascending);
 
@@ -2908,7 +2922,7 @@ impl FromProof<platform::GetPrefundedSpecializedBalanceRequest> for PrefundedSpe
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -2938,7 +2952,7 @@ impl FromProof<platform::GetPrefundedSpecializedBalanceRequest> for PrefundedSpe
         )
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         Ok((balance.map(|v| v.into()), mtd.clone(), proof.clone()))
     }
@@ -3053,7 +3067,7 @@ impl FromProof<platform::GetTotalCreditsInPlatformRequest> for TotalCreditsInPla
         .map_drive_error(proof, mtd);
         let (root_hash, credits) = misconfiguration.in_place_of_failure(verified)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         Ok((
             Some(TotalCreditsInPlatform(credits)),
@@ -3069,7 +3083,7 @@ impl FromProof<platform::GetEvonodesProposedEpochBlocksByIdsRequest> for Propose
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -3105,7 +3119,7 @@ impl FromProof<platform::GetEvonodesProposedEpochBlocksByIdsRequest> for Propose
         )
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         Ok((
             Some(ProposerBlockCounts(proposer_block_counts)),
@@ -3122,7 +3136,7 @@ impl FromProof<platform::GetEvonodesProposedEpochBlocksByRangeRequest> for Propo
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -3178,7 +3192,7 @@ impl FromProof<platform::GetEvonodesProposedEpochBlocksByRangeRequest> for Propo
         })
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         Ok((
             Some(ProposerBlockCounts(proposer_block_counts)),
@@ -3229,7 +3243,7 @@ impl FromProof<platform::GetShieldedPoolStateRequest> for ShieldedPoolState {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -3261,7 +3275,7 @@ impl FromProof<platform::GetShieldedPoolStateRequest> for ShieldedPoolState {
         }
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         Ok((
             maybe_balance.map(ShieldedPoolState),
@@ -3278,7 +3292,7 @@ impl FromProof<platform::GetShieldedNotesCountRequest> for ShieldedNotesCount {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -3314,7 +3328,7 @@ impl FromProof<platform::GetShieldedNotesCountRequest> for ShieldedNotesCount {
         }
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         Ok((
             maybe_count.map(ShieldedNotesCount),
@@ -3331,7 +3345,7 @@ impl FromProof<platform::GetShieldedAnchorsRequest> for ShieldedAnchors {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -3361,7 +3375,7 @@ impl FromProof<platform::GetShieldedAnchorsRequest> for ShieldedAnchors {
         }
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         let result = if anchors.is_empty() {
             None
@@ -3380,7 +3394,7 @@ impl FromProof<platform::GetMostRecentShieldedAnchorRequest> for MostRecentShiel
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -3412,7 +3426,7 @@ impl FromProof<platform::GetMostRecentShieldedAnchorRequest> for MostRecentShiel
         }
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         Ok((
             maybe_anchor.map(MostRecentShieldedAnchor),
@@ -3429,7 +3443,7 @@ impl FromProof<platform::GetShieldedEncryptedNotesRequest> for ShieldedEncrypted
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -3480,7 +3494,7 @@ impl FromProof<platform::GetShieldedEncryptedNotesRequest> for ShieldedEncrypted
         }
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         // `total_count` (the on-chain total note count) is extracted from the
         // same proof, so it is available even when this chunk returned no
@@ -3511,7 +3525,7 @@ impl FromProof<platform::GetShieldedNullifiersRequest> for ShieldedNullifierStat
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -3546,7 +3560,7 @@ impl FromProof<platform::GetShieldedNullifiersRequest> for ShieldedNullifierStat
         }
         .map_drive_error(proof, mtd)?;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         let result = if statuses.is_empty() {
             None

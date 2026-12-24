@@ -27,6 +27,7 @@ use crate::documents::document_query::DocumentQuery;
 use dapi_grpc::platform::v0::{GetDocumentsResponse, Proof, ResponseMetadata};
 use dapi_grpc::platform::VersionedGrpcResponse;
 use dash_context_provider::ContextProvider;
+use dpp::dashcore::Network;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::version::PlatformVersion;
@@ -173,6 +174,7 @@ pub(super) fn verify_average_query(
     mut request: DocumentQuery,
     response: GetDocumentsResponse,
     folds_entries: bool,
+    network: Network,
     platform_version: &PlatformVersion,
     provider: &dyn ContextProvider,
 ) -> Result<(Option<Vec<AverageEntry>>, ResponseMetadata, Proof), drive_proof_verifier::Error> {
@@ -248,6 +250,7 @@ pub(super) fn verify_average_query(
                 &request.document_type_name,
                 proof,
                 mtd,
+                network,
                 platform_version,
                 provider,
             )?;
@@ -257,6 +260,7 @@ pub(super) fn verify_average_query(
             &sum_query(index),
             proof,
             mtd,
+            network,
             platform_version,
             provider,
         )?,
@@ -265,6 +269,7 @@ pub(super) fn verify_average_query(
                 &sum_query(index),
                 proof,
                 mtd,
+                network,
                 platform_version,
                 provider,
             )?;
@@ -280,6 +285,7 @@ pub(super) fn verify_average_query(
             mtd,
             limit,
             left_to_right,
+            network,
             platform_version,
             provider,
         )?,
@@ -293,6 +299,7 @@ pub(super) fn verify_average_query(
             mtd,
             limit,
             left_to_right,
+            network,
             platform_version,
             provider,
         )?,

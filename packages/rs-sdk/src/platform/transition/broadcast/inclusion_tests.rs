@@ -23,6 +23,7 @@ use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
 use dapi_grpc::platform::v0::{
     Proof, ResponseMetadata, TenderdashBlockProof, WaitForStateTransitionResultResponse,
 };
+use dpp::dashcore::Network;
 use dpp::identity::PartialIdentity;
 use dpp::prelude::Identifier;
 use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
@@ -33,6 +34,7 @@ use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive_proof_verifier::block_proof::fixtures::{
     block_id_of, owner_answer, sign, state_proofs_around, TestQuorum, TestTransaction, CHAIN_ID,
+    QUORUM_TYPE,
 };
 use drive_proof_verifier::block_proof::BlockProofError;
 use rs_dapi_client::{ExecutionResponse, RequestSettings};
@@ -54,8 +56,9 @@ fn transfer() -> StateTransition {
     ))
 }
 
-fn sdk() -> Sdk {
+fn sdk_of(network: Network) -> Sdk {
     let sdk = SdkBuilder::new_mock()
+        .with_network(network)
         .with_version(PlatformVersion::latest())
         .build()
         .unwrap();
@@ -159,7 +162,15 @@ async fn wait_of_version_answered_with(
     v1: bool,
     wire: WaitForStateTransitionResultResponse,
 ) -> (Result<StateTransitionWaitResult, Error>, bool) {
-    let sdk = sdk();
+    wait_on_network_answered_with(Network::Regtest, v1, wire).await
+}
+
+async fn wait_on_network_answered_with(
+    network: Network,
+    v1: bool,
+    wire: WaitForStateTransitionResultResponse,
+) -> (Result<StateTransitionWaitResult, Error>, bool) {
+    let sdk = sdk_of(network);
     let transition = transfer();
     let submission = TransitionSubmission::for_legacy_wait(&transition).unwrap();
     // One attempt, so that a refused answer ends the wait instead of moving to another node
@@ -219,6 +230,28 @@ async fn wait_of_version_answered_with(
         )
         .await;
     (result, read_state_proofs.load(Ordering::SeqCst))
+}
+
+/// The receipt is verified for the network of the SDK: the test quorum is a local network's.
+#[tokio::test]
+async fn should_refuse_a_receipt_signed_by_another_networks_quorum_type() {
+    let wait = pair_answer(&transfer());
+
+    let (result, read_state_proofs) =
+        wait_on_network_answered_with(Network::Testnet, true, wait.into()).await;
+
+    assert!(!read_state_proofs);
+    let error = result.expect_err("a receipt of another network");
+    assert!(
+        matches!(
+            error,
+            Error::Proof(drive_proof_verifier::Error::UnexpectedQuorumType {
+                quorum_type: QUORUM_TYPE,
+                network: Network::Testnet,
+            })
+        ),
+        "{error:?}"
+    );
 }
 
 /// The balances a transfer's proof reads.

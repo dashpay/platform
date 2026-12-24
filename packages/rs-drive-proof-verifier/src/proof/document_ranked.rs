@@ -332,6 +332,7 @@ pub fn verify_ranked_top_k_proof(
     query: &DriveDocumentRankedQuery,
     proof: &Proof,
     mtd: &ResponseMetadata,
+    network: Network,
     platform_version: &PlatformVersion,
     provider: &dyn ContextProvider,
 ) -> Result<(RootHash, RankedPage), Error> {
@@ -340,9 +341,9 @@ pub fn verify_ranked_top_k_proof(
             document_query_proof_bytes(proof, mtd, platform_version)?,
             platform_version,
         )
-        .map_proved_sum_error(proof, mtd, provider)?;
+        .map_proved_sum_error(proof, mtd, network, provider)?;
 
-    verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+    verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
     Ok((root_hash, page))
 }

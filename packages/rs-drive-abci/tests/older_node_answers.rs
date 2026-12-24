@@ -402,7 +402,7 @@ fn should_refuse_an_older_node_answer_to_a_composite_query() {
         let documents = <Documents as FromProof<DocumentQuery>>::maybe_from_proof(
             page,
             answer.clone(),
-            Network::Testnet,
+            Network::Regtest,
             v13(),
             &Provider,
         )
@@ -413,7 +413,7 @@ fn should_refuse_an_older_node_answer_to_a_composite_query() {
             let verified = <CompositeDocuments as FromProof<DocumentQuery>>::maybe_from_proof(
                 query.clone(),
                 answer.clone(),
-                Network::Testnet,
+                Network::Regtest,
                 rules,
                 &Provider,
             );
@@ -489,7 +489,7 @@ fn should_refuse_an_older_node_answer_to_a_chained_query() {
         let likes = <Documents as FromProof<DocumentQuery>>::maybe_from_proof(
             inner.clone(),
             answer.clone(),
-            Network::Testnet,
+            Network::Regtest,
             v13(),
             &Provider,
         )
@@ -500,7 +500,7 @@ fn should_refuse_an_older_node_answer_to_a_chained_query() {
             let verified = <ChainedDocuments as FromProof<ChainedDocumentQuery>>::maybe_from_proof(
                 query.clone(),
                 answer.clone(),
-                Network::Testnet,
+                Network::Regtest,
                 rules,
                 &Provider,
             );
@@ -567,7 +567,7 @@ fn should_refuse_an_older_node_answer_to_a_token_pool_request() {
             <$object as FromProof<$request>>::maybe_from_proof(
                 request(None),
                 answer.clone(),
-                Network::Testnet,
+                Network::Regtest,
                 v13(),
                 &Provider,
             )
@@ -576,7 +576,7 @@ fn should_refuse_an_older_node_answer_to_a_token_pool_request() {
                 let verified = <$object as FromProof<$request>>::maybe_from_proof(
                     request(token_id.clone()),
                     answer.clone(),
-                    Network::Testnet,
+                    Network::Regtest,
                     rules,
                     &Provider,
                 );

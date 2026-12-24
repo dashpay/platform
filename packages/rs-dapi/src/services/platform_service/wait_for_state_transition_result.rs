@@ -1425,6 +1425,7 @@ mod tests {
         use dapi_grpc::tonic::codegen::http::{HeaderMap, HeaderValue, Response as HttpResponse};
         use dapi_grpc::tonic::transport::Server;
         use dapi_grpc::tonic::{Code, Request, Response, Status};
+        use dpp::dashcore::Network;
         use dpp::platform_value::platform_value;
         use dpp::serialization::PlatformSerializable;
         use dpp::state_transition::StateTransition;
@@ -3611,7 +3612,7 @@ mod tests {
             tx: &[u8],
             response: &WaitForStateTransitionResultResponse,
         ) -> VerifiedTransactionReceipt {
-            verify_wait_inclusion(tx, response, &TestQuorum::new())
+            verify_wait_inclusion(tx, response, Network::Regtest, &TestQuorum::new())
                 .expect("a client accepts the answer")
                 .expect("the answer proves the transition's inclusion")
         }
@@ -3781,7 +3782,7 @@ mod tests {
                     assert_eq!(has_receipt, receipt);
                     // What is left is an answer a client accepts
                     assert_eq!(
-                        verify_wait_inclusion(&tx, &response, &TestQuorum::new())
+                        verify_wait_inclusion(&tx, &response, Network::Regtest, &TestQuorum::new())
                             .unwrap()
                             .is_some(),
                         receipt
@@ -3867,10 +3868,14 @@ mod tests {
                         assert_eq!(error.item_index, Some(1));
                         assert!(fixture.calls().is_empty());
                     }
-                    let verified =
-                        verify_wait_transaction_receipt(&tx, &response, &TestQuorum::new())
-                            .unwrap()
-                            .unwrap();
+                    let verified = verify_wait_transaction_receipt(
+                        &tx,
+                        &response,
+                        Network::Regtest,
+                        &TestQuorum::new(),
+                    )
+                    .unwrap()
+                    .unwrap();
                     assert_eq!(verified.height, EXECUTED_HEIGHT);
                     assert_eq!(verified.code, code);
                     assert_eq!(verified.gas_used, 456);
@@ -3901,9 +3906,14 @@ mod tests {
                 .await
                 .unwrap()
                 .into_inner();
-            let verified = verify_wait_transaction_receipt(&tx, &response, &TestQuorum::new())
-                .unwrap()
-                .expect("the second occurrence has a matching signed result");
+            let verified = verify_wait_transaction_receipt(
+                &tx,
+                &response,
+                Network::Regtest,
+                &TestQuorum::new(),
+            )
+            .unwrap()
+            .expect("the second occurrence has a matching signed result");
             assert_eq!(verified.code, code);
             assert_eq!(verified.gas_used, 456);
         }
@@ -3977,14 +3987,27 @@ mod tests {
                 .into_inner();
             assert!(fixture.calls().is_empty());
             assert_eq!(
-                verify_wait_transaction_receipt(&tx, &response, &TestQuorum::new())
-                    .unwrap()
-                    .unwrap()
-                    .code,
+                verify_wait_transaction_receipt(
+                    &tx,
+                    &response,
+                    Network::Regtest,
+                    &TestQuorum::new()
+                )
+                .unwrap()
+                .unwrap()
+                .code,
                 0
             );
             tx[2] ^= 1;
-            assert!(verify_wait_transaction_receipt(&tx, &response, &TestQuorum::new()).is_err());
+            assert!(
+                verify_wait_transaction_receipt(
+                    &tx,
+                    &response,
+                    Network::Regtest,
+                    &TestQuorum::new()
+                )
+                .is_err()
+            );
         }
 
         #[tokio::test]

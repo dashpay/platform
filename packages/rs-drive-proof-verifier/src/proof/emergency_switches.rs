@@ -25,7 +25,7 @@ impl FromProof<GetEmergencySwitchesRequest> for EmergencySwitchStatuses {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -51,7 +51,7 @@ impl FromProof<GetEmergencySwitchesRequest> for EmergencySwitchStatuses {
             )
             .map_drive_error(&proof, &metadata)?;
 
-        verify_tenderdash_proof(&proof, &metadata, &root_hash, provider)?;
+        verify_tenderdash_proof(&proof, &metadata, &root_hash, network, provider)?;
 
         // Always an answer: no stored status at all is the proved state of a network on
         // which nobody has voted on any switch.
@@ -119,7 +119,7 @@ impl FromProof<GetEmergencySwitchFlipsRequest> for EmergencySwitchFlips {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -143,7 +143,7 @@ impl FromProof<GetEmergencySwitchFlipsRequest> for EmergencySwitchFlips {
             )
             .map_drive_error(&proof, &metadata)?;
 
-        verify_tenderdash_proof(&proof, &metadata, &root_hash, provider)?;
+        verify_tenderdash_proof(&proof, &metadata, &root_hash, network, provider)?;
 
         // Always an answer: no flip is the proved state of a switch nobody has voted on.
         Ok((Some(EmergencySwitchFlips(flips)), metadata, proof))

@@ -321,7 +321,7 @@ fn should_verify_recorded_two_proof_nonunique_responses() {
             <Identity as FromProof<IdentityRequest>>::maybe_from_proof_with_metadata(
                 request,
                 response,
-                dpp::dashcore::Network::Testnet,
+                dpp::dashcore::Network::Regtest,
                 dpp::version::PlatformVersion::latest(),
                 &provider,
             )

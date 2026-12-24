@@ -22,7 +22,7 @@ where
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -53,7 +53,7 @@ where
 
         let count = documents.len() as u64;
 
-        verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
         Ok((Some(DocumentCount(count)), mtd.clone(), proof.clone()))
     }
@@ -85,6 +85,7 @@ pub fn verify_aggregate_count_proof(
     query: &DriveDocumentCountQuery,
     proof: &Proof,
     mtd: &ResponseMetadata,
+    network: Network,
     platform_version: &PlatformVersion,
     provider: &dyn ContextProvider,
 ) -> Result<u64, Error> {
@@ -95,7 +96,7 @@ pub fn verify_aggregate_count_proof(
         )
         .map_drive_error(proof, mtd)?;
 
-    verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+    verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
     Ok(count)
 }
@@ -127,12 +128,14 @@ pub fn verify_aggregate_count_proof(
 /// `platform_version` must be the protocol version `mtd` names, or the latest known
 /// version when `mtd` names a newer one; otherwise the answer is refused with
 /// [`Error::ProofProtocolVersionMismatch`].
+#[allow(clippy::too_many_arguments)]
 pub fn verify_distinct_count_proof(
     query: &DriveDocumentCountQuery,
     proof: &Proof,
     mtd: &ResponseMetadata,
     limit: u16,
     left_to_right: bool,
+    network: Network,
     platform_version: &PlatformVersion,
     provider: &dyn ContextProvider,
 ) -> Result<Vec<SplitCountEntry>, Error> {
@@ -145,7 +148,7 @@ pub fn verify_distinct_count_proof(
         )
         .map_drive_error(proof, mtd)?;
 
-    verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+    verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
     Ok(entries)
 }
@@ -202,6 +205,7 @@ pub fn verify_point_lookup_count_proof(
     query: &DriveDocumentCountQuery,
     proof: &Proof,
     mtd: &ResponseMetadata,
+    network: Network,
     platform_version: &PlatformVersion,
     provider: &dyn ContextProvider,
 ) -> Result<Vec<SplitCountEntry>, Error> {
@@ -212,7 +216,7 @@ pub fn verify_point_lookup_count_proof(
         )
         .map_drive_error(proof, mtd)?;
 
-    verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+    verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
     Ok(entries)
 }
@@ -236,6 +240,7 @@ pub fn verify_primary_key_count_tree_proof(
     document_type_name: &str,
     proof: &Proof,
     mtd: &ResponseMetadata,
+    network: Network,
     platform_version: &PlatformVersion,
     provider: &dyn ContextProvider,
 ) -> Result<u64, Error> {
@@ -247,7 +252,7 @@ pub fn verify_primary_key_count_tree_proof(
     )
     .map_drive_error(proof, mtd)?;
 
-    verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+    verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
     Ok(count)
 }
@@ -296,12 +301,14 @@ pub fn verify_primary_key_count_tree_proof(
 /// `platform_version` must be the protocol version `mtd` names, or the latest known
 /// version when `mtd` names a newer one; otherwise the answer is refused with
 /// [`Error::ProofProtocolVersionMismatch`].
+#[allow(clippy::too_many_arguments)]
 pub fn verify_carrier_aggregate_count_proof(
     query: &DriveDocumentCountQuery,
     proof: &Proof,
     mtd: &ResponseMetadata,
     limit: Option<u16>,
     left_to_right: bool,
+    network: Network,
     platform_version: &PlatformVersion,
     provider: &dyn ContextProvider,
 ) -> Result<Vec<SplitCountEntry>, Error> {
@@ -314,7 +321,7 @@ pub fn verify_carrier_aggregate_count_proof(
         )
         .map_drive_error(proof, mtd)?;
 
-    verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+    verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
     // Map drive's `Vec<(Vec<u8>, u64)>` carrier shape onto the
     // SDK's `Vec<SplitCountEntry>` so the call sites can stay

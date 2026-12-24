@@ -130,7 +130,7 @@ impl FromProof<DocumentQuery> for DocumentHavingEntries {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), drive_proof_verifier::Error>
@@ -142,7 +142,7 @@ impl FromProof<DocumentQuery> for DocumentHavingEntries {
         // Same single-pass design as the ranked impl: the grammar check
         // is the first step of resolution, inside the helper.
         let (entries, mtd, proof) =
-            verify_having_query(request, response, platform_version, provider)?;
+            verify_having_query(request, response, network, platform_version, provider)?;
         Ok((
             entries.map(DocumentHavingEntries::from_verified),
             mtd,

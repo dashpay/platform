@@ -26,6 +26,7 @@ use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
     StateBeforeBlock, Version,
 };
 use dapi_grpc::platform::v0::{Proof, ResponseMetadata, WaitForStateTransitionResultResponse};
+use dpp::dashcore::Network;
 
 /// Facts covered by the quorum signature and both transaction paths. Error details
 /// and the index of a refused item are node hints and are deliberately excluded.
@@ -111,6 +112,7 @@ fn wait_parts(response: &WaitForStateTransitionResultResponse) -> Option<WaitPar
 pub fn verify_wait_transaction_receipt(
     tx_bytes: &[u8],
     response: &WaitForStateTransitionResultResponse,
+    network: Network,
     provider: &dyn ContextProvider,
 ) -> Result<Option<VerifiedTransactionReceipt>, Error> {
     let Some(wait) = wait_parts(response) else {
@@ -122,7 +124,7 @@ pub fn verify_wait_transaction_receipt(
     let (Some(block), Some(paths)) = (&receipt.block_proof, &receipt.transaction_proof) else {
         return Err(BlockProofError::IncompleteReceipt.into());
     };
-    let header = verify_block_proof(block, provider)?;
+    let header = verify_block_proof(block, network, provider)?;
     let code = receipt.code;
     verify_transaction_proof(
         header,
@@ -196,9 +198,10 @@ pub fn verify_wait_transaction_receipt(
 pub fn verify_wait_inclusion(
     tx_bytes: &[u8],
     response: &WaitForStateTransitionResultResponse,
+    network: Network,
     provider: &dyn ContextProvider,
 ) -> Result<Option<VerifiedTransactionReceipt>, Error> {
-    let receipt = verify_wait_transaction_receipt(tx_bytes, response, provider)?;
+    let receipt = verify_wait_transaction_receipt(tx_bytes, response, network, provider)?;
     let carries_state_before_block =
         wait_parts(response).is_some_and(|wait| wait.state_before_block.is_some());
     if receipt.is_none() && carries_state_before_block {
@@ -259,7 +262,7 @@ mod tests {
     }
 
     fn verify(tx: &[u8], wait: Wait) -> Result<Option<VerifiedTransactionReceipt>, Error> {
-        verify_wait_transaction_receipt(tx, &wait.into(), &TestQuorum::new())
+        verify_wait_transaction_receipt(tx, &wait.into(), Network::Regtest, &TestQuorum::new())
     }
 
     #[test]
@@ -328,7 +331,12 @@ mod tests {
             ));
         }
         assert!(matches!(
-            verify_wait_transaction_receipt(tx, &wait.into(), &TestQuorum::with_another_key()),
+            verify_wait_transaction_receipt(
+                tx,
+                &wait.into(),
+                Network::Regtest,
+                &TestQuorum::with_another_key()
+            ),
             Err(Error::InvalidSignature { .. })
         ));
     }
@@ -579,7 +587,7 @@ mod tests {
     fn should_refuse_a_pair_that_comes_without_its_receipt() {
         let tx = b"submitted";
         let inclusion = |wait: WaitForStateTransitionResultResponse| {
-            verify_wait_inclusion(tx, &wait, &TestQuorum::new())
+            verify_wait_inclusion(tx, &wait, Network::Regtest, &TestQuorum::new())
         };
 
         assert!(inclusion(pair_answer(tx).into()).unwrap().is_some());
@@ -606,7 +614,7 @@ mod tests {
     }
 
     fn verify_v0(tx: &[u8], wait: WaitV0) -> Result<Option<VerifiedTransactionReceipt>, Error> {
-        verify_wait_transaction_receipt(tx, &wait.into(), &TestQuorum::new())
+        verify_wait_transaction_receipt(tx, &wait.into(), Network::Regtest, &TestQuorum::new())
     }
 
     /// The same answer as a version 0 wait gives it.

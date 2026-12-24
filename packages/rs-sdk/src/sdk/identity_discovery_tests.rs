@@ -172,7 +172,7 @@ const PAGES: [Page; 3] = [
 #[tokio::test]
 async fn should_fetch_nonunique_identities_with_v0_until_protocol_14_is_verified() {
     for pinned in [false, true] {
-        let sdk = sdk(pinned, false, Network::Testnet);
+        let sdk = sdk(pinned, false, Network::Regtest);
         let clone = sdk.clone();
         for (page, (after, expected)) in PAGES.into_iter().enumerate() {
             let lookup = if page == 0 || pinned { 0 } else { 1 };
@@ -199,7 +199,7 @@ async fn should_fetch_nonunique_identities_with_v0_until_protocol_14_is_verified
 async fn should_keep_v0_on_a_network_below_protocol_14_whatever_the_seed() {
     for network in [12, 13] {
         for (seed, pinned) in [(14, false), (14, true), (13, false)] {
-            let sdk = sdk_from(seed, pinned, false, Network::Testnet);
+            let sdk = sdk_from(seed, pinned, false, Network::Regtest);
             for (page, (after, expected)) in PAGES.into_iter().enumerate() {
                 register(&sdk, 0, response(network, 0, page), after).await;
                 let context = format!("network {network}, seed {seed}, page {page}");
@@ -219,7 +219,7 @@ async fn should_keep_v0_on_a_network_below_protocol_14_whatever_the_seed() {
 async fn should_not_learn_nonunique_version_from_stale_or_tampered_response() {
     for lookup in [0, 1] {
         for stale in [true, false] {
-            let sdk = sdk(false, stale, Network::Testnet);
+            let sdk = sdk(false, stale, Network::Regtest);
             let mut response = response(14, lookup, 0);
             if !stale {
                 signed_proof(&mut response).signature[0] ^= 1;
@@ -274,10 +274,10 @@ fn signed_proof(response: &mut GetIdentityByNonUniquePublicKeyHashResponse) -> &
 }
 #[tokio::test]
 async fn should_keep_nonunique_protocol_learning_monotonic_and_network_local() {
-    let mainnet = sdk(false, false, Network::Mainnet);
+    let regtest = sdk(false, false, Network::Regtest);
     let testnet = sdk(false, false, Network::Testnet);
     let verify = |version, lookup| {
-        mainnet.verify_fetching_quorum_key::<IdentityRequest, Identity>(
+        regtest.verify_fetching_quorum_key::<IdentityRequest, Identity>(
             request(lookup, None),
             IdentityResponse::GetIdentityByNonUniquePublicKeyHash(response(version, lookup, 0)),
             &Provider,
@@ -286,11 +286,11 @@ async fn should_keep_nonunique_protocol_learning_monotonic_and_network_local() {
     };
     // Newer first: a later, older answer must still verify but never lower either version.
     verify(14, 1).await.unwrap();
-    assert_eq!(mainnet.protocol_version_number(), 14);
-    assert_eq!(verified_version(&mainnet), 14);
+    assert_eq!(regtest.protocol_version_number(), 14);
+    assert_eq!(verified_version(&regtest), 14);
     verify(12, 0).await.unwrap();
-    assert_eq!(mainnet.protocol_version_number(), 14);
-    assert_eq!(verified_version(&mainnet), 14);
+    assert_eq!(regtest.protocol_version_number(), 14);
+    assert_eq!(verified_version(&regtest), 14);
     assert_eq!(testnet.protocol_version_number(), 12);
     assert_eq!(verified_version(&testnet), 0);
 }
@@ -299,7 +299,7 @@ async fn should_keep_nonunique_protocol_learning_monotonic_and_network_local() {
 #[tokio::test]
 async fn should_refuse_a_nonunique_answer_of_the_other_request_version() {
     for (asked, answered) in [(0, 1), (1, 0)] {
-        let sdk = sdk(false, false, Network::Testnet);
+        let sdk = sdk(false, false, Network::Regtest);
         let result = sdk
             .verify_fetching_quorum_key::<IdentityRequest, Identity>(
                 request(asked, None),
@@ -326,7 +326,7 @@ async fn should_refuse_a_nonunique_answer_of_the_other_request_version() {
 #[tokio::test]
 async fn should_read_nonunique_answers_signed_by_an_unknown_newer_version() {
     for lookup in [0, 1] {
-        let sdk = sdk(false, false, Network::Testnet);
+        let sdk = sdk(false, false, Network::Regtest);
         let (found, metadata, _) = sdk
             .verify_fetching_quorum_key::<IdentityRequest, Identity>(
                 request(lookup, None),
@@ -378,7 +378,7 @@ async fn should_answer_nonunique_expectations_registered_up_front() {
 #[test]
 fn should_send_nonunique_v1_after_another_query_verified_protocol_14() {
     use crate::platform::Query;
-    let sdk = sdk(false, false, Network::Testnet);
+    let sdk = sdk(false, false, Network::Regtest);
     let encoded = |sdk: &Sdk| {
         let IdentityRequest::GetIdentityByNonUniquePublicKeyHash(request) =
             NonUniquePublicKeyHashQuery {

@@ -35,7 +35,7 @@ impl FromProof<GetTokenPerpetualDistributionLastClaimRequest> for RewardDistribu
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -104,7 +104,9 @@ impl FromProof<GetTokenPerpetualDistributionLastClaimRequest> for RewardDistribu
                                 platform_version,
                             )?;
 
-                        verify_tenderdash_proof(&proof_msg, &metadata, &root_hash, provider)?;
+                        verify_tenderdash_proof(
+                            &proof_msg, &metadata, &root_hash, network, provider,
+                        )?;
 
                         // May be None if identity has not yet claimed
                         Ok((moment_opt, metadata, proof_msg))

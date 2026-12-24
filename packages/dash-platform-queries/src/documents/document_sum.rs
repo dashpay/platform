@@ -73,7 +73,7 @@ impl FromProof<DocumentQuery> for DocumentSum {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), drive_proof_verifier::Error>
@@ -84,7 +84,7 @@ impl FromProof<DocumentQuery> for DocumentSum {
         assert_select_is_sum(&request)?;
         let response: Self::Response = response.into();
         let (entries, mtd, proof) =
-            verify_sum_query(request, response, true, platform_version, provider)?;
+            verify_sum_query(request, response, true, network, platform_version, provider)?;
         // Fold per-branch sums into a single `i128` using
         // `checked_add` (via `fold_sum_entries`). A multi-entry
         // fold (carrier-aggregate across many In branches, or

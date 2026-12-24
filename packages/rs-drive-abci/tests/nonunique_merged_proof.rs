@@ -977,7 +977,7 @@ mod signed {
         verifier: &PlatformVersion,
     ) -> Verified {
         <Identity as FromProof<GetIdentityByNonUniquePublicKeyHashRequest>>::maybe_from_proof_with_metadata(
-            request(envelope, hash, after, true), response, Network::Testnet, verifier, &provider(),
+            request(envelope, hash, after, true), response, Network::Regtest, verifier, &provider(),
         ).map_err(Box::new)
     }
 

@@ -432,7 +432,7 @@ impl FromProof<DocumentQuery> for CompositeDocuments {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), drive_proof_verifier::Error>
@@ -463,6 +463,7 @@ impl FromProof<DocumentQuery> for CompositeDocuments {
             &query,
             proof,
             mtd,
+            network,
             platform_version,
             provider,
         )?;

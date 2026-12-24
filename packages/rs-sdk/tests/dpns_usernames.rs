@@ -3,7 +3,7 @@
 //! These tests are `#[ignore]` by default — they require a live Platform endpoint
 //! (testnet, devnet, or SSH tunnel) plus a reachable Dash Core RPC, all configured
 //! through `packages/rs-sdk/tests/.env` (`DASH_SDK_PLATFORM_HOST/PORT/SSL`,
-//! `DASH_SDK_CORE_HOST/PORT/USER/PASSWORD`). They use the shared [`Config`] harness
+//! `DASH_SDK_NETWORK`, `DASH_SDK_CORE_HOST/PORT/USER/PASSWORD`). They use the shared [`Config`] harness
 //! exactly like the rest of `tests/fetch/*`, so quorum info comes from the local
 //! Core RPC instead of a hardcoded HTTP context endpoint.
 //!

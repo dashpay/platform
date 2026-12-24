@@ -317,7 +317,7 @@ fn verify(
     StateTransitionProofOutcome::maybe_from_proof(
         request,
         response,
-        Network::Testnet,
+        Network::Regtest,
         PlatformVersion::latest(),
         provider,
     )
@@ -330,7 +330,7 @@ fn should_verify_signed_older_document_outcome_with_current_verifier_security() 
         StateTransitionProofOutcome::maybe_from_proof(
             request.clone(),
             response.clone(),
-            Network::Testnet,
+            Network::Regtest,
             PlatformVersion::get(version).unwrap(),
             &provider,
         )
@@ -354,7 +354,7 @@ fn should_verify_history_document_outcomes_using_the_signed_producers_layout() {
         let same_version = StateTransitionProofOutcome::maybe_from_proof(
             request.clone(),
             response.clone(),
-            Network::Testnet,
+            Network::Regtest,
             PlatformVersion::get(producer).unwrap(),
             &provider,
         )
@@ -366,7 +366,7 @@ fn should_verify_history_document_outcomes_using_the_signed_producers_layout() {
         match StateTransitionProofOutcome::maybe_from_proof(
             request,
             response,
-            Network::Testnet,
+            Network::Regtest,
             PlatformVersion::get(verifier).unwrap(),
             &provider,
         ) {
@@ -393,7 +393,7 @@ fn should_verify_history_moderation_outcomes_using_the_signed_producers_layout()
         let same_version = StateTransitionProofOutcome::maybe_from_proof(
             request.clone(),
             response.clone(),
-            Network::Testnet,
+            Network::Regtest,
             PlatformVersion::get(producer).unwrap(),
             &provider,
         )
@@ -405,7 +405,7 @@ fn should_verify_history_moderation_outcomes_using_the_signed_producers_layout()
         match StateTransitionProofOutcome::maybe_from_proof(
             request.clone(),
             response.clone(),
-            Network::Testnet,
+            Network::Regtest,
             PlatformVersion::get(verifier).unwrap(),
             &provider,
         ) {
@@ -420,7 +420,7 @@ fn should_verify_history_moderation_outcomes_using_the_signed_producers_layout()
         let error = StateTransitionProofOutcome::maybe_from_proof(
             request,
             response,
-            Network::Testnet,
+            Network::Regtest,
             &verifier,
             &provider,
         )
@@ -502,7 +502,7 @@ fn should_check_document_outcomes_with_the_verifier_tables_not_the_producers() {
     let error = StateTransitionProofOutcome::maybe_from_proof(
         request,
         response,
-        Network::Testnet,
+        Network::Regtest,
         &verifier,
         &provider,
     )
@@ -530,7 +530,7 @@ fn should_preserve_document_outcome_verifier_security_floor() {
     let error = StateTransitionProofOutcome::maybe_from_proof(
         request.clone(),
         response.clone(),
-        Network::Testnet,
+        Network::Regtest,
         &verifier,
         &provider,
     )

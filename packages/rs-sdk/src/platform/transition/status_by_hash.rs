@@ -302,6 +302,7 @@ mod mock_tests {
         StateTransitionBroadcastError as StateTransitionBroadcastErrorProto,
     };
     use dapi_grpc::tonic::{Code, Status as GrpcStatus};
+    use dpp::dashcore::Network;
     use dpp::serialization::PlatformSerializable;
     use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
     use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
@@ -364,6 +365,7 @@ mod mock_tests {
         blocks: Result<GetBlocksResponse, GrpcStatus>,
     ) -> Sdk {
         let sdk = SdkBuilder::new_mock()
+            .with_network(Network::Regtest)
             .with_version(PlatformVersion::latest())
             .build()
             .expect("build a mock SDK");

@@ -4196,9 +4196,15 @@ mod having_trust_boundary {
         };
 
         let query = client_side_query(&contract);
-        let (verified_root, entries) =
-            verify_having_range_proof(&query, &proof, &mtd, platform_version(), &provider)
-                .expect("a correctly signed root must verify");
+        let (verified_root, entries) = verify_having_range_proof(
+            &query,
+            &proof,
+            &mtd,
+            Network::Testnet,
+            platform_version(),
+            &provider,
+        )
+        .expect("a correctly signed root must verify");
 
         assert_eq!(verified_root, root_hash);
         assert_eq!(
@@ -4233,8 +4239,15 @@ mod having_trust_boundary {
         };
 
         let query = client_side_query(&contract);
-        let error = verify_having_range_proof(&query, &proof, &mtd, platform_version(), &provider)
-            .expect_err("a commit over a different app hash must be rejected");
+        let error = verify_having_range_proof(
+            &query,
+            &proof,
+            &mtd,
+            Network::Testnet,
+            platform_version(),
+            &provider,
+        )
+        .expect_err("a commit over a different app hash must be rejected");
         assert!(
             matches!(error, ProofVerifierError::InvalidSignature { .. }),
             "the rejection must be the signature binding, got: {error:?}"
@@ -4261,9 +4274,15 @@ mod having_trust_boundary {
         tampered.height += 1;
 
         let query = client_side_query(&contract);
-        let error =
-            verify_having_range_proof(&query, &proof, &tampered, platform_version(), &provider)
-                .expect_err("tampered metadata must be rejected");
+        let error = verify_having_range_proof(
+            &query,
+            &proof,
+            &tampered,
+            Network::Testnet,
+            platform_version(),
+            &provider,
+        )
+        .expect_err("tampered metadata must be rejected");
         assert!(
             matches!(error, ProofVerifierError::InvalidSignature { .. }),
             "the rejection must be the signature binding, got: {error:?}"
@@ -4291,8 +4310,15 @@ mod having_trust_boundary {
         };
 
         let query = client_side_query(&contract);
-        let error = verify_having_range_proof(&query, &proof, &mtd, platform_version(), &provider)
-            .expect_err("a commit signed outside the expected quorum must be rejected");
+        let error = verify_having_range_proof(
+            &query,
+            &proof,
+            &mtd,
+            Network::Testnet,
+            platform_version(),
+            &provider,
+        )
+        .expect_err("a commit signed outside the expected quorum must be rejected");
         assert!(
             matches!(error, ProofVerifierError::InvalidSignature { .. }),
             "the rejection must be the signature binding, got: {error:?}"
@@ -4755,8 +4781,15 @@ mod time_range_proof_verification {
         );
         assert_eq!(bucket_start, NEWEST_BUCKET_START_MS);
 
-        let entries = verify_point_lookup_count_proof(&query, &proof, &mtd, version, &provider)
-            .expect("a correctly signed count over the resolved bucket must verify");
+        let entries = verify_point_lookup_count_proof(
+            &query,
+            &proof,
+            &mtd,
+            Network::Testnet,
+            version,
+            &provider,
+        )
+        .expect("a correctly signed count over the resolved bucket must verify");
 
         assert_eq!(
             total_of(&entries),
@@ -4809,9 +4842,15 @@ mod time_range_proof_verification {
              otherwise this test proves nothing about where the bucket comes from"
         );
 
-        let error =
-            verify_point_lookup_count_proof(&tampered_query, &proof, &tampered, version, &provider)
-                .expect_err("an altered signed time must not yield a verified count");
+        let error = verify_point_lookup_count_proof(
+            &tampered_query,
+            &proof,
+            &tampered,
+            Network::Testnet,
+            version,
+            &provider,
+        )
+        .expect_err("an altered signed time must not yield a verified count");
         assert!(
             matches!(
                 error,

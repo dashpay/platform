@@ -22,7 +22,7 @@ impl FromProof<GetDataContractsLatestVersionsRequest> for DataContractsLatestVer
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -90,7 +90,7 @@ impl FromProof<GetDataContractsLatestVersionsRequest> for DataContractsLatestVer
             )
             .map_drive_error(proof, mtd)?;
 
-            verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+            verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
             versions
                 .into_iter()
@@ -112,7 +112,7 @@ impl FromProof<GetDataContractsLatestVersionsRequest> for DataContractsLatestVer
             )
             .map_drive_error(proof, mtd)?;
 
-            verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+            verify_tenderdash_proof(proof, mtd, &root_hash, network, provider)?;
 
             // The root is the signed one: each contract is built from bytes a node stored,
             // also where it is built only for its version

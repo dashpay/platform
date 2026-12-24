@@ -418,7 +418,7 @@ fn fixture_of(answer: Answer, failure: Failure, mutate: impl FnOnce(&mut Proof))
             .expect("fixture contract");
     let mut inner = SdkBuilder::new_mock()
         .with_version(pv)
-        .with_network(Network::Testnet)
+        .with_network(Network::Regtest)
         .with_context_provider(Provider {
             contract: Arc::new(contract),
             quorum_key: vectors

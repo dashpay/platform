@@ -24,7 +24,7 @@ impl FromProof<GetYesNoVotePollStateRequest> for YesNoVotePollState {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -51,7 +51,7 @@ impl FromProof<GetYesNoVotePollStateRequest> for YesNoVotePollState {
             )
             .map_drive_error(&proof, &metadata)?;
 
-        verify_tenderdash_proof(&proof, &metadata, &root_hash, provider)?;
+        verify_tenderdash_proof(&proof, &metadata, &root_hash, network, provider)?;
 
         // A poll opens with its stored info, so one without it was never opened under this id
         // and has no votes either.
@@ -67,7 +67,7 @@ impl FromProof<GetMasternodeYesNoVoteRequest> for MasternodeYesNoVote {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -98,7 +98,7 @@ impl FromProof<GetMasternodeYesNoVoteRequest> for MasternodeYesNoVote {
             )
             .map_drive_error(&proof, &metadata)?;
 
-        verify_tenderdash_proof(&proof, &metadata, &root_hash, provider)?;
+        verify_tenderdash_proof(&proof, &metadata, &root_hash, network, provider)?;
 
         // `None` when the masternode has not voted on the poll, or the poll finished and its
         // votes were removed.

@@ -36,7 +36,7 @@ impl FromProof<GetContractGroupInfoRequest> for ContractGroupInfo {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -63,7 +63,7 @@ impl FromProof<GetContractGroupInfoRequest> for ContractGroupInfo {
         )
         .map_drive_error(&proof, &metadata)?;
 
-        verify_tenderdash_proof(&proof, &metadata, &root_hash, provider)?;
+        verify_tenderdash_proof(&proof, &metadata, &root_hash, network, provider)?;
 
         Ok((info, metadata, proof))
     }
@@ -76,7 +76,7 @@ impl FromProof<GetContractGroupMembersRequest> for ContractGroupMembersPage {
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -107,7 +107,7 @@ impl FromProof<GetContractGroupMembersRequest> for ContractGroupMembersPage {
         )
         .map_drive_error(&proof, &metadata)?;
 
-        verify_tenderdash_proof(&proof, &metadata, &root_hash, provider)?;
+        verify_tenderdash_proof(&proof, &metadata, &root_hash, network, provider)?;
 
         // An absent group and a group with no members of that kind both prove as an empty
         // page, so the page itself is always the answer.
@@ -122,7 +122,7 @@ impl FromProof<GetContractGroupsForContractRequest> for ContractGroupMemberships
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
         response: O,
-        _network: Network,
+        network: Network,
         platform_version: &PlatformVersion,
         provider: &'a dyn ContextProvider,
     ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error>
@@ -149,7 +149,7 @@ impl FromProof<GetContractGroupsForContractRequest> for ContractGroupMemberships
         )
         .map_drive_error(&proof, &metadata)?;
 
-        verify_tenderdash_proof(&proof, &metadata, &root_hash, provider)?;
+        verify_tenderdash_proof(&proof, &metadata, &root_hash, network, provider)?;
 
         // A contract in no group proves as empty memberships, so they are always the answer.
         Ok((Some(memberships), metadata, proof))

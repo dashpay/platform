@@ -46,10 +46,16 @@ CORE_PASSWORD=$(ssh "$REMOTE" ${SSH_ARGS} dashmate config get "core.rpc.users.${
 DAPI_PORT=$(ssh "$REMOTE" ${SSH_ARGS} dashmate config get platform.gateway.listeners.dapiAndDrive.port)
 DAPI_SSL_ENABLED=$(ssh "$REMOTE" ${SSH_ARGS} dashmate config get platform.gateway.ssl.enabled)
 
+NETWORK=$(ssh "$REMOTE" ${SSH_ARGS} dashmate config get network)
+# dashmate calls regtest "local"
+if [ "$NETWORK" = "local" ]; then
+    NETWORK=regtest
+fi
+
 echo " done."
 
 # Double check that the variables are set
-if [ -z "$CORE_PORT" ] || [ -z "$CORE_PASSWORD" ] || [ -z "$DAPI_PORT" ] || [ -z "$DAPI_SSL_ENABLED" ]; then
+if [ -z "$CORE_PORT" ] || [ -z "$CORE_PASSWORD" ] || [ -z "$DAPI_PORT" ] || [ -z "$DAPI_SSL_ENABLED" ] || [ -z "$NETWORK" ]; then
     echo "Failed to read configuration from the remote node."
     exit 1
 fi
@@ -63,6 +69,7 @@ cat >"${ENV_FILE}" <<EOF
 DASH_SDK_PLATFORM_HOST="${REMOTE_NODE}"
 DASH_SDK_PLATFORM_PORT=${DAPI_PORT}
 DASH_SDK_PLATFORM_SSL=${DAPI_SSL_ENABLED}
+DASH_SDK_NETWORK=${NETWORK}
 
 
 DASH_SDK_CORE_HOST=127.0.0.1
@@ -77,7 +84,7 @@ chmod 600 "${ENV_FILE}"
 
 echo " done."
 echo
-echo "Configured DAPI endpoint: ${REMOTE_NODE}:${DAPI_PORT}, SSL: ${DAPI_SSL_ENABLED}"
+echo "Configured DAPI endpoint: ${REMOTE_NODE}:${DAPI_PORT}, SSL: ${DAPI_SSL_ENABLED}, network: ${NETWORK}"
 echo
 echo "Establishing SSH tunnel to the remote node ${REMOTE_NODE} to forward Dash Core RPC:"
 echo "   127.0.0.1:12367-> ${REMOTE_NODE}:${CORE_PORT}"
