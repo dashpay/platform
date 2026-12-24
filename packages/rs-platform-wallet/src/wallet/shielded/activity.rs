@@ -37,8 +37,10 @@ pub enum ShieldedActivityStatus {
     Confirmed,
     /// The operation definitively failed (broadcast rejected on merits).
     Failed,
-    /// The user stopped automatic recovery without proof of success or failure.
-    /// A later scan may still confirm the original payment.
+    /// The user stopped automatic recovery without proof of success or failure, or the row holds a
+    /// status this build does not know. A later scan that sees the payment's outputs still confirms
+    /// it, unless the row has a height: only a row seen on chain has one, and its status then came
+    /// from a build that knew more.
     Unknown,
 }
 

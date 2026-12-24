@@ -4754,6 +4754,39 @@ async fn should_keep_an_executed_spend_s_record_until_its_confirmed_row_reaches_
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A spend must be able to leave Unknown once a scan sees it. Only a status of a later build comes
+/// with a height, and that one is not written over.
+#[tokio::test]
+async fn should_confirm_an_unknown_row_a_scan_sees_unless_it_has_a_height() {
+    for (block_height, status) in [
+        (None, ShieldedActivityStatus::Confirmed),
+        (Some(90), ShieldedActivityStatus::Unknown),
+    ] {
+        let dir = temp_dir("unknown_row_seen");
+        let (coordinator, _, id, keys, row) =
+            coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::ShieldedSpend).await;
+        {
+            let mut store = coordinator.store().write().await;
+            let unknown = ShieldedActivityEntry {
+                status: ShieldedActivityStatus::Unknown,
+                block_height,
+                ..row.clone()
+            };
+            store.save_activity(id, &unknown).unwrap();
+            let mut change = test_note([0xB4; 32], 1, false);
+            change.cmx = LEFT_CHANGE_CMX;
+            store.save_note(id, &change).unwrap();
+        }
+        end_completed_pass(&coordinator, id, keys).await;
+        assert_eq!(
+            row_status(&coordinator, id, &row.id).await,
+            status,
+            "height {block_height:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// The sweep hands a Failed row over with writers kept out, so that no later status of the row
 /// overtakes it, and with readers let in, so that a slow host does not hold up a balance read.
 #[tokio::test]

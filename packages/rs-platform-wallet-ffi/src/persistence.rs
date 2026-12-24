@@ -6013,7 +6013,9 @@ fn activity_status_tag(s: &ShieldedActivityStatus) -> u8 {
 ///
 /// A byte this build does not know (a status a later build wrote) loads as `Unknown`, never as
 /// `Pending`: the sync pass fails a Pending note spend nothing resolves, and must not overwrite a
-/// status it cannot read. A scan still confirms a live row whose outputs it sees.
+/// status it cannot read. A scan that sees the outputs of a live row with no height still confirms
+/// it, as it does every row this build itself marks `Unknown`. A row with a height was seen on
+/// chain already, and keeps its status.
 #[cfg(feature = "shielded")]
 fn activity_status_from_tag(tag: u8) -> ShieldedActivityStatus {
     match tag {
@@ -6024,8 +6026,8 @@ fn activity_status_from_tag(tag: u8) -> ShieldedActivityStatus {
         other => {
             tracing::warn!(
                 status = other,
-                "unknown shielded-activity status byte on load; folding to Unknown so a scan can \
-                 re-confirm it and nothing fails it"
+                "unknown shielded-activity status byte on load; folding to Unknown so nothing \
+                 fails it"
             );
             ShieldedActivityStatus::Unknown
         }
