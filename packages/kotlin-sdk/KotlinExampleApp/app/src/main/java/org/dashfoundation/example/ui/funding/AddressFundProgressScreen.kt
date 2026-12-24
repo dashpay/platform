@@ -244,9 +244,18 @@ fun AddressFundProgressScreen(route: AddressFundProgress, navController: NavHost
                 verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("Funding finished", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "This funding is no longer tracked.",
+                    if (recordedLock != null) "Payment not running" else "Funding finished",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    // Gone after a restart too, so this proves no outcome.
+                    if (recordedLock != null) {
+                        "If it did not complete, it is still listed under Pending Platform Top Ups. " +
+                            "Complete it there; do not send a new payment."
+                    } else {
+                        "This funding is no longer tracked."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

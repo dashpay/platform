@@ -6,6 +6,7 @@
     "asset_lock_funding_indices",
     "asset_lock_identity_recipients",
     "asset_lock_operation_ids",
+    "asset_lock_platform_address_recipients",
     "atomic_changesets",
     "dpns_name_states",
     "invitations",
@@ -284,7 +285,10 @@
     "platform_wallet_identity_key_derivation_path": "packages/rs-platform-wallet-ffi/src/derivation.rs",
     "platform_wallet_bip44_address_private_key": "packages/rs-platform-wallet-ffi/src/address_private_key.rs",
     "platform_wallet_find_bip44_address_path": "packages/rs-platform-wallet-ffi/src/address_private_key.rs",
-    "platform_wallet_bip44_account_xpub": "packages/rs-platform-wallet-ffi/src/address_private_key.rs"
+    "platform_wallet_bip44_account_xpub": "packages/rs-platform-wallet-ffi/src/address_private_key.rs",
+    "on_persist_asset_lock_platform_address_recipients_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
+    "platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer": "packages/rs-platform-wallet-ffi/src/platform_addresses/fund_from_asset_lock.rs",
+    "platform_wallet_get_asset_lock_platform_address_recipients": "packages/rs-platform-wallet-ffi/src/asset_lock/manager.rs"
   },
   "capabilities": [
     {
@@ -1602,6 +1606,119 @@
           "file": "packages/rs-platform-wallet-storage/tests/integration/sqlite_asset_locks_filter.rs",
           "id": "should_preserve_identity_recipient_when_later_snapshot_lacks_it_and_reject_a_change",
           "command": "cargo test -p platform-wallet-storage --test integration should_preserve_identity_recipient_when_later_snapshot_lacks_it_and_reject_a_change",
+          "covers_restart": true
+        }
+      ]
+    },
+    {
+      "id": "platform_address.external_funding_recorded_recipients",
+      "title": "Pay someone else's Platform address from the Core balance, its recorded recipients kept across restart, and resume only to them",
+      "area": "recovery",
+      "shared_apis": [
+        "on_persist_asset_lock_platform_address_recipients_fn",
+        "platform_wallet_get_asset_lock_platform_address_recipients",
+        "platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer"
+      ],
+      "required_persistence_capabilities": [
+        "asset_lock_funding_indices",
+        "asset_lock_platform_address_recipients",
+        "atomic_changesets",
+        "tracked_asset_locks",
+        "wallet_restore"
+      ],
+      "hosts": {
+        "swift": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "The Swift bindings, the SwiftData recipient record and the resume form are the Swift half of this change, dashpay/platform#6272."
+        },
+        "kotlin": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "Room v26 keeps the opaque recipient record on asset_locks (1 to 8192 bytes, written with its row's upsert in one atomic round, immutable, carried through upserts and onto consumed rows, other bytes refused on a live row and skipped on a consumed one, fail-closed loads) and the handler attests bit 19 (0x80000); JNI binds the recipients read (21 and 33 byte addresses) and the recorded-recipients resume, and TrackedAssetLockSnapshot carries hasPlatformAddressRecipients. The example app completes a payment to someone else only to its recorded payees, shown in full before submit, and credits a lock recording none to this wallet only after the user confirms it was not such a payment; it has no screen that starts an external funding. Remaining gates: a funded testnet run of an external funding interrupted and resumed across process death."
+        }
+      },
+      "verification": [
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/AssetLockPlatformAddressRecipientsPersistenceTest.kt",
+          "id": "shouldLoadTheRecipientsByteForByteAfterTheStoreIsReopened",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*AssetLockPlatformAddressRecipientsPersistenceTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/AssetLockPlatformAddressRecipientsPersistenceTest.kt",
+          "id": "shouldRefuseDifferentRecipientsForALiveLockAndRollTheRoundBack",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*AssetLockPlatformAddressRecipientsPersistenceTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/AssetLockPlatformAddressRecipientsPersistenceTest.kt",
+          "id": "shouldKeepTheLocksOfAVersion25StoreAndRecordNoRecipientsForThem",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*AssetLockPlatformAddressRecipientsPersistenceTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/PlatformAddressDestinationTest.kt",
+          "id": "shouldReadBackFundingRowsOfBothAddressLengths",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*PlatformAddressDestinationTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/WalletManagerRoundTripTest.kt",
+          "id": "platformAddressRecipientsRoundTripThroughAReload",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest.kt",
+          "id": "assetLockPlatformAddressRecipientsCapabilityNeedsEveryOverrideAndAtomicRounds",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/funding/RecordedPayeesTest.kt",
+          "id": "an external payment needs its payees on screen and no address of this wallet",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/services/assetlock/AddressFundFromAssetLockCoordinatorTest.kt",
+          "id": "an unknown outcome never pays someone else again",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/fund_from_asset_lock/tests.rs",
+          "id": "should_resume_a_recorded_external_funding_only_to_its_recipients",
+          "command": "cargo test -p platform-wallet should_resume_a_recorded_external_funding_only_to_its_recipients",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "integration",
+          "file": "packages/rs-platform-wallet-storage/tests/integration/sqlite_asset_locks_filter.rs",
+          "id": "should_preserve_platform_address_recipients_and_reject_a_change",
+          "command": "cargo test -p platform-wallet-storage --test integration should_preserve_platform_address_recipients_and_reject_a_change",
           "covers_restart": true
         }
       ]
