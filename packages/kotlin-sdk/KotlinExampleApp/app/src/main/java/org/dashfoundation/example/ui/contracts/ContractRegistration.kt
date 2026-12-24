@@ -28,8 +28,11 @@ import org.dashfoundation.example.util.toHex
  * Every registration takes a new identity nonce and so makes a new contract: one sent again
  * after a broadcast that did land registers, and pays for, a second contract. So a failure
  * that [paymentMayHaveGoneThrough] says may have landed holds Register off for the rest of the
- * screen's life, as [UpdateContractViewModel] holds an unconfirmed update. The hold is saved:
- * the form comes back filled after the process dies, also when it died during the send.
+ * screen's life, as [UpdateContractViewModel] holds an unconfirmed update.
+ *
+ * The form comes back filled after the process dies, so what became of it is saved too: a
+ * process that died during the send, or after an unconfirmed one, comes back held, and one
+ * that died before a success was dismissed shows that success again.
  */
 class ContractRegistrationViewModel(private val saved: SavedStateHandle) : ViewModel() {
 
@@ -47,14 +50,15 @@ class ContractRegistrationViewModel(private val saved: SavedStateHandle) : ViewM
     var isSubmitting by mutableStateOf(false)
         private set
 
-    var outcome by mutableStateOf<Outcome?>(null)
+    var outcome by mutableStateOf<Outcome?>(saved.get<String>(REGISTERED)?.let(Outcome::Registered))
         private set
 
     /** A registration was sent whose outcome is unknown: this screen sends no other. */
     var isHeld by mutableStateOf(saved.get<Boolean>(SENT) ?: false)
         private set
 
-    val canSubmit: Boolean get() = !isSubmitting && !isHeld
+    val canSubmit: Boolean
+        get() = !isSubmitting && !isHeld && outcome !is Outcome.Registered
 
     /**
      * Send one registration. [register] is one
@@ -68,9 +72,10 @@ class ContractRegistrationViewModel(private val saved: SavedStateHandle) : ViewM
         saved[SENT] = true
         viewModelScope.launch {
             try {
-                val contractId = register()
+                val contractIdHex = register().toHex()
+                saved[REGISTERED] = contractIdHex
                 saved[SENT] = false
-                outcome = Outcome.Registered(contractId.toHex())
+                outcome = Outcome.Registered(contractIdHex)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -88,12 +93,15 @@ class ContractRegistrationViewModel(private val saved: SavedStateHandle) : ViewM
         }
     }
 
+    /** Close the alert; after a success the screen closes with it. */
     fun dismissOutcome() {
+        saved.remove<String>(REGISTERED)
         outcome = null
     }
 
     private companion object {
         const val SENT = "contractRegistration.sent"
+        const val REGISTERED = "contractRegistration.registeredContractId"
     }
 }
 

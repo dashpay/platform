@@ -116,4 +116,22 @@ class ContractRegistrationViewModelTest {
         advanceUntilIdle()
         assertFalse(ContractRegistrationViewModel(refused).isHeld)
     }
+
+    /** The filled form behind the alert must not be offered again as a new registration. */
+    @Test
+    fun shouldShowTheSuccessAgainWhenTheProcessDiedBeforeItWasDismissed() = runTest(dispatcher) {
+        val saved = SavedStateHandle()
+        ContractRegistrationViewModel(saved).send { ByteArray(32) { 1 } }
+        advanceUntilIdle()
+
+        val restored = ContractRegistrationViewModel(saved)
+        assertEquals(Outcome.Registered("01".repeat(32)), restored.outcome)
+        assertFalse(restored.canSubmit)
+        restored.send { ByteArray(32) }
+        advanceUntilIdle()
+        assertEquals(1, sent)
+
+        restored.dismissOutcome()
+        assertNull(ContractRegistrationViewModel(saved).outcome)
+    }
 }
