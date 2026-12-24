@@ -28,13 +28,14 @@ export function driveSettings(config, project) {
   };
 }
 
-async function queryDrive(address, deadline) {
+async function queryDrive(address, end) {
   const { default: dapiGrpc } = await import('@dashevo/dapi-grpc');
   const { PlatformPromiseClient, GetStatusRequest } = dapiGrpc.v0;
   const client = new PlatformPromiseClient(`http://${address}:26670`, undefined, { 'grpc.enable_http_proxy': 0 });
   try {
     const request = new GetStatusRequest();
     request.setV0(new GetStatusRequest.GetStatusRequestV0());
+    const deadline = new Date(Math.min(end, Date.now() + 2000));
     const status = await client.getStatus(request, {}, { deadline });
     const drive = status.getV0()?.getVersion()?.getProtocol()?.getDrive();
     return { latest: drive?.getLatest(), nextEpoch: drive?.getNextEpoch() };
@@ -82,7 +83,7 @@ export default async function probeLockIn({
       driveImage = before.driveImage;
       if (inspectOnly) { break; }
       if (before.address && before.id && before.started) {
-        const lockIn = await withAbort(stop, () => query(before.address, new Date(Math.min(end, Date.now() + 2000))));
+        const lockIn = await withAbort(stop, () => query(before.address, end));
         const after = await inspect(container, stop);
         const unchanged = Object.keys(before).every((key) => before[key] === after[key]);
         if (unchanged && validObservation(lockIn)) {

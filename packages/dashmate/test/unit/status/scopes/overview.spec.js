@@ -44,6 +44,15 @@ describe('getOverviewScopeFactory', () => {
       );
     });
 
+    it('should include the inactive reason in the overview on unsupported hosts', async function it() {
+      this.sinon.stub(process, 'platform').value('darwin');
+      config.get.withArgs('network').returns('testnet');
+      config.get.withArgs('dashmate.autoUpdate.mode').returns('on-lock-in');
+      mockGetCoreScope.returns({});
+      const { autoUpdate } = await getOverviewScope(config);
+      expect(autoUpdate.inactive).to.equal('automatic updates need the Debian package');
+    });
+
     it('should just work', async () => {
       const mockCoreScope = {
         version: 'v1.2.3',

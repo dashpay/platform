@@ -60,9 +60,13 @@ describe('local Drive probe', () => {
       import api from '@dashevo/dapi-grpc';
       import probe from ${JSON.stringify(module)};
       import assert from 'node:assert/strict';
+      let now = Date.now();
+      Date.now = () => now;
+      const remaining = [];
       let calls = 0;
       api.v0.PlatformPromiseClient = class {
         constructor(address, credentials, options) {
+          now += 330;
           assert.equal(address, 'http://172.16.0.2:26670');
           assert.equal(credentials, undefined);
           assert.equal(options['grpc.enable_http_proxy'], 0);
@@ -71,7 +75,8 @@ describe('local Drive probe', () => {
         }
         async getStatus(request, headers, { deadline }) {
           assert.ok(request.getV0());
-          assert.ok(deadline instanceof Date && deadline - Date.now() <= 2000);
+          assert.ok(deadline instanceof Date);
+          remaining.push(deadline - Date.now());
           if (++calls === 1) { throw new Error('refused'); }
           const drive = { getLatest: () => 16, getNextEpoch: () => 17 };
           const version = { getProtocol: () => ({ getDrive: () => drive }) };
@@ -83,6 +88,7 @@ describe('local Drive probe', () => {
         getContainer: () => ({ inspect: async () => (${JSON.stringify(info)}) }),
       };
       const result = await probe({ docker, project: 'node', network: 'testnet' }, { sleep: async () => {} });
+      assert.deepEqual(remaining, [2000, 2000]);
       process.stdout.write(JSON.stringify(result));
     `], { timeout: 5000 });
     expect(JSON.parse(output)).to.deep.equal({ driveImage: image, lockIn });
@@ -148,6 +154,11 @@ describe('local Drive probe', () => {
       inspect.resolves({ ...info, Image: `sha256:${'b'.repeat(64)}` });
       await applyUpdates([config()], options);
       expect(JSON.parse(fs.readFileSync(stateFile)).lockIn).to.deep.equal({});
+      for (const entry of [{ driveImage: `sha256:${'b'.repeat(64)}` }, { reason: 'other-chain' }]) {
+        fs.writeFileSync(stateFile, JSON.stringify({ lockIn: saved }));
+        await applyUpdates([config()], { ...options, observations: { node: entry } });
+        expect(JSON.parse(fs.readFileSync(stateFile)).lockIn).to.deep.equal({});
+      }
       expect(options.runApply.calledOnce).to.equal(true);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

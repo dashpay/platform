@@ -587,9 +587,12 @@ export async function runVerifiedTransaction(options, directory, {
     let interrupted = false;
     const pause = (version) => {
       interrupted = true;
-      // The interrupted candidate still needs checking. Both sources resume
-      // strictly below the cursor, so put it just above that final release.
-      saveHistory(stateFile, { ...readState(stateFile), resumeBelow: semver.inc(version, 'patch') });
+      // Retry the interrupted release first unless it already blocked the
+      // first check of this tick. Then step past it so the scan can wrap.
+      saveHistory(stateFile, {
+        ...readState(stateFile),
+        resumeBelow: cache.size === 1 && cache.has(version) ? version : semver.inc(version, 'patch'),
+      });
     };
     const consider = async (version, packageVersion, rebuild, immediate) => {
       if (!cache.has(version)) {

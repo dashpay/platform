@@ -395,6 +395,37 @@ describe('verified package transaction', () => {
     assert.deepEqual(visited, [newer, next, next, newer]);
   });
 
+  it('should return to a ready release when the patch below it always fails', async function it() {
+    version = semver.inc(next, 'minor');
+    packageVersion = `${version}-1`;
+    const now = Date.now();
+    const clock = this.sinon.stub(Date, 'now').returns(now);
+    const { fetch } = services;
+    services.resolve = async () => ({ state: 'up-to-date' });
+    services.fetch = (url, opts) => {
+      if (url.endsWith('releases.atom')) {
+        const links = [version, next].map((v) => `<link href="https://github.com/dashpay/platform/releases/tag/v${v}"/>`);
+        return Buffer.from(links.join(''));
+      }
+      if (url.endsWith(`/v${next}/SHA256SUMS`)) {
+        throw Object.assign(new Error('limited'), { nextAttempt: Date.now() + 60000 });
+      }
+      return fetch(url, opts);
+    };
+    const timer = {
+      mode: 'unattended',
+      policy: wide,
+      assertLock() {},
+      authorize: () => ({ assertHeld() {}, release() {} }),
+    };
+    assert.equal((await install(timer)).outcome, 'soaking');
+    clock.returns(now + 72 * 3600000);
+    await assert.rejects(install(timer), /limited/);
+    clock.returns(now + 78 * 3600000);
+    assert.equal((await install(timer)).version, version);
+    assert.ok(calls.includes('apt install'));
+  });
+
   it('should discard the clock when a signature disappears and ignore legacy records', async () => {
     const file = path.join(directory, 'releases.json');
     const timer = { mode: 'unattended', policy };
