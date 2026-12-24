@@ -4,6 +4,8 @@
 //! named as held only for a refusal that proves nothing reached Platform,
 //! while the lock is resumable.
 
+mod invitation_reclaim;
+
 use crate::test_support::prelude::*;
 #[cfg(feature = "shielded")]
 use dpp::balances::credits::CREDITS_PER_DUFF;
