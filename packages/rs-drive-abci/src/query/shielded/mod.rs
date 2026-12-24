@@ -4,6 +4,8 @@ mod most_recent_anchor;
 mod notes_count;
 mod nullifiers;
 mod pool_state;
+#[cfg(test)]
+mod proof_round_trip_tests;
 
 use crate::error::query::QueryError;
 use crate::error::Error;

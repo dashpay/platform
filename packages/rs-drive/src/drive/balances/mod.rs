@@ -19,9 +19,17 @@ mod remove_from_system_credits_operations;
 #[cfg(feature = "server")]
 mod calculate_total_credits_balance;
 
+use crate::drive::credit_pools::epochs::epoch_key_constants::KEY_START_BLOCK_CORE_HEIGHT;
+use crate::drive::credit_pools::epochs::epochs_root_tree_key_constants::KEY_UNPAID_EPOCH_INDEX;
+use crate::drive::credit_pools::epochs::paths::EpochProposers;
 #[cfg(any(feature = "server", feature = "verify"))]
 use crate::drive::RootTree;
+#[cfg(feature = "server")]
+use crate::error::Error;
 use crate::query::Query;
+use dpp::block::epoch::Epoch;
+#[cfg(feature = "server")]
+use dpp::version::PlatformVersion;
 use grovedb::{PathQuery, SizedQuery};
 
 /// Total system credits storage
@@ -61,6 +69,58 @@ pub fn total_credits_on_platform_path_query() -> PathQuery {
             offset: None,
         },
     }
+}
+
+/// A path query helper to get the index of the oldest epoch that was not paid out yet
+#[cfg(any(feature = "server", feature = "verify"))]
+pub fn unpaid_epoch_index_path_query() -> PathQuery {
+    PathQuery {
+        path: vec![vec![RootTree::Pools as u8]],
+        query: SizedQuery {
+            query: Query::new_single_key(KEY_UNPAID_EPOCH_INDEX.to_vec()),
+            limit: Some(1),
+            offset: None,
+        },
+    }
+}
+
+/// A path query helper to get the Core height `epoch` started at
+#[cfg(any(feature = "server", feature = "verify"))]
+pub fn epoch_start_core_height_path_query(epoch: &Epoch) -> PathQuery {
+    PathQuery {
+        path: epoch.get_path_vec(),
+        query: SizedQuery {
+            query: Query::new_single_key(KEY_START_BLOCK_CORE_HEIGHT.to_vec()),
+            limit: None,
+            offset: None,
+        },
+    }
+}
+
+/// The query a node proves for the total credits in Platform: the credits stored, the unpaid
+/// epoch's index and the Core height that epoch started at, from which the client works out the
+/// rewards not yet added to them.
+///
+/// `Drive::verify_total_credits_in_system` checks the proof against each of the three queries
+/// merged here as a subset of it. It cannot check against the merged query, since it learns the
+/// unpaid epoch from the proof. A merge takes no limits, so the parts lose theirs.
+#[cfg(feature = "server")]
+pub fn total_credits_in_platform_path_query(
+    unpaid_epoch: &Epoch,
+    platform_version: &PlatformVersion,
+) -> Result<PathQuery, Error> {
+    let mut parts = [
+        total_credits_on_platform_path_query(),
+        unpaid_epoch_index_path_query(),
+        epoch_start_core_height_path_query(unpaid_epoch),
+    ];
+    for part in &mut parts {
+        part.query.limit = None;
+    }
+    Ok(PathQuery::merge(
+        parts.iter().collect(),
+        &platform_version.drive.grove_version,
+    )?)
 }
 
 /// The path for the root of all token supplies
@@ -136,7 +196,7 @@ mod tests {
     use crate::drive::Drive;
 
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
-    use dpp::version::PlatformVersion;
+    use dpp::version::{PlatformVersion, PLATFORM_VERSIONS};
 
     #[test]
     fn verify_total_credits_structure() {
@@ -177,6 +237,52 @@ mod tests {
             assert_eq!(q.path.len(), 1);
             assert_eq!(q.query.limit, Some(1));
             assert!(q.query.offset.is_none());
+        }
+
+        /// The queries as v4.0.0 to v5.1.2 build them, the parts in the client and their merge on
+        /// the node, written out by hand. A client that is already installed keeps checking a
+        /// proof against the parts, so one that has to change needs a new version of the request.
+        #[test]
+        fn should_keep_the_total_credits_queries_released_clients_verify() {
+            let query = |path: Vec<Vec<u8>>, key: u8, limit| PathQuery {
+                path,
+                query: SizedQuery {
+                    query: Query::new_single_key(vec![key]),
+                    limit,
+                    offset: None,
+                },
+            };
+            let epoch = Epoch::new(3).expect("expected an epoch");
+            let epoch_path = vec![vec![48], vec![1, 3]];
+
+            assert_eq!(
+                total_credits_on_platform_path_query(),
+                query(vec![vec![104]], b'D', Some(1))
+            );
+            assert_eq!(
+                unpaid_epoch_index_path_query(),
+                query(vec![vec![48]], b'u', Some(1))
+            );
+            assert_eq!(
+                epoch_start_core_height_path_query(&epoch),
+                query(epoch_path.clone(), b'c', None)
+            );
+
+            for platform_version in PLATFORM_VERSIONS {
+                assert_eq!(
+                    total_credits_in_platform_path_query(&epoch, platform_version)
+                        .expect("expected the merged query"),
+                    PathQuery::merge(
+                        vec![
+                            &query(vec![vec![104]], b'D', None),
+                            &query(vec![vec![48]], b'u', None),
+                            &query(epoch_path.clone(), b'c', None),
+                        ],
+                        &platform_version.drive.grove_version,
+                    )
+                    .expect("expected the merged query")
+                );
+            }
         }
 
         #[test]

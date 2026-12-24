@@ -1,9 +1,11 @@
-use crate::drive::shielded::paths::shielded_credit_pool_anchors_path_vec;
+use crate::drive::shielded::paths::{
+    shielded_credit_pool_anchors_path_vec, shielded_pool_anchors_path_query,
+};
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
 use crate::verify::RootHash;
-use grovedb::{GroveDb, PathQuery, Query, SizedQuery};
+use grovedb::GroveDb;
 use platform_version::version::PlatformVersion;
 
 impl Drive {
@@ -34,14 +36,7 @@ impl Drive {
         verify_subset_of_proof: bool,
         platform_version: &PlatformVersion,
     ) -> Result<(RootHash, Vec<[u8; 32]>), Error> {
-        let path_query = PathQuery {
-            path: anchors_path,
-            query: SizedQuery {
-                query: Query::new_range_full(),
-                limit: None,
-                offset: None,
-            },
-        };
+        let path_query = shielded_pool_anchors_path_query(anchors_path);
 
         let (root_hash, proved_key_values) = if verify_subset_of_proof {
             GroveDb::verify_subset_query(proof, &path_query, &platform_version.drive.grove_version)?
@@ -69,12 +64,11 @@ impl Drive {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drive::shielded::paths::shielded_credit_pool_anchors_path_vec;
     use crate::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
     use crate::util::batch::GroveDbOpBatch;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use grovedb::batch::QualifiedGroveDbOp;
-    use grovedb::{Element, PathQuery, Query, SizedQuery};
+    use grovedb::Element;
     use platform_version::version::PlatformVersion;
 
     #[test]
@@ -110,15 +104,7 @@ mod tests {
             )
             .expect("should apply batch");
 
-        // Construct and prove the same path query as the verify function
-        let path_query = PathQuery {
-            path: anchors_path,
-            query: SizedQuery {
-                query: Query::new_range_full(),
-                limit: None,
-                offset: None,
-            },
-        };
+        let path_query = shielded_pool_anchors_path_query(anchors_path);
 
         let proof = drive
             .grove_get_proved_path_query(&path_query, None, &mut vec![], &platform_version.drive)
@@ -148,15 +134,7 @@ mod tests {
 
         let anchors_path = shielded_credit_pool_anchors_path_vec();
 
-        // Construct and prove the same path query as the verify function
-        let path_query = PathQuery {
-            path: anchors_path,
-            query: SizedQuery {
-                query: Query::new_range_full(),
-                limit: None,
-                offset: None,
-            },
-        };
+        let path_query = shielded_pool_anchors_path_query(anchors_path);
 
         let proof = drive
             .grove_get_proved_path_query(&path_query, None, &mut vec![], &platform_version.drive)

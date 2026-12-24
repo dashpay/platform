@@ -11,8 +11,7 @@ use dapi_grpc::platform::v0::get_shielded_pool_state_response::{
 use dpp::check_validation_result_with_data;
 use dpp::validation::ValidationResult;
 use dpp::version::PlatformVersion;
-use drive::drive::shielded::paths::SHIELDED_TOTAL_BALANCE_KEY;
-use drive::grovedb::{PathQuery, Query, SizedQuery};
+use drive::drive::shielded::paths::{shielded_pool_state_path_query, SHIELDED_TOTAL_BALANCE_KEY};
 use drive::util::grove_operations::{DirectQueryType, GroveDBToUse};
 
 impl<C> Platform<C> {
@@ -34,14 +33,7 @@ impl<C> Platform<C> {
             Err(error) => return Ok(QueryValidationResult::new_with_error(error)),
         };
         let response = if prove {
-            let path_query = PathQuery {
-                path: pool.pool_path_vec(),
-                query: SizedQuery {
-                    query: Query::new_single_key(vec![SHIELDED_TOTAL_BALANCE_KEY]),
-                    limit: Some(1),
-                    offset: None,
-                },
-            };
+            let path_query = shielded_pool_state_path_query(pool.pool_path_vec());
 
             let proof = check_validation_result_with_data!(self.drive.grove_get_proved_path_query(
                 &path_query,
