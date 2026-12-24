@@ -513,6 +513,7 @@ fn should_admit_a_shielded_remainder_only_on_a_row_built_here_for_no_wallet_drai
             shielded_recipient,
             identity_recipient: None,
             minimum_recipient_credits: None,
+            platform_address_recipients: None,
             out_point: OutPoint::null(),
             transaction: dashcore::Transaction {
                 version: 3,
@@ -710,6 +711,7 @@ impl TrackedLockContext {
                     operation_id: None,
                     shielded_recipient: None,
                     minimum_recipient_credits: None,
+                    platform_address_recipients: None,
                     out_point,
                     transaction,
                     account_index: 0,
@@ -965,6 +967,7 @@ async fn instant_reconciliation_context_with(
             out_point,
             TrackedAssetLock {
                 identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 minimum_recipient_credits: None,
