@@ -32,7 +32,8 @@ use super::{
 ///   behind it, among the first `withdrawal_pooling_candidates_per_block_limit` it reads,
 ///   where version 2 stops at the first that does not fit: protocol version 16 lets a
 ///   withdrawal be larger than the Core-anchored limit of a small credit pool ever gets.
-/// - `update_masternode_list` 3 keeps the kind of each payout in the identity diff.
+/// - `update_masternode_list` 3 and the step of it that changed, `update_state_masternode_list` 3,
+///   keep the kind of each payout in the identity diff.
 /// - `create_owner_identity` 3 accepts a single script payout, including a sole list entry.
 /// - `create_operator_identity` 1 keeps the kind of the operator payout.
 /// - `get_owner_identity_withdrawal_key` 1 builds a TRANSFER key of the payout's kind.
@@ -43,6 +44,7 @@ use super::{
 pub const DRIVE_ABCI_METHOD_VERSIONS_V12: DriveAbciMethodVersions = DriveAbciMethodVersions {
     core_based_updates: DriveAbciCoreBasedUpdatesMethodVersions {
         update_masternode_list: 3,
+        update_state_masternode_list: 3,
         masternode_updates: DriveAbciMasternodeIdentitiesUpdatesMethodVersions {
             get_operator_identity_keys: 1,
             get_owner_identity_withdrawal_key: 1,

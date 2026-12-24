@@ -11094,7 +11094,7 @@ mod tests {
     mod witness_validation_module {
         use super::*;
         use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
-        use crate::execution::validation::state_transition::state_transitions::identity_create_from_addresses::public_key_signatures::v0::IdentityCreateFromAddressesStateTransitionSignaturesValidationV0;
+        use crate::execution::validation::state_transition::state_transitions::identity_create_from_addresses::public_key_signatures::IdentityCreateFromAddressesStateTransitionSignaturesValidation;
         use crate::execution::validation::state_transition::state_transitions::identity_create_from_addresses::advanced_structure::v0::IdentityCreateFromAddressesStateTransitionAdvancedStructureValidationV0;
         use drive::state_transition_action::identity::identity_create_from_addresses::IdentityCreateFromAddressesTransitionAction;
         use platform_version::DefaultForPlatformVersion;
@@ -11182,10 +11182,12 @@ mod tests {
                 StateTransitionExecutionContext::default_for_platform_version(platform_version)
                     .expect("should create execution context");
             let result = transition
-                .validate_identity_create_from_addresses_state_transition_signatures_v0(
+                .validate_identity_create_from_addresses_state_transition_signatures(
                     signable_bytes,
                     &mut execution_context,
-                );
+                    platform_version,
+                )
+                .expect("should select the signature check");
 
             // Result depends on whether keys have valid signatures
             assert!(

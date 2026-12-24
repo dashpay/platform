@@ -205,12 +205,13 @@ records V24 is already version 2. In the window before the record, withdrawals
 stay at version 1, which Core always accepts. Pooling never asks Core about V24.
 
 The masternode list update keeps a masternode's operator key when Core
-re-encodes it after V24. From protocol version 15, `update_masternode_list` 2
-reads V24 from the record. It runs inside `update_core_info` v1, after the
-record step at the same `c` and only in blocks that move `c`, so `None` there
-means Core reported V24 inactive at this very `c`. `update_masternode_list` 0
-and 1, up to protocol version 14, still ask Core directly
-(`drop_unchanged_operator_keys`), as the blocks they executed did.
+re-encodes it after V24. From protocol version 15,
+`update_state_masternode_list` 2 reads V24 from the record. It runs inside
+`update_core_info` v1, after the record step at the same `c` and only in blocks
+that move `c`, so `None` there means Core reported V24 inactive at this very
+`c`. `update_state_masternode_list` 0 and 1, up to protocol version 14, still
+ask Core directly (`drop_unchanged_operator_keys`), as the blocks they executed
+did.
 
 ## Adding a fork
 
