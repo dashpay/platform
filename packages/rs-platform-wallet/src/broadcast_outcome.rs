@@ -293,7 +293,9 @@ where
         // Preserve that uncertainty for callers considering a legacy signature.
         if maybe_delivered.is_some() && error.is_witnesses_forbidden() {
             return Ok(BroadcastDelivery::MaybeDelivered(
-                dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(error)),
+                dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(
+                    maybe_delivered.take().unwrap_or(error),
+                )),
             ));
         }
         if matches!(

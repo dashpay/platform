@@ -653,9 +653,15 @@ async fn should_not_treat_witnesses_forbidden_after_a_timeout_as_definite() {
     })
     .await;
     assert_eq!(count, 2);
-    assert!(
-        matches!(delivery, BroadcastDelivery::MaybeDelivered(error) if !error.is_witnesses_forbidden())
-    );
+    let BroadcastDelivery::MaybeDelivered(error) = delivery else {
+        panic!("the first dispatch may have reached a node");
+    };
+    assert!(!error.is_witnesses_forbidden());
+    assert_eq!(error.tenderdash_code(), None);
+    assert_matches!(error, dash_sdk::Error::StateTransitionResultUnconfirmed(inner)
+        if matches!(&*inner, dash_sdk::Error::DapiClientError(
+            DapiClientError::Transport(TransportError::Grpc(status))
+        ) if status.code() == Code::DeadlineExceeded));
 }
 
 #[tokio::test]

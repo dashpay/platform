@@ -38,7 +38,7 @@ use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
 use crate::outbox::crash_point::Stage;
 use crate::outbox::kind::{AddressTopUp, OperationKind};
 use crate::outbox::record::{Gate, IntentKey, OperationId};
-use crate::outbox::{Reservation, SendError, Sent, SentDelivery};
+use crate::outbox::{FurtherAttemptError, Reservation, SendError, Sent, SentDelivery};
 use crate::wallet::platform_addresses::ArchiveReserve;
 use crate::wallet::PlatformWallet;
 use crate::BlockTime;
@@ -435,7 +435,7 @@ impl IdentityWallet {
                 .map(|(address, (nonce, _))| (*address, *nonce))
                 .collect(),
         };
-        let reservation = self.reserve_top_up(&intent, None).await?;
+        let reservation = self.reserve_top_up(&intent).await?;
         let user_fee_increase = settings
             .as_ref()
             .and_then(|settings| settings.user_fee_increase)
@@ -479,11 +479,7 @@ impl IdentityWallet {
         })
     }
 
-    async fn reserve_top_up(
-        &self,
-        intent: &AddressTopUp,
-        refused: Option<OperationId>,
-    ) -> WalletResult<Reservation> {
+    async fn reserve_top_up(&self, intent: &AddressTopUp) -> WalletResult<Reservation> {
         // The first reservation covers both signer prompts. The lifecycle gate
         // covers only the liveness check and store changes so removal cannot
         // purge the records and leave a new hold against a re-created wallet.
@@ -495,15 +491,6 @@ impl IdentityWallet {
                     .read()
                     .await
                     .map_err(|_| self.removed())?;
-            }
-            // A concurrent rebroadcast prevents withdrawal and therefore
-            // prevents sending the replacement.
-            if let Some(id) = refused {
-                self.core.outbox.store().withdraw(id).map_err(|error| {
-                    unconfirmed(format!(
-                        "could not withdraw the refused split top-up: {error}"
-                    ))
-                })?;
             }
             self.core.outbox.reserve(
                 self.core.wallet_id,
@@ -543,7 +530,7 @@ impl IdentityWallet {
             settings,
             reservation,
         } = signed;
-        let (mut operation, mut delivery) = self
+        let (operation, mut delivery) = self
             .dispatch_top_up(wallet, reservation, &raw, settings, version)
             .await?;
         // Only an address-funded split submission carries a fallback. A
@@ -556,19 +543,32 @@ impl IdentityWallet {
                     .sign(address_signer, version)
                     .await
                     .map_err(PlatformWalletError::after_dispatch)?;
-                let reservation = self
-                    .reserve_top_up(&intent, Some(operation))
+                let sent = self
+                    .core
+                    .outbox
+                    .send_further_attempt(
+                        &self.core.sdk,
+                        wallet,
+                        operation,
+                        &raw,
+                        settings,
+                        version,
+                    )
                     .await
-                    .map_err(PlatformWalletError::after_dispatch)?;
-                (operation, delivery) = self
-                    .dispatch_top_up(wallet, reservation, &raw, settings, version)
-                    .await
-                    .map_err(PlatformWalletError::after_dispatch)?;
-                // Non-delivery applies only to the legacy attempt. The split
-                // submission already left the wallet.
-                if let BroadcastDelivery::NeverDelivered(error) = delivery {
-                    return Err(top_up_error(error).after_dispatch());
-                }
+                    .map_err(|error| {
+                        let error = match error {
+                            FurtherAttemptError::Refused(error)
+                            | FurtherAttemptError::NeverDelivered(error) => top_up_error(error),
+                            FurtherAttemptError::WalletRemoved => self.removed(),
+                            FurtherAttemptError::Store(_)
+                            | FurtherAttemptError::OtherWallet
+                            | FurtherAttemptError::NotReplayable => {
+                                PlatformWalletError::PendingOperationStore(error.to_string())
+                            }
+                        };
+                        error.after_dispatch()
+                    })?;
+                delivery = top_up_delivery(sent, operation, &raw)?;
             }
         }
         let AddressTopUp {
@@ -615,17 +615,7 @@ impl IdentityWallet {
             .send_recorded(&self.core.sdk, wallet, reservation, raw, settings, version)
             .await;
         let delivery = match sent {
-            Ok(Sent { id, hash, delivery }) => {
-                if id != operation || hash != raw.id() {
-                    return Err(unconfirmed(
-                        "the recorded top-up does not match the submission".into(),
-                    ));
-                }
-                match delivery {
-                    SentDelivery::Admitted => BroadcastDelivery::Admitted,
-                    SentDelivery::MaybeDelivered(error) => BroadcastDelivery::MaybeDelivered(error),
-                }
-            }
+            Ok(sent) => top_up_delivery(sent, operation, raw)?,
             Err(SendError::NeverSent(error)) => BroadcastDelivery::NeverDelivered(error),
             Err(SendError::WalletRemoved) => return Err(self.removed()),
             Err(
@@ -718,6 +708,22 @@ impl LegacyTopUp {
             witness: None,
         })
     }
+}
+
+fn top_up_delivery(
+    sent: Sent,
+    operation: OperationId,
+    raw: &RawStateTransition,
+) -> WalletResult<BroadcastDelivery> {
+    if sent.id != operation || sent.hash != raw.id() {
+        return Err(unconfirmed(
+            "the recorded top-up does not match the submission".into(),
+        ));
+    }
+    Ok(match sent.delivery {
+        SentDelivery::Admitted => BroadcastDelivery::Admitted,
+        SentDelivery::MaybeDelivered(error) => BroadcastDelivery::MaybeDelivered(error),
+    })
 }
 
 fn top_up_error(e: dash_sdk::Error) -> PlatformWalletError {
