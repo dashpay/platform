@@ -540,7 +540,7 @@ impl Drive {
                 Drive::balances_for_clear_addresses_query(addresses_to_check)
             }
             StateTransition::ShieldedTransfer(st) => {
-                let nullifiers: Vec<Vec<u8>> = st.nullifiers();
+                let nullifiers: Vec<[u8; 32]> = st.nullifiers();
                 shielded_pool_nullifiers_path_query(
                     shielded_credit_pool_nullifiers_path_vec(),
                     &nullifiers,
@@ -549,7 +549,7 @@ impl Drive {
             // The bundle's spent nullifiers, as a shielded transfer's. The entries are found by
             // scanning the store: the sender knows them.
             StateTransition::PrivateDocumentCreateFromShieldedPool(st) => {
-                let nullifiers: Vec<Vec<u8>> = st.nullifiers();
+                let nullifiers: Vec<[u8; 32]> = st.nullifiers();
                 shielded_pool_nullifiers_path_query(
                     shielded_credit_pool_nullifiers_path_vec(),
                     &nullifiers,
