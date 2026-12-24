@@ -1841,12 +1841,25 @@ fn version_0<R: dapi_grpc::Message + Default>() -> R {
     R::decode(&[0x0a, 0x00][..]).expect("version 0 of the request")
 }
 
+/// [`version_0`] of the request `$module::$request`, asking for a proof: the SDK refuses a
+/// proved fetch of a request that asks for none.
+macro_rules! proved_version_0 {
+    ($module:ident :: $request:ident) => {{
+        let mut request = version_0::<dapi_grpc::platform::v0::$request>();
+        let Some(dapi_grpc::platform::v0::$module::Version::V0(v0)) = &mut request.version else {
+            panic!("version 0 of the request");
+        };
+        v0.prove = true;
+        request
+    }};
+}
+
 /// Fetches each method protocol 14 added, from a node that answers UNIMPLEMENTED as a 4.x
 /// node does; returns, per method, the result and how many times the request reached it.
 async fn fetch_new_methods(sdk: &Sdk) -> Vec<(&'static str, Result<(), Error>, usize)> {
     macro_rules! fetch {
-        ($object:ty, $request:ty) => {{
-            let request = version_0::<$request>();
+        ($object:ty, $module:ident :: $request:ident) => {{
+            let request = proved_version_0!($module::$request);
             answer(sdk, &request, Err(Status::unimplemented("unknown method"))).await;
             let result = <$object>::fetch_with_settings(sdk, request.clone(), once())
                 .await
@@ -1855,7 +1868,9 @@ async fn fetch_new_methods(sdk: &Sdk) -> Vec<(&'static str, Result<(), Error>, u
         }};
     }
     let latest_versions = {
-        let request = version_0::<GetDataContractsLatestVersionsRequest>();
+        let request = proved_version_0!(
+            get_data_contracts_latest_versions_request::GetDataContractsLatestVersionsRequest
+        );
         answer(sdk, &request, Err(Status::unimplemented("unknown method"))).await;
         let result =
             DataContractLatestVersion::fetch_many_with_metadata(sdk, request.clone(), Some(once()))
@@ -1866,35 +1881,53 @@ async fn fetch_new_methods(sdk: &Sdk) -> Vec<(&'static str, Result<(), Error>, u
     vec![
         fetch!(
             IdentityKeysRemainingBudgets,
-            GetIdentityKeysRemainingBudgetsRequest
+            get_identity_keys_remaining_budgets_request::GetIdentityKeysRemainingBudgetsRequest
         ),
         latest_versions,
-        fetch!(DataContractsByRange, GetDataContractsByRangeRequest),
-        fetch!(ContractGroupInfo, GetContractGroupInfoRequest),
-        fetch!(ContractGroupMembersPage, GetContractGroupMembersRequest),
+        fetch!(
+            DataContractsByRange,
+            get_data_contracts_by_range_request::GetDataContractsByRangeRequest
+        ),
+        fetch!(
+            ContractGroupInfo,
+            get_contract_group_info_request::GetContractGroupInfoRequest
+        ),
+        fetch!(
+            ContractGroupMembersPage,
+            get_contract_group_members_request::GetContractGroupMembersRequest
+        ),
         fetch!(
             ContractGroupMembershipsForContract,
-            GetContractGroupsForContractRequest
+            get_contract_groups_for_contract_request::GetContractGroupsForContractRequest
         ),
         fetch!(
             ContractModerationListStatuses,
-            GetContractModerationStatusRequest
+            get_contract_moderation_status_request::GetContractModerationStatusRequest
         ),
         fetch!(
             ContractModerationEntries,
-            GetContractModerationEntriesRequest
+            get_contract_moderation_entries_request::GetContractModerationEntriesRequest
         ),
-        fetch!(ContractDocumentRemovals, GetContractDocumentRemovalsRequest),
-        fetch!(ContractTeamActions, GetContractTeamActionsRequest),
+        fetch!(
+            ContractDocumentRemovals,
+            get_contract_document_removals_request::GetContractDocumentRemovalsRequest
+        ),
+        fetch!(
+            ContractTeamActions,
+            get_contract_team_actions_request::GetContractTeamActionsRequest
+        ),
         fetch!(
             ContractTeamActionSigners,
-            GetContractTeamActionSignersRequest
+            get_contract_team_action_signers_request::GetContractTeamActionSignersRequest
         ),
         fetch!(
             ContractModerationActionCounts,
-            GetContractModerationActionCountsRequest
+            get_contract_moderation_action_counts_request::GetContractModerationActionCountsRequest
         ),
-        fetch!(ContractFeePots, GetContractFeePotsRequest),
+        fetch!(
+            ContractFeePots,
+            get_contract_fee_pots_request::GetContractFeePotsRequest
+        ),
     ]
 }
 
@@ -2888,72 +2921,42 @@ fn should_keep_the_hold_of_the_newest_epoch_when_probes_finish_out_of_order() {
 async fn fetch_methods_protocol_15_added(
     sdk: &Sdk,
 ) -> Vec<(&'static str, [Result<(), Error>; 2], usize)> {
-    let poll_state = version_0::<GetYesNoVotePollStateRequest>();
-    answer(
-        sdk,
-        &poll_state,
-        Err(Status::unimplemented("unknown method")),
-    )
-    .await;
-    let poll_state_results = [
-        YesNoVotePollState::fetch_with_settings(sdk, poll_state.clone(), once())
-            .await
-            .map(drop),
-        YesNoVotePollState::fetch_unproved_with_settings(sdk, poll_state.clone(), once())
-            .await
-            .map(drop),
-    ];
-    let masternode_vote = version_0::<GetMasternodeYesNoVoteRequest>();
-    answer(
-        sdk,
-        &masternode_vote,
-        Err(Status::unimplemented("unknown method")),
-    )
-    .await;
-    let masternode_vote_results = [
-        MasternodeYesNoVote::fetch_with_settings(sdk, masternode_vote.clone(), once())
-            .await
-            .map(drop),
-        MasternodeYesNoVote::fetch_unproved_with_settings(sdk, masternode_vote.clone(), once())
-            .await
-            .map(drop),
-    ];
-    // A read of the entries says in the request whether it asks a proof, and the SDK refuses
-    // a fetch that disagrees with it: one request for each form.
-    let private_entries = version_0::<GetPrivateDocumentEntriesRequest>();
-    let mut proved_private_entries = private_entries.clone();
-    let Some(dapi_grpc::platform::v0::get_private_document_entries_request::Version::V0(v0)) =
-        &mut proved_private_entries.version
-    else {
-        panic!("version 0 of the request");
-    };
-    v0.prove = true;
-    for request in [&private_entries, &proved_private_entries] {
-        answer(sdk, request, Err(Status::unimplemented("unknown method"))).await;
+    // A request says whether it asks for a proof, and the SDK refuses a proved fetch of one
+    // that asks for none: one request for each form.
+    macro_rules! fetch_both {
+        ($object:ty, $module:ident :: $request:ident) => {{
+            let unproved = version_0::<$request>();
+            let proved = proved_version_0!($module::$request);
+            for request in [&unproved, &proved] {
+                answer(sdk, request, Err(Status::unimplemented("unknown method"))).await;
+            }
+            let results = [
+                <$object>::fetch_with_settings(sdk, proved.clone(), once())
+                    .await
+                    .map(drop),
+                <$object>::fetch_unproved_with_settings(sdk, unproved.clone(), once())
+                    .await
+                    .map(drop),
+            ];
+            (
+                proved.method_name(),
+                results,
+                sent(sdk, &unproved).await + sent(sdk, &proved).await,
+            )
+        }};
     }
-    let private_entries_results = [
-        PrivateDocumentEntries::fetch_with_settings(sdk, proved_private_entries.clone(), once())
-            .await
-            .map(drop),
-        PrivateDocumentEntries::fetch_unproved_with_settings(sdk, private_entries.clone(), once())
-            .await
-            .map(drop),
-    ];
     vec![
-        (
-            poll_state.method_name(),
-            poll_state_results,
-            sent(sdk, &poll_state).await,
+        fetch_both!(
+            YesNoVotePollState,
+            get_yes_no_vote_poll_state_request::GetYesNoVotePollStateRequest
         ),
-        (
-            masternode_vote.method_name(),
-            masternode_vote_results,
-            sent(sdk, &masternode_vote).await,
+        fetch_both!(
+            MasternodeYesNoVote,
+            get_masternode_yes_no_vote_request::GetMasternodeYesNoVoteRequest
         ),
-        (
-            private_entries.method_name(),
-            private_entries_results,
-            sent(sdk, &private_entries).await + sent(sdk, &proved_private_entries).await,
+        fetch_both!(
+            PrivateDocumentEntries,
+            get_private_document_entries_request::GetPrivateDocumentEntriesRequest
         ),
     ]
 }

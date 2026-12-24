@@ -1024,8 +1024,54 @@ fn should_preserve_proved_requests_for_older_protocol_versions() {
 #[cfg(feature = "mocks")]
 mod fetch {
     use super::*;
-    use dash_sdk::platform::{DataContract, Fetch, FetchMany, Identity};
+    use dash_sdk::platform::contract_fee_pots::ContractFeePots;
+    use dash_sdk::platform::contract_groups::{
+        ContractGroupInfo, ContractGroupMembersPage, ContractGroupMembersPageQuery,
+        ContractGroupMembersQuery, ContractGroupMembershipsForContract,
+    };
+    use dash_sdk::platform::contract_moderation::{
+        ContractDocumentRemovals, ContractDocumentRemovalsPageQuery,
+        ContractModerationActionCounts, ContractModerationEntries,
+        ContractModerationEntriesPageQuery, ContractModerationListStatuses,
+        ContractModerationStatusQuery, ContractTeamActionSigners, ContractTeamActionSignersQuery,
+        ContractTeamActions, ContractTeamActionsPageQuery,
+    };
+    use dash_sdk::platform::data_contracts_latest_versions::DataContractLatestVersion;
+    use dash_sdk::platform::emergency_switches::{
+        EmergencySwitch, EmergencySwitchFlips, EmergencySwitchStatuses,
+        EmergencySwitchStatusesQuery,
+    };
+    use dash_sdk::platform::group_actions::{
+        GroupActionSignersQuery, GroupActionsQuery, GroupInfosQuery, GroupQuery,
+    };
+    use dash_sdk::platform::identity_keys_remaining_budgets::{
+        IdentityKeysRemainingBudgets, IdentityKeysRemainingBudgetsQuery,
+    };
+    use dash_sdk::platform::tokens::identity_token_balances::{
+        IdentitiesTokenBalancesQuery, IdentityTokenBalancesQuery,
+    };
+    use dash_sdk::platform::tokens::token_info::{
+        IdentitiesTokenInfosQuery, IdentityTokenInfosQuery,
+    };
+    use dash_sdk::platform::yes_no_vote_polls::{
+        MasternodeYesNoVote, MasternodeYesNoVoteQuery, YesNoVotePollState,
+    };
+    use dash_sdk::platform::{DataContract, Fetch, FetchMany, FetchUnproved, Identity};
     use dash_sdk::SdkBuilder;
+    use dpp::balances::credits::TokenAmount;
+    use dpp::balances::total_single_token_balance::TotalSingleTokenBalance;
+    use dpp::data_contract::config::moderation::ContractModerationList;
+    use dpp::data_contract::group::{Group, GroupMemberPower};
+    use dpp::group::group_action::GroupAction;
+    use dpp::group::group_action_status::GroupActionStatus;
+    use dpp::tokens::contract_info::TokenContractInfo;
+    use dpp::tokens::info::IdentityTokenInfo;
+    use dpp::tokens::status::TokenStatus;
+    use drive_proof_verifier::types::groups::Groups;
+    use drive_proof_verifier::types::identity_token_balance::{
+        IdentitiesTokenBalances, IdentityTokenBalances,
+    };
+    use drive_proof_verifier::types::token_info::{IdentitiesTokenInfos, IdentityTokenInfos};
     fn sdk() -> dash_sdk::Sdk {
         SdkBuilder::new_mock()
             .with_proofs(false)
@@ -1065,6 +1111,225 @@ mod fetch {
                 .unwrap_err(),
             UNPROVED_MESSAGE,
         );
+    }
+    /// The encoders of these requests pass the SDK's proof setting on, most of them because
+    /// `FetchUnproved` reads the same request. A proved fetch of one with proofs off can only
+    /// fail: every node would answer without the proof the answer is read from.
+    #[tokio::test]
+    async fn should_reject_a_proved_fetch_of_an_optionally_proved_request_before_transport() {
+        macro_rules! reject {
+            ($fetch:expr, $request:ty, $query:expr) => {{
+                let mut sdk = sdk();
+                let query = $query;
+                let request: $request = query.query(&sdk.query_settings()).unwrap();
+                match ($fetch)(&sdk, query).await {
+                    Err(error) => assert_config(error, UNPROVED_MESSAGE),
+                    Ok(_) => panic!("{} is refused", stringify!($request)),
+                }
+                assert_eq!(
+                    sdk.mock().request_count(&request).await,
+                    0,
+                    "{} is not sent",
+                    stringify!($request)
+                );
+            }};
+        }
+        let version = PlatformVersion::latest();
+        let active = GroupActionStatus::ActionActive;
+
+        reject!(
+            ContractFeePots::fetch,
+            proto::GetContractFeePotsRequest,
+            id()
+        );
+        reject!(
+            DataContractLatestVersion::fetch_many,
+            proto::GetDataContractsLatestVersionsRequest,
+            vec![id()]
+        );
+        reject!(
+            ContractGroupInfo::fetch,
+            proto::GetContractGroupInfoRequest,
+            id()
+        );
+        reject!(
+            ContractGroupMembershipsForContract::fetch,
+            proto::GetContractGroupsForContractRequest,
+            id()
+        );
+        reject!(
+            ContractGroupMembersPage::fetch,
+            proto::GetContractGroupMembersRequest,
+            ContractGroupMembersPageQuery::new(
+                id(),
+                ContractGroupMembersQuery::Contracts { start_after: None }
+            )
+        );
+        reject!(
+            ContractModerationListStatuses::fetch,
+            proto::GetContractModerationStatusRequest,
+            ContractModerationStatusQuery {
+                contract_id: id(),
+                identity_id: other_id(),
+                lists: vec![ContractModerationList::Banlist],
+            }
+        );
+        reject!(
+            ContractModerationEntries::fetch,
+            proto::GetContractModerationEntriesRequest,
+            ContractModerationEntriesPageQuery::new(id(), ContractModerationList::Banlist, version)
+        );
+        reject!(
+            ContractDocumentRemovals::fetch,
+            proto::GetContractDocumentRemovalsRequest,
+            ContractDocumentRemovalsPageQuery::new(id(), "post".to_string(), version)
+        );
+        reject!(
+            ContractTeamActions::fetch,
+            proto::GetContractTeamActionsRequest,
+            ContractTeamActionsPageQuery::new(id(), active, version)
+        );
+        reject!(
+            ContractTeamActionSigners::fetch,
+            proto::GetContractTeamActionSignersRequest,
+            ContractTeamActionSignersQuery {
+                contract_id: id(),
+                status: active,
+                action_id: other_id(),
+            }
+        );
+        reject!(
+            ContractModerationActionCounts::fetch,
+            proto::GetContractModerationActionCountsRequest,
+            id()
+        );
+        reject!(
+            IdentityKeysRemainingBudgets::fetch,
+            proto::GetIdentityKeysRemainingBudgetsRequest,
+            IdentityKeysRemainingBudgetsQuery {
+                identity_id: id(),
+                key_ids: vec![1],
+            }
+        );
+        reject!(
+            YesNoVotePollState::fetch,
+            proto::GetYesNoVotePollStateRequest,
+            id()
+        );
+        reject!(
+            MasternodeYesNoVote::fetch,
+            proto::GetMasternodeYesNoVoteRequest,
+            MasternodeYesNoVoteQuery::new(id(), other_id())
+        );
+        reject!(
+            EmergencySwitchStatuses::fetch,
+            proto::GetEmergencySwitchesRequest,
+            EmergencySwitchStatusesQuery
+        );
+        reject!(
+            EmergencySwitchFlips::fetch,
+            proto::GetEmergencySwitchFlipsRequest,
+            EmergencySwitch::existing(version).unwrap()[0]
+        );
+        reject!(
+            <Group as Fetch>::fetch,
+            proto::GetGroupInfoRequest,
+            GroupQuery {
+                contract_id: id(),
+                group_contract_position: 0,
+            }
+        );
+        reject!(
+            <Group as FetchMany<_, Groups>>::fetch_many,
+            proto::GetGroupInfosRequest,
+            GroupInfosQuery {
+                contract_id: id(),
+                start_group_contract_position: None,
+                limit: None,
+            }
+        );
+        reject!(
+            GroupAction::fetch_many,
+            proto::GetGroupActionsRequest,
+            GroupActionsQuery {
+                contract_id: id(),
+                group_contract_position: 0,
+                status: active,
+                start_at_action_id: None,
+                limit: None,
+            }
+        );
+        reject!(
+            GroupMemberPower::fetch_many,
+            proto::GetGroupActionSignersRequest,
+            GroupActionSignersQuery {
+                contract_id: id(),
+                group_contract_position: 0,
+                status: active,
+                action_id: other_id(),
+            }
+        );
+        reject!(
+            <TokenAmount as FetchMany<_, IdentityTokenBalances>>::fetch_many,
+            proto::GetIdentityTokenBalancesRequest,
+            IdentityTokenBalancesQuery {
+                identity_id: id(),
+                token_ids: vec![other_id()],
+            }
+        );
+        reject!(
+            <TokenAmount as FetchMany<_, IdentitiesTokenBalances>>::fetch_many,
+            proto::GetIdentitiesTokenBalancesRequest,
+            IdentitiesTokenBalancesQuery {
+                identity_ids: vec![id()],
+                token_id: other_id(),
+            }
+        );
+        reject!(
+            <IdentityTokenInfo as FetchMany<_, IdentityTokenInfos>>::fetch_many,
+            proto::GetIdentityTokenInfosRequest,
+            IdentityTokenInfosQuery {
+                identity_id: id(),
+                token_ids: vec![other_id()],
+            }
+        );
+        reject!(
+            <IdentityTokenInfo as FetchMany<_, IdentitiesTokenInfos>>::fetch_many,
+            proto::GetIdentitiesTokenInfosRequest,
+            IdentitiesTokenInfosQuery {
+                identity_ids: vec![id()],
+                token_id: other_id(),
+            }
+        );
+        reject!(
+            TokenContractInfo::fetch,
+            proto::GetTokenContractInfoRequest,
+            id()
+        );
+        reject!(
+            TokenStatus::fetch_many,
+            proto::GetTokenStatusesRequest,
+            vec![id()]
+        );
+        reject!(
+            TotalSingleTokenBalance::fetch,
+            proto::GetTokenTotalSupplyRequest,
+            id()
+        );
+    }
+    /// The unproved read of a request the proved fetch refuses with proofs off is still sent.
+    #[tokio::test]
+    async fn should_still_send_an_unproved_fetch_with_proofs_off() {
+        let mut sdk = sdk();
+        sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+            .unwrap();
+        let request: proto::GetContractFeePotsRequest = id().query(&sdk.query_settings()).unwrap();
+        // The mock holds no answer, so the read fails, but only after asking for one.
+        let error = ContractFeePots::fetch_unproved(&sdk, id())
+            .await
+            .unwrap_err();
+        assert!(!matches!(error, Error::Config(_)), "{error:?}");
+        assert!(sdk.mock().request_count(&request).await > 0);
     }
     #[tokio::test]
     async fn should_preserve_proof_disabled_protocol_refresh() {

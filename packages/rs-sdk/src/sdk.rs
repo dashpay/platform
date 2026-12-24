@@ -1673,8 +1673,10 @@ impl SdkBuilder {
     ///
     /// In mock/offline testing with recorded vectors, set to false to match dumps
     /// that were captured without proofs.
-    /// Proof-only query builders return [`Error::Config`] when proofs are disabled.
-    /// Queries that force proofs and explicit unproved APIs keep their own proof mode.
+    /// With proofs disabled, a proved fetch ([`Fetch`](crate::platform::Fetch),
+    /// [`FetchMany`](crate::platform::FetchMany)) returns [`Error::Config`] without sending
+    /// anything. Queries that force proofs and explicit unproved APIs
+    /// ([`FetchUnproved`](crate::platform::FetchUnproved)) keep their own proof mode.
     pub fn with_proofs(mut self, proofs: bool) -> Self {
         self.proofs = proofs;
         self

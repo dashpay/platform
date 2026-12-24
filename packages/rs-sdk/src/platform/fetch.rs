@@ -14,7 +14,11 @@
 use crate::mock::MockResponse;
 use crate::sdk::ProofResponseMetadata;
 use crate::sync::retry;
-use crate::{error::Error, platform::query::Query, Sdk};
+use crate::{
+    error::Error,
+    platform::query::{ensure_asks_for_proof, Query},
+    Sdk,
+};
 use dapi_grpc::mock::Mockable;
 use dapi_grpc::platform::v0::{self as platform_proto, Proof, ResponseMetadata};
 use dpp::identity::identities_contract_keys::IdentitiesContractKeys;
@@ -243,6 +247,7 @@ pub(super) async fn fetch_proved<T: Fetch + Send, Q: Query<<T as Fetch>::Query>>
 ) -> Result<(Option<T>, ResponseMetadata, Proof), Error> {
     let mut settings = sdk.query_settings();
     let mut owned_rich: <T as Fetch>::Query = query.query(&settings)?;
+    ensure_asks_for_proof::<<T as Fetch>::Request, _>(&owned_rich)?;
     // INTENTIONAL(#3711): For the common case `T::Query = T::Request`,
     // the blanket `Query<T> for T` impl turns the `query.query(settings)` step into a
     // pure clone of the same owned request. Real but micro-cost (~63 impls hit

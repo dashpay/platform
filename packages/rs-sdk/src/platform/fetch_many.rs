@@ -9,7 +9,13 @@ use super::fetch::check_before_sending;
 use super::{FetchUnproved, LimitQuery};
 use crate::platform::documents::document_query::DocumentQuery;
 use crate::sdk::ProofResponseMetadata;
-use crate::{error::Error, mock::MockResponse, platform::query::Query, sync::retry, Sdk};
+use crate::{
+    error::Error,
+    mock::MockResponse,
+    platform::query::{ensure_asks_for_proof, Query},
+    sync::retry,
+    Sdk,
+};
 use dapi_grpc::platform::v0::get_contested_resource_identity_votes_request::Version as IdentityVotesRequestVersion;
 use dapi_grpc::platform::v0::get_vote_polls_by_end_date_request::Version as VotePollsRequestVersion;
 use dapi_grpc::platform::v0::{
@@ -235,6 +241,7 @@ where
         let mut settings = sdk.query_settings();
         let mut owned_rich: <Self as FetchMany<K, O>>::Query =
             Self::prepare_query(query.query(&settings)?);
+        ensure_asks_for_proof::<<Self as FetchMany<K, O>>::Request, _>(&owned_rich)?;
         let requirement = owned_rich.protocol_requirement(&settings)?;
         if requirement.is_some() {
             sdk.ensure_network_serves(requirement, request_settings)

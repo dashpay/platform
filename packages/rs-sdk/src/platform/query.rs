@@ -139,6 +139,18 @@ pub trait Query<T: Mockable>: Send + Debug + Clone {
         }
         Ok(ProtocolRequirement::of_request(&request))
     }
+
+    /// Whether this query asks a node to answer without a proof, although its proved fetch
+    /// ([`Fetch`](crate::platform::Fetch), [`FetchMany`](crate::platform::FetchMany)) reads
+    /// the answer from one.
+    ///
+    /// The proved fetch paths refuse such a query with [`Error::Config`], without sending it:
+    /// every node would answer as asked, and each answer would fail as one without a proof
+    /// and be asked of the next node. A wire request says so through
+    /// [`WireQuery::declines_proof`].
+    fn asks_for_no_proof(&self) -> bool {
+        false
+    }
 }
 
 /// A protocol version a request needs: not every node of a network below it serves the
@@ -188,9 +200,11 @@ impl ProtocolRequirement {
 /// sets disjoint.
 ///
 /// When adding a new endpoint whose request proto is used directly as its
-/// own query (`Fetch::Query = Fetch::Request`), add the proto to the
-/// `impl_wire_query!` list below; a missing entry fails to compile at the
-/// fetch call site with a `WireQuery is not satisfied` error.
+/// own query (`Fetch::Query = Fetch::Request`), add the proto to one of the
+/// lists below: `impl_wire_query_with_optional_proof!` when its query encoder
+/// sends the SDK's proof setting (`prove: settings.prove`), `impl_wire_query!`
+/// otherwise; a missing entry fails to compile at the fetch call site with a
+/// `WireQuery is not satisfied` error.
 ///
 /// `GetDocumentsRequest` is deliberately not in the list. Which networks
 /// serve a document request depends on the features of the query it was
@@ -217,11 +231,37 @@ impl ProtocolRequirement {
 /// ```rust,ignore
 /// impl dash_sdk::platform::WireQuery for MyCustomRequest {}
 /// ```
-pub trait WireQuery {}
+pub trait WireQuery {
+    /// Whether the request asks for an answer without a proof.
+    ///
+    /// Read by the proved fetch paths, through [`Query::asks_for_no_proof`]. Only the
+    /// requests whose query encoders pass the SDK's proof setting on have to tell. The
+    /// others are `false` here: their encoders refuse to encode without proofs, or always
+    /// ask for one, or their verifier refuses such a request before it is sent
+    /// ([`FromProof::check_request`](drive_proof_verifier::FromProof::check_request)).
+    fn declines_proof(&self) -> bool {
+        false
+    }
+}
 
 macro_rules! impl_wire_query {
     ($($request:ty),+ $(,)?) => {
         $(impl WireQuery for $request {})+
+    };
+}
+
+/// [`WireQuery`] for requests whose encoders pass the SDK's proof setting on, most of them
+/// because [`FetchUnproved`](crate::platform::FetchUnproved) reads the same request.
+macro_rules! impl_wire_query_with_optional_proof {
+    ($($module:ident :: $request:ident),+ $(,)?) => {
+        $(impl WireQuery for proto::$request {
+            fn declines_proof(&self) -> bool {
+                match &self.version {
+                    Some(proto::$module::Version::V0(v0)) => !v0.prove,
+                    None => false,
+                }
+            }
+        })+
     };
 }
 
@@ -238,19 +278,8 @@ impl_wire_query!(
     proto::GetContestedResourceVoteStateRequest,
     proto::GetContestedResourceVotersForIdentityRequest,
     proto::GetContestedResourcesRequest,
-    proto::GetContractDocumentRemovalsRequest,
-    proto::GetContractFeePotsRequest,
-    proto::GetContractGroupInfoRequest,
-    proto::GetContractGroupMembersRequest,
-    proto::GetContractGroupsForContractRequest,
-    proto::GetContractModerationActionCountsRequest,
-    proto::GetContractModerationEntriesRequest,
-    proto::GetContractModerationStatusRequest,
-    proto::GetContractTeamActionSignersRequest,
-    proto::GetContractTeamActionsRequest,
     proto::GetCurrentQuorumsInfoRequest,
     proto::GetDataContractHistoryRequest,
-    proto::GetDataContractsLatestVersionsRequest,
     proto::GetDataContractRequest,
     proto::GetDataContractsByRangeRequest,
     proto::GetDataContractsRequest,
@@ -259,25 +288,16 @@ impl_wire_query!(
     proto::GetEvonodesProposedEpochBlocksByIdsRequest,
     proto::GetEvonodesProposedEpochBlocksByRangeRequest,
     proto::GetFinalizedEpochInfosRequest,
-    proto::GetGroupActionSignersRequest,
-    proto::GetGroupActionsRequest,
-    proto::GetGroupInfoRequest,
-    proto::GetGroupInfosRequest,
     proto::GetIdentitiesBalancesRequest,
     proto::GetIdentitiesContractKeysRequest,
-    proto::GetIdentitiesTokenBalancesRequest,
-    proto::GetIdentitiesTokenInfosRequest,
     proto::GetIdentityBalanceAndRevisionRequest,
     proto::GetIdentityBalanceRequest,
     proto::GetIdentityByNonUniquePublicKeyHashRequest,
     proto::GetIdentityByPublicKeyHashRequest,
     proto::GetIdentityContractNonceRequest,
-    proto::GetIdentityKeysRemainingBudgetsRequest,
     proto::GetIdentityKeysRequest,
     proto::GetIdentityNonceRequest,
     proto::GetIdentityRequest,
-    proto::GetIdentityTokenBalancesRequest,
-    proto::GetIdentityTokenInfosRequest,
     proto::GetMostRecentShieldedAnchorRequest,
     proto::GetPathElementsRequest,
     proto::GetPrefundedSpecializedBalanceRequest,
@@ -291,20 +311,43 @@ impl_wire_query!(
     proto::GetShieldedNullifiersRequest,
     proto::GetShieldedPoolStateRequest,
     proto::GetStatusRequest,
-    proto::GetTokenContractInfoRequest,
     proto::GetTokenDirectPurchasePricesRequest,
     proto::GetTokenPerpetualDistributionLastClaimRequest,
     proto::GetTokenPreProgrammedDistributionsRequest,
-    proto::GetTokenStatusesRequest,
-    proto::GetTokenTotalSupplyRequest,
     proto::GetTotalCreditsInPlatformRequest,
     proto::GetVotePollsByEndDateRequest,
-    proto::GetYesNoVotePollStateRequest,
-    proto::GetMasternodeYesNoVoteRequest,
-    proto::GetEmergencySwitchesRequest,
-    proto::GetEmergencySwitchFlipsRequest,
     proto::GetPrivateDocumentEntriesRequest,
     proto::WaitForStateTransitionResultRequest,
+);
+
+impl_wire_query_with_optional_proof!(
+    get_contract_document_removals_request::GetContractDocumentRemovalsRequest,
+    get_contract_fee_pots_request::GetContractFeePotsRequest,
+    get_contract_group_info_request::GetContractGroupInfoRequest,
+    get_contract_group_members_request::GetContractGroupMembersRequest,
+    get_contract_groups_for_contract_request::GetContractGroupsForContractRequest,
+    get_contract_moderation_action_counts_request::GetContractModerationActionCountsRequest,
+    get_contract_moderation_entries_request::GetContractModerationEntriesRequest,
+    get_contract_moderation_status_request::GetContractModerationStatusRequest,
+    get_contract_team_action_signers_request::GetContractTeamActionSignersRequest,
+    get_contract_team_actions_request::GetContractTeamActionsRequest,
+    get_data_contracts_latest_versions_request::GetDataContractsLatestVersionsRequest,
+    get_emergency_switches_request::GetEmergencySwitchesRequest,
+    get_emergency_switch_flips_request::GetEmergencySwitchFlipsRequest,
+    get_group_action_signers_request::GetGroupActionSignersRequest,
+    get_group_actions_request::GetGroupActionsRequest,
+    get_group_info_request::GetGroupInfoRequest,
+    get_group_infos_request::GetGroupInfosRequest,
+    get_identities_token_balances_request::GetIdentitiesTokenBalancesRequest,
+    get_identities_token_infos_request::GetIdentitiesTokenInfosRequest,
+    get_identity_keys_remaining_budgets_request::GetIdentityKeysRemainingBudgetsRequest,
+    get_identity_token_balances_request::GetIdentityTokenBalancesRequest,
+    get_identity_token_infos_request::GetIdentityTokenInfosRequest,
+    get_masternode_yes_no_vote_request::GetMasternodeYesNoVoteRequest,
+    get_token_contract_info_request::GetTokenContractInfoRequest,
+    get_token_statuses_request::GetTokenStatusesRequest,
+    get_token_total_supply_request::GetTokenTotalSupplyRequest,
+    get_yes_no_vote_poll_state_request::GetYesNoVotePollStateRequest,
 );
 
 impl<T> Query<T> for T
@@ -326,6 +369,21 @@ where
     ) -> Result<Option<ProtocolRequirement>, Error> {
         Ok(ProtocolRequirement::of_request(self))
     }
+
+    fn asks_for_no_proof(&self) -> bool {
+        self.declines_proof()
+    }
+}
+
+/// Refuse a query a proved fetch can only fail for, as it asks for no proof
+/// ([`Query::asks_for_no_proof`]).
+pub(super) fn ensure_asks_for_proof<T: Mockable, Q: Query<T>>(query: &Q) -> Result<(), Error> {
+    if query.asks_for_no_proof() {
+        return Err(Error::Config(
+            "unproved queries are not supported for this query; enable proofs".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 impl Query<proto::GetDataContractRequest> for Identifier {
