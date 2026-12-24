@@ -3609,6 +3609,7 @@ async fn should_hand_a_spend_s_pending_row_to_the_host_only_once_its_record_is_s
             &transition,
             "transfer",
             None,
+            None,
             || Ok(()),
             || {
                 assert_eq!(
@@ -3857,6 +3858,7 @@ async fn should_leave_no_pending_row_after_a_restart_from_a_spend_stopped_before
             &mut reservation,
             &transition,
             "transfer",
+            None,
             None,
             || Ok(()),
             std::future::pending::<Result<(), SpendFailure>>,

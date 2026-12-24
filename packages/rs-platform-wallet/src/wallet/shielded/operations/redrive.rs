@@ -129,6 +129,7 @@ pub(super) async fn arm_spend_record<S: ShieldedStore>(
     notes: &[ShieldedNote],
     state_transition: &StateTransition,
     operation: &'static str,
+    tip: Option<&TipStage>,
     private_contact: Option<PrivateContactPayment>,
     payment_started: Option<&PaymentStarted>,
     context: Option<SpendContext>,
@@ -143,6 +144,7 @@ pub(super) async fn arm_spend_record<S: ShieldedStore>(
         notes.iter().map(|note| note.nullifier).collect(),
         state_transition,
         operation,
+        tip,
         private_contact,
         payment_started,
         anchor_height,
@@ -397,14 +399,16 @@ pub(crate) async fn arm_tip_redrive_before_broadcast<S: ShieldedStore>(
         None,
     )
     .await
+    .map(drop)
 }
 
 /// A transfer paying a tip stages its recipient `tip` in the record's write
 /// ([`ShieldedStore::arm_tip_redrive`]); a spend pays a private contact
 /// request or a tip, never both.
-#[allow(clippy::too_many_arguments)]
+///
 /// Returns the store write guard the record was saved under, so a caller can hand the spend's
 /// row to the host before any other writer sees the record.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn arm_redrive_with_context<'a, S: ShieldedStore>(
     store: &'a Arc<RwLock<S>>,
     id: SubwalletId,
