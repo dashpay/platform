@@ -16,7 +16,21 @@ package org.dashfoundation.dashsdk.errors
 data class PlatformConsensusError(
     val code: Int,
     val kind: ConsensusErrorKind,
-)
+    val documentActionNotPermitted: DocumentActionNotPermitted? = null,
+) {
+    internal companion object {
+        private const val DOCUMENT_ACTION_NOT_PERMITTED = 40156
+
+        fun fromNative(code: Int, kind: Int, detail: String?): PlatformConsensusError? {
+            if (code == 0) return null
+            return PlatformConsensusError(
+                code,
+                ConsensusErrorKind.fromNative(kind),
+                if (code == DOCUMENT_ACTION_NOT_PERMITTED) DocumentActionNotPermitted.decode(detail) else null,
+            )
+        }
+    }
+}
 
 /**
  * Which of rs-dpp's consensus error families an error belongs to. The native

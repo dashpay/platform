@@ -396,6 +396,19 @@ class BatchTest {
     }
 
     @Test
+    fun should_read_a_refusal_with_consensus_detail() {
+        val text = """
+            {"error":{"type":"refused","tag":1,"consensus_code":40156,"consensus_kind":"state",
+                      "consensus_detail":{"type":"documentActionNotPermitted","documentId":"11111111111111111111111111111111",
+                        "documentTypeName":"page","action":"replace","actorId":"4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
+                        "reason":"FieldsNotGranted"},
+                      "message":"node hint","item_index":3,"receipt":null,"proved_included_paid":false},"intent":null}
+        """
+        val error = BatchJson.failure(text, "native") as BatchError.Refused
+        assertEquals(BatchRefusal.Hints(40156u, "state", "node hint", 3u), error.refusal.hints)
+    }
+
+    @Test
     fun should_keep_unverified_node_hints_separate_from_a_paid_refusal() {
         val paid = """{"block_height":21,"code":8,"gas_used":70}"""
         val included = """
