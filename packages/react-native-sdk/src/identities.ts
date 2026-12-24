@@ -485,11 +485,11 @@ export function newIdentityFundingMinimumCredits(
  * The wallet (Rust, beneath both SDKs) decides both; neither native module
  * checks anything:
  *
- * - The slot: one past the highest of the identities the wallet stores, the
+ * - The slot: the lowest one that the identities the wallet stores, the
  *   registration asset locks it tracks and has not consumed, and the slots
- *   an earlier provisioning of this process still holds; 0 when there is
- *   none. It is picked and held at once, so two calls never get the same
- *   slot. The wallet also looks the slot up on Platform first and skips one
+ *   other provisionings of this process hold leave free, so a slot given
+ *   back is taken again by the next call. It is picked and held at once, so
+ *   two calls never get the same slot. The wallet also looks the slot up on Platform first and skips one
  *   that already holds an identity. The hold ends when the registration,
  *   claim, reclaim or creation from the pool at that slot fails with
  *   `delivery` `notSent`, or with {@link releaseProvisionedIdentitySlot}; it
@@ -509,8 +509,11 @@ export function newIdentityFundingMinimumCredits(
  * `identityRegistration.provisionNewIdentity(walletHandle, mnemonicResolverHandle, withClassicalDashPayKeys)`,
  * then `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId)`
  * for each key, as the Kotlin SDK asks its caller to, then
- * `NewIdentityKeySet.close()`, which zeroes the private keys. A key stored
- * before a failure stays stored on both platforms.
+ * `NewIdentityKeySet.close()`, which zeroes the private keys; if a key cannot
+ * be stored or the result cannot be converted, the module gives the slot back
+ * (`releaseProvisionedIdentitySlot`) before it rejects with that error, as
+ * JavaScript never learns the slot. A key stored before a failure stays
+ * stored on both platforms.
  */
 export function provisionNewIdentity(
   managerId: ManagerId,

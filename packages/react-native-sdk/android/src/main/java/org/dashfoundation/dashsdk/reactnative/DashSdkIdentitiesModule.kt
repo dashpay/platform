@@ -4,7 +4,9 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.identity.identityWithdrawals
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
 
@@ -64,7 +66,9 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
      * `identityRegistration.provisionNewIdentity(walletHandle, mnemonicResolverHandle, withClassicalDashPayKeys)`:
      * the wallet picks and holds the slot and decides the keys. Then
      * `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId)` for each key, as the
-     * Kotlin SDK asks its caller to, then `close()`, which zeroes the private keys.
+     * Kotlin SDK asks its caller to, then `close()`, which zeroes the private keys. If a key cannot
+     * be stored or the result cannot be converted, JavaScript never learns the slot: it is given
+     * back (`releaseProvisionedIdentitySlot`) before the original error is rethrown.
      */
     override fun provisionNewIdentity(managerId: String?, walletId: String?, options: ReadableMap?, promise: Promise) =
         calls.run(promise) {
@@ -75,18 +79,29 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
             entry.manager.identityRegistration
                 .provisionNewIdentity(wallet.handle, entry.manager.mnemonicResolverHandle, withPair)
                 .use { keys ->
-                    for (key in keys.keys) {
-                        entry.walletStorage.storePrivateKey(key.publicKeyHex, key.privateKey, ownerWalletId = walletBytes)
+                    try {
+                        for (key in keys.keys) {
+                            entry.walletStorage.storePrivateKey(key.publicKeyHex, key.privateKey, ownerWalletId = walletBytes)
+                        }
+                        map(
+                            mapOf(
+                                "identityIndex" to keys.identityIndex,
+                                "keys" to keys.registrationRows().map(IdentitiesMarshal::identityKey),
+                                "takesClassicalDashPayKeys" to keys.takesClassicalDashPayKeys,
+                                "includesClassicalDashPayKeys" to keys.includesClassicalDashPayKeys,
+                                "fundingMinimumCredits" to Marshal.decimal(keys.fundingMinimumCredits),
+                            ),
+                        )
+                    } catch (error: Throwable) {
+                        // Nothing will be registered at a slot JavaScript never learns: give it back,
+                        // also when the call was cancelled, and report the original error.
+                        withContext(NonCancellable) {
+                            runCatching {
+                                entry.manager.identityRegistration.releaseProvisionedIdentitySlot(wallet.handle, keys.identityIndex)
+                            }
+                        }
+                        throw error
                     }
-                    map(
-                        mapOf(
-                            "identityIndex" to keys.identityIndex,
-                            "keys" to keys.registrationRows().map(IdentitiesMarshal::identityKey),
-                            "takesClassicalDashPayKeys" to keys.takesClassicalDashPayKeys,
-                            "includesClassicalDashPayKeys" to keys.includesClassicalDashPayKeys,
-                            "fundingMinimumCredits" to Marshal.decimal(keys.fundingMinimumCredits),
-                        ),
-                    )
                 }
         }
 
