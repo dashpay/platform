@@ -190,9 +190,8 @@ pub enum PlatformWalletError {
     /// nothing was sent, nothing can send it, and a new call is safe. Unlike [`Self::Persistence`], which
     /// leaves the outcome of a write open, this one is settled.
     ///
-    /// `retryable` is whether the store's failure was transient. A new call
-    /// cannot pay twice either way, but only a transient failure lets the
-    /// same call get past it; a permanent refusal (a key conflict, a backend
+    /// `retryable` is whether the store may take the same call later. A new call
+    /// cannot pay twice either way; a permanent refusal (a key conflict, a backend
     /// that cannot store the row) meets the same refusal again.
     #[error("asset lock {out_point} was not sent and no row of it is left: {reason}")]
     AssetLockAbandonedBeforeSend {

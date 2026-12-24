@@ -1318,6 +1318,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: ChildIndex,
         path: &DerivationPath,
+        pool_stored: bool,
     ) {
         if funding_type == AssetLockFundingType::IdentityInvitation {
             return;
@@ -1330,7 +1331,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     identity_index,
                     path,
                 );
-                if let Some(released) = released {
+                if let Some(released) = released.filter(|_| pool_stored) {
                     if let Err(error) = self.persister.release_unsent_pool_address(
                         &released.account_type,
                         released.pool_type,
@@ -1773,9 +1774,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 ..Default::default()
             });
             if let Err(error) = durable {
-                // Only a transient failure lets a new call get past it.
-                let transient = error.is_transient();
-                // It also kept nothing of the row
+                // A transient failure kept nothing of the row
                 // ([`PersistenceErrorKind::Transient`]), so there is none to
                 // remove, and the store may still be busy for a removal. After
                 // any other failure the row may survive: a host without atomic
@@ -1790,7 +1789,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 // removal after a rejected broadcast. Once the removal is
                 // durable nothing can send the lock, so its funding index is
                 // handed back, before the build→persist gate is dropped.
-                let removal = if transient {
+                let nothing_kept = error.is_transient();
+                let removal = if nothing_kept {
                     Ok(())
                 } else {
                     self.store_lock_removal(AssetLockChangeSet {
@@ -1823,6 +1823,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                             funding_type,
                             identity_index,
                             path: path.clone(),
+                            pool_stored: !nothing_kept,
                         },
                     )
                     .await
@@ -1899,7 +1900,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 return Err(PlatformWalletError::AssetLockAbandonedBeforeSend {
                     out_point,
                     reason: format!("its {unstored} was not made durable before dispatch: {error}"),
-                    retryable: transient,
+                    retryable: error.is_reissuable(),
                 });
             }
             self.track_asset_lock(tracked).await;
@@ -2069,6 +2070,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                             funding_type,
                             identity_index,
                             &path,
+                            true,
                         )
                         .await;
                         drop(build_persist_guard);
@@ -2427,6 +2429,8 @@ struct AbandonedFunding {
     funding_type: AssetLockFundingType,
     identity_index: ChildIndex,
     path: DerivationPath,
+    /// Whether the store may hold the address as used.
+    pool_stored: bool,
 }
 
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
@@ -2465,6 +2469,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         funding.funding_type,
                         funding.identity_index,
                         &funding.path,
+                        funding.pool_stored,
                     )
                     .await;
             }

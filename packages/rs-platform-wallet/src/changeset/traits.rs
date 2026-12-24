@@ -47,6 +47,10 @@ pub enum PersistenceErrorKind {
     /// Nothing of the refused operation was applied and nothing of it was kept, so issuing the same
     /// one again is safe. A backend that may have applied part of it reports another kind.
     Transient,
+    /// The backend cannot say whether the operation was applied: the commit itself failed (e.g. a
+    /// failed disk sync). It may not be visible now and still be found by a restart, whole, until
+    /// something else is written. Issuing the same one again is safe and settles it.
+    Unsettled,
     /// SQL constraint / foreign-key / integrity violation. Distinct from `Fatal` so callers can
     /// distinguish "your data is wrong" (caller bug) from "the storage engine is unhappy" (operator
     /// / infrastructure problem). Not retryable.
@@ -124,7 +128,7 @@ impl PersistenceError {
     }
 
     /// `true` if the error is a `Backend` whose kind is [`PersistenceErrorKind::Transient`].
-    /// `LockPoisoned`, `Fatal`, and `Constraint` all read as non-transient.
+    /// Every other error reads as non-transient; only this one says that nothing was kept.
     pub fn is_transient(&self) -> bool {
         matches!(
             self,
@@ -132,6 +136,16 @@ impl PersistenceError {
                 kind: PersistenceErrorKind::Transient,
                 ..
             }
+        )
+    }
+
+    /// Whether issuing the same operation again is safe and may succeed: it kept nothing
+    /// ([`PersistenceErrorKind::Transient`]), or nobody knows what it kept
+    /// ([`PersistenceErrorKind::Unsettled`]).
+    pub fn is_reissuable(&self) -> bool {
+        matches!(
+            self.kind(),
+            Some(PersistenceErrorKind::Transient | PersistenceErrorKind::Unsettled)
         )
     }
 
@@ -223,8 +237,8 @@ pub trait PlatformWalletPersistence: Send + Sync {
     ///
     /// `Ok` means the recipient is committed. Any `Err` means it was not
     /// applied and nothing of it is kept to be applied later, so the caller
-    /// may assign any identity afterwards. The one exception is that of
-    /// [`Self::store`], a commit that could not be settled.
+    /// may assign any identity afterwards. The one exception is
+    /// [`PersistenceErrorKind::Unsettled`]: a restart may then find it.
     ///
     /// Required of a backend that attests
     /// [`PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS`]; the default
@@ -328,8 +342,8 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// be issued again, after any other kind it would be refused again. A backend that cannot take
     /// a partly applied changeset back does not attest
     /// [`PersistenceCapabilities::ATOMIC_CHANGESETS`] and never reports such a failure as
-    /// transient. Neither is a commit the storage engine could not settle, such as a failed disk
-    /// sync: a restart may find that changeset.
+    /// transient. The one exception to `Err` is [`PersistenceErrorKind::Unsettled`]: a restart may
+    /// find that changeset, whole, and storing it again settles it.
     ///
     /// Changesets of one wallet are durable in the order they are stored.
     ///
@@ -372,8 +386,8 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// - `Err`: no part of the reset was applied and none of it is kept for
     ///   later, so the wallet keeps what it holds in memory and the caller
     ///   may ask again. A transient kind means the same call can succeed
-    ///   later. The one exception is that of [`Self::store`], a commit
-    ///   that could not be settled.
+    ///   later. The one exception is [`PersistenceErrorKind::Unsettled`]: a
+    ///   restart may find the reset done.
     ///
     /// # Default
     ///
@@ -639,7 +653,8 @@ mod tests {
 
     #[test]
     fn kind_ordering_is_ascending_severity() {
-        assert!(PersistenceErrorKind::Transient < PersistenceErrorKind::Constraint);
+        assert!(PersistenceErrorKind::Transient < PersistenceErrorKind::Unsettled);
+        assert!(PersistenceErrorKind::Unsettled < PersistenceErrorKind::Constraint);
         assert!(PersistenceErrorKind::Constraint < PersistenceErrorKind::Fatal);
     }
 

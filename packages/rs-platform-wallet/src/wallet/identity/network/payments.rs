@@ -302,7 +302,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             };
             match self.persister.store(changeset) {
                 Ok(()) => Settled::Installed { durable: true },
-                Err(error) if error.is_transient() => {
+                Err(error) if error.is_reissuable() => {
                     tracing::warn!(
                         wallet_id = %hex::encode(self.core.wallet_id),
                         error = %error,

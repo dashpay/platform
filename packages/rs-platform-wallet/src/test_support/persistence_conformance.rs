@@ -494,28 +494,34 @@ pub fn should_keep_nothing_of_a_store_that_failed<B: ConformanceBackend>(backend
     }
 }
 
-/// A changeset whose store failed transiently is taken when it is issued again.
+/// A changeset whose store failed without being refused for good is taken when it is issued again.
 pub fn should_take_a_changeset_again_after_a_transient_failure<B: ConformanceBackend>(backend: &B) {
-    let wallet = FixtureWallet::new(0x19);
-    let persister = backend.open();
-    if !backend.fail_next_write(&persister, PersistenceErrorKind::Transient) {
-        skipped(
-            "a changeset is taken again after a transient failure",
-            "the backend cannot be made to fail",
-        );
-        return;
+    for (seed, kind) in [
+        (0x19, PersistenceErrorKind::Transient),
+        (0x1b, PersistenceErrorKind::Unsettled),
+    ] {
+        let wallet = FixtureWallet::new(seed);
+        let persister = backend.open();
+        if !backend.fail_next_write(&persister, kind) {
+            skipped(
+                "a changeset is taken again after a failure that may pass",
+                "the backend cannot be made to fail so",
+            );
+            continue;
+        }
+
+        let failure = persister
+            .store(wallet.id, wallet.write(CURSOR))
+            .expect_err("the armed store fails");
+        assert_eq!(failure.kind(), Some(kind));
+        assert!(failure.is_reissuable());
+        persister
+            .store(wallet.id, wallet.write(CURSOR))
+            .expect("the same changeset is taken");
+
+        let persister = restart(backend, persister);
+        assert_eq!(backend.durable_cursor(&persister, &wallet.id), Some(CURSOR));
     }
-
-    let failure = persister
-        .store(wallet.id, wallet.write(CURSOR))
-        .expect_err("the armed store fails");
-    assert!(failure.is_transient());
-    persister
-        .store(wallet.id, wallet.write(CURSOR))
-        .expect("the same changeset is taken");
-
-    let persister = restart(backend, persister);
-    assert_eq!(backend.durable_cursor(&persister, &wallet.id), Some(CURSOR));
 }
 
 /// Storing a changeset a second time leaves what storing it once leaves.

@@ -26,7 +26,8 @@ type Turn = Arc<Mutex<()>>;
 /// A backend commits a change or keeps nothing of it
 /// ([`PlatformWalletPersistence::store`]). Some callers can take their change back when it is
 /// refused ([`Self::commit`]). Others already hold it in memory and cannot
-/// ([`Self::commit_or_owe`]): after a transient failure theirs is owed, and written before
+/// ([`Self::commit_or_owe`]): after a failure that allows the same change again
+/// ([`PersistenceError::is_reissuable`]) theirs is owed, and written before
 /// anything later of that wallet, so an older state never lands over a newer one and a sync
 /// position never lands before owed rows it covers. A change the backend refuses for good, at once
 /// or when it is written again, is dropped: the same call would keep failing, and would block
@@ -136,7 +137,8 @@ impl WalletCommits {
         self.backend.as_ref()
     }
 
-    /// Commit `changeset`: on `Ok` it is on disk, on `Err` nothing of it is, now or later.
+    /// Commit `changeset`: on `Ok` it is on disk, on `Err` nothing of it is, now or later. The one
+    /// exception is [`PersistenceErrorKind::Unsettled`]: a restart may find it.
     pub(crate) fn commit(
         &self,
         changeset: PlatformWalletChangeSet,
@@ -144,7 +146,7 @@ impl WalletCommits {
         self.in_order(|backend| backend.store(self.wallet_id, changeset))
     }
 
-    /// Commit `changeset`, or owe it when the backend fails transiently. The failure is returned
+    /// Commit `changeset`, or owe it when the backend may take it later. The failure is returned
     /// either way, for a log.
     pub(crate) fn commit_or_owe(
         &self,
@@ -166,7 +168,7 @@ impl WalletCommits {
             self.refuse_once_retired()?;
             self.backend.store(self.wallet_id, changeset.clone())
         });
-        if refused.as_ref().is_err_and(PersistenceError::is_transient) {
+        if refused.as_ref().is_err_and(PersistenceError::is_reissuable) {
             let part = part(changeset);
             if !part.is_empty() {
                 owed.push_back(part);
@@ -251,7 +253,7 @@ impl WalletCommits {
             }
             match self.backend.store(self.wallet_id, changeset.clone()) {
                 Ok(()) => {}
-                Err(error) if error.is_transient() => {
+                Err(error) if error.is_reissuable() => {
                     owed.push_front(changeset);
                     return Err(error);
                 }

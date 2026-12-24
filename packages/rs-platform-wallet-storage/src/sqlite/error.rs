@@ -835,6 +835,8 @@ impl WalletStorageError {
     /// Trait-boundary classification for [`PersistenceError::Backend`]:
     ///
     /// - [`PersistenceErrorKind::Transient`] — [`Self::is_transient`] true; caller MAY retry.
+    /// - [`PersistenceErrorKind::Unsettled`] — [`Self::CommitUnsettled`]; caller MAY retry, and a
+    ///   restart may find the write.
     /// - [`PersistenceErrorKind::Constraint`] — SQL constraint/FK/CHECK violation; caller bug.
     /// - [`PersistenceErrorKind::Fatal`] — everything else.
     ///
@@ -846,6 +848,7 @@ impl WalletStorageError {
             return PersistenceErrorKind::Transient;
         }
         match self {
+            Self::CommitUnsettled { .. } => PersistenceErrorKind::Unsettled,
             Self::Sqlite(rusqlite::Error::SqliteFailure(e, _))
                 if matches!(e.code, ErrorCode::ConstraintViolation) =>
             {
@@ -939,8 +942,7 @@ impl WalletStorageError {
             | Self::UnownedIdentityHasRegistrationIndex { .. }
             | Self::EmptyUtxoScript { .. }
             | Self::EmptyPoolAddressScript { .. }
-            | Self::DatabasePathIsSymlink { .. }
-            | Self::CommitUnsettled { .. } => PersistenceErrorKind::Fatal,
+            | Self::DatabasePathIsSymlink { .. } => PersistenceErrorKind::Fatal,
         }
     }
 
@@ -1097,7 +1099,7 @@ mod tests {
             let kind = if settled {
                 PersistenceErrorKind::Transient
             } else {
-                PersistenceErrorKind::Fatal
+                PersistenceErrorKind::Unsettled
             };
             assert_eq!(error.persistence_kind(), kind, "{code:?}");
         }

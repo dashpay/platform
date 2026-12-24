@@ -154,7 +154,7 @@ impl ManagedIdentity {
     ) -> Result<(), PersistenceError> {
         self.record_payment(tx_id, entry, |changeset| {
             match persister.store_or_owe(changeset) {
-                Err(error) if error.is_transient() => {
+                Err(error) if error.is_reissuable() => {
                     tracing::warn!(%error, "a sent payment is not stored yet");
                     Ok(())
                 }

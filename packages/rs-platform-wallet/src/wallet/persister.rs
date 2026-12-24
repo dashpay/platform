@@ -331,13 +331,13 @@ impl WalletPersister {
     }
 
     /// Commit `changeset`, for a caller that applies it only on `Ok`: on `Err` nothing of it is on
-    /// disk, now or later ([`WalletCommits::commit`]).
+    /// disk, now or later, but for the exception of [`WalletCommits::commit`].
     pub(crate) fn store(&self, changeset: PlatformWalletChangeSet) -> Result<(), PersistenceError> {
         self.commits.commit(self.as_the_backend_keeps_it(changeset))
     }
 
     /// Commit `changeset`, for a caller whose memory already holds it and keeps it: after a
-    /// transient failure it is written before anything later of this wallet
+    /// failure that may pass it is written before anything later of this wallet
     /// ([`WalletCommits::commit_or_owe`]).
     pub(crate) fn store_or_owe(
         &self,

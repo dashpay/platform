@@ -10,6 +10,7 @@ use crate::changeset::changeset::AssetLockChangeSet;
 use crate::changeset::changeset::PlatformWalletChangeSet;
 use crate::changeset::changeset::ShieldedRecipientRaw;
 use crate::changeset::PersistenceCapabilities;
+use crate::changeset::PersistenceErrorKind;
 use crate::changeset::PlatformAddressRecipients;
 use crate::error::PlatformWalletError;
 use crate::wallet::core::WalletGeneration;
@@ -155,7 +156,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// recipient (it refuses to overwrite one). An error after the commit (the
     /// lock swept, consumed, or recording another recipient by then) leaves
     /// the recipient stored. After any error the caller reads the tracked lock
-    /// before offering another identity.
+    /// before offering another identity. One write leaves it open: when the
+    /// store could not settle its commit
+    /// ([`PersistenceErrorKind::Unsettled`](crate::changeset::PersistenceErrorKind::Unsettled)),
+    /// the message says so, and a restart may find this recipient until the
+    /// same or another one is assigned.
     ///
     /// `generation` is the caller's handle's wallet generation. A wallet
     /// removed, or re-created under its id, since the handle was taken is
@@ -197,9 +202,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         self.persister
             .assign_asset_lock_identity_recipient(*out_point, identity)
             .map_err(|error| {
+                let left = if error.kind() == Some(PersistenceErrorKind::Unsettled) {
+                    "a restart may still find it, so assign the identity again"
+                } else {
+                    "nothing of it was stored"
+                };
                 PlatformWalletError::Persistence(format!(
-                    "asset-lock identity recipient was not assigned, and nothing of it was \
-                     stored: {error}"
+                    "asset-lock identity recipient was not assigned, and {left}: {error}"
                 ))
             })?;
         // The backend has committed the recipient, so it is published even if

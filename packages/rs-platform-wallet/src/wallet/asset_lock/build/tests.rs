@@ -266,7 +266,8 @@ struct CapturingPersistence {
     capabilities_override: Option<crate::changeset::PersistenceCapabilities>,
     /// Whether the backend also attests `ASSET_LOCK_SHIELDED_RECIPIENTS`.
     records_shielded_recipients: bool,
-    lock_store_fails_after_writing: bool,
+    /// Fail a lock store with this kind once its row is written.
+    lock_store_fails_after_writing: Option<crate::changeset::PersistenceErrorKind>,
 }
 
 impl CapturingPersistence {
@@ -485,14 +486,16 @@ impl PlatformWalletPersistence for CapturingPersistence {
                 return Err(PersistenceError::backend("simulated removal store failure"));
             }
         }
-        let fails_after_writing = self.lock_store_fails_after_writing
-            && changeset
+        let fails_after_writing = self.lock_store_fails_after_writing.filter(|_| {
+            changeset
                 .asset_locks
                 .as_ref()
-                .is_some_and(|locks| !locks.asset_locks.is_empty());
+                .is_some_and(|locks| !locks.asset_locks.is_empty())
+        });
         self.stored.lock().unwrap().push(changeset);
-        if fails_after_writing {
-            return Err(PersistenceError::backend(
+        if let Some(kind) = fails_after_writing {
+            return Err(PersistenceError::backend_with_kind(
+                kind,
                 "simulated failure after the row was written",
             ));
         }
@@ -2193,6 +2196,7 @@ async fn should_settle_an_abandoned_pin_even_when_the_caller_is_cancelled() {
                 funding_type: AssetLockFundingType::IdentityTopUpNotBound,
                 identity_index: ChildIndex::ZERO,
                 path: path.clone(),
+                pool_stored: true,
             },
         );
         // Cancelled by the timeout. An uncertain removal reads nothing,
@@ -2908,7 +2912,7 @@ async fn should_not_send_a_registration_lock_whose_key_index_was_not_stored() {
 async fn should_keep_the_inputs_of_an_unsent_own_identity_lock_whose_row_may_survive() {
     for funding_type in OWN_IDENTITY_FUNDINGS {
         let persistence = Arc::new(CapturingPersistence {
-            lock_store_fails_after_writing: true,
+            lock_store_fails_after_writing: Some(crate::changeset::PersistenceErrorKind::Fatal),
             fail_remove_store: true,
             ..Default::default()
         });
@@ -4621,7 +4625,7 @@ async fn should_not_send_a_shielded_funding_whose_recipient_row_was_refused() {
 async fn should_leave_no_row_on_disk_for_a_shielded_funding_abandoned_after_its_row_was_written() {
     let persistence = Arc::new(CapturingPersistence {
         records_shielded_recipients: true,
-        lock_store_fails_after_writing: true,
+        lock_store_fails_after_writing: Some(crate::changeset::PersistenceErrorKind::Fatal),
         ..Default::default()
     });
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
@@ -4658,7 +4662,7 @@ async fn should_leave_no_row_on_disk_for_a_shielded_funding_abandoned_after_its_
 async fn should_keep_the_inputs_of_an_abandoned_shielded_funding_whose_removal_is_not_durable() {
     let persistence = Arc::new(CapturingPersistence {
         records_shielded_recipients: true,
-        lock_store_fails_after_writing: true,
+        lock_store_fails_after_writing: Some(crate::changeset::PersistenceErrorKind::Fatal),
         fail_remove_store: true,
         ..Default::default()
     });
@@ -7336,12 +7340,86 @@ async fn should_free_the_inputs_of_a_recipient_lock_a_busy_store_refused() {
         assert_eq!(broadcaster.calls(), 0, "{kind}");
         assert!(manager.list_tracked_locks().await.is_empty(), "{kind}");
 
+        assert!(
+            persistence.released.lock().unwrap().is_empty(),
+            "{kind}: the busy store holds no used mark to clear"
+        );
+
         persistence.fail_lock_store.store(false, Ordering::SeqCst);
         fund()
             .await
             .map(|_| ())
             .unwrap_or_else(|error| panic!("{kind}: {error:?}"));
         assert_eq!(broadcaster.calls(), 1, "{kind}");
+    }
+}
+
+/// A failed commit may have left the row on disk. Its removal is stored before
+/// the inputs are free again, and while that is refused they stay reserved: a
+/// restart could send the lock and pay the recipient beside a second one.
+#[tokio::test]
+async fn should_not_free_the_inputs_of_a_recipient_lock_that_may_be_on_disk() {
+    for removal_refused in [false, true] {
+        for (funding_type, recipient, kind) in recorded_recipient_fundings(0x4b) {
+            let broadcaster = Arc::new(CountingOkBroadcaster::default());
+            let persistence = Arc::new(CapturingPersistence {
+                lock_store_fails_after_writing: Some(
+                    crate::changeset::PersistenceErrorKind::Unsettled,
+                ),
+                fail_remove_store: removal_refused,
+                ..recipient_recording_persistence()
+            });
+            let (manager, signer) = funded_asset_lock_manager_with_persistence(
+                Arc::clone(&broadcaster),
+                Arc::clone(&persistence),
+            )
+            .await;
+            let fund = || {
+                manager.broadcast_funded_asset_lock_tracked(
+                    super::AssetLockBuildAmount::Exact(1_000_000),
+                    &ASSET_LOCK_FUNDING_SOURCES,
+                    0,
+                    funding_type,
+                    0,
+                    Some(recipient.clone()),
+                    &signer,
+                    None,
+                    None,
+                    |_| {},
+                )
+            };
+
+            let refused = fund().await.map(|_| ()).unwrap_err();
+            let again = fund().await.map(|_| ()).unwrap_err();
+
+            if removal_refused {
+                assert_matches!(
+                    &refused,
+                    PlatformWalletError::TransactionBroadcastUnconfirmed(_),
+                    "{kind}: {refused:?}"
+                );
+                assert_matches!(
+                    &again,
+                    PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. },
+                    "{kind}: {again:?}"
+                );
+                assert_eq!(persistence.rows_on_disk().len(), 1, "{kind}");
+            } else {
+                for refused in [&refused, &again] {
+                    assert_matches!(
+                        refused,
+                        PlatformWalletError::AssetLockAbandonedBeforeSend {
+                            retryable: true,
+                            ..
+                        },
+                        "{kind}: {refused:?}"
+                    );
+                }
+                assert!(persistence.rows_on_disk().is_empty(), "{kind}");
+                assert_eq!(persistence.released.lock().unwrap().len(), 2, "{kind}");
+            }
+            assert_eq!(broadcaster.calls(), 0, "{kind}");
+        }
     }
 }
 

@@ -275,12 +275,12 @@ pub enum PlatformWalletFFIResultCode {
     /// Maps `PlatformWalletError::TransactionBroadcast`. Core definitively
     /// rejected the transaction, so its UTXO reservation was released and the
     /// host may safely retry after addressing the rejection reason. For a
-    /// pooled wallet drain (one with an operation context) or an unbound
-    /// identity top-up lock recording its identity, only once its tracked
-    /// row's removal is durable; otherwise the outcome is
+    /// pooled wallet drain (one with an operation context), an identity
+    /// registration or top-up lock, or an external Platform-address funding,
+    /// only once its tracked row's removal is durable; otherwise the outcome is
     /// [`Self::ErrorTransactionBroadcastUnconfirmed`] (20). For every other
     /// asset lock, a single-account drain (such as the CoinJoin drain into
-    /// shielded) included, the row's removal is only queued, as before #5931,
+    /// shielded) included, the row's removal is best effort,
     /// so 26 does not certify that the row is gone: it may come back after a
     /// restart (#6773).
     ErrorTransactionBroadcastRejected = 26,
@@ -592,11 +592,13 @@ pub enum PlatformWalletFFIResultCode {
     /// [`Transient`](platform_wallet::changeset::PersistenceErrorKind::Transient):
     /// a busy or momentarily unavailable store rejected the write.
     ///
-    /// **Nothing was applied to the store**, so the operation is safe to issue
-    /// again. A change the wallet keeps in memory despite the error (an outpoint
-    /// lock) it also stores again by itself. A callback host's transient store failure gets this code only when
-    /// the host attests atomic changesets; without that it maps to
-    /// `ErrorPersisterStoreFatal`.
+    /// The operation is safe to issue again: nothing of it was applied to the
+    /// store, or, after a commit that failed
+    /// ([`Unsettled`](platform_wallet::changeset::PersistenceErrorKind::Unsettled)),
+    /// a restart may find all of it. A change the wallet keeps in memory despite
+    /// the error (an outpoint lock) it also stores again by itself. A callback
+    /// host's transient store failure gets this code only when the host attests
+    /// atomic changesets; without that it maps to `ErrorPersisterStoreFatal`.
     ///
     /// Host action: retry later.
     ErrorPersisterStoreTransient = 51,
@@ -2563,12 +2565,17 @@ impl PlatformWalletFFIResult {
                 Some(PersistenceErrorKind::Transient) => {
                     PlatformWalletFFIResultCode::ErrorPersisterLoadTransient
                 }
-                Some(PersistenceErrorKind::Constraint | PersistenceErrorKind::Fatal) | None => {
+                Some(
+                    PersistenceErrorKind::Unsettled
+                    | PersistenceErrorKind::Constraint
+                    | PersistenceErrorKind::Fatal,
+                )
+                | None => {
                     PlatformWalletFFIResultCode::ErrorPersisterLoadFatal
                 }
             },
             PlatformWalletError::PersisterStore(source) => match source.kind() {
-                Some(PersistenceErrorKind::Transient) => {
+                Some(PersistenceErrorKind::Transient | PersistenceErrorKind::Unsettled) => {
                     PlatformWalletFFIResultCode::ErrorPersisterStoreTransient
                 }
                 Some(PersistenceErrorKind::Constraint) => {
@@ -5230,6 +5237,22 @@ mod tests {
             persistence_error(PersistenceErrorKind::Transient),
         )
         .into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorPersisterStoreTransient
+        );
+    }
+
+    /// A failed commit may be issued again, so it reads as retryable, not as a
+    /// refusal for good.
+    #[test]
+    fn should_report_an_unsettled_store_as_retryable() {
+        let error = PlatformWalletError::from_store_failure(persistence_error(
+            PersistenceErrorKind::Unsettled,
+        ));
+        assert!(error.is_retryable());
+
+        let result: PlatformWalletFFIResult = error.into();
         assert_eq!(
             result.code,
             PlatformWalletFFIResultCode::ErrorPersisterStoreTransient

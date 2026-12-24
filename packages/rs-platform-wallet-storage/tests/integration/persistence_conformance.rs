@@ -48,6 +48,15 @@ impl ConformanceBackend for Sqlite {
                     Some("database is busy".into()),
                 ))
             }
+            PersistenceErrorKind::Unsettled => WalletStorageError::CommitUnsettled {
+                source: rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error {
+                        code: ErrorCode::SystemIoFailure,
+                        extended_code: rusqlite::ffi::SQLITE_IOERR_FSYNC,
+                    },
+                    None,
+                ),
+            },
             PersistenceErrorKind::Fatal => WalletStorageError::IntegrityCheckFailed {
                 report: "simulated".into(),
             },

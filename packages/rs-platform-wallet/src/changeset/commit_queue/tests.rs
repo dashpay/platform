@@ -73,6 +73,30 @@ fn should_write_what_it_owes_before_anything_later() {
     assert_eq!(heights(&backend, &WALLET), [1, 2, 3, 4], "nothing is owed");
 }
 
+/// Nobody knows whether an unsettled change is on disk, so it is written again
+/// like one that is not: when it is first stored, and when it was owed already.
+#[test]
+fn should_keep_owing_a_change_whose_commit_was_not_settled() {
+    let (backend, queue) = queue();
+    let commits = on(&queue, WALLET);
+    for (height, kind) in [
+        (1, PersistenceErrorKind::Unsettled),
+        (2, PersistenceErrorKind::Transient),
+        (3, PersistenceErrorKind::Unsettled),
+    ] {
+        backend.fail_next_store(kind);
+        let refused = commits.commit_or_owe(at(height)).unwrap_err();
+        assert_eq!(refused.kind(), Some(kind));
+        assert!(heights(&backend, &WALLET).is_empty());
+    }
+    backend.refuse_stores(Some(PersistenceErrorKind::Unsettled));
+    assert_eq!(queue.settle_all(), Settlement::Owed);
+
+    backend.refuse_stores(None);
+    assert_eq!(queue.settle_all(), Settlement::Stored);
+    assert_eq!(heights(&backend, &WALLET), [1, 2, 3]);
+}
+
 #[test]
 fn should_not_let_a_later_write_overtake_what_it_still_owes() {
     let (backend, queue) = queue();
