@@ -162,6 +162,8 @@ pub const TEST_PLATFORM_V3: PlatformVersion = PlatformVersion {
             },
             block_start: DriveAbciBlockStartMethodVersions {
                 clear_drive_block_cache: 0,
+                draw_pending_random_requests: None,
+                decide_validator_set_rotation: None,
             },
             block_end: DriveAbciBlockEndMethodVersions {
                 update_state_cache: 0,
@@ -173,7 +175,8 @@ pub const TEST_PLATFORM_V3: PlatformVersion = PlatformVersion {
                 prune_shielded_pool_anchors: None,
                 record_token_shielded_pool_anchors: None,
                 expire_documents: None,
-                apply_random_beacon: None,
+                store_random_requests: None,
+                has_pending_random_requests: None,
             },
             platform_state_storage: DriveAbciPlatformStateStorageMethodVersions {
                 fetch_platform_state: 0,

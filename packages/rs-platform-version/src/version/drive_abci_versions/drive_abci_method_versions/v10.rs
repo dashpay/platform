@@ -154,6 +154,8 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V10: DriveAbciMethodVersions = DriveAbciMet
     },
     block_start: DriveAbciBlockStartMethodVersions {
         clear_drive_block_cache: 0,
+        draw_pending_random_requests: None,
+        decide_validator_set_rotation: None,
     },
     block_end: DriveAbciBlockEndMethodVersions {
         update_state_cache: 0,
@@ -165,7 +167,8 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V10: DriveAbciMethodVersions = DriveAbciMet
         prune_shielded_pool_anchors: Some(0),
         record_token_shielded_pool_anchors: Some(0),
         expire_documents: Some(0), // new in v14: document ttl cleanup
-        apply_random_beacon: None,
+        store_random_requests: None,
+        has_pending_random_requests: None,
     },
     platform_state_storage: DriveAbciPlatformStateStorageMethodVersions {
         fetch_platform_state: 1, // changed: reads structure 1 records together with their masternode and validator set entries

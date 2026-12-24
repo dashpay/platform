@@ -1,5 +1,10 @@
 use versioned_feature_core::FeatureVersion;
 
+/// The first Tenderdash consensus version whose blocks carry the seed of the block before them,
+/// from which the platform draws the random values that block asked for. A block running under
+/// an earlier one asks for none.
+pub const TENDERDASH_CONSENSUS_VERSION_WITH_BLOCK_SEEDS: FeatureVersion = 4;
+
 #[derive(Clone, Debug, Default)]
 pub struct ConsensusVersions {
     pub tenderdash_consensus_version: FeatureVersion,

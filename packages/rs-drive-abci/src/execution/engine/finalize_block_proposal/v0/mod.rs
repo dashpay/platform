@@ -287,8 +287,12 @@ where
         // block signs nothing however many transactions wait, so there is nothing to hurry
         // for: without this the hint would be given on every block for as long as the pause
         // lasts. No switch exists before protocol version 16, where this is always false.
-        let propose_next_block_immediately = !transfers_to_core_stopped
-            && self.has_pending_withdrawal_work(Some(transaction), platform_version)?;
+        //
+        // Nor does the next block wait when it has random values of this one to draw, which no
+        // block has before protocol version 17.
+        let propose_next_block_immediately = (!transfers_to_core_stopped
+            && self.has_pending_withdrawal_work(Some(transaction), platform_version)?)
+            || self.has_pending_random_requests(Some(transaction), platform_version)?;
 
         Ok(block_execution_outcome::v0::BlockFinalizationOutcome {
             validation_result,

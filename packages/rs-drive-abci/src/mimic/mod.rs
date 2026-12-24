@@ -4,9 +4,11 @@ use crate::error::Error;
 use std::collections::BTreeMap;
 
 use crate::abci::app::FullAbciApplication;
+use crate::abci::block_seed::stand_in::{set_last_block_seed, take_seed_required};
 use crate::execution::types::block_execution_context::v0::BlockExecutionContextV0Getters;
 use crate::execution::types::block_state_info::v0::BlockStateInfoV0Getters;
 use crate::mimic::test_quorum::TestQuorumInfo;
+use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::platform_types::withdrawal::unsigned_withdrawal_txs::v0::{
     tx_to_extend_vote_extension, UnsignedWithdrawalTxs,
 };
@@ -21,6 +23,7 @@ use dpp::platform_value::Value;
 use dpp::serialization::{PlatformDeserializableUntrusted, PlatformSerializable};
 use dpp::state_transition::StateTransition;
 use dpp::util::deserializer::ProtocolVersion;
+use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use rand::rngs::StdRng;
@@ -71,6 +74,8 @@ pub struct MimicExecuteBlockOutcome {
     pub signature: [u8; 96],
     /// Version of Drive app used to generate this block
     pub app_version: u64,
+    /// Whether the next block has to carry the seed of this one
+    pub seed_required: bool,
 }
 
 /// Options for execution
@@ -145,6 +150,19 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
             seconds: (time_ms / 1000) as i64,
             nanos: ((time_ms % 1000) * 1_000_000) as i32,
         };
+        // From Tenderdash consensus version 4 a block carries the seed of the last one when that
+        // one asked for random values
+        let committed_state = self.platform.state.load();
+        let last_block_seed_required = committed_state.last_committed_block_info().is_some()
+            && self
+                .platform
+                .has_pending_random_requests(None, committed_state.current_platform_version()?)?;
+        drop(committed_state);
+        set_last_block_seed(
+            height,
+            last_block_seed_required.then(|| stand_in_seed(height.saturating_sub(1))),
+        );
+
         // PREPARE (also processes internally)
 
         let request_prepare_proposal = RequestPrepareProposal {
@@ -183,6 +201,26 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
             validator_set_update,
             app_version,
         } = response_prepare_proposal;
+
+        let seed_required =
+            take_seed_required().expect("a prepared proposal says whether it needs a seed");
+        // The quorum that makes the seed of this block is the one that commits the next
+        if seed_required {
+            if let Some(update) = validator_set_update.as_ref() {
+                assert_eq!(
+                    update.quorum_hash.as_slice(),
+                    current_quorum.quorum_hash.to_byte_array().as_slice(),
+                    "block {height} needs a seed and hands the chain over to another quorum"
+                );
+            }
+        }
+        let expect_same_seed_required = || {
+            assert_eq!(
+                take_seed_required(),
+                Some(seed_required),
+                "proposal handlers must agree on whether block {height} needs a seed"
+            );
+        };
 
         if let Some(core_chain_lock_update) = core_chain_lock_update.as_ref() {
             core_height = core_chain_lock_update.core_block_height;
@@ -326,6 +364,7 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
                 "proposal handlers must agree on consensus parameters at height {}",
                 block_info.height
             );
+            expect_same_seed_required();
         } else {
             //we first call process proposal as the proposer
             //we must call process proposal so the app hash is set
@@ -347,6 +386,7 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
                 "proposal handlers must agree on consensus parameters at height {}",
                 block_info.height
             );
+            expect_same_seed_required();
 
             let replayed_response = self
                 .process_proposal(request_process_proposal.clone())
@@ -356,6 +396,7 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
                 "known-hash proposer cache must preserve the response at height {}",
                 block_info.height
             );
+            expect_same_seed_required();
 
             let application_hash = self
                 .block_execution_context
@@ -417,6 +458,7 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
                 "proposal handlers must agree on consensus parameters at height {}",
                 block_info.height
             );
+            expect_same_seed_required();
 
             let process_proposal_application_hash = self
                 .block_execution_context
@@ -676,6 +718,12 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
                 .unwrap()
                 .unwrap();
             assert_eq!(app_hash, root_hash_after_finalization);
+            assert_eq!(
+                self.platform
+                    .has_pending_random_requests(None, PlatformVersion::get(app_version as u32)?)?,
+                seed_required,
+                "the state of block {height} must say whether it needs a seed"
+            );
         }
 
         Ok(MimicExecuteBlockOutcome {
@@ -684,6 +732,7 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
             app_version,
             withdrawal_transactions,
             validator_set_update,
+            seed_required,
             next_validator_set_hash,
             root_app_hash: app_hash
                 .try_into()
@@ -696,4 +745,17 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
                 .expect("signature mut be 96 bytes long"),
         })
     }
+}
+
+/// A stand-in for the seed of the block at `height`, which Tenderdash recovers and verifies: 96
+/// bytes expanded from SHA-256 of the height, so a chain draws the same values on every run.
+pub fn stand_in_seed(height: u64) -> [u8; 96] {
+    let mut seed = [0; 96];
+    for (part, bytes) in (0u8..).zip(seed.chunks_exact_mut(32)) {
+        let mut preimage = b"stand-in block seed".to_vec();
+        preimage.extend_from_slice(&height.to_be_bytes());
+        preimage.push(part);
+        bytes.copy_from_slice(&hash_single(preimage));
+    }
+    seed
 }

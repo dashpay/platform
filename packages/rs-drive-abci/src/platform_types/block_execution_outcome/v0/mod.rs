@@ -16,6 +16,9 @@ pub struct BlockExecutionOutcome {
     /// The changes to the validator set
     // TODO We should use another DTO, only abci module should deal with Tenderdash proto structures
     pub validator_set_update: Option<ValidatorSetUpdate>,
+    /// Whether the block asked its random beacon for anything, so that the next block has to
+    /// carry its seed
+    pub seed_required: bool,
     /// Current block platform version
     pub platform_version: &'static PlatformVersion,
     /// Block execution context

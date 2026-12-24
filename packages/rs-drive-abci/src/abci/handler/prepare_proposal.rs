@@ -1,4 +1,5 @@
 use crate::abci::app::{BlockExecutionApplication, PlatformApplication, TransactionalApplication};
+use crate::abci::block_seed::set_seed_required_of_prepare_proposal;
 use crate::abci::AbciError;
 use crate::error::Error;
 use crate::execution::engine::consensus_params_update::consensus_params_update;
@@ -158,6 +159,7 @@ where
     // in the block execution context retains them.
     let proposed_app_version = block_proposal.proposed_app_version;
     let validator_set_quorum_hash = block_proposal.validator_set_quorum_hash;
+    let last_block_seed = block_proposal.last_block_seed;
 
     // Running the proposal executes all the state transitions for the block
     let mut run_result = app.platform().run_block_proposal(
@@ -177,6 +179,7 @@ where
         app_hash,
         state_transitions_result,
         validator_set_update,
+        seed_required,
         platform_version,
         mut block_execution_context,
     } = run_result.into_data().map_err(Error::Protocol)?;
@@ -266,7 +269,7 @@ where
             }),
     );
 
-    let response = proto::ResponsePrepareProposal {
+    let mut response = proto::ResponsePrepareProposal {
         tx_results,
         app_hash: app_hash.to_vec(),
         tx_records,
@@ -284,11 +287,14 @@ where
         )?,
         app_version: platform_version.protocol_version as u64,
     };
+    set_seed_required_of_prepare_proposal(&mut response, seed_required);
 
     block_execution_context.set_proposer_results(Some(ProposerResults {
         response: response.clone(),
         proposed_app_version,
         validator_set_quorum_hash,
+        last_block_seed,
+        seed_required,
     }));
 
     app.block_execution_context()

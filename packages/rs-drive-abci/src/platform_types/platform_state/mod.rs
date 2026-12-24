@@ -94,6 +94,15 @@ pub struct PlatformState {
     /// of the saved record.
     pub validator_set_changes: EntryChanges<QuorumHash>,
 
+    /// The protocol version of the last committed block, on the state of the
+    /// block that switches protocol versions, and `None` on every other one.
+    /// Tenderdash applies the consensus parameters a block returns from the
+    /// next height on, so that block still runs under the Tenderdash consensus
+    /// version of the version it switches from
+    /// ([`PlatformStateV0Methods::tenderdash_consensus_platform_version`]). Not
+    /// part of the saved record, and cleared when the block is committed.
+    pub switched_from_protocol_version: Option<ProtocolVersion>,
+
     /// Where each emergency switch stands (protocol version 16), as the block's
     /// evaluation left it, so the checks that refuse a gated state transition
     /// read no storage. A switch nobody has voted on is not in the map: its
@@ -224,6 +233,7 @@ impl PlatformState {
             heavy_fields_dirty: true,
             masternode_changes: EntryChanges::all(),
             validator_set_changes: EntryChanges::all(),
+            switched_from_protocol_version: None,
             emergency_switch_statuses: Default::default(),
         };
 

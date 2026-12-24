@@ -519,6 +519,7 @@ mod tests {
             proposed_app_version: 1,
             proposer_pro_tx_hash: [5u8; 32],
             validator_set_quorum_hash: [0u8; 32],
+            last_block_seed: None,
             raw_state_transitions: &empty_txs,
         };
         let info = BlockStateInfoV0::from_block_proposal(&proposal, Some(1_699_999_000_000));
@@ -546,6 +547,7 @@ mod tests {
             proposed_app_version: 1,
             proposer_pro_tx_hash: [0u8; 32],
             validator_set_quorum_hash: [0u8; 32],
+            last_block_seed: None,
             raw_state_transitions: &empty_txs,
         };
         let info = BlockStateInfoV0::from_block_proposal(&proposal, None);

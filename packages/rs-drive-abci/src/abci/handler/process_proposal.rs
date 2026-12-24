@@ -1,4 +1,7 @@
 use crate::abci::app::{BlockExecutionApplication, PlatformApplication, TransactionalApplication};
+use crate::abci::block_seed::{
+    last_block_seed_of_process_proposal, set_seed_required_of_process_proposal,
+};
 use crate::abci::AbciError;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -63,6 +66,10 @@ fn prepared_proposal_difference(
 
     if request.quorum_hash != proposer_results.validator_set_quorum_hash {
         return Some("validator set quorum hash");
+    }
+
+    if last_block_seed_of_process_proposal(request) != proposer_results.last_block_seed {
+        return Some("last block seed");
     }
 
     if request.version.as_ref().map(|version| version.app)
@@ -176,7 +183,7 @@ where
                         "we knew block hash, block execution context already had a proposer result",
                     );
                     // We were the proposer as well, so we have the result in cache
-                    return Ok(proto::ResponseProcessProposal {
+                    let mut response = proto::ResponseProcessProposal {
                         status: proto::response_process_proposal::ProposalStatus::Accept.into(),
                         app_hash: proposer_results.response.app_hash.clone(),
                         tx_results: proposer_results.response.tx_results.clone(),
@@ -189,7 +196,12 @@ where
                             .validator_set_update
                             .clone(),
                         events: Vec::new(),
-                    });
+                    };
+                    set_seed_required_of_process_proposal(
+                        &mut response,
+                        proposer_results.seed_required,
+                    );
+                    return Ok(response);
                 }
 
                 // We were not the proposer, just drop the execution context
@@ -260,6 +272,7 @@ where
                 let consensus_param_updates =
                     proposer_results.response.consensus_param_updates.clone();
                 let validator_set_update = proposer_results.response.validator_set_update.clone();
+                let seed_required = proposer_results.seed_required;
 
                 // We need to set the block hash
                 block_execution_context
@@ -269,14 +282,16 @@ where
                             "block hash is not 32 bytes in process proposal".to_string(),
                         ))
                     })?));
-                return Ok(proto::ResponseProcessProposal {
+                let mut response = proto::ResponseProcessProposal {
                     status: proto::response_process_proposal::ProposalStatus::Accept.into(),
                     app_hash,
                     tx_results,
                     consensus_param_updates,
                     validator_set_update,
                     events: Vec::new(),
-                });
+                };
+                set_seed_required_of_process_proposal(&mut response, seed_required);
+                return Ok(response);
             }
         }
     }
@@ -393,6 +408,7 @@ where
         app_hash,
         state_transitions_result: state_transition_results,
         validator_set_update,
+        seed_required,
         platform_version,
         block_execution_context,
     } = run_result.into_data().map_err(Error::Protocol)?;
@@ -456,7 +472,7 @@ where
         })
         .collect::<Result<_, _>>()?;
 
-    let response = proto::ResponseProcessProposal {
+    let mut response = proto::ResponseProcessProposal {
         app_hash: app_hash.to_vec(),
         tx_results,
         status: proto::response_process_proposal::ProposalStatus::Accept.into(),
@@ -469,6 +485,7 @@ where
         )?,
         events: Vec::new(),
     };
+    set_seed_required_of_process_proposal(&mut response, seed_required);
 
     let elapsed_time_ms = timer.elapsed().as_millis();
 

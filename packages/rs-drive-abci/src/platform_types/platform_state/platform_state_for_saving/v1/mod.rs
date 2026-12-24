@@ -165,6 +165,7 @@ impl From<PlatformStateForSavingV1> for PlatformState {
             // this record carried the collections itself, so no entries back it on disk
             masternode_changes: EntryChanges::all(),
             validator_set_changes: EntryChanges::all(),
+            switched_from_protocol_version: None,
             emergency_switch_statuses: Default::default(),
         }
     }

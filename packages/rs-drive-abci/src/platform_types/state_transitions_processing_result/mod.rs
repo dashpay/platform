@@ -14,6 +14,10 @@ use drive::drive::document::draw_random_document_properties::RandomDocumentReque
 pub enum NotExecutedReason {
     /// The proposer ran out of time
     ProposerRanOutOfTime,
+    /// The state transition creates documents with values to draw at random, whose draw takes
+    /// more work than the block has left for the next one. A proposer keeps it for a later
+    /// block; a validator meets it only in a block it refuses.
+    RandomDrawWork,
 }
 
 /// State Transition Execution Result represents a result of the single state transition execution.
@@ -53,8 +57,7 @@ pub enum StateTransitionExecutionResult {
         /// Address balance changes from this state transition
         address_balance_changes: BTreeMap<PlatformAddress, CreditOperation>,
     },
-    /// State Transition was not executed at all.
-    /// The only current reason for this is that the proposer reached the maximum time limit
+    /// State Transition was not executed at all, for the reason given
     NotExecuted(NotExecutedReason),
 }
 
@@ -68,8 +71,8 @@ pub struct StateTransitionsProcessingResult {
     /// The token shielded pools the block's applied transitions touched, so the block end can
     /// record each pool's new anchor (and prune its old ones) without scanning every pool.
     pub(crate) token_shielded_pools_touched: BTreeSet<[u8; 32]>,
-    /// What the block's applied transitions ask its random beacon for (protocol version 17),
-    /// in the order they were executed, handed to the block execution context.
+    /// The documents the block's applied transitions created with values to draw at random
+    /// (protocol version 17), in the order they were executed, which the next block draws.
     pub(crate) random_requests: Vec<RandomDocumentRequest>,
     invalid_paid_count: usize,
     invalid_unpaid_count: usize,

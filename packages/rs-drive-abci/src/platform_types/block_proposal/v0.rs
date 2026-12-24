@@ -1,3 +1,6 @@
+use crate::abci::block_seed::{
+    last_block_seed_of_prepare_proposal, last_block_seed_of_process_proposal,
+};
 use crate::abci::AbciError;
 use crate::error::Error;
 use dpp::dashcore::bls_sig_utils::BLSSignature;
@@ -34,6 +37,9 @@ pub struct BlockProposal<'a> {
     pub proposer_pro_tx_hash: [u8; 32],
     /// The validator set quorum hash
     pub validator_set_quorum_hash: [u8; 32],
+    /// The seed of the last block, from which this one draws the random values the last one
+    /// asked for: a signature of the last block's quorum, verified by the consensus engine
+    pub last_block_seed: Option<[u8; 96]>,
     /// The raw state transitions inside a block proposal
     pub raw_state_transitions: &'a Vec<Vec<u8>>,
 }
@@ -65,6 +71,11 @@ impl fmt::Debug for BlockProposal<'_> {
             f,
             "  validator_set_quorum_hash: \"{}\",",
             hex::encode(self.validator_set_quorum_hash)
+        )?;
+        writeln!(
+            f,
+            "  last_block_seed: {:?},",
+            self.last_block_seed.as_ref().map(hex::encode)
         )?;
         writeln!(
             f,
@@ -143,6 +154,7 @@ impl<'a> TryFrom<&'a RequestPrepareProposal> for BlockProposal<'a> {
             proposed_app_version: *proposed_app_version,
             proposer_pro_tx_hash,
             validator_set_quorum_hash,
+            last_block_seed: last_block_seed_of_prepare_proposal(value),
 
             block_time_ms,
             raw_state_transitions: txs,
@@ -247,6 +259,7 @@ impl<'a> TryFrom<&'a RequestProcessProposal> for BlockProposal<'a> {
             proposed_app_version: *proposed_app_version,
             proposer_pro_tx_hash,
             validator_set_quorum_hash,
+            last_block_seed: last_block_seed_of_process_proposal(value),
             block_time_ms,
             raw_state_transitions: txs,
         })

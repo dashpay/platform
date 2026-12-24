@@ -51,6 +51,11 @@ where
 
         block_platform_state.set_genesis_block_info(None);
 
+        // The next block switches from this one's protocol version only if it says so itself.
+        // Added in place to this shipped generation: the field is neither saved nor hashed, and
+        // only a block that can take random requests, from protocol version 17, reads it
+        block_platform_state.set_switched_from_protocol_version(None);
+
         // Persist block state
         self.store_platform_state(&block_platform_state, Some(transaction), platform_version)?;
 

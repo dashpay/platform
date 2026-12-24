@@ -1,5 +1,6 @@
 use super::process_proposal::execute_proposal;
 use crate::abci::app::{BlockExecutionApplication, PlatformApplication, TransactionalApplication};
+use crate::abci::block_seed::copy_last_block_seed_of_finalized_block;
 use crate::abci::AbciError;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -99,7 +100,7 @@ fn process_proposal_request(
         .as_ref()
         .ok_or_else(|| AbciError::BadRequest("finalize block is missing commit".to_string()))?;
 
-    Ok(proto::RequestProcessProposal {
+    let mut process_proposal = proto::RequestProcessProposal {
         txs: block
             .data
             .as_ref()
@@ -118,7 +119,9 @@ fn process_proposal_request(
         proposed_app_version: header.proposed_app_version,
         version: header.version,
         quorum_hash: commit.quorum_hash.clone(),
-    })
+    };
+    copy_last_block_seed_of_finalized_block(request, &mut process_proposal);
+    Ok(process_proposal)
 }
 
 pub fn finalize_block<'a, A, C>(

@@ -4,7 +4,7 @@ use crate::version::v17::PROTOCOL_VERSION_17;
 pub use protocol_version::*;
 use std::ops::RangeInclusive;
 
-mod consensus_versions;
+pub mod consensus_versions;
 pub mod dpp_versions;
 pub mod drive_abci_versions;
 pub mod drive_versions;

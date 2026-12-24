@@ -61,6 +61,21 @@ pub trait PlatformStateV0Methods {
     /// Returns the upcoming protocol version for the next epoch.
     fn next_epoch_protocol_version(&self) -> ProtocolVersion;
 
+    /// The protocol version of the last committed block, on the state of the block that
+    /// switches protocol versions; `None` on every other state, a committed one included.
+    fn switched_from_protocol_version(&self) -> Option<ProtocolVersion>;
+
+    /// The platform version whose Tenderdash consensus version the block of this state runs
+    /// under: the one it switches from, since Tenderdash applies the consensus parameters a
+    /// block returns from the next height on, and the current one on any other state.
+    fn tenderdash_consensus_platform_version(&self) -> Result<&'static PlatformVersion, Error> {
+        PlatformVersion::get(
+            self.switched_from_protocol_version()
+                .unwrap_or_else(|| self.current_protocol_version_in_consensus()),
+        )
+        .map_err(Error::from)
+    }
+
     /// Returns the quorum hash of the current validator set.
     fn current_validator_set_quorum_hash(&self) -> QuorumHash;
 
@@ -128,6 +143,9 @@ pub trait PlatformStateV0Methods {
 
     /// Sets the next epoch protocol version.
     fn set_next_epoch_protocol_version(&mut self, version: ProtocolVersion);
+
+    /// Records the protocol version the block of this state switches from, or clears it.
+    fn set_switched_from_protocol_version(&mut self, version: Option<ProtocolVersion>);
 
     /// Sets the current validator set quorum hash.
     fn set_current_validator_set_quorum_hash(&mut self, hash: QuorumHash);
@@ -406,6 +424,10 @@ impl PlatformStateV0Methods for PlatformState {
         self.next_epoch_protocol_version
     }
 
+    fn switched_from_protocol_version(&self) -> Option<ProtocolVersion> {
+        self.switched_from_protocol_version
+    }
+
     /// Returns the quorum hash of the current validator set.
     fn current_validator_set_quorum_hash(&self) -> QuorumHash {
         self.current_validator_set_quorum_hash
@@ -483,6 +505,11 @@ impl PlatformStateV0Methods for PlatformState {
         // Carried only by the full record: it moves once per epoch at most, so
         // rewriting the record then is cheaper than writing it every block.
         self.heavy_fields_dirty = true;
+    }
+
+    fn set_switched_from_protocol_version(&mut self, version: Option<ProtocolVersion>) {
+        // Not part of any saved record, so nothing has to be written again
+        self.switched_from_protocol_version = version;
     }
 
     /// Sets the current validator set quorum hash.
