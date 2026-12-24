@@ -124,36 +124,35 @@ fn should_refuse_a_null_pointer_or_an_unknown_wallet() {
     }
 }
 
-/// The identity's exchanges were never read, so there is nothing to read yet, and nothing is
-/// asked of the network: the report says which identities wait.
+/// A read asks the network for the key exchanges first. A wallet with no identity has nothing to
+/// ask for and succeeds; one with an identity gets the error of a network that does not answer,
+/// with both outputs empty.
 #[test]
-fn should_say_that_an_identity_waits_for_its_exchanges() {
-    let (_manager, handle) = stored_wallet(Some(OWNER));
+fn should_read_the_key_exchanges_first_and_leave_the_outputs_empty_when_that_fails() {
     let resolver = test_mnemonic_resolver();
     let store = locked_key_exchange_store();
-    let (mut requests, mut report) = used_outputs();
 
-    let result = unsafe {
-        platform_wallet_sync_private_contact_requests_v2(
-            handle,
-            resolver,
-            store,
-            &mut requests,
-            &mut report,
-        )
-    };
-
-    assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
-    assert!(requests.handles.is_null());
-    assert_eq!(requests.count, 0);
-    assert_eq!(
-        report,
-        PrivateContactRequestV2SyncReportFFI {
-            identities_waiting_count: 1,
-            ..Default::default()
-        }
-    );
-    PLATFORM_WALLET_STORAGE.remove(handle);
+    for (owner, succeeds) in [(None, true), (Some(OWNER), false)] {
+        let (_manager, handle) = stored_wallet(owner);
+        let (mut requests, mut report) = used_outputs();
+        let result = unsafe {
+            platform_wallet_sync_private_contact_requests_v2(
+                handle,
+                resolver,
+                store,
+                &mut requests,
+                &mut report,
+            )
+        };
+        assert_eq!(
+            result.code == PlatformWalletFFIResultCode::Success,
+            succeeds,
+            "{owner:?}: {:?}",
+            result.code
+        );
+        assert_empty(&requests, &report);
+        PLATFORM_WALLET_STORAGE.remove(handle);
+    }
     unsafe {
         dash_sdk_key_exchange_secret_store_destroy(store);
         rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver);

@@ -2,10 +2,9 @@
 //! (`privateContactRequestV2`), the only contact requests that can be created
 //! from protocol version 16.
 //!
-//! [`platform_wallet_sync_private_contact_requests_v2`] reads those written
-//! under the exchanges the wallet keeps, so run
-//! [`platform_wallet_sync_key_exchanges`](crate::platform_wallet_sync_key_exchanges)
-//! first. The wallet tracks what it finds as contact requests and contacts
+//! [`platform_wallet_sync_private_contact_requests_v2`] reads the wallet's key
+//! exchanges, then the requests written under them. The wallet tracks what it
+//! finds as contact requests and contacts
 //! (`IdentityWallet::sync_private_contact_requests_v2`): a host reads them
 //! where it reads every other one, and what one carries with
 //! [`managed_identity_get_private_contact`](crate::managed_identity_get_private_contact).
@@ -49,17 +48,18 @@ pub struct PrivateContactRequestV2SyncReportFFI {
     pub entries_not_served: u64,
     /// The buckets whose pages were read.
     pub buckets_read_count: u32,
-    /// Identities that read nothing, because no key exchange sync has read
-    /// their exchanges to the end yet. Sync the key exchanges, then read again.
+    /// Identities that read nothing, because their exchanges were never read to
+    /// the end yet, this read's included. Read again.
     pub identities_waiting_count: u32,
     /// Identities with a request the persister did not store: it is not
     /// tracked, and the next read tracks it.
     pub unpersisted_identity_count: u32,
     /// Identities removed, or removed and loaded again, while the read read
-    /// for them. Sync the key exchanges, then read again.
+    /// for them. Read again.
     pub identities_replaced_count: u32,
-    /// Whether an entry was left for later because the host's secure store
-    /// was locked. Read again once it is unlocked.
+    /// Whether an entry, or an exchange one may be under, was left for later
+    /// because the host's secure store was locked. Read again once it is
+    /// unlocked.
     pub wrapping_key_unavailable: bool,
 }
 
@@ -139,11 +139,11 @@ impl From<&PrivateContactRequestV2SyncReport> for PrivateContactRequestV2SyncRep
 
 /// Read DashPay's contact requests through a key exchange for every identity
 /// of the wallet, and track them as contact requests and contacts
-/// (`IdentityWallet::sync_private_contact_requests_v2`). Run
+/// (`IdentityWallet::sync_private_contact_requests_v2`). The wallet reads the
+/// key exchanges first, as
 /// [`platform_wallet_sync_key_exchanges`](crate::platform_wallet_sync_key_exchanges)
-/// first: a request under an exchange the wallet has not read is left for
-/// later, and an identity whose exchanges were never read reads nothing
-/// (`out_report.identities_waiting_count`).
+/// does, so a host need not call that before this. A network before protocol
+/// version 16 has none: `ErrorProtocolVersionNotActive`.
 ///
 /// `core_signer_handle` is the wallet-HD resolver signer and `secret_store`
 /// the host's secure store, as the key exchange sync takes them. A store that

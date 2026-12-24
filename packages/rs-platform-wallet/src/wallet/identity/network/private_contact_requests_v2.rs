@@ -125,7 +125,8 @@ pub struct PrivateContactRequestV2SyncReport {
     /// matched while their exchange's secret could not be had (see `wrapping_key_unavailable`).
     /// The identity's cursor of the bucket stops at the first, so the next read reads it again.
     pub entries_not_yet: u64,
-    /// Whether an entry was left for later because the host's secure store was locked.
+    /// Whether an entry, or an exchange one may be under, was left for later because the host's
+    /// secure store was locked.
     pub wrapping_key_unavailable: bool,
     /// The wallet's identities that read nothing: no key exchange sync has read every entry it
     /// counted in their buckets yet.
@@ -197,9 +198,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// Reads DashPay's private contact requests through a key exchange for this wallet's
     /// identities and keeps those they sent and those written to them (see the module's
     /// rules): the 31 buckets of each identity, from its cursors, judged up to the height its
-    /// exchanges are read to. Run the key exchange sync first
-    /// ([`Self::sync_key_exchanges`]): an identity reads nothing until it has read every
-    /// exchange it counted, and an exchange it has not kept yet leaves its requests unread.
+    /// exchanges are read to.
+    ///
+    /// The key exchanges are read first, as [`Self::sync_key_exchanges`] reads them, so a
+    /// request under a new exchange needs no call before this one. What that left for later
+    /// shows here as the requests it holds back: an identity reads nothing until it has read
+    /// every exchange it counted once, and a request appended after the exchanges it has read
+    /// is left for a later read. A key exchange sync that fails ends the read with its error,
+    /// below protocol version 16 the refusal of a network that has no key exchanges.
     ///
     /// Refused with [`PlatformWalletError::SeedMismatch`] before any bucket is read when
     /// `crypto` does not resolve this wallet's seed. A page that cannot be read, or a store that
@@ -207,7 +213,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// page left it. Each processed page is persisted before the next is read.
     ///
     /// One at a time with [`Self::sync_key_exchanges`] and with itself: each waits for the
-    /// other to finish.
+    /// other to finish, and nothing runs between the two reads.
     pub async fn sync_private_contact_requests_v2<C>(
         &self,
         crypto: &C,
@@ -220,9 +226,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .await
     }
 
-    /// [`Self::sync_private_contact_requests_v2`] over `source`, holding the wallet's key
-    /// exchange reads for its whole run, as the key exchange sync does. A failed or dropped read
-    /// releases them.
+    /// [`Self::sync_private_contact_requests_v2`] over `source` and `exchange_source`, holding
+    /// the wallet's key exchange reads for its whole run, as the key exchange sync does. A failed
+    /// or dropped read releases them.
     pub(crate) async fn sync_private_contact_requests_v2_from<C>(
         &self,
         source: &dyn PrivateContactRequestV2Source,
@@ -233,9 +239,19 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
         let _reads = self.core.generation().lock_key_exchange_reads().await;
-        let read = self
-            .sync_private_contact_requests_v2_unlocked(source, exchange_source, crypto)
-            .await;
+        let read = match self
+            .sync_key_exchanges_unlocked(exchange_source, crypto)
+            .await
+        {
+            Ok(exchanges) => self
+                .sync_private_contact_requests_v2_unlocked(source, exchange_source, crypto)
+                .await
+                .map(|mut report| {
+                    report.wrapping_key_unavailable |= exchanges.wrapping_key_unavailable;
+                    report
+                }),
+            Err(e) => Err(e),
+        };
         let tracked = self.track_requests_received_through_key_exchanges().await;
         let mut report = read?;
         let KeyExchangeContacts {
