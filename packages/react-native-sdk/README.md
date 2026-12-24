@@ -713,6 +713,7 @@ Every function rejects with a `DashSdkError` for an error the SDK reported:
 | `code` | The Rust code, as Rust numbers it, for `wallet` and `sdk`; `null` otherwise. For an error an SDK raised itself before calling Rust, `null` on Android and the code of the error's kind on iOS |
 | `consensusCode` | The consensus error code when Platform refused a state transition (rs-dpp numbering); `null` otherwise |
 | `consensusKind` | Its family: `basic`, `signature`, `fee`, `state` or `unknown`; `null` when `consensusCode` is |
+| `documentActionNotPermitted` | For code 40156 with a typed refusal, `documentId` and `actorId` in lowercase hex, `documentTypeName`, `action` and `reason` (`FieldsNotGranted` or `NotPermitted`). Otherwise `null`, including when either ID cannot be decoded as 32 bytes. |
 | `delivery` | `notSent`, `maybeSent` or `lockHeld`, forwarded from the SDK error. A wallet error Rust classified carries one, so it can be set on a call that does not pay; it means something only for a call that pays. `null` when the error carries none (see below) |
 | `heldAssetLock` | When `delivery` is `lockHeld`: the asset lock the failed payment holds, as the SDK error names it (`txid` in display order, `vout`, and `outPointHex`, the key of its stored row). Resume the funding from it instead of paying again. `null` otherwise |
 | `retryable` | Whether the SDK says the same call may be made again; always `false` for `keystore` and `bridge` |
