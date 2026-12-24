@@ -439,6 +439,7 @@ mod tests {
                     token_contract_id: Identifier::from([9; 32]),
                     token_contract_position: 0,
                 })),
+                external_token_payment: None,
             }
             .into();
             let document = Document::V0(DocumentV0::default());
