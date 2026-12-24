@@ -21,19 +21,15 @@ use key_wallet::bip32::ChildIndex;
 use key_wallet::{Mnemonic, Network, PlatformP2PKHAddress};
 
 use super::*;
-use crate::changeset::{
-    ClientStartState, PersistenceCapabilities, PersistenceError, PlatformWalletChangeSet,
-    PlatformWalletPersistence,
-};
+use crate::changeset::PersistenceCapabilities;
 use crate::error::PaymentDelivery;
 use crate::test_support::{
     pinned_mock_sdk_on_network_at, NoopTestEventHandler, P2pqkhStoringTestPersister,
-    UnreachableProver,
+    RecordingPersister, UnreachableProver,
 };
 use crate::wallet::platform_addresses::{
     P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhSeedSigner, DEFAULT_P2PQKH_KEY_TYPE,
 };
-use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::platform_wallet::{plan_shield_inputs, plan_shield_inputs_of_key_types};
 use crate::wallet::shielded::operations::{
     shield_fee_reserve_credits, shield_fee_reserve_for_inputs, shield_size_budget_for_inputs,
@@ -509,35 +505,12 @@ async fn should_refuse_the_seed_of_another_wallet_before_anything_is_planned() {
     let _ = std::fs::remove_dir_all(directory);
 }
 
-/// Stores nothing, and declares what a wallet needs of its store to hold `P2pqkh` addresses
-/// and to bind shielded keys.
-struct ShieldBindingTestPersister;
-
-impl PlatformWalletPersistence for ShieldBindingTestPersister {
-    fn store(&self, _: WalletId, _: PlatformWalletChangeSet) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-
-    fn flush(&self, _: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-
-    fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        Ok(ClientStartState::default())
-    }
-
-    fn persistence_capabilities(&self) -> PersistenceCapabilities {
-        PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES
-            .union(PersistenceCapabilities::SHIELDED_FVK_RESTART)
-    }
-}
-
 /// A wallet with its shielded keys bound on a coordinator, one `P2pkh` address holding 1 DASH,
 /// and the fee reserve its preflight shows for that.
 async fn bound_wallet_shown_a_fee(
     tag: &str,
 ) -> (
-    Arc<PlatformWalletManager<ShieldBindingTestPersister>>,
+    Arc<PlatformWalletManager<RecordingPersister>>,
     Arc<PlatformWallet>,
     Arc<NetworkShieldedCoordinator>,
     std::path::PathBuf,
@@ -546,7 +519,13 @@ async fn bound_wallet_shown_a_fee(
     let latest = PlatformVersion::latest().protocol_version;
     let manager = Arc::new(PlatformWalletManager::new(
         Arc::new(pinned_mock_sdk_on_network_at(latest)),
-        Arc::new(ShieldBindingTestPersister),
+        // What a wallet needs of its store to hold `P2pqkh` addresses and bind shielded keys.
+        Arc::new(
+            RecordingPersister::new().attesting(
+                PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES
+                    .union(PersistenceCapabilities::SHIELDED_FVK_RESTART),
+            ),
+        ),
         Arc::new(NoopTestEventHandler),
     ));
     let wallet = manager.seeded_wallet(Network::Testnet, &seed()).await;

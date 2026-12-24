@@ -331,7 +331,9 @@ impl PlatformWallet {
                 })?
                 .clone()
         };
-        super::super::shielded::operations::shield_to(
+        // Built at the version the reserve was worked out at, and refused if the network has
+        // moved from it: a shield is not priced by a schedule its limit was not held to.
+        super::super::shielded::operations::shield_to_at_version(
             &self.core().sdk,
             coordinator.store(),
             Some(self.persister()),
@@ -344,6 +346,7 @@ impl PlatformWallet {
             memo,
             signer,
             &prover,
+            plan.platform_version,
         )
         .await
     }

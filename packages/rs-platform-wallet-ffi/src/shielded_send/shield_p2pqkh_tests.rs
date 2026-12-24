@@ -1,8 +1,10 @@
 //! Shields that spend the wallet's own `P2pqkh` addresses, and their preflight.
 
 use super::*;
+use crate::persistence::FFIPersister;
 use crate::test_fixtures::{
-    message, mock_manager_over, p2pqkh_storing_persister, CountingResolver, HostSigner,
+    message, mock_manager_over, p2pqkh_and_viewing_key_storing_persister, p2pqkh_storing_persister,
+    CountingResolver, HostSigner,
 };
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dpp::fee::Credits;
@@ -39,6 +41,31 @@ struct Fixture {
 impl Fixture {
     /// Over a mock SDK that speaks `version` on a network proven to run it.
     fn at(version: u32) -> Self {
+        Self::over(version, p2pqkh_storing_persister())
+    }
+
+    /// [`Self::at`] with the wallet's shielded keys bound, so a shield gets as far as
+    /// choosing its inputs.
+    fn bound_at(version: u32) -> Self {
+        let fixture = Self::over(version, p2pqkh_and_viewing_key_storing_persister());
+        let counting = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
+        let resolver = counting.handle();
+        let accounts = [0u32];
+        let bound = unsafe {
+            crate::shielded_sync::platform_wallet_manager_bind_shielded(
+                fixture.handle,
+                fixture.wallet_id.as_ptr(),
+                resolver,
+                accounts.as_ptr(),
+                accounts.len(),
+            )
+        };
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
+        assert_eq!(bound.code, PlatformWalletFFIResultCode::Success);
+        fixture
+    }
+
+    fn over(version: u32, persister: FFIPersister) -> Self {
         let sdk = dash_sdk::SdkBuilder::new_mock()
             .with_network(dashcore::Network::Testnet)
             .with_version(PlatformVersion::get(version).expect("a known version"))
@@ -46,7 +73,7 @@ impl Fixture {
             .expect("mock sdk");
         sdk.mock_verified_protocol_version(version)
             .expect("a mock SDK takes a verified version");
-        let manager = mock_manager_over(sdk, p2pqkh_storing_persister());
+        let manager = mock_manager_over(sdk, persister);
         let store_path = std::env::temp_dir().join(format!(
             "ffi-shield-p2pqkh-{}-{}.sqlite",
             std::process::id(),
@@ -635,4 +662,40 @@ fn should_refuse_null_pointers_of_a_shield_with_a_fee_limit() {
         rs_sdk_ffi::dash_sdk_signer_destroy(signer);
         rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver);
     }
+}
+
+#[test]
+fn should_refuse_a_shield_above_the_limit_each_export_was_given() {
+    let fixture = Fixture::bound_at(SINCE);
+    fixture.fund_p2pkh([1; 20], 2 * DASH);
+    let reserve = fixture.preflight(true).fee_reserve_credits;
+    let signer = HostSigner::holding_every_key();
+    let resolver = CountingResolver::new(Some(TEST_PLATFORM_WALLET_MNEMONIC));
+
+    for result in fixture.shield_within_fee_limit(reserve - 1, &signer, &resolver) {
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorAddressFeeAboveLimit,
+            "{}",
+            message(&result)
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        let detail: serde_json::Value = serde_json::from_str(&message(&result)).expect("json");
+        assert_eq!(detail["feeCredits"], reserve);
+        assert_eq!(detail["maxFeeCredits"], reserve - 1);
+    }
+    // At the limit each export goes on past it, to the nonces this mock SDK does not answer.
+    for result in fixture.shield_within_fee_limit(reserve, &signer, &resolver) {
+        assert_ne!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorAddressFeeAboveLimit,
+            "{}",
+            message(&result)
+        );
+        assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
+    }
+    assert!(signer.asked().is_empty());
 }

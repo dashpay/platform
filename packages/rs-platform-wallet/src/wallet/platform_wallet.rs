@@ -251,6 +251,8 @@ impl ShieldSizeBudget {
 #[derive(Debug, Clone)]
 struct ShieldedShieldInputPlan {
     preflight: ShieldedShieldPreflight,
+    /// The protocol version the reserve was worked out at, which the shield is built at.
+    platform_version: &'static PlatformVersion,
     usable_candidates: Vec<(PlatformAddress, Credits)>,
     min_input_amount: Credits,
 }
@@ -330,7 +332,7 @@ fn checked_credit_sum<'a>(
 #[cfg(all(test, feature = "shielded"))]
 fn plan_shield_inputs(
     candidates: Vec<(PlatformAddress, Credits)>,
-    platform_version: &PlatformVersion,
+    platform_version: &'static PlatformVersion,
 ) -> Result<ShieldedShieldInputPlan, PlatformWalletError> {
     plan_shield_inputs_of_key_types(candidates, &BTreeMap::new(), platform_version)
 }
@@ -341,7 +343,7 @@ fn plan_shield_inputs(
 fn plan_shield_inputs_of_key_types(
     mut candidates: Vec<(PlatformAddress, Credits)>,
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
-    platform_version: &PlatformVersion,
+    platform_version: &'static PlatformVersion,
 ) -> Result<ShieldedShieldInputPlan, PlatformWalletError> {
     candidates.sort_by_key(|(address, _)| *address);
     let limits = &platform_version.dpp.state_transitions;
@@ -449,6 +451,7 @@ fn plan_shield_inputs_of_key_types(
             max_shieldable_credits,
             reason,
         },
+        platform_version,
         usable_candidates,
         min_input_amount,
     })

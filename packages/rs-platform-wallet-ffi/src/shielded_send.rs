@@ -3268,6 +3268,11 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient(
     // `map_spend_result`'s mapping for this operation): the host reconciles the original attempt
     // before it submits another shield, since a fresh nonce could authorize a second one.
     catch_spend_panic("shielded shield to recipient", || {
+        // Blocking on the runtime may panic inside a Tokio context:
+        // refused before anything is built.
+        if let Err(result) = ensure_not_on_runtime("shielded shield to recipient") {
+            return result;
+        }
         shielded_shield_to_recipient_inner(
             handle,
             wallet_id_bytes,
@@ -3305,6 +3310,9 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_to_recipient_wi
 ) -> PlatformWalletFFIResult {
     // Under `catch_unwind`, as the export it follows.
     catch_spend_panic("shielded shield to recipient", || {
+        if let Err(result) = ensure_not_on_runtime("shielded shield to recipient") {
+            return result;
+        }
         shielded_shield_to_recipient_inner(
             handle,
             wallet_id_bytes,
