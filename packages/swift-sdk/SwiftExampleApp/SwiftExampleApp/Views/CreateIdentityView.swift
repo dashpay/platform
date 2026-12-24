@@ -288,8 +288,8 @@ struct CreateIdentityView: View {
     @State private var platformPaymentFailure: PaymentFailure? = nil
 
     /// Why the last submission started nothing: an earlier registration holds
-    /// its identity slot (`RegistrationCoordinator.holdAgainst`). Read again
-    /// on every submission, and dropped when another lock is chosen.
+    /// its identity slot (`RegistrationCoordinator.holdAgainst`). It keeps
+    /// Create Identity off until its release or another selection.
     @State private var registrationHold: RegistrationHold? = nil
 
     /// The selected wallet's P2PQKH address records as Rust last held them,
@@ -1125,6 +1125,7 @@ struct CreateIdentityView: View {
             .buttonStyle(.borderedProminent)
             .disabled(
                 !canSubmit || isCreating
+                    || registrationHold != nil
                     || !PaymentFailure.permitsFreshPayment(after: platformPaymentFailure)
             )
         }

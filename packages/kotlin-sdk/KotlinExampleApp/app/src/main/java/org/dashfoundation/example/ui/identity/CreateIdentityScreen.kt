@@ -185,6 +185,11 @@ fun CreateIdentityScreen(navController: NavHostController) {
         selectedRecoveryLock = recoveryLocks.firstOrNull()
     }
 
+    // The slot the wallet picked for a fresh registration that an earlier one
+    // holds: shown on hold until its release or another selection.
+    var refusedSlot by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(selectedWallet, fundingSource) { refusedSlot = null }
+
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     Scaffold(
@@ -259,11 +264,13 @@ fun CreateIdentityScreen(navController: NavHostController) {
                     ?.registrationIndex,
             )
 
+            val resumeLock = selectedRecoveryLock
+                ?.takeIf { fundingSource == CreateIdentityFundingSource.AssetLockResume }
             CreateIdentitySubmitArea(
                 coordinator = coordinator,
                 walletId = selectedWallet?.walletId,
-                resumeLock = selectedRecoveryLock
-                    ?.takeIf { fundingSource == CreateIdentityFundingSource.AssetLockResume },
+                identityIndex = resumeLock?.registrationIndex ?: refusedSlot,
+                resuming = resumeLock?.let { PaymentFailure.outPoint(it.outpointTxid, it.outpointVout) },
                 isSubmitting = isSubmitting,
                 canSubmit = selectedWallet != null &&
                     isCreateIdentityFundingAmountValid(
@@ -368,6 +375,7 @@ fun CreateIdentityScreen(navController: NavHostController) {
                             PaymentFailure.outPoint(it.outpointTxid, it.outpointVout)
                         }
                         coordinator.holdAgainst(wallet.walletId, identityIndex, resuming)?.let { hold ->
+                            if (resumedLock == null) refusedSlot = identityIndex
                             error = hold.message
                             return@launch
                         }

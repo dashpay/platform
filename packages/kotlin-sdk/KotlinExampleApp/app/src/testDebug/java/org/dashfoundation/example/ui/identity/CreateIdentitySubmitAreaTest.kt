@@ -16,8 +16,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.DashSDKException
-import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
+import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.example.services.RegistrationCoordinator
+import org.dashfoundation.example.util.PaymentFailure
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -27,7 +28,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 /**
- * The end of the create-identity form when the slot of the lock to resume
+ * The end of the create-identity form when the slot it registers at
  * holds a registration that may have gone through (TEST_PLAN ID-01): the
  * form says so and offers the release, instead of a Create Identity tap that
  * sends nothing and shows the old failure again.
@@ -41,23 +42,13 @@ class CreateIdentitySubmitAreaTest {
     private val scope = CoroutineScope(Dispatchers.Unconfined)
     private val coordinator = RegistrationCoordinator(scope)
     private val walletId = ByteArray(32) { 0xAA.toByte() }
-    private var resumeLock by mutableStateOf<TrackedAssetLock?>(null)
+    private val lock = PaymentFailure.outPoint(ByteArray(32) { 7 }, 0)
+    private var slot by mutableStateOf<Int?>(null)
+    private var resuming by mutableStateOf<ManagedPlatformWallet.AssetLockBuiltOutPoint?>(lock)
     private var submits = 0
 
     @After
     fun tearDown() = scope.cancel()
-
-    private fun lock(slot: Int) = TrackedAssetLock(
-        outpointTxid = ByteArray(32) { 7 },
-        outpointVout = 0,
-        fundingType = TrackedAssetLock.FundingType.IDENTITY_REGISTRATION,
-        status = TrackedAssetLock.Status.INSTANT_SEND_LOCKED,
-        registrationIndex = slot,
-        instantLockPresent = true,
-        chainLockHeight = 0,
-        identityRecipient = null,
-        identityRecipientUnassigned = false,
-    )
 
     /** A registration at slot 0 that ended "May have gone through" (MAYBE_SENT). */
     private fun failUnconfirmedAtSlotZero() {
@@ -76,7 +67,8 @@ class CreateIdentitySubmitAreaTest {
             CreateIdentitySubmitArea(
                 coordinator = coordinator,
                 walletId = walletId,
-                resumeLock = resumeLock,
+                identityIndex = slot,
+                resuming = resuming,
                 canSubmit = true,
                 isSubmitting = false,
                 onSubmit = { submits++ },
@@ -87,7 +79,7 @@ class CreateIdentitySubmitAreaTest {
     @Test
     fun `should say why a resume cannot start and allow it after the release`() {
         failUnconfirmedAtSlotZero()
-        resumeLock = lock(slot = 0)
+        slot = 0
         show()
 
         compose.onNodeWithTag("createIdentity.hold").assertIsDisplayed()
@@ -105,22 +97,37 @@ class CreateIdentitySubmitAreaTest {
     }
 
     @Test
-    fun `should follow the chosen lock's slot and leave fresh funding alone`() {
+    fun `should follow the slot and stay on while none is known`() {
         failUnconfirmedAtSlotZero()
         show()
         compose.onNodeWithTag("createIdentity.submit").assertIsEnabled()
 
-        resumeLock = lock(slot = 0)
+        slot = 0
         compose.onNodeWithTag("createIdentity.submit").assertIsNotEnabled()
 
-        resumeLock = lock(slot = 1)
+        slot = 1
         compose.onNodeWithTag("createIdentity.hold").assertDoesNotExist()
         compose.onNodeWithTag("createIdentity.submit").assertIsEnabled()
     }
 
     @Test
+    fun `should offer the release when a fresh registration was refused`() {
+        failUnconfirmedAtSlotZero()
+        resuming = null
+        slot = 0
+        show()
+
+        compose.onNodeWithTag("createIdentity.hold").assertIsDisplayed()
+        compose.onNodeWithTag("createIdentity.submit").assertIsNotEnabled()
+
+        compose.onNodeWithTag("createIdentity.release").performClick()
+        compose.onNodeWithTag("createIdentity.release.confirm").performClick()
+        compose.onNodeWithTag("createIdentity.submit").assertIsEnabled()
+    }
+
+    @Test
     fun `should say so when the slot becomes held while the form is open`() {
-        resumeLock = lock(slot = 0)
+        slot = 0
         show()
         compose.onNodeWithTag("createIdentity.submit").assertIsEnabled()
 
