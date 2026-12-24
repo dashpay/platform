@@ -1210,15 +1210,25 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     - A write whose values for a unique index cannot be checked is refused
 ///       (`ValueError`, 10103).
 ///
-/// 51. **A contract's only search keyword can be replaced**. A contract update may replace the
-///     single keyword of a contract by one or more others. The keyword search contract
-///     references all keyword documents of a contract from one index group, which the delete of
-///     the last one removes, and earlier versions built that delete without looking at the new
-///     keywords the same update adds to the group, so they cannot apply the replacement.
-///     `update_keywords` 1 (`DRIVE_VERSION_V11`) builds the deletes knowing those inserts, and
-///     the group stays, holding the new keywords. Every update earlier versions can apply
-///     writes the same state for the same fee. An update that lists no keywords still leaves
-///     the previous ones in the search index.
+/// 51. **A contract update sets the contract's search entries**. The keyword search contract
+///     holds a document for each keyword of a contract, and one for its description
+///     (`DRIVE_VERSION_V11`).
+///     - An update may replace the single keyword of a contract by one or more others. All
+///       keyword documents of a contract are referenced from one index group, which the delete
+///       of the last one removes, and earlier versions built that delete without looking at
+///       the new keywords the same update adds to the group, so they cannot apply the
+///       replacement. `update_keywords` 1 builds the deletes knowing those inserts, and the
+///       group stays, holding the new keywords.
+///     - An update that lists no keywords deletes the contract's keyword documents, and one
+///       without a description deletes its `shortDescription` document (`update_contract` 4,
+///       `update_description` 1). Earlier versions leave them, and the contract stays in
+///       search under what it no longer lists. What the search contract holds decides, not the
+///       previous version of the contract: documents left before this version go with the next
+///       update of their contract that does not list them, a token configuration update
+///       included. No other contract is migrated. The `fullDescription` document, written when
+///       a contract is registered, is not changed by an update, as before.
+///     - The estimate of an update prices these deletes. Every other update writes the same
+///       state for the same fee as before.
 ///
 /// 52. **A new contract's description is counted in characters**. It is 3 to 100
 ///     characters long, as an update already holds it to, where earlier versions
@@ -1243,7 +1253,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         }),
         evidence: PLATFORM_V15.consensus.evidence,
     },
-    drive: DRIVE_VERSION_V11, // changed: pool mint and burn conversion 1 (note 48), aggregate_index_shape Some(0) checks query coverage and validate_uniqueness_of_data 3 checks unique tuples and their lookups (note 50), fetch_withdrawal_destination_key 1 orders TRANSFER keys by numeric id (note 42); epoch query bounds and keyed storage updates (note 33), create_initial_state_structure 5 creates the archive fee pool, generation 1 epoch readers skip root items and include archive shares in totals; create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name, and document_from_replace_transition_action 2 records the editor (note 28); verify_token_pre_programmed_distributions 1 and fetch pre_programmed_distributions 1 leave a token's last claims out of its schedule (note 38); update_keywords 1 replaces a contract's only search keyword (note 51)
+    drive: DRIVE_VERSION_V11, // changed: pool mint and burn conversion 1 (note 48), aggregate_index_shape Some(0) checks query coverage and validate_uniqueness_of_data 3 checks unique tuples and their lookups (note 50), fetch_withdrawal_destination_key 1 orders TRANSFER keys by numeric id (note 42); epoch query bounds and keyed storage updates (note 33), create_initial_state_structure 5 creates the archive fee pool, generation 1 epoch readers skip root items and include archive shares in totals; create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name, and document_from_replace_transition_action 2 records the editor (note 28); verify_token_pre_programmed_distributions 1 and fetch pre_programmed_distributions 1 leave a token's last claims out of its schedule (note 38); update_keywords 1 replaces a contract's only search keyword, and update_contract 4 and update_description 1 delete the search entries of what a contract no longer lists (note 51)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: witness handling and consensus parameters (note 48), execute_event 3 pays storage refunds only to registered identities and validate_fees_of_event 2 reserves the balance reads (note 44). masternode identity updates preserve payout kinds (note 39). add_distribute_block_fees_into_pools_operations 2 collects archive fees, add_process_epoch_change_operations 1 spreads them with add_distribute_archive_fee_to_epochs_operations Some(0), add_epoch_pool_to_proposers_payout_operations 2 widens payout products and add_distribute_fees_from_oldest_unpaid_epoch_pool_to_proposers_operations 2 records archive totals in finalized epochs. validate_fees_of_event (2) and execute_event (3) check and collect the archive fee (note 32). decode_raw_state_transitions 2 selects the wire limit by type (note 9), evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
         // With archive pricing, validate_minimum_shielded_fee 1 and the transform_into_action

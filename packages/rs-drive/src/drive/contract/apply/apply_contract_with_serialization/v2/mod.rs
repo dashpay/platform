@@ -83,6 +83,8 @@ impl Drive {
     /// is compared with the stored one. A contract stored before protocol version 16, in
     /// format version 1 or 2, that is applied again unchanged, held as schemas, is the
     /// contract applied: nothing is written, and it stays in the format it was stored in.
+    ///
+    /// An estimate also prices the deletes of the search entries an update removes.
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     pub(super) fn apply_contract_with_serialization_operations_v2(
@@ -221,6 +223,19 @@ impl Drive {
                 transaction,
                 platform_version,
             )?;
+            // An update is estimated through the insert path (the stateless read above reports
+            // nothing), and an insert has no search entries to delete. An update that clears
+            // keywords or the description does (`update_contract` 4), so they are priced here.
+            // A contract that is not in state has none.
+            if estimated_costs_only_with_layer_info.is_some() {
+                drive_operations.extend(self.delete_unlisted_search_entries_operations(
+                    contract,
+                    block_info,
+                    estimated_costs_only_with_layer_info,
+                    transaction,
+                    platform_version,
+                )?);
+            }
         }
         Ok(drive_operations)
     }

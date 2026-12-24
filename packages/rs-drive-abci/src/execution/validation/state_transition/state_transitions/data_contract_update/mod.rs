@@ -3923,6 +3923,38 @@ mod tests {
             new_keywords: &[&str],
             platform_version: &PlatformVersion,
         ) -> Result<StateTransitionExecutionResult, Vec<StateTransitionExecutionResult>> {
+            apply_contract_change(
+                platform,
+                contract_id,
+                identity,
+                signer,
+                key,
+                |contract| set_keywords(contract, new_keywords),
+                platform_version,
+            )
+            .await
+        }
+
+        fn set_keywords(contract: &mut Value, keywords: &[&str]) {
+            contract["keywords"] = Value::Array(
+                keywords
+                    .iter()
+                    .map(|k| Value::Text(k.to_string()))
+                    .collect(),
+            );
+        }
+
+        /// Builds and applies an **update** transition with `change` made to the stored
+        /// contract. Returns the result of its execution.
+        async fn apply_contract_change(
+            platform: &mut TempPlatform<MockCoreRPCLike>,
+            contract_id: Identifier,
+            identity: &Identity,
+            signer: &SimpleSigner,
+            key: &IdentityPublicKey,
+            change: impl FnOnce(&mut Value),
+            platform_version: &PlatformVersion,
+        ) -> Result<StateTransitionExecutionResult, Vec<StateTransitionExecutionResult>> {
             // fetch existing contract
             let fetched = platform
                 .drive
@@ -3933,12 +3965,7 @@ mod tests {
 
             let mut val = fetched.contract.to_value(platform_version).unwrap();
 
-            val["keywords"] = Value::Array(
-                new_keywords
-                    .iter()
-                    .map(|k| Value::Text(k.to_string()))
-                    .collect(),
-            );
+            change(&mut val);
 
             let mut updated_contract =
                 DataContract::from_value(val, true, platform_version).unwrap();
@@ -3997,11 +4024,27 @@ mod tests {
             contract_id: Identifier,
             platform_version: &PlatformVersion,
         ) -> Vec<String> {
+            search_docs_for_contract(
+                platform,
+                contract_id,
+                ("contractKeywords", "keyword"),
+                platform_version,
+            )
+        }
+
+        /// The value of `property` in every document of `document_type` the search contract
+        /// holds for a contract id.
+        fn search_docs_for_contract(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            contract_id: Identifier,
+            (document_type, property): (&str, &str),
+            platform_version: &PlatformVersion,
+        ) -> Vec<String> {
             let search_contract =
                 load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
                     .unwrap();
             let doc_type = search_contract
-                .document_type_for_name("contractKeywords")
+                .document_type_for_name(document_type)
                 .unwrap();
 
             let mut query = DriveDocumentQuery {
@@ -4033,7 +4076,7 @@ mod tests {
 
             res.documents()
                 .iter()
-                .map(|d| d.get("keyword").unwrap().as_str().unwrap().to_owned())
+                .map(|d| d.get(property).unwrap().as_str().unwrap().to_owned())
                 .collect()
         }
 
@@ -4263,6 +4306,129 @@ mod tests {
         async fn should_replace_the_only_keyword_by_several() {
             assert_replaces_keywords(&[&["one", "two", "three"], &["last"], &["four", "five"]])
                 .await;
+        }
+
+        /// Registers a contract with three keywords and updates it to each of `listings`, its
+        /// keywords and its description, one after the other. Returns for each update the
+        /// keywords and the descriptions the search contract holds after it. From protocol
+        /// version 16, whose estimate reports the fixed fee of the update too, it also asserts
+        /// that the charge was within the estimate.
+        async fn search_docs_after_updates(
+            listings: &[(&[&str], Option<&str>)],
+            platform_version: &PlatformVersion,
+        ) -> Vec<(Vec<String>, Vec<String>)> {
+            let mut platform = TestPlatformBuilder::new()
+                .with_initial_protocol_version(platform_version.protocol_version)
+                .build_with_mock_rpc()
+                .set_genesis_state();
+            let (identity, signer, key) =
+                setup_identity(&mut platform, 958, dash_to_credits!(10.0));
+            let (cid, _) = create_contract_with_keywords(
+                &mut platform,
+                &identity,
+                &signer,
+                &key,
+                &["one", "two", "three"],
+                platform_version,
+            )
+            .await;
+
+            let mut found = vec![];
+            for (keywords, description) in listings {
+                let result = apply_contract_change(
+                    &mut platform,
+                    cid,
+                    &identity,
+                    &signer,
+                    &key,
+                    |contract| {
+                        set_keywords(contract, keywords);
+                        contract["description"] = description
+                            .map(|text| Value::Text(text.to_string()))
+                            .unwrap_or(Value::Null);
+                    },
+                    platform_version,
+                )
+                .await
+                .expect("the update should succeed");
+                let StateTransitionExecutionResult::SuccessfulExecution {
+                    estimated_fees: Some(estimated),
+                    fee_result: charged,
+                    ..
+                } = result
+                else {
+                    panic!("expected a paid execution, got {result:?}");
+                };
+                assert!(
+                    platform_version.protocol_version < 16
+                        || estimated.total_base_fee() >= charged.total_base_fee(),
+                    "estimated {estimated:?} under the charged {charged:?}"
+                );
+
+                let mut found_keywords =
+                    keyword_docs_for_contract(&platform, cid, platform_version);
+                found_keywords.sort();
+                let found_descriptions = search_docs_for_contract(
+                    &platform,
+                    cid,
+                    ("shortDescription", "description"),
+                    platform_version,
+                );
+                found.push((found_keywords, found_descriptions));
+            }
+            found
+        }
+
+        const CLEARED_AND_LISTED_AGAIN: [(&[&str], Option<&str>); 5] = [
+            (&["one", "two", "three"], Some("a description")),
+            (&[], Some("a description")),
+            (&["one", "two"], None),
+            (&["one", "two"], Some("another one")),
+            (&[], None),
+        ];
+
+        #[tokio::test]
+        async fn should_remove_from_search_what_an_update_no_longer_lists() {
+            let found =
+                search_docs_after_updates(&CLEARED_AND_LISTED_AGAIN, PlatformVersion::latest())
+                    .await;
+
+            for ((keywords, description), (found_keywords, found_descriptions)) in
+                CLEARED_AND_LISTED_AGAIN.into_iter().zip(found)
+            {
+                let mut keywords = keywords.to_vec();
+                keywords.sort();
+                assert_eq!(found_keywords, keywords);
+                assert_eq!(found_descriptions, Vec::from_iter(description));
+            }
+        }
+
+        #[tokio::test]
+        async fn should_keep_in_search_what_an_update_no_longer_lists_before_version_16() {
+            for protocol_version in [14, 15] {
+                let platform_version =
+                    PlatformVersion::get(protocol_version).expect("a known version");
+
+                let found =
+                    search_docs_after_updates(&CLEARED_AND_LISTED_AGAIN, platform_version).await;
+
+                let docs = |keywords: &[&str], description: &str| {
+                    (
+                        keywords.iter().map(|keyword| keyword.to_string()).collect(),
+                        vec![description.to_string()],
+                    )
+                };
+                assert_eq!(
+                    found,
+                    vec![
+                        docs(&["one", "three", "two"], "a description"),
+                        docs(&["one", "three", "two"], "a description"),
+                        docs(&["one", "two"], "a description"),
+                        docs(&["one", "two"], "another one"),
+                        docs(&["one", "two"], "another one"),
+                    ]
+                );
+            }
         }
     }
 

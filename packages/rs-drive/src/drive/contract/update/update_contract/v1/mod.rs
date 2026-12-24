@@ -257,11 +257,15 @@ impl Drive {
         //
         // What it costs: the previous keyword documents are not deleted either,
         // so a contract that clears its keywords advertises none while keyword
-        // search still returns it under the old ones. Removing this guard to fix
-        // that trades a stale index for a stranded group tree; the deletes have
-        // to become sibling-aware first. Both halves are pinned —
+        // search still returns it under the old ones. Both halves are pinned —
         // `clearing_a_contracts_keywords_leaves_the_old_ones_indexed` and
         // `clearing_every_keyword_leaves_an_empty_by_contract_id_group_behind`.
+        //
+        // Protocol version 16 clears them in generation 4, on top of these
+        // operations, through generation 1 of the keyword update, whose deletes
+        // know each other. A description that is gone is left here too, and
+        // deleted there. This generation keeps its behaviour for the versions
+        // that run it alone.
         if !contract.keywords().is_empty() {
             batch_operations.extend(self.update_contract_keywords_operations(
                 contract.id(),
@@ -278,7 +282,7 @@ impl Drive {
             batch_operations.extend(self.update_contract_description_operations(
                 contract.id(),
                 contract.owner_id(),
-                description,
+                Some(description),
                 block_info,
                 estimated_costs_only_with_layer_info,
                 transaction,
@@ -529,7 +533,8 @@ mod tests {
     /// jointly emptying the shared `byContractId` group and stranding it — see
     /// `clearing_every_keyword_leaves_an_empty_by_contract_id_group_behind` —
     /// so removing it to make this test go green trades a stale index for an
-    /// empty group tree. Making the deletes sibling-aware has to come first.
+    /// empty group tree. Protocol version 16 has deletes that know each other, and
+    /// clears the entries in generation 4.
     #[test]
     fn clearing_a_contracts_keywords_leaves_the_old_ones_indexed() {
         for protocol_version in [14, 15] {

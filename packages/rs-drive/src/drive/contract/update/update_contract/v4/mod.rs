@@ -1,0 +1,459 @@
+use crate::drive::Drive;
+use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
+use crate::util::estimated_layers::EstimatedLayers;
+use dpp::block::block_info::BlockInfo;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::accessors::v1::DataContractV1Getters;
+use dpp::data_contract::DataContract;
+use dpp::version::PlatformVersion;
+use grovedb::{Element, TransactionArg};
+
+impl Drive {
+    /// Adds the operations for updating a contract.
+    ///
+    /// The generation 3 operations, plus the deletes of the entries the keyword search contract
+    /// holds of what the contract no longer lists. Generation 3 updates the entries of a
+    /// contract that lists keywords, and of one with a description, and leaves them otherwise,
+    /// so a contract kept being found by what an update had removed from it. Here an update
+    /// that lists no keywords deletes the contract's keyword entries, and one without a
+    /// description deletes its `shortDescription` entry.
+    ///
+    /// What the search contract holds decides, not what `original_contract` listed: entries an
+    /// update left behind before protocol version 16 are deleted by the next update of their
+    /// contract that does not list them. A contract without entries gets no operation for it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn update_contract_add_operations_v4(
+        &self,
+        contract_element: Element,
+        contract: &DataContract,
+        original_contract: &DataContract,
+        block_info: &BlockInfo,
+        estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
+        transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        self.update_contract_add_operations_v3(
+            contract_element,
+            contract,
+            original_contract,
+            block_info,
+            estimated_costs_only_with_layer_info,
+            transaction,
+            drive_operations,
+            platform_version,
+        )?;
+
+        drive_operations.extend(self.delete_unlisted_search_entries_operations(
+            contract,
+            block_info,
+            estimated_costs_only_with_layer_info,
+            transaction,
+            platform_version,
+        )?);
+
+        Ok(())
+    }
+
+    /// The deletes of the entries the keyword search contract holds of `contract` though it
+    /// lists no keywords, or has no description. Both are looked up in state, also for an
+    /// estimate, which then prices the deletes of the entries there are.
+    pub(in crate::drive::contract) fn delete_unlisted_search_entries_operations(
+        &self,
+        contract: &DataContract,
+        block_info: &BlockInfo,
+        estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<Vec<LowLevelDriveOperation>, Error> {
+        let mut operations = vec![];
+
+        if contract.keywords().is_empty() {
+            operations.extend(self.update_contract_keywords_operations(
+                contract.id(),
+                contract.owner_id(),
+                &[],
+                block_info,
+                estimated_costs_only_with_layer_info,
+                transaction,
+                platform_version,
+            )?);
+        }
+
+        if contract.description().is_none() {
+            operations.extend(self.update_contract_description_operations(
+                contract.id(),
+                contract.owner_id(),
+                None,
+                block_info,
+                estimated_costs_only_with_layer_info,
+                transaction,
+                platform_version,
+            )?);
+        }
+
+        Ok(operations)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::storage_flags::StorageFlags;
+    use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
+    use dpp::data_contract::accessors::v0::DataContractV0Setters;
+    use dpp::data_contract::accessors::v1::DataContractV1Setters;
+    use dpp::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Setters;
+    use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
+    use dpp::data_contract::associated_token::token_configuration::TokenConfiguration;
+    use dpp::data_contract::DataContractFactory;
+    use dpp::fee::fee_result::FeeResult;
+    use dpp::identifier::Identifier;
+    use dpp::platform_value::platform_value;
+    use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
+    use grovedb::query_result_type::QueryResultType;
+    use grovedb::{PathQuery, Query};
+    use std::collections::BTreeMap;
+
+    /// The keywords and the description a contract lists.
+    type Listing<'a> = (&'a [&'a str], Option<&'a str>);
+
+    const NOTHING: Listing = (&[], None);
+
+    /// The tables of the latest protocol version with generation 3, to compare with.
+    fn latest_with_generation_3() -> PlatformVersion {
+        let mut platform_version = PlatformVersion::latest().clone();
+        let update = &mut platform_version.drive.methods.contract.update;
+        update.update_contract = 3;
+        platform_version
+    }
+
+    fn drive_with_search_contract(platform_version: &PlatformVersion) -> Drive {
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        let search = load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
+            .expect("load the keyword search contract");
+        apply(&drive, &search, true, platform_version);
+        drive
+    }
+
+    /// A small contract with one document type, listing `listing`. Its id follows `owner`.
+    fn contract(owner: u8, listing: Listing, platform_version: &PlatformVersion) -> DataContract {
+        let mut contract = DataContractFactory::new(platform_version.protocol_version)
+            .expect("the contract factory")
+            .create_with_value_config(
+                Identifier::new([owner; 32]),
+                1,
+                platform_value!({
+                    "note": {
+                        "type": "object",
+                        "properties": {
+                            "message": { "type": "string", "position": 0, "maxLength": 10 }
+                        },
+                        "additionalProperties": false
+                    }
+                }),
+                None,
+                None,
+            )
+            .expect("the contract is built")
+            .data_contract_owned();
+        list(&mut contract, listing);
+        contract
+    }
+
+    fn list(contract: &mut DataContract, (keywords, description): Listing) {
+        contract.set_keywords(keywords.iter().map(|keyword| keyword.to_string()).collect());
+        contract.set_description(description.map(str::to_string));
+    }
+
+    fn apply(
+        drive: &Drive,
+        contract: &DataContract,
+        apply: bool,
+        platform_version: &PlatformVersion,
+    ) -> FeeResult {
+        drive
+            .apply_contract(
+                contract,
+                BlockInfo::default(),
+                apply,
+                StorageFlags::optional_default_as_cow(),
+                None,
+                platform_version,
+            )
+            .expect("the contract is applied")
+    }
+
+    /// Updates `contract` to `listing`, and asserts that the estimate covers the fee.
+    fn update(
+        drive: &Drive,
+        contract: &mut DataContract,
+        listing: Listing,
+        platform_version: &PlatformVersion,
+    ) {
+        list(contract, listing);
+        contract.increment_version();
+        let estimated = apply(drive, contract, false, platform_version);
+        let applied = apply(drive, contract, true, platform_version);
+        assert!(
+            estimated.total_base_fee() >= applied.total_base_fee(),
+            "estimated {estimated:?} under the applied {applied:?}"
+        );
+    }
+
+    /// The path and key of every element under the keyword and description entries of the
+    /// search contract, the empty trees among them.
+    fn search_entries(drive: &Drive, platform_version: &PlatformVersion) -> Vec<Vec<Vec<u8>>> {
+        let search = SystemDataContract::KeywordSearch.id();
+        let mut paths: Vec<Vec<Vec<u8>>> = ["contractKeywords", "shortDescription"]
+            .into_iter()
+            .map(|document_type| {
+                vec![
+                    vec![crate::drive::RootTree::DataContractDocuments as u8],
+                    search.to_vec(),
+                    vec![1],
+                    document_type.as_bytes().to_vec(),
+                ]
+            })
+            .collect();
+        let mut entries = vec![];
+        while let Some(path) = paths.pop() {
+            let (elements, _) = drive
+                .grove
+                .query_raw(
+                    &PathQuery::new_unsized(path.clone(), Query::new_range_full()),
+                    false,
+                    true,
+                    true,
+                    QueryResultType::QueryKeyElementPairResultType,
+                    None,
+                    &platform_version.drive.grove_version,
+                )
+                .unwrap()
+                .expect("the tree is read");
+            for (key, element) in elements.to_key_elements() {
+                let mut entry = path.clone();
+                entry.push(key);
+                if element.is_any_tree() {
+                    paths.push(entry.clone());
+                }
+                entries.push(entry);
+            }
+        }
+        entries.sort();
+        entries
+    }
+
+    /// What the search contract holds when `contracts` are registered as they are.
+    fn entries_of_registered(
+        contracts: &[&DataContract],
+        platform_version: &PlatformVersion,
+    ) -> Vec<Vec<Vec<u8>>> {
+        let drive = drive_with_search_contract(platform_version);
+        for contract in contracts {
+            apply(&drive, contract, true, platform_version);
+        }
+        search_entries(&drive, platform_version)
+    }
+
+    fn assert_grovedb_is_sound(drive: &Drive, platform_version: &PlatformVersion) {
+        let issues = drive
+            .grove
+            .verify_grovedb(None, true, false, &platform_version.drive.grove_version)
+            .expect("verify_grovedb must run");
+        assert!(issues.is_empty(), "grovedb reported issues: {issues:?}");
+    }
+
+    /// An update leaves in the search contract what a registration of the updated contract
+    /// writes there, down to the trees: nothing of what it no longer lists, no empty group,
+    /// and the entries of another contract with the same keyword and description untouched.
+    #[test]
+    fn should_delete_the_search_entries_an_update_no_longer_lists() {
+        let platform_version = PlatformVersion::latest();
+        let description = Some("what the contract is for");
+        let one: &[&str] = &["alpha"];
+        let several: &[&str] = &["alpha", "bravo", "charlie", "delta"];
+        let updates: [(Listing, Listing); 9] = [
+            ((one, None), NOTHING),
+            ((several, None), NOTHING),
+            ((&[], description), NOTHING),
+            ((one, description), NOTHING),
+            ((several, description), NOTHING),
+            ((several, description), (&[], description)),
+            ((several, description), (several, None)),
+            ((several, description), (one, None)),
+            ((several, description), (&["echo"], None)),
+        ];
+        let neighbor = contract(9, (one, description), platform_version);
+        for (before, after) in updates {
+            for neighbors in [&[][..], &[&neighbor][..]] {
+                let drive = drive_with_search_contract(platform_version);
+                for neighbor in neighbors {
+                    apply(&drive, neighbor, true, platform_version);
+                }
+                let mut updated = contract(8, before, platform_version);
+                apply(&drive, &updated, true, platform_version);
+
+                // Back again after it, for what was deleted to be written once more, and
+                // deleted once more
+                for listing in [after, before, after] {
+                    update(&drive, &mut updated, listing, platform_version);
+
+                    let registered = contract(8, listing, platform_version);
+                    let mut contracts = neighbors.to_vec();
+                    contracts.push(&registered);
+                    assert_eq!(
+                        search_entries(&drive, platform_version),
+                        entries_of_registered(&contracts, platform_version),
+                        "{before:?} updated to {listing:?}"
+                    );
+                    assert_grovedb_is_sound(&drive, platform_version);
+                }
+            }
+        }
+    }
+
+    /// Protocol versions 14 and 15 leave the entries of what an update no longer lists. The
+    /// next update of that contract at protocol version 16 deletes them, and those of a
+    /// contract that is not updated stay.
+    #[test]
+    fn should_delete_what_an_update_before_version_16_left() {
+        let latest = PlatformVersion::latest();
+        let listing: Listing = (&["alpha", "bravo"], Some("what the contract is for"));
+        for protocol_version in [14, 15] {
+            let before = PlatformVersion::get(protocol_version).expect("a known version");
+            let drive = drive_with_search_contract(before);
+            let mut cleared = contract(8, listing, before);
+            let mut cleared_neighbor = contract(9, listing, before);
+            apply(&drive, &cleared, true, before);
+            apply(&drive, &cleared_neighbor, true, before);
+            let registered = search_entries(&drive, before);
+
+            for contract in [&mut cleared, &mut cleared_neighbor] {
+                update(&drive, contract, NOTHING, before);
+            }
+            assert_eq!(
+                search_entries(&drive, before),
+                registered,
+                "protocol version {protocol_version} leaves every entry"
+            );
+
+            update(&drive, &mut cleared, NOTHING, latest);
+
+            assert_eq!(
+                search_entries(&drive, latest),
+                entries_of_registered(&[&contract(9, listing, latest)], latest),
+                "the entries of the contract updated at the latest version are gone"
+            );
+            assert_grovedb_is_sound(&drive, latest);
+        }
+    }
+
+    /// The updates that reach this path with nothing to delete write and cost what they did
+    /// under generation 3: an ordinary update, a token configuration update, and the upgrade
+    /// of a system contract, also where the search contract is not in state.
+    #[test]
+    fn should_change_nothing_for_an_update_without_entries_to_delete() {
+        let latest = PlatformVersion::latest();
+        let generation_3 = latest_with_generation_3();
+
+        let plain = contract(8, NOTHING, latest);
+        let mut plain_updated = plain.clone();
+        plain_updated.increment_version();
+
+        let listing: Listing = (&["alpha", "bravo"], Some("what the contract is for"));
+        let mut token = contract(8, listing, latest);
+        token.set_tokens(BTreeMap::from([(
+            0,
+            TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive()),
+        )]));
+        let mut token_updated = token.clone();
+        token_updated
+            .tokens_mut()
+            .expect("the contract has tokens")
+            .get_mut(&0)
+            .expect("the token")
+            .set_max_supply(Some(1_000_000));
+        token_updated.increment_version();
+
+        let version_15 = PlatformVersion::get(15).expect("a known version");
+        let dashpay = |platform_version| {
+            load_system_data_contract(SystemDataContract::Dashpay, platform_version)
+                .expect("load the DashPay contract")
+        };
+
+        let mut updates = vec![(true, token.clone(), token_updated)];
+        for search_contract_in_state in [true, false] {
+            updates.push((
+                search_contract_in_state,
+                plain.clone(),
+                plain_updated.clone(),
+            ));
+            updates.push((
+                search_contract_in_state,
+                dashpay(version_15),
+                dashpay(latest),
+            ));
+        }
+        for (search_contract_in_state, original, updated) in updates {
+            let run = |platform_version: &PlatformVersion| {
+                let drive = if search_contract_in_state {
+                    drive_with_search_contract(platform_version)
+                } else {
+                    setup_drive_with_initial_state_structure(Some(platform_version))
+                };
+                apply(&drive, &original, true, platform_version);
+                let estimated = apply(&drive, &updated, false, platform_version);
+                let applied = apply(&drive, &updated, true, platform_version);
+                let root_hash = drive
+                    .grove
+                    .root_hash(None, &platform_version.drive.grove_version)
+                    .unwrap()
+                    .expect("the root hash is read");
+                (estimated, applied, root_hash)
+            };
+            assert_eq!(run(latest), run(&generation_3), "{:?}", updated.id());
+        }
+    }
+
+    /// An update is estimated as the registration of the updated contract. One that clears the
+    /// most entries a contract can have lists nothing, so only the deletes the estimate adds
+    /// grow with them: the processing fee is covered with room for a much larger index.
+    #[test]
+    fn should_cover_the_clearing_of_the_most_entries_with_the_estimate() {
+        let platform_version = PlatformVersion::latest();
+        let drive = drive_with_search_contract(platform_version);
+        for owner in 10..110 {
+            let keywords = [format!("first{owner}"), format!("second{owner}")];
+            let neighbor = contract(
+                owner,
+                (&[&keywords[0], &keywords[1]], Some("another contract")),
+                platform_version,
+            );
+            apply(&drive, &neighbor, true, platform_version);
+        }
+        let limits = &platform_version.system_limits;
+        let keywords: Vec<String> = (0..limits.max_contract_keywords)
+            .map(|number| {
+                format!(
+                    "{number:0>width$}",
+                    width = usize::from(limits.max_contract_keyword_length)
+                )
+            })
+            .collect();
+        let keywords: Vec<&str> = keywords.iter().map(String::as_str).collect();
+        let description = "d".repeat(usize::from(limits.max_contract_description_length));
+        let mut cleared = contract(8, (&keywords, Some(&description)), platform_version);
+        apply(&drive, &cleared, true, platform_version);
+
+        list(&mut cleared, NOTHING);
+        cleared.increment_version();
+        let estimated = apply(&drive, &cleared, false, platform_version);
+        let applied = apply(&drive, &cleared, true, platform_version);
+        assert!(
+            estimated.processing_fee > 5 * applied.processing_fee,
+            "estimated {estimated:?} for the applied {applied:?}"
+        );
+    }
+}
