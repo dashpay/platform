@@ -794,7 +794,9 @@ class PlatformWalletManager(
      * is recorded about a held key. This manager's own signer ([signerHandle]) never holds
      * [keys], so they cannot change what a concurrent wallet operation signs with. Pass the
      * handle [block] gets wherever the operation takes a signer handle, for example
-     * `identityUpdates.update(walletHandle, identityId, addKeys, disableKeyIds, signerHandle)`.
+     * `identityUpdates.update(walletHandle, identityId, addKeys, disableKeyIds, signerHandle,
+     * externalKeyIds)`, naming in `externalKeyIds` the ids of the added keys the wallet does not
+     * derive.
      * When [block] returns or throws, the held keys are zeroed and the signer is freed, so
      * [block] must not start a signing operation that outlives it.
      *

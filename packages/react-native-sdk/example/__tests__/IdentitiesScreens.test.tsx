@@ -545,3 +545,15 @@ test('a key row opens its detail, and its disable link fills the update', async 
     ['m', W, I, { addPublicKeys: [], disablePublicKeyIds: [3] }],
   ]);
 });
+
+test('should name the added keys the wallet did not derive in an update', async () => {
+  const browserKey = { keyId: 5, keyType: 2, purpose: 0, securityLevel: 2, publicKey: 'ab'.repeat(20), readOnly: false };
+  nativeModule.updateIdentity.mockResolvedValue(undefined);
+  await open('identity-update', { managerId: 'm', walletId: W, identityId: I });
+  await type('updateIdentity-addPublicKeys-input', JSON.stringify([browserKey]));
+  await type('updateIdentity-externalKeyIds-input', '5');
+  await press('updateIdentity-button');
+  expect(nativeCalls().updateIdentity).toStrictEqual([
+    ['m', W, I, { addPublicKeys: [browserKey], externalKeyIds: [5], disablePublicKeyIds: [] }],
+  ]);
+});
