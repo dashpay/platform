@@ -135,11 +135,12 @@ pub(super) async fn arm_pending_release<S: ShieldedStore>(
 /// Save a note spend's record, then hand its Pending row to the host: the one place a note
 /// spend's row reaches the persister. The note reservations take the spend's anchor
 /// ([`arm_pending_release`]), the record is saved durably ([`arm_redrive_with_context`]), and
-/// only then is the row queued, under the same store write guard: a settlement or the sync
-/// pass's sweep that drops the record and fails the row takes that guard after the Pending row
-/// reached the host, so the host takes the rows in the store's order. A stop at any point before
-/// leaves no Pending row on the host, only the in-memory one, which the sync pass fails once
-/// nothing holds its notes; a stop after it leaves a record that rehydrates and resolves the row.
+/// only then is the row queued, under a read guard downgraded from the write guard the record was
+/// saved under, so no writer gets in between: a settlement or the sync pass's sweep that drops the
+/// record and fails the row writes the store after the Pending row reached the host, so the host
+/// takes the rows in the store's order. A stop at any point before leaves no Pending row on the
+/// host, only the in-memory one, which the sync pass fails once nothing holds its notes; a stop
+/// after it leaves a record that rehydrates and resolves the row.
 /// Returns whether the reservations took the anchor.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn arm_spend_record<S: ShieldedStore>(
@@ -174,7 +175,8 @@ pub(super) async fn arm_spend_record<S: ShieldedStore>(
         context,
     )
     .await?;
-    // Readers get in while the host persists; writers still wait, which keeps the order.
+    // Writers wait while the host persists, which keeps the order. A reader gets in as long as no
+    // writer is waiting.
     let _saved = saved.downgrade();
     queue_pending_row(persister, id, pending_entry);
     Ok(anchored)

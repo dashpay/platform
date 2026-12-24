@@ -2480,12 +2480,12 @@ impl NetworkShieldedCoordinator {
     /// Only the status changes, and it reaches the host at once, not with the pass's changeset,
     /// which a superseded pass drops. It is handed to the host before any other writer gets the
     /// store: a live status write saves under the write guard and queues to the host after it, so
-    /// the host takes a later status of the row after the Failed one, as the store does. Readers
-    /// are let in meanwhile. The sweep holds `fan_out` across its deliveries, as the pass's own
-    /// changeset does, and fails rows only of accounts whose state `epoch` still holds: a purge
-    /// or re-key, which installs the replacement persister and drops the old account's state
-    /// under `fan_out`, lands either before the sweep reads (the account is skipped) or after its
-    /// last delivery (the old account's row reaches the old persister).
+    /// the host takes a later status of the row after the Failed one, as the store does. A reader
+    /// gets in meanwhile as long as no writer is waiting. The sweep holds `fan_out` across its
+    /// deliveries, as the pass's own changeset does, and fails rows only of accounts whose state
+    /// `epoch` still holds: a purge or re-key, which installs the replacement persister and drops
+    /// the old account's state under `fan_out`, lands either before the sweep reads (the account
+    /// is skipped) or after its last delivery (the old account's row reaches the old persister).
     ///
     /// Skipped: a wallet with a damaged record not loaded (it may be that row's), a token pool
     /// spend (its token note sweep settles it), a row with no spent note (a shield or
@@ -2508,7 +2508,8 @@ impl NetworkShieldedCoordinator {
     }
 
     /// Fail, save and hand to the host each row of `id` [`Self::fail_unresolvable_pending_spends`]
-    /// fails. Reads the account's notes only when a row could qualify.
+    /// fails. Reads the account's notes only when a row could qualify and the scan reached far
+    /// enough to judge it.
     async fn fail_unresolvable_rows(
         &self,
         delivery: &PassDelivery<'_, '_>,
@@ -2539,6 +2540,17 @@ impl NetworkShieldedCoordinator {
             if candidates.is_empty() {
                 return Ok::<_, PlatformWalletError>(None);
             }
+            let spend_height = store.spend_scan_height()?;
+            if covered_height.unwrap_or(0) < spend_height {
+                tracing::debug!(
+                    account = id.account_index,
+                    ?covered_height,
+                    spend_height,
+                    "unresolvable pending spends: this scan did not reach the last block a note \
+                     was seen spent in; none is failed"
+                );
+                return Ok(None);
+            }
             let free: HashSet<[u8; 32]> = store
                 .get_unspent_notes(id)?
                 .into_iter()
@@ -2559,9 +2571,9 @@ impl NetworkShieldedCoordinator {
                         .map(|note| note.cmx),
                 )
                 .collect();
-            Ok(Some((candidates, free, spent, seen)))
+            Ok(Some((candidates, spend_height, free, spent, seen)))
         })();
-        let (candidates, free, spent, seen) = match read {
+        let (candidates, spend_height, free, spent, seen) = match read {
             Ok(Some(read)) => read,
             Ok(None) => return,
             Err(e) => {
@@ -2573,27 +2585,6 @@ impl NetworkShieldedCoordinator {
                 return;
             }
         };
-        let spend_height = match store.spend_scan_height() {
-            Ok(spend_height) => spend_height,
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    "unresolvable pending spends: the scan height of spent notes was not \
-                     read; none is failed"
-                );
-                return;
-            }
-        };
-        if covered_height.unwrap_or(0) < spend_height {
-            tracing::debug!(
-                account = id.account_index,
-                ?covered_height,
-                spend_height,
-                "unresolvable pending spends: this scan did not reach the last block a note was \
-                 seen spent in; none is failed"
-            );
-            return;
-        }
         // A note the store does not know, or one a spend holds, may still be this row's.
         let settled = |nullifier: &[u8; 32]| match spent.get(nullifier) {
             Some(true) => spend_height > 0,

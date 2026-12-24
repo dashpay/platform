@@ -739,10 +739,11 @@ fn has_unresolved_identity_shield<S: ShieldedStore>(
 }
 
 /// Save ShieldFromIdentity's retry guard durably, then hand its Pending row to the host
-/// ([`queue_pending_row`]) under the store write guard the retry guard was saved under: a stop
-/// before the save leaves no Pending row on the host, and a pass that settles the retry guard
-/// takes the store guard after the Pending row reached the host, so the host takes the rows in
-/// the store's order. A guard that is not saved fails the row: nothing was sent.
+/// ([`queue_pending_row`]) under a store read guard, downgraded from the write guard the retry
+/// guard was saved under, so no writer gets in between. A stop before the save leaves no Pending
+/// row on the host, and a pass that settles the retry guard writes the store after the Pending row
+/// reached the host, so the host takes the rows in the store's order. A guard that is not saved
+/// fails the row: nothing was sent.
 async fn arm_identity_shield_redrive<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -752,7 +753,8 @@ async fn arm_identity_shield_redrive<S: ShieldedStore>(
 ) -> WalletResult<[u8; 32]> {
     match save_identity_shield_guard(store, id, pending_entry, state_transition).await {
         Ok((activity_id, saved)) => {
-            // Readers get in while the host persists; writers still wait, which keeps the order.
+            // Writers wait while the host persists, which keeps the order. A reader gets in as
+            // long as no writer is waiting.
             let _saved = saved.downgrade();
             queue_pending_row(persister, id, pending_entry);
             Ok(activity_id)
