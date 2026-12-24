@@ -236,6 +236,61 @@ describe('Document property kinds', () => {
       expect(fetched.startsAt).to.equal('18446744073709551615');
       expect(fetched.digest).to.equal(Buffer.from(bytesOf(32)).toString('base64'));
     });
+
+    it('should write the large integers of a batch as strings', () => {
+      const document = buildDocument({ startsAt: MAX_U64, offset: 5n });
+      const create = new wasm.DocumentCreateTransition({ document, identityContractNonce: 1n });
+      const batch = wasm.BatchTransition.fromBatchedTransitions(
+        [new wasm.BatchedTransition(create.toDocumentTransition())],
+        ownerId,
+        0,
+      );
+
+      const [transition] = batch.toJSON().transitions as Record<string, unknown>[];
+      expect(transition).to.deep.include({ startsAt: '18446744073709551615', offset: 5 });
+    });
+
+    it('should write the large index values of a poll as strings, also in a vote on it', () => {
+      const poll = new wasm.VotePoll({
+        contractId: ownerId,
+        documentTypeName: 'event',
+        indexName: 'byStart',
+        indexValues: [MAX_U64, 5n, 'dash'],
+      });
+      const vote = new wasm.Vote(poll, wasm.ResourceVoteChoice.Abstain());
+      const transition = new wasm.MasternodeVoteTransition({
+        proTxHash: '11'.repeat(32),
+        voterIdentityId: ownerId,
+        vote,
+        nonce: 1n,
+      });
+
+      const expected = ['18446744073709551615', 5, 'dash'];
+      expect(poll.toJSON().indexValues).to.deep.equal(expected);
+      expect(vote.toJSON().votePoll.indexValues).to.deep.equal(expected);
+      expect(transition.toJSON().vote.votePoll.indexValues).to.deep.equal(expected);
+    });
+
+    it('should not write a large literal of a contract schema as a string', () => {
+      const contract = new wasm.DataContract({
+        ownerId,
+        identityNonce: 2n,
+        schemas: {
+          event: {
+            type: 'object',
+            properties: { startsAt: { type: 'integer', maximum: 2n ** 60n, position: 0 } },
+            additionalProperties: false,
+          },
+        },
+        definitions: null,
+        fullValidation: true,
+        platformVersion,
+      });
+      const transition = new wasm.DataContractCreateTransition(contract, 1n, platformVersion);
+
+      // As a string it would read back as another schema
+      expect(() => transition.toJSON()).to.throw('JavaScript number');
+    });
   });
 });
 

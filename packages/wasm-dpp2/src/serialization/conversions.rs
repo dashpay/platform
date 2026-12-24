@@ -84,6 +84,18 @@ pub fn json_to_js_value(value: &JsonValue) -> WasmDppResult<JsValue> {
     })
 }
 
+/// [`json_to_js_value`] for JSON that holds document property values, with every integer a JS
+/// number cannot hold exactly as its decimal digits. Not for JSON that holds a contract, see
+/// [`stringify_unsafe_integers`].
+pub fn json_with_property_values_to_js_value(value: &JsonValue) -> WasmDppResult<JsValue> {
+    let mut value = platform_value::Value::from(value);
+    stringify_unsafe_integers(&mut value);
+    let json: JsonValue = value
+        .try_into()
+        .map_err(|e: platform_value::Error| WasmDppError::serialization(e.to_string()))?;
+    json_to_js_value(&json)
+}
+
 /// Recursively normalizes a JsValue for JSON conversion.
 ///
 /// This converts:
@@ -888,6 +900,51 @@ macro_rules! impl_wasm_conversions_inner {
         $json_type:ty,
         $object_input_type:ty
     ) => {
+        $crate::impl_wasm_conversions_inner!(
+            @typed
+            $wasm_ty,
+            $inner_ty,
+            $js_class,
+            $object_type,
+            $json_type,
+            $object_input_type,
+            json_to_js_value
+        );
+    };
+
+    // Five-argument form, for a type that holds document property values: `toJSON` writes an
+    // integer a JS number cannot hold as a string (`json_with_property_values_to_js_value`)
+    (
+        $wasm_ty:ty,
+        $inner_ty:ty,
+        $js_class:ident,
+        $object_type:ty,
+        $json_type:ty;
+        holds property values
+    ) => {
+        $crate::impl_wasm_conversions_inner!(
+            @typed
+            $wasm_ty,
+            $inner_ty,
+            $js_class,
+            $object_type,
+            $json_type,
+            $object_type,
+            json_with_property_values_to_js_value
+        );
+    };
+
+    // What the typed forms share: `$json_to_js` turns the JSON into its JS form
+    (
+        @typed
+        $wasm_ty:ty,
+        $inner_ty:ty,
+        $js_class:ident,
+        $object_type:ty,
+        $json_type:ty,
+        $object_input_type:ty,
+        $json_to_js:ident
+    ) => {
         #[wasm_bindgen::prelude::wasm_bindgen(js_class = $js_class)]
         impl $wasm_ty {
             #[wasm_bindgen::prelude::wasm_bindgen(js_name = "toObject")]
@@ -919,7 +976,7 @@ macro_rules! impl_wasm_conversions_inner {
                 let json = self.0.to_json().map_err(|e| {
                     $crate::error::WasmDppError::serialization(format!("toJSON: {}", e))
                 })?;
-                $crate::serialization::conversions::json_to_js_value(&json).map(Into::into)
+                $crate::serialization::conversions::$json_to_js(&json).map(Into::into)
             }
 
             #[wasm_bindgen::prelude::wasm_bindgen(js_name = "fromJSON")]
