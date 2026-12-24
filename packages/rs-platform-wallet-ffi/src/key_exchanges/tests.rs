@@ -2,81 +2,20 @@
 //! tests cover what a sync keeps and what a send refuses.
 
 use std::collections::BTreeMap;
-use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 
-use dpp::identity::v0::IdentityV0;
-use dpp::identity::Identity;
 use dpp::prelude::Identifier;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
-use platform_wallet::{
-    seed_for_mnemonic, PlatformWalletManager, WrappedKeyExchangeSecret,
-    WRAPPED_KEY_EXCHANGE_SECRET_LEN,
-};
+use platform_wallet::{WrappedKeyExchangeSecret, WRAPPED_KEY_EXCHANGE_SECRET_LEN};
 
 use super::*;
-use crate::key_exchange_secret_store::{
-    dash_sdk_key_exchange_secret_store_create, dash_sdk_key_exchange_secret_store_destroy,
-    KeyExchangeSecretStoreVTable, KEY_EXCHANGE_SECRET_STORE_LOCKED,
-};
-use crate::persistence::FFIPersister;
+use crate::key_exchange_secret_store::dash_sdk_key_exchange_secret_store_destroy;
 use crate::runtime::runtime;
-use crate::test_fixtures::{message, mock_manager, test_mnemonic_resolver};
+use crate::test_fixtures::{
+    locked_key_exchange_store, message, stored_wallet, test_mnemonic_resolver,
+};
 
 const OWNER: [u8; 32] = [0x5a; 32];
 const OTHER: [u8; 32] = [0xc7; 32];
-
-/// A store that answers locked to both callbacks: it is never to be asked by these tests'
-/// calls, which stop before any exchange is wrapped.
-fn locked_store() -> *mut KeyExchangeSecretStoreHandle {
-    unsafe extern "C" fn read(_: *mut c_void, _: *const u8, _: *mut u8) -> u8 {
-        KEY_EXCHANGE_SECRET_STORE_LOCKED
-    }
-    unsafe extern "C" fn write(_: *mut c_void, _: *const u8, _: *const u8) -> u8 {
-        KEY_EXCHANGE_SECRET_STORE_LOCKED
-    }
-    unsafe {
-        dash_sdk_key_exchange_secret_store_create(KeyExchangeSecretStoreVTable {
-            context: null_mut(),
-            read_wrapping_key: Some(read),
-            write_wrapping_key: Some(write),
-            release: None,
-        })
-    }
-}
-
-/// A wallet of the test resolver's mnemonic on a mock SDK, in the handle storage, holding
-/// the identity [`OWNER`] when `with_owner`. The manager keeps the wallet alive.
-fn wallet(with_owner: bool) -> (PlatformWalletManager<FFIPersister>, Handle) {
-    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the seed");
-    let manager = mock_manager();
-    let wallet = runtime()
-        .block_on(manager.create_wallet_from_seed_bytes(
-            key_wallet::Network::Testnet,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        ))
-        .expect("a wallet");
-    if with_owner {
-        let identity = Identity::V0(IdentityV0 {
-            id: Identifier::from(OWNER),
-            public_keys: BTreeMap::new(),
-            balance: 0,
-            revision: 0,
-        });
-        runtime().block_on(async {
-            let mut wm = wallet.wallet_manager().write().await;
-            wm.get_wallet_info_mut(&wallet.wallet_id())
-                .expect("the wallet's info")
-                .identity_manager
-                .add_identity(identity, 0, wallet.wallet_id(), wallet.persister())
-                .expect("the identity");
-        });
-    }
-    (manager, PLATFORM_WALLET_STORAGE.insert(wallet))
-}
 
 fn stored(initiator: [u8; 32], recipient: [u8; 32]) -> StoredKeyExchange {
     StoredKeyExchange {
@@ -193,7 +132,7 @@ fn should_free_an_array_of_exchanges_once() {
 
 #[test]
 fn should_list_no_exchange_for_an_identity_that_keeps_none() {
-    let (_manager, handle) = wallet(true);
+    let (_manager, handle) = stored_wallet(Some(OWNER));
     let mut array = KeyExchangeArrayFFI::empty();
 
     let result = unsafe { platform_wallet_get_key_exchanges(handle, OWNER.as_ptr(), &mut array) };
@@ -211,7 +150,7 @@ fn should_list_no_exchange_for_an_identity_that_keeps_none() {
 
 #[test]
 fn should_refuse_to_list_for_an_identity_the_wallet_does_not_hold() {
-    let (_manager, handle) = wallet(false);
+    let (_manager, handle) = stored_wallet(None);
     let mut array = KeyExchangeArrayFFI::empty();
 
     let result = unsafe { platform_wallet_get_key_exchanges(handle, OWNER.as_ptr(), &mut array) };
@@ -243,7 +182,7 @@ fn should_refuse_a_list_with_a_null_pointer_or_an_unknown_wallet() {
 #[test]
 fn should_refuse_a_sync_with_a_null_pointer_or_an_unknown_wallet() {
     let resolver = test_mnemonic_resolver();
-    let store = locked_store();
+    let store = locked_key_exchange_store();
     let mut report = KeyExchangeSyncReportFFI {
         entries_read: 9,
         ..Default::default()
@@ -277,7 +216,7 @@ fn should_refuse_a_sync_with_a_null_pointer_or_an_unknown_wallet() {
 
 #[test]
 fn should_forget_the_wrapping_key_of_a_wallet_it_holds_only() {
-    let (_manager, handle) = wallet(false);
+    let (_manager, handle) = stored_wallet(None);
 
     let held = platform_wallet_forget_key_exchange_wrapping_key(handle);
     // Nothing held is nothing to drop: a host locks whether or not a sync ran.
@@ -294,9 +233,9 @@ fn should_forget_the_wrapping_key_of_a_wallet_it_holds_only() {
 /// (an abort on iOS): each is refused before it blocks, with its output in its empty form.
 #[test]
 fn should_refuse_a_sync_or_a_list_called_inside_the_runtime() {
-    let (_manager, handle) = wallet(true);
+    let (_manager, handle) = stored_wallet(Some(OWNER));
     let resolver = test_mnemonic_resolver() as usize;
-    let store = locked_store() as usize;
+    let store = locked_key_exchange_store() as usize;
 
     let (synced, listed) = runtime().block_on(async move {
         tokio::task::spawn_blocking(move || {
@@ -370,7 +309,7 @@ mod send {
     #[test]
     fn should_refuse_a_send_with_a_null_pointer_or_an_unknown_manager() {
         let resolver = test_mnemonic_resolver();
-        let store = locked_store();
+        let store = locked_key_exchange_store();
         let wallet_id = [7u8; 32];
         let mut out = KeyExchangeSentFFI {
             bucket: 9,
@@ -447,7 +386,7 @@ mod send {
     #[test]
     fn should_refuse_a_send_called_inside_the_runtime() {
         let resolver = test_mnemonic_resolver() as usize;
-        let store = locked_store() as usize;
+        let store = locked_key_exchange_store() as usize;
 
         let result = runtime().block_on(async move {
             tokio::task::spawn_blocking(move || {
