@@ -32,16 +32,17 @@ public struct KeyExchangeContactRequestsResult: Sendable {
     public let entriesNotServed: UInt64
     /// The buckets whose pages were read.
     public let bucketsReadCount: UInt32
-    /// Identities that read nothing, because `syncKeyExchanges` has not read
-    /// their exchanges to the end yet.
+    /// Identities that read nothing, because their exchanges were never read
+    /// to the end yet, this read's included. Read again.
     public let identitiesWaitingCount: UInt32
     /// Identities with a request that was not stored; the next read tracks it.
     public let unpersistedIdentityCount: UInt32
     /// Identities removed, or removed and loaded again, while the read read
-    /// for them. Sync the key exchanges, then read again.
+    /// for them. Read again.
     public let identitiesReplacedCount: UInt32
-    /// Whether an entry was left for later because the secure store was
-    /// locked. Read again once the device is unlocked.
+    /// Whether an entry, or an exchange one may be under, was left for later
+    /// because the secure store was locked. Read again once the device is
+    /// unlocked.
     public let wrappingKeyUnavailable: Bool
 
     init(ffi: PrivateContactRequestV2SyncReportFFI, requests: [ContactRequest]) {
@@ -64,10 +65,10 @@ extension ManagedPlatformWallet {
     /// identity of this wallet, and track them as contact requests and
     /// contacts. Bridges `platform_wallet_sync_private_contact_requests_v2`.
     ///
-    /// Call `syncKeyExchanges(secretStore:)` first, with the same store: a
-    /// request under an exchange Rust has not read is left for later, and an
-    /// identity whose exchanges were never read reads nothing
-    /// (`identitiesWaitingCount`). A locked store ends nothing: the result's
+    /// Rust reads the key exchanges first, as `syncKeyExchanges(secretStore:)`
+    /// does, so that needs no call before this one. When that fails, the
+    /// requests under the exchanges read before are still read and tracked,
+    /// and its error is thrown. A locked store ends nothing: the result's
     /// `wrappingKeyUnavailable` is set and a later read opens what this one
     /// left.
     ///
@@ -75,7 +76,8 @@ extension ManagedPlatformWallet {
     /// returned, as `syncKeyExchanges(secretStore:)` does. What it tracked
     /// before an error stays tracked.
     ///
-    /// - Throws: `.invalidHandle` while the manager shuts down,
+    /// - Throws: `.protocolVersionNotActive` below protocol version 16, which
+    ///   has no key exchanges, `.invalidHandle` while the manager shuts down,
     ///   `.invalidParameter` for a resolver that does not hold this wallet's
     ///   seed (no bucket is read), `.notFound` for a wallet handle Rust does
     ///   not know, and the SDK's errors for a page that could not be read.

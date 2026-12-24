@@ -70,6 +70,9 @@ struct DashPayTabView: View {
     /// hadn't cached yet never gets nagged to register one.
     @State private var showRegisterName = false
     @State private var usernameResolvedIds: Set<Data> = []
+    /// Identities the wallet said lack a key for key exchanges, which contact
+    /// requests go through from protocol version 16.
+    @State private var keyExchangeKeysMissingIds: Set<Data> = []
     /// Surfaces a failed/declined "finish setup" unlock so the banner tap
     /// isn't a silent no-op (wrong seed, or a watch-only wallet with no
     /// Keychain mnemonic).
@@ -416,6 +419,7 @@ struct DashPayTabView: View {
             _ = try? await walletManager.dashPaySyncNow()
             loadOwnProfileFromCache()
             await resolveUsernameIfNeeded(for: activeIdentity)
+            await resolveKeyExchangeKeys(for: activeIdentity)
         }
         .onChange(of: walletManager.dashPaySyncIsSyncing) { _, syncing in
             // Re-read the own-profile cache after every completed
@@ -467,6 +471,16 @@ struct DashPayTabView: View {
                 profileHeaderCard(identity: identity)
 
                 usernamePromptCard(identity: identity)
+
+                if keyExchangeKeysMissingIds.contains(identity.identityId) {
+                    KeyExchangeKeysCard(
+                        identity: identity,
+                        onAdded: { [added = identity.identityId] in
+                            keyExchangeKeysMissingIds.remove(added)
+                        }
+                    )
+                    .id(identity.identityId)
+                }
 
                 dashPayBalanceRow(identity: identity)
 
@@ -872,6 +886,23 @@ struct DashPayTabView: View {
         } catch {
             // Unverified (offline / transient) — leave unresolved so a
             // later pass retries rather than nagging on a guess.
+        }
+    }
+
+    /// Ask the wallet whether the active identity lacks a key for key
+    /// exchanges, for `KeyExchangeKeysCard`. Rust answers no where the network
+    /// has none. A failed read leaves the last answer; the next visit to the
+    /// tab asks again.
+    private func resolveKeyExchangeKeys(for identity: PersistentIdentity?) async {
+        guard let identity, let walletId = identity.wallet?.walletId,
+              let wallet = walletManager.wallet(for: walletId) else { return }
+        let identityId = identity.identityId
+        guard let needsKeys = try? await wallet.identityNeedsKeyExchangeKeys(identityId: identityId)
+        else { return }
+        if needsKeys {
+            keyExchangeKeysMissingIds.insert(identityId)
+        } else {
+            keyExchangeKeysMissingIds.remove(identityId)
         }
     }
 
