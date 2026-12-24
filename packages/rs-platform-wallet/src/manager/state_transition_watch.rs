@@ -568,7 +568,14 @@ impl StateTransitionWatch {
                         Ok(SubscriptionEvent::StateTransition(event)) => {
                             self.set_streamed(&covered, profiles_from);
                             delay = FIRST_RESUBSCRIBE_DELAY;
-                            self.act_on(&resolved, &wakes, &event).await;
+                            // Acting on a match can wait for a wallet's lock. A shutdown does
+                            // not wait for its holder: what the match would have marked is kept
+                            // in memory only.
+                            tokio::select! {
+                                biased;
+                                _ = cancel.cancelled() => return,
+                                () = self.act_on(&resolved, &wakes, &event) => {}
+                            }
                         }
                         Ok(SubscriptionEvent::Checkpoint { .. } | SubscriptionEvent::Resumed) => {
                             self.set_streamed(&covered, profiles_from);

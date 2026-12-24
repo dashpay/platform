@@ -564,16 +564,20 @@ impl Script {
     /// Send an event on the open stream, once one is open, and wait until the watch has acted
     /// on it.
     async fn send(&self, event: Result<SubscriptionEvent, dash_sdk::Error>) {
-        self.asked(1).await;
-        let sent = {
-            let mut state = self.state.lock().unwrap();
-            state.sent += 1;
-            let events = state.events.as_ref().expect("a stream is open");
-            events.send(event).expect("the watch reads the stream");
-            state.sent
-        };
+        let sent = self.push(event).await;
         let mut handled = self.handled.subscribe();
         handled.wait_for(|taken| *taken >= sent).await.unwrap();
+    }
+
+    /// Send an event on the open stream, once one is open, without waiting for the watch.
+    /// Returns how many events were sent so far.
+    async fn push(&self, event: Result<SubscriptionEvent, dash_sdk::Error>) -> u64 {
+        self.asked(1).await;
+        let mut state = self.state.lock().unwrap();
+        state.sent += 1;
+        let events = state.events.as_ref().expect("a stream is open");
+        events.send(event).expect("the watch reads the stream");
+        state.sent
     }
 
     async fn checkpoint(&self, block_height: u64) {
@@ -582,20 +586,27 @@ impl Script {
     }
 
     async fn deliver(&self, block_height: u64, state_transition: StateTransition) {
-        self.send(Ok(SubscriptionEvent::StateTransition(Box::new(
-            StateTransitionEvent {
-                block_height,
-                block_time_ms: 0,
-                protocol_version: PlatformVersion::latest().protocol_version,
-                state_transition_hash: [0; 32],
-                state_transition,
-                state_transition_bytes: Vec::new(),
-                matched_filters: Vec::new(),
-                matched_batch_positions: Vec::new(),
-            },
-        ))))
-        .await;
+        self.send(matched(block_height, state_transition)).await;
     }
+}
+
+/// A match of `state_transition` in the block at `block_height`, as the stream gives it.
+fn matched(
+    block_height: u64,
+    state_transition: StateTransition,
+) -> Result<SubscriptionEvent, dash_sdk::Error> {
+    Ok(SubscriptionEvent::StateTransition(Box::new(
+        StateTransitionEvent {
+            block_height,
+            block_time_ms: 0,
+            protocol_version: PlatformVersion::latest().protocol_version,
+            state_transition_hash: [0; 32],
+            state_transition,
+            state_transition_bytes: Vec::new(),
+            matched_filters: Vec::new(),
+            matched_batch_positions: Vec::new(),
+        },
+    )))
 }
 
 const OWNER: u8 = 0x71;
@@ -966,4 +977,29 @@ async fn should_keep_the_block_profiles_are_streamed_from_across_a_resumed_strea
             assert_eq!(fixture.profiles_streamed_from(), Some(LIVE_START));
         })
         .await;
+}
+
+/// A match waits for the wallet's lock to mark its contact. A shutdown that comes meanwhile
+/// ends the watch without waiting for whoever holds the lock.
+#[tokio::test(start_paused = true)]
+async fn should_stop_on_shutdown_while_a_match_waits_for_a_wallet() {
+    let fixture = ContactWatch::new(LIVE_START).await;
+    let cancel = CancellationToken::new();
+    let steps = async {
+        let script = &fixture.script;
+        script.checkpoint(CACHED_AT).await;
+        let held = fixture.wallet.wallet_manager().write().await;
+        let contact = profile_replaced_by(identifier(CONTACT), "Bobby");
+        script.push(matched(LIVE_START + 5, contact)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        cancel.cancel();
+        held
+    };
+    let stopped = tokio::time::timeout(Duration::from_secs(3600), async {
+        tokio::join!(fixture.watch().follow(&cancel), steps)
+    })
+    .await;
+    let ((), held) = stopped.expect("the watch stopped while the wallet was locked");
+    drop(held);
+    assert!(fixture.changes().await.is_empty(), "the mark was given up");
 }
