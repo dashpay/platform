@@ -1,3 +1,5 @@
+mod batch;
+
 use super::{inactive_batch_error, CheckTxInput, CheckTxLevel, CheckTxResult};
 use crate::error::{execution::ExecutionError, Error};
 use crate::execution::platform_events::state_transition_processing::process_batch::{
@@ -56,7 +58,7 @@ impl<C: CoreRPCLike> Platform<C> {
             CheckTxInput::Pair(raw) => raw.witness.as_deref().unwrap_or_default(),
         };
         if !split && witness.is_empty() {
-            return self.check_tx_v0(tx, level, platform, platform_version);
+            return self.check_legacy_form(tx, level, platform, platform_version);
         }
         let id = hash_single(tx);
         let result = CheckTxResult {
@@ -122,11 +124,6 @@ impl<C: CoreRPCLike> Platform<C> {
                 return refuse(error);
             }
         };
-        if platform_version.drive_abci.methods.engine.check_tx == 0
-            && !eligible(&split.transition, platform_version)
-        {
-            return self.check_tx_v0(tx, level, platform, platform_version);
-        }
         let checked = self.check_split(&split, witness, id, result, platform, platform_version);
         // Tenderdash retains a busy pair, but evicts a refusal or an internal error.
         let evicted = match &checked {

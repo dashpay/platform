@@ -226,7 +226,6 @@ async fn should_release_a_reservation_when_a_recheck_refuses_the_pair() {
 
     // A smaller block budget evicts the pair without caching a permanent rejection.
     let mut limited = v.clone();
-    limited.drive_abci.methods.engine.check_tx = 0;
     limited.consensus.max_witness_bytes = 1;
     for level in [FirstTimeCheck, Recheck] {
         let result = check(

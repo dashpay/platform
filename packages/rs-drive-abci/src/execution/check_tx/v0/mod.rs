@@ -1,7 +1,5 @@
-mod batch;
 use crate::error::Error;
 use crate::execution::check_tx::{inactive_batch_error, CheckTxLevel, CheckTxResult};
-use crate::execution::platform_events::state_transition_processing::process_batch::eligible;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::validation::state_transition::check_tx_verification::state_transition_to_execution_event_for_check_tx;
@@ -122,6 +120,36 @@ where
         platform_ref: &PlatformRef<C>,
         platform_version: &PlatformVersion,
     ) -> Result<ValidationResult<CheckTxResult, ConsensusError>, Error> {
+        let (check_tx_result, decoded) =
+            self.decode_for_check_tx(raw_tx, check_tx_level, platform_version)?;
+        match decoded {
+            Ok(state_transition) => self.check_decoded_tx(
+                raw_tx,
+                state_transition,
+                check_tx_result,
+                platform_ref,
+                platform_version,
+            ),
+            Err(error) => Ok(ValidationResult::new_with_data_and_errors(
+                check_tx_result,
+                vec![error],
+            )),
+        }
+    }
+
+    /// The first half of check tx: decode a transaction and report what its bytes alone say of
+    /// it. Generation 1 looks at the decoded transition before the second half,
+    /// [`Self::check_decoded_tx`], so the bytes are decoded once.
+    ///
+    /// # Returns
+    ///
+    /// * The result so far, and the state transition or the consensus error its bytes earn.
+    pub(super) fn decode_for_check_tx(
+        &self,
+        raw_tx: &[u8],
+        check_tx_level: CheckTxLevel,
+        platform_version: &PlatformVersion,
+    ) -> Result<(CheckTxResult, Result<StateTransition, ConsensusError>), Error> {
         let mut state_transition_hash = None;
         if tracing::enabled!(tracing::Level::TRACE) {
             state_transition_hash = Some(hash_single(raw_tx));
@@ -155,10 +183,7 @@ where
                 ..
             }) => decoded,
             DecodedStateTransition::InvalidEncoding(InvalidStateTransition { error, .. }) => {
-                return Ok(ValidationResult::new_with_data_and_errors(
-                    check_tx_result,
-                    vec![error],
-                ));
+                return Ok((check_tx_result, Err(error)));
             }
             DecodedStateTransition::FailedToDecode(InvalidWithProtocolErrorStateTransition {
                 error,
@@ -183,23 +208,25 @@ where
 
         check_tx_result.unique_identifiers = state_transition.unique_identifiers();
 
+        Ok((check_tx_result, Ok(state_transition)))
+    }
+
+    /// The second half of check tx: validate a transition [`Self::decode_for_check_tx`] decoded
+    /// and check that its fees can be paid.
+    pub(super) fn check_decoded_tx(
+        &self,
+        raw_tx: &[u8],
+        state_transition: StateTransition,
+        mut check_tx_result: CheckTxResult,
+        platform_ref: &PlatformRef<C>,
+        platform_version: &PlatformVersion,
+    ) -> Result<ValidationResult<CheckTxResult, ConsensusError>, Error> {
+        let check_tx_level = check_tx_result.level;
+
         if let Some(error) = inactive_batch_error(&state_transition, platform_version) {
             return Ok(ValidationResult::new_with_data_and_errors(
                 check_tx_result,
                 vec![error],
-            ));
-        }
-        if eligible(&state_transition, platform_version) {
-            let errors = self.check_legacy_batch(
-                &state_transition,
-                raw_tx,
-                &mut check_tx_result,
-                platform_ref,
-                platform_version,
-            )?;
-            return Ok(ValidationResult::new_with_data_and_errors(
-                check_tx_result,
-                errors,
             ));
         }
 
@@ -355,7 +382,7 @@ where
     }
 }
 
-fn committed_nonce<C: CoreRPCLike>(
+pub(super) fn committed_nonce<C: CoreRPCLike>(
     admission_key: ShieldedProofAdmissionKey,
     platform_ref: &PlatformRef<C>,
     platform_version: &PlatformVersion,
@@ -389,7 +416,7 @@ fn committed_nonce<C: CoreRPCLike>(
 /// Tenderdash reads it to reap transactions into a proposal and to refuse one wanting more than
 /// a block's gas (its post-check), so leaving the bounds out also admits a transition only they
 /// made want more than that.
-fn gas_wanted_without_reservations(
+pub(super) fn gas_wanted_without_reservations(
     estimated_fee_result: &FeeResult,
     reserved_bounds: &[ValidationOperation],
     user_fee_increase: UserFeeIncrease,
