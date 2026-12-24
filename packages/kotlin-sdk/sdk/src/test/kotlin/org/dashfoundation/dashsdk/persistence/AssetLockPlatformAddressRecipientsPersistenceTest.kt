@@ -1,6 +1,8 @@
 package org.dashfoundation.dashsdk.persistence
 
+import android.content.Context
 import android.database.sqlite.SQLiteConstraintException
+import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
@@ -9,6 +11,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
 import org.dashfoundation.dashsdk.wallet.PlatformWalletPersistenceCapabilities
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -151,6 +154,83 @@ class AssetLockPlatformAddressRecipientsPersistenceTest {
             }.close()
         } finally {
             for (suffix in listOf("", "-wal", "-shm")) File(file.absolutePath + suffix).delete()
+        }
+    }
+
+    /**
+     * A version 25 store, built from its exported schema, opens at version 26
+     * with its locks as they were, none of them recording recipients, and
+     * under the same triggers a new store has. Room checks the migrated
+     * schema against version 26 when it opens. `DashDatabaseMigrationTest`
+     * covers the same step on a device.
+     */
+    @Test
+    fun shouldKeepTheLocksOfAVersion25StoreAndRecordNoRecipientsForThem() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val file = File.createTempFile("version25", ".db").also { it.delete() }
+        val op = outpoint(20)
+        val hex = encodeOutPointHex(op)
+        val identity = ByteArray(32) { 0x0C }
+        try {
+            SQLiteDatabase.openOrCreateDatabase(file, null).use { old ->
+                val schema = JSONObject(
+                    File("schemas/${DashDatabase::class.java.name}/25.json").readText(),
+                ).getJSONObject("database")
+                val entities = schema.getJSONArray("entities")
+                for (i in 0 until entities.length()) {
+                    val entity = entities.getJSONObject(i)
+                    val table = entity.getString("tableName")
+                    val indices = entity.optJSONArray("indices")
+                    val statements = listOf(entity.getString("createSql")) +
+                        List(indices?.length() ?: 0) { indices!!.getJSONObject(it).getString("createSql") }
+                    for (sql in statements) old.execSQL(sql.replace("\${TABLE_NAME}", table))
+                }
+                val setup = schema.getJSONArray("setupQueries")
+                for (i in 0 until setup.length()) old.execSQL(setup.getString(i))
+                old.execSQL(
+                    "INSERT INTO asset_locks (outPointHex, walletId, transactionBytes, fundingTypeRaw, " +
+                        "identityIndexRaw, accountIndexRaw, amountDuffs, statusRaw, identityRecipientId, " +
+                        "createdAt, updatedAt) VALUES (?, ?, x'0102', 4, 0, 3, 100000, 1, ?, 5, 6)",
+                    arrayOf(hex, walletId, identity),
+                )
+                old.version = 25
+            }
+
+            val migrated = Room.databaseBuilder(context, DashDatabase::class.java, file.absolutePath)
+                .allowMainThreadQueries()
+                .addMigrations(DashDatabase.MIGRATION_25_26)
+                .build()
+            try {
+                val lock = requireNotNull(migrated.assetLockDao().getByOutPointHex(hex))
+                assertEquals(26, migrated.openHelper.readableDatabase.version)
+                assertArrayEquals(walletId, lock.walletId)
+                assertArrayEquals(byteArrayOf(1, 2), lock.transactionBytes)
+                assertEquals(
+                    listOf(4L, 3L, 100_000L, 1L, 5L, 6L),
+                    listOf(
+                        lock.fundingTypeRaw.toLong(),
+                        lock.accountIndexRaw.toLong(),
+                        lock.amountDuffs,
+                        lock.statusRaw.toLong(),
+                        lock.createdAt.time,
+                        lock.updatedAt.time,
+                    ),
+                )
+                assertArrayEquals(identity, lock.identityRecipientId)
+                val reader = PlatformWalletPersistenceHandler(migrated, Dispatchers.Unconfined)
+                assertNull(reader.onLoadAssetLockPlatformAddressRecipients(walletId, op))
+
+                assertEquals(1, migrated.assetLockDao().setPlatformAddressRecipients(hex, recipients))
+                for (refused in listOf(otherRecipients, ByteArray(0))) {
+                    assertThrows(SQLiteConstraintException::class.java) {
+                        runBlocking { migrated.assetLockDao().setPlatformAddressRecipients(hex, refused) }
+                    }
+                }
+            } finally {
+                migrated.close()
+            }
+        } finally {
+            for (suffix in listOf("", "-wal", "-shm", "-journal")) File(file.absolutePath + suffix).delete()
         }
     }
 

@@ -17,7 +17,9 @@ import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOut
  *
  * Keyed by `(walletId, platformAccountIndex, recipientHash)` — a wallet can
  * fund many addresses concurrently on the same account, so the slot key is
- * composite. [startFunding] single-flights on the slot key, and
+ * composite. Completing a payment to someone else ([completeRecordedPayment])
+ * is keyed by the wallet and its lock instead: it picks no address.
+ * [startFunding] single-flights on the slot key, and
  * [hasInFlightFundings] gates the Settings network picker alongside the
  * registration coordinator.
  *
@@ -37,8 +39,10 @@ class AddressFundFromAssetLockCoordinator(
     /** Composite slot key. Binary ids compared as hex. ← Swift `SlotKey`. */
     data class SlotKey(
         val walletIdHex: String,
-        val platformAccountIndex: Int,
-        val recipientHashHex: String,
+        val platformAccountIndex: Int?,
+        val recipientHashHex: String?,
+        /** The lock whose recorded recipients the slot pays, null for an address of this wallet. */
+        val recordedLockOutPointHex: String? = null,
     )
 
     private val _controllers =
@@ -63,6 +67,10 @@ class AddressFundFromAssetLockCoordinator(
     ): AddressFundFromAssetLockController? =
         _controllers.value[key(walletId, platformAccountIndex, recipientHash)]
 
+    /** The controller completing the payment recorded on the lock at [outPointHex], or null. */
+    fun recordedPayment(walletId: ByteArray, outPointHex: String): AddressFundFromAssetLockController? =
+        _controllers.value[recordedKey(walletId, outPointHex)]
+
     /**
      * Every active controller, most-recently-submitted first — the order
      * the pending-fundings list renders. ← Swift `activeControllers()`.
@@ -83,9 +91,52 @@ class AddressFundFromAssetLockCoordinator(
         recipientHash: ByteArray,
         recipientType: Int,
         resuming: AssetLockBuiltOutPoint? = null,
-        body: suspend () -> Long,
+        body: suspend () -> Long?,
+    ): AddressFundFromAssetLockController =
+        start(key(walletId, platformAccountIndex, recipientHash), resuming, body) {
+            AddressFundFromAssetLockController(
+                walletId,
+                platformAccountIndex,
+                recipientHash,
+                recipientType,
+                scope,
+                now,
+            )
+        }
+
+    /**
+     * Complete the payment to someone else recorded on [lock], under the
+     * rules of [startFunding]: a second tap returns the running controller,
+     * and one whose outcome is unknown is kept instead of paid again. [body]
+     * resumes the lock to its recorded recipients.
+     */
+    fun completeRecordedPayment(
+        walletId: ByteArray,
+        lock: AssetLockBuiltOutPoint,
+        body: suspend () -> Unit,
     ): AddressFundFromAssetLockController {
-        val key = key(walletId, platformAccountIndex, recipientHash)
+        val key = recordedKey(walletId, lock.outPointHex)
+        // The result holds this wallet's own remainder, never a payee's
+        // balance: report none.
+        return start(key, resuming = lock, body = { body(); null }) {
+            AddressFundFromAssetLockController(
+                walletId,
+                platformAccountIndex = null,
+                recipientHash = null,
+                recipientType = null,
+                scope,
+                now,
+                recordedLockOutPointHex = lock.outPointHex,
+            )
+        }
+    }
+
+    private fun start(
+        key: SlotKey,
+        resuming: AssetLockBuiltOutPoint?,
+        body: suspend () -> Long?,
+        create: () -> AddressFundFromAssetLockController,
+    ): AddressFundFromAssetLockController {
         val existing = _controllers.value[key]
         if (existing != null) {
             when (existing.phase.value) {
@@ -105,14 +156,7 @@ class AddressFundFromAssetLockCoordinator(
                 }
             }
         }
-        val controller = AddressFundFromAssetLockController(
-            walletId,
-            platformAccountIndex,
-            recipientHash,
-            recipientType,
-            scope,
-            now,
-        )
+        val controller = create()
         _controllers.update { it + (key to controller) }
         controller.submit(body, resuming)
         scheduleRetentionSweep(key, controller)
@@ -148,8 +192,18 @@ class AddressFundFromAssetLockCoordinator(
      * resumed instead. Returns whether the controller was dropped.
      * ← Swift `release`.
      */
-    fun release(walletId: ByteArray, platformAccountIndex: Int, recipientHash: ByteArray): Boolean {
-        val key = key(walletId, platformAccountIndex, recipientHash)
+    fun release(walletId: ByteArray, platformAccountIndex: Int, recipientHash: ByteArray): Boolean =
+        release(key(walletId, platformAccountIndex, recipientHash))
+
+    /**
+     * [release] for the payment recorded on the lock at [outPointHex]. The
+     * lock stays in the pending list and can only be resumed to the same
+     * recipients, so releasing the slot cannot pay twice.
+     */
+    fun releaseRecordedPayment(walletId: ByteArray, outPointHex: String): Boolean =
+        release(recordedKey(walletId, outPointHex))
+
+    private fun release(key: SlotKey): Boolean {
         val phase = _controllers.value[key]?.phase?.value
         if (phase !is AddressFundFromAssetLockController.Phase.Failed ||
             !phase.failure.releasableAfterReconciliation
@@ -196,6 +250,13 @@ class AddressFundFromAssetLockCoordinator(
         platformAccountIndex: Int,
         recipientHash: ByteArray,
     ): SlotKey = SlotKey(walletId.toHex(), platformAccountIndex, recipientHash.toHex())
+
+    private fun recordedKey(walletId: ByteArray, outPointHex: String): SlotKey = SlotKey(
+        walletId.toHex(),
+        platformAccountIndex = null,
+        recipientHashHex = null,
+        recordedLockOutPointHex = outPointHex,
+    )
 
     private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 }

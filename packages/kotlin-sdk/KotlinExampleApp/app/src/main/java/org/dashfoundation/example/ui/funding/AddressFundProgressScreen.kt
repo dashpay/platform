@@ -60,19 +60,34 @@ fun PendingAssetLockRow(
             .testTag("pendingAssetLock.row.${controller.slotRowId}")
             .clickable {
                 navController.navigate(
-                    AddressFundProgress(
+                    controller.recordedLockOutPointHex?.let { outPointHex ->
+                        AddressFundProgress(
+                            controller.walletId.toHex(),
+                            recordedLockOutPointHex = outPointHex,
+                        )
+                    } ?: AddressFundProgress(
                         controller.walletId.toHex(),
-                        controller.platformAccountIndex,
-                        controller.recipientHash.toHex(),
+                        controller.platformAccountIndex ?: 0,
+                        controller.recipientHash?.toHex().orEmpty(),
                     ),
                 )
             },
     ) {
         ListItem(
             leadingContent = { PhaseIcon(phase) },
-            headlineContent = { Text("Platform Account #${controller.platformAccountIndex}") },
+            headlineContent = {
+                Text(
+                    if (controller.recordedLockOutPointHex != null) {
+                        "Payment to someone else"
+                    } else {
+                        "Platform Account #${controller.platformAccountIndex}"
+                    },
+                )
+            },
             supportingContent = {
-                Text("→ ${controller.recipientHash.toHex().take(12)}… · ${phaseLabel(phase)}")
+                val target = controller.recordedLockOutPointHex?.let { "Asset Lock ${it.take(8)}…" }
+                    ?: "→ ${controller.recipientHash?.toHex()?.take(12)}…"
+                Text("$target · ${phaseLabel(phase, controller.recordedLockOutPointHex != null)}")
             },
         )
     }
@@ -155,7 +170,12 @@ fun ResumablePlatformFundFromAssetLockRow(
         ListItem(
             headlineContent = { Text("Asset Lock ${lock.shortOutPointDisplay}") },
             supportingContent = {
-                Text("${lock.amountDuffs} duffs · ${lock.statusLabel}")
+                Column {
+                    Text("${lock.amountDuffs} duffs · ${lock.statusLabel}")
+                    lock.payeeLabel?.let {
+                        Text(it, modifier = Modifier.testTag("resumableAssetLock.payee.${lock.outPointHex}"))
+                    }
+                }
             },
             trailingContent = {
                 if (hasActiveFunding) {
@@ -198,22 +218,26 @@ fun ResumablePlatformFundFromAssetLockRow(
  * stepper + terminal banner. The IS/CL elapsed-time sub-steps that the
  * Swift view reads from the asset-lock rows collapse to a single "proving"
  * step here (the funding FFI isn't bridged, so no lock rows are produced).
+ *
+ * A payment to someone else ([AddressFundProgress.recordedLockOutPointHex])
+ * is never called a top-up here: it credits its recorded recipients.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AddressFundProgressScreen(
-    walletIdHex: String,
-    platformAccountIndex: Int,
-    recipientHashHex: String,
-    navController: NavHostController,
-) {
+fun AddressFundProgressScreen(route: AddressFundProgress, navController: NavHostController) {
     val container = LocalAppContainer.current
-    val walletId = walletIdHex.hexToBytes()
-    val recipientHash = recipientHashHex.hexToBytes()
-    val controller = container.addressFundCoordinator
-        .controller(walletId, platformAccountIndex, recipientHash)
+    val coordinator = container.addressFundCoordinator
+    val walletId = route.walletIdHex.hexToBytes()
+    val recipientHash = route.recipientHashHex.hexToBytes()
+    val recordedLock = route.recordedLockOutPointHex.takeIf { it.isNotEmpty() }
+    val controller = if (recordedLock != null) {
+        coordinator.recordedPayment(walletId, recordedLock)
+    } else {
+        coordinator.controller(walletId, route.platformAccountIndex, recipientHash)
+    }
+    val title = if (recordedLock != null) "External Payment" else "Platform Top Up"
 
-    Scaffold(topBar = { TopAppBar(title = { Text("Platform Top Up") }) }) { padding ->
+    Scaffold(topBar = { TopAppBar(title = { Text(title) }) }) { padding ->
         if (controller == null) {
             Column(
                 modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
@@ -239,11 +263,11 @@ fun AddressFundProgressScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Steps.forEach { step -> StepRow(step, phase) }
+            Steps.forEach { step -> StepRow(step, phase, isRecordedPayment = recordedLock != null) }
 
             when (val p = phase) {
                 is Phase.Completed -> Text(
-                    "Address funded — ${p.newBalance} credits",
+                    completedText(p, isRecordedPayment = recordedLock != null),
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.testTag("addressFundProgress.completed"),
                 )
@@ -257,8 +281,11 @@ fun AddressFundProgressScreen(
                     // the user confirmed the original payment in the history;
                     // a held lock stays on the resume path (← Swift).
                     ReleasePaymentHoldButton(p.failure, testTagPrefix = "addressFundProgress") {
-                        container.addressFundCoordinator
-                            .release(walletId, platformAccountIndex, recipientHash)
+                        if (recordedLock != null) {
+                            coordinator.releaseRecordedPayment(walletId, recordedLock)
+                        } else {
+                            coordinator.release(walletId, route.platformAccountIndex, recipientHash)
+                        }
                         navController.popBackStack()
                     }
                 }
@@ -283,8 +310,18 @@ private fun reachedStep(phase: Phase): Int = when (phase) {
     is Phase.Failed -> 2
 }
 
+/**
+ * What a completed funding says: the picked address's balance when the result
+ * established it, and only that the payment is done for one to someone else.
+ */
+internal fun completedText(phase: Phase.Completed, isRecordedPayment: Boolean): String = when {
+    isRecordedPayment -> "Payment completed"
+    phase.newBalance == null -> "Address funded"
+    else -> "Address funded — ${phase.newBalance} credits"
+}
+
 @Composable
-private fun StepRow(step: Step, phase: Phase) {
+private fun StepRow(step: Step, phase: Phase, isRecordedPayment: Boolean) {
     val reached = reachedStep(phase)
     val index = step.ordinal
     androidx.compose.foundation.layout.Row(
@@ -302,7 +339,8 @@ private fun StepRow(step: Step, phase: Phase) {
             else ->
                 Icon(Icons.Default.CheckCircle, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
         }
-        Text(step.label, style = MaterialTheme.typography.bodyMedium)
+        val label = if (step == Step.Funding && isRecordedPayment) "Paying the recorded recipients" else step.label
+        Text(label, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -315,9 +353,9 @@ private fun PhaseIcon(phase: Phase) {
     }
 }
 
-private fun phaseLabel(phase: Phase): String = when (phase) {
+private fun phaseLabel(phase: Phase, isRecordedPayment: Boolean): String = when (phase) {
     is Phase.Idle -> "Queued"
     is Phase.InFlight -> "In flight"
-    is Phase.Completed -> "Funded"
+    is Phase.Completed -> if (isRecordedPayment) "Completed" else "Funded"
     is Phase.Failed -> phase.failure.title
 }

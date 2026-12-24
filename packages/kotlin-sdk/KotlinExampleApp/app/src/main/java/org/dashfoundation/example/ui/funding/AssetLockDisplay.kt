@@ -18,8 +18,42 @@ import org.dashfoundation.dashsdk.persistence.entities.AssetLockEntity
  */
 
 /**
+ * Whether the row records the Platform addresses the lock pays: an external
+ * funding, a payment to someone else. The opposite proves nothing: a payment
+ * tracked before recipients were recorded, or rebuilt from the chain, records
+ * none either ([allowsOwnedResume]).
+ */
+val AssetLockEntity.paysRecordedRecipients: Boolean
+    get() = platformAddressRecipients != null
+
+/**
+ * Whether the lock may be credited to an address of this wallet: only one
+ * that records no recipients, and only once the user confirmed, for this very
+ * outpoint ([confirmedOutPointHex]), that it was not a payment to someone
+ * else. Rust refuses an owned resume of a lock that records its recipients;
+ * it cannot tell the others apart. ← Swift `PlatformAddressLockResume`.
+ */
+internal fun AssetLockEntity.allowsOwnedResume(confirmedOutPointHex: String?): Boolean =
+    !paysRecordedRecipients && confirmedOutPointHex == outPointHex
+
+/**
+ * Whom a Platform-address top-up lock (`fundingTypeRaw == 4`) pays, as far as
+ * its row tells; null for other funding types. ← Swift, whose resumable row
+ * says the same.
+ */
+val AssetLockEntity.payeeLabel: String?
+    get() = when {
+        fundingTypeRaw != FUNDING_TYPE_ADDRESS_TOP_UP -> null
+        paysRecordedRecipients -> "Payment to someone else"
+        else -> "Recipient not recorded"
+    }
+
+/**
  * `true` when the lock should appear on the resumable "Pending Platform Top
- * Ups" orphan surface at all — `statusRaw ∈ [1, 3] ∪ {5}`. Lower bar than
+ * Ups" orphan surface at all — `statusRaw ∈ [1, 3] ∪ {5}`, and Built (0) for
+ * a lock that records whom it pays: its row is stored before it is sent, so a
+ * payment interrupted there would otherwise be on no surface, and resuming it
+ * sends the same transaction. Lower bar than
  * [canFundIdentity]: a Broadcast (1) lock isn't submittable yet but the user
  * should still see it (as "Waiting for InstantSend / ChainLock…") so a
  * crash-recovery situation has visible continuity through the IS-lock
@@ -36,7 +70,7 @@ import org.dashfoundation.dashsdk.persistence.entities.AssetLockEntity
  * ← Swift `isVisibleAsResumable`.
  */
 val AssetLockEntity.isVisibleAsResumable: Boolean
-    get() = statusRaw in 1..3 || statusRaw == 5
+    get() = statusRaw in 1..3 || statusRaw == 5 || (statusRaw == 0 && paysRecordedRecipients)
 
 /**
  * `true` when the lock has a usable IS-lock / chain-lock proof AND hasn't

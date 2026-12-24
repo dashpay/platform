@@ -2,6 +2,7 @@ package org.dashfoundation.example.util
 
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.keywallet.Address
+import org.dashfoundation.dashsdk.queries.PlatformAddressText
 
 /**
  * Recipient-address family detection + Orchard display encoding — port of
@@ -36,6 +37,8 @@ object DashAddress {
     /** Bech32m type bytes marking a Platform payload (← DashAddress.swift:34). */
     private const val PLATFORM_P2PKH_TYPE_BYTE = 0xb0
     private const val PLATFORM_P2SH_TYPE_BYTE = 0x80
+    private const val PLATFORM_P2PQKH_TYPE_BYTE = 0x00
+    private const val PLATFORM_P2PQSH_TYPE_BYTE = 0xd8
 
     /** DIP-0018 HRP: `dash` on mainnet, `tdash` everywhere else. */
     fun hrp(network: Network): String =
@@ -83,6 +86,31 @@ object DashAddress {
         }
 
         return DashAddressType.Unknown
+    }
+
+    /**
+     * The bech32m text of the Platform address with the storage bytes
+     * [storageBytes] (its storage type byte, then the hash), or null when it
+     * has none. Rust decides: the text is returned only when [decode], by
+     * default its own `PlatformAddress::from_bech32m_string`, reads it back as
+     * exactly these bytes, so it can never name another address. JVM tests,
+     * which do not load the native library, pass their own.
+     */
+    fun encodePlatform(
+        storageBytes: ByteArray,
+        network: Network,
+        decode: (String) -> ByteArray = PlatformAddressText::storageBytes,
+    ): String? {
+        val typeByte = when (storageBytes.firstOrNull()?.toInt()) {
+            0 -> PLATFORM_P2PKH_TYPE_BYTE
+            1 -> PLATFORM_P2SH_TYPE_BYTE
+            2 -> PLATFORM_P2PQKH_TYPE_BYTE
+            3 -> PLATFORM_P2PQSH_TYPE_BYTE
+            else -> return null
+        }
+        val payload = storageBytes.copyOf().also { it[0] = typeByte.toByte() }
+        return Bech32m.encode(hrp(network), payload)
+            ?.takeIf { text -> runCatching { decode(text) }.getOrNull().contentEquals(storageBytes) }
     }
 
     /**

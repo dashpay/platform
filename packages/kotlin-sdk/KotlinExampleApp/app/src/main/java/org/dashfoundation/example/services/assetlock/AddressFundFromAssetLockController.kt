@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
 import org.dashfoundation.example.util.PaymentFailure
 
@@ -21,6 +22,11 @@ import org.dashfoundation.example.util.PaymentFailure
  * container. Multiple controllers can be active simultaneously (one per
  * slot).
  *
+ * A payment to someone else that is being completed picks no address: it
+ * pays the recipients its lock recorded, so its slot is the wallet and
+ * [recordedLockOutPointHex], and [platformAccountIndex], [recipientHash] and
+ * [recipientType] are null. ← Swift, whose external resume has no recipient.
+ *
  * Unlike identity registration there is no "unconfirmed" terminal — the
  * asset-lock funding either credits the address ([Phase.Completed] with
  * the proof-attested balance) or fails; the funding step-set + IS/CL proof
@@ -29,12 +35,17 @@ import org.dashfoundation.example.util.PaymentFailure
  */
 class AddressFundFromAssetLockController(
     val walletId: ByteArray,
-    val platformAccountIndex: Int,
-    val recipientHash: ByteArray,
+    val platformAccountIndex: Int?,
+    val recipientHash: ByteArray?,
     /** 0 = P2PKH, 1 = P2SH. Carried for the FFI recipient-entry encoding. */
-    val recipientType: Int,
+    val recipientType: Int?,
     private val scope: CoroutineScope,
     private val now: () -> Long = System::currentTimeMillis,
+    /**
+     * `<txid>:<vout>` of the lock whose recorded recipients this slot pays,
+     * null when it funds an address of this wallet.
+     */
+    val recordedLockOutPointHex: String? = null,
 ) {
     /**
      * Funding phase. Flow: [Idle] → [InFlight] (submit) →
@@ -47,8 +58,14 @@ class AddressFundFromAssetLockController(
         /** FFI funding call in flight; the asset-lock progress is read from Room. */
         data object InFlight : Phase
 
-        /** Address credited; [newBalance] is the proof-attested credit balance. */
-        data class Completed(val newBalance: Long) : Phase
+        /**
+         * Funding done. [newBalance] is the picked address's proof-attested
+         * credit balance, or null when the result establishes none: a payment
+         * to someone else credits no picked address, and the result can carry
+         * no update when a sync already applied the balance. A stand-in 0
+         * would be false.
+         */
+        data class Completed(val newBalance: Long?) : Phase
 
         /**
          * Failure terminal state, presented by [PaymentFailure] from the
@@ -88,9 +105,10 @@ class AddressFundFromAssetLockController(
 
     private var task: Job? = null
 
-    /** Composite id for stable list diffing — wallet hex + account + recipient hex. */
+    /** Composite id for stable list diffing — wallet hex + account + recipient hex, or the lock. */
     val slotRowId: String
-        get() = walletId.toHex() + "-" + platformAccountIndex + "-" + recipientHash.toHex()
+        get() = walletId.toHex() + "-" +
+            (recordedLockOutPointHex ?: "$platformAccountIndex-${recipientHash?.toHex()}")
 
     /**
      * Submit the funding. Defensively rejects [Phase.InFlight] and
@@ -100,10 +118,11 @@ class AddressFundFromAssetLockController(
      * [body] resumes, null for a fresh funding. ← Swift `submit`.
      *
      * [body] performs the actual FFI call and returns the new credit
-     * balance, or throws. It runs on its own dispatcher; the terminal
-     * phase flip hops back to [scope].
+     * balance (null when the result establishes none, see
+     * [reportedBalance]), or throws. It runs on its own dispatcher; the
+     * terminal phase flip hops back to [scope].
      */
-    fun submit(body: suspend () -> Long, resuming: AssetLockBuiltOutPoint? = null) {
+    fun submit(body: suspend () -> Long?, resuming: AssetLockBuiltOutPoint? = null) {
         if (!_phase.value.permitsSubmit(resuming)) return
         _phase.value = Phase.InFlight
         lastSubmittedAt = now()
@@ -118,4 +137,16 @@ class AddressFundFromAssetLockController(
     }
 
     private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
+
+    companion object {
+        /**
+         * The balance a funding reported for [recipientHash], or null when
+         * its result carries no update for that address.
+         * ← Swift `reportedBalance(of:in:)`.
+         */
+        fun reportedBalance(
+            recipientHash: ByteArray,
+            updates: List<ManagedPlatformWallet.UpdatedBalance>,
+        ): Long? = updates.firstOrNull { it.hash.contentEquals(recipientHash) }?.balance
+    }
 }
