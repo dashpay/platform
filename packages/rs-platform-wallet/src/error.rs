@@ -189,10 +189,10 @@ pub enum PlatformWalletError {
     /// surface the failure and retry rather than reporting a success that didn't reach disk.
     Persistence(String),
 
-    /// An asset lock was built, and its outpoint handed to the caller, but its
-    /// row could not be made durable before the broadcast. The row's removal
-    /// then was, and its inputs were released: nothing was sent, nothing can
-    /// send it, and a new call is safe. Unlike [`Self::Persistence`], which
+    /// An asset lock was built, and its outpoint handed to the caller's build
+    /// observer if it passed one, but its row could not be made durable before
+    /// the broadcast. The row's removal then was, and its inputs were released:
+    /// nothing was sent, nothing can send it, and a new call is safe. Unlike [`Self::Persistence`], which
     /// leaves the outcome of a write open, this one is settled.
     ///
     /// `retryable` is whether the store's failure was transient. A new call
