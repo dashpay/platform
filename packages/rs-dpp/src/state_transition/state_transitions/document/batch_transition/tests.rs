@@ -75,7 +75,7 @@ mod batch_transition_tests {
     use crate::data_contract::document_type::DocumentType;
     use crate::tokens::token_amount_on_contract_token::DocumentActionTokenCost;
     use crate::state_transition::StateTransitionSigningOptions;
-    use crate::document::Document;
+    use crate::document::{Document, DocumentV0};
     use crate::tests::fixtures::get_dashpay_contract_fixture;
     use platform_version::version::PlatformVersion;
     use rand::SeedableRng;
@@ -2032,13 +2032,21 @@ mod batch_transition_tests {
     }
 
     #[tokio::test]
-    async fn should_not_build_a_payment_in_another_contracts_token_signed_below_critical() {
+    async fn should_not_build_a_payment_due_in_another_contracts_token_signed_below_critical() {
         let version = PlatformVersion::latest();
         let key = high_authentication_key(version);
         let contract =
             get_dashpay_contract_fixture(None, 0, version.protocol_version).data_contract_owned();
-        let profile = contract.document_type_for_name("profile").expect("profile");
-        let document = || Document::V0(Default::default());
+        let free = contract
+            .document_type_for_name("profile")
+            .expect("profile")
+            .to_owned_document_type();
+        let document = || {
+            Document::V0(DocumentV0 {
+                revision: Some(1),
+                ..Default::default()
+            })
+        };
         let external: TokenPaymentInfo = TokenPaymentInfoV0 {
             payment_token_contract_id: Some(Identifier::new([9; 32])),
             ..Default::default()
@@ -2057,125 +2065,171 @@ mod batch_transition_tests {
 
         let recipient = Identifier::new([8; 32]);
         let signer = &TestSigner;
-        let results = [
+        type SetCost = fn(&mut DocumentType, Option<DocumentActionTokenCost>);
+        let costs: [(&str, SetCost); 6] = [
             (
                 "create",
-                BatchTransition::new_document_creation_transition_from_document(
-                    document(),
-                    profile,
-                    [0; 32],
-                    &key,
-                    1,
-                    0,
-                    payment(),
-                    signer,
-                    version,
-                    None,
-                )
-                .await,
+                DocumentTypeV1Setters::set_document_creation_token_cost,
             ),
             (
                 "replace",
-                BatchTransition::new_document_replacement_transition_from_document(
-                    document(),
-                    profile,
-                    &key,
-                    1,
-                    0,
-                    payment(),
-                    signer,
-                    version,
-                    None,
-                )
-                .await,
+                DocumentTypeV1Setters::set_document_replacement_token_cost,
             ),
             (
                 "delete",
-                BatchTransition::new_document_deletion_transition_from_document(
-                    document(),
-                    profile,
-                    &key,
-                    1,
-                    0,
-                    payment(),
-                    signer,
-                    version,
-                    None,
-                )
-                .await,
+                DocumentTypeV1Setters::set_document_deletion_token_cost,
             ),
             (
                 "transfer",
-                BatchTransition::new_document_transfer_transition_from_document(
-                    document(),
-                    profile,
-                    recipient,
-                    &key,
-                    1,
-                    0,
-                    payment(),
-                    signer,
-                    version,
-                    None,
-                )
-                .await,
+                DocumentTypeV1Setters::set_document_transfer_token_cost,
             ),
             (
                 "update price",
-                BatchTransition::new_document_update_price_transition_from_document(
-                    document(),
-                    profile,
-                    1,
-                    &key,
-                    1,
-                    0,
-                    payment(),
-                    signer,
-                    version,
-                    None,
-                )
-                .await,
+                DocumentTypeV1Setters::set_document_price_update_token_cost,
             ),
             (
                 "purchase",
-                BatchTransition::new_document_purchase_transition_from_document(
-                    document(),
-                    profile,
-                    recipient,
-                    1,
-                    &key,
-                    1,
-                    0,
-                    payment(),
-                    signer,
-                    version,
-                    None,
-                )
-                .await,
-            ),
-            (
-                "from transitions",
-                BatchTransition::new_from_transitions(
-                    items,
-                    recipient,
-                    0,
-                    signer,
-                    &key,
-                    Some(|_, _: String| Ok(SecurityLevel::HIGH)),
-                    version,
-                )
-                .await,
+                DocumentTypeV1Setters::set_document_purchase_token_cost,
             ),
         ];
-        for (built_by, result) in results {
-            assert!(
-                matches!(
-                    &result,
-                    Err(ProtocolError::InvalidSignaturePublicKeySecurityLevelError(error))
-                        if error.allowed_key_security_levels() == vec![SecurityLevel::CRITICAL]
+        // A type charging for one action at a time, then for none
+        for charged in costs.into_iter().map(Some).chain([None]) {
+            let mut document_type = free.clone();
+            if let Some((_, set_cost)) = charged {
+                set_cost(&mut document_type, Some(DocumentActionTokenCost::default()));
+            }
+            let profile = document_type.as_ref();
+            let results = [
+                (
+                    "create",
+                    BatchTransition::new_document_creation_transition_from_document(
+                        document(),
+                        profile,
+                        [0; 32],
+                        &key,
+                        1,
+                        0,
+                        payment(),
+                        signer,
+                        version,
+                        None,
+                    )
+                    .await,
                 ),
-                "{built_by}: {result:?}"
-            );
+                (
+                    "replace",
+                    BatchTransition::new_document_replacement_transition_from_document(
+                        document(),
+                        profile,
+                        &key,
+                        1,
+                        0,
+                        payment(),
+                        signer,
+                        version,
+                        None,
+                    )
+                    .await,
+                ),
+                (
+                    "delete",
+                    BatchTransition::new_document_deletion_transition_from_document(
+                        document(),
+                        profile,
+                        &key,
+                        1,
+                        0,
+                        payment(),
+                        signer,
+                        version,
+                        None,
+                    )
+                    .await,
+                ),
+                (
+                    "transfer",
+                    BatchTransition::new_document_transfer_transition_from_document(
+                        document(),
+                        profile,
+                        recipient,
+                        &key,
+                        1,
+                        0,
+                        payment(),
+                        signer,
+                        version,
+                        None,
+                    )
+                    .await,
+                ),
+                (
+                    "update price",
+                    BatchTransition::new_document_update_price_transition_from_document(
+                        document(),
+                        profile,
+                        1,
+                        &key,
+                        1,
+                        0,
+                        payment(),
+                        signer,
+                        version,
+                        None,
+                    )
+                    .await,
+                ),
+                (
+                    "purchase",
+                    BatchTransition::new_document_purchase_transition_from_document(
+                        document(),
+                        profile,
+                        recipient,
+                        1,
+                        &key,
+                        1,
+                        0,
+                        payment(),
+                        signer,
+                        version,
+                        None,
+                    )
+                    .await,
+                ),
+                (
+                    "from transitions",
+                    BatchTransition::new_from_transitions(
+                        items.clone(),
+                        recipient,
+                        0,
+                        signer,
+                        &key,
+                        Some(|_, _: String| Ok(SecurityLevel::HIGH)),
+                        version,
+                    )
+                    .await,
+                ),
+            ];
+            for (built_by, result) in results {
+                // Built from transitions, the type is not known, so the payment is taken as due
+                let refused = built_by == "from transitions"
+                    || charged.is_some_and(|(action, _)| action == built_by);
+                let charged = charged.map(|(action, _)| action);
+                if refused {
+                    assert!(
+                        matches!(
+                            &result,
+                            Err(ProtocolError::InvalidSignaturePublicKeySecurityLevelError(error))
+                                if error.allowed_key_security_levels() == vec![SecurityLevel::CRITICAL]
+                        ),
+                        "{built_by}, charging for {charged:?}: {result:?}"
+                    );
+                } else {
+                    assert!(
+                        result.is_ok(),
+                        "{built_by}, charging for {charged:?}: {result:?}"
+                    );
+                }
+            }
         }
     }
 
