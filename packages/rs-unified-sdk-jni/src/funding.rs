@@ -2197,6 +2197,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 /// tip starts from a contact: a name that now resolves to another identity is
 /// refused with the recipient-mismatch code (86). JVM null when the user
 /// typed the name; a non-null array of the wrong length throws code 1.
+///
+/// A name that does not exist is refused with code 95, and one with no valid
+/// published shielded address with code 96.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_reviewShieldedTip(
     mut env: JNIEnv,
