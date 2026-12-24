@@ -1410,7 +1410,11 @@ const EXTERNAL_PAYEE: u8 = 0x77;
 const EXTERNAL_FUNDING_DUFFS: u64 = 5_000_000;
 
 async fn external_funding_on(capabilities: PersistenceCapabilities) -> ExternalFunding {
-    let persister = Arc::new(RecordingPersister::new().attesting(capabilities));
+    external_funding_over(RecordingPersister::new().attesting(capabilities)).await
+}
+
+async fn external_funding_over(persister: RecordingPersister) -> ExternalFunding {
+    let persister = Arc::new(persister);
     let (manager, wallet_id) = test_platform_wallet_manager_with(Arc::clone(&persister)).await;
     let wallet = manager.registered_wallet(&wallet_id).await;
     wallet.sdk().mock_verified_protocol_version(15).unwrap();
@@ -1609,6 +1613,45 @@ async fn should_refuse_an_external_funding_on_a_backend_that_cannot_keep_its_rec
     }
 }
 
+/// A store opened read-only, as SQLite is to recover a damaged database, still declares all it
+/// can restore. It takes no external payment, neither a new one nor a resumed one: Platform would
+/// be paid and the row would load as pending again.
+#[tokio::test]
+async fn should_refuse_an_external_payment_on_a_read_only_store() {
+    let read_only = || {
+        RecordingPersister::new()
+            .attesting(PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING)
+            .read_only()
+    };
+    let assert_refused = |error: &PlatformWalletError, delivery| {
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::Persistence(message) if message.contains("read-only"),
+            "{error:?}"
+        );
+        assert_eq!(error.payment_delivery(), delivery, "{error:?}");
+    };
+
+    let funding = external_funding_over(read_only()).await;
+    let (error, built) = funding.fund(funding.recipients.clone()).await;
+    assert_refused(&error, PaymentDelivery::NotSent);
+    assert!(built.is_empty());
+    assert_eq!(funding.stored_lock_rows(), 0);
+    assert_eq!(funding.tracked_locks().await, 0);
+
+    let fixture = recorded_lock_fixture_over(read_only(), true).await;
+    for refused in [
+        fixture.recorded_resume().await,
+        fixture.external_resume(fixture.recipients.clone()).await,
+    ] {
+        assert_refused(
+            &refused.unwrap_err(),
+            PaymentDelivery::LockHeld(fixture.out_point),
+        );
+        fixture.assert_untouched().await;
+    }
+}
+
 /// A fresh funding refused for its recipients (no remainder, two remainders, a remainder the
 /// account does not hold) or for an account the wallet does not have built and sent nothing: it
 /// is `NotSent`, whatever the refusal's variant alone would read as, so the host corrects the
@@ -1775,12 +1818,23 @@ async fn recorded_lock_fixture_on(
     capabilities: PersistenceCapabilities,
     records_recipients: bool,
 ) -> RecordedLockFixture {
+    recorded_lock_fixture_over(
+        RecordingPersister::new().attesting(capabilities),
+        records_recipients,
+    )
+    .await
+}
+
+async fn recorded_lock_fixture_over(
+    persister: RecordingPersister,
+    records_recipients: bool,
+) -> RecordedLockFixture {
     let ExternalFunding {
         _manager,
         wallet,
         recipients,
         ..
-    } = external_funding_on(capabilities).await;
+    } = external_funding_over(persister).await;
     let transaction = fixtures::transaction(3, vec![], vec![]);
     let out_point = OutPoint::new(transaction.txid(), 0);
     wallet

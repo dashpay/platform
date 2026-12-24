@@ -638,7 +638,10 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_ext
 /// recipients its tracked lock recorded, without the host naming them, so a
 /// recovery cannot redirect the payment or consume it into the wallet. The
 /// balances of the platform payment account holding the recorded remainder
-/// address are updated.
+/// address are updated. `out_changeset` lists only P2PKH addresses: with a
+/// P2PQKH remainder it is empty after a success, and the new balance is read
+/// with `platform_address_wallet_p2pqkh_addresses` or
+/// `platform_address_wallet_p2pqkh_balance`.
 ///
 /// Wraps
 /// `PlatformAddressWallet::resume_platform_address_funding_to_recorded_recipients`.

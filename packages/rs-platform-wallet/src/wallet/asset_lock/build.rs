@@ -1399,14 +1399,27 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
     }
 
+    fn require_a_writable_store_for_external_funding(&self) -> WalletResult<()> {
+        if self.persister.refuses_writes() {
+            return Err(PlatformWalletError::Persistence(
+                "an external Platform-address funding requires a store that accepts writes: \
+                 this one is open read-only"
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     /// An external Platform-address funding is built only for a backend that
     /// keeps its recipients across a restart
     /// ([`PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING`]).
     /// Nothing on chain names the payee, so a backend that loses the record
     /// would reload the lock as an owned top-up, and a resume would refund
-    /// the sender instead of paying the payee. Checked before anything is
-    /// built or reserved.
+    /// the sender instead of paying the payee. A backend opened read-only
+    /// declares what it can restore and stores nothing, so it is refused too.
+    /// Checked before anything is built or reserved.
     pub(crate) fn require_platform_address_recipient_persistence(&self) -> WalletResult<()> {
+        self.require_a_writable_store_for_external_funding()?;
         let capabilities = self.persister.persistence_capabilities();
         let required = PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING;
         if capabilities.contains(required) {
@@ -1424,8 +1437,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// ([`PersistenceCapabilities::TRACKED_ASSET_LOCKS`]): reading the
     /// recipients back does not make the row's later `Consumed` status
     /// durable, and a backend that drops it would load the paid lock as
-    /// pending after a restart. Checked before anything is submitted.
+    /// pending after a restart. So would one opened read-only. Checked before
+    /// anything is submitted.
     pub(crate) fn require_tracked_asset_lock_persistence(&self) -> WalletResult<()> {
+        self.require_a_writable_store_for_external_funding()?;
         let capabilities = self.persister.persistence_capabilities();
         let required = PersistenceCapabilities::TRACKED_ASSET_LOCKS;
         if capabilities.contains(required) {
