@@ -1350,8 +1350,9 @@ pub enum PlatformWalletFFIResultCode {
     /// the host adds the keys with an identity update first
     /// (`platform_wallet_key_exchange_keys`). An identity that holds such a
     /// key the wallet's seed does not derive
-    /// (`KeyExchangeSigningKeyNotHeld`) is not this code: no update the host
-    /// can make from this wallet lifts it, and it keeps `ErrorUnknown`.
+    /// (`KeyExchangeSigningKeyNotHeld`) is not this code: adding a key does
+    /// not lift it. Signing from the wallet that holds the key does, or
+    /// disabling that key with an identity update. It keeps `ErrorUnknown`.
     ///
     /// Message: text naming the identity. It is not a stable format. Swift
     /// mirror: `PlatformWalletError.keyExchangeSigningKeyMissing`.
