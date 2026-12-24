@@ -315,12 +315,17 @@ pub(crate) async fn run_transactions(
 
 async fn send_transactions(gate: TransactionGate, peer: Peer) {
     let mut next = 0;
+    let per_second = gate.mempool.settings().sent_per_second;
+    let mut budget = Budget::new(per_second, 10.0 * per_second, gate.now());
     loop {
         let news = gate.news.notified();
         tokio::pin!(news);
         // From here on nothing new is missed.
         news.as_mut().enable();
         while let Some((number, offered)) = gate.mempool.next_for(peer.number(), next) {
+            while per_second > 0.0 && !budget.spend(1.0, gate.now()) {
+                sleep(Duration::from_millis(50)).await;
+            }
             next = number + 1;
             let message = Letter::request(Sum::MempoolTxs(Txs {
                 txs: vec![offered.transaction.clone()],

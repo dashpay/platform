@@ -42,7 +42,7 @@ pub enum SignerSettings {
 }
 
 /// The settings of a Tenderdash node, from its `config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Home {
     /// What it is for.
     pub mode: Mode,
@@ -163,6 +163,15 @@ impl Section<'_> {
                 value => value.as_integer()?,
             };
             number.try_into().ok()
+        })
+    }
+
+    /// How many a second, or 0 for no limit.
+    fn rate(&self, name: &str, default: f64) -> io::Result<f64> {
+        self.read(name, default, |value| {
+            let whole = value.as_integer().map(|rate| rate as f64);
+            let rate = whole.or_else(|| value.as_float())?;
+            (rate >= 0.0 && rate.is_finite()).then_some(rate)
         })
     }
 
@@ -298,6 +307,7 @@ fn read_mempool(pool: &Section<'_>) -> io::Result<MempoolSettings> {
         remembers_refused: pool.flag("keep-invalid-txs-in-cache", limits.remembers_refused)?,
         max_blocks: pool.number("ttl-num-blocks", 0)?,
         max_age: i64::try_from(age.as_millis()).map_err(odd)?,
+        sent_per_second: pool.rate("tx-send-rate-limit", limits.sent_per_second)?,
     })
 }
 
@@ -510,6 +520,18 @@ mod tests {
     }
 
     #[test]
+    fn should_read_how_fast_to_pass_transactions_on() {
+        for (text, rate) in [
+            ("", 0.0),
+            ("[mempool]\ntx-send-rate-limit = 10", 10.0),
+            ("[mempool]\ntx-send-rate-limit = 0.5", 0.5),
+        ] {
+            let home = Home::from_text(Path::new("/"), text).expect("settings");
+            assert_eq!(home.mempool.sent_per_second, rate, "{text}");
+        }
+    }
+
+    #[test]
     fn should_refuse_settings_it_cannot_follow() {
         for text in [
             "mode = \"archive\"",
@@ -521,6 +543,7 @@ mod tests {
             "[witness-trust-anchor]\nhash = \"01\"",
             "sidecar-retention = -1",
             "[mempool]\nttl-duration = \"soon\"",
+            "[mempool]\ntx-send-rate-limit = -1",
         ] {
             assert!(Home::from_text(Path::new("/"), text).is_err(), "{text}");
         }

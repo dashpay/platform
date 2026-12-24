@@ -17,8 +17,8 @@ pub trait Checker: Send + Sync {
     fn check(&self, transaction: &Witnessed, is_again: bool) -> Result<ResponseCheckTx, String>;
 }
 
-/// How much waits at most. The times are in milliseconds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How much waits at most, and how fast it is passed on. The times are in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MempoolSettings {
     /// The transactions that wait.
     pub max_transactions: usize,
@@ -36,6 +36,9 @@ pub struct MempoolSettings {
     pub max_blocks: i64,
     /// How long a transaction may wait, or 0 for no limit.
     pub max_age: i64,
+    /// How many transactions each peer gets in a second, or 0 for no limit. Ten times as many can
+    /// go at once. Tenderdash drops what comes faster than its own limit, and nobody sends it again.
+    pub sent_per_second: f64,
 }
 
 impl Default for MempoolSettings {
@@ -49,6 +52,7 @@ impl Default for MempoolSettings {
             remembers_refused: false,
             max_blocks: 0,
             max_age: 0,
+            sent_per_second: 0.0,
         }
     }
 }
