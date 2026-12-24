@@ -47,7 +47,7 @@ The requirement admits the level it names and every stronger level except `MASTE
 | `3` medium | critical, high, medium |
 
 - It applies to every document transition on the type: create, replace, delete, transfer, price update and purchase. A purchase is signed by the buyer, so the buyer needs a key at that level.
-- A batch transition signs all its transitions with one key. When it holds transitions on several document types, the key must satisfy the strictest of their requirements. A batch that also holds a token transition needs a critical key.
+- A batch transition signs all its transitions with one key. When it holds transitions on several document types, the key must satisfy the strictest of their requirements. A batch that also holds a token transition needs a critical key. From protocol version 16 so does one holding an action whose [token cost](token-cost.md#tokens-of-another-contract-contractid) is paid in another contract's token.
 - The key must be an authentication key. A master key never signs a document batch, whatever the requirement: the batch is refused at the signature check (20004).
 - A key whose level the requirement does not admit is refused with `InvalidSignaturePublicKeySecurityLevelError` (20004) after the signature has been verified. The failure is paid: the identity's nonce for the contract is bumped and the fees are charged.
 

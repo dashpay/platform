@@ -38,11 +38,20 @@ impl<C> Platform<C> {
             GetPrefundedSpecializedBalanceResponseV0 {
                 result: Some(
                     get_prefunded_specialized_balance_response_v0::Result::Proof(
-                        self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)
-                            .map(|(_, proof)| proof)?,
+                        self.response_proof(
+                            platform_state,
+                            proof,
+                            GroveDBToUse::Current,
+                            platform_version,
+                        )
+                        .map(|(_, proof)| proof)?,
                     ),
                 ),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         } else {
             let maybe_balance = self.drive.fetch_prefunded_specialized_balance(
@@ -61,7 +70,11 @@ impl<C> Platform<C> {
                 result: Some(
                     get_prefunded_specialized_balance_response_v0::Result::Balance(balance),
                 ),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         };
 
