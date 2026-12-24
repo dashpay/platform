@@ -778,7 +778,7 @@ class PlatformWalletManager(
 
     private suspend fun <T> withVotingSigner(
         identifier: String,
-        proTxHash: ByteArray,
+        proTxHash: ByteArray?,
         votingAddress: ByteArray,
         block: suspend (MasternodeVotingSigner) -> T,
     ): T {

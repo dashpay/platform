@@ -2242,6 +2242,7 @@ extension SDK {
         signer: KeychainSigner,
         waitEvidence: WaitEvidenceRequest<Evidence>
     ) async throws -> Evidence {
+        try signer.verifyCheckedVotingScope(network: network, proTxHash: proTxHash, votingAddress: votingAddress)
         guard proTxHash.count == 32 else {
             throw SDKError.invalidParameter("proTxHash must be exactly 32 bytes")
         }

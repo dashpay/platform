@@ -18,6 +18,7 @@ final class StoredMasternodeVoteTests: XCTestCase {
         answer: MasternodeVotingKeyCheck? = nil,
         replace: Bool = false,
         mismatchedHash: Bool = false,
+        sibling: Bool = false,
         duringCheck: MasternodeVotingKeyCheck? = nil,
         expectedChecks: Int,
         expectedVotes: Int,
@@ -34,6 +35,16 @@ final class StoredMasternodeVoteTests: XCTestCase {
         row.masternodeProTxHash = wireHash
         let oldAddress = stale ? try SDK.masternodeVotingAddress(privateKey: Data(repeating: 8, count: 32)) : address
         row.recordedVotingKey = recorded.map { .init(check: $0, votingAddress: oldAddress) }
+        let siblingId = Data(repeating: 2, count: 32)
+        let otherAddress = try SDK.masternodeVotingAddress(privateKey: Data(repeating: 8, count: 32))
+        if sibling {
+            let previous = PersistentIdentity(
+                identityId: siblingId, identityType: .masternode, votingPrivateKeyIdentifier: "previous", network: .testnet
+            )
+            previous.masternodeProTxHash = wireHash
+            previous.recordedVotingKey = .init(check: .valid, votingAddress: otherAddress)
+            container.mainContext.insert(previous)
+        }
         container.mainContext.insert(row)
         try container.mainContext.save()
         do {
@@ -60,6 +71,13 @@ final class StoredMasternodeVoteTests: XCTestCase {
                 XCTAssertTrue(signer.canSign(identityPublicKey: votingAddress))
                 let persisted = PersistentIdentity.fetch(in: ModelContext(container), identityId: id)
                 XCTAssertEqual(persisted?.recordedVotingKey?.check, saved)
+                if sibling {
+                    let previous = PersistentIdentity.fetch(in: ModelContext(container), identityId: siblingId)
+                    XCTAssertEqual(previous?.recordedVotingKey?.votingAddress, otherAddress)
+                    guard case .undetermined = previous?.recordedVotingKey?.check else {
+                        return XCTFail("The previous voting address must be checked again")
+                    }
+                }
             }
             XCTAssertEqual(expectedVotes, 1)
         } catch KeychainSigner.Error.invalidVotingKey(let message) {
@@ -124,9 +142,33 @@ final class StoredMasternodeVoteTests: XCTestCase {
                            expectedChecks: 1, expectedVotes: 1, saved: answer)
     }
 
-    func testShouldRefuseOwnInvalidAnswerWithoutReplacingConcurrentValidation() async throws {
-        try await exercise(answer: .invalid(message: "rotated"), duringCheck: .valid,
-                           expectedChecks: 1, expectedVotes: 0, saved: .valid)
+    func testShouldRecordOwnRefusalOverConcurrentValidation() async throws {
+        let refusal = MasternodeVotingKeyCheck.invalid(message: "rotated")
+        try await exercise(answer: refusal, duringCheck: .valid, expectedChecks: 1, expectedVotes: 0, saved: refusal)
+    }
+
+    func testShouldKeepConcurrentValidationWhenCheckIsUndetermined() async throws {
+        try await exercise(answer: .undetermined(message: "offline"), duringCheck: .valid,
+                           expectedChecks: 1, expectedVotes: 1, saved: .valid)
+    }
+
+    func testShouldDemotePreviousVotingAddressBeforeSigning() async throws {
+        try await exercise(answer: .valid, sibling: true, expectedChecks: 1, expectedVotes: 1, saved: .valid)
+    }
+
+    func testShouldPropagateIdentityReadFailure() throws {
+        struct FailingFetcher: ModelFetching {
+            struct ReadFailure: Error {}
+            func fetch<T: PersistentModel>(_ descriptor: FetchDescriptor<T>, in context: ModelContext) throws -> [T] {
+                throw ReadFailure()
+            }
+        }
+        let container = try DashModelContainer.createInMemory()
+        let context = ModelContext(container)
+        XCTAssertNil(try PersistentIdentity.fetchThrowing(in: context, identityId: id))
+        XCTAssertThrowsError(try PersistentIdentity.fetchThrowing(in: context, identityId: id, using: FailingFetcher())) {
+            XCTAssertTrue($0 is FailingFetcher.ReadFailure)
+        }
     }
 
     func testShouldKeepConcurrentRefusal() async throws {

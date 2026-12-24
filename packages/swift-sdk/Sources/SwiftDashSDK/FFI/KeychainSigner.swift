@@ -91,10 +91,12 @@ import SwiftData
 public final class KeychainSigner: Signer, @unchecked Sendable {
     final class AdditionalSigningKeyEntry: @unchecked Sendable {
         let publicKey: Data
+        let isStoredVotingKey: Bool
         private var privateKeyBytes: [UInt8]
 
-        init(publicKey: Data, privateKey: Data) {
+        init(publicKey: Data, privateKey: Data, isStoredVotingKey: Bool = false) {
             self.publicKey = publicKey
+            self.isStoredVotingKey = isStoredVotingKey
             self.privateKeyBytes = Array(privateKey)
         }
 
@@ -1784,6 +1786,29 @@ extension KeychainSigner {
         )
     }
 
+    private struct CheckedVotingScope: Sendable {
+        let proTxHash: Data?
+        let votingAddress: Data
+    }
+
+    // Concurrent votes can share a signer. Nested scopes on other signers
+    // must also leave the enclosing vote's binding in force.
+    @TaskLocal private static var votingScopes: [ObjectIdentifier: CheckedVotingScope] = [:]
+
+    func verifyCheckedVotingScope(network: Network, proTxHash: Data, votingAddress: Data) throws {
+        guard let scope = Self.votingScopes[ObjectIdentifier(self)] else {
+            // A detached task sees the signer's key registry but does not inherit the checked scope.
+            if additionalSigningKey(publicKey: votingAddress)?.isStoredVotingKey == true {
+                throw Error.invalidVotingKey(message: "Cast the vote within the stored voting key's scope.")
+            }
+            return
+        }
+        guard network == self.network, votingAddress == scope.votingAddress,
+              scope.proTxHash == nil || proTxHash == scope.proTxHash else {
+            throw Error.invalidVotingKey(message: "The vote does not match the checked network, masternode or voting address.")
+        }
+    }
+
     func withStoredMasternodeVotingKey<T: Sendable>(
         identityId: Data,
         proTxHash: Data?,
@@ -1791,10 +1816,14 @@ extension KeychainSigner {
         isolation: isolated (any Actor)? = #isolation,
         perform body: (_ votingAddress: Data) async throws -> T
     ) async throws -> T {
-        let (address, entries) = try await checkedVotingKey(identityId: identityId, proTxHash: proTxHash, check: check)
+        let (scope, entries) = try await checkedVotingKey(identityId: identityId, proTxHash: proTxHash, check: check)
         try Task.checkCancellation()
-        return try await withAdditionalSigningKeys(entries, isolation: isolation) {
-            try await body(address)
+        var scopes = Self.votingScopes
+        scopes[ObjectIdentifier(self)] = scope
+        return try await Self.$votingScopes.withValue(scopes) {
+            try await withAdditionalSigningKeys(entries, isolation: isolation) {
+                try await body(scope.votingAddress)
+            }
         }
     }
 
@@ -1803,23 +1832,26 @@ extension KeychainSigner {
         identityId: Data,
         proTxHash: Data?,
         check: (@MainActor @Sendable (Data, Data) async throws -> MasternodeVotingKeyCheck)?
-    ) async throws -> (Data, [AdditionalSigningKeyEntry]) {
+    ) async throws -> (CheckedVotingScope, [AdditionalSigningKeyEntry]) {
         let changed = Error.invalidVotingKey(message: "The masternode or its voting key changed. Load it again.")
         let refused = Error.invalidVotingKey(message: "This key cannot vote for this masternode. Load it again with its voting key.")
         let data = try await storedMasternodeVotingAddress(identityId: identityId)
         let context = ModelContext(modelContainer)
         guard let address = MasternodeVotingKeyAddress(data),
-              let row = PersistentIdentity.fetch(in: context, identityId: identityId),
-              row.network == network, let identifier = row.votingPrivateKeyIdentifier,
-              let hash = row.masternodeProTxHash, hash.count == 32,
-              proTxHash == nil || proTxHash == hash else { throw changed }
+              let row = try PersistentIdentity.fetchThrowing(in: context, identityId: identityId),
+              row.network == network, let identifier = row.votingPrivateKeyIdentifier else { throw changed }
         let recorded = row.recordedVotingKey
         let use = MasternodeRecordedVotingKeyUse(recorded: recorded, storedVotingAddress: address)
         guard use.canVote else { throw refused }
 
+        let hash = row.masternodeProTxHash
+        guard hash == nil || hash?.count == 32, proTxHash == nil || proTxHash == hash else { throw changed }
         let answer: MasternodeVotingKeyCheck?
         let prepared: (Data, [AdditionalSigningKeyEntry])
         if use.checkBeforeUse {
+            guard let hash else {
+                throw Error.invalidVotingKey(message: "Load this masternode again with its ProTxHash and voting key.")
+            }
             guard let check else {
                 throw Error.invalidVotingKey(message: "This key needs a Platform check. Pass the SDK and proTxHash to vote.")
             }
@@ -1839,33 +1871,27 @@ extension KeychainSigner {
         // during the check. Its save cannot commit unrelated caller edits.
         let writer = ModelContext(modelContainer)
         guard prepared.0 == data,
-              let current = PersistentIdentity.fetch(in: writer, identityId: identityId),
+              let current = try PersistentIdentity.fetchThrowing(in: writer, identityId: identityId),
               current.network == network, current.votingPrivateKeyIdentifier == identifier,
               current.masternodeProTxHash == hash else { throw changed }
         let latest = current.recordedVotingKey
         if latest != recorded {
             let latestUse = MasternodeRecordedVotingKeyUse(recorded: latest, storedVotingAddress: address)
             guard latestUse.canVote else { throw refused }
-            if !latestUse.checkBeforeUse {
-                // Keep the concurrent verdict. Our own answer can still veto this vote.
-                if let answer {
-                    let own = MasternodeRecordedVotingKey(check: answer, votingAddress: address)
-                    guard MasternodeRecordedVotingKeyUse(recorded: own, storedVotingAddress: address).canVote else {
-                        throw refused
-                    }
-                }
-                return prepared
-            }
             // A previously cleared key can require a check after the signing key read.
-            guard answer != nil else {
+            if latestUse.checkBeforeUse && answer == nil {
                 throw Error.invalidVotingKey(message: "The voting key now needs a Platform check. Try voting again.")
             }
         }
-        if let answer {
+        if let answer, let hash {
             let outcome = answer.outcome(votingAddress: address, slot: .sameKey(recorded: latest))
             if let record = outcome.record {
                 current.recordedVotingKey = record
                 do {
+                    try PersistentIdentity.recordSiblingVotingKeyChecks(
+                        ofMasternode: hash, except: identityId, network: network,
+                        check: answer, votingAddress: address, in: writer
+                    )
                     try writer.save()
                 } catch {
                     throw Error.invalidVotingKey(message: "The voting key check could not be saved: \(error.localizedDescription)")
@@ -1875,7 +1901,7 @@ extension KeychainSigner {
                 recorded: current.recordedVotingKey, storedVotingAddress: address
             ).canVote else { throw refused }
         }
-        return prepared
+        return (CheckedVotingScope(proTxHash: hash, votingAddress: prepared.0), prepared.1)
     }
 
     /// The voting address of the voting key stored for a loaded masternode
@@ -1938,10 +1964,8 @@ extension KeychainSigner {
         defer { privateKey.resetBytes(in: 0..<privateKey.count) }
         let votingAddress = try Self.masternodeVotingAddress(privateKey: privateKey)
         // The entry copies the key; the signing scope zeroes that copy on exit.
-        let entries = makeAdditionalSigningKeyEntries([
-            (publicKey: votingAddress, privateKey: privateKey),
-        ])
-        return (votingAddress, entries)
+        let entry = AdditionalSigningKeyEntry(publicKey: votingAddress, privateKey: privateKey, isStoredVotingKey: true)
+        return (votingAddress, [entry])
     }
 
     /// The voting address Rust forms from a 32-byte voting private key
