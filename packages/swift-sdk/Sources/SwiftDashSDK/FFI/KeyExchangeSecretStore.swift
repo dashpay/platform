@@ -113,8 +113,8 @@ public final class KeychainKeyExchangeWrappingKeyStorage: KeyExchangeWrappingKey
         }
     }
 
-    /// Delete the wallet's wrapping key, for a host that removes the wallet.
-    /// Idempotent.
+    /// Delete the wallet's wrapping key. `PlatformWalletManager.deleteWallet`
+    /// calls this for the default storage. Idempotent.
     public func deleteWrappingKey(walletId: Data) throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,

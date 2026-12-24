@@ -918,6 +918,12 @@ public class PlatformWalletManager: ObservableObject {
     /// tests give it a Keychain service of their own.
     internal var walletDeletionStorage = WalletStorage()
 
+    /// The storage [`deleteWallet`] deletes the wallet's key exchange
+    /// wrapping key from. Production keeps the Keychain one a
+    /// `KeyExchangeSecretStore` uses by default; tests give it a Keychain
+    /// service of their own.
+    internal var walletDeletionWrappingKeyStorage = KeychainKeyExchangeWrappingKeyStorage()
+
     /// Test seam for the native check behind [`unlockWallet(_:mnemonic:)`];
     /// same contract as [`nativeTeardownCalls`].
     internal var nativeSeedBindingCheckCall: SeedBindingCheckCall =
@@ -3283,6 +3289,10 @@ public class PlatformWalletManager: ObservableObject {
 
     /// Fully wipe a wallet's Rust, SwiftData, and Keychain footprint.
     ///
+    /// The Keychain footprint includes the key exchange wrapping key that
+    /// `KeychainKeyExchangeWrappingKeyStorage` keeps. One a host keeps in a
+    /// `KeyExchangeWrappingKeyStorage` of its own is the host's to delete.
+    ///
     /// Requires the manager to have been `configure`d with a
     /// `ModelContainer` — the per-identity Keychain sweep needs the
     /// wallet's identity ids, which only the persistence handler can
@@ -3424,6 +3434,10 @@ public class PlatformWalletManager: ObservableObject {
             try keychain.deleteAllKeychainItems(forIdentityId: identityId)
         }
         try keychain.deleteAllIdentityPrivateKeys(forWalletId: walletId)
+        // The key exchange wrapping key the default `KeyExchangeSecretStore`
+        // keeps for this wallet. A host that gave the store a storage of its
+        // own deletes the key there itself.
+        try walletDeletionWrappingKeyStorage.deleteWrappingKey(walletId: walletId)
 
         try persistenceHandler.deleteWalletData(walletId: walletId)
 
