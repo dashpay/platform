@@ -10,7 +10,8 @@ on:
 # proof transport, the browser timers, and `WasmVerifiedContext` going through
 # them. The workspace job builds natively and never reaches them, so their
 # `wasm-bindgen-test` tests run here, under Node.js. Relays are stubbed
-# through the global `fetch`; no test leaves loopback.
+# through the global `fetch`; no test leaves loopback. The job also builds
+# wasm-drive-verify for wasm32.
 jobs:
   wasm-tests:
     name: Rust wasm32 tests
@@ -66,3 +67,8 @@ jobs:
       - name: Test wasm-sdk on wasm32
         if: ${{ !inputs.check-only }}
         run: cargo test --locked -p wasm-sdk --target wasm32-unknown-unknown --lib
+
+      # No JS job here compiles this package for a change to it alone.
+      - name: Build wasm-drive-verify on wasm32
+        if: ${{ !inputs.check-only }}
+        run: cargo build --locked -p wasm-drive-verify --target wasm32-unknown-unknown --lib
