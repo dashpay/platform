@@ -44,6 +44,7 @@ import type {
   ShieldedBalanceUpdate,
   ShieldedIdentityBalance,
   ShieldedTipReview,
+  ShieldedTipSource,
   ShieldedTransferArgs,
   ShieldFromIdentityArgs,
   ShieldFromPlatformAddressArgs,
@@ -464,13 +465,20 @@ export function parseShieldedTipAmount(managerId: ManagerId, text: string): Prom
 /**
  * Resolves `username` with proof for the user to confirm a shielded tip:
  * whom it pays, how that compares with the recipient last confirmed for the
- * name, and whether an earlier payment to it is unresolved. Moves no funds.
- * Pass `contactIdentityId` when the tip starts from a saved contact.
- * `reviewShieldedTip(walletId, username, contactIdentityId)` in both SDKs.
+ * name from `source`, and whether an earlier payment to it is unresolved.
+ * Moves no funds. Pass the `source` the tip will be sent from: each payer has
+ * its own history, so another payer's review reads the wrong one. Pass
+ * `contactIdentityId` when the tip starts from a saved contact.
+ * Rejects with wallet code 95 (`shieldedTipNameNotFound`) for a name that does
+ * not exist, 96 (`shieldedTipNoShieldedAddress`) when no valid shielded address
+ * is published for it, and 86 (`shieldedTipRecipientMismatch`) when it belongs
+ * to another identity than `contactIdentityId`.
+ * `reviewShieldedTip(walletId, source, username, contactIdentityId)` in both SDKs.
  */
 export function reviewShieldedTip(
   managerId: ManagerId,
   walletId: WalletId,
+  source: ShieldedTipSource,
   username: string,
   contactIdentityId?: IdentityId,
 ): Promise<ShieldedTipReview> {
@@ -478,6 +486,7 @@ export function reviewShieldedTip(
     () => NativeDashSdk.reviewShieldedTip(
       managerId,
       walletId,
+      source,
       username,
       contactIdentityId ?? null,
     ) as Promise<ShieldedTipReview>,
@@ -486,7 +495,9 @@ export function reviewShieldedTip(
 
 /**
  * Sends a shielded tip to the recipient {@link reviewShieldedTip} returned.
- * The SDK resolves the name again and refuses if the recipient changed.
+ * The SDK resolves the name again and refuses if the recipient changed, with
+ * wallet code 97 (`shieldedTipRecipientChanged`) and nothing sent: review
+ * again. It refuses a name as {@link reviewShieldedTip} does (86, 95, 96).
  * A rejection with `delivery: 'maybeSent'` (for example
  * `shieldedSpendUnconfirmed`) means the tip may still execute: never send it
  * again. A rejection with wallet code 85 (`shieldedTipPending`) sent nothing.

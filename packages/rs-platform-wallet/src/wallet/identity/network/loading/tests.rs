@@ -6,8 +6,8 @@ use super::super::{
         test_support as lookup_support,
         test_support::{expect_index_lookups, expect_one_index_lookup},
     },
-    signing_key::tests::CapturingStore,
 };
+use crate::test_support::signing::CapturingStore;
 use crate::{
     changeset::IdentityKeyDerivationIndices, events::EventHandler, test_support::prelude::*,
 };

@@ -16,6 +16,8 @@ use crate::version::mocks::v7_test::TEST_PLATFORM_V7;
 #[cfg(feature = "mock-versions")]
 use crate::version::mocks::v8_test::TEST_PLATFORM_V8;
 #[cfg(feature = "mock-versions")]
+use crate::version::mocks::v9_test::TEST_PLATFORM_V9;
+#[cfg(feature = "mock-versions")]
 use crate::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
 use crate::version::system_data_contract_versions::SystemDataContractVersions;
 #[cfg(feature = "mock-versions")]
@@ -86,6 +88,7 @@ const DEFAULT_PLATFORM_TEST_VERSIONS: &[PlatformVersion] = &[
     TEST_PLATFORM_V6,
     TEST_PLATFORM_V7,
     TEST_PLATFORM_V8,
+    TEST_PLATFORM_V9,
 ];
 
 pub const LATEST_PLATFORM_VERSION: &PlatformVersion = &PLATFORM_V16;
@@ -190,6 +193,26 @@ mod authorization_split_tests {
                     version.protocol_version
                 );
             }
+        }
+    }
+
+    /// Generation 0 of the block loop and of `check_tx` knows no batch of several items: it would
+    /// run one as an ordinary transition, without the undo journal that makes it atomic.
+    #[test]
+    fn should_select_generation_one_of_the_block_loop_and_check_tx_where_batches_execute() {
+        let versions = PLATFORM_VERSIONS.iter();
+        #[cfg(feature = "mock-versions")]
+        let versions = versions.chain(DEFAULT_PLATFORM_TEST_VERSIONS.iter());
+        for version in versions {
+            let methods = &version.drive_abci.methods;
+            let processing = &methods.state_transition_processing;
+            assert!(
+                processing.process_batch.is_none()
+                    || (processing.process_raw_state_transitions == 1
+                        && methods.engine.check_tx == 1),
+                "protocol version {}",
+                version.protocol_version
+            );
         }
     }
 

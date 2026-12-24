@@ -306,19 +306,30 @@ internal object FundingNative {
      *
      * Returns the C `ShieldedTipReviewFFI` as one BLOB in its field order:
      * `u8[32] recipientIdentityId, u8[43] recipientAddress, u8 change
-     * (0 new, 1 unchanged, 2 changed), u8[32] previousIdentityId,
-     * u8[43] previousAddress` (both zero unless changed), `u8 unresolved`
-     * (0 or 1). Decoded by
+     * (0 new, 1 unchanged, 2 changed, 3 maybe paid), u8[32] previousIdentityId,
+     * u8[43] previousAddress` (both zero unless changed or maybe paid),
+     * `u8 unresolved` (0 or 1). Decoded by
      * [org.dashfoundation.dashsdk.wallet.decodeShieldedTipReview].
+     *
+     * The payer is named as for [sendShieldedTip], and must be the one the
+     * send will name: a non-null [sourceIdentityId] (32 bytes) is that wallet
+     * identity and [sourceAccount] is ignored; a null one is account
+     * [sourceAccount].
      *
      * A non-null [contactIdentityId] (32 bytes) is the identity the caller
      * expects the name to belong to; Rust refuses another one with code 1086
      * (`ErrorShieldedTipRecipientMismatch`). Null when the user typed the
      * name.
+     *
+     * Code 1095 (`ErrorShieldedTipNameNotFound`) refuses a name that does not
+     * exist, and code 1096 (`ErrorShieldedTipNoShieldedAddress`) an identity
+     * for which no valid shielded address is published.
      */
     external fun reviewShieldedTip(
         managerHandle: Long,
         walletId: ByteArray,
+        sourceIdentityId: ByteArray?,
+        sourceAccount: Int,
         username: String,
         contactIdentityId: ByteArray?,
     ): ByteArray
@@ -343,7 +354,10 @@ internal object FundingNative {
      * (`ErrorShieldedTipPending`) means it was refused and nothing was sent.
      * A non-null [contactIdentityId] is the identity the caller expects the
      * name to belong to, as for [reviewShieldedTip]; code 1086 refuses
-     * another one, with nothing sent.
+     * another one, with nothing sent. Codes 1095 and 1096 refuse the name as
+     * [reviewShieldedTip] does, and code 1097
+     * (`ErrorShieldedTipRecipientChanged`) refuses a recipient that differs
+     * from the reviewed one, each with nothing sent.
      */
     @Suppress("LongParameterList")
     external fun sendShieldedTip(
@@ -358,6 +372,29 @@ internal object FundingNative {
         contactIdentityId: ByteArray?,
         amount: Long,
         memoText: String?,
+    )
+
+    /**
+     * [sendShieldedTip] against a plan (bridges
+     * `platform_wallet_manager_send_shielded_tip_with_plan`). [planDigest] is
+     * the 32-byte digest of a transfer plan of the paying account; code 1077
+     * (`ErrorShieldedPlanChanged`) refuses a plan that no longer holds, with
+     * nothing reserved or sent.
+     */
+    @Suppress("LongParameterList")
+    external fun sendShieldedTipWithPlan(
+        managerHandle: Long,
+        walletId: ByteArray,
+        resolverHandle: Long,
+        sourceIdentityId: ByteArray?,
+        sourceAccount: Int,
+        username: String,
+        expectedIdentityId: ByteArray,
+        expectedAddress: ByteArray,
+        contactIdentityId: ByteArray?,
+        amount: Long,
+        memoText: String?,
+        planDigest: ByteArray,
     )
 
     /**

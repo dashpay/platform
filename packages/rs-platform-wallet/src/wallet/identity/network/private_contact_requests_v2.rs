@@ -42,8 +42,11 @@
 //! while it is read, or loaded again, stops being read at the next page or bucket; the others go
 //! on.
 //!
-//! Not done here: sending a request, establishing a contact from one, paying it, and checking
-//! an auto-accept proof.
+//! After a read, the newest request each counterparty wrote to an identity is tracked as its
+//! contact request (`key_exchange_contacts`), also when the read ended early: what was kept
+//! before then does not wait for the next one.
+//!
+//! Not done here: sending a request and checking an auto-accept proof.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -63,6 +66,7 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::{DataContract, Identifier};
 use platform_encryption::key_exchange_column;
 
+use super::key_exchange_contacts::KeyExchangeContacts;
 use super::key_exchanges::{identity_buckets, KeyExchangeSource};
 use super::{dashpay_contract, ContactCryptoProvider, IdentityWallet, KeyExchangeCryptoProvider};
 use crate::broadcaster::TransactionBroadcaster;
@@ -71,6 +75,7 @@ use crate::changeset::{
     PrivateContactRequestV2Record,
 };
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
 use crate::wallet::identity::{
     BookIncarnation, ExchangeWriter, PrivateContactRequestV2Contents, StoredKeyExchange,
     StoredPrivateContactRequestV2,
@@ -129,6 +134,12 @@ pub struct PrivateContactRequestV2SyncReport {
     /// because a later page came from a node behind: the next read reads them. Entries served
     /// and left for later are in `entries_not_yet`, not here.
     pub entries_not_served: BTreeMap<u16, u64>,
+    /// The contact requests now tracked that were not before: from a new sender, or in place of
+    /// an older request of theirs.
+    pub contact_requests: Vec<ContactRequest>,
+    /// The identities with a contact request, or something one carries, that the host did not
+    /// store: the next read stores it.
+    pub unpersisted_identities: Vec<Identifier>,
 }
 
 /// What a channel of an identity's reader follows.
@@ -218,8 +229,18 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
         let _reads = self.core.generation().lock_key_exchange_reads().await;
-        self.sync_private_contact_requests_v2_unlocked(source, exchange_source, crypto)
-            .await
+        let read = self
+            .sync_private_contact_requests_v2_unlocked(source, exchange_source, crypto)
+            .await;
+        let tracked = self.track_requests_received_through_key_exchanges().await;
+        let mut report = read?;
+        let KeyExchangeContacts {
+            requests,
+            unpersisted_identities,
+        } = tracked?;
+        report.contact_requests = requests;
+        report.unpersisted_identities = unpersisted_identities;
+        Ok(report)
     }
 
     async fn sync_private_contact_requests_v2_unlocked<C>(
@@ -655,4 +676,4 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
 
 #[cfg(test)]
 #[path = "private_contact_requests_v2_tests.rs"]
-mod tests;
+pub(crate) mod tests;

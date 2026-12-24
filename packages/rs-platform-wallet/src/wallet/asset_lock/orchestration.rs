@@ -8,10 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::changeset::AssetLockRecipient;
+use crate::changeset::{AssetLockRecipient, PlatformAddressRecipients};
 use dashcore::OutPoint;
 use dpp::address_funds::{validate_credited_address_types, PlatformAddress};
 use dpp::consensus::basic::state_transition::StateTransitionNotActiveError;
+use dpp::consensus::basic::BasicError;
+use dpp::consensus::ConsensusError;
 use dpp::prelude::{AssetLockProof, Identifier};
 use dpp::state_transition::StateTransitionType;
 use dpp::validation::SimpleConsensusValidationResult;
@@ -161,6 +163,14 @@ pub(crate) enum ExistingLockAuthority {
     /// as an `AssetLockAddressTopUp`: recovering the remaining credit value
     /// Platform left on a shielded-funding lock into Platform addresses.
     ShieldedRemainderToAddresses,
+    /// [`Self::RoleMatch`] for a resume to the Platform-address recipients the
+    /// caller read from the lock's own row. Unlike an external funding that
+    /// names its own payees, the row the resume claims must still record
+    /// exactly these recipients: a row recreated at the outpoint by an owned
+    /// funding records none, and its funds must not go to the old payees. The
+    /// refund of a payment the network can no longer make holds it too, for
+    /// the recorded recipients the user confirmed will not be paid.
+    RecordedPlatformAddressRecipients,
 }
 
 /// Outcome of resolving an [`AssetLockFunding`] to a concrete
@@ -377,6 +387,21 @@ pub(crate) fn refuse_deprecated_addresses(
     ))
 }
 
+/// Whether `platform_version` no longer credits the type of one of `credited`. A version whose
+/// rule this build does not know answers neither: it is the error DPP reports.
+pub(crate) fn credits_a_deprecated_address(
+    credited: &[&PlatformAddress],
+    platform_version: &PlatformVersion,
+) -> WalletResult<bool> {
+    let result = validate_credited_address_types(credited.iter().copied(), platform_version);
+    if let Some(ConsensusError::BasicError(BasicError::DeprecatedPlatformAddressTypeError(_))) =
+        result.errors.first()
+    {
+        return Ok(true);
+    }
+    refuse_unless_valid(result).map(|()| false)
+}
+
 pub(crate) async fn refuse_uncreditable_addresses<Fut>(
     credited: &[&PlatformAddress],
     transition_type: StateTransitionType,
@@ -569,10 +594,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             *out_point,
             AssetLockFundingType::IdentityRegistration,
             identity_index,
-            None,
+            RecipientCheck {
+                recorded_identity: lock.identity_recipient,
+                recorded_platform_addresses: lock.platform_address_recipients.as_ref(),
+                ..Default::default()
+            },
             lock.funding_type,
             lock.identity_index,
-            lock.identity_recipient,
         )
         .map_err(|error| {
             if lock.status.is_resumable() {
@@ -756,6 +784,54 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         .await
     }
 
+    /// [`Self::resolve_chain_proof_after_is_timeout`] for a Platform-address
+    /// funding paying `requested` (`None` for an owned funding). The row is
+    /// re-checked under the claim of the resume that hands back the path, as
+    /// [`Self::resolve_top_up_chain_proof_after_is_timeout`] does for an
+    /// identity top-up: after the unbounded ChainLock wait it must still be an
+    /// unconsumed Platform-address lock this funding may pay.
+    /// `must_be_recorded` refuses a row that records no recipients; see
+    /// [`validate_existing_asset_lock_role`].
+    ///
+    /// The lock was broadcast before the InstantSend wait timed out, so no
+    /// failure from here on is `NotSent`.
+    pub(crate) async fn resolve_platform_address_chain_proof_after_is_timeout(
+        &self,
+        out_point: &OutPoint,
+        cl_wait: Option<Duration>,
+        requested: Option<&PlatformAddressRecipients>,
+        must_be_recorded: bool,
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath)> {
+        self.with_funded_lock(Some(*out_point), async {
+            let chain_proof = self
+                .upgrade_to_persisted_chain_lock_proof(out_point, cl_wait)
+                .await?;
+            let authorize = |current: &TrackedResumeMetadata| {
+                if current.status.is_consumed() {
+                    return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
+                }
+                validate_existing_asset_lock_role(
+                    *out_point,
+                    AssetLockFundingType::AssetLockAddressTopUp,
+                    0,
+                    RecipientCheck {
+                        requested_platform_addresses: requested,
+                        recorded_platform_addresses: current.platform_address_recipients.as_ref(),
+                        platform_addresses_must_be_recorded: must_be_recorded,
+                        ..Default::default()
+                    },
+                    current.funding_type,
+                    current.identity_index,
+                )
+            };
+            let (_, path) = self
+                .resume_authorized_asset_lock(out_point, cl_wait, &authorize)
+                .await?;
+            Ok((chain_proof, path))
+        })
+        .await
+    }
+
     /// Resolve an [`AssetLockFunding`] to a concrete proof + path +
     /// (optional) tracked outpoint, capturing the IS-lock timeout case
     /// as a structured outcome so the caller can drive a CL retry.
@@ -787,6 +863,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// the lock recorded: a different one is refused with
     /// [`PlatformWalletError::AssetLockIdentityRecipientMismatch`], and a lock
     /// that records none with [`PlatformWalletError::AssetLockRecipientUnknown`].
+    /// For an existing Platform-address lock that recorded the addresses it
+    /// pays it must be exactly those: anything else, an owned funding naming
+    /// none included, is
+    /// [`PlatformWalletError::AssetLockPlatformAddressRecipientMismatch`].
     ///
     /// `on_built` receives the outpoint of a newly built lock; see
     /// [`AssetLockBuiltObserver`].
@@ -841,6 +921,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         .await
     }
 
+    /// Resolves `funding` under `authority` over a tracked lock of another
+    /// role. Under [`ExistingLockAuthority::RecordedPlatformAddressRecipients`]
+    /// `recipient` is what the caller read from the lock's own row, and the
+    /// row the resume claims must still record exactly that.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn resolve_funding_with_authority<AS>(
         &self,
@@ -973,6 +1057,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     identity_index: actual_identity_index,
                     status,
                     identity_recipient: recorded_identity,
+                    platform_address_recipients: recorded_platform_addresses,
                     built_here_for_no_wallet_drain,
                     ..
                 } = self
@@ -987,10 +1072,22 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     funding_type,
                     consume_invitation_voucher,
                 );
-                let requested_identity = match recipient {
-                    Some(AssetLockRecipient::Identity(identity)) => Some(identity),
-                    _ => None,
+                let requested_identity = match &recipient {
+                    Some(AssetLockRecipient::Identity(identity)) => Some(*identity),
+                    Some(
+                        AssetLockRecipient::Shielded(_) | AssetLockRecipient::PlatformAddresses(_),
+                    )
+                    | None => None,
                 };
+                let requested_platform_addresses = match &recipient {
+                    Some(AssetLockRecipient::PlatformAddresses(recipients)) => Some(recipients),
+                    Some(AssetLockRecipient::Shielded(_) | AssetLockRecipient::Identity(_))
+                    | None => None,
+                };
+                // A resume to the recipients read from the row: the row must
+                // still record them.
+                let platform_addresses_must_be_recorded =
+                    authority == ExistingLockAuthority::RecordedPlatformAddressRecipients;
                 // A shielded-funding lock passes as an address top-up only
                 // under the shielded-remainder authority, and never while it
                 // may belong to a wallet drain: only the drain's own flow can
@@ -1013,20 +1110,25 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         out_point,
                         funding_type,
                         destination_index,
-                        requested_identity,
+                        RecipientCheck {
+                            requested_identity,
+                            recorded_identity,
+                            requested_platform_addresses,
+                            recorded_platform_addresses: recorded_platform_addresses.as_ref(),
+                            platform_addresses_must_be_recorded,
+                        },
                         actual_funding_type,
                         actual_identity_index,
-                        recorded_identity,
                     )
-                    // A row no resume takes on (recovered from the chain,
-                    // Platform may already have used it) is not held for
-                    // this payment: the refusal names no lock to resume.
+                    // Classed as the claim's re-check is (`resume_error`): a
+                    // resumable row is held for a refusal that proves nothing
+                    // reached Platform (a resume to recorded recipients of a
+                    // row that no longer records them), and a row no resume
+                    // takes on (recovered from the chain, Platform may
+                    // already have used it) is not held for this payment:
+                    // the refusal names no lock to resume.
                     .map_err(|error| {
-                        if status.is_resumable() {
-                            error
-                        } else {
-                            error.without_held_lock()
-                        }
+                        hold_resumable_lock(error, status.is_resumable().then_some(out_point))
                     })?;
                 }
                 // Checked again on the row the resume claims, under the same
@@ -1061,10 +1163,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         out_point,
                         funding_type,
                         destination_index,
-                        requested_identity,
+                        RecipientCheck {
+                            requested_identity,
+                            recorded_identity: current.identity_recipient,
+                            requested_platform_addresses,
+                            recorded_platform_addresses: current
+                                .platform_address_recipients
+                                .as_ref(),
+                            platform_addresses_must_be_recorded,
+                        },
                         current.funding_type,
                         current.identity_index,
-                        current.identity_recipient,
                     )
                 };
                 on_out_point(out_point);
@@ -1165,6 +1274,19 @@ fn authorized_invitation_reclaim(
         )
 }
 
+/// Who an operation pays and who an existing lock recorded, for
+/// [`validate_existing_asset_lock_role`].
+#[derive(Default)]
+struct RecipientCheck<'a> {
+    requested_identity: Option<Identifier>,
+    recorded_identity: Option<Identifier>,
+    requested_platform_addresses: Option<&'a PlatformAddressRecipients>,
+    recorded_platform_addresses: Option<&'a PlatformAddressRecipients>,
+    /// A resume to the recipients the caller read from the row: the row must
+    /// still record them, so a row that records none is refused too.
+    platform_addresses_must_be_recorded: bool,
+}
+
 /// Authorize a tracked one-shot output for the operation that is about to
 /// consume it. Identity registration and bound top-up paths must match their
 /// identity index: a registration lock resumed for another slot is
@@ -1175,18 +1297,33 @@ fn authorized_invitation_reclaim(
 /// [`PlatformWalletError::AssetLockIdentityRecipientMismatch`], and a lock that
 /// records none (rebuilt from the chain, its credit output naming no identity)
 /// is [`PlatformWalletError::AssetLockRecipientUnknown`] until a recipient is
-/// assigned. Invitation vouchers never pass this generic validator—the
-/// explicit reclaim authorization above is the only bypass.
-#[allow(clippy::too_many_arguments)]
+/// assigned. A Platform-address lock that recorded the addresses it pays (an
+/// external funding) serves only an operation that names exactly those
+/// addresses, a funding of them or the refund of one that can no longer be
+/// made: anything else is
+/// [`PlatformWalletError::AssetLockPlatformAddressRecipientMismatch`]. One
+/// that records none serves any Platform-address funding that names its own
+/// payees: it is an owned funding or an external one tracked before
+/// recipients were recorded, which the wallet cannot tell apart, so the host
+/// picks the payees. A resume to the recipients read from the row
+/// (`platform_addresses_must_be_recorded`) refuses it. Invitation vouchers
+/// never pass this generic validator—the explicit reclaim authorization above
+/// is the only bypass.
 fn validate_existing_asset_lock_role(
     out_point: OutPoint,
     expected_funding_type: AssetLockFundingType,
     expected_identity_index: u32,
-    requested_identity: Option<Identifier>,
+    recipients: RecipientCheck<'_>,
     actual_funding_type: AssetLockFundingType,
     actual_identity_index: u32,
-    recorded_identity: Option<Identifier>,
 ) -> WalletResult<()> {
+    let RecipientCheck {
+        requested_identity,
+        recorded_identity,
+        requested_platform_addresses,
+        recorded_platform_addresses,
+        platform_addresses_must_be_recorded,
+    } = recipients;
     let eligible = match expected_funding_type {
         AssetLockFundingType::IdentityRegistration => {
             if actual_funding_type == AssetLockFundingType::IdentityRegistration
@@ -1216,6 +1353,24 @@ fn validate_existing_asset_lock_role(
     };
     if !eligible {
         return Err(mismatch);
+    }
+    if actual_funding_type == AssetLockFundingType::AssetLockAddressTopUp {
+        return match recorded_platform_addresses {
+            None if platform_addresses_must_be_recorded => {
+                Err(PlatformWalletError::InvalidParameter(format!(
+                    "asset lock {out_point} no longer records the recipients it was resumed \
+                     to: the row was recreated by another funding, so nothing was paid"
+                )))
+            }
+            None => Ok(()),
+            Some(recorded) if requested_platform_addresses == Some(recorded) => Ok(()),
+            Some(recorded) => Err(
+                PlatformWalletError::AssetLockPlatformAddressRecipientMismatch {
+                    out_point,
+                    recorded: Box::new(recorded.clone()),
+                },
+            ),
+        };
     }
     if actual_funding_type != AssetLockFundingType::IdentityTopUpNotBound {
         return Ok(());

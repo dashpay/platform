@@ -19,6 +19,8 @@ mod contact_address_tests;
 pub mod coordinator;
 pub mod file_store;
 #[cfg(test)]
+mod first_seen_activity_tests;
+#[cfg(test)]
 mod fresh_address_scan_tests;
 pub mod fund_from_asset_lock;
 pub mod keys;
@@ -26,6 +28,8 @@ pub mod note_selection;
 pub mod operations;
 mod pending_batches;
 pub mod prover;
+#[cfg(test)]
+mod refused_pass_tests;
 #[cfg(test)]
 mod restarted_scan_tests;
 pub mod seed_pool;

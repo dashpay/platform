@@ -1,5 +1,6 @@
 use super::*;
 
+use crate::changeset::PlatformAddressRecipients;
 use crate::test_support::prelude::*;
 
 use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationSkipStatus;
@@ -20,7 +21,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 181;
+const VARIANT_COUNT: usize = 185;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -206,6 +207,10 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::NewIdentityKeysRefused(_) => 178,
         E::DocumentTypeClosedToNewDocuments { .. } => 179,
         E::IdentityKeysUpdateRefused(_) => 180,
+        E::ShieldedTipNameNotFound { .. } => 181,
+        E::ShieldedTipNoShieldedAddress { .. } => 182,
+        E::ShieldedTipRecipientChanged => 183,
+        E::AssetLockPlatformAddressRecipientMismatch { .. } => 184,
     }
 }
 
@@ -530,6 +535,18 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             },
             LockHeld(out_point()),
         ),
+        (
+            E::AssetLockPlatformAddressRecipientMismatch {
+                out_point: out_point(),
+                recorded: Box::new(
+                    PlatformAddressRecipients::new(
+                        [(PlatformAddress::P2pkh([3; 20]), None)].into(),
+                    )
+                    .expect("one remainder recipient"),
+                ),
+            },
+            LockHeld(out_point()),
+        ),
         (E::AssetLockRecipientUnknown(out_point()), NotSent),
         (E::AssetLockConsumptionUnknown(out_point()), NotSent),
         (
@@ -830,6 +847,9 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             },
             NotSent,
         ),
+        (E::ShieldedTipNameNotFound { username: s() }, NotSent),
+        (E::ShieldedTipNoShieldedAddress { username: s() }, NotSent),
+        (E::ShieldedTipRecipientChanged, NotSent),
         (
             E::ShieldedSpendNotExecuted {
                 operation: "top-up",
@@ -1112,7 +1132,7 @@ fn should_not_allow_a_retry_for_a_held_asset_lock() {
         .into_iter()
         .filter(|(_, delivery)| matches!(delivery, PaymentDelivery::LockHeld(_)))
         .collect();
-    assert_eq!(held.len(), 6);
+    assert_eq!(held.len(), 7);
     for (error, _) in held {
         assert!(!error.is_retryable(), "{error:?}");
         assert_eq!(error.held_asset_lock(), Some(out_point()));

@@ -233,7 +233,7 @@ fn transfer_fixture() -> (StateTransition, IdentityPublicKeyWasm, IdentitySigner
 #[tokio::test(flavor = "multi_thread")]
 async fn should_discover_split_codec_before_preparing_a_raw_wait() {
     let (transition, key, signer) = transfer_fixture();
-    let discovered = &TEST_PLATFORM_V8;
+    let discovered = PlatformVersion::latest();
     let intent = IdentityTransitionIntent::sign(transition, &key.into(), &signer, None, discovered)
         .await
         .unwrap();
@@ -266,7 +266,7 @@ async fn should_discover_split_codec_before_preparing_a_raw_wait() {
     let raw = RawStateTransitionWasm::from(raw.clone());
     for combined in [false, true] {
         let mut inner = SdkBuilder::new_mock()
-            .with_initial_version(PlatformVersion::latest())
+            .with_initial_version(PlatformVersion::get(15).unwrap())
             .with_dump_dir(directory.path())
             .build()
             .unwrap();

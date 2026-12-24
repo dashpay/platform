@@ -59,7 +59,7 @@ mod tests {
     use super::*;
     use crate::error::PlatformWalletError;
     use crate::test_support::prelude::*;
-    use crate::wallet::identity::network::signing_key::tests::wallet_with_signing_keys_on;
+    use crate::test_support::signing::wallet_with_signing_keys_on;
 
     async fn bounds_on_network_at(
         network: Option<u32>,

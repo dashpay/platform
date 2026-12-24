@@ -206,6 +206,11 @@ impl PlatformWalletError {
             | Self::PendingOperationNotAbandoned { .. }
             | Self::PlatformShieldCapacityExceeded { .. }
             | Self::ShieldedTipRecipientMismatch { .. }
+            // The same tip meets the same refusal until the name, its profile
+            // or the reviewed recipient changes.
+            | Self::ShieldedTipNameNotFound { .. }
+            | Self::ShieldedTipNoShieldedAddress { .. }
+            | Self::ShieldedTipRecipientChanged
             | Self::ShieldedSyncFailed(_)
             | Self::ShieldedTreeUpdateFailed(_)
             | Self::ShieldedKeyDerivation(_)
@@ -341,6 +346,7 @@ impl PlatformWalletError {
             Self::FinalityTimeout(out_point)
             | Self::AssetLockRecipientMismatch { out_point, .. }
             | Self::AssetLockIdentityRecipientMismatch { out_point, .. }
+            | Self::AssetLockPlatformAddressRecipientMismatch { out_point, .. }
             // A bound top-up whose identity the wallet has not loaded yet: nothing was
             // submitted, and the resume goes on once it is.
             | Self::AssetLockIdentityNotLoaded { out_point, .. } => {

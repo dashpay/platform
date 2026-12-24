@@ -168,7 +168,7 @@ extension ShieldedSpendPlan {
 
 /// Run `body` with a pointer to `plan`'s 32-byte digest, or `nil` with no
 /// plan; a digest of any other length throws before any FFI call.
-private func withPlanDigest<R>(
+func withPlanDigest<R>(
     _ plan: ShieldedSpendPlan?,
     _ body: (UnsafePointer<UInt8>?) throws -> R
 ) throws -> R {
@@ -1475,11 +1475,20 @@ extension PlatformWalletManager {
     /// wallet, which can wait for a ChainLock with no deadline, so
     /// `shutdown()` then waits as long and `deleteWallet` stays refused; do
     /// not stop SPV while a funding is in flight (#6003).
+    ///
+    /// `maxFeeCredits`, when given, is the most the shield may keep for its
+    /// fee: the `feeReserveCredits` [`shieldedShieldPreflight`] showed. Rust
+    /// plans the inputs again when the shield runs, and one that would keep
+    /// more throws `.addressFeeAboveLimit(feeCredits:maxFeeCredits:payment:)`
+    /// before anything is signed, proved or sent (`payment` is not sent).
+    /// Show `feeCredits` and shield again with it as the limit once the user
+    /// accepts it. `nil` sets no limit.
     public func shieldedShield(
         walletId: Data,
         shieldedAccount: UInt32 = 0,
         paymentAccount: UInt32 = 0,
         amount: UInt64,
+        maxFeeCredits: UInt64? = nil,
         addressSigner: KeychainSigner
     ) async throws {
         guard isConfigured, handle != NULL_HANDLE else {
@@ -1513,9 +1522,16 @@ extension PlatformWalletManager {
                     else {
                         throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
                     }
-                    try calls.shield(
-                        handle, widPtr, shieldedAccount, paymentAccount, amount, signerHandle
-                    ).check()
+                    if let maxFeeCredits {
+                        try calls.shieldWithinFeeLimit(
+                            handle, widPtr, shieldedAccount, paymentAccount, amount,
+                            maxFeeCredits, signerHandle
+                        ).check()
+                    } else {
+                        try calls.shield(
+                            handle, widPtr, shieldedAccount, paymentAccount, amount, signerHandle
+                        ).check()
+                    }
                 }
             }
         }
@@ -1761,6 +1777,8 @@ extension PlatformWalletManager {
     /// Admitted until its result is delivered, as [`shieldedTransfer`] is.
     /// It queues behind an asset-lock funding on the same wallet, with the
     /// shutdown caveat of [`shieldedShield`] (#6003).
+    ///
+    /// `maxFeeCredits` holds the shield to a fee as in [`shieldedShield`].
     public func shieldedShieldToRecipient(
         walletId: Data,
         shieldedAccount: UInt32 = 0,
@@ -1768,6 +1786,7 @@ extension PlatformWalletManager {
         recipientRaw43: Data,
         amount: UInt64,
         memo: String? = nil,
+        maxFeeCredits: UInt64? = nil,
         addressSigner: KeychainSigner
     ) async throws {
         guard isConfigured, handle != NULL_HANDLE else {
@@ -1812,10 +1831,17 @@ extension PlatformWalletManager {
                         // pass the text as a C string — Rust validates the
                         // 32-byte limit and does the 36-byte encoding.
                         let send: (UnsafePointer<CChar>?) throws -> Void = { memoCStr in
-                            try calls.shieldToRecipient(
-                                handle, widPtr, shieldedAccount, paymentAccount,
-                                recipientPtr, amount, memoCStr, signerHandle
-                            ).check()
+                            if let maxFeeCredits {
+                                try calls.shieldToRecipientWithinFeeLimit(
+                                    handle, widPtr, shieldedAccount, paymentAccount,
+                                    recipientPtr, amount, memoCStr, maxFeeCredits, signerHandle
+                                ).check()
+                            } else {
+                                try calls.shieldToRecipient(
+                                    handle, widPtr, shieldedAccount, paymentAccount,
+                                    recipientPtr, amount, memoCStr, signerHandle
+                                ).check()
+                            }
                         }
                         if let memo, !memo.isEmpty {
                             try memo.withCString { try send($0) }

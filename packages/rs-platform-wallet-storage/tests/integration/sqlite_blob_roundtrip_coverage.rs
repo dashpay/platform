@@ -55,6 +55,7 @@ fn entry(op: OutPoint, status: AssetLockStatus, proof: Option<AssetLockProof>) -
         shielded_recipient: None,
         identity_recipient: None,
         minimum_recipient_credits: None,
+        platform_address_recipients: None,
         amount_duffs: 1000,
         status,
         proof,

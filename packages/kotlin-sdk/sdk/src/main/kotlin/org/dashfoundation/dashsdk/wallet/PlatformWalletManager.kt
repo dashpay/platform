@@ -794,7 +794,9 @@ class PlatformWalletManager(
      * is recorded about a held key. This manager's own signer ([signerHandle]) never holds
      * [keys], so they cannot change what a concurrent wallet operation signs with. Pass the
      * handle [block] gets wherever the operation takes a signer handle, for example
-     * `identityUpdates.update(walletHandle, identityId, addKeys, disableKeyIds, signerHandle)`.
+     * `identityUpdates.update(walletHandle, identityId, addKeys, disableKeyIds, signerHandle,
+     * externalKeyIds)`, naming in `externalKeyIds` the ids of the added keys the wallet does not
+     * derive.
      * When [block] returns or throws, the held keys are zeroed and the signer is freed, so
      * [block] must not start a signing operation that outlives it.
      *
@@ -1168,6 +1170,13 @@ class PlatformWalletManager(
      */
     val identityUpdates: org.dashfoundation.dashsdk.identity.IdentityUpdates =
         org.dashfoundation.dashsdk.identity.IdentityUpdates(teardownGate) { signerHandle }
+
+    /**
+     * Review, sign and submit a state transition an app built (App Connect
+     * `dashpay://sign`), signed by this manager's signer. ← `AppTransition.swift`.
+     */
+    val appTransitions: org.dashfoundation.dashsdk.identity.AppTransitions =
+        org.dashfoundation.dashsdk.identity.AppTransitions(teardownGate) { signerHandle }
 
     /**
      * Document purchase + set-price bridge — the document state-transition
@@ -2988,7 +2997,8 @@ class PlatformWalletManager(
      * at validation) from the wallet's bound Orchard pool
      * ([account]) to fund
      * a new identity at [identityIndex]. [keys] are the rich registration rows
-     * (the new identity's own keys from `IdentityRegistration.newIdentityKeys`,
+     * (from `IdentityRegistration.provisionNewIdentity`, at the slot it picked,
+     * or the new identity's own keys from `IdentityRegistration.newIdentityKeys`,
      * then any rows `RegistrationKeys.buildRegistrationRows` adds), encoded to the same
      * blob every registration path uses; each row's private half must already
      * be persisted. [fallbackAddress] is the REQUIRED PlatformAddress, as its
@@ -3208,11 +3218,14 @@ class PlatformWalletManager(
 
     /**
      * Resolve [username] for the user to confirm a shielded tip from
-     * [walletId]: whom it pays now (the identity the DPNS name resolves to
-     * and the shielded address its DashPay profile publishes, both fetched
-     * with proof), how that compares with the recipient this wallet last
-     * confirmed for the name, and whether an earlier shielded payment to
-     * that recipient is still unresolved. Port of Swift's
+     * [walletId], paid from [source]: whom it pays now (the identity the DPNS
+     * name resolves to and the shielded address its DashPay profile
+     * publishes, both fetched with proof), how that compares with the
+     * recipient [source] last confirmed for the name or may have paid
+     * ([ShieldedTipRecipientChange.MaybePaid]), and whether an earlier
+     * shielded payment to that recipient is still unresolved. Pass the
+     * [source] the send will pay from: the review only reads what is on file
+     * for it. Port of Swift's
      * `PlatformWalletManager.reviewShieldedTip`. Changes nothing and moves
      * no funds. Accepts `alice` and `alice.dash`.
      *
@@ -3230,22 +3243,28 @@ class PlatformWalletManager(
      *
      * Throws [DashSdkError.PlatformWallet.ShieldedRecoveryCorrupted] or
      * [DashSdkError.PlatformWallet.ShieldedRecoveryKeysRequired] when the
-     * wallet cannot tell whom a saved shielded spend pays, and
-     * [DashSdkError.PlatformWallet.WalletOperation] for every other failure
-     * (a name that does not exist, a profile that publishes no valid
-     * shielded address, an unbound wallet), with the wallet's reason in the
-     * message.
+     * wallet cannot tell whom a saved shielded spend pays,
+     * [DashSdkError.PlatformWallet.ShieldedTipNameNotFound] for a name that
+     * does not exist, [DashSdkError.PlatformWallet.ShieldedTipNoShieldedAddress]
+     * for an identity with no profile, or whose profile publishes no valid
+     * shielded address, and [DashSdkError.PlatformWallet.WalletOperation] for
+     * every other failure (an unbound wallet among them), with the wallet's
+     * reason in the message.
      */
     suspend fun reviewShieldedTip(
         walletId: ByteArray,
+        source: ShieldedTipSource,
         username: String,
         contactIdentityId: ByteArray? = null,
     ): ShieldedTipReview = teardownGate.op {
+        val (sourceIdentityId, sourceAccount) = source.nativeArguments()
         decodeShieldedTipReview(
             mapNativeErrors {
                 FundingNative.reviewShieldedTip(
                     managerHandle,
                     walletId,
+                    sourceIdentityId,
+                    sourceAccount,
                     username,
                     contactIdentityId,
                 )
@@ -3287,9 +3306,15 @@ class PlatformWalletManager(
      * - [DashSdkError.PlatformWallet.ShieldedTipRecipientMismatch]:
      *   [contactIdentityId] was given and the reviewed recipient is another
      *   identity. Nothing was sent.
-     * - any other error: this call sent nothing (for example
-     *   [DashSdkError.PlatformWallet.WalletOperation] for a recipient that
-     *   changed since the review).
+     * - [DashSdkError.PlatformWallet.ShieldedTipNameNotFound] /
+     *   [DashSdkError.PlatformWallet.ShieldedTipNoShieldedAddress]: the name
+     *   does not exist, or no valid shielded address is published for it, as
+     *   for the review. Nothing was sent.
+     * - [DashSdkError.PlatformWallet.ShieldedTipRecipientChanged]: the name
+     *   now resolves to another recipient than the reviewed one: another
+     *   identity, another shielded address, or both. Nothing was sent;
+     *   review and confirm again.
+     * - any other error: this call sent nothing.
      *
      * A caller cancelled while the native call runs still gets its outcome
      * when the call completes ([opReturningCompletedResult]): native code
@@ -3313,35 +3338,84 @@ class PlatformWalletManager(
         amount: Long,
         memo: String? = null,
         contactIdentityId: ByteArray? = null,
+    ): Unit = sendShieldedTipBody(
+        walletId, source, username, expectedRecipient, amount, memo, contactIdentityId, plan = null,
+    )
+
+    /**
+     * [sendShieldedTip] against [plan], a [ShieldedSpendKind.Transfer] plan
+     * of the paying account from [shieldedPlanSpend] whose amount and fee the
+     * user confirmed; pass the plan's [ShieldedSpendPlan.amount] as [amount].
+     * Port of Swift's `sendShieldedTip(…, plan:)`
+     * (`PlatformWalletManagerShieldedTips.swift`).
+     *
+     * Rust spends exactly the plan's notes for its fee, or throws
+     * [DashSdkError.PlatformWallet.ShieldedPlanChanged] with nothing reserved
+     * or sent when the plan no longer holds (the notes, the fee or the
+     * network's protocol version moved, or the plan is for another account,
+     * amount or kind): plan again and have the user confirm the new fee.
+     * That refusal leaves the recipient on file for the name as it was.
+     * Every other error is the one [sendShieldedTip] throws for the same
+     * call, and a caller cancelled while the native call runs still gets its
+     * outcome, as there.
+     */
+    suspend fun sendShieldedTip(
+        walletId: ByteArray,
+        source: ShieldedTipSource,
+        username: String,
+        expectedRecipient: ShieldedTipRecipient,
+        amount: Long,
+        memo: String? = null,
+        contactIdentityId: ByteArray? = null,
+        plan: ShieldedSpendPlan,
+    ): Unit = sendShieldedTipBody(
+        walletId, source, username, expectedRecipient, amount, memo, contactIdentityId, plan,
+    )
+
+    /** The send behind both [sendShieldedTip] overloads. */
+    @Suppress("LongParameterList")
+    private suspend fun sendShieldedTipBody(
+        walletId: ByteArray,
+        source: ShieldedTipSource,
+        username: String,
+        expectedRecipient: ShieldedTipRecipient,
+        amount: Long,
+        memo: String?,
+        contactIdentityId: ByteArray?,
+        plan: ShieldedSpendPlan?,
     ): Unit = teardownGate.opReturningCompletedResult {
-        // The C call takes the source as a nullable identity id beside an
-        // account number that it ignores when the id is present.
-        val sourceIdentityId: ByteArray?
-        val sourceAccount: Int
-        when (source) {
-            is ShieldedTipSource.Identity -> {
-                sourceIdentityId = source.identityId
-                sourceAccount = 0
-            }
-            is ShieldedTipSource.Account -> {
-                sourceIdentityId = null
-                sourceAccount = source.account
-            }
-        }
+        val (sourceIdentityId, sourceAccount) = source.nativeArguments()
         mapNativeErrors {
-            FundingNative.sendShieldedTip(
-                managerHandle,
-                walletId,
-                mnemonicResolver.nativeHandle,
-                sourceIdentityId,
-                sourceAccount,
-                username,
-                expectedRecipient.identityId,
-                expectedRecipient.address,
-                contactIdentityId,
-                amount,
-                memo,
-            )
+            if (plan == null) {
+                FundingNative.sendShieldedTip(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    sourceIdentityId,
+                    sourceAccount,
+                    username,
+                    expectedRecipient.identityId,
+                    expectedRecipient.address,
+                    contactIdentityId,
+                    amount,
+                    memo,
+                )
+            } else {
+                FundingNative.sendShieldedTipWithPlan(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    sourceIdentityId,
+                    sourceAccount,
+                    username,
+                    expectedRecipient.identityId,
+                    expectedRecipient.address,
+                    contactIdentityId,
+                    amount,
+                    memo,
+                    plan.nativeDigest,
+                )
+            }
         }
     }
 

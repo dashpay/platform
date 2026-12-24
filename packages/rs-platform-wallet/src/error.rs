@@ -571,7 +571,7 @@ pub enum PlatformWalletError {
     #[error("asset lock fee {fee_duffs} duffs is above the approved {max_fee_duffs} duffs")]
     AssetLockFeeAboveCeiling { fee_duffs: u64, max_fee_duffs: u64 },
 
-    /// A transfer or withdrawal from Platform addresses given a fee limit would keep
+    /// A transfer, withdrawal or shield from Platform addresses given a fee limit would keep
     /// `fee_credits` for its fee, above the `max_fee_credits` the caller agreed to. Nothing was
     /// signed or sent. A host shows `fee_credits` to the user and sends again with it as the
     /// limit once they accept it.
@@ -632,6 +632,25 @@ pub enum PlatformWalletError {
         out_point: dashcore::OutPoint,
         recorded: Identifier,
         requested: Identifier,
+    },
+
+    /// An external Platform-address funding lock (it recorded the Platform
+    /// addresses it pays) is being resumed through a flow that would pay
+    /// something else: an owned top-up, or an external funding to other
+    /// recipients. Nothing was submitted or paid and the lock stays tracked.
+    /// Resume it with the recorded recipients (see
+    /// `PlatformAddressWallet::resume_platform_address_funding_to_recorded_recipients`).
+    /// Also a refund (`PlatformAddressWallet::refund_unpayable_external_funding`) of a payment
+    /// the network can still make, or one that names other recipients than the lock recorded.
+    /// The FFI reports it with the same code as
+    /// [`Self::AssetLockRecipientMismatch`].
+    #[error(
+        "Asset lock {out_point} was built to pay recorded Platform addresses: this request names \
+         other recipients, or asks for a refund while Platform can still credit them"
+    )]
+    AssetLockPlatformAddressRecipientMismatch {
+        out_point: dashcore::OutPoint,
+        recorded: Box<crate::changeset::PlatformAddressRecipients>,
     },
 
     /// An unbound identity top-up lock records no recipient (it was rebuilt
@@ -1451,6 +1470,45 @@ pub enum PlatformWalletError {
         /// The identity the name resolves to.
         resolved: Identifier,
     },
+
+    /// A shielded tip was reviewed or sent for `username`, and no DPNS name
+    /// of that label exists. Nothing was sent. Not
+    /// [`Self::DpnsNameNotFound`], which the name-trading lookups return.
+    #[error("The username '{username}' was not found; this tip was not sent")]
+    ShieldedTipNameNotFound {
+        /// The username as the caller passed it, trimmed.
+        username: String,
+    },
+
+    /// A shielded tip was reviewed or sent for `username`, and the identity
+    /// the name resolves to has no DashPay profile, or its profile publishes
+    /// no shielded address or one that is not valid. Proven by the profile
+    /// read: a read that failed keeps its own error. Nothing was sent.
+    #[error(
+        "The username '{username}' has no DashPay profile with a valid shielded address; \
+         this tip was not sent"
+    )]
+    ShieldedTipNoShieldedAddress {
+        /// The username as the caller passed it, trimmed.
+        username: String,
+    },
+
+    /// A shielded tip was sent against a reviewed recipient, and the name now
+    /// resolves to another recipient: another identity, another shielded
+    /// address, or both. Nothing was sent. The user reviews and confirms the
+    /// payment again. When the caller names the identity it expects (a saved
+    /// contact's), a name that moved to another identity is
+    /// [`Self::ShieldedTipRecipientMismatch`] instead, so this one then means
+    /// another address of the same identity.
+    ///
+    /// Compared with the recipient the user just reviewed, so only a send
+    /// returns it. A review compares with the recipient last confirmed for
+    /// the name and reports a difference in its result
+    /// (`ShieldedTipRecipientChange::Changed`), not as an error.
+    #[error(
+        "The tip recipient changed; review and confirm the payment again. This tip was not sent"
+    )]
+    ShieldedTipRecipientChanged,
 
     /// Durable recovery data cannot safely identify or reconstruct a payment.
     #[error("shielded recovery record is damaged (account {account_index:?}): {reason}; restore a known-good backup or inspect recovery records before explicitly accepting an unknown payment outcome")]

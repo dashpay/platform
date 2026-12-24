@@ -1,7 +1,6 @@
 import path from 'path';
-import semver from 'semver';
 
-import fs from 'fs';
+import defaultCoreImage from './coreImage.js';
 import Config from '../../src/config/Config.js';
 import {
   CONSENSUS_ENGINE_TENDERDASH,
@@ -10,15 +9,10 @@ import {
   LETSENCRYPT_ACME_DIRECTORY_URL,
 } from '../../src/constants.js';
 
-const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
-
 /**
  * @returns {getBaseConfig}
  */
 export default function getBaseConfigFactory() {
-  const prereleaseTag = semver.prerelease(version) === null ? '' : `-${semver.prerelease(version)[0]}`;
-  const dockerImageVersion = `${semver.major(version)}${prereleaseTag}`;
-
   /**
    * @typedef {function} getBaseConfig
    * @returns {Config}
@@ -46,16 +40,16 @@ export default function getBaseConfigFactory() {
           ui: {
             enabled: false,
             docker: {
-              image: 'dashpay/insight:latest',
+              image: 'dashpay/insight:4.0.11',
             },
           },
           docker: {
-            image: 'dashpay/insight-api:latest',
+            image: 'dashpay/insight-api:4.0.10',
           },
           port: 3001,
         },
         docker: {
-          image: 'dashpay/dashd:24',
+          image: defaultCoreImage,
           commandArgs: [],
         },
         p2p: {
@@ -184,7 +178,7 @@ export default function getBaseConfigFactory() {
         quorumList: {
           enabled: false,
           docker: {
-            image: 'dashpay/quorum-list-server:latest',
+            image: 'dashpay/quorum-list-server:0.8.0',
           },
           api: {
             host: '127.0.0.1',
@@ -381,7 +375,7 @@ export default function getBaseConfigFactory() {
             engine: CONSENSUS_ENGINE_TENDERDASH,
             mode: 'full',
             docker: {
-              image: 'dashpay/tenderdash:2.0',
+              image: 'dashpay/tenderdash:3.0.0-dev.1',
             },
             storage: {
               sidecarPruning: false,
@@ -495,6 +489,7 @@ export default function getBaseConfigFactory() {
         enable: true,
       },
       dashmate: {
+        autoUpdate: { mode: 'off' },
         helper: {
           docker: {
             build: {

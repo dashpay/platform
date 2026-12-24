@@ -17,7 +17,7 @@ platform-consensus-cli = { path = "../rs-platform-consensus-cli" }
 platform-consensus-node = { path = "../rs-platform-consensus-node", features = ["rocksdb"] }
 platform-consensus-sim = { path = "../rs-platform-consensus-sim" }
 prost = { version = "0.14", default-features = false, features = ["std"] }
-tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", rev = "45cb8e63512de21649bba219c174416af9be39a4", features = ["grpc"] }
+tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", tag = "v3.0.0-dev.1", features = ["grpc"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
 tokio-util = "0.7"
 tracing = "0.1.41"

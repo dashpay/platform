@@ -37,8 +37,7 @@ use platform_wallet::{AssetLockManager, PlatformWalletError};
 use rs_sdk_ffi::{MnemonicResolverCoreSigner, MnemonicResolverHandle, SignerHandle, VTableSigner};
 
 use platform_wallet::wallet::identity::network::{
-    parse_invitation_link_for_claim, InvitationClaimStatus, MAX_INVITATION_DUFFS,
-    MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
+    InvitationClaimStatus, MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
 };
 
 use crate::core_wallet_types::OutPointFFI;
@@ -510,11 +509,6 @@ pub unsafe extern "C" fn platform_wallet_claim_invitation(
     let _ = now_unix;
 
     let uri = unwrap_result_or_return!(unsafe { CStr::from_ptr(uri) }.to_str()).to_string();
-    // Decode the off-chain link up front (pure, no network). Structural validity
-    // (scheme/host, size cap, WIF network+compression) is checked here; the
-    // funding tx is fetched and the credit-output binding resolved inside
-    // `claim_invitation`.
-    let invitation = unwrap_result_or_return!(parse_invitation_link_for_claim(&uri));
     let keys_map = match decode_identity_pubkeys(identity_pubkeys, identity_pubkeys_count) {
         Ok(m) => m,
         Err(e) => return e,
@@ -530,8 +524,13 @@ pub unsafe extern "C" fn platform_wallet_claim_invitation(
         // SAFETY: see the fn-level safety doc — the caller pins
         // `signer_handle` for the duration of this call.
         let identity_signer: &VTableSigner = unsafe { &*(signer_addr as *const VTableSigner) };
+        // The wallet decodes the off-chain link first (pure, no network): structural validity
+        // (scheme/host, size cap, WIF network and compression) is checked before anything is
+        // looked up, and a malformed link ends the slot's provisioning hold like any claim
+        // refused before it was sent. The funding tx is fetched and the credit-output binding
+        // resolved inside the claim.
         identity_wallet
-            .claim_invitation(invitation, identity_index, keys_map, identity_signer, None)
+            .claim_invitation_link(&uri, identity_index, keys_map, identity_signer, None)
             .await
     });
     let identity = unwrap_result_or_return!(result);
@@ -1013,6 +1012,7 @@ mod tests {
                         shielded_recipient: None,
                         identity_recipient: None,
                         minimum_recipient_credits: None,
+                        platform_address_recipients: None,
                         out_point: tracked,
                         transaction: dashcore::Transaction {
                             version: 3,
@@ -1188,23 +1188,49 @@ mod tests {
         assert_eq!(r.code, PlatformWalletFFIResultCode::ErrorNullPointer);
     }
 
-    /// A malformed `uri` (wrong scheme) fails the codec parse before any wallet
-    /// lookup, surfacing the invalid-data error rather than a network attempt.
+    /// A malformed `uri` (wrong scheme) fails the wallet's codec parse before anything is
+    /// looked up or signed, surfacing the invalid-data error rather than a network attempt.
     #[test]
     fn claim_invitation_bad_uri_is_rejected() {
-        let dummy_signer = std::ptr::dangling_mut::<SignerHandle>();
-        let dummy_pubkeys = std::ptr::dangling::<IdentityPubkeyFFI>();
+        let manager = crate::test_fixtures::mock_manager();
+        let wallet = crate::runtime::runtime()
+            .block_on(manager.create_wallet_from_seed_bytes(
+                key_wallet::Network::Testnet,
+                &[0x42; 64],
+                key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
+                Some(0),
+            ))
+            .expect("a wallet");
+        let wallet_handle = PLATFORM_WALLET_STORAGE.insert(wallet);
+        let signer = crate::test_fixtures::refusing_signer();
+        let pubkey = [0x02u8; 33];
+        let row = IdentityPubkeyFFI {
+            key_id: 0,
+            key_type: 0,
+            purpose: 0,
+            security_level: 0,
+            pubkey_bytes: pubkey.as_ptr(),
+            pubkey_len: pubkey.len(),
+            read_only: false,
+            contract_bounds_kind: 0,
+            contract_bounds_id: std::ptr::null(),
+            contract_bounds_document_type: std::ptr::null(),
+            has_total_budget: false,
+            total_budget: 0,
+            has_expires_at: false,
+            expires_at: 0,
+        };
         let bad = std::ffi::CString::new("https://not-an-invite").unwrap();
         let mut id = [0u8; 32];
         let mut handle: Handle = 0;
         let r = unsafe {
             platform_wallet_claim_invitation(
-                1,
+                wallet_handle,
                 bad.as_ptr(),
                 0,
-                dummy_pubkeys,
+                &row,
                 1,
-                dummy_signer,
+                signer,
                 0,
                 &mut id,
                 &mut handle,
@@ -1212,6 +1238,9 @@ mod tests {
         };
         // parse_invitation_uri rejects the scheme → surfaced as an error result.
         assert_ne!(r.code, PlatformWalletFFIResultCode::Success);
+        assert_eq!(handle, NULL_HANDLE);
+        unsafe { rs_sdk_ffi::dash_sdk_signer_destroy(signer) };
+        PLATFORM_WALLET_STORAGE.remove(wallet_handle);
     }
 
     /// The invitation-claim export is the fifth production caller of

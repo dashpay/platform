@@ -175,7 +175,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "app-connect-contract"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "base58",
  "platform-value",
@@ -1041,7 +1041,7 @@ dependencies = [
 
 [[package]]
 name = "check-features"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "toml 1.2.1+spec-1.1.0",
 ]
@@ -1429,7 +1429,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tinytemplate",
- "walkdir",
+ "walkdir 2.5.0",
 ]
 
 [[package]]
@@ -1651,7 +1651,7 @@ dependencies = [
 
 [[package]]
 name = "dapi-grpc"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "bytes",
  "dash-platform-macros",
@@ -1708,7 +1708,7 @@ dependencies = [
 
 [[package]]
 name = "dash-async"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "futures",
  "thiserror 2.0.21",
@@ -1719,7 +1719,7 @@ dependencies = [
 
 [[package]]
 name = "dash-context-provider"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "arc-swap",
  "dash-async",
@@ -1734,7 +1734,7 @@ dependencies = [
 
 [[package]]
 name = "dash-core-proof"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "blst",
  "hex",
@@ -1818,7 +1818,7 @@ dependencies = [
 
 [[package]]
 name = "dash-platform-balance-checker"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1833,7 +1833,7 @@ dependencies = [
 
 [[package]]
 name = "dash-platform-macros"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "heck 0.5.0",
  "quote",
@@ -1842,7 +1842,7 @@ dependencies = [
 
 [[package]]
 name = "dash-platform-queries"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "dapi-grpc",
  "dash-context-provider",
@@ -1869,7 +1869,7 @@ dependencies = [
 
 [[package]]
 name = "dash-sdk"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "arc-swap",
  "assert_matches",
@@ -1921,7 +1921,7 @@ dependencies = [
 
 [[package]]
 name = "dash-sdk-cxx"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "async-trait",
  "cxx",
@@ -2084,7 +2084,7 @@ dependencies = [
 
 [[package]]
 name = "dashpay-contract"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "platform-value",
  "platform-version",
@@ -2094,7 +2094,7 @@ dependencies = [
 
 [[package]]
 name = "data-contracts"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "app-connect-contract",
  "base58",
@@ -2164,7 +2164,7 @@ dependencies = [
 
 [[package]]
 name = "decision-proposals-contract"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "base58",
  "platform-value",
@@ -2325,7 +2325,7 @@ dependencies = [
 
 [[package]]
 name = "document-history-contract"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "platform-value",
  "platform-version",
@@ -2347,7 +2347,7 @@ checksum = "1435fa1053d8b2fbbe9be7e97eca7f33d37b28409959813daefc1446a14247f1"
 
 [[package]]
 name = "dpns-contract"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "platform-value",
  "platform-version",
@@ -2357,7 +2357,7 @@ dependencies = [
 
 [[package]]
 name = "dpp"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "anyhow",
  "assert_matches",
@@ -2435,7 +2435,7 @@ dependencies = [
 
 [[package]]
 name = "dpp-default-features-tests"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "dpp",
  "strum",
@@ -2443,7 +2443,7 @@ dependencies = [
 
 [[package]]
 name = "dpp-json-convertible-derive"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2452,7 +2452,7 @@ dependencies = [
 
 [[package]]
 name = "drive"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "arc-swap",
  "assert_matches",
@@ -2495,7 +2495,7 @@ dependencies = [
 
 [[package]]
 name = "drive-abci"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "arc-swap",
  "assert_matches",
@@ -2567,7 +2567,7 @@ dependencies = [
 
 [[package]]
 name = "drive-proof-verifier"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "dapi-grpc",
  "dash-context-provider",
@@ -4376,7 +4376,7 @@ dependencies = [
  "jni-sys 0.3.1",
  "log",
  "thiserror 1.0.69",
- "walkdir",
+ "walkdir 2.5.0",
  "windows-sys 0.45.0",
 ]
 
@@ -4393,7 +4393,7 @@ dependencies = [
  "log",
  "simd_cesu8",
  "thiserror 2.0.21",
- "walkdir",
+ "walkdir 2.5.0",
  "windows-link 0.2.1",
 ]
 
@@ -4471,7 +4471,7 @@ dependencies = [
 
 [[package]]
 name = "json-schema-compatibility-validator"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "assert_matches",
  "json-patch",
@@ -4564,7 +4564,7 @@ dependencies = [
 
 [[package]]
 name = "key-exchange-contract"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "base58",
  "platform-value",
@@ -4621,7 +4621,7 @@ dependencies = [
 
 [[package]]
 name = "keyword-search-contract"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "base58",
  "platform-value",
@@ -4847,7 +4847,7 @@ dependencies = [
 
 [[package]]
 name = "masternode-reward-shares-contract"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "platform-value",
  "platform-version",
@@ -4995,7 +4995,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3aa3aa12b448ac225b3102217d1ac5cc717908f02722926524b0599c933c7a0"
 dependencies = [
  "cc",
- "walkdir",
+ "walkdir 2.5.0",
 ]
 
 [[package]]
@@ -5093,7 +5093,7 @@ dependencies = [
 
 [[package]]
 name = "moderation-charters-contract"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "base58",
  "platform-value",
@@ -5673,7 +5673,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "platform-consensus"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "blst",
  "dashcore-crypto",
@@ -5686,7 +5686,7 @@ dependencies = [
 
 [[package]]
 name = "platform-consensus-cli"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -5708,7 +5708,7 @@ dependencies = [
 
 [[package]]
 name = "platform-consensus-drive"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -5737,7 +5737,7 @@ dependencies = [
 
 [[package]]
 name = "platform-consensus-move"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "crc32c",
  "flate2",
@@ -5758,7 +5758,7 @@ dependencies = [
 
 [[package]]
 name = "platform-consensus-node"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "base64 0.22.1",
  "crc32fast",
@@ -5770,6 +5770,7 @@ dependencies = [
  "prost-types",
  "rand 0.8.8",
  "rocksdb",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -5780,7 +5781,7 @@ dependencies = [
 
 [[package]]
 name = "platform-consensus-p2p"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -5803,7 +5804,7 @@ dependencies = [
 
 [[package]]
 name = "platform-consensus-rpc"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -5828,7 +5829,7 @@ dependencies = [
 
 [[package]]
 name = "platform-consensus-safety"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "base64 0.22.1",
  "hex",
@@ -5844,7 +5845,7 @@ dependencies = [
 
 [[package]]
 name = "platform-consensus-sim"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -5872,7 +5873,7 @@ dependencies = [
 
 [[package]]
 name = "platform-encryption"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "aes 0.8.4",
  "cbc",
@@ -5886,7 +5887,7 @@ dependencies = [
 
 [[package]]
 name = "platform-serialization"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "grovedb-bincode",
  "platform-version",
@@ -5894,7 +5895,7 @@ dependencies = [
 
 [[package]]
 name = "platform-serialization-derive"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5904,7 +5905,7 @@ dependencies = [
 
 [[package]]
 name = "platform-value"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "base64 0.22.1",
  "bs58",
@@ -5923,7 +5924,7 @@ dependencies = [
 
 [[package]]
 name = "platform-value-convertible"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "quote",
  "syn 2.0.119",
@@ -5931,7 +5932,7 @@ dependencies = [
 
 [[package]]
 name = "platform-version"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "grovedb-bincode",
  "grovedb-version",
@@ -5941,7 +5942,7 @@ dependencies = [
 
 [[package]]
 name = "platform-versioning"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5950,7 +5951,7 @@ dependencies = [
 
 [[package]]
 name = "platform-wallet"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -5998,7 +5999,7 @@ dependencies = [
 
 [[package]]
 name = "platform-wallet-admission-tests"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "dpp",
  "drive-abci",
@@ -6010,7 +6011,7 @@ dependencies = [
 
 [[package]]
 name = "platform-wallet-ffi"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6042,7 +6043,7 @@ dependencies = [
 
 [[package]]
 name = "platform-wallet-storage"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "apple-native-keyring-store",
  "argon2",
@@ -6767,7 +6768,7 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "url",
- "walkdir",
+ "walkdir 2.5.0",
 ]
 
 [[package]]
@@ -7014,7 +7015,7 @@ dependencies = [
 
 [[package]]
 name = "rs-dapi"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -7071,7 +7072,7 @@ dependencies = [
 
 [[package]]
 name = "rs-dapi-client"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "backon",
  "chrono",
@@ -7102,7 +7103,7 @@ dependencies = [
 
 [[package]]
 name = "rs-dash-event-bus"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "metrics",
  "tokio",
@@ -7136,7 +7137,7 @@ dependencies = [
 
 [[package]]
 name = "rs-sdk-ffi"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "async-trait",
  "bs58",
@@ -7174,7 +7175,7 @@ dependencies = [
 
 [[package]]
 name = "rs-sdk-trusted-context-provider"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "arc-swap",
  "dapi-grpc",
@@ -7209,7 +7210,7 @@ dependencies = [
 
 [[package]]
 name = "rs-unified-sdk-ffi"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "platform-wallet-ffi",
  "rs-sdk-ffi",
@@ -7217,7 +7218,7 @@ dependencies = [
 
 [[package]]
 name = "rs-unified-sdk-jni"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "android_logger",
  "dashcore",
@@ -7569,7 +7570,7 @@ checksum = "490dcfcbfef26be6800d11870ff2df8774fa6e86d047e3e8c8a76b25655e41ca"
 
 [[package]]
 name = "sdk-address-scan-tests"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "dash-sdk",
  "drive",
@@ -8008,7 +8009,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "simple-signer"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -8162,7 +8163,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "strategy-tests"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "dpp",
  "drive",
@@ -8323,8 +8324,8 @@ dependencies = [
 
 [[package]]
 name = "tenderdash-abci"
-version = "2.0.0"
-source = "git+https://github.com/dashpay/rs-tenderdash-abci?rev=45cb8e63512de21649bba219c174416af9be39a4#45cb8e63512de21649bba219c174416af9be39a4"
+version = "3.0.0-dev.1"
+source = "git+https://github.com/dashpay/rs-tenderdash-abci?tag=v3.0.0-dev.1#314fd64f594d54e84c7908696acea301c313d252"
 dependencies = [
  "bytes",
  "futures",
@@ -8344,8 +8345,8 @@ dependencies = [
 
 [[package]]
 name = "tenderdash-proto"
-version = "2.0.0"
-source = "git+https://github.com/dashpay/rs-tenderdash-abci?rev=45cb8e63512de21649bba219c174416af9be39a4#45cb8e63512de21649bba219c174416af9be39a4"
+version = "3.0.0-dev.1"
+source = "git+https://github.com/dashpay/rs-tenderdash-abci?tag=v3.0.0-dev.1#314fd64f594d54e84c7908696acea301c313d252"
 dependencies = [
  "bytes",
  "chrono",
@@ -8364,8 +8365,8 @@ dependencies = [
 
 [[package]]
 name = "tenderdash-proto-compiler"
-version = "2.0.0"
-source = "git+https://github.com/dashpay/rs-tenderdash-abci?rev=45cb8e63512de21649bba219c174416af9be39a4#45cb8e63512de21649bba219c174416af9be39a4"
+version = "3.0.0-dev.1"
+source = "git+https://github.com/dashpay/rs-tenderdash-abci?tag=v3.0.0-dev.1#314fd64f594d54e84c7908696acea301c313d252"
 dependencies = [
  "fs_extra",
  "prost-build",
@@ -8373,7 +8374,7 @@ dependencies = [
  "tempfile",
  "tonic-prost-build",
  "ureq",
- "walkdir",
+ "walkdir 3.1.1",
  "zip",
 ]
 
@@ -8541,7 +8542,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "token-history-contract"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "platform-value",
  "platform-version",
@@ -8551,7 +8552,7 @@ dependencies = [
 
 [[package]]
 name = "token-market-contract"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "base58",
  "platform-value",
@@ -9366,8 +9367,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "walkdir"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d99cfc326f8bdfc7d9b8db9c2f02873a493eb56853f75a568893b4a9eaa843c2"
+dependencies = [
+ "cc",
+ "libc",
+ "same-file",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "wallet-utils-contract"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "platform-value",
  "platform-version",
@@ -9501,7 +9514,7 @@ checksum = "a8145dd1593bf0fb137dbfa85b8be79ec560a447298955877804640e40c2d6ea"
 
 [[package]]
 name = "wasm-dpp"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -9525,7 +9538,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-dpp2"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -9546,7 +9559,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-drive-verify"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "base64 0.22.1",
  "bs58",
@@ -9579,7 +9592,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-sdk"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -10057,7 +10070,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "withdrawals-contract"
-version = "5.1.1"
+version = "5.2.0-dev.1"
 dependencies = [
  "num_enum",
  "platform-value",

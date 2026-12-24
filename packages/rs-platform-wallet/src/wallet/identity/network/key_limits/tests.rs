@@ -460,7 +460,7 @@ async fn should_refuse_a_signature_that_returns_after_the_wallet_was_removed() {
 
 #[tokio::test]
 async fn should_sign_an_update_with_the_next_key_unless_it_was_reviewed() {
-    use super::super::signing_key::tests::{
+    use crate::test_support::signing::{
         assert_sent_once_with_the_next_key, sdk_answering_the_identity_nonce,
         wallet_with_signing_keys_on, MismatchedStoredKeys,
     };
@@ -522,7 +522,7 @@ async fn should_sign_an_update_with_the_next_key_unless_it_was_reviewed() {
 
 #[tokio::test]
 async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
-    use super::super::signing_key::tests::{
+    use crate::test_support::signing::{
         sdk_answering_the_identity_nonce, wallet_and_signer_disabling_key_2,
     };
 

@@ -5,7 +5,7 @@ use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::Wallet;
 
 use crate::changeset::PlatformWalletChangeSet;
-use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
+use crate::wallet::asset_lock::tracked::TrackedAssetLock;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 
 /// Errors returned by [`PlatformWalletInfo::apply_changeset`] and the
@@ -244,16 +244,18 @@ impl PlatformWalletInfo {
                         existing.shielded_recipient,
                         existing.identity_recipient,
                         existing.minimum_recipient_credits,
+                        existing.platform_address_recipients.as_ref(),
                     ) {
                         continue;
                     }
-                    if existing.status == AssetLockStatus::DrainCompleted
+                    if existing.status.is_completion_receipt()
                         || (existing.status.is_consumed() && !entry.status.is_consumed())
                     {
                         existing.operation_id = entry.operation_id;
                         existing.shielded_recipient = entry.shielded_recipient;
                         existing.identity_recipient = entry.identity_recipient;
                         existing.minimum_recipient_credits = entry.minimum_recipient_credits;
+                        existing.platform_address_recipients = entry.platform_address_recipients;
                         continue;
                     }
                 }
@@ -272,6 +274,7 @@ impl PlatformWalletInfo {
                         shielded_recipient: entry.shielded_recipient,
                         identity_recipient: entry.identity_recipient,
                         minimum_recipient_credits: entry.minimum_recipient_credits,
+                        platform_address_recipients: entry.platform_address_recipients,
                     },
                 );
             }

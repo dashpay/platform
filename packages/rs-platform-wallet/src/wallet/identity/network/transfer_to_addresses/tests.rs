@@ -1,10 +1,10 @@
-use super::super::signing_key::tests::{
-    wallet_with_signing_keys_on, wallet_with_transfer_keys, MismatchedStoredKeys,
-};
 use super::transfer_to_addresses_failure;
 use crate::error::PlatformWalletError;
 use crate::test_support::cold_mock_sdk_on_network_at;
 use crate::test_support::prelude::*;
+use crate::test_support::signing::{
+    wallet_with_signing_keys_on, wallet_with_transfer_keys, MismatchedStoredKeys,
+};
 use crate::wallet::platform_addresses::p2pqkh::p2pqkh_addresses_since;
 use crate::PaymentDelivery;
 use dash_sdk::error::StateTransitionBroadcastError;

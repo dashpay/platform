@@ -26,6 +26,8 @@ use drive::state_transition_action::batch::batched_transition::document_transiti
 use drive::grovedb::Transaction;
 use drive::util::test_helpers::setup_contract;
 
+mod signing_key;
+
 fn payment_setup(platform_version: &'static PlatformVersion) -> Sponsorship {
     policy_setup(
         platform_version,
@@ -510,6 +512,7 @@ fn validation_operations(
         contract_gas_fees_paid_by: GasFeesPaidBy::DocumentOwner,
         declared_action_fee: None,
         shielded_token_payment: None,
+        external_token_payment: None,
     }
     .into();
     let state = setup.platform.state.load();

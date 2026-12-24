@@ -4,7 +4,13 @@
 #[cfg(test)]
 pub(crate) mod fixtures;
 #[cfg(test)]
+pub(crate) mod outbox;
+#[cfg(test)]
 pub(crate) mod prelude;
+#[cfg(test)]
+pub(crate) mod scenario;
+#[cfg(test)]
+pub(crate) mod signing;
 
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -931,6 +937,8 @@ where
     target
 }
 
+#[cfg(test)]
+mod outbox_doubles_guard;
 pub mod persistence_conformance;
 #[cfg(test)]
 mod persister_doubles_guard;
@@ -1322,6 +1330,16 @@ pub(crate) fn sync_test_platform_wallet() -> Arc<crate::wallet::platform_wallet:
         .expect("test wallet");
     std::mem::forget(manager);
     wallet
+}
+
+/// Encrypt a contact's 69-byte DIP-15 compact receiving xpub under
+/// `shared_key` into the 96-byte `encryptedPublicKey` wire form of a contact
+/// request (fixed IV), so tests in crates without a `platform-encryption`
+/// dependency can drive
+/// [`DashPayView::register_external_contact_account`](crate::wallet::identity::DashPayView::register_external_contact_account)
+/// offline. Test scaffolding only: the fixed IV is not fit for real use.
+pub fn encrypt_contact_xpub_for_test(shared_key: &[u8; 32], compact_xpub: &[u8]) -> Vec<u8> {
+    platform_encryption::encrypt_extended_public_key(shared_key, &[0x11u8; 16], compact_xpub)
 }
 
 #[cfg(test)]

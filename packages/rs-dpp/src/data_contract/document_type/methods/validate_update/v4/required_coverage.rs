@@ -1,4 +1,4 @@
-//! What an update may require of the documents of a type with `permissions`.
+//! What an update may require of stored documents and of writers with `permissions`.
 //!
 //! A type's rules are fixed when it is created, so what an update adds as required has to be
 //! covered by a rule the type already has. Without one, a write leaving the property out breaks
@@ -43,9 +43,9 @@
 //! * any other member added to an object a document holds moves no other member, only whether the object
 //!   counts as present, which `{}` does not. So what moves is a test of presence in the object.
 //!
-//! A rule that could permit nothing before the update is not judged, since the update takes
-//! nothing from its holders, and neither is an action no rule grants: a locked type
-//! (`permissions: {}`), or a type no rule replaces.
+//! Permission coverage skips a rule that could permit nothing before the update and any
+//! action no rule grants. The checks for moderator field changes and immutable properties
+//! still apply to every type, including a locked type (`permissions: {}`).
 //!
 //! Who holds a rule is not judged.
 
@@ -67,12 +67,17 @@ use indexmap::IndexMap;
 use std::collections::BTreeSet;
 
 impl DocumentTypeRef<'_> {
-    /// Refuses an update that requires of a write what the type's rules do not cover, as the
-    /// module documentation describes. The rules are the new type's, which are this type's.
+    /// Check stored documents on every type, then the permissions of types that declare them.
     pub(super) fn validate_added_requirements_covered(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
+        if let Some(reason) = self.blocked_required_property(new_document_type) {
+            return SimpleConsensusValidationResult::new_with_error(
+                DataContractInvalidRequiredFieldsUpdateError::new(self.name().clone(), reason)
+                    .into(),
+            );
+        }
         let Some(permissions) = new_document_type.permissions() else {
             return SimpleConsensusValidationResult::new();
         };

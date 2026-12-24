@@ -37,8 +37,8 @@ export default function getServiceListFactory(generateEnvs, getConfigProfiles) {
    *  profiles the config does not enable
    * @return {Object[]}
    */
-  function getServiceList(config, { allProfiles = false } = {}) {
-    const envs = generateEnvs(config);
+  function getServiceList(config, { allProfiles = false, pins } = {}) {
+    const envs = generateEnvs(config, pins);
 
     const composeFiles = envs.COMPOSE_FILE.split(':').map((filenameOrPath) => {
       if (filenameOrPath.startsWith('docker-compose')) {
@@ -61,7 +61,7 @@ export default function getServiceListFactory(generateEnvs, getConfigProfiles) {
       .map((composeFileServiceEntry) => {
         const [serviceName,
           {
-            image: serviceImage, labels, profiles: serviceProfiles, build: serviceBuild,
+            image: serviceImage, labels, profiles: serviceProfiles, build: serviceBuild, platform,
           }] = composeFileServiceEntry;
 
         const title = labels?.['org.dashmate.service.title'];
@@ -85,7 +85,8 @@ export default function getServiceListFactory(generateEnvs, getConfigProfiles) {
           name: serviceName,
           title,
           // Status reports the helper release even when Compose runs a local build.
-          image: serviceName === 'dashmate_helper' ? DASHMATE_HELPER_DOCKER_IMAGE : composeImage,
+          image: pins?.[serviceName]?.displayRef ?? (serviceName === 'dashmate_helper' ? DASHMATE_HELPER_DOCKER_IMAGE : composeImage),
+          ...(platform && { platform }),
           isBuiltLocally,
           localBuildImage: isBuiltLocally ? composeImage : undefined,
           profiles: resolvedProfiles,

@@ -130,9 +130,12 @@ export interface ShieldedIdentityKey {
 export interface ShieldedIdentityCreateFromPoolArgs {
   walletId: WalletId;
   account: number;
-  /** The wallet's identity index the new identity takes. */
+  /** The wallet's identity index the new identity takes: the `identityIndex` of `provisionNewIdentity`. */
   identityIndex: number;
-  /** The new identity's keys, whose private halves the SDK has already stored. */
+  /**
+   * The new identity's keys, whose private halves the SDK has already stored:
+   * the `keys` of `provisionNewIdentity`, each written in this form.
+   */
   keys: ShieldedIdentityKey[];
   /** The note value spent, in credits: one of the active protocol version's exit denominations. */
   denomination: Credits;
@@ -579,7 +582,7 @@ export function shieldedIdentityTopUpFromPool(
 /**
  * Creates an identity funded by one shielded note of `denomination`
  * (type 20) and returns its id. The keys' private halves must already be
- * stored by the SDK (the identity area's key preparation does that); the
+ * stored by the SDK (`provisionNewIdentity` does that); the
  * identity's new keys sign. Reads the stored mnemonic. Takes tens of seconds
  * for the proof.
  * iOS: `shieldedIdentityCreateFromPool(walletId:resolver:account:identityIndex:identityPubkeys:denomination:sendToAddressOnCreationFailure:identitySigner:)`.

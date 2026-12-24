@@ -192,6 +192,7 @@ async fn track_lock_of(
         out_point,
         TrackedAssetLock {
             identity_recipient: None,
+            platform_address_recipients: None,
             operation_id: None,
             shielded_recipient: None,
             minimum_recipient_credits: None,
@@ -283,6 +284,65 @@ fn assert_names_no_lock(error: &PlatformWalletError) {
     assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
     assert_eq!(error.held_asset_lock(), None);
     assert!(!error.is_retryable(), "{error:?}");
+}
+
+/// A registration at a slot the wallet's provisioning holds ends the hold when it is refused
+/// with nothing sent, so the slot is provisioned again, and keeps it when it holds the funded
+/// lock.
+#[tokio::test]
+async fn should_end_a_provisioned_slots_hold_only_when_the_registration_sent_nothing() {
+    let (_manager, wallet, signer) = wallet().await;
+    let identity = wallet.identity();
+
+    assert_eq!(
+        identity.reserve_next_identity_slot().await.unwrap().keep(),
+        0
+    );
+    let error = identity
+        .register_identity_with_funding(
+            resume(OutPoint::null()),
+            0,
+            classical_keys_at(&wallet, 0),
+            &KeylessSigner,
+            &signer,
+            test_wallet_seed(),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::AssetLockNotTracked(_));
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(identity.held_identity_slots().is_empty());
+
+    assert_eq!(
+        identity.reserve_next_identity_slot().await.unwrap().keep(),
+        0
+    );
+    let out_point = track_chain_locked_lock(
+        &wallet,
+        &signer,
+        AssetLockFundingType::IdentityRegistration,
+        0,
+    )
+    .await;
+    let error = identity
+        .register_identity_with_funding(
+            resume(out_point),
+            0,
+            classical_keys_at(&wallet, 0),
+            &KeylessSigner,
+            &signer,
+            test_wallet_seed(),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_holds(&error, out_point);
+    assert_eq!(identity.held_identity_slots(), vec![0]);
+    assert_eq!(
+        identity.reserve_next_identity_slot().await.unwrap().keep(),
+        1
+    );
 }
 
 #[tokio::test]

@@ -19,6 +19,17 @@
 //! The first two return [`NewIdentityKeysFFI`], released with
 //! [`platform_wallet_new_identity_keys_free`], which wipes the private keys.
 //!
+//! A host that registers the keys the wallet decides at a slot the wallet picks provisions the
+//! new identity instead, in one call: [`platform_wallet_provision_new_identity`] (iOS, persister)
+//! and [`platform_wallet_provision_new_identity_with_private_keys`] (Android, private keys in the
+//! rows) pick the next free identity slot and hold it
+//! ([`IdentityWallet::provision_new_identity_keys`]), derive the keys there with the classical
+//! DashPay pair where it is asked for and the network takes it, and return the slot with the rows
+//! in a [`ProvisionedIdentityFFI`], released with [`platform_wallet_provisioned_identity_free`].
+//! A host that provisioned a slot and then registers nothing there gives it back with
+//! [`platform_wallet_release_provisioned_identity_slot`]. The exports above stay for a host that
+//! registers a key set of its own at a slot it chooses.
+//!
 //! Where the network has the key exchange contract, a new identity's keys include the two it
 //! holds for key exchanges, bound to the `keyExchange` type (each row carries its bounds). An
 //! identity created before adds them by one identity update:
@@ -29,6 +40,7 @@
 //!
 //! [`IdentityWallet::new_identity_keys_now`]: platform_wallet::wallet::IdentityWallet::new_identity_keys_now
 //! [`IdentityWallet::persist_new_identity_keys`]: platform_wallet::wallet::IdentityWallet::persist_new_identity_keys
+//! [`IdentityWallet::provision_new_identity_keys`]: platform_wallet::wallet::IdentityWallet::provision_new_identity_keys
 
 use std::cell::Cell;
 use std::ffi::{c_void, CString};
@@ -41,7 +53,8 @@ use dpp::identity::IdentityPublicKey;
 use key_wallet::bip32::DerivationPath;
 use platform_wallet::wallet::IdentityWallet;
 use platform_wallet::{
-    NewIdentityKey, NewIdentityKeys, PersistedNewIdentityKey, PlatformWalletError,
+    new_identity_takes_classical_dashpay_keys, NewIdentityKey, NewIdentityKeys,
+    PersistedNewIdentityKey, PlatformWalletError, ProvisionedIdentity, ProvisionedIdentityKeys,
 };
 use rs_sdk_ffi::MnemonicResolverHandle;
 use zeroize::Zeroize;
@@ -364,6 +377,92 @@ unsafe fn new_identity_keys_of_wallet(
     Ok((wallet_id, identity_wallet, keys))
 }
 
+/// The host's persister behind an [`IdentityKeyPersisterHandle`], as the wallet's store for a new
+/// identity's keys: each key is handed to the callback as a [`PersistKeyArgs`] for the identity at
+/// `identity_index` of the wallet `wallet_id`, and a failure of the callback is kept, to be
+/// reported instead of the refusal the wallet sees ([`Self::result_of`]).
+struct HostKeyPersister<'a> {
+    persister: &'a IdentityKeyPersisterHandle,
+    wallet_id: &'a [u8; 32],
+    identity_index: u32,
+    failure: Cell<Option<PlatformWalletFFIResult>>,
+}
+
+impl<'a> HostKeyPersister<'a> {
+    /// # Safety
+    /// `persister_handle` must come from [`crate::dash_sdk_identity_key_persister_create`] and
+    /// stay valid while the result lives.
+    unsafe fn new(
+        persister_handle: *mut IdentityKeyPersisterHandle,
+        wallet_id: &'a [u8; 32],
+        identity_index: u32,
+    ) -> Self {
+        Self {
+            persister: &*persister_handle,
+            wallet_id,
+            identity_index,
+            failure: Cell::new(None),
+        }
+    }
+
+    /// Hands `key` to the callback; its private key lives until the callback returns.
+    fn persist(&self, key: &NewIdentityKey) -> Result<(), PlatformWalletError> {
+        let identity_index = self.identity_index;
+        // The wallet ends the loop on the refusal; the result reported is the FFI's own.
+        let refuse = |result: PlatformWalletFFIResult| {
+            self.failure.set(Some(result));
+            PlatformWalletError::Persistence("the new identity's key was not stored".to_string())
+        };
+        let public_key_hash = public_key_hash_of(&key.key).map_err(refuse)?;
+        let derivation_path = CString::new(key.derivation_path.to_string())
+            .map_err(|e| refuse(PlatformWalletFFIResult::from(e)))?;
+        let public_key = key.key.data().as_slice();
+        let args = PersistKeyArgs {
+            wallet_id_bytes: self.wallet_id.as_ptr(),
+            identity_index,
+            key_id: key.key.id(),
+            key_index: key.key.id(),
+            derivation_path_cstr: derivation_path.as_ptr(),
+            public_key_bytes: public_key.as_ptr(),
+            public_key_len: public_key.len(),
+            public_key_hash_bytes: public_key_hash.as_ptr(),
+            private_key_bytes: key.private_key.as_ptr(),
+            key_type: key.key.key_type() as u8,
+            purpose: key.key.purpose() as u8,
+            security_level: key.key.security_level() as u8,
+            private_key_len: key.private_key.len(),
+        };
+        // SAFETY: the creator keeps the persister valid while `self` lives, and every pointer
+        // in `args` lives until the callback returns, which may not keep them.
+        let persisted = unsafe {
+            ((*self.persister.vtable).persist_key)(self.persister.ctx as *const c_void, &args)
+        };
+        if persisted == PERSIST_KEY_SUCCESS {
+            Ok(())
+        } else {
+            Err(refuse(PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorWalletOperation,
+                format!(
+                    "persister callback failed at (identity={identity_index}, key={})",
+                    key.key.id()
+                ),
+            )))
+        }
+    }
+
+    /// `persisted`, with the callback's own failure reported in place of the wallet's refusal.
+    fn result_of<T>(
+        &self,
+        persisted: Result<T, PlatformWalletError>,
+    ) -> Result<T, PlatformWalletFFIResult> {
+        persisted.map_err(|error| {
+            self.failure
+                .take()
+                .unwrap_or_else(|| PlatformWalletFFIResult::from(error))
+        })
+    }
+}
+
 /// Hands each of `keys`, in order, to the host's persister behind `persister_handle`
 /// ([`PersistKeyArgs`], `private_key_len` bytes of private key), while the wallet is the one the
 /// manager holds (`IdentityWallet::persist_new_identity_keys`), and returns them without their
@@ -380,59 +479,12 @@ unsafe fn persist_with_host(
     identity_index: u32,
     keys: Vec<NewIdentityKey>,
 ) -> Result<Vec<PersistedNewIdentityKey>, PlatformWalletFFIResult> {
-    let persister = &*persister_handle;
-    let persister_vtable = &*persister.vtable;
-    // The persister's own failure, which the wallet only sees as a refusal of the key.
-    let persister_failure: Cell<Option<PlatformWalletFFIResult>> = Cell::new(None);
-    let persist = |key: &NewIdentityKey| -> Result<(), PlatformWalletError> {
-        // The wallet ends the loop on the refusal; the result reported is the FFI's own.
-        let refuse = |result: PlatformWalletFFIResult| {
-            persister_failure.set(Some(result));
-            PlatformWalletError::Persistence("the new identity's key was not stored".to_string())
-        };
-        let public_key_hash = public_key_hash_of(&key.key).map_err(refuse)?;
-        let derivation_path = CString::new(key.derivation_path.to_string())
-            .map_err(|e| refuse(PlatformWalletFFIResult::from(e)))?;
-        let public_key = key.key.data().as_slice();
-        let args = PersistKeyArgs {
-            wallet_id_bytes: wallet_id.as_ptr(),
-            identity_index,
-            key_id: key.key.id(),
-            key_index: key.key.id(),
-            derivation_path_cstr: derivation_path.as_ptr(),
-            public_key_bytes: public_key.as_ptr(),
-            public_key_len: public_key.len(),
-            public_key_hash_bytes: public_key_hash.as_ptr(),
-            private_key_bytes: key.private_key.as_ptr(),
-            key_type: key.key.key_type() as u8,
-            purpose: key.key.purpose() as u8,
-            security_level: key.key.security_level() as u8,
-            private_key_len: key.private_key.len(),
-        };
-        // SAFETY: the caller keeps the persister valid for the call, and every pointer in
-        // `args` lives until the callback returns, which may not keep them.
-        let persisted =
-            unsafe { (persister_vtable.persist_key)(persister.ctx as *const c_void, &args) };
-        if persisted == PERSIST_KEY_SUCCESS {
-            Ok(())
-        } else {
-            Err(refuse(PlatformWalletFFIResult::err(
-                PlatformWalletFFIResultCode::ErrorWalletOperation,
-                format!(
-                    "persister callback failed at (identity={identity_index}, key={})",
-                    key.key.id()
-                ),
-            )))
-        }
-    };
+    let host = HostKeyPersister::new(persister_handle, wallet_id, identity_index);
     // Polled on this thread, so the persister runs on the caller's thread, as the hosts expect.
-    runtime()
-        .block_on(identity_wallet.persist_new_identity_keys(keys, persist))
-        .map_err(|error| {
-            persister_failure
-                .take()
-                .unwrap_or_else(|| PlatformWalletFFIResult::from(error))
-        })
+    host.result_of(
+        runtime()
+            .block_on(identity_wallet.persist_new_identity_keys(keys, |key| host.persist(key))),
+    )
 }
 
 /// Derive the keys the identity at `identity_index` of the wallet behind `wallet_handle`
@@ -1035,6 +1087,360 @@ pub unsafe extern "C" fn platform_wallet_new_identity_keys_free(keys: *mut NewId
     }
 }
 
+/// A new identity of a wallet, provisioned by the wallet
+/// ([`platform_wallet_provision_new_identity`],
+/// [`platform_wallet_provision_new_identity_with_private_keys`]): the identity index (slot) the
+/// wallet picked and holds for it, and the keys it registers there. Release with
+/// [`platform_wallet_provisioned_identity_free`]; a zero struct is released as a no-op.
+///
+/// Layout on a 64-bit target (40 bytes, alignment 8): `identity_index` at 0,
+/// `includes_classical_dashpay_keys` at 4 (one byte, then 3 bytes of padding), `keys` at 8 (a
+/// [`NewIdentityKeysFFI`]).
+#[repr(C)]
+pub struct ProvisionedIdentityFFI {
+    /// The identity index the keys were derived at: the slot the registration, invitation claim
+    /// or creation from the shielded pool registers at. `0` on failure.
+    pub identity_index: u32,
+    /// Whether the classical DashPay pair is among `keys` (the last two rows, an ENCRYPTION and
+    /// a DECRYPTION secp256k1 key of MEDIUM level bound to DashPay's `contactRequest`
+    /// documents): asked for, and taken by the network (it has no key exchange contract). `false`
+    /// on failure.
+    pub includes_classical_dashpay_keys: bool,
+    /// The keys, in key id order, with the credits an asset lock funding them must hold and
+    /// whether the network takes the classical DashPay pair, as the other new identity key
+    /// exports give them. Released with the struct.
+    pub keys: NewIdentityKeysFFI,
+}
+
+const _: [u8; 40] = [0u8; std::mem::size_of::<ProvisionedIdentityFFI>()];
+const _: [u8; 8] = [0u8; std::mem::align_of::<ProvisionedIdentityFFI>()];
+
+impl ProvisionedIdentityFFI {
+    fn empty() -> Self {
+        Self {
+            identity_index: 0,
+            includes_classical_dashpay_keys: false,
+            keys: NewIdentityKeysFFI::empty(),
+        }
+    }
+}
+
+/// The wallet's id, its identity wallet, and a new identity the wallet behind `wallet_handle`
+/// provisioned (`IdentityWallet::provision_new_identity_keys`): its slot picked and held, its
+/// keys derived from the seed the resolver gives, keyed by the wallet's id, which is checked to
+/// be the wallet's and wiped once the keys are derived. Derived on a runtime worker, whose stack
+/// the post-quantum key generation needs.
+///
+/// # Safety
+/// `mnemonic_resolver_handle` must be non-null, come from
+/// `rs_sdk_ffi::dash_sdk_mnemonic_resolver_create`, and stay valid for the call.
+unsafe fn provisioned_identity_of_wallet(
+    wallet_handle: Handle,
+    with_classical_dashpay_keys: bool,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+) -> Result<([u8; 32], IdentityWallet, ProvisionedIdentityKeys), PlatformWalletFFIResult> {
+    let (wallet_id, identity_wallet) = identity_wallet_of(wallet_handle)?;
+    let seed = resolve_seed_from_resolver(mnemonic_resolver_handle, &wallet_id)?;
+    let provisioning_wallet = identity_wallet.clone();
+    let provisioned = block_on_worker(async move {
+        provisioning_wallet
+            .provision_new_identity_keys(&seed, with_classical_dashpay_keys)
+            .await
+    })?;
+    Ok((wallet_id, identity_wallet, provisioned))
+}
+
+/// Hands `rows` and what the wallet decided for `persisted` to the host through `out_identity`,
+/// or, when that cannot be worked out, gives the slot back and returns the failure.
+///
+/// # Safety
+/// `out_identity` must be valid for writes.
+unsafe fn hand_over_provisioned(
+    identity_wallet: &IdentityWallet,
+    rows: Vec<NewIdentityKeyFFI>,
+    persisted: &ProvisionedIdentity,
+    out_identity: *mut ProvisionedIdentityFFI,
+) -> PlatformWalletFFIResult {
+    let takes_classical_dashpay_keys =
+        match new_identity_takes_classical_dashpay_keys(persisted.network_version) {
+            Ok(takes) => takes,
+            Err(error) => {
+                release_rows(rows);
+                // The host gets no slot to register at: it is given back.
+                identity_wallet.release_provisioned_identity_slot(persisted.identity_index);
+                return error.into();
+            }
+        };
+    let mut keys = NewIdentityKeysFFI::empty();
+    hand_over(
+        rows,
+        persisted.funding_minimum_credits,
+        takes_classical_dashpay_keys,
+        &mut keys,
+    );
+    *out_identity = ProvisionedIdentityFFI {
+        identity_index: persisted.identity_index,
+        includes_classical_dashpay_keys: persisted.includes_classical_dashpay_keys,
+        keys,
+    };
+    PlatformWalletFFIResult::ok()
+}
+
+/// Provision a new identity of the wallet behind `wallet_handle`: the wallet picks the identity
+/// index (slot) it takes and holds it, derives the keys it registers there, gives each private
+/// key to the host's persister, and returns the slot and the key rows, for the registration, the
+/// invitation claim or the creation from the shielded pool to register unchanged at that slot.
+///
+/// The wallet decides everything (`IdentityWallet::provision_new_identity_keys`):
+///
+/// - The slot: the lowest identity index that no identity the wallet stores, no registration
+///   asset lock it tracks and has not consumed (a funded registration that did not finish, which
+///   only that slot can resume) and no other provisioning of this process takes, and at which
+///   Platform holds no identity (one proved lookup per MASTER key type). It is picked and held
+///   under one lock, so two calls at the same moment never get the same slot, and a slot given
+///   back is taken again by the next call. The hold is in memory only: it ends when this call
+///   fails, when the flow that registers at the slot fails with nothing sent, or when the host
+///   gives it back ([`platform_wallet_release_provisioned_identity_slot`]), and otherwise lasts
+///   until the process ends.
+/// - The keys: those of [`platform_wallet_derive_and_persist_new_identity_keys`] at that slot, at
+///   the protocol version the network proves now. With `with_classical_dashpay_keys`, the
+///   classical DashPay pair (an ENCRYPTION and a DECRYPTION secp256k1 key of MEDIUM level bound
+///   to DashPay's `contactRequest` documents) follows them at the next two key ids where the
+///   network takes it (it has no key exchange contract, before protocol version 16); where it
+///   has the contract no pair is added, as every registration refuses one there, and the keys
+///   already hold the two keys for key exchanges. An invitation reclaim passes `false`.
+///
+/// The seed is resolved through `mnemonic_resolver_handle`, keyed by the wallet's id, must be the
+/// wallet's own, and is wiped before any key is persisted. Each key, the pair's included, reaches
+/// the persister callback once, in key id order, as a [`PersistKeyArgs`] whose `identity_index`
+/// is the slot, as for [`platform_wallet_derive_and_persist_new_identity_keys`], whose rules on
+/// the callbacks apply (they run on the calling thread, while the wallet is the one the manager
+/// holds).
+///
+/// On success `out_identity` holds the slot, whether the pair is included, and one row per key
+/// without private keys, with `funding_minimum_credits` for all of them; release it with
+/// [`platform_wallet_provisioned_identity_free`]. The rows are the registration's keys as they
+/// are. On failure `out_identity` is left empty, the slot is no longer held, and keys the
+/// persister took before the failure stay where it put them.
+///
+/// The lower-level exports stay for a host that registers a key set of its own at a slot it
+/// chooses.
+///
+/// Errors as for [`platform_wallet_derive_and_persist_new_identity_keys`], and `ErrorUnknown`
+/// for a wallet with no identity index left (2^31 slots used).
+///
+/// # Safety
+/// - `mnemonic_resolver_handle` must come from `dash_sdk_mnemonic_resolver_create` and
+///   `persister_handle` from [`crate::dash_sdk_identity_key_persister_create`]; both must stay
+///   valid for the call. The caller keeps ownership of both.
+/// - `out_identity` must be valid for writes.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_provision_new_identity(
+    wallet_handle: Handle,
+    with_classical_dashpay_keys: bool,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    persister_handle: *mut IdentityKeyPersisterHandle,
+    out_identity: *mut ProvisionedIdentityFFI,
+) -> PlatformWalletFFIResult {
+    catch_key_query_panic("platform_wallet_provision_new_identity", || {
+        platform_wallet_provision_new_identity_unguarded(
+            wallet_handle,
+            with_classical_dashpay_keys,
+            mnemonic_resolver_handle,
+            persister_handle,
+            out_identity,
+        )
+    })
+}
+
+unsafe fn platform_wallet_provision_new_identity_unguarded(
+    wallet_handle: Handle,
+    with_classical_dashpay_keys: bool,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    persister_handle: *mut IdentityKeyPersisterHandle,
+    out_identity: *mut ProvisionedIdentityFFI,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_identity);
+    *out_identity = ProvisionedIdentityFFI::empty();
+    check_ptr!(mnemonic_resolver_handle);
+    check_ptr!(persister_handle);
+    if let Err(result) = ensure_not_on_runtime("new identity provisioning") {
+        return result;
+    }
+    let (wallet_id, identity_wallet, provisioned) = match provisioned_identity_of_wallet(
+        wallet_handle,
+        with_classical_dashpay_keys,
+        mnemonic_resolver_handle,
+    ) {
+        Ok(found) => found,
+        Err(result) => return result,
+    };
+    let host = HostKeyPersister::new(persister_handle, &wallet_id, provisioned.identity_index);
+    // Polled on this thread, so the persister runs on the caller's thread, as the hosts expect.
+    let persisted = match host.result_of(runtime().block_on(
+        identity_wallet.persist_provisioned_identity_keys(provisioned, |key| host.persist(key)),
+    )) {
+        Ok(persisted) => persisted,
+        Err(result) => return result,
+    };
+    let mut rows = Vec::with_capacity(persisted.keys.len());
+    for key in &persisted.keys {
+        match new_identity_key_row(&key.key, &key.derivation_path, None) {
+            Ok(row) => rows.push(row),
+            Err(result) => {
+                release_rows(rows);
+                // The host gets no slot to register at: it is given back.
+                identity_wallet.release_provisioned_identity_slot(persisted.identity_index);
+                return result;
+            }
+        }
+    }
+    hand_over_provisioned(&identity_wallet, rows, &persisted, out_identity)
+}
+
+/// Provision a new identity of the wallet behind `wallet_handle`, as
+/// [`platform_wallet_provision_new_identity`] does, and return each key's private key in its row
+/// instead of giving it to a persister, for a host that stores the keys itself.
+///
+/// The wallet picks and holds the slot, decides the keys and the classical DashPay pair, and
+/// checks the seed the same way. Each row also carries its private key (`private_key_len` bytes,
+/// as for [`platform_wallet_new_identity_keys`]), copied out of the wallet's key, which is wiped
+/// once its row is built; each row is built while the wallet is the one the manager holds, so a
+/// wallet removed or re-created after `wallet_handle` was taken gets no rows (`NotFound`). On
+/// success `out_identity` holds the slot and the rows; release it with
+/// [`platform_wallet_provisioned_identity_free`], which wipes the private keys. On failure it is
+/// left empty and the slot is no longer held. Errors as for
+/// [`platform_wallet_provision_new_identity`], without the persister's.
+///
+/// # Safety
+/// - `mnemonic_resolver_handle` must come from `dash_sdk_mnemonic_resolver_create` and stay
+///   valid for the call; the caller keeps ownership.
+/// - `out_identity` must be valid for writes.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_provision_new_identity_with_private_keys(
+    wallet_handle: Handle,
+    with_classical_dashpay_keys: bool,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_identity: *mut ProvisionedIdentityFFI,
+) -> PlatformWalletFFIResult {
+    catch_key_query_panic(
+        "platform_wallet_provision_new_identity_with_private_keys",
+        || {
+            platform_wallet_provision_new_identity_with_private_keys_unguarded(
+                wallet_handle,
+                with_classical_dashpay_keys,
+                mnemonic_resolver_handle,
+                out_identity,
+            )
+        },
+    )
+}
+
+unsafe fn platform_wallet_provision_new_identity_with_private_keys_unguarded(
+    wallet_handle: Handle,
+    with_classical_dashpay_keys: bool,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_identity: *mut ProvisionedIdentityFFI,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_identity);
+    *out_identity = ProvisionedIdentityFFI::empty();
+    check_ptr!(mnemonic_resolver_handle);
+    if let Err(result) = ensure_not_on_runtime("new identity provisioning") {
+        return result;
+    }
+    let (_, identity_wallet, provisioned) = match provisioned_identity_of_wallet(
+        wallet_handle,
+        with_classical_dashpay_keys,
+        mnemonic_resolver_handle,
+    ) {
+        Ok(found) => found,
+        Err(result) => return result,
+    };
+    let mut rows = Vec::with_capacity(provisioned.keys.keys.len());
+    let mut row_failure = None;
+    let persisted = runtime().block_on(identity_wallet.persist_provisioned_identity_keys(
+        provisioned,
+        |key| match new_identity_key_row(&key.key, &key.derivation_path, Some(&key.private_key)) {
+            Ok(row) => {
+                rows.push(row);
+                Ok(())
+            }
+            Err(result) => {
+                row_failure = Some(result);
+                Err(PlatformWalletError::Persistence(
+                    "the new identity's key row was not built".to_string(),
+                ))
+            }
+        },
+    ));
+    match persisted {
+        Ok(persisted) => hand_over_provisioned(&identity_wallet, rows, &persisted, out_identity),
+        Err(error) => {
+            release_rows(rows);
+            row_failure.unwrap_or_else(|| error.into())
+        }
+    }
+}
+
+/// Give up the slot [`platform_wallet_provision_new_identity`] or
+/// [`platform_wallet_provision_new_identity_with_private_keys`] provisioned at `identity_index` of
+/// the wallet behind `wallet_handle`, for a host that will register nothing there: the user
+/// cancelled, or a check of the host's own refused the attempt before any registration was asked
+/// for (`IdentityWallet::release_provisioned_identity_slot`). The next provisioning may then take
+/// the slot again, and its identity fills the gap the abandoned attempt left; the release alone
+/// fills nothing, so six or more overlapping attempts of which only the last registers still leave
+/// a run a restore from the seed stops at until the next identity is created. Keys stored for the
+/// slot may stay where they are: the same keys are derived there again.
+///
+/// Only the wallet's in-memory hold ends: a stored identity or a tracked registration lock at the
+/// slot keeps it, and Platform is asked again before the slot is provisioned. Do not call it while
+/// a registration, invitation claim or creation from the shielded pool at the slot may run, nor
+/// after one returned: that flow ends the hold itself when nothing was sent. `out_released` is set
+/// to whether a hold was ended.
+///
+/// Errors: `ErrorNullPointer` for a null `out_released`, `NotFound` for an unknown wallet handle.
+/// It does not block, so it may be called from any thread.
+///
+/// # Safety
+/// `out_released` must be valid for writes.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_release_provisioned_identity_slot(
+    wallet_handle: Handle,
+    identity_index: u32,
+    out_released: *mut bool,
+) -> PlatformWalletFFIResult {
+    catch_key_query_panic("platform_wallet_release_provisioned_identity_slot", || {
+        check_ptr!(out_released);
+        *out_released = false;
+        let (_, identity_wallet) = match identity_wallet_of(wallet_handle) {
+            Ok(found) => found,
+            Err(result) => return result,
+        };
+        *out_released = identity_wallet.release_provisioned_identity_slot(identity_index);
+        PlatformWalletFFIResult::ok()
+    })
+}
+
+/// Releases what [`platform_wallet_provision_new_identity`] or
+/// [`platform_wallet_provision_new_identity_with_private_keys`] wrote to `identity`: its rows,
+/// with every private key wiped first. `identity` is reset to the empty struct, so a second call
+/// does nothing; a null `identity` or an empty struct is a no-op. The slot's hold is the wallet's
+/// and is not affected.
+///
+/// # Safety
+/// `identity` must be null or point to a struct one of those exports filled, not released
+/// already.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_provisioned_identity_free(
+    identity: *mut ProvisionedIdentityFFI,
+) {
+    if identity.is_null() {
+        return;
+    }
+    let mut owned = std::mem::replace(&mut *identity, ProvisionedIdentityFFI::empty());
+    platform_wallet_new_identity_keys_free(&mut owned.keys);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1123,6 +1529,24 @@ mod tests {
                     Some(dashpay),
                 ))
                 .expect("the DashPay read");
+            // Every slot the tests provision at holds no identity on Platform.
+            for slot in 0..4 {
+                for hash in dash_sdk::platform::identity_keys::master_key_hashes(
+                    seed,
+                    dashcore::Network::Testnet,
+                    slot,
+                )
+                .expect("the master key hashes")
+                {
+                    let none: Option<dpp::identity::Identity> = None;
+                    runtime()
+                        .block_on(sdk.mock().expect_fetch(
+                            dash_sdk::platform::types::identity::PublicKeyHash(hash.hash),
+                            none,
+                        ))
+                        .expect("the slot lookup");
+                }
+            }
         }
         let manager = mock_manager_over(sdk, noop_persister());
         let wallet = runtime()
@@ -2192,5 +2616,271 @@ mod tests {
         };
         assert_eq!(result.code, PlatformWalletFFIResultCode::NotFound);
         assert!(!needs);
+    }
+
+    /// The newest protocol version without the key exchange contract.
+    fn before_key_exchanges() -> u32 {
+        let latest = PlatformVersion::latest().protocol_version;
+        (1..latest)
+            .rev()
+            .find(|version| {
+                platform_wallet::new_identity_takes_classical_dashpay_keys(*version)
+                    .expect("a known version")
+            })
+            .expect("a version before key exchanges")
+    }
+
+    /// The iOS provisioning export picks successive slots for successive calls, gives the
+    /// persister every key at the slot it picked, and returns the rows without private keys;
+    /// where the network has key exchanges no classical pair is added even when asked for.
+    #[test]
+    fn should_provision_successive_slots_and_persist_each_key_at_its_slot() {
+        let latest = PlatformVersion::latest().protocol_version;
+        let (_manager, handle) = wallet_at(Some(latest));
+        let resolver = test_mnemonic_resolver();
+        let captured = Box::into_raw(Box::new(Capture(Mutex::new(Vec::new()))));
+        let persister = unsafe {
+            dash_sdk_identity_key_persister_create(captured as *mut c_void, capture, no_destroy)
+        };
+
+        for expected_slot in [0, 1] {
+            unsafe { (*captured).0.lock().unwrap().clear() };
+            let mut out = ProvisionedIdentityFFI::empty();
+            let result = unsafe {
+                platform_wallet_provision_new_identity(handle, true, resolver, persister, &mut out)
+            };
+            assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+            assert_eq!(out.identity_index, expected_slot);
+            assert!(!out.includes_classical_dashpay_keys);
+            assert!(!out.keys.takes_classical_dashpay_keys);
+            let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the seed");
+            let expected =
+                new_identity_keys(&seed, dashcore::Network::Testnet, expected_slot, latest)
+                    .expect("keys");
+            assert_eq!(
+                out.keys.funding_minimum_credits,
+                expected.funding_minimum_credits
+            );
+            let persisted = unsafe { (*captured).0.lock().unwrap().clone() };
+            let returned = unsafe { rows(&out.keys) };
+            assert_eq!(persisted.len(), NEW_IDENTITY_KEYS.len() + 2);
+            assert_eq!(returned.len(), persisted.len());
+            for ((key, persisted), (row, path, public_key, private_key)) in
+                expected.keys.iter().zip(&persisted).zip(&returned)
+            {
+                assert_eq!(persisted.identity_index, expected_slot);
+                assert_eq!(persisted.key_id, key.key.id());
+                assert_eq!(persisted.private_key, key.private_key.as_slice());
+                assert_eq!(row.key_id, key.key.id());
+                assert_eq!(public_key.as_slice(), key.key.data().as_slice());
+                assert_eq!(*path, key.derivation_path.to_string());
+                assert!(row.private_key.is_null());
+                assert!(private_key.is_empty());
+            }
+            unsafe {
+                platform_wallet_provisioned_identity_free(&mut out);
+                assert!(out.keys.items.is_null());
+                platform_wallet_provisioned_identity_free(&mut out);
+            }
+        }
+        unsafe {
+            dash_sdk_identity_key_persister_destroy(persister);
+            dash_sdk_mnemonic_resolver_destroy(resolver);
+            drop(Box::from_raw(captured));
+        }
+    }
+
+    /// The Android provisioning export returns each private key in its row and, where the
+    /// network takes it, the classical DashPay pair after the own keys, bound to DashPay's
+    /// `contactRequest` documents and counted in the funding minimum.
+    #[test]
+    fn should_provision_with_private_keys_and_the_classical_pair_before_key_exchanges() {
+        let version = before_key_exchanges();
+        let (_manager, handle) = wallet_at(Some(version));
+        let resolver = test_mnemonic_resolver();
+        let mut out = ProvisionedIdentityFFI::empty();
+
+        let result = unsafe {
+            platform_wallet_provision_new_identity_with_private_keys(
+                handle, true, resolver, &mut out,
+            )
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        assert_eq!(out.identity_index, 0);
+        assert!(out.includes_classical_dashpay_keys);
+        assert!(out.keys.takes_classical_dashpay_keys);
+        let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the seed");
+        let own = new_identity_keys(&seed, dashcore::Network::Testnet, 0, version).expect("keys");
+        assert_eq!(
+            out.keys.funding_minimum_credits,
+            new_identity_funding_minimum(dashcore::Network::Testnet, true, version)
+                .expect("a minimum")
+        );
+        let returned = unsafe { rows(&out.keys) };
+        assert_eq!(returned.len(), own.keys.len() + 2);
+        for (key, (row, _, _, private_key)) in own.keys.iter().zip(&returned) {
+            assert_eq!(row.key_id, key.key.id());
+            assert_eq!(private_key.as_slice(), key.private_key.as_slice());
+        }
+        let pair = &returned[own.keys.len()..];
+        for ((row, _, public_key, private_key), purpose) in
+            pair.iter().zip([Purpose::ENCRYPTION, Purpose::DECRYPTION])
+        {
+            assert_eq!(row.key_type, KeyType::ECDSA_SECP256K1 as u8);
+            assert_eq!(row.purpose, purpose as u8);
+            assert_eq!(row.security_level, SecurityLevel::MEDIUM as u8);
+            assert_eq!(public_key.len(), 33);
+            assert_eq!(private_key.len(), 32);
+            assert_eq!(row.contract_bounds_kind, 2);
+            assert_eq!(
+                row.contract_bounds_id,
+                dpp::data_contracts::SystemDataContract::Dashpay
+                    .id()
+                    .to_buffer()
+            );
+            assert_eq!(
+                unsafe { CStr::from_ptr(row.contract_bounds_document_type) }
+                    .to_str()
+                    .expect("UTF-8"),
+                "contactRequest"
+            );
+        }
+        assert_eq!(pair[0].0.key_id as usize, own.keys.len());
+
+        unsafe {
+            platform_wallet_provisioned_identity_free(&mut out);
+            dash_sdk_mnemonic_resolver_destroy(resolver);
+        }
+    }
+
+    /// A persister that refuses a key fails the call with the persister's error and ends the
+    /// slot's hold, so the next call provisions the same slot.
+    #[test]
+    fn should_end_the_slots_hold_when_the_persister_refuses() {
+        let latest = PlatformVersion::latest().protocol_version;
+        let (_manager, handle) = wallet_at(Some(latest));
+        let resolver = test_mnemonic_resolver();
+        let refusing =
+            unsafe { dash_sdk_identity_key_persister_create(ptr::null_mut(), refuse, no_destroy) };
+        let mut out = ProvisionedIdentityFFI::empty();
+        let result = unsafe {
+            platform_wallet_provision_new_identity(handle, false, resolver, refusing, &mut out)
+        };
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
+        assert!(out.keys.items.is_null());
+
+        let result = unsafe {
+            platform_wallet_provision_new_identity_with_private_keys(
+                handle, false, resolver, &mut out,
+            )
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        assert_eq!(out.identity_index, 0);
+        unsafe {
+            platform_wallet_provisioned_identity_free(&mut out);
+            dash_sdk_identity_key_persister_destroy(refusing);
+            dash_sdk_mnemonic_resolver_destroy(resolver);
+        }
+    }
+
+    /// Null pointers and an unknown handle are refused, leaving the output empty.
+    #[test]
+    fn should_refuse_null_pointers_and_an_unknown_wallet_when_provisioning() {
+        let resolver = test_mnemonic_resolver();
+        let result = unsafe {
+            platform_wallet_provision_new_identity_with_private_keys(
+                1,
+                false,
+                resolver,
+                ptr::null_mut(),
+            )
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        let mut out = ProvisionedIdentityFFI::empty();
+        let result = unsafe {
+            platform_wallet_provision_new_identity_with_private_keys(
+                1,
+                false,
+                ptr::null_mut(),
+                &mut out,
+            )
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        let result = unsafe {
+            platform_wallet_provision_new_identity(
+                u64::MAX as Handle,
+                false,
+                resolver,
+                ptr::null_mut(),
+                &mut out,
+            )
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        let result = unsafe {
+            platform_wallet_provision_new_identity_with_private_keys(
+                u64::MAX as Handle,
+                false,
+                resolver,
+                &mut out,
+            )
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::NotFound);
+        assert!(out.keys.items.is_null());
+        unsafe {
+            platform_wallet_provisioned_identity_free(ptr::null_mut());
+            dash_sdk_mnemonic_resolver_destroy(resolver);
+        }
+    }
+
+    /// A slot given back is provisioned again; giving back a slot that is not held ends nothing,
+    /// and an unknown wallet or a null output is refused.
+    #[test]
+    fn should_give_a_provisioned_slot_back() {
+        let latest = PlatformVersion::latest().protocol_version;
+        let (_manager, handle) = wallet_at(Some(latest));
+        let resolver = test_mnemonic_resolver();
+        let mut out = ProvisionedIdentityFFI::empty();
+        let result = unsafe {
+            platform_wallet_provision_new_identity_with_private_keys(
+                handle, false, resolver, &mut out,
+            )
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        assert_eq!(out.identity_index, 0);
+        unsafe { platform_wallet_provisioned_identity_free(&mut out) };
+
+        let mut released = false;
+        let result =
+            unsafe { platform_wallet_release_provisioned_identity_slot(handle, 0, &mut released) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        assert!(released);
+        let result =
+            unsafe { platform_wallet_release_provisioned_identity_slot(handle, 0, &mut released) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        assert!(!released);
+
+        let result = unsafe {
+            platform_wallet_provision_new_identity_with_private_keys(
+                handle, false, resolver, &mut out,
+            )
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        assert_eq!(out.identity_index, 0);
+
+        let result = unsafe {
+            platform_wallet_release_provisioned_identity_slot(u64::MAX as Handle, 0, &mut released)
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::NotFound);
+        let result = unsafe {
+            platform_wallet_release_provisioned_identity_slot(handle, 0, ptr::null_mut())
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        unsafe {
+            platform_wallet_provisioned_identity_free(&mut out);
+            dash_sdk_mnemonic_resolver_destroy(resolver);
+        }
     }
 }

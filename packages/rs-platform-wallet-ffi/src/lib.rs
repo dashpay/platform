@@ -10,6 +10,7 @@
 #![allow(clippy::large_enum_variant)]
 
 pub mod address_private_key;
+pub mod app_transition;
 pub mod asset_lock;
 pub mod asset_lock_persistence;
 pub mod batch;
@@ -67,6 +68,7 @@ pub mod identity_withdrawals;
 pub mod invitation;
 pub mod invitation_persistence;
 pub mod key_exchange_secret_store;
+pub mod key_exchanges;
 pub mod logging;
 pub mod managed_identity;
 pub mod manager;
@@ -189,6 +191,7 @@ pub use identity_withdrawals::*;
 pub use invitation::*;
 pub use invitation_persistence::*;
 pub use key_exchange_secret_store::*;
+pub use key_exchanges::*;
 pub use logging::*;
 pub use managed_identity::*;
 pub use manager::*;

@@ -53,8 +53,12 @@ describe('migrateConfigFileFactory', () => {
         whitelist.splice(whitelist.indexOf(method), 1);
       };
 
-      if (semver.lt(release, '5.2.0-dev.6')) {
+      if (semver.lt(release, '5.2.0-dev.9')) {
         delete options.platform.drive.tenderdash.engine;
+      }
+
+      if (semver.lt(release, '5.2.0-dev.8')) {
+        options.platform.drive.tenderdash.docker.image = 'dashpay/tenderdash:2.0';
       }
 
       if (semver.lt(release, '5.2.0-dev.5')) {
@@ -372,7 +376,8 @@ describe('migrateConfigFileFactory', () => {
 
     const migrated = migrateConfigFile(configFileData, release, '5.2.0-dev.5');
 
-    expect(semver.gte(migrated.configFormatVersion, '5.2.0-dev.5')).to.be.true();
+    expect(migrated.configFormatVersion)
+      .to.equal(getConfigFormatVersion(container.resolve('getConfigFileMigrations')(), '5.2.0-dev.5'));
     const { tenderdash: migratedTestnet } = migrated.configs.testnet.platform.drive;
     expect(migratedTestnet.storage).to.deep.equal({ sidecarPruning: false, sidecarRetention: 0 });
     expect(migratedTestnet.witnessTrustAnchor).to.equal(null);
@@ -385,7 +390,7 @@ describe('migrateConfigFileFactory', () => {
     expect(migratedMainnet.p2p.witnessArchivePeers).to.deep.equal(peers);
   });
 
-  it('should default platform.drive.tenderdash.engine to tenderdash and preserve operator choice on 5.2.0-dev.6', () => {
+  it('should default platform.drive.tenderdash.engine to tenderdash and preserve operator choice on 5.2.0-dev.9', () => {
     const release = '5.2.0-dev.5';
     const configFileData = getConfigFileDataWrittenBy(release, null);
     expect(configFileData.configs.testnet.platform.drive.tenderdash)
@@ -393,9 +398,9 @@ describe('migrateConfigFileFactory', () => {
 
     configFileData.configs.local.platform.drive.tenderdash.engine = 'embedded';
 
-    const migrated = migrateConfigFile(configFileData, release, '5.2.0-dev.6');
+    const migrated = migrateConfigFile(configFileData, release, '5.2.0-dev.9');
 
-    expect(migrated.configFormatVersion).to.equal('5.2.0-dev.6');
+    expect(migrated.configFormatVersion).to.equal('5.2.0-dev.9');
     expect(migrated.configs.testnet.platform.drive.tenderdash.engine).to.equal('tenderdash');
     expect(migrated.configs.mainnet.platform.drive.tenderdash.engine).to.equal('tenderdash');
     expect(migrated.configs.local.platform.drive.tenderdash.engine).to.equal('embedded');
@@ -620,7 +625,7 @@ describe('migrateConfigFileFactory', () => {
     for (const [name, options] of Object.entries(migrated.configs)) {
       // Existing nodes must opt in, with a password of their own ready to use.
       expect(options.core.tor.enabled, `Tor silently enabled for ${name}`).to.equal(false);
-      expect(options.core.tor.docker).to.deep.equal(baseConfig.get('core.tor.docker'));
+      expect(options.core.tor.docker).to.deep.equal(baseConfig.getStored('core.tor.docker'));
       expect(options.core.tor.control.password).to.match(/^[A-Za-z0-9]{12}$/);
       expect(options.core.tor.control.password).to.not.equal(baseConfig.get('core.tor.control.password'));
       passwords.add(options.core.tor.control.password);
@@ -647,12 +652,12 @@ describe('migrateConfigFileFactory', () => {
 
     expect(migrated.configs.testnet.core.tor).to.deep.equal({
       enabled: false,
-      docker: baseConfig.get('core.tor.docker'),
+      docker: baseConfig.getStored('core.tor.docker'),
       control: { password: 'operator-chosen' },
     });
     expect(migrated.configs.mainnet.core.tor).to.deep.equal({
       enabled: true,
-      docker: baseConfig.get('core.tor.docker'),
+      docker: baseConfig.getStored('core.tor.docker'),
       control: { password: 'operator-enabled' },
     });
   });

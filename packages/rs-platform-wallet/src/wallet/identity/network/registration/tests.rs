@@ -1,5 +1,5 @@
-use super::super::signing_key::tests::wallet_with_signing_keys_on;
 use super::*;
+use crate::test_support::signing::wallet_with_signing_keys_on;
 use crate::test_support::RecordingPersister;
 
 use crate::PaymentDelivery;
@@ -61,6 +61,7 @@ async fn should_consume_the_asset_lock_when_the_accepted_identity_cannot_be_stor
             out_point,
             TrackedAssetLock {
                 identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 out_point,
                 transaction,
@@ -155,6 +156,7 @@ async fn track_lock(
         .insert(
             out_point,
             TrackedAssetLock {
+                platform_address_recipients: None,
                 operation_id: None,
                 out_point,
                 transaction,
@@ -1019,6 +1021,7 @@ async fn should_upgrade_a_large_instant_registration_proof_before_submission() {
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                platform_address_recipients: None,
                 operation_id: None,
                 out_point,
                 transaction,

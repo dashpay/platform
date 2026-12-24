@@ -57,9 +57,9 @@ WHERE submittedCharterId = :submittedCharterId  -- findBy, from the elected char
 
 ### Which index finds the document
 
-`findBy` does not name an index. The index is the unique index of the referenced document type whose properties are exactly the properties `findBy` names, in any order. It must not bucket its first property with `timeRange` or `integerRange`, and the referenced type must not be `indexOnly`. A type's indexes can never be added, removed or changed by a contract update, so the same `findBy` always resolves to the same index.
+`findBy` names properties. At registration, the referenced document type must have a unique index over exactly those properties, in any order. It must not bucket its first property with `timeRange` or `integerRange`, and the referenced type must not be `indexOnly`. From protocol version 16, an index that repeats one property and leaves out another `findBy` key does not qualify at registration. At write time, Drive chooses an index that can serve the assembled key. This can be a different index, even a non-unique one.
 
-Registration refuses a `findBy` that names no such index, listing the unique indexes the type has. Into the `joinRequest` type above, `{ "submittedCharterId": "submittedCharterId" }` leaves out `$ownerId`:
+Registration refuses a `findBy` that names no such index. If an index repeats a property and leaves out a key, the coverage error names that index unless an earlier check rejects the reference. Into the `joinRequest` type above, `{ "submittedCharterId": "submittedCharterId" }` leaves out `$ownerId`:
 
 ```text
 "joinRequest" has no unique index over exactly (submittedCharterId): findBy must name every
@@ -83,6 +83,8 @@ When the referring document is created or replaced, a key is assembled for each 
 - a [function](#commit-and-reveal): the hash of the params it reads.
 
 The index is queried for at most one document, billed as a document fetch. If it finds one, the reference holds, and any [`where`](refers-to.md#where) entries beside `findBy` are checked against that document (`ReferencedDocumentPropertyMismatchError`, 40127). If it finds none, the write is refused with `ReferencedEntityNotFoundError` (40120) naming the property, or the element by its list path (`members[1]`); the error's target reads "found by" and the properties `findBy` names.
+
+From protocol version 16, a `findBy` query that no index of the referenced type can serve also finds no document, so the reference fails with `ReferencedEntityNotFoundError` (40120) and an `anyOf` can try its next operand.
 
 ### Permanent and deletable references
 
@@ -304,7 +306,7 @@ The found preorder must be within its `ttl` and valid, or the reference finds no
 
 **The referenced type** must exist (`ReferencedDocumentTypeNotFoundError`, 40121). A `permanentDocument` found by `findBy` in a type whose documents can disappear is refused with `ReferencedDocumentTypeDeletableError` (40122), and a `deletableDocument` found by `findBy` in one whose documents cannot with `ReferencedDocumentTypeNotDeletableError` (40131).
 
-Index definitions and the flags these rules read cannot change on a contract update, so a `findBy` that registered keeps resolving, through the same index.
+A contract update cannot change index definitions or the flags these rules read. Whether an index can serve a particular lookup also depends on the key values.
 
 The keyword `lookup`, which named the index and mapped its properties under `keys`, was replaced by `findBy` before protocol version 14 shipped. A declaration still carrying it is refused on every parse, with a message saying to map every property of the unique index to its source and leave the index name out.
 

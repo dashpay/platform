@@ -276,6 +276,7 @@ fn apply_asset_locks_field_rename() {
             shielded_recipient: None,
             identity_recipient: None,
             minimum_recipient_credits: None,
+            platform_address_recipients: None,
             out_point,
             transaction: fixtures::transaction(3, vec![], vec![]),
             account_index: 0,
@@ -330,6 +331,7 @@ fn recovery_asset_lock(status: AssetLockStatus, operation_id: Option<[u8; 16]>) 
         shielded_recipient: None,
         identity_recipient: None,
         minimum_recipient_credits: None,
+        platform_address_recipients: None,
     }
 }
 
@@ -433,6 +435,46 @@ fn should_preserve_the_identity_recipient_when_applying_stale_snapshots() {
 }
 
 #[test]
+fn should_preserve_platform_address_recipients_when_applying_stale_snapshots() {
+    use crate::changeset::PlatformAddressRecipients;
+    use dpp::address_funds::PlatformAddress;
+    let recipients = |hash: u8| {
+        PlatformAddressRecipients::new(
+            [
+                (PlatformAddress::P2pkh([hash; 20]), Some(1_000)),
+                (PlatformAddress::P2pkh([0x01; 20]), None),
+            ]
+            .into(),
+        )
+        .unwrap()
+    };
+    let mut wallet = build_test_wallet();
+    let mut info = empty_info(&wallet);
+    let mut recorded = recovery_asset_lock(AssetLockStatus::Broadcast, None);
+    recorded.platform_address_recipients = Some(recipients(0x91));
+    apply_recovery_asset_lock(&mut info, &mut wallet, recorded);
+
+    // A stale snapshot without the recipients (reconstruction, a status
+    // advance from an older row) keeps them.
+    apply_recovery_asset_lock(
+        &mut info,
+        &mut wallet,
+        recovery_asset_lock(AssetLockStatus::RecoveredFromChain, None),
+    );
+    let restored = &info.tracked_asset_locks[&OutPoint::default()];
+    assert_eq!(restored.platform_address_recipients, Some(recipients(0x91)));
+    assert_eq!(restored.status, AssetLockStatus::RecoveredFromChain);
+
+    // A snapshot naming other recipients is dropped whole.
+    let mut redirected = recovery_asset_lock(AssetLockStatus::ChainLocked, None);
+    redirected.platform_address_recipients = Some(recipients(0x92));
+    apply_recovery_asset_lock(&mut info, &mut wallet, redirected);
+    let restored = &info.tracked_asset_locks[&OutPoint::default()];
+    assert_eq!(restored.platform_address_recipients, Some(recipients(0x91)));
+    assert_eq!(restored.status, AssetLockStatus::RecoveredFromChain);
+}
+
+#[test]
 fn should_keep_consumed_asset_locks_terminal_when_applying_stale_snapshots() {
     let mut wallet = build_test_wallet();
     let mut info = empty_info(&wallet);
@@ -463,41 +505,43 @@ fn should_keep_consumed_asset_locks_terminal_when_applying_stale_snapshots() {
 }
 
 #[test]
-fn should_preserve_proven_drain_completion_over_generic_consumption_and_removal() {
-    let mut wallet = build_test_wallet();
-    let mut info = empty_info(&wallet);
-    for status in [
-        AssetLockStatus::Consumed,
-        AssetLockStatus::DrainCompleted,
-        AssetLockStatus::Consumed,
-        AssetLockStatus::Broadcast,
-    ] {
-        apply_recovery_asset_lock(
-            &mut info,
-            &mut wallet,
-            recovery_asset_lock(status.clone(), Some([42; 16])),
-        );
-        if status == AssetLockStatus::DrainCompleted {
-            assert_eq!(
-                info.tracked_asset_locks[&OutPoint::default()].status,
-                status
+fn should_preserve_a_completion_receipt_over_generic_consumption_and_removal() {
+    for receipt in [AssetLockStatus::DrainCompleted, AssetLockStatus::Refunded] {
+        let mut wallet = build_test_wallet();
+        let mut info = empty_info(&wallet);
+        for status in [
+            AssetLockStatus::Consumed,
+            receipt.clone(),
+            AssetLockStatus::Consumed,
+            AssetLockStatus::Broadcast,
+        ] {
+            apply_recovery_asset_lock(
+                &mut info,
+                &mut wallet,
+                recovery_asset_lock(status.clone(), Some([42; 16])),
             );
+            if status == receipt {
+                assert_eq!(
+                    info.tracked_asset_locks[&OutPoint::default()].status,
+                    status
+                );
+            }
         }
+        let mut removed = AssetLockChangeSet::default();
+        removed.removed.insert(OutPoint::default());
+        info.apply_changeset(
+            &mut wallet,
+            PlatformWalletChangeSet {
+                asset_locks: Some(removed),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            info.tracked_asset_locks[&OutPoint::default()].status,
+            receipt
+        );
     }
-    let mut removed = AssetLockChangeSet::default();
-    removed.removed.insert(OutPoint::default());
-    info.apply_changeset(
-        &mut wallet,
-        PlatformWalletChangeSet {
-            asset_locks: Some(removed),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        info.tracked_asset_locks[&OutPoint::default()].status,
-        AssetLockStatus::DrainCompleted
-    );
 }
 
 #[test]
@@ -1190,20 +1234,17 @@ fn round_trip_contact_profile_persists_and_overwrites() {
     let owner = identifier(1u8);
     let contact = identifier(2u8);
 
-    info_a
-        .managed_mut(&owner)
-        .dashpay_contact_profiles_mut()
-        .insert(
-            contact,
-            ContactProfileEntry {
-                profile: Some(DashPayProfile {
-                    display_name: Some("Bob".into()),
-                    avatar_url: Some("https://x/b.png".into()),
-                    ..Default::default()
-                }),
-                checked_at_ms: 100,
-            },
-        );
+    info_a.managed_mut(&owner).restore_dashpay_contact_profile(
+        contact,
+        ContactProfileEntry {
+            profile: Some(DashPayProfile {
+                display_name: Some("Bob".into()),
+                avatar_url: Some("https://x/b.png".into()),
+                ..Default::default()
+            }),
+            checked_at_ms: 100,
+        },
+    );
     let managed = info_a.managed(&owner);
     let mut id_cs = IdentityChangeSet::default();
     id_cs
@@ -1224,20 +1265,17 @@ fn round_trip_contact_profile_persists_and_overwrites() {
         Some("Bob")
     );
 
-    info_a
-        .managed_mut(&owner)
-        .dashpay_contact_profiles_mut()
-        .insert(
-            contact,
-            ContactProfileEntry {
-                profile: Some(DashPayProfile {
-                    display_name: Some("Bob".into()),
-                    avatar_url: None,
-                    ..Default::default()
-                }),
-                checked_at_ms: 200,
-            },
-        );
+    info_a.managed_mut(&owner).restore_dashpay_contact_profile(
+        contact,
+        ContactProfileEntry {
+            profile: Some(DashPayProfile {
+                display_name: Some("Bob".into()),
+                avatar_url: None,
+                ..Default::default()
+            }),
+            checked_at_ms: 200,
+        },
+    );
     let managed = info_a.managed(&owner);
     let mut id_cs = IdentityChangeSet::default();
     id_cs

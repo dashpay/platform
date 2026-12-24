@@ -9,7 +9,7 @@
 //   2. bare import of '@dashevo/evo-sdk' (the normal monorepo path, requires the
 //      workspace package to be built: `yarn workspace @dashevo/evo-sdk build`).
 
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, renameSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, resolve, join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
@@ -52,6 +52,13 @@ export async function loadSdkModule() {
   return _modPromise;
 }
 
+export async function loadDpp() {
+  const bundle = process.env.WASM_DPP2_BUNDLE;
+  const mod = bundle ? await import(pathToFileURL(resolve(bundle)).href) : await import('@dashevo/wasm-dpp2');
+  await mod.default();
+  return mod;
+}
+
 export function getNetwork() {
   return (process.env.NETWORK || 'testnet').toLowerCase();
 }
@@ -75,10 +82,9 @@ export const sdkNetwork = (name = getNetwork()) => (String(name).toLowerCase() =
 
 // Connect a trusted SDK (trusted mode is required so state-transition responses
 // are proof-verified). Returns { sdk, mod, network }.
-export async function connect() {
+export async function connect(network = getNetwork()) {
   const mod = await loadSdkModule();
   const { EvoSDK } = mod;
-  const network = getNetwork();
   let sdk;
   if (network === 'testnet') sdk = EvoSDK.testnetTrusted();
   else if (network === 'mainnet') sdk = EvoSDK.mainnetTrusted();
@@ -109,6 +115,7 @@ export function buildSigner(mod, keyString, network) {
 function pubKeyHex(privateKey) {
   try {
     const pk = privateKey.getPublicKey();
+    if (typeof pk.toBytes === 'function') return Buffer.from(pk.toBytes()).toString('hex');
     if (typeof pk.toHex === 'function') return pk.toHex().toLowerCase();
     if (typeof pk.toString === 'function') return pk.toString().toLowerCase();
   } catch { /* ignore */ }
@@ -124,6 +131,11 @@ function normalizeKeyData(data) {
     try { return Buffer.from(data, 'base64').toString('hex'); } catch { return s; }
   }
   try { return Buffer.from(data).toString('hex'); } catch { return undefined; }
+}
+
+export function keyMatches(key, privateKey) {
+  const hex = pubKeyHex(privateKey);
+  return Boolean(hex && normalizeKeyData(key.data) === hex);
 }
 
 // Resolve the IdentityPublicKey to sign with. If QA_IDENTITY_KEY_ID is set, use
@@ -232,24 +244,21 @@ export function readConfig(network = getNetwork()) {
 
 export function writeConfig(cfg, network = getNetwork()) {
   const p = configPath(network);
-  writeFileSync(p, `${JSON.stringify(cfg, null, 2)}\n`);
+  const temp = `${p}.${randomBytes(8).toString('hex')}.tmp`;
+  writeFileSync(temp, `${JSON.stringify(cfg, null, 2)}\n`);
+  renameSync(temp, p);
   return p;
 }
 
-// Refuse to run against a contract registered with another schema. A contract
-// keeps the schema it was registered with, so after a schema change the
-// contract-id file still names the old contract until register.mjs --force
-// publishes the new one. Scripts that read or write the changed types (admin,
-// testRun) would otherwise fail with an unknown type or a missing index.
+// Scripts using changed types must wait until the owner has verified the
+// update and committed the matching contract-id file.
 export function requireCurrentSchema(cfg, network = getNetwork()) {
   const current = schemaSha();
   if (cfg?.schemaSha && cfg.schemaSha !== current) {
     throw new Error(
-      `Contract ${cfg.contractId} on ${network} was registered with schema ${cfg.schemaSha}, `
-      + `but this checkout's schema is ${current}. The contract owner has to publish the new one `
-      + '(node src/register.mjs --force, then seed.mjs, admin.mjs add and migrate-runs.mjs; see '
-      + '"Moving to a new contract" in the README) and commit the new contract-id file. '
-      + 'To keep using the old contract, check out the commit its schema came from.',
+      `Contract ${cfg.contractId} on ${network} has schema ${cfg.schemaSha}, but this checkout has ${current}. `
+      + 'The owner should check node src/update.mjs first and commit the verified contract-id file. '
+      + 'For incompatible changes see "Moving to a new contract" in the README.',
     );
   }
 }

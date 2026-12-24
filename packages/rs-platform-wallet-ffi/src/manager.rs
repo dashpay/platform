@@ -14,19 +14,19 @@ use crate::persistence::{
     FFIPersister, FreeCoreHistoryForAccountingFn, FreePrivateContactScanStateFn,
     FreePrivateContactScanStateWalletsFn, FreeTrackedMasternodesFn, FreeWalletLockedOutpointsFn,
     FreeWalletP2pqkhAddressesFn, LoadAssetLockIdentityRecipientFn, LoadAssetLockOperationIdFn,
-    LoadAssetLockShieldedRecipientFn, LoadCoreHistoryForAccountingFn,
-    LoadIdentityBalanceBlockTimeFn, LoadPrivateContactScanStateFn,
+    LoadAssetLockPlatformAddressRecipientsFn, LoadAssetLockShieldedRecipientFn,
+    LoadCoreHistoryForAccountingFn, LoadIdentityBalanceBlockTimeFn, LoadPrivateContactScanStateFn,
     LoadPrivateContactScanStateWalletsFn, LoadTrackedMasternodesFn, LoadWalletLockedOutpointsFn,
     LoadWalletP2pqkhAddressesFn, PersistAssetLockIdentityRecipientFn,
-    PersistAssetLockOperationIdFn, PersistAssetLockShieldedRecipientFn,
-    PersistCoreHistoryAccountedFn, PersistDpnsNameStatesFn, PersistIdentityBalanceBlockTimeFn,
-    PersistP2pqkhAddressesFn, PersistPrivateContactScanStateFn, PersistTrackedMasternodesFn,
-    PersistTransactionAccountingFn, PersistWalletChangesetAccountBalancesFn,
-    PersistWalletChangesetChainLockHeightFn, PersistWalletChangesetOutpointLocksFn,
-    PersistWalletChangesetSweepsFn, PersistWalletChangesetUtxoVerdictsFn,
-    PersistWalletDashPayBackfillFn, PersistenceCallbacks, PersistenceCallbacksExtension,
-    PersistenceCapabilitiesFFI, PersistenceExtensionCallbacks, ResetAccountAddressPoolsFn,
-    PLATFORM_WALLET_PERSISTENCE_CALLBACKS_EXTENSION_VERSION,
+    PersistAssetLockOperationIdFn, PersistAssetLockPlatformAddressRecipientsFn,
+    PersistAssetLockShieldedRecipientFn, PersistCoreHistoryAccountedFn, PersistDpnsNameStatesFn,
+    PersistIdentityBalanceBlockTimeFn, PersistP2pqkhAddressesFn, PersistPrivateContactScanStateFn,
+    PersistTrackedMasternodesFn, PersistTransactionAccountingFn,
+    PersistWalletChangesetAccountBalancesFn, PersistWalletChangesetChainLockHeightFn,
+    PersistWalletChangesetOutpointLocksFn, PersistWalletChangesetSweepsFn,
+    PersistWalletChangesetUtxoVerdictsFn, PersistWalletDashPayBackfillFn, PersistenceCallbacks,
+    PersistenceCallbacksExtension, PersistenceCapabilitiesFFI, PersistenceExtensionCallbacks,
+    ResetAccountAddressPoolsFn, PLATFORM_WALLET_PERSISTENCE_CALLBACKS_EXTENSION_VERSION,
 };
 use crate::runtime::{big_stack_spawn_failed, run_on_big_stack_thread, runtime};
 use crate::types::{FFINetwork, Network};
@@ -616,6 +616,14 @@ unsafe fn persistence_extension_callbacks(
         persist_core_history_accounted: slot!(
             on_persist_core_history_accounted_fn,
             PersistCoreHistoryAccountedFn
+        ),
+        persist_asset_lock_platform_address_recipients: slot!(
+            on_persist_asset_lock_platform_address_recipients_fn,
+            PersistAssetLockPlatformAddressRecipientsFn
+        ),
+        load_asset_lock_platform_address_recipients: slot!(
+            on_load_asset_lock_platform_address_recipients_fn,
+            LoadAssetLockPlatformAddressRecipientsFn
         ),
     }
 }
@@ -2335,6 +2343,58 @@ mod tests {
             on_persist_transaction_accounting_fn
         );
         assert_eq!(present(&ext), [false; 4]);
+    }
+
+    /// The Platform-address recipient slots come after every slot v5.2-dev
+    /// already ships, so a host built to that layout, whose `struct_size`
+    /// ends at the core-history slot, never has them read.
+    #[test]
+    fn should_size_gate_platform_address_recipient_slots_after_shipped_slots() {
+        unsafe extern "C" fn persist(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const u8,
+            _: *const u8,
+            _: usize,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn load(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const u8,
+            _: *mut bool,
+            _: *mut u8,
+            _: usize,
+            _: *mut usize,
+        ) -> i32 {
+            0
+        }
+        let mut ext = PersistenceCallbacksExtension {
+            on_persist_asset_lock_platform_address_recipients_fn: Some(persist),
+            on_load_asset_lock_platform_address_recipients_fn: Some(load),
+            ..Default::default()
+        };
+        let present = |ext: &PersistenceCallbacksExtension| {
+            let parsed = unsafe { persistence_extension_callbacks(ext) };
+            [
+                parsed
+                    .persist_asset_lock_platform_address_recipients
+                    .is_some(),
+                parsed.load_asset_lock_platform_address_recipients.is_some(),
+            ]
+        };
+        assert_eq!(present(&ext), [true; 2]);
+        ext.struct_size = std::mem::offset_of!(
+            PersistenceCallbacksExtension,
+            on_load_asset_lock_platform_address_recipients_fn
+        );
+        assert_eq!(present(&ext), [true, false]);
+        ext.struct_size = std::mem::offset_of!(
+            PersistenceCallbacksExtension,
+            on_persist_core_history_accounted_fn
+        ) + std::mem::size_of::<Option<PersistCoreHistoryAccountedFn>>();
+        assert_eq!(present(&ext), [false; 2]);
     }
 
     /// A host whose `struct_size` stops right after the chainlock-height

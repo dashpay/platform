@@ -4,7 +4,7 @@ use dashcore::{OutPoint, Transaction};
 use dpp::prelude::AssetLockProof;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
-use crate::changeset::{AssetLockEntry, ShieldedRecipientRaw};
+use crate::changeset::{AssetLockEntry, PlatformAddressRecipients, ShieldedRecipientRaw};
 use dpp::prelude::Identifier;
 
 /// Asset lock status on Core chain.
@@ -24,8 +24,8 @@ use dpp::prelude::Identifier;
 ///
 /// The authoritative SQLite `lifecycle_blob` stores this enum; never reorder existing variants. The
 /// `asset_locks.status` TEXT column is a query projection (see `migrations/V001__initial.rs`).
-/// `DrainCompleted` projects to `consumed` while its distinct appended blob discriminant retains
-/// the proof receipt. Changes MUST update `sqlite::schema::asset_locks::status_str` and its parity
+/// `DrainCompleted` and `Refunded` project to `consumed` while their distinct appended blob
+/// discriminants retain the receipt. Changes MUST update `sqlite::schema::asset_locks::status_str` and its parity
 /// test; a new SQL label also requires `ASSET_LOCK_STATUS_LABELS` and a migration. Verified by the
 /// `asset_lock_status_labels_match_enum` unit test in that same module.
 #[derive(Debug, Clone, PartialEq)]
@@ -58,12 +58,11 @@ pub enum AssetLockStatus {
     ///
     /// "Nothing live is completing them" is enforced structurally, not by a provenance flag:
     /// enrichment only touches proof-less entries, and a lock a live flow drives leaves the
-    /// proof-less window as soon as its proof resolves (`wait_for_proof` →
-    /// `advance_asset_lock_status`, which overwrites status + proof unconditionally, and
-    /// `resume_asset_lock`, which advances from its step-1 status snapshot). In the one race where
-    /// a chainlock promotion reaches a still-waiting live lock first, the live pipeline's own write
-    /// lands moments later and wins — the transient recovery classification never sticks
-    /// (regression: `live_flow_advance_overwrites_chain_lock_recovery_classification`). The only
+    /// proof-less window as soon as its proof resolves (the build's and the resume's final write,
+    /// `record_flow_proof`). In the one race where a chainlock promotion reaches a still-waiting
+    /// live lock first, the live pipeline's own write lands moments later and wins — the transient
+    /// recovery classification never sticks ([`after_proof_in_flow`](Self::after_proof_in_flow);
+    /// regression: `live_flow_advance_overwrites_chain_lock_recovery_classification`). The only
     /// transition OUT of this status is therefore a live writer: an explicit resume completing the
     /// spend (`Consumed` via `consume_asset_lock`) or re-driving the proof pipeline; a resume that
     /// proves nothing new keeps this status (`resume_asset_lock` preserves it rather than
@@ -82,13 +81,25 @@ pub enum AssetLockStatus {
     /// `complete_wallet_drain`; terminal and never regressed. Unlike generic `Consumed`, this is a
     /// durable drain-completion receipt.
     DrainCompleted,
+    /// An external Platform-address funding whose recorded recipients were **not** paid: the
+    /// network could no longer credit them, and Platform credited the whole lock back to this
+    /// wallet. Written only by a refund a verified receipt shows executed; terminal and never
+    /// regressed. Unlike generic `Consumed`, it says that the recipients the row records got
+    /// nothing.
+    Refunded,
 }
 
 impl AssetLockStatus {
     /// Terminal for generic asset-lock lifecycle and coin-selection purposes.
     /// Drain success requires `DrainCompleted`, not generic `Consumed`.
     pub fn is_consumed(&self) -> bool {
-        matches!(self, Self::Consumed | Self::DrainCompleted)
+        matches!(self, Self::Consumed | Self::DrainCompleted | Self::Refunded)
+    }
+
+    /// Whether this terminal status also says how the lock was used. No later snapshot replaces
+    /// it, a generic `Consumed` included.
+    pub fn is_completion_receipt(&self) -> bool {
+        matches!(self, Self::DrainCompleted | Self::Refunded)
     }
 
     /// Whether a resume can still take the lock on: it has no evidence of a
@@ -98,6 +109,52 @@ impl AssetLockStatus {
             self,
             Self::Built | Self::Broadcast | Self::InstantSendLocked | Self::ChainLocked
         )
+    }
+
+    /// The status a row at `self` takes when `proof` is attached to it, or `None` when the row
+    /// stays as it is. Evaluated on the row's current status, under the write that applies it.
+    ///
+    /// - A row without a ChainLock proof takes the status of the proof.
+    /// - A [`ChainLocked`](Self::ChainLocked) row keeps its proof against a late InstantSend one:
+    ///   only a rejected proof height takes a row off its ChainLock proof, and that has its own
+    ///   write.
+    /// - A [`RecoveredFromChain`](Self::RecoveredFromChain) row keeps its status: a proof says
+    ///   nothing about Platform's use of the lock. A ChainLock proof replaces the one it holds,
+    ///   as on a `ChainLocked` row; heights are not compared.
+    /// - A consumed row is never touched.
+    pub(crate) fn after_proof(&self, proof: &AssetLockProof) -> Option<Self> {
+        let chain = matches!(proof, AssetLockProof::Chain(_));
+        match self {
+            Self::Built | Self::Broadcast | Self::InstantSendLocked => Some(if chain {
+                Self::ChainLocked
+            } else {
+                Self::InstantSendLocked
+            }),
+            Self::ChainLocked | Self::RecoveredFromChain => chain.then(|| self.clone()),
+            Self::Consumed | Self::DrainCompleted | Self::Refunded => None,
+        }
+    }
+
+    /// [`after_proof`](Self::after_proof) for a flow that has driven the lock since it read the
+    /// row at `seen`.
+    ///
+    /// One case differs. The chain adapter classifies a proof-less `Broadcast` or
+    /// `InstantSendLocked` row as [`RecoveredFromChain`](Self::RecoveredFromChain) when a
+    /// ChainLock buries its transaction, even while a flow is still waiting for that lock's proof.
+    /// A flow that read the row before it held a proof (`Built` or `Broadcast`) therefore
+    /// replaces that classification with the status of its own proof, so a lock that is still
+    /// being completed stays resumable.
+    ///
+    /// A flow that read a row already holding a proof cannot have met the adapter, which leaves
+    /// such rows alone: a `RecoveredFromChain` it finds is a consumption-unknown mark and stays.
+    pub(crate) fn after_proof_in_flow(&self, seen: &Self, proof: &AssetLockProof) -> Option<Self> {
+        match (self, seen) {
+            (Self::RecoveredFromChain, Self::Built | Self::Broadcast) => Some(match proof {
+                AssetLockProof::Instant(_) => Self::InstantSendLocked,
+                AssetLockProof::Chain(_) => Self::ChainLocked,
+            }),
+            _ => self.after_proof(proof),
+        }
     }
 }
 
@@ -138,6 +195,16 @@ pub struct TrackedAssetLock {
     pub identity_recipient: Option<Identifier>,
     /// Minimum payout confirmed when building a wallet drain. Absent for legacy and other locks.
     pub minimum_recipient_credits: Option<u64>,
+    /// The Platform addresses an external Platform-address funding
+    /// (`fund_from_asset_lock_external`) was built to pay, recorded with the
+    /// row before the lock is dispatched and immutable afterwards, so a
+    /// resume can tell a lock built to pay a third party from an owned one.
+    /// `None` for every other
+    /// funding, for an owned Platform-address funding, and for a
+    /// Platform-address lock tracked before recipients were recorded or
+    /// rebuilt from the chain (the wallet cannot tell those
+    /// from an owned funding, so the caller names the payees).
+    pub platform_address_recipients: Option<PlatformAddressRecipients>,
 }
 
 impl TrackedAssetLock {
@@ -179,6 +246,122 @@ impl From<&TrackedAssetLock> for AssetLockEntry {
             shielded_recipient: lock.shielded_recipient,
             identity_recipient: lock.identity_recipient,
             minimum_recipient_credits: lock.minimum_recipient_credits,
+            platform_address_recipients: lock.platform_address_recipients.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dashcore::ephemerealdata::instant_lock::InstantLock;
+    use dashcore::Txid;
+    use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+    use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
+
+    use AssetLockStatus::{
+        Broadcast, Built, ChainLocked, Consumed, DrainCompleted, InstantSendLocked,
+        RecoveredFromChain, Refunded,
+    };
+
+    fn chain() -> AssetLockProof {
+        AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height: 100,
+            out_point: OutPoint::new(Txid::from_byte_array([0x24; 32]), 0),
+        })
+    }
+
+    fn instant() -> AssetLockProof {
+        let transaction = Transaction {
+            version: 3,
+            lock_time: 0,
+            input: Vec::new(),
+            output: Vec::new(),
+            special_transaction_payload: None,
+        };
+        AssetLockProof::Instant(InstantAssetLockProof::new(
+            InstantLock::default(),
+            transaction,
+            0,
+        ))
+    }
+
+    #[test]
+    fn should_take_the_status_of_the_proof_on_a_row_without_a_chain_proof() {
+        for current in [Built, Broadcast, InstantSendLocked] {
+            assert_eq!(
+                current.after_proof(&instant()),
+                Some(InstantSendLocked),
+                "{current:?}"
+            );
+            assert_eq!(
+                current.after_proof(&chain()),
+                Some(ChainLocked),
+                "{current:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_keep_a_chain_locked_row_against_a_late_instant_proof() {
+        assert_eq!(ChainLocked.after_proof(&instant()), None);
+        assert_eq!(ChainLocked.after_proof(&chain()), Some(ChainLocked));
+    }
+
+    #[test]
+    fn should_keep_a_recovered_row_recovered_and_take_only_a_chain_proof() {
+        assert_eq!(RecoveredFromChain.after_proof(&instant()), None);
+        assert_eq!(
+            RecoveredFromChain.after_proof(&chain()),
+            Some(RecoveredFromChain)
+        );
+    }
+
+    #[test]
+    fn should_never_touch_a_consumed_row() {
+        for current in [Consumed, DrainCompleted, Refunded] {
+            for seen in [Built, Broadcast, ChainLocked, RecoveredFromChain] {
+                for proof in [instant(), chain()] {
+                    assert_eq!(current.after_proof(&proof), None, "{current:?}");
+                    assert_eq!(
+                        current.after_proof_in_flow(&seen, &proof),
+                        None,
+                        "{current:?} seen at {seen:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn should_let_a_flow_that_read_an_unproved_row_replace_a_recovered_classification() {
+        for seen in [Built, Broadcast] {
+            assert_eq!(
+                RecoveredFromChain.after_proof_in_flow(&seen, &instant()),
+                Some(InstantSendLocked),
+                "{seen:?}"
+            );
+            assert_eq!(
+                RecoveredFromChain.after_proof_in_flow(&seen, &chain()),
+                Some(ChainLocked),
+                "{seen:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_keep_a_recovered_mark_for_a_flow_that_read_a_row_with_a_proof() {
+        for seen in [InstantSendLocked, ChainLocked, RecoveredFromChain] {
+            assert_eq!(
+                RecoveredFromChain.after_proof_in_flow(&seen, &instant()),
+                None,
+                "{seen:?}"
+            );
+            assert_eq!(
+                RecoveredFromChain.after_proof_in_flow(&seen, &chain()),
+                Some(RecoveredFromChain),
+                "{seen:?}"
+            );
         }
     }
 }

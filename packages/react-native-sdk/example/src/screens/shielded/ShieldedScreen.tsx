@@ -3,7 +3,7 @@
  * activity (rows with their detail, as the reference apps list it) and
  * addresses, shielded tips, transfers and shielding.
  */
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   bindShielded,
   parseShieldedTipAmount,
@@ -88,6 +88,23 @@ export function ShieldedScreen() {
           kind: 'account',
           account: requiredNumberArg(tipSourceAccount),
         });
+
+  // A review answers for the payer it was read for: another payer drops it,
+  // the recipient it filled and a review still running.
+  const payer = JSON.stringify(tipSource);
+  const reviewPayer = useRef(payer);
+  const [reviewClears, setReviewClears] = useState(0);
+  const reviewEpoch = useRef(0);
+  useEffect(() => {
+    if (reviewPayer.current === payer) {
+      return;
+    }
+    reviewPayer.current = payer;
+    // At once: a review that settles before `clearKey` renders is dropped too.
+    reviewEpoch.current += 1;
+    setReviewClears(clears => clears + 1);
+    setTipExpectedRecipient('');
+  }, [payer]);
 
   return (
     <>
@@ -221,11 +238,14 @@ export function ShieldedScreen() {
 
       <Action
         call="reviewShieldedTip"
-        note="Uses managerId and walletId. Moves no funds. Fills sendShieldedTip's expectedRecipient with the recipient returned."
+        note="Uses managerId and walletId, and sendShieldedTip's source (the payer whose history is read). Moves no funds. Fills sendShieldedTip's expectedRecipient with the recipient returned. Changing the source clears both."
+        clearKey={reviewClears}
+        clearEpoch={reviewEpoch}
         run={() =>
           reviewShieldedTip(
             managerId,
             walletId,
+            tipSource,
             reviewUsername,
             optionalText(reviewContactIdentityId),
           )

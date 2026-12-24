@@ -1268,6 +1268,7 @@ impl<'a> DriveDocumentQuery<'a> {
             sub_query.document_type.indexes(),
             &where_clauses,
             &[],
+            platform_version,
         )
         .ok_or_else(|| {
             unsupported(format!(

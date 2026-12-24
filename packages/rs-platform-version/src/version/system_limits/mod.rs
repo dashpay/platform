@@ -315,13 +315,15 @@ pub struct SystemLimits {
     /// The cap is not the only thing standing between that machinery and a live path, and a
     /// reader raising it needs to know what the others are:
     ///
-    /// * `Drive::update_contract_keywords_operations` puts N blind document deletes and M adds
-    ///   in one batch over a single shared index group. Every batch it actually emits refills
-    ///   the group it empties, but only because its caller skips it outright when the new
-    ///   keyword set is empty — and that skip is a shield, not a fix. Called directly with an
-    ///   empty set it does strand the group, and the skip leaves the old keyword documents in
-    ///   place, so a contract that clears its keywords keeps being found under them. Both
-    ///   halves are pinned by tests; see the call site in `update_contract_v1`.
+    /// * `Drive::update_contract_keywords_operations` puts N document deletes and M adds in one
+    ///   batch over a single shared index group. Up to protocol version 15 the deletes are
+    ///   blind. Every batch it actually emits there refills the group it empties, but only
+    ///   because its caller skips it outright when the new keyword set is empty, and that skip
+    ///   is a shield, not a fix. Called directly with an empty set it does strand the group,
+    ///   and the skip leaves the old keyword documents in place, so a contract that clears its
+    ///   keywords keeps being found under them. Both halves are pinned by tests; see the call
+    ///   site in `update_contract_v1`. From protocol version 16 the deletes know the rest of
+    ///   the batch, and an empty set deletes the documents and their group.
     /// * `DocumentOperationType::MultipleDocumentOperationsForSameContractDocumentType` threads
     ///   the accumulated operations through, so document operations in *that* variant do see
     ///   their siblings — which is why the withdrawal paths batch many documents safely. It is
@@ -492,6 +494,28 @@ pub struct SystemLimits {
     pub max_contract_group_name_length: u16,
     /// Maximum length, in characters, of a contract group description.
     pub max_contract_group_description_length: u16,
+    /// Most keywords a data contract may have. Read by `DataContract::validate_keywords`, which
+    /// contract create (`validate_basic_structure` 0) and contract update (`validate_update` 0
+    /// and later) run, like the two limits on a keyword's length below.
+    pub max_contract_keywords: u16,
+    /// Least bytes of UTF-8 a data contract keyword takes.
+    pub min_contract_keyword_length: u16,
+    /// Most bytes of UTF-8 a data contract keyword takes.
+    pub max_contract_keyword_length: u16,
+    /// Least length of a data contract description, counted in characters at contract update
+    /// (`validate_update` 0 and later) and, from protocol version 16, at contract create, which
+    /// counts bytes of UTF-8 before (`DataContract::validate_new_contract_description`). Read by
+    /// `DataContract::validate_description`, which both run and which is given the measure.
+    pub min_contract_description_length: u16,
+    /// Most length of a data contract description, counted as `min_contract_description_length`
+    /// is.
+    pub max_contract_description_length: u16,
+    /// Least credits an identity credit transfer to another identity moves. Read by the
+    /// transition's `validate_basic_structure` 0.
+    pub min_identity_credit_transfer_amount: u64,
+    /// Most keys one identity update may disable. Read by the transition's
+    /// `validate_basic_structure` 0.
+    pub max_keys_disabled_per_identity_update: u16,
     /// Maximum number of moderator identities a moderated data contract may name
     /// (`DataContractConfigV2::moderation`); the owner counts when it is named, and moderates
     /// without being named. Contract moderation exists from protocol

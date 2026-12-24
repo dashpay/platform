@@ -4,6 +4,7 @@ import path from 'path';
 import { Observable } from 'rxjs';
 import { NETWORK_LOCAL } from '../../constants.js';
 import assertEmbeddedConsensusAllowed from '../../config/assertEmbeddedConsensusAllowed.js';
+import { assertTrustedConfiguredLogs } from '../../update/rootApplyHome.js';
 import isServiceBuildRequired from '../../util/isServiceBuildRequired.js';
 
 /**
@@ -42,7 +43,12 @@ export default function startNodeTaskFactory(
    * @param {Config} config
    * @return {Object}
    */
-  function startNodeTask(config) {
+  function startNodeTask(config, { noFollow = false } = {}) {
+    if (noFollow) {
+      assertTrustedConfiguredLogs(homeDir.getPath(), config.getOptions());
+    }
+    const prepareLogFile = (file) => ensureFileMountExists(file, 0o666, ...(noFollow ? [{ noFollow }] : []));
+
     const isMinerEnabled = config.get('core.miner.enable');
 
     if (isMinerEnabled === true && config.get('network') !== NETWORK_LOCAL) {
@@ -53,7 +59,7 @@ export default function startNodeTaskFactory(
 
     const coreLogFilePath = config.get('core.log.filePath');
     if (coreLogFilePath !== null) {
-      ensureFileMountExists(coreLogFilePath, 0o666);
+      prepareLogFile(coreLogFilePath);
     }
 
     // Check Drive log files are created
@@ -63,20 +69,20 @@ export default function startNodeTaskFactory(
       Object.values(loggers)
         .filter((logger) => logger.destination !== 'stdout' && logger.destination !== 'stderr')
         .forEach((logger) => {
-          ensureFileMountExists(logger.destination, 0o666);
+          prepareLogFile(logger.destination);
         });
 
       // Ensure access log files for Gateway are created
       config.get('platform.gateway.log.accessLogs')
         .filter((log) => log.type === 'file')
         .forEach((log) => {
-          ensureFileMountExists(log.path, 0o666);
+          prepareLogFile(log.path);
         });
 
       // Ensure tenderdash log file is created
       const tenderdashLogFilePath = config.get('platform.drive.tenderdash.log.path');
       if (tenderdashLogFilePath !== null) {
-        ensureFileMountExists(tenderdashLogFilePath, 0o666);
+        prepareLogFile(tenderdashLogFilePath);
       }
 
       const configuredAccessLogPath = config.get('platform.dapi.rsDapi.logs.accessLogPath');
@@ -88,7 +94,7 @@ export default function startNodeTaskFactory(
           ? configuredAccessLogPath
           : path.resolve(homeDir.getPath(), configuredAccessLogPath);
 
-        ensureFileMountExists(hostAccessLogPath, 0o666);
+        prepareLogFile(hostAccessLogPath);
       }
 
       // The gateway TLS private key must not be readable by other users on the host.
@@ -179,7 +185,8 @@ export default function startNodeTaskFactory(
 
           const profiles = ctx.platformOnly ? selectPlatformProfiles(config) : [];
 
-          await dockerCompose.up(config, { profiles });
+          const pins = ctx.imagePins?.get(config.getName());
+          await dockerCompose.up(config, { profiles, ...(pins && { pins }) });
         },
       },
       {

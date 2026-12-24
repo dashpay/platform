@@ -4,7 +4,9 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.identity.identityWithdrawals
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
 
@@ -58,6 +60,61 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         val include = Marshal.present(includeDashPayKeys, "includeDashPayKeys")
         val wallet = wallet(managerId, walletId)
         Marshal.decimal(manager(managerId).identityRegistration.newIdentityFundingMinimumCredits(wallet.handle, include))
+    }
+
+    /**
+     * `identityRegistration.provisionNewIdentity(walletHandle, mnemonicResolverHandle, withClassicalDashPayKeys)`:
+     * the wallet picks and holds the slot and decides the keys. Then
+     * `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId)` for each key, as the
+     * Kotlin SDK asks its caller to, then `close()`, which zeroes the private keys. If a key cannot
+     * be stored or the result cannot be converted, JavaScript never learns the slot: it is given
+     * back (`releaseProvisionedIdentitySlot`) before the original error is rethrown.
+     */
+    override fun provisionNewIdentity(managerId: String?, walletId: String?, options: ReadableMap?, promise: Promise) =
+        calls.run(promise) {
+            val withPair = IdentityArgs.of(options, "options").bool("withClassicalDashPayKeys")
+            val entry = entry(managerId)
+            val walletBytes = walletIdBytes(walletId)
+            val wallet = entry.wallet(walletBytes)
+            entry.manager.identityRegistration
+                .provisionNewIdentity(wallet.handle, entry.manager.mnemonicResolverHandle, withPair)
+                .use { keys ->
+                    try {
+                        for (key in keys.keys) {
+                            entry.walletStorage.storePrivateKey(key.publicKeyHex, key.privateKey, ownerWalletId = walletBytes)
+                        }
+                        map(
+                            mapOf(
+                                "identityIndex" to keys.identityIndex,
+                                "keys" to keys.registrationRows().map(IdentitiesMarshal::identityKey),
+                                "takesClassicalDashPayKeys" to keys.takesClassicalDashPayKeys,
+                                "includesClassicalDashPayKeys" to keys.includesClassicalDashPayKeys,
+                                "fundingMinimumCredits" to Marshal.decimal(keys.fundingMinimumCredits),
+                            ),
+                        )
+                    } catch (error: Throwable) {
+                        // Nothing will be registered at a slot JavaScript never learns: give it back,
+                        // also when the call was cancelled, and report the original error.
+                        withContext(NonCancellable) {
+                            runCatching {
+                                entry.manager.identityRegistration.releaseProvisionedIdentitySlot(wallet.handle, keys.identityIndex)
+                            }
+                        }
+                        throw error
+                    }
+                }
+        }
+
+    /** `identityRegistration.releaseProvisionedIdentitySlot(walletHandle, identityIndex)`. */
+    override fun releaseProvisionedIdentitySlot(
+        managerId: String?,
+        walletId: String?,
+        identityIndex: Double?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        val index = Marshal.count(identityIndex, "identityIndex")
+        val wallet = wallet(managerId, walletId)
+        manager(managerId).identityRegistration.releaseProvisionedIdentitySlot(wallet.handle, index)
     }
 
     /**
@@ -440,7 +497,10 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
 
     // ── Keys ───────────────────────────────────────────────────────────
 
-    /** `identityUpdates.update(walletHandle, identityId, addPublicKeys, disablePublicKeyIds, signerHandle)`. */
+    /**
+     * `identityUpdates.update(walletHandle, identityId, addPublicKeys, disablePublicKeyIds, signerHandle,
+     * externalKeyIds)`.
+     */
     override fun updateIdentity(
         managerId: String?,
         walletId: String?,
@@ -451,10 +511,11 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         val id = identityIdBytes(identityId, "identityId")
         val given = IdentityArgs.of(args, "args")
         val add = given.identityKeys("addPublicKeys")
+        val external = given.optCounts("externalKeyIds")
         val disable = given.counts("disablePublicKeyIds")
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
-        entry.manager.identityUpdates.update(wallet.handle, id, add, disable, entry.manager.signerHandle)
+        entry.manager.identityUpdates.update(wallet.handle, id, add, disable, entry.manager.signerHandle, external)
         null
     }
 

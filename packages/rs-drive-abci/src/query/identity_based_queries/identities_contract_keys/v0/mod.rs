@@ -110,10 +110,19 @@ impl<C> Platform<C> {
 
             GetIdentitiesContractKeysResponseV0 {
                 result: Some(get_identities_contract_keys_response_v0::Result::Proof(
-                    self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)
-                        .map(|(_, proof)| proof)?,
+                    self.response_proof(
+                        platform_state,
+                        proof,
+                        GroveDBToUse::Current,
+                        platform_version,
+                    )
+                    .map(|(_, proof)| proof)?,
                 )),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         } else {
             use get_identities_contract_keys_response_v0::IdentitiesKeys;
@@ -152,7 +161,11 @@ impl<C> Platform<C> {
                 result: Some(Result::IdentitiesKeys(IdentitiesKeys {
                     entries: identities_keys,
                 })),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         };
 

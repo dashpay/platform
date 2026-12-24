@@ -116,6 +116,39 @@ fn should_depend_on_the_network_version_for_every_address_type_this_build_has() 
     assert!(!validity_depends_on_network_version(&[]));
 }
 
+/// Whether a version stopped crediting an address type is a yes or a no only for a rule this
+/// build knows. An unknown generation of the rule is an error, not a payment nobody can make.
+#[test]
+fn should_not_take_an_unknown_address_rule_for_a_deprecated_address() {
+    let [p2pkh, p2sh, p2pqkh, p2pqsh] = every_address_type();
+    let latest = PlatformVersion::latest();
+    for deprecated in [&p2pkh, &p2sh] {
+        assert!(credits_a_deprecated_address(&[&p2pqkh, deprecated], latest).unwrap());
+        let before = PlatformVersion::get(15).unwrap();
+        assert!(!credits_a_deprecated_address(&[deprecated], before).unwrap());
+    }
+    assert!(!credits_a_deprecated_address(&[&p2pqkh, &p2pqsh], latest).unwrap());
+
+    let mut unknown = latest.clone();
+    unknown
+        .dpp
+        .state_transitions
+        .deprecated_output_address_types = Some(u16::MAX);
+    let error = credits_a_deprecated_address(&[&p2pkh], &unknown).unwrap_err();
+    let PlatformWalletError::Sdk(source) = &error else {
+        panic!("{error:?}");
+    };
+    assert!(
+        matches!(
+            source.consensus_error(),
+            Some(ConsensusError::BasicError(
+                BasicError::UnsupportedVersionError(_)
+            ))
+        ),
+        "{error:?}"
+    );
+}
+
 async fn decide_at(
     sdk_version: &PlatformVersion,
     credited: &[&PlatformAddress],
@@ -340,6 +373,7 @@ fn should_resume_a_top_up_fallback_only_to_the_recorded_identity() {
         identity_index: 0,
         status,
         identity_recipient,
+        platform_address_recipients: None,
         minimum_recipient_credits: None,
         shielded_recipient: None,
         built_here_for_no_wallet_drain: false,
@@ -396,10 +430,9 @@ fn existing_lock_role_validation_binds_identity_funding() {
             out_point,
             expected,
             expected_index,
-            None,
+            RecipientCheck::default(),
             actual,
             actual_index,
-            None,
         )
     };
 
@@ -513,6 +546,7 @@ fn should_admit_a_shielded_remainder_only_on_a_row_built_here_for_no_wallet_drai
             shielded_recipient,
             identity_recipient: None,
             minimum_recipient_credits: None,
+            platform_address_recipients: None,
             out_point: OutPoint::null(),
             transaction: dashcore::Transaction {
                 version: 3,
@@ -569,10 +603,13 @@ fn should_resume_an_unbound_top_up_lock_only_to_the_identity_it_recorded() {
             out_point,
             expected,
             11,
-            requested,
+            RecipientCheck {
+                requested_identity: requested,
+                recorded_identity: recorded,
+                ..Default::default()
+            },
             AssetLockFundingType::IdentityTopUpNotBound,
             999,
-            recorded,
         )
     };
 
@@ -617,6 +654,86 @@ fn should_resume_an_unbound_top_up_lock_only_to_the_identity_it_recorded() {
         ),
         Err(PlatformWalletError::AssetLockFundingMismatch { .. })
     ));
+}
+
+/// A Platform-address lock that recorded the addresses it pays serves only
+/// a funding to exactly those addresses. One that records none serves any
+/// funding naming its own payees, but not a resume to recipients read from
+/// the row. No other operation takes an address-funding lock.
+#[test]
+fn should_resume_an_external_address_funding_lock_only_to_the_recipients_it_recorded() {
+    let out_point = OutPoint::null();
+    let recipients = |payee: u8| {
+        PlatformAddressRecipients::new(
+            [
+                (PlatformAddress::P2pkh([payee; 20]), Some(1_000)),
+                (PlatformAddress::P2pkh([0x01; 20]), None),
+            ]
+            .into(),
+        )
+        .unwrap()
+    };
+    let (recorded, other) = (recipients(0x41), recipients(0x42));
+    let validate = |requested, recorded, must_be_recorded| {
+        validate_existing_asset_lock_role(
+            out_point,
+            AssetLockFundingType::AssetLockAddressTopUp,
+            0,
+            RecipientCheck {
+                requested_platform_addresses: requested,
+                recorded_platform_addresses: recorded,
+                platform_addresses_must_be_recorded: must_be_recorded,
+                ..Default::default()
+            },
+            AssetLockFundingType::AssetLockAddressTopUp,
+            0,
+        )
+    };
+
+    // The recorded recipients resume it, read from the row or named.
+    for must_be_recorded in [false, true] {
+        assert!(validate(Some(&recorded), Some(&recorded), must_be_recorded).is_ok());
+    }
+    // Other recipients, or an owned funding naming none, are refused.
+    for requested in [Some(&other), None] {
+        for must_be_recorded in [false, true] {
+            let refused = validate(requested, Some(&recorded), must_be_recorded);
+            assert_matches!(
+                &refused,
+                Err(PlatformWalletError::AssetLockPlatformAddressRecipientMismatch {
+                    out_point: o,
+                    recorded: r,
+                }) if *o == out_point && **r == recorded
+            );
+            assert_eq!(
+                refused.unwrap_err().payment_delivery(),
+                PaymentDelivery::LockHeld(out_point)
+            );
+        }
+    }
+    // A lock that records none (owned, or tracked before recipients were
+    // recorded) is not refused: any funding naming its own payees resumes it.
+    for requested in [Some(&other), None] {
+        assert!(validate(requested, None, false).is_ok());
+    }
+    // A resume to the recipients read from the row needs the row to record
+    // them still.
+    assert_matches!(
+        validate(Some(&recorded), None, true),
+        Err(PlatformWalletError::InvalidParameter(_))
+    );
+    // Another operation cannot take an address-funding lock at all.
+    assert_matches!(
+        validate_existing_asset_lock_role(
+            out_point,
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            0,
+            RecipientCheck::default(),
+            AssetLockFundingType::AssetLockAddressTopUp,
+            0,
+        ),
+        Err(PlatformWalletError::AssetLockFundingMismatch { .. })
+    );
 }
 
 #[test]
@@ -710,6 +827,7 @@ impl TrackedLockContext {
                     operation_id: None,
                     shielded_recipient: None,
                     minimum_recipient_credits: None,
+                    platform_address_recipients: None,
                     out_point,
                     transaction,
                     account_index: 0,
@@ -965,6 +1083,7 @@ async fn instant_reconciliation_context_with(
             out_point,
             TrackedAssetLock {
                 identity_recipient: None,
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 minimum_recipient_credits: None,

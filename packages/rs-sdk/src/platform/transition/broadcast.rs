@@ -875,18 +875,28 @@ impl TransitionSubmission<'_> {
             require: AffectedState,
             ..policy
         };
+        // The caller is given a result only below, once the guarantee it asked for holds.
+        let waiting = sdk.own_submissions.running(self.id());
         let refusal = match self
-            .wait_verified::<SendWaitError>(sdk, settings, reported)
+            .wait_verified_unrecorded::<SendWaitError>(sdk, settings, reported)
             .await
         {
             Ok(wait) => {
                 return match require {
                     ExecutionProved => match wait.require_execution_proved() {
-                        Ok(wait) => Ok(wait),
+                        Ok(wait) => {
+                            waiting.executed();
+                            Ok(wait)
+                        }
                         // Missing execution evidence leaves the submission unconfirmed.
                         Err(error) => Err(self.wait_failure(sdk, settings, error).await),
                     },
-                    AffectedState => Ok(wait),
+                    AffectedState => {
+                        if wait.is_execution_proved() {
+                            waiting.executed();
+                        }
+                        Ok(wait)
+                    }
                 };
             }
             Err(SendWaitError::Failed(error)) => {
@@ -1096,6 +1106,9 @@ impl<'a> TransitionSubmission<'a> {
             sdk.dapi_client_settings
                 .override_by(settings.request_settings)
         });
+        // In flight for as long as this send runs. A wait that follows takes over; without
+        // one, nothing here learns what became of the transition.
+        let _sending = sdk.own_submissions.running(self.id());
         let result = broadcast_with_retries(
             self,
             sdk.address_list(),
@@ -1411,6 +1424,20 @@ fn dpns_registration_document_type(transition: &StateTransition) -> Option<&str>
 
 #[cfg(feature = "mocks")]
 impl MockDashPlatformSdk {
+    /// Answer the retained broadcast and its default V1 wait without stubbing proof verification.
+    pub async fn expect_raw_wait(
+        &mut self,
+        raw: &RawStateTransition,
+        response: WaitForStateTransitionResultResponse,
+    ) -> Result<(), Error> {
+        let request = raw.broadcast_request_for_state_transition()?;
+        self.expect_request(&request, BroadcastStateTransitionResponse {})
+            .await?;
+        self.expect_request(&wait_request_v1(raw.id(), true), response)
+            .await?;
+        Ok(())
+    }
+
     /// Answer a legacy batch submission and its V1 wait once, a wait that asks for the state
     /// before the block as one with default settings does. A supplied snapshot stubs only the
     /// state proof. The receipt must verify against the submitted bytes.
@@ -1510,8 +1537,29 @@ impl TransitionSubmission<'_> {
             .await
     }
 
-    /// Verify against the exact request across retries and quorum key fetches.
+    /// Verify against the exact request across retries and quorum key fetches. The transition
+    /// is one of this SDK's own while the wait runs, and for good once it returns a result that
+    /// proves the execution ([`Sdk::own_submission`]).
     pub(super) async fn wait_verified<E: From<Error> + From<WaitRefusal>>(
+        &self,
+        sdk: &Sdk,
+        settings: Option<PutSettings>,
+        policy: WaitPolicy,
+    ) -> Result<StateTransitionWaitResult, E> {
+        let waiting = sdk.own_submissions.running(self.id());
+        let result = self.wait_verified_unrecorded(sdk, settings, policy).await;
+        if result
+            .as_ref()
+            .is_ok_and(StateTransitionWaitResult::is_execution_proved)
+        {
+            waiting.executed();
+        }
+        result
+    }
+
+    /// [`Self::wait_verified`] for a caller that records the wait itself, because it decides
+    /// after the wait whether its own caller is given the result.
+    async fn wait_verified_unrecorded<E: From<Error> + From<WaitRefusal>>(
         &self,
         sdk: &Sdk,
         settings: Option<PutSettings>,
@@ -1851,6 +1899,9 @@ mod paid_refusal_tests;
 
 #[cfg(all(test, feature = "mocks"))]
 mod inclusion_tests;
+
+#[cfg(all(test, feature = "mocks"))]
+mod own_submission_tests;
 
 #[cfg(test)]
 mod tests {

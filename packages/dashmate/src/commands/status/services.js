@@ -45,14 +45,22 @@ export default class ServicesStatusCommand extends ConfigBaseCommand {
           statusText = (status === 'running' ? chalk.green : chalk.red)(status);
         }
 
+        const target = service.preparedImageId ? 'prepared' : 'unknown';
         outputRows.push({
           Service: title || 'n/a',
           'Container ID': containerId ? containerId.slice(0, 12) : 'n/a',
           Image: image || 'n/a',
           Status: statusText || 'n/a',
+          ...(service.authority && {
+            Authority: service.authority,
+            Floor: service.floor ?? 'n/a',
+            Target: service.restartNeeded ? 'restart needed' : target,
+            Note: service.note ?? '',
+          }),
         });
       } else {
         outputRows.push({
+          ...service,
           service: serviceName,
           containerId,
           image,

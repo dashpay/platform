@@ -1,7 +1,9 @@
 use super::*;
 use crate::wallet::shielded::{
     note_selection::{ShieldedSpendAmount, ShieldedSpendPlan},
-    operations, SubwalletId,
+    operations,
+    store::TipStage,
+    SubwalletId,
 };
 use crate::WalletResult;
 use dashcore::address::NetworkUnchecked;
@@ -177,10 +179,16 @@ impl PlatformWallet {
             prover,
             expected_plan,
             || async { Ok(()) },
+            None,
         )
         .await
     }
 
+    /// The transfer behind [`shielded_transfer_to_with_plan`](Self::shielded_transfer_to_with_plan)
+    /// and a tip. `once_claimed` runs right after the transfer's notes are reserved and before
+    /// anything is built or sent (`operations::transfer_once_claimed`): an `Err` from it releases
+    /// the notes and is returned, with nothing sent. `tip`, for a tip, is staged with the
+    /// transfer's saved record.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn shielded_transfer_once_claimed<P, C, CFut>(
         &self,
@@ -193,6 +201,7 @@ impl PlatformWallet {
         prover: P,
         expected_plan: Option<&[u8; 32]>,
         once_claimed: C,
+        tip: Option<&TipStage>,
     ) -> WalletResult<()>
     where
         P: OrchardProver,
@@ -222,6 +231,7 @@ impl PlatformWallet {
             &prover,
             expected_plan,
             once_claimed,
+            tip,
         )
         .await
     }
@@ -1008,8 +1018,49 @@ impl PlatformWallet {
     /// gate itself and holds it until it returns, and takes the wallet's shielded configuration
     /// lock for its binding check, so a caller must hold neither: a removal queued in between would
     /// deadlock it.
+    ///
+    /// A failure with nothing sent ends the hold a provisioning keeps on `identity_index`
+    /// ([`IdentityWallet::provision_new_identity_keys`]), so the slot can be provisioned again.
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_identity_create_from_pool<P, IS>(
+        &self,
+        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
+        seed: &[u8],
+        account: u32,
+        identity_index: u32,
+        public_keys: Vec<(
+            dpp::identity::IdentityPublicKey,
+            dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation,
+        )>,
+        denomination: u64,
+        send_to_address_on_creation_failure: dpp::address_funds::PlatformAddress,
+        identity_signer: &IS,
+        prover: P,
+    ) -> WalletResult<dpp::prelude::Identifier>
+    where
+        P: dpp::shielded::builder::OrchardProver,
+        IS: dpp::identity::signer::Signer<dpp::identity::IdentityPublicKey> + Send + Sync,
+    {
+        let created = self
+            .shielded_identity_create_from_pool_at_slot(
+                coordinator,
+                seed,
+                account,
+                identity_index,
+                public_keys,
+                denomination,
+                send_to_address_on_creation_failure,
+                identity_signer,
+                prover,
+            )
+            .await;
+        self.identity()
+            .settle_identity_slot(identity_index, &created);
+        created
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn shielded_identity_create_from_pool_at_slot<P, IS>(
         &self,
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
         seed: &[u8],
