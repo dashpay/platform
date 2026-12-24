@@ -14,11 +14,15 @@ use crate::{
     },
     PaymentDelivery,
 };
-use dash_sdk::{query_types::AddressInfo, SdkBuilder};
+use dash_sdk::{
+    platform::transition::broadcast_request::BroadcastRequestForStateTransition,
+    query_types::AddressInfo, SdkBuilder,
+};
 use dpp::{
     consensus::{basic::BasicError, ConsensusError},
     identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof,
     prelude::AssetLockProof,
+    state_transition::address_funding_from_asset_lock_transition::methods::AddressFundingFromAssetLockTransitionMethodsV0,
     version::LATEST_PLATFORM_VERSION,
 };
 use key_wallet::{
@@ -2245,6 +2249,382 @@ async fn should_resolve_the_remainder_account_from_the_recorded_recipients() {
             "{foreign:?}"
         );
     }
+}
+
+/// What an external funding's host declares, and the post-quantum addresses a refund goes to.
+fn refundable_capabilities() -> PersistenceCapabilities {
+    PersistenceCapabilities::from_bits_retain(
+        PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING.bits()
+            | PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES.bits(),
+    )
+}
+
+impl RecordedLockFixture {
+    fn recorded(&self) -> PlatformAddressRecipients {
+        PlatformAddressRecipients::new(self.recipients.clone()).unwrap()
+    }
+
+    /// The network activates protocol version 16, which credits no P2PKH address.
+    fn upgrade_network(&self) {
+        self.wallet
+            .sdk()
+            .mock_verified_protocol_version(16)
+            .unwrap();
+    }
+
+    async fn unpayable(&self) -> WalletResult<Option<PlatformAddressRecipients>> {
+        self.wallet
+            .platform()
+            .unpayable_external_funding_recipients(self.out_point)
+            .await
+    }
+
+    async fn refund(
+        &self,
+        confirmed: &PlatformAddressRecipients,
+    ) -> WalletResult<PlatformAddressChangeSet> {
+        Box::pin(self.wallet.platform().refund_unpayable_external_funding(
+            self.out_point,
+            confirmed,
+            &NullAddressSigner,
+            &NullAssetLockSigner,
+            None,
+        ))
+        .await
+    }
+}
+
+/// The payment decision D-64 is about: DASH locked for a P2PKH payee at protocol version 15, the
+/// app stopped before Platform was asked, and resumed once the network runs version 16. The
+/// recorded payee can no longer be credited, so after the user's confirmation the whole lock goes
+/// to the wallet's own post-quantum address, and that is the only thing broadcast.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refund_a_payment_locked_at_version_15_to_the_sender_at_version_16() {
+    let funding = external_funding_on(refundable_capabilities()).await;
+    let (error, built) = funding.fund(funding.recipients.clone()).await;
+    let [out_point] = built.as_slice() else {
+        panic!("one lock is built: {error:?}");
+    };
+    let write = funding.row_write(out_point).expect("the row was stored");
+    let row = write.asset_locks.unwrap().asset_locks[out_point].clone();
+    let proof = AssetLockProof::Chain(ChainAssetLockProof {
+        core_chain_locked_height: 42,
+        out_point: *out_point,
+    });
+    funding
+        .wallet
+        .wallet_manager()
+        .write()
+        .await
+        .info_mut(&funding.wallet.wallet_id())
+        .tracked_asset_locks
+        .insert(
+            *out_point,
+            TrackedAssetLock {
+                operation_id: None,
+                out_point: *out_point,
+                transaction: row.transaction.clone(),
+                account_index: row.account_index,
+                funding_type: row.funding_type,
+                identity_index: row.identity_index,
+                amount: row.amount_duffs,
+                status: AssetLockStatus::ChainLocked,
+                proof: Some(proof.clone()),
+                shielded_recipient: None,
+                identity_recipient: None,
+                minimum_recipient_credits: None,
+                platform_address_recipients: row.platform_address_recipients.clone(),
+            },
+        );
+    let platform = funding.wallet.platform();
+    assert_eq!(
+        platform
+            .unpayable_external_funding_recipients(*out_point)
+            .await
+            .unwrap(),
+        None,
+        "the payment can be made at version 15"
+    );
+
+    funding
+        .wallet
+        .sdk()
+        .mock_verified_protocol_version(16)
+        .unwrap();
+    let confirmed = platform
+        .unpayable_external_funding_recipients(*out_point)
+        .await
+        .unwrap()
+        .expect("version 16 credits no P2PKH payee");
+    assert_eq!(confirmed.as_map(), &funding.recipients);
+    let own = platform
+        .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+        .await
+        .unwrap();
+    let error = Box::pin(platform.refund_unpayable_external_funding(
+        *out_point,
+        &confirmed,
+        &NullAddressSigner,
+        &funding.signer,
+        None,
+    ))
+    .await
+    .expect_err("the mock network answers no broadcast");
+    assert_ne!(error.payment_delivery(), PaymentDelivery::NotSent);
+
+    let (_, path) = platform
+        .asset_locks
+        .resume_asset_lock(out_point, None)
+        .await
+        .unwrap();
+    let mut sdk = funding.wallet.sdk().clone();
+    let mut sent_with = Vec::new();
+    for outputs in [
+        BTreeMap::from([(own, None)]),
+        funding.recipients.clone(),
+        BTreeMap::from([(p2pqkh(0x79), None)]),
+    ] {
+        let strategy = remainder_fee_strategy(&outputs).unwrap();
+        let transition = AddressFundingFromAssetLockTransition::try_from_asset_lock_with_signers(
+            proof.clone(),
+            &path,
+            BTreeMap::new(),
+            outputs,
+            strategy,
+            &NullAddressSigner,
+            &funding.signer,
+            0,
+            sdk.version(),
+        )
+        .await
+        .unwrap();
+        let broadcast = transition.broadcast_request_for_state_transition().unwrap();
+        sent_with.push(sdk.mock().request_count(&broadcast).await > 0);
+    }
+    assert_eq!(
+        sent_with,
+        [true, false, false],
+        "only the refund to the wallet's own address is broadcast: {error:?}"
+    );
+}
+
+/// While Platform still credits the recorded addresses the lock pays them or no one: there is
+/// nothing to refund, and a refund is refused with the lock held and unsent, also to a caller
+/// that names the recorded recipients.
+#[tokio::test]
+async fn should_refuse_to_refund_a_payment_the_network_can_still_make() {
+    let fixture = recorded_lock_fixture_on(refundable_capabilities(), true).await;
+
+    assert_eq!(fixture.unpayable().await.unwrap(), None);
+    let refused = fixture.refund(&fixture.recorded()).await.unwrap_err();
+
+    assert_matches!(
+        refused.dispatched_source(),
+        PlatformWalletError::AssetLockPlatformAddressRecipientMismatch { recorded, .. }
+            if **recorded == fixture.recorded(),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.payment_delivery(),
+        PaymentDelivery::LockHeld(fixture.out_point)
+    );
+    fixture.assert_untouched().await;
+}
+
+/// An address type the network does not have yet can be paid later, so it makes no payment
+/// refundable; one it still credits does not either.
+#[tokio::test]
+async fn should_not_call_a_post_quantum_payment_unpayable_before_or_after_version_16() {
+    let fixture = recorded_lock_fixture_on(refundable_capabilities(), true).await;
+    let post_quantum = PlatformAddressRecipients::new(BTreeMap::from([
+        (p2pqkh(EXTERNAL_PAYEE), Some(1_000_000)),
+        (p2pqkh(0x79), None),
+    ]))
+    .unwrap();
+    fixture
+        .edit_row(|row| row.platform_address_recipients = Some(post_quantum))
+        .await;
+
+    assert_eq!(fixture.unpayable().await.unwrap(), None, "version 15");
+    fixture.upgrade_network();
+    assert_eq!(fixture.unpayable().await.unwrap(), None, "version 16");
+}
+
+/// The user confirmed that certain payees will not be paid: a refund that names others than the
+/// lock records, by address or by amount, is refused with the lock held and unsent.
+#[tokio::test]
+async fn should_refuse_a_refund_for_other_recipients_than_the_lock_recorded() {
+    let fixture = recorded_lock_fixture_on(refundable_capabilities(), true).await;
+    fixture.upgrade_network();
+    let mut other_payee = fixture.recipients.clone();
+    other_payee.remove(&p2pkh(EXTERNAL_PAYEE));
+    other_payee.insert(p2pkh(EXTERNAL_PAYEE + 1), Some(1_000_000));
+    let mut other_amount = fixture.recipients.clone();
+    other_amount.insert(p2pkh(EXTERNAL_PAYEE), Some(1_000_001));
+
+    for confirmed in [other_payee, other_amount] {
+        let confirmed = PlatformAddressRecipients::new(confirmed).unwrap();
+        let refused = fixture.refund(&confirmed).await.unwrap_err();
+        assert_matches!(
+            refused.dispatched_source(),
+            PlatformWalletError::AssetLockPlatformAddressRecipientMismatch { recorded, .. }
+                if **recorded == fixture.recorded(),
+            "{refused:?}"
+        );
+        assert_eq!(
+            refused.payment_delivery(),
+            PaymentDelivery::LockHeld(fixture.out_point)
+        );
+        fixture.assert_untouched().await;
+    }
+    assert!(reached_resume(fixture.refund(&fixture.recorded()).await));
+}
+
+/// A refund goes to a post-quantum address the wallet already derived: without one it is refused
+/// with the lock held, so the host hands the wallet its seed and calls again.
+#[tokio::test]
+async fn should_refuse_a_refund_without_an_own_post_quantum_address() {
+    let fixture = recorded_lock_fixture().await;
+    fixture.upgrade_network();
+
+    let refused = fixture.refund(&fixture.recorded()).await.unwrap_err();
+
+    assert_matches!(
+        refused.dispatched_source(),
+        PlatformWalletError::AddressNotFound(_),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.payment_delivery(),
+        PaymentDelivery::LockHeld(fixture.out_point)
+    );
+    fixture.assert_untouched().await;
+}
+
+/// A refund takes only an unconsumed external funding that recorded its recipients, on a backend
+/// that writes the lock's row, as the resume does. A lock without recipients may be an owned
+/// funding or an older payment, which the wallet cannot tell apart, so it is not refundable here.
+#[tokio::test]
+async fn should_refuse_to_refund_a_lock_the_resume_refuses() {
+    use PersistenceCapabilities as C;
+    let fixture = recorded_lock_fixture_on(refundable_capabilities(), true).await;
+    fixture.upgrade_network();
+    let recorded = fixture.recorded();
+
+    fixture
+        .edit_row(|row| row.platform_address_recipients = None)
+        .await;
+    for refused in [
+        fixture.unpayable().await.map(|_| ()),
+        fixture.refund(&recorded).await.map(|_| ()),
+    ] {
+        let refused = refused.unwrap_err();
+        assert_matches!(
+            refused.dispatched_source(),
+            PlatformWalletError::InvalidParameter(message)
+                if message.contains("records no recipients"),
+            "{refused:?}"
+        );
+        assert_eq!(
+            refused.payment_delivery(),
+            PaymentDelivery::LockHeld(fixture.out_point)
+        );
+    }
+    fixture
+        .edit_row(|row| {
+            row.platform_address_recipients = Some(recorded.clone());
+            row.funding_type = AssetLockFundingType::IdentityTopUp;
+        })
+        .await;
+    assert_matches!(
+        fixture.refund(&recorded).await,
+        Err(PlatformWalletError::AssetLockFundingMismatch { .. })
+    );
+    fixture
+        .edit_row(|row| {
+            row.funding_type = AssetLockFundingType::AssetLockAddressTopUp;
+            row.status = AssetLockStatus::Consumed;
+        })
+        .await;
+    assert_matches!(
+        fixture.refund(&recorded).await,
+        Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point))
+            if out_point == fixture.out_point
+    );
+
+    let no_row_writer = recorded_lock_fixture_on(
+        C::from_bits_retain(refundable_capabilities().bits() & !C::TRACKED_ASSET_LOCKS.bits()),
+        true,
+    )
+    .await;
+    no_row_writer.upgrade_network();
+    let refused = no_row_writer
+        .refund(&no_row_writer.recorded())
+        .await
+        .unwrap_err();
+    assert_matches!(
+        refused.dispatched_source(),
+        PlatformWalletError::Persistence(message) if message.contains("tracked_asset_locks"),
+        "{refused:?}"
+    );
+    no_row_writer.assert_untouched().await;
+}
+
+/// Whether the payment can still be made is read from a verified answer of the network. When
+/// there is none, nothing is refunded and the lock stays held.
+#[tokio::test]
+async fn should_refuse_a_refund_when_the_network_version_cannot_be_verified() {
+    let fixture = recorded_lock_fixture_on(refundable_capabilities(), true).await;
+    let (sdk, _port) = cold_sdk_refusing_connections();
+    let platform = platform_address_wallet_in(
+        Arc::new(sdk),
+        Arc::clone(fixture.wallet.wallet_manager()),
+        fixture.wallet.wallet_id(),
+    );
+
+    let refused = Box::pin(platform.refund_unpayable_external_funding(
+        fixture.out_point,
+        &fixture.recorded(),
+        &NullAddressSigner,
+        &NullAssetLockSigner,
+        None,
+    ))
+    .await
+    .unwrap_err();
+
+    assert_matches!(
+        refused.dispatched_source(),
+        PlatformWalletError::Sdk(
+            dash_sdk::Error::DapiClientError(_) | dash_sdk::Error::NoAvailableAddressesToRetry(_)
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.payment_delivery(),
+        PaymentDelivery::LockHeld(fixture.out_point)
+    );
+    fixture.assert_untouched().await;
+}
+
+/// Every output of a refund is the wallet's own, an explicit amount as well as the remainder.
+#[test]
+fn should_hold_every_output_of_a_refund_to_the_wallets_own_addresses() {
+    let recorded = PlatformAddressRecipients::new(BTreeMap::from([(p2pkh(1), None)])).unwrap();
+    let refund = RecipientOwnership::RefundOf(&recorded);
+    let to_a_stranger = BTreeMap::from([(p2pqkh(1), None), (p2pqkh(9), Some(500))]);
+
+    assert_matches!(
+        validate_recipient_map(&to_a_stranger, refund, 0, owned(&[1])),
+        Err(PlatformWalletError::AddressNotFound(_))
+    );
+    validate_recipient_map(
+        &to_a_stranger,
+        RecipientOwnership::ExternalExplicitOutputs,
+        0,
+        owned(&[1]),
+    )
+    .expect("an external funding may pay a stranger");
+    validate_recipient_map(&to_a_stranger, refund, 0, owned(&[1, 9])).unwrap();
 }
 
 #[test]

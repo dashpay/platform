@@ -165,7 +165,9 @@ pub(crate) enum ExistingLockAuthority {
     /// caller read from the lock's own row. Unlike an external funding that
     /// names its own payees, the row the resume claims must still record
     /// exactly these recipients: a row recreated at the outpoint by an owned
-    /// funding records none, and its funds must not go to the old payees.
+    /// funding records none, and its funds must not go to the old payees. The
+    /// refund of a payment the network can no longer make holds it too, for
+    /// the recorded recipients the user confirmed will not be paid.
     RecordedPlatformAddressRecipients,
 }
 
@@ -1279,8 +1281,9 @@ struct RecipientCheck<'a> {
 /// records none (rebuilt from the chain, its credit output naming no identity)
 /// is [`PlatformWalletError::AssetLockRecipientUnknown`] until a recipient is
 /// assigned. A Platform-address lock that recorded the addresses it pays (an
-/// external funding) serves only a funding to exactly those addresses:
-/// anything else is
+/// external funding) serves only an operation that names exactly those
+/// addresses, a funding of them or the refund of one that can no longer be
+/// made: anything else is
 /// [`PlatformWalletError::AssetLockPlatformAddressRecipientMismatch`]. One
 /// that records none serves any Platform-address funding that names its own
 /// payees: it is an owned funding or an external one tracked before

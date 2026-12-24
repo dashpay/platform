@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use std::os::raw::c_void;
 
 use dpp::address_funds::PlatformAddress;
+use platform_wallet::changeset::PlatformAddressRecipients;
 use platform_wallet::wallet::asset_lock::AssetLockFunding;
 use rs_sdk_ffi::{MnemonicResolverCoreSigner, MnemonicResolverHandle, SignerHandle, VTableSigner};
 
@@ -501,6 +502,8 @@ pub unsafe extern "C" fn platform_address_wallet_fund_from_asset_lock_external_s
 /// resume of this lock through the owned entry point, is refused with
 /// `ErrorAssetLockRecipientMismatch` (61) before anything is submitted, so
 /// the lock is never consumed into the wallet instead of paying the payee.
+/// Only [`platform_address_wallet_refund_unpayable_external_funding_signer`]
+/// does that, once the network can no longer make the payment.
 /// [`platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer`]
 /// resumes it without the host naming them. A Platform-address lock that
 /// records none pays whatever recipient set the caller passes, as before: it
@@ -706,10 +709,7 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_to_
         };
         check_ptr!(signer_address_handle);
         check_ptr!(core_signer_handle);
-        let resume_outpoint = dashcore::OutPoint {
-            txid: dashcore::Txid::from_byte_array(out_point_ffi.txid),
-            vout: out_point_ffi.vout,
-        };
+        let resume_outpoint = tracked_out_point(out_point_ffi);
 
         // `block_on_worker` cannot block a runtime thread (a host calling from
         // a wallet callback): refused before anything is resumed.
@@ -747,6 +747,188 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_to_
         *out_changeset = PlatformAddressChangeSetFFI::from(&changeset);
         PlatformWalletFFIResult::ok()
     })
+}
+
+/// Whether the interrupted external Platform-address funding at `out_point`
+/// can no longer be paid: at the protocol version the network is proved to
+/// run now, Platform no longer credits the type of a recorded address.
+///
+/// `*out_unpayable` is true only then. The host then shows the recorded
+/// recipients
+/// (`platform_wallet_get_asset_lock_platform_address_recipients`), asks the
+/// user to confirm that they will not be paid, and calls
+/// [`platform_address_wallet_refund_unpayable_external_funding_signer`].
+/// While it is false the payment can still be made, now or once the network
+/// has the address type: resume it with
+/// [`platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer`].
+///
+/// Asks the network for its protocol version, so it blocks: call it off the
+/// main thread. Nothing is submitted. Wraps
+/// `PlatformAddressWallet::unpayable_external_funding_recipients`, and is
+/// refused for the locks the recorded-recipients resume is refused for, with
+/// the same codes.
+///
+/// # Safety
+/// - `out_point` must be non-null, properly aligned, and point to one fully
+///   initialized `OutPointFFI` that stays readable until this call returns.
+/// - `out_unpayable` must be non-null and valid for writes of one `bool`. It
+///   is set to false before anything else is done.
+/// - `handle` must be a live `PlatformAddressWallet` handle.
+#[no_mangle]
+pub unsafe extern "C" fn platform_address_wallet_external_funding_is_unpayable(
+    handle: Handle,
+    out_point: *const OutPointFFI,
+    out_unpayable: *mut bool,
+) -> PlatformWalletFFIResult {
+    let operation = "external platform-address funding check";
+    catch_panic_to_code(
+        operation,
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
+        "Nothing was changed.",
+        || unsafe {
+            check_ptr!(out_unpayable);
+            *out_unpayable = false;
+            check_ptr!(out_point);
+            let out_point = tracked_out_point(*out_point);
+            if let Err(result) = ensure_not_on_runtime(operation) {
+                return result;
+            }
+            let option = PLATFORM_ADDRESS_WALLET_STORAGE.with_item(handle, |wallet| wallet.clone());
+            let wallet = unwrap_option_or_return!(option);
+            let result = block_on_worker(async move {
+                wallet
+                    .unpayable_external_funding_recipients(out_point)
+                    .await
+            });
+            *out_unpayable = unwrap_result_or_return!(result).is_some();
+            PlatformWalletFFIResult::ok()
+        },
+    )
+}
+
+/// Take back an interrupted external Platform-address funding that the
+/// network can no longer pay
+/// ([`platform_address_wallet_external_funding_is_unpayable`]): the whole
+/// value of its lock, less the fee, is credited to an unused post-quantum
+/// address of this wallet. **The recorded payees are not paid**, so the host
+/// asks the user to confirm that first.
+///
+/// `confirmed_recipients` are the recorded recipients the user confirmed will
+/// not be paid, as
+/// `platform_wallet_get_asset_lock_platform_address_recipients` lists them,
+/// the remainder included (`has_credits` false). Rust checks them against the
+/// lock; the wallet picks the credited address, not the host.
+///
+/// Wraps `PlatformAddressWallet::refund_unpayable_external_funding`. Refused
+/// before anything is submitted: while the payment can still be made, and for
+/// other recipients than the lock recorded, with
+/// `ErrorAssetLockRecipientMismatch` (61); with `ErrorUnknown` (99) when the
+/// wallet holds no unused post-quantum address in the account of the recorded
+/// remainder (hand it its seed with
+/// `platform_address_wallet_derive_p2pqkh_addresses` and call again); and for
+/// the locks and hosts the recorded-recipients resume is refused for, with
+/// the same codes. `ErrorAssetLockAlreadyConsumed` (24) after the submission
+/// says that Platform reports the lock as used, as when the payees were paid
+/// after all: nothing was credited twice. The refunded lock keeps its recorded
+/// recipients and becomes consumed, as a paid one does, so a host that shows
+/// whether the payees were paid keeps the outcome of this call.
+///
+/// `out_changeset` lists only P2PKH addresses, so it is empty after a
+/// success: read the new balance with
+/// `platform_address_wallet_p2pqkh_addresses` or
+/// `platform_address_wallet_p2pqkh_balance`.
+///
+/// # Safety
+/// - `confirmed_recipients` must be non-null and point to
+///   `confirmed_recipients_count` valid
+///   [`PlatformAddressDestinationFundingFFI`] entries whose address bytes stay
+///   readable until this call returns.
+/// - `out_point`, `signer_address_handle`, `core_signer_handle`,
+///   `out_changeset` and `handle` as for
+///   [`platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer`].
+#[no_mangle]
+pub unsafe extern "C" fn platform_address_wallet_refund_unpayable_external_funding_signer(
+    handle: Handle,
+    out_point: *const OutPointFFI,
+    confirmed_recipients: *const PlatformAddressDestinationFundingFFI,
+    confirmed_recipients_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+) -> PlatformWalletFFIResult {
+    let operation = "refund of an external platform-address funding";
+    // As for the resume: a panic may follow a broadcast, so it is reported as
+    // an unconfirmed one.
+    catch_funding_panic(operation, || unsafe {
+        check_ptr!(out_changeset);
+        // Read before the output is cleared: the buffers may alias.
+        let out_point_ffi = (!out_point.is_null()).then(|| *out_point);
+        let confirmed = FundingRecipients::Typed(confirmed_recipients, confirmed_recipients_count);
+        let decoded = (!confirmed.is_null()).then(|| confirmed.decode());
+        *out_changeset = PlatformAddressChangeSetFFI::empty();
+        let (Some(out_point_ffi), Some(decoded)) = (out_point_ffi, decoded) else {
+            return PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorNullPointer,
+                "out_point or confirmed_recipients is null",
+            );
+        };
+        check_ptr!(signer_address_handle);
+        check_ptr!(core_signer_handle);
+        let confirmed = match decoded {
+            Ok(recipients) => recipients,
+            Err(result) => return result,
+        };
+        let confirmed = match PlatformAddressRecipients::new(confirmed) {
+            Ok(recipients) => recipients,
+            Err(error) => {
+                return PlatformWalletFFIResult::err(
+                    PlatformWalletFFIResultCode::ErrorInvalidParameter,
+                    error.to_string(),
+                )
+            }
+        };
+        let out_point = tracked_out_point(out_point_ffi);
+
+        if let Err(result) = ensure_not_on_runtime(operation) {
+            return result;
+        }
+        let signer_addr = signer_address_handle as usize;
+        let core_signer_addr = core_signer_handle as usize;
+        let option = PLATFORM_ADDRESS_WALLET_STORAGE.with_item(handle, |wallet| {
+            (wallet.clone(), wallet.wallet_id(), wallet.network())
+        });
+        let (wallet, wallet_id, network) = unwrap_option_or_return!(option);
+        let result = block_on_worker(async move {
+            // SAFETY: see the fn-level safety doc: both handles are pinned
+            // alive for the duration of this FFI call.
+            let address_signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+            let asset_lock_signer = MnemonicResolverCoreSigner::new(
+                core_signer_addr as *mut MnemonicResolverHandle,
+                wallet_id,
+                network,
+            );
+            wallet
+                .refund_unpayable_external_funding(
+                    out_point,
+                    &confirmed,
+                    address_signer,
+                    &asset_lock_signer,
+                    None,
+                )
+                .await
+        });
+        let changeset = unwrap_result_or_return!(result);
+        *out_changeset = PlatformAddressChangeSetFFI::from(&changeset);
+        PlatformWalletFFIResult::ok()
+    })
+}
+
+fn tracked_out_point(out_point: OutPointFFI) -> dashcore::OutPoint {
+    dashcore::OutPoint {
+        txid: dashcore::Txid::from_byte_array(out_point.txid),
+        vout: out_point.vout,
+    }
 }
 
 /// The recipient array an export was handed, decoded inside the export's
@@ -959,10 +1141,7 @@ unsafe fn fund_from_tracked_lock(
         };
 
         let out_point_ffi = *out_point;
-        let resume_outpoint = dashcore::OutPoint {
-            txid: dashcore::Txid::from_byte_array(out_point_ffi.txid),
-            vout: out_point_ffi.vout,
-        };
+        let resume_outpoint = tracked_out_point(out_point_ffi);
 
         let signer_addr = signer_address_handle as usize;
         let core_signer_addr = core_signer_handle as usize;
@@ -1230,6 +1409,93 @@ mod tests {
         assert!(changeset.updated.is_null());
     }
 
+    /// The refund and the check that offers it look at their pointers before
+    /// anything else, leave their output cleared, refuse confirmed recipients
+    /// no lock could have recorded, and report an unknown wallet as not found.
+    #[test]
+    fn should_refuse_a_refund_with_a_null_pointer_bad_recipients_or_an_unknown_wallet() {
+        let op = OutPointFFI {
+            txid: [0u8; 32],
+            vout: 0,
+        };
+        let signer = std::ptr::NonNull::<SignerHandle>::dangling().as_ptr();
+        let core_signer = std::ptr::NonNull::<MnemonicResolverHandle>::dangling().as_ptr();
+        let payee = PlatformAddress::P2pkh([0x0A; 20]).to_bytes();
+        let change = PlatformAddress::P2pkh([0x0B; 20]).to_bytes();
+        let recorded = [
+            typed_funding(&payee, Some(500)),
+            typed_funding(&change, None),
+        ];
+        let without_remainder = &recorded[..1];
+        let mut changeset = PlatformAddressChangeSetFFI::empty();
+        let refund = |op: *const OutPointFFI,
+                      recipients: (*const PlatformAddressDestinationFundingFFI, usize),
+                      signer: *mut SignerHandle,
+                      core_signer: *mut MnemonicResolverHandle,
+                      changeset: *mut PlatformAddressChangeSetFFI| unsafe {
+            platform_address_wallet_refund_unpayable_external_funding_signer(
+                u64::MAX,
+                op,
+                recipients.0,
+                recipients.1,
+                signer,
+                core_signer,
+                changeset,
+            )
+            .code
+        };
+        let all = (recorded.as_ptr(), recorded.len());
+        for code in [
+            refund(&op, all, signer, core_signer, std::ptr::null_mut()),
+            refund(std::ptr::null(), all, signer, core_signer, &mut changeset),
+            refund(
+                &op,
+                (std::ptr::null(), 0),
+                signer,
+                core_signer,
+                &mut changeset,
+            ),
+            refund(&op, all, std::ptr::null_mut(), core_signer, &mut changeset),
+            refund(&op, all, signer, std::ptr::null_mut(), &mut changeset),
+        ] {
+            assert_eq!(code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        }
+        for bad in [
+            (without_remainder.as_ptr(), without_remainder.len()),
+            (recorded.as_ptr(), 0),
+        ] {
+            assert_eq!(
+                refund(&op, bad, signer, core_signer, &mut changeset),
+                PlatformWalletFFIResultCode::ErrorInvalidParameter
+            );
+        }
+        assert_eq!(
+            refund(&op, all, signer, core_signer, &mut changeset),
+            PlatformWalletFFIResultCode::NotFound
+        );
+        assert!(changeset.updated.is_null());
+
+        let check = |op: *const OutPointFFI, unpayable: *mut bool| unsafe {
+            platform_address_wallet_external_funding_is_unpayable(u64::MAX, op, unpayable).code
+        };
+        let mut unpayable = true;
+        assert_eq!(
+            check(&op, std::ptr::null_mut()),
+            PlatformWalletFFIResultCode::ErrorNullPointer
+        );
+        assert_eq!(
+            check(std::ptr::null(), &mut unpayable),
+            PlatformWalletFFIResultCode::ErrorNullPointer
+        );
+        assert!(!unpayable, "cleared before anything else");
+        unpayable = true;
+        assert_eq!(
+            check(&op, &mut unpayable),
+            PlatformWalletFFIResultCode::NotFound
+        );
+        assert!(!unpayable);
+    }
+
     /// A panic inside each address-funding export comes back as code 20,
     /// `MaybeSent` and not retryable, instead of crossing the C ABI. A call from
     /// a runtime thread, which would panic, is refused first and unclassified.
@@ -1364,6 +1630,18 @@ mod tests {
                     &mut changeset,
                 )
             });
+            PANIC_ON_NEXT_USE.with(|flag| flag.set(panic));
+            results.push(unsafe {
+                platform_address_wallet_refund_unpayable_external_funding_signer(
+                    handle,
+                    &out_point,
+                    typed_entries.as_ptr(),
+                    typed_entries.len(),
+                    signer,
+                    core_signer,
+                    &mut changeset,
+                )
+            });
             results
         };
         let results: Vec<PlatformWalletFFIResult> = call_all(true);
@@ -1372,8 +1650,8 @@ mod tests {
             .block_on(async { call_all(false) });
         PLATFORM_ADDRESS_WALLET_STORAGE.remove(handle);
         assert!(changeset.updated.is_null());
-        assert_eq!(results.len(), 9);
-        assert_eq!(refused.len(), 9);
+        assert_eq!(results.len(), 10);
+        assert_eq!(refused.len(), 10);
         for result in refused {
             assert_eq!(
                 result.code,
