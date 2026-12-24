@@ -20,8 +20,8 @@ final class PlatformAddressLockResumeTests: XCTestCase {
     private let ownAddress = AddressFundFromAssetLockController.Destination.ownAddress(
         platformAccountIndex: 0, hash: Data(repeating: 7, count: 20), type: 0)
 
-    private func waitUntil(_ condition: @MainActor () -> Bool) async throws {
-        for _ in 0..<400 where !condition() { try await Task.sleep(nanoseconds: 5_000_000) }
+    private func waitUntil(attempts: Int = 400, _ condition: @MainActor () -> Bool) async throws {
+        for _ in 0..<attempts where !condition() { try await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertTrue(condition())
     }
 
@@ -154,6 +154,48 @@ final class PlatformAddressLockResumeTests: XCTestCase {
                 try await Task.sleep(nanoseconds: 50_000_000)
                 XCTAssertEqual(runs, 1, "\(String(describing: payment))")
             }
+        }
+    }
+
+    /// The first attempt's sweep ends at the failure, so the retry has its
+    /// own: a payment that completes then leaves the list by itself.
+    func testShouldDropAPaymentThatCompletedOnARetry() async throws {
+        let coordinator = AddressFundFromAssetLockCoordinator(completedRetention: 0)
+        let held = PlatformPaymentClass(delivery: .lockHeld(lock), isRetryable: false)
+        var runs = 0
+        func start() -> AddressFundFromAssetLockController {
+            coordinator.startFunding(
+                walletId: walletId, destination: .recordedPayees(of: lock), resuming: lock
+            ) {
+                runs += 1
+                if runs == 1 { throw PlatformWalletError.walletOperation("lost", payment: held) }
+                return nil
+            }
+        }
+        let controller = start()
+        try await waitUntil { if case .failed = controller.phase { return true }; return false }
+        // The sweep looks every second: by now it has seen the failure.
+        try await Task.sleep(nanoseconds: 2_500_000_000)
+        XCTAssertTrue(coordinator.activeControllers().first === controller, "a failure stays listed")
+
+        XCTAssertTrue(start() === controller)
+        try await waitUntil { controller.phase == .completed(newBalance: nil) }
+        try await waitUntil(attempts: 2_000) { coordinator.activeControllers().isEmpty }
+    }
+
+    // MARK: - The step a lock stands at
+
+    /// A lock recovered from the chain (5) is final on Core, so it is at the
+    /// funding step like an InstantSend-locked or ChainLock-locked one.
+    func testShouldShowALockFinalOnCoreAtTheFundingStep() {
+        let expected: [(status: Int, seconds: TimeInterval, step: Int)] = [
+            (0, 0, 1), (1, 1, 2), (1, 2, 3), (1, 299, 3), (1, 300, 4),
+            (2, 0, 5), (3, 0, 5), (5, 0, 5), (4, 0, 1), (6, 0, 1),
+        ]
+        for (status, seconds, step) in expected {
+            XCTAssertEqual(
+                AddressFundFromAssetLockProgressSection.lockStep(statusRaw: status, secondsSinceUpdate: seconds),
+                step, "status \(status) after \(seconds) s")
         }
     }
 

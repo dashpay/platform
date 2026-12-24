@@ -20,7 +20,7 @@ import SwiftDashSDK
 ///                                      side has fallen back to CL);
 ///                                      also done when
 ///                                      `statusRaw == 3` (CL-locked).
-///   5. Funding platform address      → activeLock `statusRaw ∈ {2, 3}`
+///   5. Funding platform address      → activeLock `statusRaw ∈ {2, 3, 5}`
 ///                                      AND controller still `.inFlight`
 ///
 /// Exactly one of steps 3/4 is `.skipped` on a successful resolution:
@@ -48,12 +48,12 @@ struct AddressFundFromAssetLockProgressSection: View {
     /// between the visually-brief "Broadcasting" step (2) and the
     /// "Waiting for InstantSend proof" step (3). Same value as
     /// the identity-side progress section.
-    private static let broadcastingWindow: TimeInterval = 2.0
+    nonisolated private static let broadcastingWindow: TimeInterval = 2.0
 
     /// Cutoff (seconds since `Broadcast`) where the Rust side falls
     /// back from InstantSend to ChainLock. Mirrors
     /// `AssetLockManager`'s 300 s IS wait.
-    private static let instantLockTimeout: TimeInterval = 300.0
+    nonisolated private static let instantLockTimeout: TimeInterval = 300.0
 
     init(controller: AddressFundFromAssetLockController) {
         self.controller = controller
@@ -121,6 +121,9 @@ struct AddressFundFromAssetLockProgressSection: View {
     /// the terminal "Address funded" banner is rendered by the
     /// parent view, not by this section.
     private func currentStep(now: Date) -> Int {
+        let lockStep = trackedLock.map {
+            Self.lockStep(statusRaw: $0.statusRaw, secondsSinceUpdate: now.timeIntervalSince($0.updatedAt))
+        }
         switch controller.phase {
         case .idle:
             return 1
@@ -130,47 +133,31 @@ struct AddressFundFromAssetLockProgressSection: View {
             // Return 6 so every step row (1...5) is marked `.done`.
             return 6
         case .failed:
-            if let lock = trackedLock {
-                switch lock.statusRaw {
-                case 0: return 1
-                case 1: return broadcastSubStep(for: lock, now: now)
-                case 2, 3: return 5
-                default: return 1
-                }
-            }
-            return 5
+            return lockStep ?? 5
         case .inFlight:
-            guard let lock = trackedLock else { return 1 }
-            switch lock.statusRaw {
-            case 0:
-                return 1
-            case 1:
-                return broadcastSubStep(for: lock, now: now)
-            case 2:
-                // InstantSend-locked. Never went through step 4
-                // (CL fallback); it stays as `.skipped`.
-                return 5
-            case 3:
-                // ChainLock-locked. Step 3 (IS) is skipped (no IS
-                // proof was observed — either IS timed out and CL
-                // fallback ran, or `metadata.last_applied_chain_lock`
-                // built a CL proof directly). Step 4 done.
-                return 5
-            default:
-                return 1
-            }
+            return lockStep ?? 1
         }
     }
 
-    /// Resolve which of steps 2/3/4 is "active" while the lock is at
-    /// `statusRaw == 1`. Uses elapsed time since the row's last
-    /// update as the anchor: brief broadcasting window first, then
-    /// IS wait until the Rust-side timeout, then the CL fallback.
-    private func broadcastSubStep(for lock: PersistentAssetLock, now: Date) -> Int {
-        let elapsed = now.timeIntervalSince(lock.updatedAt)
-        if elapsed < Self.broadcastingWindow { return 2 }
-        if elapsed < Self.instantLockTimeout { return 3 }
-        return 4
+    /// The step a lock's row stands at, from its raw status and the seconds
+    /// since its last update.
+    nonisolated static func lockStep(statusRaw: Int, secondsSinceUpdate: TimeInterval) -> Int {
+        switch statusRaw {
+        case 1:
+            // Broadcast: a brief broadcasting window first, then the IS
+            // wait until the Rust-side timeout, then the CL fallback.
+            if secondsSinceUpdate < broadcastingWindow { return 2 }
+            if secondsSinceUpdate < instantLockTimeout { return 3 }
+            return 4
+        case 2, 3, 5:
+            // InstantSend-locked (2), ChainLock-locked (3) or
+            // RecoveredFromChain (5): final on Core, only the funding
+            // on Platform remains.
+            return 5
+        default:
+            // Built (0), or a status without a step of its own.
+            return 1
+        }
     }
 
     /// True when step 4 should appear "skipped" rather than
@@ -190,7 +177,7 @@ struct AddressFundFromAssetLockProgressSection: View {
     ///   `metadata.last_applied_chain_lock` fallback built a Chain
     ///   proof directly without ever attempting IS.
     /// - `statusRaw == 1` + elapsed past the IS deadline. The lock
-    ///   is still Broadcast but `broadcastSubStep` has advanced to
+    ///   is still Broadcast but `lockStep` has advanced to
     ///   step 4 (CL wait) because IS didn't materialize within
     ///   `instantLockTimeout`. The guard on `idx < currentStep` in
     ///   `stepState` means this branch only matters when we're past

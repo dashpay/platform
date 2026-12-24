@@ -1797,6 +1797,13 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// Rust finds the platform payment account holding the recorded remainder
     /// address.
     ///
+    /// This pays what the lock records when the call runs. A host that must pay
+    /// exactly the list it showed passes that whole list, the entry without
+    /// credits included, and the platform account of that entry's address to
+    /// `resumeFundFromAssetLockExternal(outPointTxid:outPointVout:platformAccountIndex:destinations:signer:)`,
+    /// which is refused when the list differs from the record. A lock that
+    /// records none is not refused there: it pays the list passed.
+    ///
     /// Refused before anything is submitted: `assetLockNotTracked` (which alone
     /// does not establish that nothing was sent, so never fund another payment
     /// on it), `assetLockFundingMismatch` for another funding type,

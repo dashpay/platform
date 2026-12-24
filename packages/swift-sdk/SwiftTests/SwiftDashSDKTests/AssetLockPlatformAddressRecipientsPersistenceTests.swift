@@ -347,10 +347,14 @@ final class AssetLockPlatformAddressRecipientsPersistenceTests: XCTestCase {
                     outPointTxid: txid, outPointVout: 0, signer: signer)
                 XCTFail("neither lock can be resumed")
             } catch let error as PlatformWalletError {
-                if case .invalidParameter = error {
-                    XCTAssertFalse(records, "the recorded payees were read")
-                } else {
-                    XCTAssertTrue(records, "\(error)")
+                switch error {
+                case .unknown(let message, _) where records:
+                    XCTAssertTrue(
+                        message.contains("is in no platform payment account of this wallet"), message)
+                case .invalidParameter(let message, _) where !records:
+                    XCTAssertTrue(message.contains("records no recipients"), message)
+                default:
+                    XCTFail("records recipients: \(records), refused with \(error)")
                 }
                 let held = AssetLockBuiltOutPoint(rawBytes: txid + Data(count: 4))
                 guard case .lockHeld(let outPoint) = error.payment?.delivery else {

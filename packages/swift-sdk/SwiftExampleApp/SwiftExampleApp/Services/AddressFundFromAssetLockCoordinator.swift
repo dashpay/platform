@@ -44,6 +44,13 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
     /// subscription is torn down with the controller it tracks.
     private var phaseObservers: [SlotKey: AnyCancellable] = [:]
 
+    /// How long a completed controller stays listed, in seconds.
+    private let completedRetention: TimeInterval
+
+    init(completedRetention: TimeInterval = 30) {
+        self.completedRetention = completedRetention
+    }
+
     /// True when at least one slot is currently in flight (phase
     /// `.inFlight`). Used by the network toggle's `.disabled(_:)`
     /// modifier — switching testnet ↔ mainnet mid-flight tears down
@@ -109,12 +116,13 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
                 // Legitimate restart paths: a retry the failure's class
                 // allows, or the resume of the lock it holds.
                 existing.submit(resuming: resuming, body: body)
-                // No retention sweep here — the slot is sticky on
-                // .failed (we want the user to see + dismiss the
-                // error) and a duplicate sweep on retry would just
-                // spawn a second 30s poll Task against the same
-                // controller. Sweep was already scheduled when the
-                // controller was first created.
+                // The first attempt's sweep ends when it sees `.failed`,
+                // so the retry needs its own: without one, a retry that
+                // succeeds would hold the slot until the user taps Done.
+                // A retry within the first sweep's poll interval leaves
+                // both running, which is harmless: each one checks and
+                // removes in one step, and only its own controller.
+                scheduleRetentionSweep(key: key, controller: existing)
                 return existing
             }
         }
@@ -179,11 +187,11 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
 
     // MARK: - Retention sweep
 
-    /// Auto-purge `.completed` controllers ~30s after the success
-    /// transition so the wallet's Pending list doesn't accumulate
-    /// stale rows. `.failed` controllers stay indefinitely until
-    /// the user dismisses them. Same shape as
-    /// `RegistrationCoordinator`.
+    /// Auto-purge `.completed` controllers `completedRetention` seconds
+    /// after the success transition so the wallet's Pending list doesn't
+    /// accumulate stale rows. `.failed` controllers stay indefinitely
+    /// until the user dismisses them. Same shape as
+    /// `ShieldedFundFromAssetLockCoordinator`.
     private func scheduleRetentionSweep(
         key: SlotKey,
         controller: AddressFundFromAssetLockController
@@ -192,26 +200,47 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
             guard let controller = controller else { return }
             var completedAt: Date?
             while !Task.isCancelled {
-                let phase = await MainActor.run { controller.phase }
-                switch phase {
-                case .completed:
-                    if completedAt == nil {
-                        completedAt = Date()
-                    } else if let at = completedAt,
-                              Date().timeIntervalSince(at) >= 30 {
-                        await MainActor.run {
-                            _ = self?.controllers.removeValue(forKey: key)
-                            self?.phaseObservers.removeValue(forKey: key)
-                        }
-                        return
+                let observedCompletedAt = completedAt
+                // Ownership, phase and removal in ONE main-actor step. Split
+                // across steps, a retry could put this controller back in
+                // flight, or a new funding could take the slot, between the
+                // check and the removal. A replacement's own sweep is then
+                // in charge, so this one stops without touching the slot.
+                let step: RetentionSweepStep = await MainActor.run {
+                    guard let coordinator = self, coordinator.controllers[key] === controller else {
+                        return .stop
                     }
-                case .failed:
-                    return
-                default:
-                    completedAt = nil
+                    switch controller.phase {
+                    case .completed:
+                        let now = Date()
+                        guard let at = observedCompletedAt else {
+                            return .watch(completedAt: now)
+                        }
+                        guard now.timeIntervalSince(at) >= coordinator.completedRetention else {
+                            return .watch(completedAt: at)
+                        }
+                        coordinator.controllers.removeValue(forKey: key)
+                        coordinator.phaseObservers.removeValue(forKey: key)
+                        return .stop
+                    case .failed:
+                        return .stop
+                    case .idle, .inFlight:
+                        return .watch(completedAt: nil)
+                    }
                 }
+                guard case .watch(let next) = step else { return }
+                completedAt = next
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
+    }
+
+    /// What one retention-sweep check decided.
+    private enum RetentionSweepStep: Sendable {
+        /// Keep watching; `completedAt` is when the controller was first
+        /// seen completed, `nil` while it is not.
+        case watch(completedAt: Date?)
+        /// Exit: the slot was purged, failed, or is not this controller's.
+        case stop
     }
 }
