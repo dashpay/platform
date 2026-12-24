@@ -225,6 +225,13 @@ describe('auto-update status', () => {
     expect(describeAutoUpdate({ ...status, blocker: 'dashmate_peer' })).to.include('dashmate_peer on this host');
   });
 
+  it('should keep a failed package visible when coverage cannot be checked', () => {
+    const text = describeAutoUpdate({
+      mode: 'patches', inactive: 'could not check timer coverage', packageOutcome: 'failed', packageState: 'uncertain',
+    });
+    expect(text).to.include('could not check').and.include('package failed (uncertain)');
+  });
+
   it('should show a host blocker even when the config is not waiting on lock-in', () => {
     const status = { mode: 'all', blocker: 'dashmate_unregistered', packageOutcome: 'off', outcome: 'up-to-date' };
     expect(describeAutoUpdate(status)).to.include('dashmate_unregistered on this host holds the package back');

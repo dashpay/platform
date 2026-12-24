@@ -39,7 +39,10 @@ export async function getAutoUpdateActivation(homeDir, detect = detectInstallMet
   return hostTimerEnabled() ? null : ENABLE_TIMER;
 }
 
-async function coversHome(homeDir) {
+export async function coversHome(homeDir, {
+  resolveSocket = resolveDockerSocketPath, readOverride = readTimerHomeOverride,
+  info = (socketPath) => new Docker({ socketPath, timeout: 5000 }).info(),
+} = {}) {
   // Status runs as the owner. Compare both sockets using the caller's actual credentials.
   const { uid, username, homedir } = os.userInfo();
   const directory = homeDir.getPath();
@@ -50,13 +53,14 @@ async function coversHome(homeDir) {
   const signal = AbortSignal.timeout(5000);
   if (!local) {
     if (!enabledTimerUsers().has(username)) { return false; }
-    const override = await readTimerHomeOverride(username, { signal });
+    const override = await readOverride(username, { signal });
     if (directory !== (override ?? path.join(homedir, '.dashmate'))) { return false; }
   }
-  const socket = await resolveDockerSocketPath({ signal });
-  const info = (socketPath) => new Docker({ socketPath, timeout: 5000 }).info();
+  const socket = await resolveSocket({ signal });
   const system = await info(SYSTEM_SOCKET);
-  return Boolean(system.ID) && (socket === SYSTEM_SOCKET || (await info(socket)).ID === system.ID);
+  const current = socket === SYSTEM_SOCKET ? system : await info(socket);
+  if (!system.ID || !current.ID) { throw new Error('Docker daemon ID is unavailable.'); }
+  return current.ID === system.ID;
 }
 
 export async function inactiveReason(config, homeDir, { detect, covers = coversHome, signers = RELEASE_SIGNERS } = {}) {
@@ -84,8 +88,9 @@ export async function inactiveReason(config, homeDir, { detect, covers = coversH
   const uncovered = 'the host timer does not cover this home. See "Custom homes" in the update guide';
   try {
     if (!await covers(homeDir)) { return uncovered; }
-  } catch {
-    return uncovered;
+  } catch (error) {
+    if (['EACCES', 'EPERM'].includes(error.code) || [401, 403].includes(error.statusCode)) { return uncovered; }
+    return 'could not check whether the host timer covers this home';
   }
   const required = RELEASE_POLICY.unattendedThreshold;
   if (signers.length < required) {

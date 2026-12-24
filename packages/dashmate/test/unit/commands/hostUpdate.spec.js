@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { PassThrough } from 'node:stream';
 import HomeDir from '../../../src/config/HomeDir.js';
 import AutoUpdateCommand from '../../../src/commands/auto-update.js';
 import { DASHMATE_VERSION } from '../../../src/constants.js';
@@ -47,13 +48,16 @@ describe('host auto-update', () => {
     this.sinon.stub(command, 'discover').callsFake(async () => homes);
     this.sinon.stub(command, 'hostDaemon').resolves('system');
     this.sinon.stub(command, 'inventory').resolves(['dashmate_healthy']);
-    this.sinon.stub(command, 'readHostHome').callsFake(async ({ name }, { authorize }) => {
+    this.sinon.stub(command, 'readHostHome').callsFake(async ({ name }, { authorize, signal }) => {
       const answer = (authorize && leases[name]) || failures[name] || plan(name);
       if (answer instanceof Error) { throw answer; }
       return {
         plan: await answer,
         release: () => released.push(name),
-        assertHeld: () => { if (command.lost === name) { throw new Error('lost'); } },
+        assertHeld: () => {
+          signal.throwIfAborted();
+          if (command.lost === name) { throw new Error('lost'); }
+        },
       };
     });
     this.sinon.stub(command, 'installedVersion').resolves(DASHMATE_VERSION);
@@ -95,6 +99,46 @@ describe('host auto-update', () => {
     expect(stat.called).to.equal(false);
     process.env.DASHMATE_HOME_DIR = '/tmp/node';
     await expect(command.init()).to.be.rejectedWith('DASHMATE_HOME_DIR');
+  });
+
+  it('should refuse a root home with an untrusted ancestor before planning', async function it() {
+    this.sinon.stub(process, 'platform').value('linux');
+    this.sinon.stub(fs, 'lstatSync').callsFake((file) => ({
+      isDirectory: () => true, uid: file === '/untrusted' ? 1000 : 0, mode: 0o700,
+    }));
+    command.readHostHome.restore();
+    this.sinon.stub(command, 'homePlan').resolves(plan('root'));
+    await expect(command.readHostHome(home('root', { path: '/untrusted/root/.dashmate' }), {}))
+      .to.be.rejectedWith('/untrusted belongs to uid 1000');
+    expect(command.homePlan.called).to.equal(false);
+  });
+
+  it('should refuse a changed system daemon before taking leases and report the package outcome', async () => {
+    command.hostDaemon.onSecondCall().resolves('replacement');
+    await command.tick();
+    expect(command.readHostHome.callCount).to.equal(2);
+    expect(installed).to.equal(false);
+    expect(applied).to.deep.equal([]);
+    const report = JSON.parse(command.log.firstCall.firstArg);
+    expect(report.package.outcome).to.equal('unknown');
+    expect(report.outcome).to.equal('unknown');
+    expect(process.exitCode).to.equal(1);
+  });
+
+  it('should end the authorization pipe and release the lease on config lock loss', async function it() {
+    const clock = this.sinon.useFakeTimers();
+    const pipe = new PassThrough();
+    this.sinon.stub(process, 'stdin').value(pipe);
+    command.parsedFlags = { phase: 'authorize' };
+    const release = this.sinon.spy();
+    this.sinon.stub(command, 'holdHomePlan').resolves({
+      plan: plan('healthy'), release, assertHeld: () => { throw new Error('lost config lock'); },
+    });
+    const result = expect(command.run()).to.be.rejectedWith('lost config lock');
+    await clock.tickAsync(100);
+    expect(pipe.destroyed).to.equal(true);
+    await result;
+    expect(release.calledOnce).to.equal(true);
   });
 
   [new SyntaxError('bad JSON'), plan('other', { daemon: 'rootless' })].forEach((reason) => {
@@ -151,6 +195,27 @@ describe('host auto-update', () => {
     await command.tick();
     expect(installed).to.equal(false);
     expect(applied).to.deep.equal(['healthy']);
+  });
+
+  it('should skip a failed recorder startup while the remaining home updates', async function it() {
+    const notes = this.sinon.stub(process.stderr, 'write');
+    command.recorder.onSecondCall().rejects(new Error('cannot start'));
+    await command.tick();
+    expect(installed).to.equal(true);
+    expect(released).to.deep.equal(['healthy', 'other']);
+    expect(applied).to.deep.equal(['healthy']);
+    expect(notes.firstCall.firstArg).to.include('other').and.include('cannot start');
+  });
+
+  it('should finish all recorders and apply even if one recorder exits unsuccessfully', async function it() {
+    const notes = this.sinon.stub(process.stderr, 'write');
+    const finish = this.sinon.stub().resolves();
+    command.recorder.onFirstCall().resolves(async () => { throw new Error('recorder failed'); });
+    command.recorder.onSecondCall().resolves(finish);
+    await command.tick();
+    expect(finish.calledOnce).to.equal(true);
+    expect(applied).to.deep.equal(['healthy', 'other']);
+    expect(notes.firstCall.firstArg).to.include('healthy').and.include('recorder failed');
   });
 
   it('should report a failed package in each eligible counted home only', async () => {
@@ -210,8 +275,18 @@ describe('host auto-update', () => {
 
   it('should check the switch at authorization and before each apply', async () => {
     command.packagePhase.callsFake(async (deadline) => {
+      const candidate = { metadata: { version: '1000.0.0', protocolVersion: 17 } };
+      const guard = await command.authorizePackage(candidate, deadline);
+      guard.assertHeld();
       command.timerEnabled.returns(false);
-      expect(await command.authorizePackage({ metadata: {} }, deadline)).to.equal(null);
+      try {
+        expect(guard.assertHeld).to.throw('dashmate-auto-update.timer is disabled');
+      } finally {
+        await guard.release();
+      }
+      command.discover.resetHistory();
+      expect(await command.authorizePackage(candidate, deadline)).to.equal(null);
+      expect(command.discover.called).to.equal(false);
       return { outcome: 'outside-policy' };
     });
     await command.tick();
@@ -232,6 +307,16 @@ describe('host auto-update', () => {
     expect(command.packagePhase.called).to.equal(false);
     failures.healthy = plan('healthy', { daemon: 'other' });
     await expect(command.tick()).to.be.rejectedWith('daemon');
+    expect(applied).to.deep.equal(['healthy']);
+  });
+
+  it('should install after at most ten seconds with one silent idle home', async function it() {
+    const clock = this.sinon.useFakeTimers();
+    leases.other = new Promise(() => {});
+    const tick = command.tick();
+    await clock.tickAsync(10000);
+    expect(installed).to.equal(true);
+    await tick;
     expect(applied).to.deep.equal(['healthy']);
   });
 

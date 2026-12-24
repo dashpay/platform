@@ -397,7 +397,11 @@ export default class AutoUpdateCommand extends BaseCommand {
           assertHeld: () => {
             budget.signal.throwIfAborted();
             if (Date.now() >= planDeadline) { throw createDeadlineError(); }
-            if (!this.timerEnabled()) { throw createDeadlineError(); }
+            if (!this.timerEnabled()) {
+              throw Object.assign(new Error('dashmate-auto-update.timer is disabled. Skipping the package update.'), {
+                outcome: 'deferred',
+              });
+            }
             try {
               leases.forEach((lease) => lease.assertHeld());
             } catch (error) {
@@ -628,12 +632,21 @@ export default class AutoUpdateCommand extends BaseCommand {
   async hostPackage(plan, deadline) {
     const { mode, message, blocker } = plan;
     if (mode === 'off' || !this.timerEnabled()) { return { outcome: 'off', message, blocker }; }
-    const recorders = new Map();
+    const recorders = [];
     let failure;
     try {
       if (!this.dryRun) {
         for (const entry of this.planned.values()) {
-          if (entry.plan.rows.length) { recorders.set(entry, await this.recorder(entry)); }
+          if (!entry.plan.rows.length) { continue; }
+          try {
+            recorders.push({ entry, finish: await this.recorder(entry) });
+          } catch (error) {
+            // Still count this home's policy and recheck it under lease, but skip its apply.
+            this.planned.delete(entry.id);
+            const note = `Could not start the status recorder for ${entry.name}: ${error.message}`;
+            process.stderr.write(`${note}\n`);
+            if (entry.requested) { this.requestFailure = note; }
+          }
         }
       }
       this.assertLock();
@@ -651,8 +664,15 @@ export default class AutoUpdateCommand extends BaseCommand {
       return result;
     } finally {
       const eligible = new Set(this.eligible());
-      await Promise.all([...recorders].map(([entry, finish]) => finish(failure && eligible.has(entry)
-        ? { mode: entry.plan.mode, packageResult: failure } : null)));
+      const results = await Promise.allSettled(recorders.map(async ({ entry, finish }) => (
+        finish(failure && eligible.has(entry) ? { mode: entry.plan.mode, packageResult: failure } : null)
+      )));
+      results.forEach((result, index) => {
+        if (result.status === 'rejected') {
+          const { name } = recorders[index].entry;
+          process.stderr.write(`Could not finish the status recorder for ${name}: ${result.reason.message}\n`);
+        }
+      });
     }
   }
 
@@ -693,7 +713,7 @@ export default class AutoUpdateCommand extends BaseCommand {
     const homes = this.eligible().filter((entry) => all || entry.requested);
     if (!all && !homes.length) { throw new Error(this.requestFailure ?? 'The requested home could not be verified.'); }
     if (!homes.length) {
-      this.report({ mode: 'off', outcome: 'off', package: packageResult, configs: {} });
+      this.report({ mode: plan.mode, outcome: packageResult.outcome, package: packageResult, configs: {} });
       return;
     }
     if (!this.dryRun && await this.installedVersion() !== (packageResult.outcome === 'upgraded'

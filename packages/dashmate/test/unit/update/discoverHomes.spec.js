@@ -1,3 +1,4 @@
+import childProcess, { execFileSync } from 'node:child_process';
 import discoverHomes from '../../../src/update/discoverHomes.js';
 import checkDockerAccess from '../../../src/update/checkDockerAccess.js';
 
@@ -31,6 +32,47 @@ describe('host home discovery', () => {
     expect(homes.map((home) => home.name)).to.deep.equal(['alice']);
     expect(access.getCalls().map(({ firstArg }) => firstArg.name)).to.deep.equal(['root', 'link', 'alice', 'foreign', 'missing', 'denied']);
     expect(lstat.callCount).to.equal(5);
+  });
+
+  it('should use stat without following symlinks or rounding device and inode numbers', async function it() {
+    const { spawn } = childProcess;
+    const probe = this.sinon.stub(childProcess, 'spawn').callsFake((file, args, opts) => {
+      const mode = args.at(-1).startsWith('/home/alice/') ? '41c0' : 'a1ff';
+      const uid = args.at(-1).startsWith('/home/alice/') ? 1001 : 1002;
+      return spawn('/bin/echo', [mode, String(uid), '123', '9007199254740993'], opts);
+    });
+    const homes = await discoverHomes({ ...options, lstat: undefined });
+    expect(homes.map(({ name, id }) => [name, id])).to.deep.equal([['alice', '123:9007199254740993']]);
+    const [file, args, opts] = probe.secondCall.args;
+    expect(file).to.equal('/usr/bin/stat');
+    expect(args).to.deep.equal(['--format=%f %u %d %i', '--', '/home/alice/.dashmate']);
+    expect(Object.keys(opts.env).sort()).to.deep.equal(['LC_ALL', 'PATH']);
+  });
+
+  it('should let the parent exit after a stat timeout even if the child survives SIGKILL', () => {
+    const module = new URL('../../../src/update/discoverHomes.js', import.meta.url).href;
+    const output = execFileSync(process.execPath, ['--input-type=module', '--eval', `
+      import childProcess from 'node:child_process';
+      import discoverHomes from ${JSON.stringify(module)};
+      const { spawn } = childProcess;
+      const controller = new AbortController();
+      childProcess.spawn = (file, args, options) => {
+        const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], options);
+        const kill = child.kill.bind(child);
+        process.on('exit', () => kill('SIGKILL'));
+        child.kill = (signal) => { console.log(signal); return true; };
+        setTimeout(() => controller.abort(new Error('timeout')), 50);
+        return child;
+      };
+      try {
+        await discoverHomes({
+          signal: controller.signal, registered: [], passwd: '', access: async () => true, socket: () => true,
+        });
+      } catch (error) {
+        console.log(error.message);
+      }
+    `], { encoding: 'utf8', timeout: 5000 });
+    expect(output.trim().split('\n')).to.deep.equal(['SIGKILL', 'timeout']);
   });
 
   it('should stop after the first stuck mount', async function it() {

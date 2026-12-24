@@ -1,7 +1,9 @@
+import childProcess from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { lookupUser, readTimerHomeOverride } from './autoUpdateSupervisor.js';
+import { lookupUser, readTimerHomeOverride, SUPERVISOR_ENV } from './autoUpdateSupervisor.js';
 import { enabledTimerUsers, POSIX_USERNAME } from './systemdTimers.js';
 import { AUTO_UPDATE_DEADLINE_EXCEEDED, preStopBudget } from './autoUpdateDeadline.js';
 import { isUsableAbsolutePath } from './npmRegistry.js';
@@ -27,10 +29,39 @@ function systemSocket() {
   return fs.statSync(SYSTEM_SOCKET, { throwIfNoEntry: false })?.isSocket();
 }
 
+// A blocked lstat in Node's filesystem pool would keep the supervisor alive
+// even after the scan timed out. GNU stat leaves the final symlink unresolved.
+async function statHome(directory, { signal }) {
+  const child = childProcess.spawn('/usr/bin/stat', ['--format=%f %u %d %i', '--', directory], {
+    cwd: '/', env: SUPERVISOR_ENV, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  child.stdout.setEncoding('utf8').on('data', (chunk) => { output += chunk; });
+  child.stderr.resume();
+  try {
+    const [code] = await once(child, 'close', { signal });
+    const match = /^([a-f0-9]+) (\d+) (\d+) (\d+)$/.exec(output.trim());
+    if (code !== 0 || !match) { throw new Error('Could not stat the Dashmate directory.'); }
+    const [, mode, uid, dev, ino] = match;
+    // Keep device and inode as decimal strings to preserve all 64 bits.
+    // eslint-disable-next-line no-bitwise
+    const isDirectory = () => (parseInt(mode, 16) & fs.constants.S_IFMT) === fs.constants.S_IFDIR;
+    return { uid, dev, ino, isDirectory };
+  } finally {
+    if (signal.aborted) {
+      // A child in uninterruptible sleep may not exit even after SIGKILL.
+      child.kill('SIGKILL');
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.unref();
+    }
+  }
+}
+
 // Only lstat the directory. Config files and locks belong to the owner's phase.
 export default async function discoverHomes({
   signal, requested, registered = enabledTimerUsers(), passwd, execute,
-  access = checkDockerAccess, socket = systemSocket, lstat = fs.promises.lstat,
+  access = checkDockerAccess, socket = systemSocket, lstat = statHome,
 } = {}) {
   const homes = new Map();
   const available = socket();
@@ -56,7 +87,7 @@ export default async function discoverHomes({
       const budget = preStopBudget(Date.now() + 5000, signal);
       let stats;
       try {
-        stats = await withAbort(budget.signal, () => lstat(directory, { bigint: true }));
+        stats = await withAbort(budget.signal, () => lstat(directory, { signal: budget.signal }));
       } finally {
         budget.dispose();
       }
