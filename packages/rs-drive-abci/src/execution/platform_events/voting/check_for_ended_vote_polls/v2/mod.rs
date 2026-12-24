@@ -200,6 +200,7 @@ where
                 document,
                 None,
                 transaction,
+                &mut Vec::new(),
                 platform_version,
             )?
             .is_valid()

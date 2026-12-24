@@ -790,6 +790,21 @@ struct TransitionDetailView: View {
     }
   }
 
+  /// An optional key limit of an `addPublicKeys` row: a non-negative
+  /// whole JSON number, or the same as a string. `nil` when absent.
+  private static func keyLimit(_ value: Any?, named name: String) throws -> UInt64? {
+    guard let value, !(value is NSNull) else { return nil }
+    switch value {
+    case let text as String:
+      if let parsed = UInt64(text.trimmingCharacters(in: .whitespaces)) { return parsed }
+    case let number as NSNumber:
+      if let parsed = UInt64(exactly: number) { return parsed }
+    default:
+      break
+    }
+    throw SDKError.invalidParameter("`\(name)` must be a non-negative whole number")
+  }
+
   /// Generic-builder IdentityUpdate handler.
   ///
   /// Mirrors `AddIdentityKeyView`: the keys-to-add are *derived*
@@ -800,14 +815,18 @@ struct TransitionDetailView: View {
   /// `wallet.updateIdentity(...)` entry point — which also carries
   /// the key IDs to disable. The shared derive → validate → persist →
   /// build-`IdentityPubkey` plumbing lives in
-  /// `IdentityKeyAddition.prepareKeys(...)`.
+  /// `IdentityKeyAddition.prepareKeys(...)`. When the update sent
+  /// nothing, the private keys this run stored are removed again.
   ///
   /// Form inputs (`identityUpdate` in StateTransitionDefinitions):
   ///   - `addPublicKeys`: JSON array of `{ keyType, purpose,
-  ///     securityLevel? }` rows (DPP token strings such as
-  ///     `"ECDSA_HASH160"` / `"AUTHENTICATION"`). Any `data` field is
-  ///     ignored — the keypair is derived Rust-side. `keyId` slots are
-  ///     auto-assigned as `max(existing) + 1`.
+  ///     securityLevel?, expiresAt?, totalBudget? }` rows (DPP token
+  ///     strings such as `"ML_DSA_65"` / `"AUTHENTICATION"`;
+  ///     `expiresAt` in block time milliseconds, `totalBudget` in
+  ///     credits). Any `data` field is ignored — the keypair is derived
+  ///     Rust-side, and a key type the wallet does not derive fails with
+  ///     the SDK's error. `keyId` slots are auto-assigned as
+  ///     `max(existing) + 1`.
   ///   - `disablePublicKeys`: comma-separated existing key IDs.
   ///
   /// `@MainActor` because the derive + Keychain-persist step
@@ -845,7 +864,7 @@ struct TransitionDetailView: View {
         guard let keyTypeStr = row["keyType"] as? String,
               let keyType = KeyType(dppToken: keyTypeStr) else {
           throw SDKError.invalidParameter(
-            "Each key needs a valid `keyType` (e.g. ECDSA_SECP256K1, ECDSA_HASH160)"
+            "Each key needs a valid `keyType` (e.g. ML_DSA_65, ECDSA_SECP256K1)"
           )
         }
         guard let purposeStr = row["purpose"] as? String,
@@ -854,26 +873,12 @@ struct TransitionDetailView: View {
             "Each key needs a valid `purpose` (e.g. AUTHENTICATION, TRANSFER)"
           )
         }
-        // Fail fast — BEFORE any derivation or Keychain write — on key
-        // types / purposes this generic path can't safely add. Mirrors
-        // AddIdentityKeyView's gating so we never derive a secp256k1
-        // pubkey for a BIP13/EdDSA hash payload, never orphan key
-        // material in the Keychain for an ENCRYPTION/DECRYPTION key the
-        // JSON parser can't attach contractBounds to, and never submit a
-        // SYSTEM/VOTING/OWNER purpose DPP forbids on externally-added
-        // keys. prepareKeys derives + writes the Keychain per spec, so
-        // the guard has to sit here, ahead of it.
-        switch keyType {
-        case .ecdsaSecp256k1, .ecdsaHash160:
-          break
-        case .bls12_381, .bip13ScriptHash, .eddsa25519Hash160, .mlDsa65,
-          .mlKem768, .mlKem1024, .slhDsaSha2128s, .mlDsa65Hash256, .ecdsaP384,
-          .mlDsa65EcdsaP384, .mlDsa44, .mlKem768EcdhP384:
-          throw SDKError.invalidParameter(
-            "Key type \(keyTypeStr) is not supported by this flow; "
-              + "use ECDSA_SECP256K1 or ECDSA_HASH160"
-          )
-        }
+        // No key-type gate: the wallet derives the type or the SDK
+        // says it does not, and Rust judges which key the network takes.
+        // Fail fast — BEFORE any derivation or Keychain write — on the
+        // purposes this builder cannot describe: an ENCRYPTION/DECRYPTION
+        // key needs contractBounds the JSON has no field for, and
+        // SYSTEM/VOTING/OWNER keys are not added to an identity here.
         switch purpose {
         case .authentication, .transfer:
           break
@@ -906,10 +911,14 @@ struct TransitionDetailView: View {
           default: securityLevel = .high
           }
         }
+        let totalBudget = try Self.keyLimit(row["totalBudget"], named: "totalBudget")
+        let expiresAt = try Self.keyLimit(row["expiresAt"], named: "expiresAt")
         return IdentityKeyAddition.KeySpec(
           keyType: keyType,
           purpose: purpose,
-          securityLevel: securityLevel
+          securityLevel: securityLevel,
+          totalBudget: totalBudget,
+          expiresAt: expiresAt
         )
       }
     }
@@ -944,25 +953,35 @@ struct TransitionDetailView: View {
     // their IdentityPubkey rows (no broadcast yet). Mirrors the exact
     // sequence AddIdentityKeyView runs. Runs inline on the main actor
     // (this handler is @MainActor).
-    let addPublicKeys = try IdentityKeyAddition.prepareKeys(
+    let prepared = try IdentityKeyAddition.prepareKeys(
       specs: keySpecs,
       identity: ownerIdentity,
       wallet: wallet,
       walletId: walletId,
       network: network
     )
+    let addPublicKeys = prepared.rows
 
-    // Submit the IdentityUpdate. Rust signs with the identity's
-    // MASTER auth key via the trampoline and broadcasts; the
-    // persister callback writes the new PersistentPublicKey rows when
-    // the transition lands on-chain.
+    // Submit the IdentityUpdate. Rust checks the added keys, signs with
+    // the identity's MASTER auth key via the trampoline and broadcasts;
+    // the persister callback writes the new PersistentPublicKey rows
+    // when the transition lands on-chain.
     let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
-    try await wallet.updateIdentity(
-      identityId: ownerIdentity.identityId,
-      addPublicKeys: addPublicKeys,
-      disablePublicKeyIds: disableIds,
-      signer: signer
-    )
+    do {
+      try await wallet.updateIdentity(
+        identityId: ownerIdentity.identityId,
+        addPublicKeys: addPublicKeys,
+        disablePublicKeyIds: disableIds,
+        signer: signer
+      )
+    } catch {
+      // Nothing sent: the keys are not on the identity, so the private
+      // keys this run stored go. Any other outcome keeps them.
+      if PlatformRefusalText.sentNothing(error) {
+        IdentityKeyAddition.discard(prepared.stored)
+      }
+      throw IdentityKeyAddition.UpdateFailure(message: PlatformRefusalText.describe(error))
+    }
     _ = signer  // keepalive: see KeychainSigner lifetime contract.
 
     return [

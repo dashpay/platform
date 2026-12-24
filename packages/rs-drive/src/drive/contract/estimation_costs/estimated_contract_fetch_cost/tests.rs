@@ -164,22 +164,27 @@ fn billed_fetch(
 
 #[test]
 fn should_estimate_at_least_the_fetch_of_a_largest_contract_with_or_without_history() {
-    let platform_version = PlatformVersion::latest();
-    for priced_epoch in PRICED_EPOCHS {
-        let epoch = Epoch::new(priced_epoch).expect("expected the epoch");
-        for keeps_history in [false, true] {
-            let (drive, contract_id) =
-                drive_holding_a_largest_contract(keeps_history, priced_epoch, platform_version);
-            let estimated = drive
-                .estimated_contract_fetch_cost(&epoch, platform_version)
-                .expect("expected the estimate")
-                .processing_fee;
-            let billed = billed_fetch(&drive, &contract_id, &epoch, platform_version);
-            assert!(
-                estimated >= billed,
-                "epoch {priced_epoch}, keeps history {keeps_history}: estimated {estimated} < \
-                 billed {billed}"
-            );
+    for platform_version in [
+        PlatformVersion::get(15).expect("expected protocol version 15"),
+        PlatformVersion::latest(),
+    ] {
+        for priced_epoch in PRICED_EPOCHS {
+            let epoch = Epoch::new(priced_epoch).expect("expected the epoch");
+            for keeps_history in [false, true] {
+                let (drive, contract_id) =
+                    drive_holding_a_largest_contract(keeps_history, priced_epoch, platform_version);
+                let estimated = drive
+                    .estimated_contract_fetch_cost_for_check_tx(&epoch, platform_version)
+                    .expect("expected the estimate")
+                    .processing_fee;
+                let billed = billed_fetch(&drive, &contract_id, &epoch, platform_version);
+                assert!(
+                    estimated >= billed,
+                    "PV{}, epoch {priced_epoch}, keeps history {keeps_history}: \
+                     estimated {estimated} < billed {billed}",
+                    platform_version.protocol_version
+                );
+            }
         }
     }
 }

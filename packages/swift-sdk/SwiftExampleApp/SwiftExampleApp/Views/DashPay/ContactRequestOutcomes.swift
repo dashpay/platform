@@ -117,6 +117,12 @@ enum ContactRequestSubmissionOutcome: Equatable {
         return error
     }
 
+    /// Shown when the wallet refused a request because DashPay on this
+    /// network takes no new documents of its type (code 118).
+    static let closedToNewRequestsMessage = "Contact requests are not available on this network: "
+        + "DashPay here takes no new requests of this kind. Nothing was signed or sent. "
+        + "Your existing contacts work as before."
+
     /// Reads Rust's payment class first: a failure it classes as maybe sent
     /// or holding an asset lock may have gone through, whatever its case.
     /// Only the two contact-request holds are told apart before it, because
@@ -149,11 +155,15 @@ enum ContactRequestSubmissionOutcome: Equatable {
                 return .failed(recoveryUnsupportedMessage)
             case .sdkPinnedBelowProtocolVersion:
                 return .failed(sdkPinnedMessage)
+            case .documentTypeClosedToNewDocuments:
+                // The wallet's own check, made with the DashPay contract it
+                // proved, refused before signing.
+                return .failed(closedToNewRequestsMessage)
             default:
                 break
             }
         }
-        return .failed(error.localizedDescription)
+        return .failed(PlatformRefusalText.describe(error))
     }
 }
 

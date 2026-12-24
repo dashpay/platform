@@ -390,6 +390,8 @@ struct ClaimInvitationSheet: View {
                     kickDashPaySync(walletManager)
                     errorMessage = "Identity claimed. "
                         + ContactRequestSubmissionOutcome.publicRequestUnconfirmedMessage
+                case .failed(let message):
+                    errorMessage = "Identity claimed, but the contact request was not sent: \(message)"
                 default:
                     errorMessage = "Identity claimed, but the contact request failed: \(error.localizedDescription)"
                 }
