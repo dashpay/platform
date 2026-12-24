@@ -2480,8 +2480,8 @@ impl NetworkShieldedCoordinator {
     /// Only the status changes, and it reaches the host at once, not with the pass's changeset,
     /// which a superseded pass drops. It is handed to the host before any other writer gets the
     /// store: a live status write saves under the write guard and queues to the host after it, so
-    /// the host takes a later status of the row after the Failed one, as the store does.
-    /// The sweep holds `fan_out` across its deliveries, as the pass's own
+    /// the host takes a later status of the row after the Failed one, as the store does. Readers
+    /// are let in meanwhile. The sweep holds `fan_out` across its deliveries, as the pass's own
     /// changeset does, and fails rows only of accounts whose state `epoch` still holds: a purge
     /// or re-key, which installs the replacement persister and drops the old account's state
     /// under `fan_out`, lands either before the sweep reads (the account is skipped) or after its
@@ -2624,6 +2624,7 @@ impl NetworkShieldedCoordinator {
             );
             failed_rows.push(failed);
         }
+        let _store = store.downgrade();
         for failed in failed_rows {
             let entry_id = failed.id;
             if !Self::deliver_failed_row(delivery, id, failed) {

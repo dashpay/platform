@@ -4754,6 +4754,34 @@ async fn should_keep_an_executed_spend_s_record_until_its_confirmed_row_reaches_
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The sweep hands a Failed row over with writers kept out, so that no later status of the row
+/// overtakes it, and with readers let in, so that a slow host does not hold up a balance read.
+#[tokio::test]
+async fn should_keep_writers_but_not_readers_out_while_the_host_takes_a_failed_row() {
+    let dir = temp_dir("failed_row_under_read_guard");
+    let (coordinator, _, id, keys, _) =
+        coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::ShieldedSpend).await;
+    let recorder = Arc::new(RecordingPersistence::default());
+    coordinator.persisters.write().await.insert(
+        id.wallet_id,
+        WalletPersister::new(id.wallet_id, recorder.clone()),
+    );
+    let store = Arc::clone(coordinator.store());
+    let during_round = Arc::new(std::sync::Mutex::new(None));
+    let observed = Arc::clone(&during_round);
+    *recorder.1.lock().unwrap() = Some(Box::new(move || {
+        observed
+            .lock()
+            .unwrap()
+            .get_or_insert((store.try_write().is_ok(), store.try_read().is_ok()));
+    }));
+
+    end_completed_pass(&coordinator, id, keys).await;
+
+    assert_eq!(*during_round.lock().unwrap(), Some((false, true)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn should_send_a_failed_row_again_after_the_host_refused_it() {
     let dir = temp_dir("failed_row_refused");

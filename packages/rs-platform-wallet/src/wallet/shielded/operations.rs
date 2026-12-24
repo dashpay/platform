@@ -752,8 +752,9 @@ async fn arm_identity_shield_redrive<S: ShieldedStore>(
 ) -> WalletResult<[u8; 32]> {
     match save_identity_shield_guard(store, id, pending_entry, state_transition).await {
         Ok((activity_id, saved)) => {
+            // Readers get in while the host persists; writers still wait, which keeps the order.
+            let _saved = saved.downgrade();
             queue_pending_row(persister, id, pending_entry);
-            drop(saved);
             Ok(activity_id)
         }
         Err(e) => {

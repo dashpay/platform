@@ -174,8 +174,9 @@ pub(super) async fn arm_spend_record<S: ShieldedStore>(
         context,
     )
     .await?;
+    // Readers get in while the host persists; writers still wait, which keeps the order.
+    let _saved = saved.downgrade();
     queue_pending_row(persister, id, pending_entry);
-    drop(saved);
     Ok(anchored)
 }
 
