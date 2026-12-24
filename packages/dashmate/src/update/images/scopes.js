@@ -39,6 +39,18 @@ Az2dPbXTRP2rKA/3gFrDZ6/i6DXxCFdv
 -----END PUBLIC KEY-----
 `,
   }],
+}, {
+  id: 'quantumexplorer',
+  keys: [{
+    file: 'quantumexplorer.pub',
+    primary: 'B0A20A4A8B17CF3AF6130BC382C3D4027BF61617',
+    pem: `-----BEGIN PUBLIC KEY-----
+MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEPek09lm6o3Gz9KOg4vFkljEb9FSEeECI
+D0/3y3PB/Wl3h+e4BL4IpsYCQxmTCmE8u8dgi+V9SXPEqyzxa55Y3exPp1gmavHl
+WC5G2TJwE1tLLZ3MLCodmewRqvoK+Ugh
+-----END PUBLIC KEY-----
+`,
+  }],
 }]);
 export const CORE_COSIGN_SIGNERS = Object.freeze([{
   id: 'pasta',

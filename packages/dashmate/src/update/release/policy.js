@@ -7,6 +7,11 @@ export const RELEASE_SIGNERS = Object.freeze([
     slhDsaSha2128s: Object.freeze(['9c7877d3798bd0ca2a53c90decd79cedd2e50bfb00e421cec36da2348f75a521']),
     legacyPublisher: true,
   }),
+  Object.freeze({
+    id: 'quantumexplorer',
+    openpgp: Object.freeze(['B0A20A4A8B17CF3AF6130BC382C3D4027BF61617']),
+    slhDsaSha2128s: Object.freeze(['da1d5b48889637cd215539748e6d5a85beb959739845819d20e99d3d3a4d621e']),
+  }),
 ]);
 export const RELEASE_POLICY = Object.freeze({
   threshold: 1,
