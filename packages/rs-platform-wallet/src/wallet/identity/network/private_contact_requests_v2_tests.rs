@@ -270,7 +270,7 @@ impl Fixture {
         fixture
     }
 
-    async fn sync_exchanges(&self) -> KeyExchangeSyncReport {
+    pub(crate) async fn sync_exchanges(&self) -> KeyExchangeSyncReport {
         self.wallet
             .identity()
             .sync_key_exchanges_from(&self.source, &self.crypto)

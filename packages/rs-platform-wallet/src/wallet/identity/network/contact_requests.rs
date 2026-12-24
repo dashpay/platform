@@ -1536,13 +1536,16 @@ pub(super) fn printable_account_label(label: &str) -> Option<String> {
 }
 
 /// Whether a registered outbound `DashpayExternalAccount` for `contact` must be torn down + rebuilt
-/// because it was NOT built from the contact's current `incoming_request.account_reference`.
+/// because it was NOT built from the contact's current `incoming_request.account_reference`. A
+/// request through a key exchange gives nothing to rebuild one from: the account of the request it
+/// replaced stays, for the payments made from it.
 pub(super) fn external_account_needs_rebuild(
     contact: &EstablishedContact,
     has_external: bool,
 ) -> bool {
     has_external
         && !contact.payment_channel_broken
+        && !contact.incoming_request.came_through_key_exchange()
         && contact.external_account_reference != Some(contact.incoming_request.account_reference)
 }
 

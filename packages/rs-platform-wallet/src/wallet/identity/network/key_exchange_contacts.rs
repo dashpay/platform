@@ -10,11 +10,12 @@
 //!   request.
 //! - From a sender the wallet tracks a request of already, it replaces that one, whichever type
 //!   that came as (`freshness`): the older types take no new request once this one exists.
-//! - It carries no extended public key, so the wallet has no Core account to pay the contact
-//!   from: one built from the request it replaces is dropped. Its Core addresses
-//!   (`PrivateContactRequestV2::address_roots`) cannot be paid until Core has the output type.
-//!   Its shielded address is kept as that of a version 1 private request is
-//!   ([`ManagedIdentity::note_private_shielded_address`]).
+//! - It carries no extended public key, and its Core addresses
+//!   (`PrivateContactRequestV2::address_roots`) cannot be paid until Core has the output type: a
+//!   Core payment to its sender is refused, also where the wallet holds the account of the request
+//!   it replaced.
+//! - The label and the shielded address it carries are kept with it, in the one changeset that
+//!   tracks it (`ManagedIdentity::track_request_through_key_exchange`).
 //!
 //! Only requests written to the identity are taken. One in the identity's own direction is not
 //! proof that the identity sent it: the counterparty holds the exchange's secret too, and can
@@ -25,21 +26,15 @@ use std::collections::BTreeMap;
 use dash_sdk::platform::dashpay::PrivateContactRequestV2;
 use dpp::prelude::Identifier;
 
-use super::contact_requests::{
-    ingest_received_requests, printable_account_label, tear_down_stale_external_accounts,
-};
-use super::private_contact_requests::shielded_address_changeset;
+use super::contact_requests::printable_account_label;
 use super::IdentityWallet;
 use crate::broadcaster::TransactionBroadcaster;
-use crate::changeset::{ContactChangeSet, SentContactRequestKey};
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
 use crate::wallet::identity::types::dashpay::profile::validated_shielded_address;
 use crate::wallet::identity::{
-    KeyExchangeBook, ManagedIdentity, PrivateContactRequestV2Contents,
-    StoredPrivateContactRequestV2,
+    KeyExchangeBook, PrivateContactRequestV2Contents, StoredPrivateContactRequestV2,
 };
-use crate::wallet::persister::WalletPersister;
 
 /// What the kept requests of the wallet's identities changed.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -79,6 +74,11 @@ fn received_record(
 
 /// The newest request each counterparty wrote to `owner_id`, of those `book` keeps: the one
 /// appended last. An entry that is not a request does not count.
+///
+/// Requests of one counterparty lie in two buckets when each party wrote the other an exchange.
+/// The chain does not order the entries of one block across buckets, so there the bucket decides,
+/// the same way on every read; within a bucket the position does. This agrees with `predates`,
+/// which has only the blocks' times: Tenderdash makes every block later than the one before it.
 fn newest_received(owner_id: Identifier, book: &KeyExchangeBook) -> Vec<ReceivedRequest> {
     let mut newest: BTreeMap<
         Identifier,
@@ -91,8 +91,9 @@ fn newest_received(owner_id: Identifier, book: &KeyExchangeBook) -> Vec<Received
         if stored.is_outgoing(&owner_id) {
             continue;
         }
-        let appended =
-            |stored: &StoredPrivateContactRequestV2| (stored.block_height, stored.position);
+        let appended = |stored: &StoredPrivateContactRequestV2| {
+            (stored.block_height, stored.bucket, stored.position)
+        };
         if newest
             .get(&stored.writer_id)
             .is_none_or(|(kept, _)| appended(stored) > appended(kept))
@@ -113,93 +114,6 @@ fn newest_received(owner_id: Identifier, book: &KeyExchangeBook) -> Vec<Received
                 .and_then(|address| validated_shielded_address(&address)),
         })
         .collect()
-}
-
-/// Keeps the account label of each of `received` with its contact, once established. Returns
-/// whether every one that changed was stored.
-fn store_account_labels(
-    managed: &mut ManagedIdentity,
-    persister: &WalletPersister,
-    owner_id: Identifier,
-    received: &[ReceivedRequest],
-) -> bool {
-    let mut stored = true;
-    for request in received {
-        let contact_id = request.record.sender_id;
-        let Some(contact) = managed.established_contact_mut(&contact_id) else {
-            continue;
-        };
-        if contact.incoming_request != request.record
-            || contact.contact_account_label == request.account_label
-        {
-            continue;
-        }
-        let mut updated = contact.clone();
-        updated.contact_account_label = request.account_label.clone();
-        let mut changeset = ContactChangeSet::default();
-        changeset.established.insert(
-            SentContactRequestKey {
-                owner_id,
-                recipient_id: contact_id,
-            },
-            updated.clone(),
-        );
-        match persister.store(changeset.into()) {
-            Ok(()) => *contact = updated,
-            Err(error) => {
-                tracing::error!(owner = %owner_id, contact = %contact_id, %error,
-                    "a contact's account label not stored; the next sync stores it");
-                stored = false;
-            }
-        }
-    }
-    stored
-}
-
-/// Keeps the shielded address of each of `received` that is the request tracked for its sender,
-/// or drops the one an older request gave. Returns whether a change was stored; a backend that
-/// does not keep them has none to store.
-fn note_shielded_addresses(
-    managed: &mut ManagedIdentity,
-    persister: &WalletPersister,
-    owner_id: Identifier,
-    received: &[ReceivedRequest],
-) -> bool {
-    let mut changed = Vec::new();
-    for ReceivedRequest {
-        record,
-        shielded_address,
-        ..
-    } in received
-    {
-        let before = managed
-            .dashpay()
-            .private_shielded_address(&record.sender_id);
-        managed.note_private_shielded_address(record, *shielded_address);
-        if managed
-            .dashpay()
-            .private_shielded_address(&record.sender_id)
-            != before
-        {
-            changed.push((record.clone(), *shielded_address));
-        }
-    }
-    if changed.is_empty() || !persister.persists_private_contact_scan_state() {
-        return true;
-    }
-    let changeset = shielded_address_changeset(managed, owner_id, &changed);
-    match persister.store(changeset.into()) {
-        Ok(()) => true,
-        Err(error) => {
-            // Forgotten, so that the next sync finds it changed and stores it
-            for (record, _) in &changed {
-                managed.apply_removed_private_shielded_address(&record.sender_id);
-            }
-            tracing::error!(owner = %owner_id, %error,
-                "contacts' shielded addresses not stored; the next sync stores them");
-            false
-        }
-    }
 }
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
@@ -230,33 +144,38 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         }
 
         let mut contacts = KeyExchangeContacts::default();
-        let mut state = self.core.ledger().write().await?;
-        let (wallet, info) = state.wallet_mut_and_info_mut();
-        for (owner_id, received) in &received {
+        let mut info = self.core.ledger().write().await?;
+        for (owner_id, received) in received {
             let Some(managed) = info
                 .identity_manager
-                .wallet_identity_mut(&self.core.wallet_id, owner_id)
+                .wallet_identity_mut(&self.core.wallet_id, &owner_id)
             else {
                 continue;
             };
-            let mut replaced = Vec::new();
-            let ingested = ingest_received_requests(
-                managed,
-                &self.persister,
-                *owner_id,
-                received
-                    .iter()
-                    .map(|request| (request.record.sender_id, request.record.clone()))
-                    .collect(),
-                &mut replaced,
-                &mut contacts.requests,
-            );
-            let labels = store_account_labels(managed, &self.persister, *owner_id, received);
-            let addresses = note_shielded_addresses(managed, &self.persister, *owner_id, received);
-            if !(ingested && labels && addresses) {
-                contacts.unpersisted_identities.push(*owner_id);
+            for ReceivedRequest {
+                record,
+                account_label,
+                shielded_address,
+            } in received
+            {
+                match managed.track_request_through_key_exchange(
+                    record.clone(),
+                    account_label,
+                    shielded_address,
+                    &self.persister,
+                ) {
+                    Ok(true) => contacts.requests.push(record),
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::error!(owner = %owner_id, contact = %record.sender_id, %error,
+                            "a contact request through a key exchange not stored; the next sync \
+                             stores it");
+                        if contacts.unpersisted_identities.last() != Some(&owner_id) {
+                            contacts.unpersisted_identities.push(owner_id);
+                        }
+                    }
+                }
             }
-            tear_down_stale_external_accounts(wallet, info, owner_id, replaced);
         }
         Ok(contacts)
     }

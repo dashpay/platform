@@ -6,10 +6,16 @@ use key_wallet::bip32::{ChildIndex, ExtendedPrivKey, ExtendedPubKey};
 use key_wallet::managed_account::ManagedCoreFundsAccount;
 
 use super::*;
+use std::sync::Arc;
+
 use crate::broadcaster::SpvBroadcaster;
-use crate::changeset::{PendingContactCryptoOp, PersistenceErrorKind};
+use crate::changeset::{PendingContactCryptoOp, PersistenceCapabilities, PersistenceErrorKind};
+use crate::test_support::RecordingPersister;
 use crate::wallet::identity::network::contact_requests::newest_received_per_sender;
 use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
+use crate::wallet::identity::network::contact_requests::{
+    ingest_received_requests, tear_down_stale_external_accounts,
+};
 use crate::wallet::identity::network::key_exchanges::tests::{APPENDED_AT, COUNTS_PROVED_AT};
 use crate::wallet::identity::network::prepared_payment::contact_key;
 use crate::wallet::identity::network::private_contact_requests_v2::tests::{
@@ -17,6 +23,8 @@ use crate::wallet::identity::network::private_contact_requests_v2::tests::{
 };
 use crate::wallet::identity::network::DashPayView;
 use crate::wallet::identity::types::dashpay::established_contact::EstablishedContact;
+use crate::wallet::identity::ManagedIdentity;
+use crate::wallet::persister::WalletPersister;
 
 /// The raw bytes of an address someone else holds.
 fn orchard_address(seed: u8) -> [u8; 43] {
@@ -234,6 +242,7 @@ async fn should_complete_a_contact_whose_first_request_went_before_the_upgrade()
     assert!(contact.incoming_request.came_through_key_exchange());
     assert!(!contact.outgoing_request.came_through_key_exchange());
     assert_eq!(contact.contact_account_label.as_deref(), Some("account 1"));
+    assert_eq!(contact.contact_shielded_address, Some(orchard_address(1)));
     assert_eq!(fixture.shielded_address().await, Some(orchard_address(1)));
     assert_eq!(fixture.pending().await, None);
 
@@ -255,8 +264,9 @@ async fn should_complete_a_contact_whose_first_request_went_before_the_upgrade()
 }
 
 /// Xavier's older request was rotated twice, so its reference carries version 2. The one through
-/// a key exchange replaces it, and with it the Core account Alice paid him from; reading the older
-/// one again changes nothing back.
+/// a key exchange replaces it. The Core account Alice paid him from stays for the payments she
+/// made, also through the sweep of the older types, and takes no new one; reading the older
+/// request again changes nothing back.
 #[tokio::test]
 async fn should_replace_an_older_request_and_stop_core_payments_to_it() {
     let fixture = Fixture::new(COUNTS_PROVED_AT).await;
@@ -273,7 +283,6 @@ async fn should_replace_an_older_request_and_stop_core_payments_to_it() {
         })
         .await;
     fixture.install_core_account().await;
-    assert!(fixture.has_core_account().await);
 
     let report = fixture
         .read(&fixture.xaviers_requests(&[payable_request(1)]))
@@ -287,8 +296,8 @@ async fn should_replace_an_older_request_and_stop_core_payments_to_it() {
     );
     assert!(contact.incoming_request.came_through_key_exchange());
     assert_eq!(contact.alias.as_deref(), Some("Xav"));
-    assert!(!fixture.has_core_account().await);
 
+    let mut rotated = Vec::new();
     fixture
         .with_alice(|alice, persister| {
             ingest_received_requests(
@@ -296,17 +305,181 @@ async fn should_replace_an_older_request_and_stop_core_payments_to_it() {
                 persister,
                 fixture.alice.id,
                 newest_received_per_sender([older]),
-                &mut Vec::new(),
+                &mut rotated,
                 &mut Vec::new(),
             )
         })
         .await;
+    {
+        let handle = fixture.wallet.identity();
+        let mut state = handle.core.ledger().write().await.unwrap();
+        let (wallet, info) = state.wallet_mut_and_info_mut();
+        tear_down_stale_external_accounts(wallet, info, &fixture.alice.id, rotated);
+    }
     assert_eq!(fixture.contact().await, Some(contact));
-
-    // A restart brings the account back until the next sync
-    fixture.install_core_account().await;
+    assert!(fixture.has_core_account().await);
     let refusal = fixture.core_payment_refusal().await;
     assert!(refusal.contains("came through a key exchange"), "{refusal}");
+}
+
+/// Each party wrote the other an exchange, so Xavier's requests lie in two buckets. Across them
+/// the later block counts, not the higher position; in one block the choice is the same whichever
+/// bucket is read first.
+#[tokio::test]
+async fn should_track_the_newest_request_across_two_exchanges() {
+    let mut fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let second = fixture.alice.write_to(&fixture.xavier, 5, 2);
+    fixture.source.append_exchange(&second);
+    assert_eq!(fixture.sync_exchanges().await.exchanges_opened, 1);
+    assert_ne!(fixture.exchange.bucket, second.bucket);
+
+    let first_bucket = fixture.bucket();
+    let second_bucket = u16::from(second.bucket);
+    let xavier = fixture.xavier.id;
+    let mut requests = TestRequestSource::new();
+    let older = seal(&fixture.exchange, &xavier, 0, &payable_request(1));
+    let copy = vec![0xEE; older.len()];
+    requests.append_in_block(first_bucket, REQUESTED_AT, APPENDED_AT, copy);
+    requests.append_in_block(first_bucket, REQUESTED_AT, APPENDED_AT, older);
+    requests.append_in_block(
+        second_bucket,
+        REQUESTED_AT + 1,
+        APPENDED_AT + 1_000,
+        seal(&second, &xavier, 0, &payable_request(2)),
+    );
+    fixture.read(&requests).await.expect("read");
+    assert_eq!(fixture.pending().await.unwrap().account_reference, 2);
+
+    requests.append_in_block(
+        first_bucket,
+        REQUESTED_AT + 2,
+        APPENDED_AT + 2_000,
+        seal(&fixture.exchange, &xavier, 1, &payable_request(3)),
+    );
+    requests.append_in_block(
+        second_bucket,
+        REQUESTED_AT + 2,
+        APPENDED_AT + 2_000,
+        seal(&second, &xavier, 1, &payable_request(4)),
+    );
+    let of_higher_bucket = if first_bucket > second_bucket { 3 } else { 4 };
+    // The other one is tracked first, by a read that ends before the higher bucket
+    *requests.failing_page.lock().unwrap() = Some(if first_bucket > second_bucket {
+        (first_bucket, 2)
+    } else {
+        (second_bucket, 1)
+    });
+    fixture.read(&requests).await.expect_err("the page failed");
+    assert_eq!(
+        fixture.pending().await.unwrap().account_reference,
+        7 - of_higher_bucket
+    );
+    fixture.read(&requests).await.expect("read");
+    assert_eq!(
+        fixture.pending().await.unwrap().account_reference,
+        of_higher_bucket
+    );
+    let again = fixture.read(&requests).await.expect("read");
+    assert_eq!(again.contact_requests, Vec::new());
+}
+
+/// Alice answers a pending request: the contact it completes takes the label and the address the
+/// request carries at the next read.
+#[tokio::test]
+async fn should_give_a_contact_completed_later_what_the_request_carries() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let requests = fixture.xaviers_requests(&[payable_request(1)]);
+    fixture.read(&requests).await.expect("read");
+    fixture.alice_sent_before_the_upgrade().await;
+
+    let report = fixture.read(&requests).await.expect("read");
+
+    assert_eq!(report.contact_requests, Vec::new());
+    let contact = fixture.contact().await.expect("a contact");
+    assert_eq!(contact.contact_account_label.as_deref(), Some("account 1"));
+    assert_eq!(contact.contact_shielded_address, Some(orchard_address(1)));
+}
+
+/// Xavier repeats his account reference and leaves his label and address out, and the host does
+/// not store it: Alice keeps the request, the label and the address she had, until it is stored.
+#[tokio::test]
+async fn should_keep_the_request_and_its_address_when_a_newer_one_is_not_stored() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    fixture.alice_sent_before_the_upgrade().await;
+    fixture
+        .read(&fixture.xaviers_requests(&[payable_request(1)]))
+        .await
+        .expect("read");
+    let before = fixture.contact().await.expect("a contact");
+    let mut newer = before.incoming_request.clone();
+    newer.created_at += 1_000;
+
+    fixture
+        .persister
+        .refuse_stores(Some(PersistenceErrorKind::Transient));
+    fixture
+        .with_alice(|alice, persister| {
+            alice.track_request_through_key_exchange(newer.clone(), None, None, persister)
+        })
+        .await
+        .expect_err("not stored");
+    assert_eq!(fixture.contact().await, Some(before));
+    assert_eq!(fixture.shielded_address().await, Some(orchard_address(1)));
+
+    fixture.persister.refuse_stores(None);
+    let tracked = fixture
+        .with_alice(|alice, persister| {
+            alice.track_request_through_key_exchange(newer.clone(), None, None, persister)
+        })
+        .await;
+    assert!(matches!(tracked, Ok(true)));
+    let after = fixture.contact().await.expect("a contact");
+    assert_eq!(after.incoming_request, newer);
+    assert_eq!(
+        (after.contact_account_label, after.contact_shielded_address),
+        (None, None)
+    );
+    assert_eq!(fixture.shielded_address().await, None);
+}
+
+/// A host that keeps shielded addresses gets the request and its address in one changeset.
+#[tokio::test]
+async fn should_store_a_request_and_its_address_in_one_changeset() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let host = Arc::new(
+        RecordingPersister::new()
+            .committing_inline()
+            .attesting(PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART),
+    );
+    let persister = WalletPersister::new(fixture.wallet.wallet_id(), Arc::clone(&host) as _);
+    let mut request = classical(fixture.xavier.id, fixture.alice.id, 0);
+    request.encrypted_public_key = Vec::new();
+    request.core_height_created_at = 0;
+    let address = orchard_address(1);
+
+    let tracked = fixture
+        .with_alice(|alice, _| {
+            alice.track_request_through_key_exchange(
+                request.clone(),
+                None,
+                Some(address),
+                &persister,
+            )
+        })
+        .await;
+
+    assert!(matches!(tracked, Ok(true)));
+    let stored: Vec<_> = host
+        .stored_changesets()
+        .into_iter()
+        .filter_map(|changeset| changeset.contacts)
+        .collect();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].incoming_requests.len(), 1);
+    assert_eq!(
+        stored[0].private_shielded_addresses,
+        BTreeMap::from([((fixture.alice.id, fixture.xavier.id), address)])
+    );
 }
 
 /// The newest request is the one tracked, by its block's time, also when it repeats the account
