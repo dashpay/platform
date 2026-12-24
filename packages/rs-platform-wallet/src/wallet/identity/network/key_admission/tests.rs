@@ -489,6 +489,15 @@ async fn should_check_temporary_bounds_before_funding_registration() {
     refuse_keys_the_network_refuses_now(&sdk, [&master, &valid])
         .await
         .unwrap();
+    for expiry in [now, now - 1] {
+        let expired = session.clone().with_limits(Some(100), Some(expiry));
+        let error = refuse_keys_the_network_refuses_now(&sdk, [&master, &expired])
+            .await
+            .unwrap_err();
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        assert_matches!(error.dispatched_source(), PlatformWalletError::NewIdentityKeysRefused(message)
+            if message.contains("key 1") && message.contains("expired") && message.contains(&expiry.to_string()));
+    }
     let late = session.with_limits(Some(100), Some(latest + 1));
     let error = refuse_keys_the_network_refuses_now(&sdk, [&master, &late])
         .await

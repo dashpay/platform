@@ -138,12 +138,25 @@ async fn should_check_temporary_bounds_before_creating_an_identity() {
     });
     identity.add_public_key(key.clone().with_limits(Some(10), Some(latest)));
     let no_time = sdk_on(Some(version.protocol_version));
-    assert!(CheckedIdentityCreate::check_now(&no_time, &identity)
-        .await
-        .is_err());
+    assert!(matches!(
+        CheckedIdentityCreate::check_now(&no_time, &identity).await,
+        Err(IdentityCreateKeysError::NetworkVersion(source)) if source.to_string().contains("proved no block time")
+    ));
     CheckedIdentityCreate::check_now(&sdk, &identity)
         .await
         .unwrap();
+    for expiry in [now, now - 1] {
+        identity.add_public_key(key.clone().with_limits(Some(10), Some(expiry)));
+        let Err(IdentityCreateKeysError::Refused { error, .. }) =
+            CheckedIdentityCreate::check_now(&sdk, &identity).await
+        else {
+            panic!("expected a refusal for expiry {expiry}")
+        };
+        assert!(
+            matches!(*error, ConsensusError::StateError(StateError::IdentityPublicKeyAlreadyExpiredError(e))
+            if e.public_key_id() == 1 && e.expires_at() == expiry && e.block_time_ms() == now)
+        );
+    }
     identity.add_public_key(key.with_limits(Some(10), Some(latest + 1)));
     let refusal = CheckedIdentityCreate::check_now(&sdk, &identity)
         .await

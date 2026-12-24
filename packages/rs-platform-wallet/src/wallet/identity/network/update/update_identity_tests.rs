@@ -6,6 +6,8 @@ use crate::test_support::RecordingPersister;
 use async_trait::async_trait;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dpp::address_funds::AddressWitness;
+use dpp::consensus::state::state_error::StateError;
+use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
 use dpp::{
     identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0, ProtocolError,
@@ -768,7 +770,6 @@ async fn should_store_a_landed_revision_with_its_keys_in_one_write() {
 
 fn revision_refusal(identity_id: Identifier, current: u64, shape: usize) -> dash_sdk::Error {
     use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIdentityRevisionError;
-    use dpp::consensus::ConsensusError;
 
     let cause: ConsensusError = InvalidIdentityRevisionError::new(identity_id, current).into();
     match shape {
@@ -1079,6 +1080,18 @@ async fn should_check_temporary_bounds_before_signing_an_externally_supplied_ide
         .unwrap();
     sdk.mock_verified_block_time(PROVED_TIME).unwrap();
     let (most, longest) = temporary_key_bounds();
+    for expiry in [PROVED_TIME, PROVED_TIME - 1] {
+        let key = limited_key(Some(most), Some(expiry));
+        let error = wallet
+            .update_identity_with_signer(&identity, &0, vec![key], vec![], &NeverSigns, None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error.consensus_error(), Some(ConsensusError::StateError(StateError::IdentityPublicKeyAlreadyExpiredError(e)))
+            if e.public_key_id() == 3 && e.expires_at() == expiry && e.block_time_ms() == PROVED_TIME),
+            "{error:?}"
+        );
+    }
     let late = limited_key(Some(most), Some(PROVED_TIME + longest + 1));
     let error = wallet
         .update_identity_with_signer(&identity, &0, vec![late], vec![], &NeverSigns, None)

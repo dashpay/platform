@@ -26,7 +26,7 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::top_up_identity::TopUpIdentity;
 use dash_sdk::platform::transition::update_identity::{update_signing_key, UpdateSigningKey};
 use dash_sdk::platform::transition::update_identity_key_limits::{
-    key_limit_changes, UpdateIdentityKeyLimits,
+    raised_key_limits, UpdateIdentityKeyLimits,
 };
 use dash_sdk::platform::transition::vote::PutVote;
 use js_sys::BigInt;
@@ -933,7 +933,7 @@ impl WasmSdk {
         // The wire carries absolute values; the SDK turns "add" into a total from the key the
         // identity holds and refuses what consensus would charge for. An update that sets
         // neither field is left to consensus (10539, unpaid), which is the one home of that rule.
-        let (total_budget, expires_at) = key_limit_changes(
+        let (total_budget, expires_at) = raised_key_limits(
             &identity,
             parsed.key_id,
             parsed.add_budget,

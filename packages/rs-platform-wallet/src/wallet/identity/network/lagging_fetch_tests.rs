@@ -11,7 +11,7 @@ use std::sync::{
 
 use async_trait::async_trait;
 use dash_sdk::{
-    platform::transition::update_identity_key_limits::raised_key_limits,
+    platform::transition::update_identity_key_limits::raised_key_limits_at,
     query_types::IdentityNonceFetcher,
 };
 use dpp::{
@@ -330,7 +330,7 @@ async fn should_keep_raised_key_limits_when_a_lagging_fetch_answers_older() {
         let key_3 = held.public_keys()[&3].clone();
         assert_eq!(key_3.total_budget(), Some(5_000), "{fetch:?}: budget kept");
         assert_eq!(key_3.expires_at(), Some(T2), "{fetch:?}: expiry kept");
-        let next_top_up = raised_key_limits(
+        let next_top_up = raised_key_limits_at(
             &held,
             3,
             Some(500),

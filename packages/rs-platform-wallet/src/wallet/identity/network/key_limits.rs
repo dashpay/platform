@@ -4,7 +4,7 @@ use super::signing_key::SignerRef;
 use crate::WalletResult;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::update_identity_key_limits::{
-    raised_key_limits, signing_key_for_key_limits_update, UpdateIdentityKeyLimits,
+    raised_key_limits_at, signing_key_for_key_limits_update, UpdateIdentityKeyLimits,
 };
 use dpp::consensus::state::identity::identity_public_key_limit_not_set_error::KeyLimit;
 use dpp::consensus::state::state_error::StateError;
@@ -62,7 +62,7 @@ fn preview_key_limits_update<S>(
 where
     S: Signer<IdentityPublicKey>,
 {
-    let (new_total_budget, new_expires_at) = raised_key_limits(
+    let (new_total_budget, new_expires_at) = raised_key_limits_at(
         identity,
         key_id,
         add_budget,

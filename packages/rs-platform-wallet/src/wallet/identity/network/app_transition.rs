@@ -14,7 +14,7 @@ use dash_sdk::dapi_grpc::tonic::Code;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::transition::update_identity_key_limits::raised_key_limits;
+use dash_sdk::platform::transition::update_identity_key_limits::raised_key_limits_at;
 use dash_sdk::platform::{ContextProvider, Fetch};
 use dpp::address_funds::PlatformAddress;
 use dpp::consensus::codes::ErrorWithCode;
@@ -480,7 +480,7 @@ fn refuse_what_the_network_refuses(
             let add_budget = update
                 .total_budget()
                 .map(|total_budget| total_budget.saturating_sub(current_budget));
-            raised_key_limits(
+            raised_key_limits_at(
                 identity,
                 key_id,
                 add_budget,
