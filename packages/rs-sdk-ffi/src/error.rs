@@ -1,12 +1,14 @@
 //! Error handling for FFI layer
 
+use crate::consensus_error_detail_c_string;
 use dash_sdk::dapi_client::transport::TransportError;
 use dash_sdk::dapi_client::DapiClientError;
 use dash_sdk::dapi_grpc::tonic::Code;
 use dash_sdk::dpp::consensus::codes::ErrorWithCode;
+use dash_sdk::dpp::consensus::ConsensusError;
 use dash_sdk::dpp::ProtocolError;
 use dash_sdk::platform::identity_keys::IdentityCreateKeysError;
-use std::ffi::{CString, NulError};
+use std::ffi::{CStr, CString, NulError};
 use std::os::raw::c_char;
 use thiserror::Error;
 
@@ -114,6 +116,10 @@ pub struct DashSDKError {
     /// The family `consensus_code` belongs to, or `ConsensusErrorKindNone`
     /// when there is no code.
     pub consensus_kind: DashSDKConsensusErrorKind,
+    /// Typed refusal fields as a JSON object with a `type` tag, or null.
+    /// Owned by this error and freed by dash_sdk_error_free or dash_sdk_result_free.
+    /// Never free it separately. Copies borrow it until the original is freed.
+    consensus_detail: *mut c_char,
 }
 
 /// Internal error type for FFI operations
@@ -175,6 +181,7 @@ impl DashSDKError {
             message: c_message.into_raw(),
             consensus_code: 0,
             consensus_kind: DashSDKConsensusErrorKind::ConsensusErrorKindNone,
+            consensus_detail: std::ptr::null_mut(),
         }
     }
 
@@ -185,22 +192,47 @@ impl DashSDKError {
             message: std::ptr::null_mut(),
             consensus_code: 0,
             consensus_kind: DashSDKConsensusErrorKind::ConsensusErrorKindNone,
+            consensus_detail: std::ptr::null_mut(),
         }
+    }
+
+    /// Typed fields borrowed until the error is freed or stamped again.
+    pub fn consensus_detail(&self) -> Option<&CStr> {
+        // SAFETY: only this owner sets the pointer, from CString::into_raw.
+        (!self.consensus_detail.is_null()).then(|| unsafe { CStr::from_ptr(self.consensus_detail) })
+    }
+
+    fn clear_consensus_detail(&mut self) {
+        if !self.consensus_detail.is_null() {
+            // SAFETY: the error owns this allocation exclusively.
+            unsafe { drop(CString::from_raw(self.consensus_detail)) };
+            self.consensus_detail = std::ptr::null_mut();
+        }
+    }
+
+    /// A node can report just the code. Only a recognized family replaces the verdict.
+    pub(crate) fn with_consensus(mut self, code: u32, error: Option<&ConsensusError>) -> Self {
+        let kind = DashSDKConsensusErrorKind::of_code(code);
+        if kind != DashSDKConsensusErrorKind::ConsensusErrorKindNone {
+            self.consensus_code = code;
+            self.consensus_kind = kind;
+            self.clear_consensus_detail();
+            if let Some(detail) = error.and_then(consensus_error_detail_c_string) {
+                self.consensus_detail = detail.into_raw();
+            }
+        }
+        self
     }
 
     /// Stamp the consensus rejection `error` carries, if any, onto this error.
     ///
     /// Leaves `code` and `message` alone: hosts already branch on them, so the
     /// consensus code goes beside them rather than in place of them.
-    pub fn with_consensus_error_of(mut self, error: &dash_sdk::Error) -> Self {
-        if let Some(consensus_code) = consensus_code_of(error) {
-            let kind = DashSDKConsensusErrorKind::of_code(consensus_code);
-            if kind != DashSDKConsensusErrorKind::ConsensusErrorKindNone {
-                self.consensus_code = consensus_code;
-                self.consensus_kind = kind;
-            }
+    pub fn with_consensus_error_of(self, error: &dash_sdk::Error) -> Self {
+        match consensus_code_of(error) {
+            Some(code) => self.with_consensus(code, error.consensus_error()),
+            None => self,
         }
-        self
     }
 }
 
@@ -443,7 +475,7 @@ fn identity_create_keys_refusal_code_and_message(
     }
 }
 
-/// Free an error message
+/// Free an error and both strings it owns
 ///
 /// # Safety
 /// - `error` must be a pointer previously returned by this SDK or null (no-op).
@@ -454,7 +486,8 @@ pub unsafe extern "C" fn dash_sdk_error_free(error: *mut DashSDKError) {
         return;
     }
 
-    let error = Box::from_raw(error);
+    let mut error = Box::from_raw(error);
+    error.clear_consensus_detail();
     if !error.message.is_null() {
         let _ = CString::from_raw(error.message);
     }
@@ -1210,28 +1243,146 @@ mod tests {
         use dash_sdk::dpp::version::PlatformVersion;
         use dash_sdk::error::StateTransitionBroadcastError;
 
-        /// What a host reads from the error, with the message freed.
+        use crate::consensus_detail::tests::refusal;
+        use crate::{consensus_error_detail, dash_sdk_result_free, DashSDKResult};
+        use dash_sdk::dpp::consensus::state::document::document_action_not_permitted_error::DocumentActionRefusal;
+        use serde_json::Value;
+
+        /// What a host reads from the error before freeing it.
         struct Converted {
             code: DashSDKErrorCode,
             message: String,
             consensus_code: u32,
             consensus_kind: DashSDKConsensusErrorKind,
+            detail: Option<Value>,
         }
 
         fn convert(err: FFIError) -> Converted {
             let error: DashSDKError = err.into();
-            let message = unsafe {
-                let message = std::ffi::CStr::from_ptr(error.message)
-                    .to_string_lossy()
-                    .into_owned();
-                let _ = CString::from_raw(error.message);
-                message
-            };
-            Converted {
+            let converted = Converted {
                 code: error.code,
-                message,
+                message: unsafe { CStr::from_ptr(error.message) }
+                    .to_string_lossy()
+                    .into_owned(),
                 consensus_code: error.consensus_code,
                 consensus_kind: error.consensus_kind,
+                detail: detail(&error),
+            };
+            unsafe { dash_sdk_error_free(Box::into_raw(Box::new(error))) };
+            converted
+        }
+
+        fn detail(error: &DashSDKError) -> Option<Value> {
+            error
+                .consensus_detail()
+                .map(|s| serde_json::from_slice(s.to_bytes()).unwrap())
+        }
+
+        #[test]
+        fn should_carry_the_detail_wherever_the_refusal_reaches_the_sdk() {
+            let verdict = refusal(0, "page", DocumentActionRefusal::FieldsNotGranted);
+            let expected = consensus_error_detail(&verdict);
+            for wrapped in [false, true] {
+                for source in [
+                    dash_sdk::Error::from(verdict.clone()),
+                    refused_by_platform(&verdict),
+                    failed_in_block(40156, Some(verdict.clone())),
+                    dash_sdk::Error::NoAvailableAddressesToRetry(Box::new(failed_in_block(
+                        40156,
+                        Some(verdict.clone()),
+                    ))),
+                ] {
+                    let error = convert(if wrapped {
+                        FFIError::sdk_call_failed("replace", source)
+                    } else {
+                        FFIError::SDKError(source)
+                    });
+                    assert_eq!(error.consensus_code, 40156);
+                    assert_eq!(
+                        error.consensus_kind,
+                        DashSDKConsensusErrorKind::ConsensusErrorKindState
+                    );
+                    assert!(error.detail.is_some());
+                    assert_eq!(error.detail, expected);
+                }
+            }
+        }
+
+        #[test]
+        fn should_carry_no_detail_without_a_verdict() {
+            let verdict = refusal(0, "page", DocumentActionRefusal::FieldsNotGranted);
+            for (source, code) in [
+                (failed_in_block(40156, None), 40156),
+                (
+                    dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(failed_in_block(
+                        40156,
+                        Some(verdict),
+                    ))),
+                    0,
+                ),
+                (refused_by_platform(&property_constraint_violated()), 10422),
+                (
+                    dash_sdk::Error::from(DapiClientError::Transport(TransportError::Grpc(
+                        Status::unavailable("offline"),
+                    ))),
+                    0,
+                ),
+            ] {
+                let error = convert(FFIError::SDKError(source));
+                assert_eq!(error.consensus_code, code);
+                assert_eq!(error.detail, None);
+            }
+        }
+
+        mod consensus_detail_ownership {
+            use super::*;
+
+            #[test]
+            fn should_free_an_error_with_a_detail_through_both_free_functions() {
+                let verdict = refusal(0, "page", DocumentActionRefusal::FieldsNotGranted);
+                let make = || {
+                    DashSDKError::new(DashSDKErrorCode::ProtocolError, "refused".into())
+                        .with_consensus(40156, Some(&verdict))
+                };
+                let error = make();
+                assert!(error.consensus_detail().is_some());
+                unsafe {
+                    dash_sdk_error_free(Box::into_raw(Box::new(error)));
+                    dash_sdk_error_free(std::ptr::null_mut());
+                    let mut result = DashSDKResult::error(make());
+                    dash_sdk_result_free(&mut result);
+                    assert!(result.error.is_null());
+                    dash_sdk_result_free(&mut result);
+                }
+            }
+
+            #[test]
+            fn should_replace_the_detail_when_an_error_is_stamped_again() {
+                let a = refusal(0, "page", DocumentActionRefusal::FieldsNotGranted);
+                let b = refusal(2, "post", DocumentActionRefusal::NotPermitted);
+                let other = property_constraint_violated();
+                let steps = [
+                    (40156, Some(&a), 40156, Some(&a)),
+                    (40156, Some(&b), 40156, Some(&b)),
+                    (10422, Some(&other), 10422, None),
+                    (40156, Some(&a), 40156, Some(&a)),
+                    (40156, None, 40156, None),
+                    (40156, Some(&b), 40156, Some(&b)),
+                    (1, None, 40156, Some(&b)),
+                ];
+                for end in 1..=steps.len() {
+                    let mut error =
+                        DashSDKError::new(DashSDKErrorCode::ProtocolError, "refused".into());
+                    for &(code, verdict, expected_code, expected) in &steps[..end] {
+                        error = error.with_consensus(code, verdict);
+                        assert_eq!(error.consensus_code, expected_code);
+                        assert_eq!(
+                            detail(&error),
+                            expected.map(|e| consensus_error_detail(e).unwrap())
+                        );
+                    }
+                    unsafe { dash_sdk_error_free(Box::into_raw(Box::new(error))) };
+                }
             }
         }
 
