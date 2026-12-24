@@ -134,20 +134,28 @@ describe('an identity created from the shielded pool', () => {
     readOnly: false,
   });
 
-  function prepares(takesClassicalDashPayKeys: boolean) {
-    nativeModule.storedIdentities.mockResolvedValue([{ identityIndex: 3 }]);
-    nativeModule.trackedAssetLocks.mockResolvedValue([]);
-    nativeModule.prepareNewIdentityKeys.mockImplementation(
-      async (_manager, _wallet, identityIndex) => ({
-        identityIndex,
-        keys: [key(0)],
-        takesClassicalDashPayKeys,
-        fundingMinimumCredits: null,
-      }),
-    );
-    nativeModule.deriveAndStoreIdentityKey.mockResolvedValue({
-      publicKey: '03',
-      derivationPath: null,
+  /** A classical DashPay pair key, as the wallet adds it after the own key. */
+  const pairKey = (keyId: number, purpose: number): IdentityKey => ({
+    ...key(keyId),
+    purpose,
+    securityLevel: 3,
+    contractBounds: {
+      kind: 'singleContractDocumentType',
+      id: 'a2a1b4ac6fef22ea2a1a68e8123644b357875f6b412c18109281c146e7b271bc',
+      documentTypeName: 'contactRequest',
+    },
+  });
+
+  /** What `provisionNewIdentity` resolves with: the wallet's slot, the own key, then the pair when it adds it. */
+  function provisions(identityIndex: number, includesClassicalDashPayKeys: boolean) {
+    nativeModule.provisionNewIdentity.mockResolvedValueOnce({
+      identityIndex,
+      keys: includesClassicalDashPayKeys
+        ? [key(0), pairKey(1, 1), pairKey(2, 2)]
+        : [key(0)],
+      takesClassicalDashPayKeys: includesClassicalDashPayKeys,
+      includesClassicalDashPayKeys,
+      fundingMinimumCredits: '210000',
     });
   }
 
@@ -188,13 +196,18 @@ describe('an identity created from the shielded pool', () => {
     ).toStrictEqual({ kind: 'contractGroup', contractGroupId: I });
   });
 
-  test('should prepare the keys at the next unused slot, the DashPay pair included where the network takes it, and create with them', async () => {
-    prepares(true);
+  test('should provision the identity with the DashPay pair asked for, and create with the slot and keys the wallet gave', async () => {
+    provisions(4, true);
     nativeModule.shieldedIdentityCreateFromPool.mockResolvedValue(W2);
     await open('shieldedIdentityPool');
+    expect(shown('prepareShieldedIdentityKeys-identityIndex-input')).toBe(false);
     await press('prepareShieldedIdentityKeys-button');
 
-    expect(callsOf('prepareNewIdentityKeys')).toStrictEqual([['m', W, 4]]);
+    // One call: the wallet picks the slot and adds the pair, the app reads
+    // no stored identities or locks and derives no key itself.
+    expect(nativeCalls()).toStrictEqual({
+      provisionNewIdentity: [['m', W, { withClassicalDashPayKeys: true }]],
+    });
     expect(
       inputValue('shieldedIdentityCreateFromPool-identityIndex-input'),
     ).toBe('4');
@@ -221,11 +234,12 @@ describe('an identity created from the shielded pool', () => {
   });
 
   test('should not offer the keys of one wallet to another', async () => {
-    prepares(false);
+    provisions(7, false);
     await open('shieldedIdentityPool');
-    await type('prepareShieldedIdentityKeys-identityIndex-input', '7');
     await press('prepareShieldedIdentityKeys-button');
-    expect(callsOf('storedIdentities')).toHaveLength(0);
+    expect(
+      inputValue('shieldedIdentityCreateFromPool-identityIndex-input'),
+    ).toBe('7');
     expect(
       JSON.parse(inputValue('shieldedIdentityCreateFromPool-keys-input')),
     ).toStrictEqual([row(0)]);
@@ -237,25 +251,57 @@ describe('an identity created from the shielded pool', () => {
     ).toBe('');
   });
 
-  test('should not pick the slot of a creation that may have been sent again, but pick that of one that was not', async () => {
-    await type('session-walletId-input', 'maybe-sent-wallet');
-    prepares(false);
+  test('should leave the slot after a failed creation to the wallet, and send each creation the slot it provisioned', async () => {
+    provisions(4, false);
+    provisions(5, false);
     await open('shieldedIdentityPool');
-    await press('prepareShieldedIdentityKeys-button');
-    nativeModule.shieldedIdentityCreateFromPool.mockRejectedValueOnce(
-      sdkError('notSent'),
-    );
-    await press('shieldedIdentityCreateFromPool-button');
     await press('prepareShieldedIdentityKeys-button');
     nativeModule.shieldedIdentityCreateFromPool.mockRejectedValueOnce(
       sdkError('maybeSent'),
     );
     await press('shieldedIdentityCreateFromPool-button');
     await press('prepareShieldedIdentityKeys-button');
+    await press('shieldedIdentityCreateFromPool-button');
 
+    // The app asks the same way each time: the wallet, which still holds
+    // slot 4 after a creation that may have been sent, picks slot 5.
+    expect(callsOf('provisionNewIdentity')).toStrictEqual([
+      ['m', W, { withClassicalDashPayKeys: true }],
+      ['m', W, { withClassicalDashPayKeys: true }],
+    ]);
     expect(
-      callsOf('prepareNewIdentityKeys').map(([, , slot]) => slot),
-    ).toStrictEqual([4, 4, 5]);
+      callsOf('shieldedIdentityCreateFromPool').map(
+        ([, args]) => (args as { identityIndex: number }).identityIndex,
+      ),
+    ).toStrictEqual([4, 5]);
+    // A creation was sent at slot 4: the app gives nothing back.
+    expect(callsOf('releaseProvisionedIdentitySlot')).toHaveLength(0);
+  });
+
+  test('should give back the slot of keys no creation was sent at before preparing again, also after the slot was edited', async () => {
+    provisions(4, false);
+    provisions(4, false);
+    provisions(4, false);
+    nativeModule.releaseProvisionedIdentitySlot.mockResolvedValue(true);
+    await open('shieldedIdentityPool');
+    await press('prepareShieldedIdentityKeys-button');
+    await press('prepareShieldedIdentityKeys-button');
+    // A creation at another slot than the provisioned one leaves slot 4 unsent.
+    await type('shieldedIdentityCreateFromPool-identityIndex-input', '9');
+    nativeModule.shieldedIdentityCreateFromPool.mockRejectedValueOnce(
+      sdkError('notSent'),
+    );
+    await press('shieldedIdentityCreateFromPool-button');
+    await press('prepareShieldedIdentityKeys-button');
+
+    expect(callsOf('releaseProvisionedIdentitySlot')).toStrictEqual([
+      ['m', W, 4],
+      ['m', W, 4],
+    ]);
+    expect(callsOf('provisionNewIdentity')).toHaveLength(3);
+    expect(
+      inputValue('shieldedIdentityCreateFromPool-identityIndex-input'),
+    ).toBe('4');
   });
 });
 

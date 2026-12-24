@@ -73,7 +73,7 @@ beforeEach(async () => {
 
 afterEach(unmountApp);
 
-test('a registration takes the prepared keys and the derived DashPay pair, and its progress is listed', async () => {
+test('a registration takes the keys prepared at a typed slot and the DashPay pair derived key by key, and its progress is listed', async () => {
   nativeModule.prepareNewIdentityKeys.mockResolvedValue({
     identityIndex: 4,
     keys: [KEY],
@@ -135,6 +135,69 @@ test('a registration takes the prepared keys and the derived DashPay pair, and i
   await settle(() => finish(I));
   expect(text('registrations-row-0-title')).toContain('registered');
   expect(output('registerIdentityWithFunding')).toStrictEqual({ call: 1, ok: true, value: I });
+});
+
+test('a registration takes the slot and keys the wallet provisioned, and the resume keeps the lock\'s slot', async () => {
+  const pair = {
+    ...KEY,
+    keyId: 1,
+    purpose: 1,
+    securityLevel: 3,
+    publicKey: '03'.concat('cd'.repeat(32)),
+    contractBounds: {
+      kind: 'singleContractDocumentType',
+      id: 'a2a1b4ac6fef22ea2a1a68e8123644b357875f6b412c18109281c146e7b271bc',
+      documentTypeName: 'contactRequest',
+    },
+  };
+  nativeModule.provisionNewIdentity.mockResolvedValue({
+    identityIndex: 3,
+    keys: [KEY, pair],
+    takesClassicalDashPayKeys: true,
+    includesClassicalDashPayKeys: true,
+    fundingMinimumCredits: '241000',
+  });
+  nativeModule.registerIdentityWithFunding.mockResolvedValue(I);
+
+  // Opened from a tracked lock at slot 6: the resume keeps that slot.
+  await open('identity-create', { identityIndex: '6' });
+  await press('provisionNewIdentity-withClassicalDashPayKeys-true');
+  await press('provisionNewIdentity-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    provisionNewIdentity: [['m', W, { withClassicalDashPayKeys: true }]],
+  });
+  expect(JSON.parse(inputValue('identity-create-keys-input'))).toStrictEqual([KEY, pair]);
+  expect(inputValue('prepareNewIdentityKeys-identityIndex-input')).toBe('3');
+  expect(inputValue('resumeIdentityWithAssetLock-keySetIndex-input')).toBe('6');
+
+  await type('registerIdentityWithFunding-amountDuffs-input', '250000');
+  await press('registerIdentityWithFunding-button');
+  expect(nativeCalls().registerIdentityWithFunding).toStrictEqual([
+    ['m', W, { amountDuffs: '250000', accountIndex: 0, identityIndex: 3, keys: [KEY, pair] }],
+  ]);
+  expect(text('registrations-row-0-title')).toContain('core, slot 3: registered');
+});
+
+test('the slot a provisioning filled in is given back with one release call, and only when pressed', async () => {
+  nativeModule.provisionNewIdentity.mockResolvedValue({
+    identityIndex: 5,
+    keys: [KEY],
+    takesClassicalDashPayKeys: false,
+    includesClassicalDashPayKeys: false,
+    fundingMinimumCredits: '210000',
+  });
+  nativeModule.releaseProvisionedIdentitySlot.mockResolvedValue(true);
+  await open('identity-create');
+  await press('provisionNewIdentity-button');
+  // Each button is one call: provisioning again gives nothing back by itself.
+  await press('provisionNewIdentity-button');
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toBeUndefined();
+
+  await press('releaseProvisionedIdentitySlot-button');
+
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toStrictEqual([['m', W, 5]]);
+  expect(output('releaseProvisionedIdentitySlot')).toStrictEqual({ call: 1, ok: true, value: true });
 });
 
 test('a failed registration is listed with its message', async () => {

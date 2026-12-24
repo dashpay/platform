@@ -10,10 +10,12 @@
  * so this app keeps those marks itself (`reclaims.ts`) and shows them on the
  * list. The claim and the reclaim as a new identity register the keys the
  * screen's prepare step made first, as the reference apps do before their
- * SDK call (`claimKeys.ts`): the identity's own keys and, for a claim where
- * the network still takes it, the classical DashPay pair. The prepare step
- * is this app's, not a package call; its button makes the identities calls
- * it needs, and the claim and reclaim buttons each make their one call.
+ * SDK call (`claimKeys.ts`): one `provisionNewIdentity` call, in which the
+ * wallet picks and holds the slot and gives the identity's own keys and, for
+ * a claim where the network still takes it, the classical DashPay pair. The
+ * prepare button makes that one call, and the claim and reclaim buttons each
+ * make their one call. Preparing again replaces the keys, and gives their
+ * slot back first when no claim or reclaim was sent with them.
  * After a claim, the reference apps offer a contact request back to the
  * inviter: resolve the link's username on Identities > Names and send it on
  * DashPay > Contacts with the new identity as the session identity.
@@ -36,7 +38,7 @@ import type {
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Button, Section, TextField } from '../../components/fields';
-import { numberArg, optionalText, requiredNumberArg, withoutOmitted } from '../../inputs';
+import { optionalText, requiredNumberArg, withoutOmitted } from '../../inputs';
 import { useNavigation } from '../../navigation/Navigator';
 import type { ScreenProps } from '../../navigation/types';
 import { useScoped } from '../../scoped';
@@ -44,13 +46,7 @@ import { useSession } from '../../session';
 import { StartSpv } from '../sync/StartSpv';
 import { QrCode } from '../wallet/QrCode';
 import { keyTypeName, purposeName, securityLevelName } from '../identities/format';
-import {
-  PREPARE_NOTE,
-  holdingSlot,
-  prepareIdentityKeys,
-  preparedUnder,
-  useRegisteringSlots,
-} from './claimKeys';
+import { PREPARE_NOTE, markSent, prepareIdentityKeys, preparedUnder } from './claimKeys';
 import type { PreparedIdentityKeys } from './claimKeys';
 import {
   invitationStatus,
@@ -221,9 +217,7 @@ export function InvitationDetailScreen({ params }: ScreenProps) {
   const [outPointTxid, setOutPointTxid] = useState(params.outPointTxid ?? '');
   const [outPointVout, setOutPointVout] = useState(params.outPointVout ?? '');
   const [topUpIdentityId, setTopUpIdentityId] = useState(identityId);
-  const [slot, setSlot] = useState('');
   const [prepared, setPrepared] = useState<PreparedIdentityKeys | null>(null);
-  const held = useRegisteringSlots(managerId, walletId);
   const own = preparedUnder(prepared, managerId, walletId);
 
   return (
@@ -270,23 +264,11 @@ export function InvitationDetailScreen({ params }: ScreenProps) {
 
       <Action
         call="prepareReclaimKeys"
-        note={`Uses managerId and walletId. ${PREPARE_NOTE} A reclaim registers the identity's own keys only, as the reference apps do: no DashPay pair.`}
-        run={() =>
-          prepareIdentityKeys(managerId, walletId, {
-            slot: numberArg(slot),
-            withDashPayPair: false,
-            held,
-          })
-        }
+        note={`Uses managerId and walletId. ${PREPARE_NOTE} A reclaim registers the identity's own keys only, as the reference apps do: withClassicalDashPayKeys false. Pressed again, it first gives back the slot of keys no reclaim was sent with (releaseProvisionedIdentitySlot).`}
+        run={() => prepareReplacing(prepared, setPrepared, replacing =>
+          prepareIdentityKeys(managerId, walletId, { withDashPayPair: false, replacing }))}
         onSuccess={setPrepared}
-      >
-        <TextField
-          testID="prepareReclaimKeys-identityIndex-input"
-          label="identityIndex (empty: the wallet's next unused slot)"
-          value={slot}
-          onChangeText={setSlot}
-        />
-      </Action>
+      />
       <PreparedKeys testID="reclaim-keys" prepared={own} />
 
       <Action
@@ -316,9 +298,7 @@ export function InvitationDetailScreen({ params }: ScreenProps) {
 export function ClaimInvitationScreen() {
   const { managerId, walletId, setIdentityId } = useSession();
   const [uri, setUri] = useState('');
-  const [slot, setSlot] = useState('');
   const [prepared, setPrepared] = useState<PreparedIdentityKeys | null>(null);
-  const held = useRegisteringSlots(managerId, walletId);
   const own = preparedUnder(prepared, managerId, walletId);
   const [nowUnix, setNowUnix] = useState(nowUnixSeconds);
   const [claimedId, setClaimedId] = useState('');
@@ -345,23 +325,11 @@ export function ClaimInvitationScreen() {
 
       <Action
         call="prepareClaimKeys"
-        note={`Uses managerId and walletId. ${PREPARE_NOTE} Where that key set says the network still takes it (before protocol version 16), the classical DashPay pair follows the own keys, each key derived and stored with deriveAndStoreIdentityKey, as the reference apps add it to a claim.`}
-        run={() =>
-          prepareIdentityKeys(managerId, walletId, {
-            slot: numberArg(slot),
-            withDashPayPair: true,
-            held,
-          })
-        }
+        note={`Uses managerId and walletId. ${PREPARE_NOTE} With withClassicalDashPayKeys true, as the reference apps add the pair to a claim: the wallet adds it after the own keys where the network still takes it (before protocol version 16). Pressed again, it first gives back the slot of keys no claim was sent with (releaseProvisionedIdentitySlot).`}
+        run={() => prepareReplacing(prepared, setPrepared, replacing =>
+          prepareIdentityKeys(managerId, walletId, { withDashPayPair: true, replacing }))}
         onSuccess={setPrepared}
-      >
-        <TextField
-          testID="prepareClaimKeys-identityIndex-input"
-          label="identityIndex (empty: the wallet's next unused slot)"
-          value={slot}
-          onChangeText={setSlot}
-        />
-      </Action>
+      />
       <PreparedKeys testID="claim-keys" prepared={own} />
 
       <Action
@@ -406,26 +374,39 @@ export function ClaimInvitationScreen() {
 type IdentityKeys = PreparedIdentityKeys['keys'];
 
 /**
- * Runs a claim or reclaim with the prepared keys: holding their slot while it
- * runs, and dropping the keys once it resolved, as their slot is then used
- * (keys prepared again meanwhile are kept). Without prepared keys it runs as
- * is, for the native module to refuse.
+ * Starts a new preparation in place of the shown keys, which are dropped at
+ * once whatever it gives: `prepare` gives their slot back when nothing was
+ * sent with them, and keys whose slot was given back are not offered again.
+ */
+function prepareReplacing(
+  prepared: PreparedIdentityKeys | null,
+  setPrepared: Dispatch<SetStateAction<PreparedIdentityKeys | null>>,
+  prepare: (replacing: PreparedIdentityKeys | null) => Promise<PreparedIdentityKeys>,
+): Promise<PreparedIdentityKeys> {
+  setPrepared(current => (current === prepared ? null : current));
+  return prepare(prepared);
+}
+
+/**
+ * Runs a claim or reclaim with the prepared keys, and drops the keys once it
+ * resolved, as their slot is then used (keys prepared again meanwhile are
+ * kept). The wallet holds the slot from its provisioning on and ends the
+ * hold itself if nothing was sent, so the keys are marked sent first and
+ * their slot is never given back after. Without prepared keys it runs as is,
+ * for the native module to refuse.
  */
 async function withPrepared<T>(
   prepared: PreparedIdentityKeys | null,
   setPrepared: Dispatch<SetStateAction<PreparedIdentityKeys | null>>,
   run: () => Promise<T>,
 ): Promise<T> {
-  if (prepared === null) {
-    return run();
+  if (prepared !== null) {
+    markSent(prepared);
   }
-  const value = await holdingSlot(
-    prepared.managerId,
-    prepared.walletId,
-    prepared.identityIndex,
-    run,
-  );
-  setPrepared(current => (current === prepared ? null : current));
+  const value = await run();
+  if (prepared !== null) {
+    setPrepared(current => (current === prepared ? null : current));
+  }
   return value;
 }
 
@@ -444,7 +425,7 @@ function PreparedKeys({
         prepared === null
           ? 'Prepared keys'
           : `Prepared keys, slot ${prepared.identityIndex}${
-              prepared.dashPayPair
+              prepared.includesClassicalDashPayKeys
                 ? ', with the DashPay pair'
                 : prepared.takesClassicalDashPayKeys
                   ? ''

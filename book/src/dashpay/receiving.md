@@ -23,8 +23,19 @@ which credits it to the new identity at 1,000 credits per duff.
 | SDK | Keys | Create |
 |---|---|---|
 | JavaScript | `wallet.newIdentityKeys({ seed, network, identityIndex })`, then `sdk.identities.checkCreateKeys(publicKeys)` | `sdk.identities.create({ identity, assetLockProof, assetLockPrivateKey, signer })`. The wallet builds the asset lock transaction itself |
-| Swift | `prePersistIdentityKeysForRegistration(identityIndex:)` | `registerIdentityWithFunding(amountDuffs:accountIndex:identityIndex:identityPubkeys:signer:)`, which builds the asset lock too |
-| Kotlin | `identityRegistration.newIdentityKeys(...)` | `identityRegistration.registerWithWalletFunding(...)`, which builds the asset lock too |
+| Swift | `provisionNewIdentity(withClassicalDashPayKeys:)`, which also picks the identity index | `registerIdentityWithFunding(amountDuffs:accountIndex:identityIndex:identityPubkeys:signer:)` at the provisioned `identityIndex`, which builds the asset lock too |
+| Kotlin | `identityRegistration.provisionNewIdentity(...)`, which also picks the identity index | `identityRegistration.registerWithWalletFunding(...)` at the provisioned `identityIndex`, which builds the asset lock too |
+
+**Which identity index.** In the Swift, Kotlin and React Native SDKs the wallet picks it:
+`provisionNewIdentity` takes the index after the wallet's identities, its unfinished funded
+registrations and the indices other flows of the app are using, skips one Platform already
+has an identity at, and holds it so two flows never get the same one. Register the keys it
+returns, unchanged, at the index it returns; an invitation claim and an identity created from
+the shielded pool do the same. If the app then registers nothing, it gives the index back with
+`releaseProvisionedIdentitySlot`, so abandoned attempts leave no gap a restore would stop at.
+The lower-level calls (`prePersistIdentityKeysForRegistration(identityIndex:)` in Swift,
+`identityRegistration.newIdentityKeys(...)` in Kotlin) stay for a custom key set and for
+resuming at a tracked lock's index.
 
 The JavaScript flow is shown in
 [State Transitions](../evo-sdk/state-transitions.md#create-an-identity), and the keys in

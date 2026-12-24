@@ -64,16 +64,17 @@ struct CreateIdentityView: View {
     @EnvironmentObject var walletManager: PlatformWalletManager
     @EnvironmentObject var platformState: AppState
 
-    // The new identity's own keys (how many, and each key's type, purpose
-    // and security level, and the bounds of the two a protocol version 16
-    // identity holds for key exchanges) are decided by Rust from the
-    // network's protocol version when `submit()` derives them
-    // (`prePersistIdentityKeysForRegistration(identityIndex:)`); this view
-    // registers the rows it gets back unchanged. It adds the optional
-    // classical DashPay pair after them only where Rust says the network
-    // takes it: the screen asks first
-    // (`newIdentityTakesClassicalDashPayKeys()`, for the toggle), and the key
-    // set's own answer (`takesClassicalDashPayKeys`) decides at submit.
+    // A new identity's slot and keys are the wallet's: `submit()` asks it to
+    // provision one (`provisionNewIdentity(withClassicalDashPayKeys:)`),
+    // which picks and holds the identity index, decides the keys from the
+    // network's protocol version (how many, each key's type, purpose,
+    // security level and bounds), adds the classical DashPay pair where the
+    // user chose it and the network takes it, and stores each private key.
+    // This view registers the rows at the slot it gets back, unchanged. The
+    // screen asks Rust whether the network takes the pair only to show the
+    // toggle (`newIdentityTakesClassicalDashPayKeys()`). A resume registers
+    // at its tracked lock's own slot
+    // (`prePersistIdentityKeysForRegistration(identityIndex:)`), with no pair.
 
     /// Credits per DASH (1e11) — the divisor used for Platform-side
     /// credit amounts. Duplicated from `PersistentPlatformAddress`
@@ -134,10 +135,10 @@ struct CreateIdentityView: View {
 
     /// Whether the user chose the classical DashPay pair for the active
     /// submission: the toggle applies (`dashpayKeysSection`'s visibility
-    /// predicate; resume / walletless flows don't pre-derive at custom
-    /// indices today, so an `@State` `addDashPayKeys = true` value would
-    /// still be true in those flows) and is on. Rust's answer decides
-    /// whether the pair is added at all.
+    /// predicate; a resume registers no pair and a walletless creation
+    /// derives no keys, so an `@State` `addDashPayKeys = true` value would
+    /// still be true in those flows) and is on. Rust decides whether the
+    /// pair is added at all.
     private var userChoseDashPayKeys: Bool {
         guard case .wallet = walletSelection else { return false }
         guard fundingSelection != .unusedAssetLock else { return false }
@@ -146,9 +147,8 @@ struct CreateIdentityView: View {
 
     /// Whether the classical DashPay pair applies to the active submission
     /// as the screen shows it: the user chose it, and Rust has not answered
-    /// that the network does not take it. Drives the funding-minimum request
-    /// and is what submit starts from; at submit the key set's own answer
-    /// (`takesClassicalDashPayKeys`) decides whether the pair is added.
+    /// that the network does not take it. Drives the funding-minimum request;
+    /// at submit the wallet's provisioning decides whether the pair is added.
     private var shouldRegisterDashPayKeys: Bool {
         if case .answered(_, takesIt: false) = classicalDashPayKeysNow {
             return false
@@ -200,15 +200,6 @@ struct CreateIdentityView: View {
     /// re-fire a SwiftData query.
     @Query private var allAccounts: [PersistentAccount]
 
-    /// All persisted identities. Used by `unusedIdentityIndices(for:)`
-    /// as the truth source for which identity-registration slots are
-    /// already taken — the per-`PersistentCoreAddress.isUsed` flag can
-    /// be stale for *discovered* identities (gap-limit scan finds an
-    /// existing identity on Platform; the persister callback writes
-    /// `PersistentIdentity` but doesn't currently flip the matching
-    /// Core-address `isUsed` flag).
-    @Query private var allIdentities: [PersistentIdentity]
-
     /// All tracked asset locks across wallets. Used here only to
     /// resolve `selectedAssetLockId` (the resume-flow init seed
     /// from Path B) back to a concrete row so the submit gate can
@@ -229,18 +220,14 @@ struct CreateIdentityView: View {
     /// Chosen funding source when a wallet is selected.
     @State private var fundingSelection: FundingSelection? = nil
 
-    /// Identity registration key slot to consume (for wallet-backed
-    /// paths). `nil` until a wallet selection populates it with the
-    /// first unused index; the user can override via the picker.
-    @State private var identityIndex: UInt32? = nil
-
     /// Register the optional pair of DashPay encryption/decryption
     /// keys (ENCRYPTION then DECRYPTION, at the two key ids after the
     /// new identity's own keys, both MEDIUM
     /// security, both ECDSA-secp256k1, both bound to the DashPay
     /// system contract's `contactRequest` document type) at
-    /// identity-creation time, where Rust says the network takes the
-    /// pair (`classicalDashPayKeysNow`). Default-on because the rest of the
+    /// identity-creation time. Passed to the wallet's provisioning, which
+    /// adds the pair only where the network takes it
+    /// (`classicalDashPayKeysNow` shows that answer). Default-on because the rest of the
     /// app's DashPay flow (contact requests, payments, profile)
     /// needs these keys present before it'll work — without them
     /// the user would have to come back to "Add Identity Key" and
@@ -304,6 +291,10 @@ struct CreateIdentityView: View {
     /// gives way to the success section, so it cannot be submitted again.
     @State private var createdIdentityId: Data? = nil
 
+    /// The identity index the created identity registered at, the slot the
+    /// wallet picked for it, shown in the success section.
+    @State private var createdIdentityIndex: UInt32? = nil
+
     /// Active registration controller for the Core-funded path.
     /// Stored only so `submitCoreFunded` has a local reference
     /// after spawning it; the canonical lifetime owner is
@@ -313,7 +304,7 @@ struct CreateIdentityView: View {
     @State private var activeController: IdentityRegistrationController? = nil
 
     /// Optional pre-pick wired up by the Identities-tab "Resumable
-    /// Registrations" section. When non-nil, the four selection
+    /// Registrations" section. When non-nil, the three selection
     /// `@State`s below are seeded in `init` so the form opens
     /// already-configured for the resume path — same final state
     /// the user would land on by hand-picking the wallet, choosing
@@ -321,7 +312,7 @@ struct CreateIdentityView: View {
     /// picker. Seeding in `init` (via `_state = State(initialValue:
     /// …)`) — rather than mutating in `.onAppear` / `.task` —
     /// matters because the form's `.onChange(of: walletSelection)`
-    /// handler resets `fundingSelection` and `identityIndex` on any
+    /// handler resets `fundingSelection` on any
     /// runtime mutation; treating the preselect as the *initial*
     /// state instead never trips that reset cascade.
     /// Default `nil` keeps the original "Identities tab → + →
@@ -344,9 +335,6 @@ struct CreateIdentityView: View {
             _selectedAssetLockId = State(
                 initialValue: Optional(lock.persistentModelID)
             )
-            _identityIndex = State(
-                initialValue: Optional(UInt32(bitPattern: lock.identityIndexRaw))
-            )
         }
     }
 
@@ -363,10 +351,11 @@ struct CreateIdentityView: View {
                     // committed; the controller lives on
                     // `walletManager.registrationCoordinator` and
                     // continues to run if this sheet is dismissed.
+                    identitySlotSection(controller.identityIndex)
                     RegistrationProgressSection(controller: controller)
                     terminalSection(for: controller)
                 } else if let createdIdentityId {
-                    createdSection(createdIdentityId)
+                    createdSection(createdIdentityId, identityIndex: createdIdentityIndex)
                 } else if let lock = preselectedAssetLock {
                     // Path B (Resumable Registrations → Resume):
                     // wallet + lock + slot are all pinned by the
@@ -384,7 +373,6 @@ struct CreateIdentityView: View {
                     sourceWalletSection
                     fundingSection
                     amountSection
-                    identityIndexSection
                     dashpayKeysSection
                     platformPaymentHoldSection
                     if canSubmit {
@@ -609,23 +597,13 @@ struct CreateIdentityView: View {
                     .accessibilityIdentifier("createIdentity.sourceWallet.walletless")
             }
             .accessibleFormPicker("createIdentity.sourceWalletPicker")
-            .onChange(of: walletSelection) { _, newValue in
+            .onChange(of: walletSelection) { _, _ in
                 // Reset downstream selection whenever the wallet
                 // changes so a stale account / proof / denomination
                 // can't leak through.
                 fundingSelection = nil
                 walletlessProof = ""
                 selectedDenomination = nil
-                // Default the identity-registration index to one
-                // past the highest already-used slot on the newly-
-                // selected wallet (identities aren't gap-limited; we
-                // can derive any index N from the mnemonic on demand).
-                // Walletless / no-selection branches clear it.
-                if case .wallet(let walletId) = newValue {
-                    identityIndex = nextUnusedIdentityIndex(for: walletId)
-                } else {
-                    identityIndex = nil
-                }
             }
         } header: {
             Text("Source Wallet")
@@ -650,7 +628,7 @@ struct CreateIdentityView: View {
     }
 
     /// Read-only summary shown in place of the source-wallet /
-    /// funding-source / amount / identity-index sections when the
+    /// funding-source / amount / DashPay sections when the
     /// caller pre-pinned an asset lock via `init(preselectedAssetLock:)`
     /// (Path B — Identities tab → "Resumable Registrations" → Resume).
     /// The choices are already made; this view confirms them so the
@@ -947,77 +925,6 @@ struct CreateIdentityView: View {
         }
     }
 
-    @ViewBuilder
-    private var identityIndexSection: some View {
-        // Only relevant when a wallet is the source. Walletless
-        // creations don't burn an identity-registration slot off our
-        // HD tree.
-        if case .wallet(let walletId) = walletSelection {
-            // Resume path: the lock fixes the slot. Render a read-
-            // only summary so the user can confirm which slot the
-            // tracked lock is anchored to, but the stepper is
-            // disabled.
-            if fundingSelection == .unusedAssetLock {
-                Section {
-                    HStack {
-                        Text("Identity Registration Index")
-                        Spacer()
-                        if let identityIndex = identityIndex {
-                            Text("#\(identityIndex)")
-                                .foregroundColor(.secondary)
-                                .monospacedDigit()
-                        } else {
-                            Text("—")
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                } header: {
-                    Text("Identity Registration Index")
-                } footer: {
-                    Text(
-                        "Resuming uses the asset lock's original slot — "
-                        + "the index can't be overridden on this path."
-                    )
-                }
-            } else {
-                let used = usedIdentityIndices(for: walletId)
-                let collision = identityIndex.map { used.contains($0) } ?? false
-                Section {
-                    Stepper(value: Binding(
-                        get: { identityIndex ?? 0 },
-                        set: { identityIndex = $0 }
-                    ), in: 0...UInt32.max) {
-                        HStack {
-                            Text("Identity Registration Index")
-                            Spacer()
-                            Text("#\(identityIndex ?? 0)")
-                                .foregroundColor(collision ? .red : .secondary)
-                                .monospacedDigit()
-                        }
-                    }
-                    if collision {
-                        Text(
-                            "Index #\(identityIndex ?? 0) is already taken on "
-                            + "this wallet. Pick a different index."
-                        )
-                        .font(.caption)
-                        .foregroundColor(.red)
-                    }
-                } header: {
-                    Text("Identity Registration Index")
-                } footer: {
-                    Text(
-                        "The DIP-9 identity-registration slot the new identity "
-                        + "will consume "
-                        + "(`m/9'/coin'/5'/0'/0'/N'/0'`). Defaults to one past "
-                        + "the highest index already used on this wallet; "
-                        + "override to pick any other unused index."
-                    )
-                }
-            }
-        }
-    }
-
     /// What the two extra keys cost, by funding source. A Core-funded
     /// identity's minimum, which Rust gives under Amount, includes them; a
     /// Platform-address one pays them in its registration fee; the shielded
@@ -1040,11 +947,11 @@ struct CreateIdentityView: View {
     /// Key). Where the network does not take the pair (protocol version
     /// 16 on) there is no toggle, only a note; while Rust has not
     /// answered, a progress row; when it could not answer, the toggle
-    /// with the error, and the key set decides at Create.
+    /// with the error, and the wallet decides at Create.
     @ViewBuilder
     private var dashpayKeysSection: some View {
-        // Only meaningful for wallet-backed paths — walletless /
-        // resume paths don't pre-derive at custom indices today.
+        // Only meaningful for a new identity of a wallet: a resume
+        // registers no pair and a walletless creation derives no keys.
         if case .wallet = walletSelection,
            fundingSelection != .unusedAssetLock {
             Section {
@@ -1104,7 +1011,7 @@ struct CreateIdentityView: View {
     }
 
     /// A completed registration with no controller (Platform payment).
-    private func createdSection(_ identityId: Data) -> some View {
+    private func createdSection(_ identityId: Data, identityIndex: UInt32?) -> some View {
         Section {
             Label("Identity created", systemImage: "checkmark.seal.fill")
                 .foregroundColor(.green)
@@ -1113,8 +1020,25 @@ struct CreateIdentityView: View {
                 .font(.system(.caption, design: .monospaced))
                 .foregroundColor(.secondary)
                 .textSelection(.enabled)
+            if let identityIndex {
+                identitySlotRow(identityIndex)
+            }
             Button("Done") { dismiss() }
         }
+    }
+
+    /// The slot a registration in progress registers at: the one the wallet
+    /// picked for a new identity, or a resumed lock's own.
+    private func identitySlotSection(_ identityIndex: UInt32) -> some View {
+        Section {
+            identitySlotRow(identityIndex)
+        }
+    }
+
+    private func identitySlotRow(_ identityIndex: UInt32) -> some View {
+        summaryRow("Identity Slot", value: "#\(identityIndex)")
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("createIdentity.identitySlot")
     }
 
     /// A held Platform-payment failure: what it says, and the confirmed
@@ -1177,9 +1101,9 @@ struct CreateIdentityView: View {
     /// Whether the current selection is complete enough that the
     /// submit button should light up. Non-empty hex / base64 content
     /// in the walletless path, or a concrete account + funding choice
-    /// + an identity-registration index on the wallet path. For the
-    /// Platform-payment path we additionally require a positive
-    /// amount that doesn't exceed the account balance.
+    /// on the wallet path (the wallet picks a new identity's slot at
+    /// Create). For the Platform-payment path we additionally require a
+    /// positive amount that doesn't exceed the account balance.
     private var canSubmit: Bool {
         switch (walletSelection, fundingSelection) {
         case (.walletless, _):
@@ -1187,17 +1111,12 @@ struct CreateIdentityView: View {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .isEmpty
         case (.wallet(let walletId), .some):
-            guard let identityIndex = identityIndex else { return false }
             // The resume path is bound to the lock's original
-            // identity-index slot. Path B's init seeds
-            // `identityIndex` to the lock's `identityIndexRaw`,
-            // so the collision check below would always trip
-            // (the lock's slot has been "taken" by the lock
-            // itself). Resume specifically needs the slot to NOT
-            // have a `PersistentIdentity` — the cross-wallet
+            // identity-index slot. Resume specifically needs the slot to
+            // NOT have a `PersistentIdentity`: the cross-wallet
             // anti-join in `IdentitiesContentView` already filtered
             // for that on the row the user tapped Resume on, so
-            // we trust the seed.
+            // we trust the lock's slot.
             if fundingSelection == .unusedAssetLock {
                 // Resolve the id to a live row before enabling
                 // submit — the row could have been deleted between
@@ -1207,13 +1126,6 @@ struct CreateIdentityView: View {
                 // fall into the dispatch's "not yet supported"
                 // branch and show a confusing error.
                 return selectedAssetLock != nil
-            }
-            // Block submit on collision with an existing identity's
-            // registration index. The picker shows a red collision
-            // hint, but the button stays disabled regardless so the
-            // user can't punch through.
-            if usedIdentityIndices(for: walletId).contains(identityIndex) {
-                return false
             }
             if let account = selectedPlatformAccount {
                 guard let credits = parsedAmountCredits else { return false }
@@ -1236,9 +1148,7 @@ struct CreateIdentityView: View {
                 // have changed since the option was rendered), require a
                 // chosen denomination still in the live version-gated set
                 // (a protocol-version refresh can retire the picked value
-                // mid-session), and that the pool still covers it. The
-                // slot-collision check above already applies (the
-                // shielded path isn't `.unusedAssetLock`).
+                // mid-session), and that the pool still covers it.
                 guard shieldedOptionAvailable(for: walletId) else { return false }
                 guard let denomination = selectedDenomination,
                       shieldedIdentityCreateDenominations.contains(denomination)
@@ -1277,10 +1187,7 @@ struct CreateIdentityView: View {
             submitError = .init(message: refusal)
             return
         }
-        guard
-            let identityIndex = identityIndex,
-            case .wallet(let walletId) = walletSelection
-        else {
+        guard case .wallet(let walletId) = walletSelection else {
             submitError = .init(message: "Selection is incomplete.")
             return
         }
@@ -1292,6 +1199,13 @@ struct CreateIdentityView: View {
             submitError = .init(message: "The selected wallet isn't loaded. Try restoring it from the wallets list first.")
             return
         }
+        // Every check that does not need the keys runs here, before the
+        // wallet provisions a slot, so its refusal leaves no slot held. The
+        // amount the user approved is read once, before anything is awaited:
+        // a minimum Rust gives while the keys are derived can fill a new
+        // amount in (`loadFundingMinimum`), and this submission funds only
+        // what the user saw.
+        guard let plan = submissionPlan(walletId: walletId) else { return }
 
         // Identity registration goes through the Swift `KeychainSigner`
         // now: every state-transition signature crosses the FFI via
@@ -1316,42 +1230,48 @@ struct CreateIdentityView: View {
         // are never submitted with another.
         let submittedWallet = walletSelection
         let submittedFunding = fundingSelection
-        // The classical DashPay pair as the screen showed it, and the user's
-        // own choice. The key set's answer below decides whether the pair is
-        // added; only a change of the user's choice voids the keys.
-        let registersDashPayKeys = shouldRegisterDashPayKeys
+        let submittedDenomination = selectedDenomination
+        // The user's DashPay choice, passed to the wallet, which adds the
+        // classical pair only where the network takes it. A change of it
+        // voids the keys.
         let choseDashPayKeys = userChoseDashPayKeys
         let network: Network = platformState.currentNetwork
-        // The amount the user approved, read once, before anything is awaited:
-        // a minimum Rust gives while the keys are derived can fill a new amount
-        // in (`loadFundingMinimum`), and this submission funds only what the
-        // user saw.
-        let approvedAmountDuffs = parsedAmountDuffs
-        let approvedAmountCredits = parsedAmountCredits
 
         // Deriving the keys asks the network for its protocol version, so
-        // it runs off the main actor (`prePersistIdentityKeysForRegistration`
-        // is async); the button shows progress meanwhile.
+        // it runs off the main actor (both wallet calls below are async);
+        // the button shows progress meanwhile.
         isCreating = true
         Task { @MainActor in
-            var identityPubkeys: [ManagedPlatformWallet.IdentityPubkey]
-            let networkTakesClassicalDashPayKeys: Bool
+            let identityIndex: UInt32
+            let identityPubkeys: [ManagedPlatformWallet.IdentityPubkey]
+            // The slot the wallet provisioned for this submission, given
+            // back when nothing is registered there; `nil` for a resume,
+            // whose slot is its lock's.
+            let provisionedSlot: UInt32?
             do {
-                // One Rust call decides the new identity's keys from the
-                // network's protocol version (how many, and each key's
-                // type, purpose, security level and bounds), stores each
-                // private key in the Keychain through the persister
-                // callback, and returns the rows with Rust's answer on the
-                // classical DashPay pair at that same version. The rows are
-                // registered unchanged. See swift-sdk/CLAUDE.md "no mnemonic
-                // round-tripping": both the mnemonic fetch and the per-key
-                // Keychain write are Rust -> Swift callbacks orchestrated by
-                // the Rust loop.
-                let keySet = try await managedWallet.prePersistIdentityKeysForRegistration(
-                    identityIndex: identityIndex
-                )
-                identityPubkeys = keySet.keys
-                networkTakesClassicalDashPayKeys = keySet.takesClassicalDashPayKeys
+                if case .resumed(let lockSlot, _, _) = plan {
+                    // Resume: the tracked lock fixes the slot, and the keys
+                    // are the new identity's own at it, with no DashPay pair.
+                    identityIndex = lockSlot
+                    identityPubkeys = try await managedWallet.prePersistIdentityKeysForRegistration(
+                        identityIndex: lockSlot
+                    ).keys
+                    provisionedSlot = nil
+                } else {
+                    // A new identity: one wallet call picks and holds the
+                    // slot, decides the keys from the network's protocol
+                    // version (the classical DashPay pair among them where
+                    // the user chose it and the network takes it), stores
+                    // each private key in the Keychain through the persister
+                    // callback, and returns the slot with the rows, which
+                    // are registered unchanged.
+                    let provisioned = try await managedWallet.provisionNewIdentity(
+                        withClassicalDashPayKeys: choseDashPayKeys
+                    )
+                    identityIndex = provisioned.identityIndex
+                    identityPubkeys = provisioned.keys
+                    provisionedSlot = provisioned.identityIndex
+                }
             } catch {
                 isCreating = false
                 submitError = .init(
@@ -1360,102 +1280,68 @@ struct CreateIdentityView: View {
                 return
             }
 
+            // Until a registration is asked for, each refusal below gives
+            // the wallet back the slot it provisioned (`abandonSubmission`),
+            // so the next Create may take it again.
+            //
             // The rebuild gate checked above is checked again: a rebuild
             // (a network switch among them) may have reserved its slot
             // while the keys were derived, and no registration starts
             // after that.
             if let refusal = AppState.fundingRefusal(isRebuildingSdk: platformState.isRebuildingSdk) {
-                isCreating = false
-                submitError = .init(message: refusal)
+                await abandonSubmission(
+                    message: refusal,
+                    provisionedSlot: provisionedSlot,
+                    managedWallet: managedWallet
+                )
                 return
             }
             guard
                 platformState.currentNetwork == network,
                 walletSelection == submittedWallet,
+                walletManager.wallet(for: walletId) === managedWallet,
                 fundingSelection == submittedFunding,
-                self.identityIndex == identityIndex,
+                selectedDenomination == submittedDenomination,
                 userChoseDashPayKeys == choseDashPayKeys
             else {
-                isCreating = false
-                submitError = .init(
-                    message: "The selection changed while the identity keys were derived. "
-                        + "Check it and tap Create Identity again."
+                await abandonSubmission(
+                    message: "The selection or the wallet changed while the identity keys were "
+                        + "derived. Check it and tap Create Identity again.",
+                    provisionedSlot: provisionedSlot,
+                    managedWallet: managedWallet
                 )
                 return
             }
-            // The DashPay pair below is written to the Keychain by this view,
-            // not by Rust's persister, so this view checks that the wallet was
-            // not deleted (or re-created) while the keys were derived. The
-            // check and the writes run on the main actor with no suspension
-            // between them, and `deleteWallet` runs there too, so a deletion
-            // either finished before the check or sweeps these keys after them.
-            guard walletManager.wallet(for: walletId) === managedWallet else {
-                isCreating = false
-                submitError = .init(
-                    message: "The wallet was removed while the identity keys were derived."
+            if case .coreFunded(_, let amountDuffs) = plan,
+               let refusal = lateFundingMinimumRefusal(amountDuffs: amountDuffs) {
+                await abandonSubmission(
+                    message: refusal,
+                    provisionedSlot: provisionedSlot,
+                    managedWallet: managedWallet
                 )
                 return
-            }
-
-            // Optional classical DashPay key pair: Encryption then
-            // Decryption, at the two key ids after the new identity's own
-            // keys, bound to DashPay's `contactRequest` document type,
-            // MEDIUM security level, ECDSA-secp256k1. Added only where the
-            // key set's own answer says the network takes it AND the screen
-            // offered it with `addDashPayKeys` on (default), so the
-            // post-registration DashPay flow (send contact request, accept,
-            // send payment) is usable without a follow-up Add Identity Key
-            // round. Never added where the key set says the network does
-            // not take it, whatever the screen showed: every registration
-            // refuses the pair there.
-            //
-            // `IdentityRegistrationKeys.makeDashpayKeyPair` re-uses the same
-            // per-slot derivation FFI the manual Add Identity Key flow uses,
-            // builds the matching `IdentityPubkey` rows with explicit
-            // `contractBounds`, and stores the private bytes under the
-            // walletId-namespaced keychain account so the trampoline can
-            // find them when DashPay flows ask the new keys to sign.
-            if IdentityRegistrationKeys.registersClassicalDashPayPair(
-                networkTakesIt: networkTakesClassicalDashPayKeys,
-                userChoseIt: registersDashPayKeys
-            ) {
-                do {
-                    identityPubkeys.append(contentsOf: try IdentityRegistrationKeys.makeDashpayKeyPair(
-                        managedWallet: managedWallet,
-                        walletId: walletId,
-                        identityIndex: identityIndex,
-                        firstKeyId: IdentityRegistrationKeys.dashpayFirstKeyId(after: identityPubkeys),
-                        network: network
-                    ))
-                } catch {
-                    isCreating = false
-                    submitError = .init(
-                        message: "Could not derive DashPay keys: \(error.localizedDescription)"
-                    )
-                    return
-                }
             }
 
             // Each dispatch sets `isCreating` again once its registration
-            // starts; one that refuses to start leaves it cleared.
+            // starts.
             isCreating = false
 
             // Dispatch by funding source.
-            if let account = selectedPlatformAccount {
+            switch plan {
+            case .platformPayment(let accountIndex, let amountCredits):
                 submitPlatformPayment(
-                    account: account,
-                    approvedAmountCredits: approvedAmountCredits,
-                    walletId: walletId,
+                    accountIndex: accountIndex,
+                    amountCredits: amountCredits,
                     identityIndex: identityIndex,
                     identityPubkeys: identityPubkeys,
                     signer: signer,
                     managedWallet: managedWallet,
                     network: network
                 )
-            } else if let account = selectedCoreAccount {
+            case .coreFunded(let accountIndex, let amountDuffs):
                 submitCoreFunded(
-                    account: account,
-                    approvedAmountDuffs: approvedAmountDuffs,
+                    accountIndex: accountIndex,
+                    amountDuffs: amountDuffs,
                     walletId: walletId,
                     identityIndex: identityIndex,
                     identityPubkeys: identityPubkeys,
@@ -1463,10 +1349,10 @@ struct CreateIdentityView: View {
                     managedWallet: managedWallet,
                     network: network
                 )
-            } else if fundingSelection == .unusedAssetLock,
-                      let lock = selectedAssetLock {
+            case .resumed(_, let txid, let vout):
                 submitResumed(
-                    lock: lock,
+                    txid: txid,
+                    vout: vout,
                     walletId: walletId,
                     identityIndex: identityIndex,
                     identityPubkeys: identityPubkeys,
@@ -1474,8 +1360,10 @@ struct CreateIdentityView: View {
                     managedWallet: managedWallet,
                     network: network
                 )
-            } else if fundingSelection == .shieldedBalance {
+            case .shieldedPool(let denomination, let fallbackAddressBytes):
                 submitShieldedFunded(
+                    denomination: denomination,
+                    fallbackAddressBytes: fallbackAddressBytes,
                     walletId: walletId,
                     identityIndex: identityIndex,
                     identityPubkeys: identityPubkeys,
@@ -1483,10 +1371,113 @@ struct CreateIdentityView: View {
                     managedWallet: managedWallet,
                     network: network
                 )
-            } else {
-                submitError = .init(message: "Selected funding source is not yet supported.")
             }
         }
+    }
+
+    /// What this submission registers with, read from the form before any
+    /// key is derived, or `nil` with `submitError` set when the form cannot
+    /// be submitted as it is. Every check that does not need the keys runs
+    /// here, so its refusal leaves no slot provisioned.
+    private func submissionPlan(walletId: Data) -> SubmissionPlan? {
+        if let account = selectedPlatformAccount {
+            guard let amountCredits = parsedAmountCredits, amountCredits > 0 else {
+                submitError = .init(message: "Enter a positive amount.")
+                return nil
+            }
+            // The index, not the (mutable) `PersistentAccount` row, so the
+            // async body captures a stable value.
+            return .platformPayment(accountIndex: account.accountIndex, amountCredits: amountCredits)
+        }
+        if let account = selectedCoreAccount {
+            guard let amountDuffs = parsedAmountDuffs, amountDuffs > 0 else {
+                submitError = .init(message: "Enter a positive amount.")
+                return nil
+            }
+            return .coreFunded(accountIndex: account.accountIndex, amountDuffs: amountDuffs)
+        }
+        if fundingSelection == .unusedAssetLock {
+            guard let lock = selectedAssetLock else {
+                submitError = .init(message: "The tracked asset lock is no longer available.")
+                return nil
+            }
+            guard let outPoint = Self.parseOutPointHex(lock.outPointHex) else {
+                submitError = .init(
+                    message: "Tracked asset lock has a malformed outpoint and can't be resumed: \(lock.outPointHex)"
+                )
+                return nil
+            }
+            return .resumed(
+                identityIndex: UInt32(bitPattern: lock.identityIndexRaw),
+                txid: outPoint.0,
+                vout: outPoint.1
+            )
+        }
+        if fundingSelection == .shieldedBalance {
+            guard let denomination = selectedDenomination else {
+                submitError = .init(message: "Pick a shielded denomination first.")
+                return nil
+            }
+            // The fallback failure address is REQUIRED for Type-20. Visibility
+            // of the option is already gated on this being non-nil
+            // (`shieldedOptionAvailable`), but re-resolve + guard here so the
+            // submit path is force-unwrap-free if state shifted underneath us.
+            guard let fallbackAddressBytes = shieldedFallbackAddressBytes(for: walletId) else {
+                submitError = .init(
+                    message: "No Platform Payment address is available on this wallet to use as the required shielded creation-failure fallback. Generate one first."
+                )
+                return nil
+            }
+            return .shieldedPool(denomination: denomination, fallbackAddressBytes: fallbackAddressBytes)
+        }
+        submitError = .init(message: "Selected funding source is not yet supported.")
+        return nil
+    }
+
+    /// Why the Core-funded amount the user approved is not sent: Rust's
+    /// minimum for this selection arrived while the keys were derived (the
+    /// DashPay choice's figure, late) and is above it. The user reviews the
+    /// amount, which that answer filled in again unless they had typed over
+    /// it, instead of this registration funding a different amount or being
+    /// refused. `nil` when the amount may be sent.
+    ///
+    /// An amount below what the keys this registration carries need (Rust's
+    /// set plus any DashPay pair) is otherwise refused by Rust before any
+    /// asset lock is built (`PlatformWalletError.identityFundingBelowMinimum`,
+    /// with its minimum), and shows as this registration's failure.
+    private func lateFundingMinimumRefusal(amountDuffs: UInt64) -> String? {
+        let (approvedCredits, overflowed) = amountDuffs.multipliedReportingOverflow(
+            by: IdentityRegistrationFunding.creditsPerDuff
+        )
+        guard !overflowed,
+              case .loaded(let request, _, let minimumCredits) = fundingMinimum,
+              request == fundingMinimumRequest,
+              approvedCredits < minimumCredits
+        else { return nil }
+        return "The minimum for these keys arrived while they were derived and is "
+            + "above the amount you approved. Check the amount and tap Create Identity again."
+    }
+
+    /// Ends a submission that registers nothing, showing `message`. The slot
+    /// the wallet provisioned for it (`provisionedSlot`) is given back first
+    /// (`releaseProvisionedIdentitySlot`), so the next Create may take it
+    /// again; a resume has none, as its slot is its lock's. Called only
+    /// before any registration at the slot was asked for.
+    private func abandonSubmission(
+        message: String,
+        provisionedSlot: UInt32?,
+        managedWallet: ManagedPlatformWallet
+    ) async {
+        if let provisionedSlot {
+            do {
+                try await managedWallet.releaseProvisionedIdentitySlot(provisionedSlot)
+            } catch {
+                // A wallet removed meanwhile holds no slot any more.
+                print("⚠️ could not give back identity slot \(provisionedSlot): \(error.localizedDescription)")
+            }
+        }
+        isCreating = false
+        submitError = .init(message: message)
     }
 
     /// Resume registration against an existing tracked asset lock.
@@ -1494,11 +1485,12 @@ struct CreateIdentityView: View {
     /// (a) the body closure invokes
     /// `resumeIdentityWithAssetLock(...)` instead of
     /// `registerIdentityWithFunding(amountDuffs:...)`, and (b) the
-    /// outpoint is decoded from the lock row's display-order
-    /// `outPointHex` to the raw 32-byte txid + u32 vout the FFI
-    /// wants.
+    /// outpoint, which `submissionPlan` decoded from the lock row's
+    /// display-order `outPointHex` to the raw 32-byte txid + u32 vout
+    /// the FFI wants.
     private func submitResumed(
-        lock: PersistentAssetLock,
+        txid txidRaw: Data,
+        vout: UInt32,
         walletId: Data,
         identityIndex: UInt32,
         identityPubkeys: [ManagedPlatformWallet.IdentityPubkey],
@@ -1506,14 +1498,6 @@ struct CreateIdentityView: View {
         managedWallet: ManagedPlatformWallet,
         network: Network
     ) {
-        guard let parts = Self.parseOutPointHex(lock.outPointHex) else {
-            submitError = .init(
-                message: "Tracked asset lock has a malformed outpoint and can't be resumed: \(lock.outPointHex)"
-            )
-            return
-        }
-        let (txidRaw, vout) = parts
-
         isCreating = true
 
         let coordinator = walletManager.registrationCoordinator
@@ -1538,7 +1522,6 @@ struct CreateIdentityView: View {
         self.activeController = controller
         observeController(
             controller,
-            walletId: walletId,
             identityIndex: identityIndex,
             network: network
         )
@@ -1552,7 +1535,7 @@ struct CreateIdentityView: View {
     /// `submitResumed`: the body closure runs
     /// `walletManager.shieldedIdentityCreateFromPool` (returns the new
     /// identity id directly) and `observeController` drives the shared
-    /// `persistCreatedIdentity` + `markIdentitySlotUsed` side-effects.
+    /// `persistCreatedIdentity` side-effect.
     /// The coordinator host matters MORE here than the other paths — the
     /// Halo 2 proof takes tens of seconds, so a controller that survives
     /// sheet dismissal (and shows under Pending Registrations) is the
@@ -1563,7 +1546,13 @@ struct CreateIdentityView: View {
     /// at `identityIndex` on success, so the `PersistentIdentity` row is
     /// created by the persister callbacks before `persistCreatedIdentity`
     /// patches its UI-only fields — same as the address-funded path.
+    ///
+    /// `denomination` and `fallbackAddressBytes` (the REQUIRED Type-20
+    /// creation-failure fallback) are what `submissionPlan` read from the
+    /// form before any key was derived.
     private func submitShieldedFunded(
+        denomination: UInt64,
+        fallbackAddressBytes: Data,
         walletId: Data,
         identityIndex: UInt32,
         identityPubkeys: [ManagedPlatformWallet.IdentityPubkey],
@@ -1571,21 +1560,6 @@ struct CreateIdentityView: View {
         managedWallet: ManagedPlatformWallet,
         network: Network
     ) {
-        guard let denomination = selectedDenomination else {
-            submitError = .init(message: "Pick a shielded denomination first.")
-            return
-        }
-        // The fallback failure address is REQUIRED for Type-20. Visibility
-        // of the option is already gated on this being non-nil
-        // (`shieldedOptionAvailable`), but re-resolve + guard here so the
-        // submit path is force-unwrap-free if state shifted underneath us.
-        guard let fallbackAddressBytes = shieldedFallbackAddressBytes(for: walletId) else {
-            submitError = .init(
-                message: "No Platform Payment address is available on this wallet to use as the required shielded creation-failure fallback. Generate one first."
-            )
-            return
-        }
-
         isCreating = true
 
         let coordinator = walletManager.registrationCoordinator
@@ -1621,7 +1595,6 @@ struct CreateIdentityView: View {
         self.activeController = controller
         observeController(
             controller,
-            walletId: walletId,
             identityIndex: identityIndex,
             network: network
         )
@@ -1630,26 +1603,17 @@ struct CreateIdentityView: View {
     /// Platform-Payment funded registration. The wallet selects the
     /// selected account's addresses that give the new identity the amount
     /// and keep the registration fee on the address that pays it.
-    /// `approvedAmountCredits` is the amount `submit()` read before it
-    /// awaited anything.
+    /// `amountCredits` is the positive amount `submissionPlan` read before
+    /// anything was awaited.
     private func submitPlatformPayment(
-        account: PersistentAccount,
-        approvedAmountCredits: UInt64?,
-        walletId: Data,
+        accountIndex: UInt32,
+        amountCredits targetCredits: UInt64,
         identityIndex: UInt32,
         identityPubkeys: [ManagedPlatformWallet.IdentityPubkey],
         signer: KeychainSigner,
         managedWallet: ManagedPlatformWallet,
         network: Network
     ) {
-        guard let targetCredits = approvedAmountCredits, targetCredits > 0 else {
-            submitError = .init(message: "Enter a positive amount.")
-            return
-        }
-        // Pinned at submit time so the async body captures a stable index
-        // rather than re-reading the (mutable) `PersistentAccount` row.
-        let accountIndex = account.accountIndex
-
         isCreating = true
 
         Task {
@@ -1667,7 +1631,6 @@ struct CreateIdentityView: View {
                     self.platformPaymentFailure = nil
                     recordCreatedIdentity(
                         identityId: created.identityId,
-                        walletId: walletId,
                         identityIndex: identityIndex,
                         network: network
                     )
@@ -1708,12 +1671,12 @@ struct CreateIdentityView: View {
     /// `RegistrationProgressView` can be opened from the home /
     /// identities tab to follow the same controller through.
     ///
-    /// `approvedAmountDuffs` is the amount `submit()` read before it awaited
-    /// anything, and the only one this funds: the field may have been filled
-    /// in again since.
+    /// `amountDuffs` is the positive amount `submissionPlan` read before
+    /// anything was awaited, and the only one this funds: the field may have
+    /// been filled in again since (`lateFundingMinimumRefusal`).
     private func submitCoreFunded(
-        account: PersistentAccount,
-        approvedAmountDuffs: UInt64?,
+        accountIndex: UInt32,
+        amountDuffs: UInt64,
         walletId: Data,
         identityIndex: UInt32,
         identityPubkeys: [ManagedPlatformWallet.IdentityPubkey],
@@ -1721,45 +1684,13 @@ struct CreateIdentityView: View {
         managedWallet: ManagedPlatformWallet,
         network: Network
     ) {
-        guard let amountDuffs = approvedAmountDuffs, amountDuffs > 0 else {
-            submitError = .init(message: "Enter a positive amount.")
-            return
-        }
-        // Rust's minimum for this selection may have arrived while the keys were
-        // derived (the DashPay choice's figure, late) and be above the amount
-        // the user approved. The user reviews the amount, which that answer
-        // filled in again unless they had typed over it, instead of this
-        // registration funding a different amount or being refused.
-        let (approvedCredits, overflowed) = amountDuffs.multipliedReportingOverflow(
-            by: IdentityRegistrationFunding.creditsPerDuff
-        )
-        if !overflowed,
-           case .loaded(let request, _, let minimumCredits) = fundingMinimum,
-           request == fundingMinimumRequest,
-           approvedCredits < minimumCredits {
-            submitError = .init(
-                message: "The minimum for these keys arrived while they were derived and is "
-                    + "above the amount you approved. Check the amount and tap Create Identity again."
-            )
-            return
-        }
-        // An amount below what the keys this registration carries need (Rust's
-        // set plus any DashPay pair) is refused by Rust before any asset lock
-        // is built (`PlatformWalletError.identityFundingBelowMinimum`, with its
-        // minimum), and shows as this registration's failure.
-
-        // Pinned at submit time so the async body captures a stable
-        // index rather than re-reading the (mutable) `PersistentAccount`
-        // row from another isolation domain.
-        let accountIndex = account.accountIndex
-
         isCreating = true
 
         // Reuse an existing controller for this slot if one is in
         // flight (the coordinator's single-flight gate makes the
         // re-submit a no-op at the controller layer), otherwise
-        // spawn a fresh one. The persistence side-effects
-        // (`persistCreatedIdentity`, `markIdentitySlotUsed`) live
+        // spawn a fresh one. The persistence side-effect
+        // (`persistCreatedIdentity`) lives
         // here in the view so we still have access to
         // `modelContext` / `platformState`; the controller's body
         // is responsible only for the FFI call + the success
@@ -1796,7 +1727,6 @@ struct CreateIdentityView: View {
         // `RegistrationProgressView` after dismissal.
         observeController(
             controller,
-            walletId: walletId,
             identityIndex: identityIndex,
             network: network
         )
@@ -1809,7 +1739,6 @@ struct CreateIdentityView: View {
     /// controller itself outlives the view.
     private func observeController(
         _ controller: IdentityRegistrationController,
-        walletId: Data,
         identityIndex: UInt32,
         network: Network
     ) {
@@ -1819,7 +1748,6 @@ struct CreateIdentityView: View {
                 case .completed(let identityId):
                     recordCreatedIdentity(
                         identityId: identityId,
-                        walletId: walletId,
                         identityIndex: identityIndex,
                         network: network
                     )
@@ -1843,24 +1771,15 @@ struct CreateIdentityView: View {
                     return
                 case .unconfirmed:
                     // The transition may have reached a node; its result is not
-                    // proved, and the identity may already be live on chain. Mark the
-                    // slot used (same as `.completed`) — `usedIdentityIndices`
-                    // unions the persisted `isUsed` reservation with the
-                    // `PersistentIdentity` rows, so this is the reservation
-                    // that holds the slot across app restarts until the next
-                    // sync writes the identity row. It is best-effort (silent
-                    // no-op when the slot row is beyond the derived
-                    // lookahead), so the live `.unconfirmed` controller and
-                    // the dismissibility gate in `PendingRegistrationsList`
-                    // remain as defense in depth. We do NOT persist a
-                    // `PersistentIdentity` row here — the proof-verified
-                    // identity wasn't returned; the next sync writes the row
-                    // once the identity is confirmed on chain.
-                    markIdentitySlotUsed(
-                        walletId: walletId,
-                        identityIndex: identityIndex
-                    )
-                    try? modelContext.save()
+                    // proved, and the identity may already be live on chain. The
+                    // wallet keeps the slot held for this run (a failure that
+                    // may have sent something ends no hold), and after a
+                    // restart skips it once Platform has the identity; the
+                    // live `.unconfirmed` controller and the dismissibility
+                    // gate in `PendingRegistrationsList` keep it on screen. We do NOT
+                    // persist a `PersistentIdentity` row here: the
+                    // proof-verified identity wasn't returned; the next sync
+                    // writes the row once the identity is confirmed on chain.
                     self.isCreating = false
                     return
                 default:
@@ -1962,13 +1881,12 @@ struct CreateIdentityView: View {
     /// closed (`createdIdentityId`): the payment went through.
     private func recordCreatedIdentity(
         identityId: Data,
-        walletId: Data,
         identityIndex: UInt32,
         network: Network
     ) {
         createdIdentityId = identityId
+        createdIdentityIndex = identityIndex
         do {
-            markIdentitySlotUsed(walletId: walletId, identityIndex: identityIndex)
             try persistCreatedIdentity(identityId: identityId, network: network)
             try modelContext.save()
         } catch {
@@ -1977,29 +1895,6 @@ struct CreateIdentityView: View {
                 message: "The identity was registered, but this device could not save its details: "
                     + error.localizedDescription
             )
-        }
-    }
-
-    /// Flip `isUsed` on the consumed identity-registration slot so
-    /// `usedIdentityIndices` (which unions the flag with the
-    /// `PersistentIdentity` rows) skips it. For confirmed registrations
-    /// this is redundant with the identity row, but for `.unconfirmed`
-    /// Type-20 broadcasts it is the ONLY persisted reservation holding
-    /// the slot until the next sync writes the identity row — losing it
-    /// would offer the same index for a duplicate submission. Silent
-    /// no-op if the slot row isn't found (an index beyond the derived
-    /// lookahead); the Rust side remains the on-chain source of truth.
-    private func markIdentitySlotUsed(
-        walletId: Data,
-        identityIndex: UInt32
-    ) {
-        guard let account = identityRegistrationAccount(for: walletId) else {
-            return
-        }
-        if let slot = account.coreAddresses.first(where: {
-            $0.addressIndex == identityIndex
-        }) {
-            slot.isUsed = true
         }
     }
 
@@ -2321,64 +2216,6 @@ struct CreateIdentityView: View {
         }
     }
 
-    /// Identity-registration indices that must not be offered for a new
-    /// registration on this wallet: every index claimed by an existing
-    /// `PersistentIdentity`, UNIONED with the persisted
-    /// `PersistentCoreAddress.isUsed` reservations on the
-    /// identity-registration account.
-    ///
-    /// The union matters for `.unconfirmed` Type-20 registrations: the
-    /// transition may have reached a node, yet no `PersistentIdentity` row
-    /// exists until the next sync confirms it, so `markIdentitySlotUsed`'s
-    /// persisted `isUsed` flag is the ONLY artifact holding the slot once
-    /// the in-memory controller is gone. Without it the same index would
-    /// be offered again and a duplicate submission would burn funds
-    /// against the registered-key-hash stateful check.
-    ///
-    /// Identity rows stay authoritative for confirmed identities; the flag
-    /// is monotonic extra coverage. Its historical drift (discovered
-    /// identities never flipped it) only under-reports, which the identity
-    /// rows cover, and over-reporting merely skips an index — registration
-    /// indices aren't gap-limited, so a skipped index costs nothing.
-    private func usedIdentityIndices(for walletId: Data) -> Set<UInt32> {
-        var used = Set(
-            allIdentities
-                .filter { $0.wallet?.walletId == walletId }
-                .map { $0.identityIndex }
-        )
-        if let account = identityRegistrationAccount(for: walletId) {
-            used.formUnion(
-                account.coreAddresses
-                    .filter(\.isUsed)
-                    .map(\.addressIndex)
-            )
-        }
-        return used
-    }
-
-    /// One past the highest used registration index on this wallet,
-    /// or `0` for a wallet that has never registered an identity.
-    /// Identity-registration keys aren't gap-limited — any `N` is
-    /// derivable from the mnemonic at `m/9'/coin'/5'/0'/0'/N'/0'` —
-    /// so "next unused" is just `max + 1`.
-    ///
-    /// Uses checked addition: at `UInt32.max` we leave the picker at
-    /// `UInt32.max` rather than wrapping to `0` (which would silently
-    /// pre-fill a colliding slot). The user can still adjust the
-    /// stepper, and `canSubmit` keeps the button disabled until the
-    /// chosen index isn't already taken.
-    private func nextUnusedIdentityIndex(for walletId: Data) -> UInt32 {
-        let used = usedIdentityIndices(for: walletId)
-        guard let highest = used.max() else { return 0 }
-        return highest == UInt32.max ? UInt32.max : highest + 1
-    }
-
-    private func identityRegistrationAccount(for walletId: Data) -> PersistentAccount? {
-        allAccounts.first { account in
-            account.wallet.walletId == walletId && account.accountType == 2
-        }
-    }
-
     /// Accounts eligible to fund a new identity.
     ///
     /// Core funding restricted to **BIP44 standard** accounts only
@@ -2504,6 +2341,20 @@ private struct FundingAccountOption: Identifiable {
     /// positive amount.
     let balanceText: String
     var id: PersistentIdentifier { persistentId }
+}
+
+/// What a submission registers with, read from the form before any key is
+/// derived (`CreateIdentityView.submissionPlan`).
+private enum SubmissionPlan {
+    /// A Platform Payment account funds the new identity with this amount.
+    case platformPayment(accountIndex: UInt32, amountCredits: UInt64)
+    /// A BIP44 standard account funds an asset lock of this amount.
+    case coreFunded(accountIndex: UInt32, amountDuffs: UInt64)
+    /// A tracked asset lock is resumed at its own slot.
+    case resumed(identityIndex: UInt32, txid: Data, vout: UInt32)
+    /// The shielded pool spends this denomination, with the REQUIRED
+    /// Type-20 creation-failure fallback address.
+    case shieldedPool(denomination: UInt64, fallbackAddressBytes: Data)
 }
 
 /// What the Core-funded amount's minimum is asked for: the wallet whose

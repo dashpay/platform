@@ -48,14 +48,13 @@ enum InvitationAmount: Equatable {
 /// link carries one) is shown before they commit. The amount isn't in the link:
 /// the sheet asks the network for it and warns, without blocking the claim, when
 /// Rust says the voucher may be too small. Claiming
-/// derives the invitee's own identity keys exactly like a normal registration,
-/// the set Rust decides, and adds the classical DashPay Encryption/Decryption
-/// pair after them only where Rust's `takesClassicalDashPayKeys` says the
-/// network takes it (before protocol version 16, where the keys Rust gives
-/// already include the two for key exchanges), so the new identity can send
-/// the contact request back. It funds the identity from the voucher instead
-/// of a wallet UTXO. Mirrors `AddViaQRSheet`'s paste + async +
-/// `KeychainSigner` idiom.
+/// provisions the invitee's new identity exactly like a normal registration:
+/// the wallet picks its slot and decides its keys, with the classical DashPay
+/// Encryption/Decryption pair after them where the network takes it (before
+/// protocol version 16; from there the keys Rust gives already include the
+/// two for key exchanges), so the new identity can send the contact request
+/// back. It funds the identity from the voucher instead of a wallet UTXO.
+/// Mirrors `AddViaQRSheet`'s paste + async + `KeychainSigner` idiom.
 struct ClaimInvitationSheet: View {
     /// The wallet the new identity is registered under (must be loaded).
     let walletId: Data
@@ -67,8 +66,8 @@ struct ClaimInvitationSheet: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
 
-    /// Existing identities on this network — used to pick the next unused
-    /// registration index for the new identity.
+    /// Existing identities on this network, used to find the identity an
+    /// invitation already created in this wallet.
     @Query private var identities: [PersistentIdentity]
 
     @State private var uri: String
@@ -118,8 +117,8 @@ struct ClaimInvitationSheet: View {
                     // Gated while a claim is in flight: dismissing mid-claim
                     // would leave the unstructured task to finish (and show its
                     // contact prompt) behind a gone sheet, and a re-open could
-                    // start an overlapping claim racing the same unused
-                    // identity index. Mirrors ReclaimInvitationSheet.
+                    // start an overlapping claim of the same invitation.
+                    // Mirrors ReclaimInvitationSheet.
                     Button("Cancel") { dismiss() }
                         .disabled(isClaiming)
                 }
@@ -272,49 +271,26 @@ struct ClaimInvitationSheet: View {
                     return
                 }
                 let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
-                let identityIndex = nextUnusedIdentityIndex()
 
-                // Register the invitee's own keys exactly like a normal
-                // registration: the set Rust decides from the network's
-                // protocol version, registered as returned. Where the key
-                // set's own answer says the network takes it, a classical
-                // DashPay enc/dec pair follows at the next two key ids so the
-                // new identity can send the contact request back; where it
-                // does not (protocol version 16 on), the keys already hold
-                // the two for key exchanges and no pair is added.
-                let keySet = try await wallet.prePersistIdentityKeysForRegistration(
-                    identityIndex: identityIndex
+                // Provision the invitee's new identity exactly like a normal
+                // registration: the wallet picks and holds its slot, decides
+                // its keys from the network's protocol version, adds the
+                // classical DashPay enc/dec pair where the network takes it
+                // (so the new identity can send the contact request back;
+                // from protocol version 16 the keys already hold the two for
+                // key exchanges and no pair is added), and stores each
+                // private key. The rows are registered at that slot as
+                // returned.
+                let provisioned = try await wallet.provisionNewIdentity(
+                    withClassicalDashPayKeys: true
                 )
-                var keys = keySet.keys
-                // This view, not Rust's persister, writes the DashPay pair to
-                // the Keychain, so it checks that the wallet was not deleted
-                // (or re-created) while the keys were derived. The check and
-                // the writes run on the main actor with no suspension between
-                // them, as `deleteWallet` does, so a deletion either finished
-                // before the check or sweeps these keys after them.
-                guard walletManager.wallet(for: walletId) === wallet else {
-                    errorMessage = "The wallet was removed while the identity keys were derived."
-                    return
-                }
-                if IdentityRegistrationKeys.registersClassicalDashPayPair(
-                    networkTakesIt: keySet.takesClassicalDashPayKeys,
-                    userChoseIt: true
-                ) {
-                    keys.append(contentsOf: try IdentityRegistrationKeys.makeDashpayKeyPair(
-                        managedWallet: wallet,
-                        walletId: walletId,
-                        identityIndex: identityIndex,
-                        firstKeyId: IdentityRegistrationKeys.dashpayFirstKeyId(after: keys),
-                        network: network
-                    ))
-                }
 
                 let newIdentityId: Identifier
                 do {
                     let managed = try await wallet.claimInvitation(
                         uri: submittedURI,
-                        identityIndex: identityIndex,
-                        identityPubkeys: keys,
+                        identityIndex: provisioned.identityIndex,
+                        identityPubkeys: provisioned.keys,
                         signer: signer,
                         nowUnix: UInt32(Date().timeIntervalSince1970)
                     )
@@ -395,21 +371,5 @@ struct ClaimInvitationSheet: View {
                 }
             }
         }
-    }
-
-    /// One past the highest used registration index on this wallet, else 0.
-    /// Registration keys aren't gap-limited, so "next unused" is `max + 1`.
-    /// A slot held by an in-flight registration counts as used: its identity
-    /// row only lands after Platform accepts it, and reusing the slot would
-    /// register the same keys twice.
-    private func nextUnusedIdentityIndex() -> UInt32 {
-        let recorded = identities
-            .filter { $0.wallet?.walletId == walletId }
-            .map(\.identityIndex)
-        let held = walletManager.registrationCoordinator.controllers.keys
-            .filter { $0.walletId == walletId }
-            .map(\.identityIndex)
-        guard let highest = (recorded + held).max() else { return 0 }
-        return highest == UInt32.max ? UInt32.max : highest + 1
     }
 }
