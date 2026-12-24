@@ -486,8 +486,10 @@ unsafe extern "C" fn tramp_pending_operation_resolved(
     if operation.is_null() {
         return;
     }
-    let row = encode_single_row(&*operation);
     with_bridge(context, |env, bridge| {
+        // Read inside the guard, so nothing this callback does can unwind
+        // into Rust's caller.
+        let row = encode_single_row(&*operation);
         let row = env.byte_array_from_slice(&row)?;
         env.call_method(
             bridge,

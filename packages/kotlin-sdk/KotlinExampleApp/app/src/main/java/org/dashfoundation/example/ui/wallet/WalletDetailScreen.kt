@@ -126,7 +126,9 @@ fun WalletDetailScreen(
     // when they could not be listed, which is not the same as none. Read
     // again whenever this screen is shown (a give-up on the Pending
     // Operations screen raises no event) and when Rust reports one closed.
-    var openPendingOperations by remember { mutableStateOf<Int?>(0) }
+    // Null until read for this manager and wallet: not read is not none, so
+    // Delete Wallet keeps its warning until the count is known.
+    var openPendingOperations by remember(manager, walletIdHex) { mutableStateOf<Int?>(null) }
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(manager, walletIdHex) {
         val current = manager

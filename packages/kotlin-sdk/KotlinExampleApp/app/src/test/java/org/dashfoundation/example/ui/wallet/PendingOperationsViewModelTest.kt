@@ -129,6 +129,23 @@ class PendingOperationsViewModelTest {
     }
 
     @Test
+    fun shouldNotKeepShowingRowsReadBeforeTheStoreStatusFailed() = runTest(dispatcher) {
+        val model = PendingOperationsViewModel()
+        val manager = Any()
+        val calls = Calls(rows = listOf(operation(canAbandon = true)))
+        model.load(manager, calls.access)
+        advanceUntilIdle()
+        assertEquals(calls.rows, model.state.operations)
+
+        calls.storeFailure = IllegalStateException("PlatformWalletManager is closed")
+        model.load(manager, calls.access)
+        advanceUntilIdle()
+
+        assertNull("rows of an earlier read are not what the store holds now", model.state.operations)
+        assertEquals("PlatformWalletManager is closed", model.state.loadError)
+    }
+
+    @Test
     fun shouldShowTheRefreshIndicatorOnlyForAReadTheUserAskedFor() = runTest(dispatcher) {
         val model = PendingOperationsViewModel()
         val manager = Any()
@@ -186,6 +203,44 @@ class PendingOperationsViewModelTest {
         model.dismissAbandonError()
         assertNull(model.state.abandonError)
         assertEquals(calls.rows, model.state.operations)
+    }
+
+    @Test
+    fun shouldFinishAGiveUpAndShowItsRefusalWhenAReadStartsMeanwhile() = runTest(dispatcher) {
+        val model = PendingOperationsViewModel()
+        val manager = Any()
+        val open = operation(id = 7, canAbandon = true)
+        val settled = listOf(operation(id = 7, status = PendingOperationStatus.Landed(99), isOpen = false))
+        val answer = CompletableDeferred<Unit>()
+        var giveUps = 0
+        val access = PendingOperationsAccess(
+            storeStatus = { PendingOperationStoreStatus.IN_MEMORY },
+            operations = { settled },
+            abandon = {
+                giveUps++
+                answer.await()
+            },
+        )
+
+        // Asked for, and before it even starts the poll reads the list.
+        model.abandon(manager, access, open.id)
+        model.load(manager, access)
+        advanceUntilIdle()
+        assertEquals("a read does not cancel a give-up the user confirmed", 1, giveUps)
+
+        // A second confirmation while the first runs starts nothing.
+        model.abandon(manager, access, open.id)
+        model.load(manager, access)
+        advanceUntilIdle()
+        assertEquals(1, giveUps)
+
+        answer.completeExceptionally(
+            DashSdkError.PlatformWallet.PendingOperationNotAbandoned("it is no longer open"),
+        )
+        advanceUntilIdle()
+
+        assertEquals("it is no longer open", model.state.abandonError)
+        assertEquals(settled, model.state.operations)
     }
 
     @Test

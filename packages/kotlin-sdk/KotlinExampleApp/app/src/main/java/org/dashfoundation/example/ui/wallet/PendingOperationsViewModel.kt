@@ -62,6 +62,7 @@ class PendingOperationsViewModel : ViewModel() {
 
     private var source: WeakReference<Any>? = null
     private var loadJob: Job? = null
+    private var abandonJob: Job? = null
     private var generation = 0
 
     /**
@@ -80,11 +81,14 @@ class PendingOperationsViewModel : ViewModel() {
      * not promise an event for a give-up, and a refused one may have been refused because
      * the operation moved on. The caller has shown [PendingOperationText.ABANDON_WARNING] and
      * the user confirmed it.
+     *
+     * A give-up is not a read: a read that starts meanwhile (the poll, an event) does not
+     * cancel it or hide why it was refused. One runs at a time; a second one asked for while
+     * the first runs is not started.
      */
     fun abandon(source: Any, access: PendingOperationsAccess, operationId: ByteArray) {
-        prepare(source, userAsked = false)
-        val current = generation
-        loadJob = viewModelScope.launch {
+        if (abandonJob?.isActive == true) return
+        abandonJob = viewModelScope.launch {
             val refused = try {
                 access.abandon(operationId)
                 null
@@ -93,8 +97,9 @@ class PendingOperationsViewModel : ViewModel() {
             } catch (e: Exception) {
                 message(e)
             }
-            if (current == generation && refused != null) state = state.copy(abandonError = refused)
-            read(current, access)
+            if (refused != null) state = state.copy(abandonError = refused)
+            // The rows of the manager now shown are read again; another manager's are not.
+            if (this@PendingOperationsViewModel.source?.get() === source) load(source, access)
         }
     }
 
@@ -130,7 +135,10 @@ class PendingOperationsViewModel : ViewModel() {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            publish(current) { it.copy(storeStatus = null, loadError = message(e), refreshing = false) }
+            // Rows read before are not shown as what the store holds now.
+            publish(current) {
+                it.copy(storeStatus = null, operations = null, loadError = message(e), refreshing = false)
+            }
             return
         }
         try {
