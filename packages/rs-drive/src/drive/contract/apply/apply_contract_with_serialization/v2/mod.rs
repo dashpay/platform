@@ -226,7 +226,6 @@ impl Drive {
             // An update is estimated through the insert path (the stateless read above reports
             // nothing), and an insert has no search entries to delete. An update that clears
             // keywords or the description does (`update_contract` 4), so they are priced here.
-            // A contract that is not in state has none.
             if estimated_costs_only_with_layer_info.is_some() {
                 drive_operations.extend(self.delete_unlisted_search_entries_operations(
                     contract,

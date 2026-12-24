@@ -3798,6 +3798,9 @@ mod tests {
 
     mod keyword_updates {
         use super::*;
+        use dpp::document::DocumentV0Setters;
+        use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
+        use dpp::state_transition::batch_transition::BatchTransition;
         use dpp::{
             data_contract::conversion::value::v0::DataContractValueConversionMethodsV0,
             data_contracts::SystemDataContract,
@@ -3813,6 +3816,8 @@ mod tests {
             system_data_contracts::load_system_data_contract,
             tests::json_document::json_document_to_contract_with_ids,
         };
+        use drive::grovedb::query_result_type::QueryResultType;
+        use drive::grovedb::{PathQuery, Query};
         use drive::{
             drive::document::query::QueryDocumentsOutcomeV0Methods,
             query::{DriveDocumentQuery, WhereClause, WhereOperator},
@@ -4401,6 +4406,197 @@ mod tests {
                 assert_eq!(found_keywords, keywords);
                 assert_eq!(found_descriptions, Vec::from_iter(description));
             }
+        }
+
+        /// The paths and keys of every short description document and index entry.
+        fn short_description_trees(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            platform_version: &PlatformVersion,
+        ) -> Vec<Vec<u8>> {
+            let doc_type_path = vec![
+                vec![drive::drive::RootTree::DataContractDocuments as u8],
+                SystemDataContract::KeywordSearch.id().to_vec(),
+                vec![1],
+                b"shortDescription".to_vec(),
+            ];
+            [vec![0], b"contractId".to_vec()]
+                .into_iter()
+                .flat_map(|tree| {
+                    let mut path = doc_type_path.clone();
+                    path.push(tree);
+                    platform
+                        .drive
+                        .grove
+                        .query_raw(
+                            &PathQuery::new_unsized(path, Query::new_range_full()),
+                            false,
+                            true,
+                            true,
+                            QueryResultType::QueryKeyElementPairResultType,
+                            None,
+                            &platform_version.drive.grove_version,
+                        )
+                        .unwrap()
+                        .expect("the tree is read")
+                        .0
+                        .to_keys()
+                })
+                .collect()
+        }
+
+        /// Gives a contract a description, has its owner edit the entry with a document
+        /// replace when `edited`, and removes the description from the contract. Asserts that
+        /// the removal was charged within its estimate and left nothing, and returns the
+        /// storage refund it gave the owner.
+        async fn refund_for_removing_a_description(edited: bool) -> Credits {
+            let platform_version = PlatformVersion::latest();
+            let mut platform = TestPlatformBuilder::new()
+                .build_with_mock_rpc()
+                .set_genesis_state();
+            let (identity, signer, key) =
+                setup_identity(&mut platform, 958, dash_to_credits!(10.0));
+            let (cid, _) = create_contract_with_keywords(
+                &mut platform,
+                &identity,
+                &signer,
+                &key,
+                &["one"],
+                platform_version,
+            )
+            .await;
+            apply_contract_change(
+                &mut platform,
+                cid,
+                &identity,
+                &signer,
+                &key,
+                |contract| contract["description"] = Value::Text("a description".to_string()),
+                platform_version,
+            )
+            .await
+            .expect("the update adds the description");
+            assert_eq!(
+                short_description_trees(&platform, platform_version).len(),
+                2
+            );
+
+            if edited {
+                let search =
+                    load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
+                        .expect("load the search contract");
+                let document_type = search
+                    .document_type_for_name("shortDescription")
+                    .expect("the document type");
+                let mut document = platform
+                    .drive
+                    .query_documents(
+                        DriveDocumentQuery::all_items_query(&search, document_type, None),
+                        None,
+                        false,
+                        None,
+                        None,
+                    )
+                    .expect("the entry is read")
+                    .documents_owned()
+                    .remove(0);
+                document.bump_revision();
+                document.set(
+                    "description",
+                    Value::Text("edited by its owner".to_string()),
+                );
+                let replace = BatchTransition::new_document_replacement_transition_from_document(
+                    document,
+                    document_type,
+                    &key,
+                    1,
+                    0,
+                    None,
+                    &signer,
+                    platform_version,
+                    None,
+                )
+                .await
+                .expect("build the replace")
+                .serialize_to_bytes()
+                .expect("serialize the replace");
+                let transaction = platform.drive.grove.start_transaction();
+                let outcome = platform
+                    .platform
+                    .process_raw_state_transitions(
+                        &[replace],
+                        &platform.state.load(),
+                        &BlockInfo::default(),
+                        &transaction,
+                        platform_version,
+                        false,
+                        None,
+                    )
+                    .expect("process the replace");
+                assert_matches!(
+                    outcome.execution_results().as_slice(),
+                    [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+                );
+                platform
+                    .drive
+                    .grove
+                    .commit_transaction(transaction)
+                    .unwrap()
+                    .expect("commit the replace");
+            }
+
+            let result = apply_contract_change(
+                &mut platform,
+                cid,
+                &identity,
+                &signer,
+                &key,
+                |contract| contract["description"] = Value::Null,
+                platform_version,
+            )
+            .await
+            .expect("the update removes the description");
+            let StateTransitionExecutionResult::SuccessfulExecution {
+                estimated_fees: Some(estimated),
+                fee_result: charged,
+                ..
+            } = result
+            else {
+                panic!("expected a paid execution, got {result:?}");
+            };
+            assert!(
+                estimated.total_base_fee() >= charged.total_base_fee(),
+                "estimated {estimated:?} under the charged {charged:?}"
+            );
+            assert!(
+                short_description_trees(&platform, platform_version).is_empty(),
+                "neither the document nor its index entry is left"
+            );
+            let issues = platform
+                .drive
+                .grove
+                .verify_grovedb(None, true, false, &platform_version.drive.grove_version)
+                .expect("verify_grovedb must run");
+            assert!(issues.is_empty(), "grovedb reported issues: {issues:?}");
+            assert!(
+                charged
+                    .fee_refunds
+                    .0
+                    .keys()
+                    .all(|owner| *owner == identity.id().to_buffer()),
+                "nobody but the owner is refunded"
+            );
+            charged
+                .fee_refunds
+                .calculate_refunds_amount_for_identity(identity.id())
+                .unwrap_or_default()
+        }
+
+        /// An entry its owner has edited is stored in the owner's name, and removing it refunds
+        /// its storage to them. One that Drive wrote is stored in nobody's name.
+        #[tokio::test]
+        async fn should_refund_the_owner_for_a_removed_description_they_had_edited() {
+            assert_eq!(refund_for_removing_a_description(false).await, 0);
+            assert!(refund_for_removing_a_description(true).await > 0);
         }
 
         #[tokio::test]
