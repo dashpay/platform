@@ -4792,7 +4792,7 @@
         "since": 1,
         "presence": "always",
         "source": "packages/rs-drive/src/drive/mod.rs",
-        "description": "Chain wide values: total credits, total token supplies, the genesis core height, the Core forks Platform has seen active, and the documents waiting to expire.",
+        "description": "Chain wide values: total credits, total token supplies, the genesis core height, the Core forks Platform has seen active, the documents waiting to expire, and the random values waiting to be drawn.",
         "children": [
           {
             "id": "misc.genesis_core_height",
@@ -4955,6 +4955,26 @@
                 "children": []
               }
             ]
+          },
+          {
+            "id": "misc.pending_random_requests",
+            "key": {
+              "type": "fixed",
+              "hex": "72616e646f6d5f7265717565737473",
+              "label": "PendingRandomRequests",
+              "constant": "PENDING_RANDOM_REQUESTS_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Item"
+            ],
+            "value": "PendingRandomRequests, bincode",
+            "since": 17,
+            "presence": "lazy",
+            "source": "packages/rs-drive/src/drive/system/pending_random_requests/mod.rs",
+            "book": "contract-keywords/generated-from.md",
+            "description": "The documents the last block created with values to draw at random, with that block's info and protocol version. Written by a block that creates one; the next block draws the values before anything else and removes the item.",
+            "children": []
           }
         ]
       },

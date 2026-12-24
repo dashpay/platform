@@ -378,8 +378,12 @@ mod fixtures {
     use super::*;
     use crate::drive::credit_pools::epochs::operations_factory::EpochOperations;
     use crate::drive::credit_pools::operations::update_lifetime_storage_fee_pool_operation;
+    use crate::drive::document::draw_random_document_properties::RandomDocumentRequest;
     use crate::drive::document::lifecycle::DocumentLifecycleState;
     use crate::drive::system::core_fork_activations::CoreFork;
+    use crate::drive::system::pending_random_requests::{
+        PendingRandomRequests, PendingRandomRequestsV0,
+    };
     use crate::drive::votes::resolved::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePollWithContractInfo;
     use crate::drive::votes::resolved::votes::resolved_emergency_switch_vote::ResolvedEmergencySwitchVote;
     use crate::drive::Drive;
@@ -1531,6 +1535,25 @@ mod fixtures {
         conformance_of(&drive, "core_fork_activations", run);
     }
 
+    /// The random values the last block asked for, waiting for the next block's draw.
+    fn pending_random_requests(run: &mut FixtureRun) {
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        let requests = PendingRandomRequests::V0(PendingRandomRequestsV0 {
+            block_info: BlockInfo::default(),
+            protocol_version: platform_version.protocol_version,
+            documents: vec![RandomDocumentRequest {
+                contract_id: Identifier::from([9; 32]),
+                document_type_name: "card".to_string(),
+                document_id: Identifier::from([1; 32]),
+            }],
+        });
+        drive
+            .store_pending_random_requests(&requests, None, platform_version)
+            .expect("expected to store the requests");
+        conformance_of(&drive, "pending_random_requests", run);
+    }
+
     /// An epoch while it runs, then after it was paid out: payout deletes the
     /// proposers and both fee items and keeps the epoch tree. The finished
     /// epoch info is written at payout, so no epoch ever holds all nine keys.
@@ -2245,6 +2268,7 @@ mod fixtures {
         address_balances(&mut run);
         core_anchored_withdrawal_accounting(&mut run);
         core_fork_activations(&mut run);
+        pending_random_requests(&mut run);
         current_then_paid_epoch(&mut run);
         contested_documents(&mut run);
         yes_no_vote_polls(&mut run);
