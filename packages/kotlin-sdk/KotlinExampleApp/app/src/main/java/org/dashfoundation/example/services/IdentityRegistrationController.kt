@@ -109,6 +109,14 @@ class IdentityRegistrationController(
             is Failed -> failure.permitsRestart(resuming)
             is InFlight, is Completed, is Unconfirmed -> false
         }
+
+        /**
+         * The failure that keeps an operation resuming [resuming] (null for a
+         * fresh registration) from starting on this slot, null when no
+         * failure does. ← Swift `holdAgainst`.
+         */
+        fun holdAgainst(resuming: AssetLockBuiltOutPoint?): PaymentFailure? =
+            (this as? Failed)?.failure?.takeUnless { permitsSubmit(resuming) }
     }
 
     /**

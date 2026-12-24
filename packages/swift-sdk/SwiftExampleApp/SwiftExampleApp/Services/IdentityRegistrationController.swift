@@ -116,6 +116,14 @@ final class IdentityRegistrationController: ObservableObject {
                 return false
             }
         }
+
+        /// The failure that keeps an operation resuming `resuming` (`nil`
+        /// for a fresh registration) from starting on this slot, `nil` when
+        /// no failure does.
+        func holdAgainst(resuming: AssetLockBuiltOutPoint?) -> PaymentFailure? {
+            guard case .failed(let failure) = self, !permitsSubmit(resuming: resuming) else { return nil }
+            return failure
+        }
     }
 
     /// Which stage a shielded `.failed` terminal state failed at, so
