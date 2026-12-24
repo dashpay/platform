@@ -79,6 +79,29 @@ extension AssetLockResumeRow {
 /// view) so the 0...5 → label mapping has one home. Mirrors the
 /// Rust-side `AssetLockStatus` enum.
 extension PersistentAssetLock {
+    /// What resuming a Platform-address lock does first at this status, as
+    /// the resume form tells the user. A Built (0) lock was stored before it
+    /// was sent, so an interrupted funding may never have reached the network;
+    /// Rust sends that same transaction again, never another one. A Broadcast
+    /// (1) lock waits for the ChainLock if InstantSend does not come, however
+    /// long it takes.
+    static func resumeExplanation(statusRaw: Int) -> String {
+        switch statusRaw {
+        case 0:
+            return "The asset lock may not have been sent yet. Resuming sends the same transaction again, not a new one, then waits for InstantSend / ChainLock finality."
+        case 1:
+            return "The asset lock is broadcast and still awaiting InstantSend / ChainLock finality. Resuming waits for it first."
+        default:
+            return "The asset lock already reached a usable proof state."
+        }
+    }
+
+    /// Whether the lock was built to pay Platform addresses of someone else:
+    /// it recorded them, or the host marked it so. No screen shows it as a
+    /// top-up of this wallet or offers one of its addresses for it, and Rust
+    /// resumes one that recorded them only to those.
+    var paysSomeoneElse: Bool { platformAddressRecipients != nil || recipientIsExternal == true }
+
     var statusLabel: String {
         switch statusRaw {
         case 0: return "Built"

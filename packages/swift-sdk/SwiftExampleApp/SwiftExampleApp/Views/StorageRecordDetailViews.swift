@@ -2979,7 +2979,10 @@ struct AssetLockStorageDetailView: View {
                 // explicitly so the explorer entry is self-
                 // describing.
                 Section("Recipient Platform Address") {
-                    if let hash = record.recipientPlatformAddressHash {
+                    if let recorded = record.platformAddressRecipients {
+                        FieldRow(label: "Recipient", value: "Someone else (recorded with the lock)")
+                        FieldRow(label: "Recorded Recipients", value: "\(recorded.count) bytes")
+                    } else if let hash = record.recipientPlatformAddressHash {
                         FieldRow(label: "Hash", value: hexString(hash))
                         FieldRow(
                             label: "Address Type",

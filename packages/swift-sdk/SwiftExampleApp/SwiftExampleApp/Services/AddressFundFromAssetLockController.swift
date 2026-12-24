@@ -5,8 +5,8 @@ import SwiftDashSDK
 ///
 /// Mirrors [`IdentityRegistrationController`] for the
 /// `AddressFundingFromAssetLockTransition` flow. One controller is
-/// created per `(walletId, platformAccountIndex, recipientHash)`
-/// slot when the user submits `FundFromAssetLockPlatformAddressView`. The
+/// created per slot (`AddressFundFromAssetLockCoordinator.SlotKey`)
+/// when the user submits `FundFromAssetLockPlatformAddressView`. The
 /// controller owns the in-flight `Task`, exposes its current `phase`
 /// via `@Published`, and survives view dismissal via
 /// `AddressFundFromAssetLockCoordinator` on `PlatformWalletManager`.
@@ -26,6 +26,20 @@ import SwiftDashSDK
 /// the index advances naturally per call.
 @MainActor
 final class AddressFundFromAssetLockController: ObservableObject {
+    /// Who the funding pays.
+    enum Destination: Hashable {
+        /// One of this wallet's own Platform addresses: a top-up.
+        ///
+        /// `hash` is 20 bytes for a P2PKH address and 32 for a P2PQKH one;
+        /// `type` is the address's storage type byte (0 = P2PKH,
+        /// 2 = P2PQKH). The post-success back-fill records both on the
+        /// lock's row, and the type drives the bech32m text shown for it.
+        case ownAddress(platformAccountIndex: UInt32, hash: Data, type: UInt8)
+        /// The payees this lock recorded when it was built to pay someone
+        /// else. Rust reads them from the lock; nothing is picked here.
+        case recordedPayees(of: AssetLockBuiltOutPoint)
+    }
+
     enum Phase: Equatable {
         /// Pre-submit. The controller exists but `submit` hasn't
         /// fired yet. Not surfaced by the progress view (the view
@@ -35,9 +49,9 @@ final class AddressFundFromAssetLockController: ObservableObject {
         /// Stage within this phase is read from the matching
         /// `PersistentAssetLock.statusRaw` row.
         case inFlight
-        /// Step 4: the address has been credited. `newBalance` is
-        /// the proof-attested credit balance the caller should
-        /// surface in the terminal banner.
+        /// Step 4: the funding is done. `newBalance` is the credited own
+        /// address's proof-attested balance, `nil` when it is not known and
+        /// for a payment to recorded payees, which reports none.
         case completed(newBalance: UInt64?)
         /// Failure terminal state, presented by `PaymentFailure` from
         /// Rust's payment class. Its message is shown inline in
@@ -87,25 +101,12 @@ final class AddressFundFromAssetLockController: ObservableObject {
     /// by `(walletId, fundingTypeRaw == AssetLockAddressTopUp)`.
     let walletId: Data
 
-    /// Platform-payment account index of the recipient. Stored for
-    /// the resume surface label and the live progress query.
-    let platformAccountIndex: UInt32
+    /// Who the funding pays: the slot it holds, and how every screen names it.
+    let destination: Destination
 
-    /// Hash of the recipient platform address: 20 bytes for a P2PKH
-    /// address, 32 for the wallet's own P2PQKH one. Composite-key
-    /// component so two concurrent funds to different addresses on
-    /// the same account don't collide.
-    let recipientHash: Data
-
-    /// `PlatformAddress` storage type byte for the recipient (0 = P2PKH,
-    /// 2 = P2PQKH: the two kinds a funding from Core credits). Carried
-    /// so the post-success back-fill onto
-    /// `PersistentAssetLock.recipientPlatformAddressType` records
-    /// the real value rather than a hardcoded P2PKH constant: the
-    /// stored type drives the bech32m encoder's type byte, and a
-    /// hardcoded `0` would mis-tag a post-quantum funding for the
-    /// lifetime of the row.
-    let recipientType: UInt8
+    /// The lock the last `submit` resumed, `nil` for a fresh funding, whose
+    /// lock is not known until it is built.
+    private(set) var resumedLock: AssetLockBuiltOutPoint?
 
     /// Timestamp of the most recent `submit` call. Used by the
     /// coordinator's TTL-based retention policy (`.completed` rows
@@ -130,16 +131,30 @@ final class AddressFundFromAssetLockController: ObservableObject {
     /// falls back to its earlier "newest unrecipiented" heuristic.
     var preSubmitConsumedOutpoints: Set<String>?
 
+    /// Which of `consumed` (outpoints of Consumed rows without a recipient,
+    /// newest first) this funding consumed: the lock it resumed, else the one
+    /// that was not Consumed before it was submitted. `nil` when none or more
+    /// than one could be it.
+    func consumedOutPoint(among consumed: [String]) -> String? {
+        if let resumed = resumedLock?.outPointHex { return consumed.contains(resumed) ? resumed : nil }
+        guard let before = preSubmitConsumedOutpoints else { return consumed.first }
+        let new = consumed.filter { !before.contains($0) }
+        return new.count == 1 ? new[0] : nil
+    }
+
     init(
         walletId: Data,
-        platformAccountIndex: UInt32,
-        recipientHash: Data,
-        recipientType: UInt8
+        destination: Destination
     ) {
         self.walletId = walletId
-        self.platformAccountIndex = platformAccountIndex
-        self.recipientHash = recipientHash
-        self.recipientType = recipientType
+        self.destination = destination
+    }
+
+    /// Whether the funding is a payment to someone else, never to be shown as
+    /// a top-up of this wallet's own address.
+    var paysSomeoneElse: Bool {
+        if case .recordedPayees = destination { return true }
+        return false
     }
 
     /// Submit the funding. Defensively rejects any phase that
@@ -163,6 +178,7 @@ final class AddressFundFromAssetLockController: ObservableObject {
         body: @escaping () async throws -> UInt64?
     ) {
         guard phase.permitsSubmit(resuming: resuming) else { return }
+        resumedLock = resuming
         phase = .inFlight
         lastSubmittedAt = Date()
         task = Task { [weak self] in

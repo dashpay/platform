@@ -7,24 +7,22 @@ import SwiftDashSDK
 /// dismissal and network-toggle pressure.
 ///
 /// Mirrors [`RegistrationCoordinator`] for the
-/// `AddressFundingFromAssetLockTransition` flow. Keyed by
-/// `(walletId, platformAccountIndex, recipientHash)` — that's the
+/// `AddressFundingFromAssetLockTransition` flow. A top-up is keyed by
+/// the wallet's address it credits — that's the
 /// natural unit of work since a wallet can fund many addresses
 /// concurrently and "next unused" address allocation happens
-/// Rust-side per call. The single-flight invariant prevents a user
+/// Rust-side per call — and a payment to someone else by the lock that
+/// recorded its payees. The single-flight invariant prevents a user
 /// from double-tapping the same address-funding submission during
 /// the asset-lock broadcast window.
 @MainActor
 final class AddressFundFromAssetLockCoordinator: ObservableObject {
+    typealias Destination = AddressFundFromAssetLockController.Destination
+
     /// Composite key — needs `Hashable` so the map can index by it.
-    /// `walletId` is 32 raw bytes; `recipientHash` is 20 raw bytes
-    /// (P2PKH) or 32 (P2PQKH);
-    /// `platformAccountIndex` is the DIP-17 account that owns the
-    /// recipient address.
     struct SlotKey: Hashable {
         let walletId: Data
-        let platformAccountIndex: UInt32
-        let recipientHash: Data
+        let destination: Destination
     }
 
     /// Active controllers keyed by slot. Stored as `@Published` so
@@ -63,16 +61,9 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
     /// reuse the existing one.
     func controller(
         walletId: Data,
-        platformAccountIndex: UInt32,
-        recipientHash: Data
+        destination: Destination
     ) -> AddressFundFromAssetLockController? {
-        controllers[
-            SlotKey(
-                walletId: walletId,
-                platformAccountIndex: platformAccountIndex,
-                recipientHash: recipientHash
-            )
-        ]
+        controllers[SlotKey(walletId: walletId, destination: destination)]
     }
 
     /// Snapshot of every active controller, sorted by recency of
@@ -97,17 +88,11 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
     /// FFI calls for the same asset lock.
     func startFunding(
         walletId: Data,
-        platformAccountIndex: UInt32,
-        recipientHash: Data,
-        recipientType: UInt8,
+        destination: Destination,
         resuming: AssetLockBuiltOutPoint? = nil,
         body: @escaping () async throws -> UInt64?
     ) -> AddressFundFromAssetLockController {
-        let key = SlotKey(
-            walletId: walletId,
-            platformAccountIndex: platformAccountIndex,
-            recipientHash: recipientHash
-        )
+        let key = SlotKey(walletId: walletId, destination: destination)
         if let existing = controllers[key] {
             switch existing.phase {
             case .inFlight, .completed:
@@ -135,9 +120,7 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
         }
         let controller = AddressFundFromAssetLockController(
             walletId: walletId,
-            platformAccountIndex: platformAccountIndex,
-            recipientHash: recipientHash,
-            recipientType: recipientType
+            destination: destination
         )
         controllers[key] = controller
         // Forward this controller's phase transitions to observers of the
@@ -162,21 +145,14 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
     /// have left, holds a lock, or has no class would let a fresh lock be
     /// funded for the same recipient. Such a slot stays until its lock is
     /// resumed, the user releases it after reconciling (`release`), or the
-    /// app restarts. Returns whether the controller was dropped
-    /// (← `RegistrationCoordinator.dismiss`).
+    /// app restarts. A no-op once another controller took the slot. Returns
+    /// whether the controller was dropped
+    /// (← `ShieldedFundFromAssetLockCoordinator.dismiss`).
     @discardableResult
-    func dismiss(
-        walletId: Data,
-        platformAccountIndex: UInt32,
-        recipientHash: Data
-    ) -> Bool {
-        let key = SlotKey(
-            walletId: walletId,
-            platformAccountIndex: platformAccountIndex,
-            recipientHash: recipientHash
-        )
-        if let controller = controllers[key], case .failed(let failure) = controller.phase,
-           failure.holdsSlot {
+    func dismiss(_ controller: AddressFundFromAssetLockController) -> Bool {
+        let key = SlotKey(walletId: controller.walletId, destination: controller.destination)
+        guard controllers[key] === controller else { return false }
+        if case .failed(let failure) = controller.phase, failure.holdsSlot {
             return false
         }
         controllers.removeValue(forKey: key)
@@ -190,17 +166,9 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
     /// (`PaymentFailure.releasableAfterReconciliation`). A held lock is
     /// resumed instead. Returns whether the controller was dropped.
     @discardableResult
-    func release(
-        walletId: Data,
-        platformAccountIndex: UInt32,
-        recipientHash: Data
-    ) -> Bool {
-        let key = SlotKey(
-            walletId: walletId,
-            platformAccountIndex: platformAccountIndex,
-            recipientHash: recipientHash
-        )
-        guard let controller = controllers[key], case .failed(let failure) = controller.phase,
+    func release(_ controller: AddressFundFromAssetLockController) -> Bool {
+        let key = SlotKey(walletId: controller.walletId, destination: controller.destination)
+        guard controllers[key] === controller, case .failed(let failure) = controller.phase,
               failure.releasableAfterReconciliation else {
             return false
         }

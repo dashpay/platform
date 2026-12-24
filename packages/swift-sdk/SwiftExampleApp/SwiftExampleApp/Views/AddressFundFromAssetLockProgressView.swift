@@ -72,6 +72,14 @@ struct AddressFundFromAssetLockProgressSection: View {
         )
     }
 
+    /// The lock this funding drives. A resume names it, so its steps never
+    /// follow a newer lock of the wallet; a fresh funding's lock is the
+    /// newest row, the one it is building.
+    private var trackedLock: PersistentAssetLock? {
+        guard let resumed = controller.resumedLock else { return activeLocks.first }
+        return activeLocks.first { $0.outPointHex == resumed.outPointHex }
+    }
+
     var body: some View {
         // Same TimelineView pattern as RegistrationProgressSection
         // so the elapsed-time heuristic distinguishing step 2 / 3 / 4
@@ -97,7 +105,7 @@ struct AddressFundFromAssetLockProgressSection: View {
                     }
                 }
             } header: {
-                Text("Top Up Progress")
+                Text(controller.paysSomeoneElse ? "Payment Progress" : "Top Up Progress")
             } footer: {
                 Text(footerText(step: step))
                     .font(.caption2)
@@ -122,7 +130,7 @@ struct AddressFundFromAssetLockProgressSection: View {
             // Return 6 so every step row (1...5) is marked `.done`.
             return 6
         case .failed:
-            if let lock = activeLocks.first {
+            if let lock = trackedLock {
                 switch lock.statusRaw {
                 case 0: return 1
                 case 1: return broadcastSubStep(for: lock, now: now)
@@ -132,7 +140,7 @@ struct AddressFundFromAssetLockProgressSection: View {
             }
             return 5
         case .inFlight:
-            guard let lock = activeLocks.first else { return 1 }
+            guard let lock = trackedLock else { return 1 }
             switch lock.statusRaw {
             case 0:
                 return 1
@@ -169,7 +177,7 @@ struct AddressFundFromAssetLockProgressSection: View {
     /// "active" — i.e. the lock came back InstantSend-locked
     /// (statusRaw == 2) so the CL fallback was never needed.
     private var step4WasSkipped: Bool {
-        guard let lock = activeLocks.first else { return false }
+        guard let lock = trackedLock else { return false }
         return lock.statusRaw == 2
     }
 
@@ -189,7 +197,7 @@ struct AddressFundFromAssetLockProgressSection: View {
     ///   step 3 anyway, so a simple `statusRaw != 2` covers it
     ///   cleanly.
     private var step3WasSkipped: Bool {
-        guard let lock = activeLocks.first else { return false }
+        guard let lock = trackedLock else { return false }
         return lock.statusRaw != 2
     }
 
@@ -209,7 +217,7 @@ struct AddressFundFromAssetLockProgressSection: View {
         case 2: return "Broadcasting"
         case 3: return "Waiting for InstantSend proof"
         case 4: return "Waiting for ChainLock proof"
-        case 5: return "Funding platform address"
+        case 5: return controller.paysSomeoneElse ? "Paying the recorded recipients" : "Funding platform address"
         default: return ""
         }
     }
@@ -321,16 +329,20 @@ struct AddressFundFromAssetLockProgressSection: View {
 }
 
 /// Standalone navigation destination for an address funding in
-/// flight, completed, or failed. Pushed from `FundFromAssetLockPlatformAddressView`
-/// on submit and (later) from the "Resumable Top Up" surface.
+/// flight, completed, or failed. Takes the place of the form of
+/// `FundFromAssetLockPlatformAddressView` on submit, and is pushed from the
+/// wallet's pending fundings.
 struct AddressFundFromAssetLockProgressView: View {
     @ObservedObject var controller: AddressFundFromAssetLockController
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var walletManager: PlatformWalletManager
     @State private var confirmingRelease = false
+    /// Runs when the funding completes while this view is on screen.
+    private let onCompleted: () -> Void
 
-    init(controller: AddressFundFromAssetLockController) {
+    init(controller: AddressFundFromAssetLockController, onCompleted: @escaping () -> Void = {}) {
         self.controller = controller
+        self.onCompleted = onCompleted
     }
 
     var body: some View {
@@ -338,8 +350,11 @@ struct AddressFundFromAssetLockProgressView: View {
             AddressFundFromAssetLockProgressSection(controller: controller)
             terminalSection
         }
-        .navigationTitle("Top Up Platform Address")
+        .navigationTitle(controller.paysSomeoneElse ? "Payment to Someone Else" : "Top Up Platform Address")
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: controller.phase) { _, newPhase in
+            if case .completed = newPhase { onCompleted() }
+        }
     }
 
     @ViewBuilder
@@ -348,22 +363,23 @@ struct AddressFundFromAssetLockProgressView: View {
         case .completed(let newBalance):
             Section {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("Address funded", systemImage: "checkmark.seal.fill")
+                    Label(
+                        controller.paysSomeoneElse ? "Payment completed" : "Address funded",
+                        systemImage: "checkmark.seal.fill"
+                    )
                         .foregroundColor(.green)
                         .font(.headline)
-                    HStack {
-                        Text("New balance")
-                            .foregroundColor(.secondary)
-                        Spacer()
-                        Text(newBalance.map(formatCredits) ?? "Unavailable")
-                            .font(.system(.body, design: .monospaced))
+                    if !controller.paysSomeoneElse {
+                        HStack {
+                            Text("New balance")
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            Text(newBalance.map(formatCredits) ?? "Unavailable")
+                                .font(.system(.body, design: .monospaced))
+                        }
                     }
                     Button {
-                        walletManager.addressFundFromAssetLockCoordinator.dismiss(
-                            walletId: controller.walletId,
-                            platformAccountIndex: controller.platformAccountIndex,
-                            recipientHash: controller.recipientHash
-                        )
+                        walletManager.addressFundFromAssetLockCoordinator.dismiss(controller)
                         dismiss()
                     } label: {
                         Text("Done")
@@ -383,8 +399,15 @@ struct AddressFundFromAssetLockProgressView: View {
                         .font(.callout)
                         .foregroundColor(.primary)
                         .textSelection(.enabled)
-                    // Dismissal path mirroring the inline terminal
-                    // section in `FundFromAssetLockPlatformAddressView`. Without
+                    // The class says what this attempt sent. A refusal such as
+                    // a lock that is no longer tracked does not say that the
+                    // original payment never went out.
+                    if controller.paysSomeoneElse {
+                        Text("This is only about finishing the payment now. Do not pay these recipients again before the history shows that the original payment did not go through.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    // Without
                     // this the only way to clear a `.failed`
                     // controller from a pushed progress view was to
                     // relaunch the app — the `Pending Platform
@@ -399,11 +422,7 @@ struct AddressFundFromAssetLockProgressView: View {
                     // screen keeps it in the pending list.
                     if !failure.holdsSlot {
                         Button {
-                            walletManager.addressFundFromAssetLockCoordinator.dismiss(
-                                walletId: controller.walletId,
-                                platformAccountIndex: controller.platformAccountIndex,
-                                recipientHash: controller.recipientHash
-                            )
+                            walletManager.addressFundFromAssetLockCoordinator.dismiss(controller)
                             dismiss()
                         } label: {
                             Text("Dismiss")
@@ -431,11 +450,7 @@ struct AddressFundFromAssetLockProgressView: View {
                             titleVisibility: .visible
                         ) {
                             Button("Release", role: .destructive) {
-                                walletManager.addressFundFromAssetLockCoordinator.release(
-                                    walletId: controller.walletId,
-                                    platformAccountIndex: controller.platformAccountIndex,
-                                    recipientHash: controller.recipientHash
-                                )
+                                walletManager.addressFundFromAssetLockCoordinator.release(controller)
                                 dismiss()
                             }
                         }

@@ -356,24 +356,24 @@ final class PaymentFailureTests: XCTestCase {
         for (tag, payment, dismissable) in cases {
             let recipient = Data(repeating: tag, count: 20)
             let controller = coordinator.startFunding(
-                walletId: walletId, platformAccountIndex: 0, recipientHash: recipient, recipientType: 0
+                walletId: walletId, destination: .ownAddress(platformAccountIndex: 0, hash: recipient, type: 0)
             ) {
                 throw Self.failure(payment)
             }
             try await Self.waitUntil { if case .failed = controller.phase { return true }; return false }
             XCTAssertEqual(
-                coordinator.dismiss(walletId: walletId, platformAccountIndex: 0, recipientHash: recipient),
+                coordinator.dismiss(controller),
                 dismissable,
                 "\(String(describing: payment))"
             )
             let kept = coordinator.controller(
-                walletId: walletId, platformAccountIndex: 0, recipientHash: recipient
+                walletId: walletId, destination: .ownAddress(platformAccountIndex: 0, hash: recipient, type: 0)
             )
             XCTAssertEqual(kept == nil, dismissable)
 
             let ranAgain = Flag()
             let again = coordinator.startFunding(
-                walletId: walletId, platformAccountIndex: 0, recipientHash: recipient, recipientType: 0
+                walletId: walletId, destination: .ownAddress(platformAccountIndex: 0, hash: recipient, type: 0)
             ) {
                 ranAgain.value = true
                 return 1
@@ -475,24 +475,24 @@ final class PaymentFailureTests: XCTestCase {
         for (tag, payment, releasable) in cases {
             let recipient = Data(repeating: tag, count: 20)
             let controller = addresses.startFunding(
-                walletId: walletId, platformAccountIndex: 0, recipientHash: recipient, recipientType: 0
+                walletId: walletId, destination: .ownAddress(platformAccountIndex: 0, hash: recipient, type: 0)
             ) {
                 throw Self.failure(payment)
             }
             try await Self.waitUntil { if case .failed = controller.phase { return true }; return false }
             XCTAssertEqual(
-                addresses.release(walletId: walletId, platformAccountIndex: 0, recipientHash: recipient),
+                addresses.release(controller),
                 releasable,
                 "\(String(describing: payment))"
             )
             XCTAssertEqual(
-                addresses.controller(walletId: walletId, platformAccountIndex: 0, recipientHash: recipient) == nil,
+                addresses.controller(walletId: walletId, destination: controller.destination) == nil,
                 releasable
             )
             if releasable {
                 let ran = Flag()
                 _ = addresses.startFunding(
-                    walletId: walletId, platformAccountIndex: 0, recipientHash: recipient, recipientType: 0
+                    walletId: walletId, destination: .ownAddress(platformAccountIndex: 0, hash: recipient, type: 0)
                 ) {
                     ran.value = true
                     return 1
@@ -586,9 +586,7 @@ final class PaymentFailureTests: XCTestCase {
 
         let address = AddressFundFromAssetLockController(
             walletId: Data(repeating: 3, count: 32),
-            platformAccountIndex: 0,
-            recipientHash: Data(repeating: 4, count: 20),
-            recipientType: 0
+            destination: .ownAddress(platformAccountIndex: 0, hash: Data(repeating: 4, count: 20), type: 0)
         )
         let lockHeld = Self.lockHeld
         address.submit {
