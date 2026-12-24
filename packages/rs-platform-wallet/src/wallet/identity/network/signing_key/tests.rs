@@ -2,11 +2,19 @@ use super::super::key_selection::tests::{refused_purposes, signature_refusal_of}
 use super::*;
 use crate::test_support::fixtures::core_address;
 use crate::test_support::prelude::*;
-use crate::test_support::signing::{
+// These helpers used to live in this file and now live in `crate::test_support::signing`. They
+// are re-exported here so that a test file written against the old path, in a pull request
+// opened before the move, still compiles once it lands. New code imports them from
+// `crate::test_support::signing`; delete this re-export when no such pull request is left.
+#[allow(unused_imports)]
+pub(crate) use crate::test_support::signing::{
     assert_no_usable_key, assert_sent_once_with_the_next_key, available, identity,
-    lock_checking_signer, sdk_answering_the_identity_nonce, transfer_public_key,
+    lock_checking_signer, sdk_answering_the_identity_nonce, sdk_stopping, transfer_public_key,
+    wallet_and_signer_disabling_key_2, wallet_and_signer_replacing_the_wallet,
     wallet_with_identity, wallet_with_identity_on, wallet_with_signing_keys,
-    wallet_with_signing_keys_on, wallet_with_transfer_keys, KeyFilter, MismatchedStoredKeys,
+    wallet_with_signing_keys_on, wallet_with_transfer_keys, CapturingStore,
+    DisablesAKeyWhileRefusingKey1, KeyFilter, MismatchedStoredKeys,
+    ReplacesTheWalletWhileRefusingKey1,
 };
 use dpp::util::hash::ripemd160_sha256;
 use dpp::{
