@@ -15,6 +15,8 @@ struct SendTransactionView: View {
 
     /// Drives the camera QR scanner sheet launched from the recipient row.
     @State private var showQRScanner = false
+    /// The account the user chose in the "Pay from" picker, if any.
+    @State private var pickedPlatformSenderAccount: UInt32?
 
     /// The wallet's post-quantum (P2PQKH) address records as Rust holds
     /// them, read by `refreshPostQuantumRecords()`. They live in Rust, not
@@ -133,9 +135,6 @@ struct SendTransactionView: View {
         sendForm(coreBalance: coreBalance, sources: sources)
             .onChange(of: platformSenderAccountIndex, initial: true) { _, accountIndex in
                 viewModel.platformSenderAccountIndex = accountIndex
-            }
-            .onChange(of: platformSenderAccountAlternatives, initial: true) { _, accounts in
-                viewModel.platformSenderAccountAlternatives = accounts
             }
             .task(id: viewModel.platformTransferRequest) {
                 await resolvePlatformTransferFee(debounce: true)
@@ -379,6 +378,21 @@ struct SendTransactionView: View {
     /// shown before the preflight answered.
     @ViewBuilder
     private var platformTransferFeeRows: some View {
+        if platformSenderAccountOptions.count > 1 {
+            Picker(
+                "Pay from",
+                selection: Binding(
+                    get: { platformSenderAccountIndex ?? 0 },
+                    set: { pickedPlatformSenderAccount = $0 }
+                )
+            ) {
+                ForEach(platformSenderAccountOptions, id: \.accountIndex) { funds in
+                    Text("Account #\(funds.accountIndex) · \(KeyLimitsFormatting.dash(funds.total))")
+                        .tag(funds.accountIndex)
+                }
+            }
+            .accessibilityIdentifier("send.platformTransfer.account")
+        }
         HStack {
             Text("Fee:")
             Spacer()
@@ -398,6 +412,11 @@ struct SendTransactionView: View {
                     .foregroundColor(.secondary)
                     .accessibilityIdentifier("send.platformTransfer.maxSendable")
             }
+            Button("Check again") {
+                Task { await resolvePlatformTransferFee(debounce: false) }
+            }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("send.platformTransfer.recheck")
         } else if let problem = viewModel.platformTransferQuoteError {
             Text("The fee could not be worked out, so Send stays disabled. \(problem)")
                 .font(.caption)
@@ -935,20 +954,28 @@ struct SendTransactionView: View {
         )
     }
 
-    /// The Platform payment account offered to fund a platform → platform
-    /// transfer, `nil` when no account holds credits.
+    /// The Platform payment accounts the wallet holds addresses in, by
+    /// index: what the "Pay from" picker lists when there is more than one.
+    private var platformSenderAccountOptions: [PlatformAccountFunds] {
+        platformFundsByAccount.values.sorted { $0.accountIndex < $1.accountIndex }
+    }
+
+    /// The Platform payment account that funds a platform → platform
+    /// transfer: the one the user picked, else a default, `nil` when the
+    /// wallet has no such account.
     ///
-    /// Rust selects a transfer's inputs WITHIN one account, so the account
-    /// is chosen here, by the amount alone: one whose own credits (both
-    /// address types) reach the amount, else the largest. Whether that
-    /// account can really fund the transfer, with the fee, the per-input
-    /// floor and a recipient that is one of its own addresses, is Rust's to
-    /// judge: `preflightTransferWithP2pqkh` answers for the offered account,
-    /// then for `platformSenderAccountAlternatives`, and Send stays closed
-    /// until it says one of them can pay.
+    /// Rust selects a transfer's inputs WITHIN one account and its
+    /// preflight answers for that account alone, so the account is the
+    /// user's choice. The default is only where the picker starts: an
+    /// account whose shown credits reach the amount, else the largest.
+    /// Whether the chosen account can pay, with the fee, the per-input
+    /// floor and a recipient among its own addresses, is Rust's to say:
+    /// Send stays closed until `preflightTransferWithP2pqkh` says it can.
     private var platformSenderAccountIndex: UInt32? {
+        if let picked = pickedPlatformSenderAccount, platformFundsByAccount[picked] != nil {
+            return picked
+        }
         let candidates = platformFundsByAccount.values
-            .filter { $0.total > 0 }
             .map {
                 PlatformPaymentAccountSelection.Candidate(
                     accountIndex: $0.accountIndex,
@@ -965,15 +992,6 @@ struct SendTransactionView: View {
         case .insufficient(let largestAccountIndex):
             return largestAccountIndex
         }
-    }
-
-    /// Every funded Platform payment account, largest first: the accounts
-    /// Rust is asked about when the offered one cannot pay.
-    private var platformSenderAccountAlternatives: [UInt32] {
-        platformFundsByAccount.values
-            .filter { $0.total > 0 }
-            .sorted { ($1.total, $0.accountIndex) < ($0.total, $1.accountIndex) }
-            .map(\.accountIndex)
     }
 
     private func availableSources(coreBalance: UInt64) -> [FundSource] {

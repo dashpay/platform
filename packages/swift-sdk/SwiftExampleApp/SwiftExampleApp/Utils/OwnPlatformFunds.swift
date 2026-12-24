@@ -52,15 +52,16 @@ enum OwnPlatformFunds {
         return funds
     }
 
-    /// The proven credits of the wallet's P2PQKH addresses, one entry each.
-    /// An address no proof has spoken for yet contributes nothing: its
-    /// balance is not known, which is not zero, and Rust reads Platform
-    /// again when it plans a spend.
+    /// The wallet's P2PQKH addresses, one entry each, with the credits the
+    /// last proof showed. An address no proof has spoken for yet is listed
+    /// with no credits, so that its account is still offered: its balance
+    /// is not known, which is not zero, and Rust reads Platform again when
+    /// it plans a spend.
     static func postQuantumEntries(
         _ records: [ManagedPlatformAddressWallet.P2pqkhAddressRecord]
     ) -> [Entry] {
-        records.compactMap { record in
-            record.funds.map { (accountIndex: record.accountIndex, credits: $0.balance) }
+        records.map { record in
+            (accountIndex: record.accountIndex, credits: record.funds?.balance ?? 0)
         }
     }
 

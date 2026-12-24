@@ -309,57 +309,28 @@ class SendViewModel: ObservableObject {
         refreshEstimatedFee()
     }
 
-    /// The wallet's other funded Platform payment accounts, largest first,
-    /// pushed in by the view. Rust selects a transfer's inputs within one
-    /// account, so when it says the offered account cannot pay, these are
-    /// asked in turn.
-    var platformSenderAccountAlternatives: [UInt32] = []
-
     /// Ask Rust for the fee of the transfer the form describes now and
-    /// store the answer. One proof query per account asked; no mnemonic is
-    /// read and nothing is signed.
-    ///
-    /// Which account can pay is Rust's to say (the fee, the per-input floor
-    /// and a recipient among the account's own addresses all count): the
-    /// offered account is asked first, then the alternatives, and the first
-    /// one Rust says can pay becomes the sender. When none can, the offered
-    /// account's answer is shown. An answer that arrives after the form
-    /// moved on is dropped: answers can come back out of order.
+    /// store the answer, also when an earlier answer for the same transfer
+    /// is held: a refusal may have had a passing cause. One proof query; no
+    /// mnemonic is read and nothing is signed. An answer that arrives after
+    /// the form moved on to another request is dropped: answers can come
+    /// back out of order.
     func resolvePlatformTransferQuote(
         addressWallet: ManagedPlatformAddressWallet,
         signer: KeychainSigner
     ) async {
-        guard let offered = platformTransferRequest, activePlatformTransferQuote == nil else { return }
-        let accounts = [offered.accountIndex]
-            + platformSenderAccountAlternatives.filter { $0 != offered.accountIndex }
-        var offeredQuote: PlatformTransferQuote?
-        var offeredError: Error?
-        for accountIndex in accounts {
-            let request = PlatformTransferQuote.Request(
-                accountIndex: accountIndex, destination: offered.destination, credits: offered.credits)
-            do {
-                let preflight = try await addressWallet.preflightTransferWithP2pqkh(
-                    accountIndex: request.accountIndex,
-                    destinations: request.destinations,
-                    signer: signer
-                )
-                guard offered == platformTransferRequest else { return }
-                let quote = PlatformTransferQuote(request: request, preflight: preflight)
-                if quote.canTransfer {
-                    platformSenderAccountIndex = accountIndex
-                    applyPlatformTransferQuote(quote)
-                    return
-                }
-                if accountIndex == offered.accountIndex { offeredQuote = quote }
-            } catch {
-                guard offered == platformTransferRequest else { return }
-                if accountIndex == offered.accountIndex { offeredError = error }
-            }
-        }
-        if let offeredQuote {
-            applyPlatformTransferQuote(offeredQuote)
-        } else if let offeredError {
-            applyPlatformTransferQuoteFailure(PlatformRefusalText.describe(offeredError), for: offered)
+        guard let request = platformTransferRequest else { return }
+        do {
+            let preflight = try await addressWallet.preflightTransferWithP2pqkh(
+                accountIndex: request.accountIndex,
+                destinations: request.destinations,
+                signer: signer
+            )
+            guard request == platformTransferRequest else { return }
+            applyPlatformTransferQuote(PlatformTransferQuote(request: request, preflight: preflight))
+        } catch {
+            guard request == platformTransferRequest else { return }
+            applyPlatformTransferQuoteFailure(PlatformRefusalText.describe(error), for: request)
         }
     }
 
@@ -429,30 +400,6 @@ class SendViewModel: ObservableObject {
     /// shielded send flows that read `amountDuffs` stay self-documenting
     /// (Core uses duffs; Platform / shielded use credits).
     var amountDuffs: UInt64? { amount }
-
-    /// The recipient's 20-byte platform address hash, when the typed/scanned
-    /// recipient resolves to a platform address (`detectedAddressType ==
-    /// .platform`). `nil` for every other address type or a malformed
-    /// payload.
-    ///
-    /// These are the SAME already-decoded storage bytes `executeSend`'s
-    /// `.platformToPlatform` branch hands to Rust — `detectedAddressType` is
-    /// populated by `DashAddress.parse` (via the `recipientAddress` `didSet`).
-    /// The hash is sliced out here rather than re-running any address
-    /// decoding, so the view can exclude an own-wallet recipient that
-    /// collides with a candidate source input — mirroring
-    /// `TransferPlatformAddressView.sourceInputHashes` and the Rust Auto
-    /// selector, which forbid an address being both an input and an output of
-    /// the same transfer.
-    ///
-    /// Only a P2PKH recipient (storage type 0, 21 bytes) can collide: the
-    /// source rows this is matched against are P2PKH addresses. `nil` for
-    /// every other type, which excludes nothing.
-    var platformRecipientHash: Data? {
-        guard case .platform(let storageBytes) = detectedAddressType,
-              storageBytes.count == 21, storageBytes.first == 0 else { return nil }
-        return storageBytes.subdata(in: 1..<21)
-    }
 
     // MARK: - Multi-recipient (coreToCore only)
 

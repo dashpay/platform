@@ -629,84 +629,18 @@ struct TransferPlatformAddressView: View {
         return preflight?.maxSendable
     }
 
-    /// Funded addresses on the selected source account for this wallet that
-    /// the Rust Auto selector could actually consume as inputs.
-    /// The `AddressFundsTransferTransition` protocol forbids any output
-    /// address from also being an input, and the selector excludes recipient
-    /// addresses from its input set, so a recipient that collides with a real
-    /// source input would enable the button here, then come up short Rust-side
-    /// once that input is excluded. Gate on this set so the collision is caught
-    /// up front.
-    ///
-    /// Floors on `min_input_amount`, NOT `balance > 0`: Rust's Auto selector
-    /// only treats an address as a candidate input when its balance reaches
-    /// `min_input_amount` (`build_auto_select_candidates` drops everything
-    /// below it). A dust source-account address is therefore NOT an input, so
-    /// sending TO it is structurally fine — excluding it on the old `> 0`
-    /// floor wrongly removed legitimate dust recipients from the picker and
-    /// rejected them as pasted externals. We use the same resolved
-    /// `minInputAmount` the spendable-total/submit gate reads so this set
-    /// matches the input set Rust will actually consume.
-    ///
-    /// When `minInputAmount` is unresolved (`nil`) we fall back to the prior
-    /// `balance > 0` floor: with an unknown per-input minimum we cannot tell
-    /// dust from a real input, so we conservatively treat every funded row as
-    /// a possible input rather than risk UNDER-excluding (and offering a real
-    /// input as a recipient).
-    ///
-    /// Scoped to DIP-17 platform-payment accounts at key class 0
-    /// (`account?.accountType == 14 && account?.keyClass == 0`), matching
-    /// `platformAccountOptions`: Rust
-    /// resolves the source via
-    /// `platform_payment_managed_account_at_index(accountIndex)` (key
-    /// class 0, account type 14) and only spends those rows, so a sibling
-    /// row at the same `accountIndex` with a different account type or key
-    /// class is not an input. Including it here would wrongly drop it as a
-    /// destination candidate, blocking legitimate own-wallet/pasted
-    /// recipients on multi-account-type / multi-key-class wallets.
-    private var sourceInputHashes: Set<Data> {
-        guard let acctIdx = sourceAccountIndex else { return [] }
-        // Match Rust's candidate floor: an address is a possible input only
-        // when its balance reaches `min_input_amount`. With the floor
-        // unresolved, fall back to `> 0` so we never UNDER-exclude a real
-        // input (offering it as a recipient would let Rust come up short).
-        let isPossibleInput: (PersistentPlatformAddress) -> Bool = { addr in
-            if let floor = minInputAmount {
-                return addr.balance >= floor
-            }
-            return addr.balance > 0
-        }
-        return Set(
-            allPlatformAddresses
-                .filter {
-                    $0.walletId == wallet.walletId
-                        && $0.accountIndex == acctIdx
-                        && isPossibleInput($0)
-                        && $0.account?.accountType == 14
-                        && $0.account?.keyClass == 0
-                }
-                .map { $0.addressHash }
-        )
-    }
-
-    /// Own-wallet recipients: any address on the wallet that is NOT a
-    /// funded source-account input. We surface unused (zero-balance)
-    /// addresses on any platform-payment account so the user can send to a
-    /// fresh address; the Rust Auto selector excludes recipients from its
-    /// input set (DPP forbids the same address as both input and output),
-    /// so a recipient that collides with a funded source input would be
-    /// dropped from selection — we exclude those here so the button isn't
-    /// enabled for a recipient Rust would refuse to fund against.
+    /// Own-wallet recipients: every P2PKH address of the wallet, funded or
+    /// not, on any account. One that is also funded on the source account
+    /// is offered too: Rust leaves a recipient out of the inputs and says
+    /// in the preflight whether the remaining addresses can pay.
     ///
     /// Restricted to P2PKH rows (`addressType == 0`): the wallet derives no
     /// other kind as a `PersistentPlatformAddress`. Its own P2PQKH address is
     /// offered apart from these rows (`ownPostQuantumAddress`).
     private var ownWalletRecipientCandidates: [PersistentPlatformAddress] {
-        let inputs = sourceInputHashes
-        return allPlatformAddresses
+        allPlatformAddresses
             .filter { $0.walletId == wallet.walletId }
             .filter { $0.addressType == 0 }
-            .filter { !inputs.contains($0.addressHash) }
             .sorted { ($0.accountIndex, $0.addressIndex) < ($1.accountIndex, $1.addressIndex) }
     }
 
@@ -788,8 +722,7 @@ struct TransferPlatformAddressView: View {
             // While a preflight is in flight the figures shown may be stale.
             !isCheckingPreflight,
             // The request is complete (account, destination, an amount at or
-            // above `min_output_amount`, no collision with a funded source
-            // input), Rust's preflight said the account can fund it, and the
+            // above `min_output_amount`), Rust's preflight said the account can fund it, and the
             // fee shown is the one of this very request: it is the limit the
             // transfer is given.
             let request = currentRequest,
