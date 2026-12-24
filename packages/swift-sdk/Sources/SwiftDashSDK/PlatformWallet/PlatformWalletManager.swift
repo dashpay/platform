@@ -2,6 +2,7 @@ import Foundation
 import SwiftData
 import Combine
 import DashSDKFFI
+import Synchronization
 import os.log
 
 /// Lock-guarded monotonic generation counter, safe to read and bump from
@@ -940,6 +941,10 @@ public class PlatformWalletManager: ObservableObject {
     /// reads; tests give it a Keychain service of their own.
     internal var heldMnemonicStorage = WalletStorage()
 
+    /// The latest hold this manager made per wallet. The lock lets deinit
+    /// read the tokens from any thread without accessing the loaded wallets.
+    private let heldMnemonicTokens = Mutex<[Data: WalletStorage.HeldMnemonicToken]>([:])
+
     /// Async wallet creates in flight on every manager of the process, from
     /// admission to the end of their main-actor epilogue. Their native create
     /// writes the new wallet's rows off the main actor, so [`deleteWallet`]
@@ -1163,6 +1168,10 @@ public class PlatformWalletManager: ObservableObject {
         // straggling worker keeps its handler alive through that retain and
         // Rust releases it when the worker exits.
         if handle != NULL_HANDLE {
+            let tokens = heldMnemonicTokens.withLock { Array($0.values) }
+            for token in tokens {
+                token.forgetIfCurrent()
+            }
             let h = handle
             let calls = nativeTeardownCalls
             SDKLogger.event(
@@ -1878,7 +1887,7 @@ public class PlatformWalletManager: ObservableObject {
         // Same main-actor turn as the admission check above, and the wallet
         // is loaded: a later shutdown's sweep forgets it.
         if holdMnemonic {
-            heldMnemonicStorage.holdMnemonic(mnemonic, passphrase: passphrase ?? "", for: idData)
+            holdWalletMnemonic(mnemonic, passphrase: passphrase, for: idData)
         }
         SDKLogger.event(
             "wallet_create_completed",
@@ -1995,7 +2004,7 @@ public class PlatformWalletManager: ObservableObject {
         // sweeps after this create has finished, and the wallet is loaded,
         // so its sweep forgets the phrase.
         if holdMnemonic, !shutdownRequested {
-            heldMnemonicStorage.holdMnemonic(mnemonic, passphrase: passphrase ?? "", for: w.walletId)
+            holdWalletMnemonic(mnemonic, passphrase: passphrase, for: w.walletId)
         }
         return w
     }
@@ -2835,7 +2844,7 @@ public class PlatformWalletManager: ObservableObject {
         let storage = heldMnemonicStorage
         let check = nativeSeedBindingCheckCall
         let walletHandle = wallet.handle
-        try storage.holdMnemonicOnceVerified(mnemonic, passphrase: passphrase, for: walletId) { candidate in
+        let token = try storage.holdMnemonicOnceVerified(mnemonic, passphrase: passphrase, for: walletId) { candidate in
             // Uncached on purpose: the marker on the wallet row describes the
             // phrase read so far, not this one.
             let resolver = MnemonicResolver(storage: candidate)
@@ -2843,6 +2852,7 @@ public class PlatformWalletManager: ObservableObject {
                 try check(walletHandle, resolver.handle).check()
             }
         }
+        heldMnemonicTokens.withLock { $0[walletId] = token }
         // The phrase was held just above, in this same main-actor turn: this
         // method is synchronous and nothing between the hold and the unlock's
         // presence check suspends or calls back into a manager, so no
@@ -2877,6 +2887,17 @@ public class PlatformWalletManager: ObservableObject {
             // Fails only for a handle Rust no longer knows, which holds no key.
             _ = nativeForgetKeyExchangeWrappingKeyCall(wallet.handle)
         }
+        return forgetHeldMnemonic(for: walletId)
+    }
+
+    private func holdWalletMnemonic(_ mnemonic: String, passphrase: String?, for walletId: Data) {
+        let token = heldMnemonicStorage.holdMnemonic(mnemonic, passphrase: passphrase ?? "", for: walletId)
+        heldMnemonicTokens.withLock { $0[walletId] = token }
+    }
+
+    @discardableResult
+    private func forgetHeldMnemonic(for walletId: Data) -> Bool {
+        heldMnemonicTokens.withLock { _ = $0.removeValue(forKey: walletId) }
         return heldMnemonicStorage.forgetHeldMnemonic(for: walletId)
     }
 
@@ -2889,9 +2910,8 @@ public class PlatformWalletManager: ObservableObject {
     /// they need `unlockWallet` again. No reference count: a wallet id is
     /// tied to its network and a host runs one manager per network.
     func forgetHeldMnemonicsOfLoadedWallets() {
-        let storage = heldMnemonicStorage
         for walletId in wallets.keys {
-            storage.forgetHeldMnemonic(for: walletId)
+            forgetHeldMnemonic(for: walletId)
         }
     }
 
@@ -3426,7 +3446,7 @@ public class PlatformWalletManager: ObservableObject {
         // manager. A removal that throws leaves the wallet loaded, and the
         // sweep still finds it. A stored mnemonic is deleted at the end, as
         // before.
-        heldMnemonicStorage.forgetHeldMnemonic(for: walletId)
+        forgetHeldMnemonic(for: walletId)
         // Drop the needs-unlock banner state immediately so a re-created wallet
         // with the same deterministic id doesn't inherit a stale banner (the
         // poller would also prune it, but not until the next tick).
