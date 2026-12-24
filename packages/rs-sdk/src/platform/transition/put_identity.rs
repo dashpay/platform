@@ -348,9 +348,9 @@ pub trait PutIdentityWithWaitResult<IS: Signer<IdentityPublicKey>>: PutIdentity<
         Self: Sized,
         AS: dpp::key_wallet::signer::Signer + Send + Sync;
 
-    /// [`PutIdentity::put_with_address_funding`] that returns the identity and the input
-    /// addresses as the proof shows them with what the wait established. The height the plain
-    /// method returns is `metadata.height`.
+    /// [`PutIdentity::put_with_address_funding`] that returns the identity, and the input
+    /// addresses and the change output's, if there is one, as the proof shows them, with what
+    /// the wait established. The height the plain method returns is `metadata.height`.
     async fn put_with_address_funding_with_wait_result<AS: Signer<PlatformAddress> + Send + Sync>(
         &self,
         sdk: &Sdk,
@@ -361,9 +361,9 @@ pub trait PutIdentityWithWaitResult<IS: Signer<IdentityPublicKey>>: PutIdentity<
         settings: Option<PutSettings>,
     ) -> Result<TypedWaitResult<(Identity, AddressInfos)>, Error>;
 
-    /// [`PutIdentity::put_with_address_funding_fetching_nonces`] that returns the identity and
-    /// the input addresses with what the wait established, as
-    /// [`Self::put_with_address_funding_with_wait_result`] does.
+    /// [`PutIdentity::put_with_address_funding_fetching_nonces`] that returns the identity,
+    /// and the input addresses and the change output's, if there is one, with what the wait
+    /// established, as [`Self::put_with_address_funding_with_wait_result`] does.
     async fn put_with_address_funding_fetching_nonces_with_wait_result<
         AS: Signer<PlatformAddress> + Send + Sync,
     >(
@@ -1771,19 +1771,30 @@ mod wait_result_tests {
     }
 
     /// The proved addresses must be exactly those the create names: a proof without the change
-    /// output's address, or with an address the create does not name, is refused.
+    /// output's address, with an address the create does not name, or with another address in
+    /// the change output's place, is refused.
     #[tokio::test]
     async fn should_refuse_a_create_whose_proof_shows_other_addresses_than_it_names() {
-        for (case, output, proved) in [
+        const OTHER_NUMBER: &str = "proof returned different number of addresses";
+        let elsewhere = (PlatformAddress::P2pqkh([0x43; 32]), change().1);
+        for (case, output, proved, refusal) in [
             (
                 "the change output is missing",
                 Some(change()),
                 proved_addresses(None),
+                OTHER_NUMBER,
             ),
             (
                 "an address the create does not name",
                 None,
                 proved_addresses(Some(change())),
+                OTHER_NUMBER,
+            ),
+            (
+                "another address in the change output's place",
+                Some(change()),
+                proved_addresses(Some(elsewhere)),
+                "proof returned different addresses",
             ),
         ] {
             let identity =
@@ -1801,9 +1812,7 @@ mod wait_result_tests {
                 .await
                 .expect_err(case);
             assert!(
-                error
-                    .to_string()
-                    .contains("proof returned different number of addresses"),
+                matches!(&error, Error::InvalidProvedResponse(message) if message.contains(refusal)),
                 "{case}: {error:?}"
             );
         }
