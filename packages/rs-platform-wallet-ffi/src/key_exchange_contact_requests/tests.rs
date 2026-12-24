@@ -12,9 +12,8 @@ use crate::contact_request::{
     contact_request_came_through_key_exchange, contact_request_destroy, CONTACT_REQUEST_STORAGE,
 };
 use crate::key_exchange_secret_store::dash_sdk_key_exchange_secret_store_destroy;
-use crate::key_exchanges::tests::{locked_store, wallet};
 use crate::runtime::runtime;
-use crate::test_fixtures::test_mnemonic_resolver;
+use crate::test_fixtures::{locked_key_exchange_store, stored_wallet, test_mnemonic_resolver};
 
 const OWNER: [u8; 32] = [0x5a; 32];
 const OTHER: [u8; 32] = [0xc7; 32];
@@ -58,6 +57,7 @@ fn should_marshal_a_report_with_its_counts() {
         entries_not_served: BTreeMap::from([(3, u64::MAX), (9, 7)]),
         contact_requests: Vec::new(),
         unpersisted_identities: vec![Identifier::from(OTHER)],
+        identities_replaced: vec![Identifier::from(OWNER); 3],
     };
 
     assert_eq!(
@@ -71,6 +71,7 @@ fn should_marshal_a_report_with_its_counts() {
             buckets_read_count: 3,
             identities_waiting_count: 2,
             unpersisted_identity_count: 1,
+            identities_replaced_count: 3,
             wrapping_key_unavailable: true,
         }
     );
@@ -79,7 +80,7 @@ fn should_marshal_a_report_with_its_counts() {
 #[test]
 fn should_refuse_a_null_pointer_or_an_unknown_wallet() {
     let resolver = test_mnemonic_resolver();
-    let store = locked_store();
+    let store = locked_key_exchange_store();
     let (mut requests, mut report) = used_outputs();
     let sync = |resolver, store, requests, report| unsafe {
         platform_wallet_sync_private_contact_requests_v2(
@@ -92,17 +93,25 @@ fn should_refuse_a_null_pointer_or_an_unknown_wallet() {
         .code
     };
 
+    // A null output cannot be written, and the other one is left as the caller set it
     for refused in [
-        sync(null_mut(), store, &mut requests, &mut report),
-        sync(resolver, null(), &mut requests, &mut report),
         sync(resolver, store, null_mut(), &mut report),
         sync(resolver, store, &mut requests, null_mut()),
     ] {
         assert_eq!(refused, PlatformWalletFFIResultCode::ErrorNullPointer);
     }
-    // Refused before the outputs are written: they are as the caller set them
     assert_eq!((requests.count, report.entries_read), (3, 9));
 
+    for (resolver, store) in [(null_mut(), store.cast_const()), (resolver, null())] {
+        (requests, report) = used_outputs();
+        assert_eq!(
+            sync(resolver, store, &mut requests, &mut report),
+            PlatformWalletFFIResultCode::ErrorNullPointer
+        );
+        assert_empty(&requests, &report);
+    }
+
+    (requests, report) = used_outputs();
     assert_eq!(
         sync(resolver, store, &mut requests, &mut report),
         PlatformWalletFFIResultCode::NotFound
@@ -119,9 +128,9 @@ fn should_refuse_a_null_pointer_or_an_unknown_wallet() {
 /// asked of the network: the report says which identities wait.
 #[test]
 fn should_say_that_an_identity_waits_for_its_exchanges() {
-    let (_manager, handle) = wallet(true);
+    let (_manager, handle) = stored_wallet(Some(OWNER));
     let resolver = test_mnemonic_resolver();
-    let store = locked_store();
+    let store = locked_key_exchange_store();
     let (mut requests, mut report) = used_outputs();
 
     let result = unsafe {
@@ -136,6 +145,7 @@ fn should_say_that_an_identity_waits_for_its_exchanges() {
 
     assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
     assert!(requests.handles.is_null());
+    assert_eq!(requests.count, 0);
     assert_eq!(
         report,
         PrivateContactRequestV2SyncReportFFI {
@@ -154,9 +164,9 @@ fn should_say_that_an_identity_waits_for_its_exchanges() {
 /// abort on iOS): it is refused before it blocks, with its outputs empty.
 #[test]
 fn should_refuse_a_call_inside_the_runtime() {
-    let (_manager, handle) = wallet(true);
+    let (_manager, handle) = stored_wallet(Some(OWNER));
     let resolver = test_mnemonic_resolver() as usize;
-    let store = locked_store() as usize;
+    let store = locked_key_exchange_store() as usize;
 
     let code = runtime().block_on(async move {
         tokio::task::spawn_blocking(move || {
@@ -209,7 +219,9 @@ fn should_tell_a_request_through_a_key_exchange_from_the_older_types() {
         assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
         assert_eq!(through, expected);
         contact_request_destroy(handle);
+        through = true;
         let gone = unsafe { contact_request_came_through_key_exchange(handle, &mut through) };
         assert_eq!(gone.code, PlatformWalletFFIResultCode::NotFound);
+        assert!(!through, "false on an error");
     }
 }

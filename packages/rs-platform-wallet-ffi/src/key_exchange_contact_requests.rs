@@ -28,8 +28,8 @@ use crate::{check_ptr, unwrap_option_or_return};
 /// `u32::MAX`.
 ///
 /// The read left nothing for a later one when `entries_not_yet`,
-/// `entries_not_served`, `identities_waiting_count` and
-/// `unpersisted_identity_count` are all 0.
+/// `entries_not_served`, `identities_waiting_count`,
+/// `unpersisted_identity_count` and `identities_replaced_count` are all 0.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PrivateContactRequestV2SyncReportFFI {
@@ -55,6 +55,9 @@ pub struct PrivateContactRequestV2SyncReportFFI {
     /// Identities with a request the persister did not store: it is not
     /// tracked, and the next read tracks it.
     pub unpersisted_identity_count: u32,
+    /// Identities removed, or removed and loaded again, while the read read
+    /// for them. Sync the key exchanges, then read again.
+    pub identities_replaced_count: u32,
     /// Whether an entry was left for later because the host's secure store
     /// was locked. Read again once it is unlocked.
     pub wrapping_key_unavailable: bool,
@@ -70,11 +73,12 @@ pub struct PrivateContactRequestV2SyncReportFFI {
 //   40..=43   buckets_read_count          u32
 //   44..=47   identities_waiting_count    u32
 //   48..=51   unpersisted_identity_count  u32
-//   52        wrapping_key_unavailable    bool
-//   53..=55   (tail padding to 8)
+//   52..=55   identities_replaced_count   u32
+//   56        wrapping_key_unavailable    bool
+//   57..=63   (tail padding to 8)
 //
-// Total size = 56, alignment = 8 (from the u64s).
-const _: [u8; 56] = [0u8; std::mem::size_of::<PrivateContactRequestV2SyncReportFFI>()];
+// Total size = 64, alignment = 8 (from the u64s).
+const _: [u8; 64] = [0u8; std::mem::size_of::<PrivateContactRequestV2SyncReportFFI>()];
 const _: [u8; 8] = [0u8; std::mem::align_of::<PrivateContactRequestV2SyncReportFFI>()];
 const _: () =
     assert!(std::mem::offset_of!(PrivateContactRequestV2SyncReportFFI, requests_opened) == 8);
@@ -101,8 +105,14 @@ const _: () = assert!(
 const _: () = assert!(
     std::mem::offset_of!(
         PrivateContactRequestV2SyncReportFFI,
-        wrapping_key_unavailable
+        identities_replaced_count
     ) == 52
+);
+const _: () = assert!(
+    std::mem::offset_of!(
+        PrivateContactRequestV2SyncReportFFI,
+        wrapping_key_unavailable
+    ) == 56
 );
 
 impl From<&PrivateContactRequestV2SyncReport> for PrivateContactRequestV2SyncReportFFI {
@@ -121,6 +131,7 @@ impl From<&PrivateContactRequestV2SyncReport> for PrivateContactRequestV2SyncRep
                 report.identities_waiting_for_exchanges.len(),
             ),
             unpersisted_identity_count: saturating_count(report.unpersisted_identities.len()),
+            identities_replaced_count: saturating_count(report.identities_replaced.len()),
             wrapping_key_unavailable: report.wrapping_key_unavailable,
         }
     }
@@ -143,7 +154,8 @@ impl From<&PrivateContactRequestV2SyncReport> for PrivateContactRequestV2SyncRep
 /// in place of an older request of theirs, to `out_requests` (release with
 /// `platform_wallet_contact_request_handle_array_free`, each handle with
 /// `contact_request_destroy`), and what the read did to `out_report`. On an
-/// error both are empty, and what the read kept before it stays tracked: read
+/// error both are empty, except that neither is written when one of the two
+/// pointers is null. What the read kept before the error stays tracked: read
 /// the identity's contact requests, not only what this returns.
 ///
 /// A resolver that does not hold the wallet's seed is refused before any
@@ -191,14 +203,14 @@ unsafe fn sync_private_contact_requests_v2_inner(
     out_requests: *mut ContactRequestHandleArray,
     out_report: *mut PrivateContactRequestV2SyncReportFFI,
 ) -> PlatformWalletFFIResult {
-    check_ptr!(core_signer_handle);
-    check_ptr!(secret_store);
     check_ptr!(out_requests);
     check_ptr!(out_report);
     unsafe {
         *out_requests = ContactRequestHandleArray::empty();
         *out_report = PrivateContactRequestV2SyncReportFFI::default();
     }
+    check_ptr!(core_signer_handle);
+    check_ptr!(secret_store);
     if let Err(result) = ensure_not_on_runtime("contact request sync") {
         return result;
     }
@@ -226,9 +238,12 @@ unsafe fn sync_private_contact_requests_v2_inner(
         Ok(report) => report,
         Err(error) => return seed_mismatch_result(error).unwrap_or_else(|error| error.into()),
     };
+    // Both made before either is written: a panic in one leaves both empty
+    let counts = PrivateContactRequestV2SyncReportFFI::from(&report);
+    let requests = ContactRequestHandleArray::from_requests(report.contact_requests);
     unsafe {
-        *out_report = PrivateContactRequestV2SyncReportFFI::from(&report);
-        *out_requests = ContactRequestHandleArray::from_requests(report.contact_requests);
+        *out_report = counts;
+        *out_requests = requests;
     }
     PlatformWalletFFIResult::ok()
 }

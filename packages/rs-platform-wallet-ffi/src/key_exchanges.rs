@@ -609,4 +609,4 @@ unsafe fn send_key_exchange_inner(
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

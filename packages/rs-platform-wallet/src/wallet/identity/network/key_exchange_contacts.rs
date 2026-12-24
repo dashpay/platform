@@ -33,7 +33,8 @@ use crate::error::PlatformWalletError;
 use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
 use crate::wallet::identity::types::dashpay::profile::validated_shielded_address;
 use crate::wallet::identity::{
-    KeyExchangeBook, PrivateContactRequestV2Contents, StoredPrivateContactRequestV2,
+    BookIncarnation, KeyExchangeBook, PrivateContactRequestV2Contents,
+    StoredPrivateContactRequestV2,
 };
 
 /// What the kept requests of the wallet's identities changed.
@@ -43,6 +44,9 @@ pub(super) struct KeyExchangeContacts {
     pub(super) requests: Vec<ContactRequest>,
     /// The identities with a request the host did not store: the next sync takes it again.
     pub(super) unpersisted_identities: Vec<Identifier>,
+    /// The identities no longer held with the book their requests came from: nothing was tracked
+    /// for them.
+    pub(super) identities_replaced: Vec<Identifier>,
 }
 
 /// A request written to one of the wallet's identities, as a contact request, and what it
@@ -51,6 +55,13 @@ struct ReceivedRequest {
     record: ContactRequest,
     account_label: Option<String>,
     shielded_address: Option<[u8; 43]>,
+}
+
+/// The newest requests one of the wallet's identities received, and the book they come from.
+pub(super) struct ReceivedByIdentity {
+    owner_id: Identifier,
+    book: BookIncarnation,
+    received: Vec<ReceivedRequest>,
 }
 
 /// `request`, which `owner_id` received as `stored`, as a contact request. It has no encrypted
@@ -123,19 +134,36 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub(super) async fn track_requests_received_through_key_exchanges(
         &self,
     ) -> Result<KeyExchangeContacts, PlatformWalletError> {
-        let mut received: Vec<(Identifier, Vec<ReceivedRequest>)> = {
+        let received = self.requests_received_through_key_exchanges().await?;
+        self.track_received(received).await
+    }
+
+    /// The newest request each counterparty wrote to each of the wallet's identities, as their
+    /// books hold them now, without the wallet's own shielded addresses.
+    async fn requests_received_through_key_exchanges(
+        &self,
+    ) -> Result<Vec<ReceivedByIdentity>, PlatformWalletError> {
+        let mut identities: Vec<ReceivedByIdentity> = {
             let info = self.core.ledger().read().await?;
             info.identity_manager
                 .wallet_managed_identities(&self.core.wallet_id)
                 .map(|managed| {
                     let owner_id = managed.id();
-                    (owner_id, newest_received(owner_id, managed.key_exchanges()))
+                    let book = managed.key_exchanges();
+                    ReceivedByIdentity {
+                        owner_id,
+                        book: book.incarnation().clone(),
+                        received: newest_received(owner_id, book),
+                    }
                 })
-                .filter(|(_, received)| !received.is_empty())
+                .filter(|identity| !identity.received.is_empty())
                 .collect()
         };
         // Before the write lock: telling the wallet's own addresses waits on its viewing keys
-        for request in received.iter_mut().flat_map(|(_, received)| received) {
+        for request in identities
+            .iter_mut()
+            .flat_map(|identity| &mut identity.received)
+        {
             if let Some(address) = request.shielded_address {
                 if self.dashpay().is_own_shielded_address(&address).await {
                     request.shielded_address = None;
@@ -143,9 +171,32 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             }
         }
 
+        Ok(identities)
+    }
+
+    /// Tracks what [`Self::requests_received_through_key_exchanges`] gave, for the identities the
+    /// wallet still holds with the book it came from: one removed and loaded again since has a new
+    /// book, which tracks a request once it has read it.
+    async fn track_received(
+        &self,
+        identities: Vec<ReceivedByIdentity>,
+    ) -> Result<KeyExchangeContacts, PlatformWalletError> {
         let mut contacts = KeyExchangeContacts::default();
         let mut info = self.core.ledger().write().await?;
-        for (owner_id, received) in received {
+        for ReceivedByIdentity {
+            owner_id,
+            book,
+            received,
+        } in identities
+        {
+            if !info.identity_manager.holds_key_exchange_book(
+                &self.core.wallet_id,
+                &owner_id,
+                &book,
+            ) {
+                contacts.identities_replaced.push(owner_id);
+                continue;
+            }
             let Some(managed) = info
                 .identity_manager
                 .wallet_identity_mut(&self.core.wallet_id, &owner_id)

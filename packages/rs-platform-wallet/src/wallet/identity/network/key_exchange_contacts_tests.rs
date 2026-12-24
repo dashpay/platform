@@ -16,7 +16,9 @@ use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
 use crate::wallet::identity::network::contact_requests::{
     ingest_received_requests, tear_down_stale_external_accounts,
 };
-use crate::wallet::identity::network::key_exchanges::tests::{APPENDED_AT, COUNTS_PROVED_AT};
+use crate::wallet::identity::network::key_exchanges::tests::{
+    reload_identity, APPENDED_AT, COUNTS_PROVED_AT,
+};
 use crate::wallet::identity::network::prepared_payment::contact_key;
 use crate::wallet::identity::network::private_contact_requests_v2::tests::{
     request, seal, Fixture, TestRequestSource, REQUESTED_AT,
@@ -381,6 +383,36 @@ async fn should_track_the_newest_request_across_two_exchanges() {
     );
     let again = fixture.read(&requests).await.expect("read");
     assert_eq!(again.contact_requests, Vec::new());
+}
+
+/// Alice is removed and loaded again after her requests were taken from her book: her new book has
+/// read none, so none is tracked for it until a sync has read them for it.
+#[tokio::test]
+async fn should_track_nothing_for_an_identity_loaded_again_meanwhile() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let requests = fixture.xaviers_requests(&[payable_request(1)]);
+    fixture.read(&requests).await.expect("read");
+    let handle = fixture.wallet.identity();
+    let received = handle
+        .requests_received_through_key_exchanges()
+        .await
+        .unwrap();
+    assert_eq!(received.len(), 1);
+
+    reload_identity(&fixture.wallet, &fixture.alice)();
+    let contacts = handle.track_received(received).await.unwrap();
+
+    assert_eq!(
+        contacts,
+        KeyExchangeContacts {
+            identities_replaced: vec![fixture.alice.id],
+            ..Default::default()
+        }
+    );
+    assert_eq!(fixture.pending().await, None);
+    fixture.sync_exchanges().await;
+    fixture.read(&requests).await.expect("read");
+    assert!(fixture.pending().await.is_some());
 }
 
 /// Alice answers a pending request: the contact it completes takes the label and the address the

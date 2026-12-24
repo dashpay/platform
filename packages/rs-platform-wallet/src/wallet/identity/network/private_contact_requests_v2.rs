@@ -134,6 +134,10 @@ pub struct PrivateContactRequestV2SyncReport {
     /// because a later page came from a node behind: the next read reads them. Entries served
     /// and left for later are in `entries_not_yet`, not here.
     pub entries_not_served: BTreeMap<u16, u64>,
+    /// The identities removed, or removed and loaded again, while the read read for them: nothing
+    /// was read for them after that. One loaded again has a new book, which waits for a key
+    /// exchange sync before the next read reads it.
+    pub identities_replaced: Vec<Identifier>,
     /// The contact requests now tracked that were not before: from a new sender, or in place of
     /// an older request of theirs.
     pub contact_requests: Vec<ContactRequest>,
@@ -237,9 +241,15 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let KeyExchangeContacts {
             requests,
             unpersisted_identities,
+            identities_replaced,
         } = tracked?;
         report.contact_requests = requests;
         report.unpersisted_identities = unpersisted_identities;
+        for replaced in identities_replaced {
+            if !report.identities_replaced.contains(&replaced) {
+                report.identities_replaced.push(replaced);
+            }
+        }
         Ok(report)
     }
 
@@ -575,6 +585,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 position = page_end;
             }
         }
+        // Also one replaced while the last page was read
+        let read_for: Vec<(Identifier, BookIncarnation)> = readers
+            .iter()
+            .map(|reader| (reader.owner_id, reader.book.clone()))
+            .collect();
+        report.identities_replaced = self.books_gone(&read_for).await?.into_iter().collect();
         Ok(report)
     }
 }

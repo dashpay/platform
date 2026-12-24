@@ -1,6 +1,6 @@
 //! Test-only fixtures shared by the crate's unit tests.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{c_void, CStr};
 use std::os::raw::c_char;
 use std::ptr::NonNull;
@@ -10,6 +10,10 @@ use std::sync::{Arc, Mutex};
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
+use dpp::identity::v0::IdentityV0;
+use dpp::identity::Identity;
+use dpp::prelude::Identifier;
+use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use platform_wallet::changeset::PersistenceCapabilities;
 use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
 use platform_wallet::wallet::platform_addresses::PlatformAddressWallet;
@@ -18,6 +22,11 @@ use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
 
 use crate::error::{PlatformWalletFFIResult, PlatformWalletFFIResultCode};
 use crate::event_handler::{EventExtensionCallbacks, EventHandlerCallbacks, FFIEventHandler};
+use crate::handle::{Handle, PLATFORM_WALLET_STORAGE};
+use crate::key_exchange_secret_store::{
+    dash_sdk_key_exchange_secret_store_create, KeyExchangeSecretStoreHandle,
+    KeyExchangeSecretStoreVTable, KEY_EXCHANGE_SECRET_STORE_LOCKED,
+};
 use crate::persistence::{FFIPersister, PersistenceCallbacks, PersistenceExtensionCallbacks};
 use crate::platform_address_p2pqkh_types::P2pqkhAddressEntryFFI;
 use crate::runtime::runtime;
@@ -252,6 +261,59 @@ pub(crate) fn test_mnemonic_resolver() -> *mut rs_sdk_ffi::MnemonicResolverHandl
             noop_resolver_destroy,
         )
     }
+}
+
+/// A key exchange secret store that answers locked to both callbacks, for calls that stop before
+/// they ask it. Free it with `dash_sdk_key_exchange_secret_store_destroy`.
+pub(crate) fn locked_key_exchange_store() -> *mut KeyExchangeSecretStoreHandle {
+    unsafe extern "C" fn read(_: *mut c_void, _: *const u8, _: *mut u8) -> u8 {
+        KEY_EXCHANGE_SECRET_STORE_LOCKED
+    }
+    unsafe extern "C" fn write(_: *mut c_void, _: *const u8, _: *const u8) -> u8 {
+        KEY_EXCHANGE_SECRET_STORE_LOCKED
+    }
+    unsafe {
+        dash_sdk_key_exchange_secret_store_create(KeyExchangeSecretStoreVTable {
+            context: std::ptr::null_mut(),
+            read_wrapping_key: Some(read),
+            write_wrapping_key: Some(write),
+            release: None,
+        })
+    }
+}
+
+/// A wallet of the test resolver's mnemonic on a mock SDK, in the handle storage, holding
+/// the identity `owner`, with no keys, when one is given. The manager keeps the wallet alive.
+pub(crate) fn stored_wallet(
+    owner: Option<[u8; 32]>,
+) -> (PlatformWalletManager<FFIPersister>, Handle) {
+    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the seed");
+    let manager = mock_manager();
+    let wallet = runtime()
+        .block_on(manager.create_wallet_from_seed_bytes(
+            key_wallet::Network::Testnet,
+            &seed,
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        ))
+        .expect("a wallet");
+    if let Some(owner) = owner {
+        let identity = Identity::V0(IdentityV0 {
+            id: Identifier::from(owner),
+            public_keys: BTreeMap::new(),
+            balance: 0,
+            revision: 0,
+        });
+        runtime().block_on(async {
+            let mut wm = wallet.wallet_manager().write().await;
+            wm.get_wallet_info_mut(&wallet.wallet_id())
+                .expect("the wallet's info")
+                .identity_manager
+                .add_identity(identity, 0, wallet.wallet_id(), wallet.persister())
+                .expect("the identity");
+        });
+    }
+    (manager, PLATFORM_WALLET_STORAGE.insert(wallet))
 }
 
 /// A mnemonic resolver that reports no mnemonic stored

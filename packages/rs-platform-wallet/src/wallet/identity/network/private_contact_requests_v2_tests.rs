@@ -787,6 +787,7 @@ async fn should_count_no_request_kept_for_a_book_loaded_again_while_it_was_read(
 
     let report = fixture.read(&requests).await.expect("read");
     assert_eq!((report.requests_opened, report.requests_rejected), (0, 0));
+    assert_eq!(report.identities_replaced, vec![fixture.alice.id]);
     let book = fixture.book().await;
     assert!(book.private_contact_requests_v2().is_empty());
     assert_eq!(fixture.next_position().await, 0);
@@ -957,8 +958,32 @@ async fn should_read_no_further_bucket_for_an_identity_removed_while_it_was_read
     };
     *requests.on_page.lock().unwrap() = Some(((first, 0), remove));
 
-    fixture.read(&requests).await.expect("read");
+    let report = fixture.read(&requests).await.expect("read");
     assert_eq!(requests.pages_read(), vec![(first, 0)]);
+    assert_eq!(report.identities_replaced, vec![fixture.alice.id]);
+}
+
+/// An identity replaced while the last of its buckets was read, after which no other is asked
+/// for, is reported too.
+#[tokio::test]
+async fn should_report_an_identity_replaced_while_its_last_bucket_was_read() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let last = *private_contact_request_v2_buckets_to_read(
+        &dashpay_contract().unwrap(),
+        identity_buckets(fixture.alice.row(), fixture.alice.column()),
+    )
+    .unwrap()
+    .last()
+    .unwrap();
+    let requests = TestRequestSource::new();
+    let untouched = fixture.read(&requests).await.expect("read");
+    assert_eq!(untouched.identities_replaced, Vec::<Identifier>::new());
+    *requests.on_page.lock().unwrap() =
+        Some(((last, 0), reload_identity(&fixture.wallet, &fixture.alice)));
+
+    let report = fixture.read(&requests).await.expect("read");
+
+    assert_eq!(report.identities_replaced, vec![fixture.alice.id]);
 }
 
 /// A read of requests holds the wallet's key exchange reads for its whole run: while one waits
