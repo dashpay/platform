@@ -47,8 +47,9 @@ pub fn identity_key_derivation(key_type: KeyType) -> Option<IdentityKeyDerivatio
 /// Whether a key of `key_type` is stored with the derivation breadcrumb of its wallet slot by
 /// its type alone, without the key's bytes being checked against the key the wallet derives
 /// there: the identity update, registration and new-identity paths, which stamp the slot on the
-/// keys a caller supplied. Only a key on DIP-9's ECDSA identity path is stamped this way, as
-/// before the wallet derived post-quantum keys.
+/// keys a caller supplied (an identity update leaves out the ones its caller names external).
+/// Only a key on DIP-9's ECDSA identity path is stamped this way, as before the wallet derived
+/// post-quantum keys.
 pub(crate) fn takes_a_derivation_breadcrumb(key_type: KeyType) -> bool {
     identity_key_derivation(key_type) == Some(IdentityKeyDerivation::Secp256k1Bip32)
 }

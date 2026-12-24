@@ -148,6 +148,7 @@ async fn land_update(
             Some(0),
             transition_revision,
             added,
+            &[],
             disabled,
         )
         .await
@@ -455,7 +456,14 @@ async fn update_until_broadcast(
     signer: &RecordingSigner,
 ) {
     let error = wallet
-        .update_identity_with_external_signer(&Identifier::default(), add, disable, signer, None)
+        .update_identity_with_external_signer(
+            &Identifier::default(),
+            add,
+            &[],
+            disable,
+            signer,
+            None,
+        )
         .await
         .unwrap_err();
     assert_matches!(&error, PlatformWalletError::InvalidIdentityData(text)
@@ -591,6 +599,7 @@ async fn should_authorize_an_update_with_a_post_quantum_master_key_that_replaced
         .update_identity_with_external_signer(
             &Identifier::default(),
             vec![],
+            &[],
             vec![1],
             &signer,
             None,
@@ -641,6 +650,7 @@ async fn should_refuse_an_update_before_signing_when_the_refresh_fails() {
             .update_identity_with_external_signer(
                 &Identifier::default(),
                 vec![],
+                &[],
                 vec![1],
                 &signer,
                 None,
@@ -710,6 +720,7 @@ async fn should_abort_an_update_before_selecting_keys_when_refresh_persistence_f
         .update_identity_with_external_signer(
             &Identifier::default(),
             vec![],
+            &[],
             vec![2],
             &signer,
             None,
@@ -815,6 +826,7 @@ async fn should_send_an_update_once_signed_with_the_next_master_key() {
         .update_identity_with_external_signer(
             &Identifier::default(),
             vec![],
+            &[],
             vec![1],
             &signer,
             None,
@@ -839,6 +851,7 @@ async fn should_end_an_update_when_a_key_it_adds_is_unavailable() {
         .update_identity_with_external_signer(
             &Identifier::default(),
             vec![key(3, SecurityLevel::HIGH)],
+            &[],
             vec![],
             &signer,
             None,
@@ -862,6 +875,7 @@ async fn should_end_an_update_key_unavailable_when_no_master_key_signs() {
         .update_identity_with_external_signer(
             &Identifier::default(),
             vec![],
+            &[],
             vec![1],
             &signer,
             None,

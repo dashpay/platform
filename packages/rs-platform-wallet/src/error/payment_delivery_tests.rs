@@ -20,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 181;
+const VARIANT_COUNT: usize = 184;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -206,6 +206,9 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::NewIdentityKeysRefused(_) => 178,
         E::DocumentTypeClosedToNewDocuments { .. } => 179,
         E::IdentityKeysUpdateRefused(_) => 180,
+        E::ShieldedTipNameNotFound { .. } => 181,
+        E::ShieldedTipNoShieldedAddress { .. } => 182,
+        E::ShieldedTipRecipientChanged => 183,
     }
 }
 
@@ -830,6 +833,9 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             },
             NotSent,
         ),
+        (E::ShieldedTipNameNotFound { username: s() }, NotSent),
+        (E::ShieldedTipNoShieldedAddress { username: s() }, NotSent),
+        (E::ShieldedTipRecipientChanged, NotSent),
         (
             E::ShieldedSpendNotExecuted {
                 operation: "top-up",

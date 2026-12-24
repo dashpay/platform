@@ -2,6 +2,8 @@
 pub mod add_enqueue_untied_withdrawal_transaction_operations;
 /// This module is dedicated for a versioned dequeue_untied_withdrawal_transactions
 pub mod dequeue_untied_withdrawal_transactions;
+/// This module is dedicated for a versioned has_queued_untied_withdrawal_transactions
+pub mod has_queued_untied_withdrawal_transactions;
 
 /// This module is dedicated to removing broadcasted withdrawal transactions after core says they were completed
 pub mod remove_broadcasted_withdrawal_transactions_after_completion;

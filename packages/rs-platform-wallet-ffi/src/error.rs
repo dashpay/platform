@@ -1031,6 +1031,32 @@ pub enum PlatformWalletFFIResultCode {
     /// `PlatformWalletError.assetLockFeeAboveCeiling`.
     ErrorAssetLockFeeAboveCeiling = 94,
 
+    /// Maps `PlatformWalletError::ShieldedTipNameNotFound`: a shielded tip
+    /// was reviewed or sent for a username that has no DPNS name. Nothing
+    /// was sent. Returned by `platform_wallet_manager_review_shielded_tip`
+    /// and both tip sends. Not [`Self::NotFound`] (98), which the
+    /// name-trading lookups return for a missing name.
+    ErrorShieldedTipNameNotFound = 95,
+
+    /// Maps `PlatformWalletError::ShieldedTipNoShieldedAddress`: the identity
+    /// the username resolves to has no DashPay profile, or its profile
+    /// publishes no shielded address or one that is not valid, as the profile
+    /// read proved. Nothing was sent. Never the code of a read that failed.
+    /// Returned by `platform_wallet_manager_review_shielded_tip` and both tip
+    /// sends.
+    ErrorShieldedTipNoShieldedAddress = 96,
+
+    /// Maps `PlatformWalletError::ShieldedTipRecipientChanged`: a tip was
+    /// sent against a reviewed recipient, and the username now resolves to
+    /// another one: another identity, another shielded address, or both.
+    /// Nothing was sent; the user reviews and confirms the payment again.
+    /// When the call names the contact's identity, a name that moved to
+    /// another identity is [`Self::ErrorShieldedTipRecipientMismatch`] (86)
+    /// instead. Returned by both tip sends, never by the review, which
+    /// reports a recipient that differs from the last confirmed one in its
+    /// result.
+    ErrorShieldedTipRecipientChanged = 97,
+
     /// The named thing does not exist.
     ///
     /// Originally (and still mostly) the code for every `Option` returned as an
@@ -2318,6 +2344,18 @@ impl PlatformWalletFFIResult {
             // to another identity than the contact it was started from.
             PlatformWalletError::ShieldedTipRecipientMismatch { .. } => {
                 PlatformWalletFFIResultCode::ErrorShieldedTipRecipientMismatch
+            }
+            // A shielded tip refused, nothing sent: the name does not exist,
+            // no valid shielded address is published for it, or it now
+            // resolves to another recipient than the one reviewed.
+            PlatformWalletError::ShieldedTipNameNotFound { .. } => {
+                PlatformWalletFFIResultCode::ErrorShieldedTipNameNotFound
+            }
+            PlatformWalletError::ShieldedTipNoShieldedAddress { .. } => {
+                PlatformWalletFFIResultCode::ErrorShieldedTipNoShieldedAddress
+            }
+            PlatformWalletError::ShieldedTipRecipientChanged => {
+                PlatformWalletFFIResultCode::ErrorShieldedTipRecipientChanged
             }
             // A bounded balance read that found the shielded store held:
             // nothing failed, and the host reads again later.
@@ -5631,6 +5669,50 @@ mod private_contact_request_error_tests {
         );
         assert_eq!(result.code as u32, 86);
         unsafe { platform_wallet_ffi_result_free(&mut result) };
+    }
+
+    /// The tip's typed refusals of a missing name, a missing shielded address
+    /// and a recipient that changed since the review keep their own codes
+    /// through the blanket conversion, classed not sent and not retryable,
+    /// with a message that says the tip was not sent.
+    #[test]
+    fn should_report_the_tips_typed_recipient_refusals_by_their_own_codes() {
+        for (error, code, raw) in [
+            (
+                PlatformWalletError::ShieldedTipNameNotFound {
+                    username: "alice".to_string(),
+                },
+                PlatformWalletFFIResultCode::ErrorShieldedTipNameNotFound,
+                95,
+            ),
+            (
+                PlatformWalletError::ShieldedTipNoShieldedAddress {
+                    username: "alice".to_string(),
+                },
+                PlatformWalletFFIResultCode::ErrorShieldedTipNoShieldedAddress,
+                96,
+            ),
+            (
+                PlatformWalletError::ShieldedTipRecipientChanged,
+                PlatformWalletFFIResultCode::ErrorShieldedTipRecipientChanged,
+                97,
+            ),
+        ] {
+            let mut result = PlatformWalletFFIResult::from(error);
+            assert_eq!(result.code, code);
+            assert_eq!(result.code as u32, raw);
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
+            assert!(!result.retryable);
+            let message = unsafe { CStr::from_ptr(result.message) }
+                .to_str()
+                .expect("a UTF-8 message")
+                .to_ascii_lowercase();
+            assert!(message.contains("this tip was not sent"), "{message}");
+            unsafe { platform_wallet_ffi_result_free(&mut result) };
+        }
     }
 
     /// The busy code of a local shielded balance read keeps its raw value:
