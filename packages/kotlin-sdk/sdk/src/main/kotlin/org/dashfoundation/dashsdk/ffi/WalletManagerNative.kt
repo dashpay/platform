@@ -126,6 +126,27 @@ internal object WalletManagerNative {
         outWalletId: ByteArray,
     )
 
+    /**
+     * [createWalletFromMnemonicWithBirthHeight] with the wallet's BIP-39
+     * [passphrase] (the "25th word"), taken as typed
+     * (`platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase`).
+     * `null` or empty creates the wallet of the phrase alone; any other value
+     * creates a different wallet with a different id. Rust does not keep the
+     * passphrase and refuses one of 1024 UTF-8 bytes or more; one with a NUL
+     * is refused before the create (`InvalidParameter`).
+     */
+    external fun createWalletFromMnemonicWithPassphrase(
+        managerHandle: Long,
+        mnemonic: String,
+        passphrase: String?,
+        network: Int,
+        createDefaultAccounts: Boolean,
+        hasBirthHeightOverride: Boolean,
+        birthHeightOverride: Int,
+        outWalletHandle: LongArray,
+        outWalletId: ByteArray,
+    )
+
     /** Rehydrate the manager from its persister (fires `onLoadWalletList`). */
     external fun loadFromPersistor(managerHandle: Long)
 

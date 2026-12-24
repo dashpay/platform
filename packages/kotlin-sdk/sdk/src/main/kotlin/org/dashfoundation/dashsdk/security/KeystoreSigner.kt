@@ -69,8 +69,8 @@ import org.dashfoundation.dashsdk.persistence.dao.PlatformAddressDao
  * NEVER persisted (the production wallet is external-signable and holds only
  * account XPUBs), so they are derived on demand from `(mnemonic,
  * derivationPath)` — the `derivationPath` + `walletId` are resolved from the
- * `PlatformAddressEntity` row via [platformAddressDao], the mnemonic from
- * [storage], and the derive-and-sign happens entirely inside Rust
+ * `PlatformAddressEntity` row via [platformAddressDao], the mnemonic and the
+ * BIP-39 passphrase from [storage], and the derive-and-sign happens entirely inside Rust
  * ([SignerNative.signWithMnemonicAndPathInto]). Direct port of
  * `KeychainSigner.signPlatformAddressOnDemand` on iOS.
  */
@@ -743,13 +743,24 @@ class KeystoreSigner private constructor(
             )
             return
         }
+        // The wallet's BIP-39 passphrase goes with the phrase: the key is
+        // derived from both. A passphrase that cannot be read throws (the
+        // dispatch reports the failure), so nothing is signed with the keys of
+        // the phrase alone.
+        val passphraseUtf8 = try {
+            storage.retrievePassphraseUtf8(row.walletId)
+        } catch (t: Throwable) {
+            mnemonicUtf8.fill(0)
+            throw t
+        }
         val signature = signWithScrubbedMnemonic(
             mnemonicUtf8,
+            passphraseUtf8,
             row.derivationPath,
             network.ffiValue,
             data,
-        ) { m, path, net, payload ->
-            SignerNative.signWithMnemonicAndPathInto(m, path, net, payload)
+        ) { m, p, path, net, payload ->
+            SignerNative.signWithMnemonicAndPathInto(m, p, path, net, payload)
         }
         if (signature != null) {
             complete(
@@ -1085,21 +1096,24 @@ internal interface KeystoreSignerNative {
 }
 
 /**
- * Runs [sign] with the caller-owned mnemonic bytes and scrubs them on every
- * exit path (success, null, or throw). The phrase is passed as a [ByteArray]
- * precisely so it can be zeroed — this helper owns that discipline, so the
- * platform-address signing path never leaves the plaintext on the JVM heap
- * past the call. [sign] must consume the bytes synchronously (it does: the JNI
- * call copies them into a Rust-owned scrubbed buffer before returning).
+ * Runs [sign] with the caller-owned mnemonic bytes and BIP-39 passphrase bytes
+ * (`null` for none) and scrubs both on every exit path (success, null, or
+ * throw). The secrets are passed as [ByteArray]s precisely so they can be
+ * zeroed — this helper owns that discipline, so the platform-address signing
+ * path never leaves the plaintext on the JVM heap past the call. [sign] must
+ * consume the bytes synchronously (it does: the JNI call copies them into
+ * Rust-owned scrubbed buffers before returning).
  */
 internal fun signWithScrubbedMnemonic(
     mnemonicUtf8: ByteArray,
+    passphraseUtf8: ByteArray?,
     derivationPath: String,
     network: Int,
     data: ByteArray,
-    sign: (ByteArray, String, Int, ByteArray) -> ByteArray?,
+    sign: (ByteArray, ByteArray?, String, Int, ByteArray) -> ByteArray?,
 ): ByteArray? = try {
-    sign(mnemonicUtf8, derivationPath, network, data)
+    sign(mnemonicUtf8, passphraseUtf8, derivationPath, network, data)
 } finally {
     mnemonicUtf8.fill(0)
+    passphraseUtf8?.fill(0)
 }

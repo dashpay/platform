@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.security
 import kotlinx.coroutines.runBlocking
 import org.dashfoundation.dashsdk.ffi.MnemonicNative
 import org.dashfoundation.dashsdk.ffi.NativeMnemonicBridge
+import org.dashfoundation.dashsdk.ffi.copyPassphraseInto
 
 /**
  * Decrypt-on-demand mnemonic resolver — port of
@@ -58,6 +59,20 @@ class MnemonicResolverAndPersister(
         // a wallet that MAY have a stored seed is OTHER, not NOT_FOUND —
         // reporting it as "no seed (watch-only)" would misdirect recovery
         // (the iOS `.other` discipline).
+        RESOLVE_OTHER
+    }
+
+    /**
+     * The passphrase callback: the wallet's BIP-39 passphrase from
+     * [WalletStorage.retrievePassphraseUtf8], 0 when it has none. A failed
+     * read, a stored passphrase that is empty (no store writes one) and any
+     * other exception are [RESOLVE_OTHER], never 0: deriving without a
+     * passphrase the wallet has would give another wallet's keys.
+     */
+    override fun resolvePassphraseInto(walletId: ByteArray, out: ByteArray): Int = try {
+        val plain = runBlocking { storage.retrievePassphraseUtf8(walletId) }
+        copyPassphraseInto(plain, out)
+    } catch (_: Exception) {
         RESOLVE_OTHER
     }
 

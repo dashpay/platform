@@ -298,7 +298,9 @@
     "platform_wallet_manager_send_key_exchange": "packages/rs-platform-wallet-ffi/src/key_exchanges.rs",
     "platform_wallet_forget_key_exchange_wrapping_key": "packages/rs-platform-wallet-ffi/src/key_exchanges.rs",
     "platform_wallet_sync_private_contact_requests_v2": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
-    "contact_request_came_through_key_exchange": "packages/rs-platform-wallet-ffi/src/contact_request.rs"
+    "contact_request_came_through_key_exchange": "packages/rs-platform-wallet-ffi/src/contact_request.rs",
+    "platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase": "packages/rs-platform-wallet-ffi/src/manager.rs",
+    "dash_sdk_mnemonic_resolver_create_with_passphrase": "packages/rs-sdk-ffi/src/mnemonic_resolver.rs"
   },
   "capabilities": [
     {
@@ -10336,6 +10338,88 @@
           "file": "packages/rs-unified-sdk-jni/src/keywallet.rs",
           "id": "should_give_the_pinned_wallet_ids_with_and_without_an_empty_passphrase",
           "command": "cargo test -p rs-unified-sdk-jni --lib keywallet",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "wallet.bip39_passphrase",
+      "title": "Create, unlock and sign for a wallet with a BIP-39 passphrase",
+      "area": "correctness",
+      "shared_apis": [
+        "platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase",
+        "dash_sdk_mnemonic_resolver_create_with_passphrase"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "not-applicable",
+          "restart": "required",
+          "reason": "PlatformWalletManager.createWallet(mnemonic:passphrase:) and unlockWallet(_:mnemonic:passphrase:), WalletStorage's passphrase item and the resolver's passphrase callback are wrapped, and MnemonicPassphraseTests pins the create call, the resolver and the Keychain item. No test loads a passphrase wallet again after a restart and derives its keys. The example app has no passphrase field."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "not-applicable",
+          "restart": "tested",
+          "reason": null
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/MnemonicPassphraseTests.swift",
+          "id": "testCreateWalletCarriesThePassphraseToTheNativeCall",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/MnemonicPassphraseTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/MnemonicPassphraseTests.swift",
+          "id": "testResolverDerivesTheKeyOfTheWalletWithItsPassphrase",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/MnemonicPassphraseTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/MnemonicPassphraseTests.swift",
+          "id": "testResolverOverTheKeychainDerivesTheKeyOfTheStoredPassphrase",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/MnemonicPassphraseTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/PassphraseWalletTest.kt",
+          "id": "shouldDeriveThePassphraseKeysAgainAfterARestart",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.wallet.PassphraseWalletTest",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/PassphraseWalletTest.kt",
+          "id": "shouldUnlockAHostHeldPassphraseWalletOnlyWithItsPassphrase",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.wallet.PassphraseWalletTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/security/MnemonicPassphraseFfiTest.kt",
+          "id": "shouldDeriveNothingWhenThePassphraseCannotBeHandedOver",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.security.MnemonicPassphraseFfiTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/security/WalletStoragePassphraseTest.kt",
+          "id": "shouldNotAnswerNoPassphraseForAWalletItHasNoMnemonicFor",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
           "covers_restart": false
         }
       ]

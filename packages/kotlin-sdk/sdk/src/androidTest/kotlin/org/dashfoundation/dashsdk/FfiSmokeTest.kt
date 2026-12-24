@@ -622,6 +622,7 @@ class FfiSmokeTest {
         val signature = try {
             SignerNative.signWithMnemonicAndPathInto(
                 mnemonicUtf8 = mnemonicUtf8,
+                passphraseUtf8 = null,
                 derivationPath = "m/9'/5'/3'/0/0",
                 network = Network.TESTNET.ffiValue,
                 data = "jni signer smoke".toByteArray(Charsets.UTF_8),
@@ -850,6 +851,9 @@ class FfiSmokeTest {
         var asked = false
         val resolver = MnemonicNative.createResolver(
             object : NativeMnemonicBridge() {
+                // A wallet without a BIP-39 passphrase.
+                override fun resolvePassphraseInto(walletId: ByteArray, out: ByteArray): Int = 0
+
                 override fun resolveMnemonicInto(walletId: ByteArray, out: ByteArray): Int {
                     asked = true
                     return RESOLVE_NOT_FOUND
@@ -884,6 +888,9 @@ class FfiSmokeTest {
         var asked = false
         val resolver = MnemonicNative.createResolver(
             object : NativeMnemonicBridge() {
+                // A wallet without a BIP-39 passphrase.
+                override fun resolvePassphraseInto(walletId: ByteArray, out: ByteArray): Int = 0
+
                 override fun resolveMnemonicInto(walletId: ByteArray, out: ByteArray): Int {
                     asked = true
                     return RESOLVE_NOT_FOUND

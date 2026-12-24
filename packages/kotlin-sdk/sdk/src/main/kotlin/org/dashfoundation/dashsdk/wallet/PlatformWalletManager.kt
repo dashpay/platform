@@ -1314,6 +1314,17 @@ class PlatformWalletManager(
      * @throws IllegalArgumentException for [MnemonicStorage.HOST_HELD] without
      *   [createDefaultAccounts]; nothing is created.
      *
+     * @param passphrase the wallet's optional BIP-39 passphrase (the "25th
+     *   word"), taken as typed. `null` and `""` create the wallet the phrase
+     *   has without one; any other value creates a different wallet with a
+     *   different id (`Mnemonic.walletId(mnemonic, passphrase, network)`).
+     *   It is kept with the phrase, where [mnemonicStorage] says: stored with
+     *   it ([WalletStorage.storeMnemonic]) or held with it in memory, and
+     *   every derivation and signature of the wallet reads both. Rust refuses
+     *   a passphrase of 1024 UTF-8 bytes or more, and one with a NUL is
+     *   refused before the create, as `DashSdkError.InvalidParameter`. Port of
+     *   Swift `createWallet(mnemonic:passphrase:...)`.
+     *
      * Holds [walletLifecycleLock] for the whole call, rollback included, so a
      * [removeWallet] on any manager of the process waits for it and then
      * sees the rows it wrote.
@@ -1324,6 +1335,7 @@ class PlatformWalletManager(
         createDefaultAccounts: Boolean = true,
         birthHeight: UInt? = null,
         mnemonicStorage: MnemonicStorage = MnemonicStorage.STORED,
+        passphrase: String? = null,
     ): ManagedPlatformWallet = walletLifecycleLock.withLock { withContext(Dispatchers.IO) {
         val hostHeld = mnemonicStorage == MnemonicStorage.HOST_HELD
         require(!hostHeld || createDefaultAccounts) {
@@ -1333,9 +1345,9 @@ class PlatformWalletManager(
         // store, or in memory for a host that stores it itself.
         suspend fun keepMnemonic(walletId: ByteArray) {
             if (hostHeld) {
-                walletStorage.holdMnemonic(walletId, mnemonic)
+                walletStorage.holdMnemonic(walletId, mnemonic, passphrase)
             } else {
-                walletStorage.storeMnemonic(walletId, mnemonic)
+                walletStorage.storeMnemonic(walletId, mnemonic, passphrase)
             }
         }
         // Fail-fast pre-check BEFORE the native create: on a locked device
@@ -1358,9 +1370,10 @@ class PlatformWalletManager(
         val outHandle = LongArray(1)
         val walletId = ByteArray(32)
         mapNativeErrors {
-            WalletManagerNative.createWalletFromMnemonicWithBirthHeight(
+            WalletManagerNative.createWalletFromMnemonicWithPassphrase(
                 managerHandle,
                 mnemonic,
+                passphrase,
                 network.ffiValue,
                 createDefaultAccounts,
                 birthHeight != null,
@@ -4963,7 +4976,11 @@ class PlatformWalletManager(
      * Calling it for a wallet with a stored mnemonic is allowed: the held
      * phrase is then the one read, from memory, until [lockWallet].
      *
-     * Port of Swift `PlatformWalletManager.unlockWallet(_:mnemonic:)`.
+     * [passphrase] is the wallet's BIP-39 passphrase (`null` or `""` for
+     * none): the phrase and the passphrase are checked and held together, so
+     * a passphrase wallet is unlocked only with both.
+     *
+     * Port of Swift `PlatformWalletManager.unlockWallet(_:mnemonic:passphrase:)`.
      *
      * @throws DashSdkError when the phrase is refused or the check cannot run.
      * @throws IllegalArgumentException when [managed] is not a wallet this
@@ -4972,7 +4989,11 @@ class PlatformWalletManager(
      *   [lockWallet], [removeWallet] or close that ran during the call dropped
      *   the phrase again before the unlock finished.
      */
-    suspend fun unlockWalletWithMnemonic(managed: ManagedPlatformWallet, mnemonic: String) {
+    suspend fun unlockWalletWithMnemonic(
+        managed: ManagedPlatformWallet,
+        mnemonic: String,
+        passphrase: String? = null,
+    ) {
         walletLifecycleLock.withLock {
             // One gated operation around the check AND the hold: the wallet
             // handle belongs to the caller's scope (as for the verify in
@@ -4983,7 +5004,7 @@ class PlatformWalletManager(
                 require(_wallets.value[managed.walletIdHex] === managed) {
                     "the wallet is not loaded in this manager"
                 }
-                holdMnemonicOnceVerified(walletStorage, managed.walletId, mnemonic) { candidate ->
+                holdMnemonicOnceVerified(walletStorage, managed.walletId, mnemonic, passphrase) { candidate ->
                     val resolver = MnemonicNative.createResolver(candidate)
                     try {
                         mapNativeErrors {
