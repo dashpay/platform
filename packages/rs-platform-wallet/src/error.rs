@@ -186,7 +186,7 @@ pub enum PlatformWalletError {
 
     /// An asset lock was built, and its outpoint handed to the caller's build
     /// observer if it passed one, but its row could not be made durable before
-    /// the broadcast. The row's removal then was, and its inputs were released:
+    /// the broadcast. No row of it is left, and its inputs were released:
     /// nothing was sent, nothing can send it, and a new call is safe. Unlike [`Self::Persistence`], which
     /// leaves the outcome of a write open, this one is settled.
     ///
@@ -194,7 +194,7 @@ pub enum PlatformWalletError {
     /// cannot pay twice either way, but only a transient failure lets the
     /// same call get past it; a permanent refusal (a key conflict, a backend
     /// that cannot store the row) meets the same refusal again.
-    #[error("asset lock {out_point} was not sent and its row was removed: {reason}")]
+    #[error("asset lock {out_point} was not sent and no row of it is left: {reason}")]
     AssetLockAbandonedBeforeSend {
         out_point: dashcore::OutPoint,
         reason: String,

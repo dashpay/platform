@@ -261,6 +261,12 @@ pub fn bump_domain(
 }
 
 /// Bump every domain touched by `cs`, inside the caller's flush tx.
+///
+/// Also when `cs` changes no row of the domain: the bump is then all the
+/// transaction writes, and that write is what replaces the log frame of an
+/// earlier commit that failed unsettled
+/// ([`WalletStorageError::CommitUnsettled`]). Without it, the removal of a
+/// row such a commit may have left would not reach the disk.
 pub fn bump_touched_domains(
     tx: &Transaction<'_>,
     wallet_id: &WalletId,

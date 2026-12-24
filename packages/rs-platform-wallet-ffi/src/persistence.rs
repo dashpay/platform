@@ -1306,7 +1306,8 @@ pub struct PersistenceExtensionCallbacks {
 
 /// Return value by which a persistence callback reports a **retryable**
 /// failure after which nothing was applied (the host's own `SQLITE_BUSY` /
-/// `SQLITE_FULL` / `SQLITE_IOERR` class).
+/// `SQLITE_FULL` class). An I/O error while committing is not one: a restart
+/// may still find what was being saved.
 ///
 /// The host holds the storage handle and is the only party that can see the
 /// native status code, so this is the only channel through which a retry

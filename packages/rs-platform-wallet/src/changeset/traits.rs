@@ -42,7 +42,7 @@ pub struct ListedCoreTxid {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PersistenceErrorKind {
     /// The backend reports a retryable condition (e.g. `SQLITE_BUSY`,
-    /// `SQLITE_FULL`, `SQLITE_IOERR`, `SQLITE_NOMEM`).
+    /// `SQLITE_FULL`; `SQLITE_IOERR` or `SQLITE_NOMEM` before the commit).
     ///
     /// Nothing of the refused operation was applied and nothing of it was kept, so issuing the same
     /// one again is safe. A backend that may have applied part of it reports another kind.
@@ -223,7 +223,8 @@ pub trait PlatformWalletPersistence: Send + Sync {
     ///
     /// `Ok` means the recipient is committed. Any `Err` means it was not
     /// applied and nothing of it is kept to be applied later, so the caller
-    /// may assign any identity afterwards.
+    /// may assign any identity afterwards. The one exception is that of
+    /// [`Self::store`], a commit that could not be settled.
     ///
     /// Required of a backend that attests
     /// [`PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS`]; the default
@@ -327,7 +328,8 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// be issued again, after any other kind it would be refused again. A backend that cannot take
     /// a partly applied changeset back does not attest
     /// [`PersistenceCapabilities::ATOMIC_CHANGESETS`] and never reports such a failure as
-    /// transient.
+    /// transient. Neither is a commit the storage engine could not settle, such as a failed disk
+    /// sync: a restart may find that changeset.
     ///
     /// Changesets of one wallet are durable in the order they are stored.
     ///
@@ -370,7 +372,8 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// - `Err`: no part of the reset was applied and none of it is kept for
     ///   later, so the wallet keeps what it holds in memory and the caller
     ///   may ask again. A transient kind means the same call can succeed
-    ///   later.
+    ///   later. The one exception is that of [`Self::store`], a commit
+    ///   that could not be settled.
     ///
     /// # Default
     ///

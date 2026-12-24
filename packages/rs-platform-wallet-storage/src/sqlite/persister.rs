@@ -886,7 +886,7 @@ impl SqlitePersister {
             // The trigger on the wallet's row removes its pending
             // operations; a wallet with no row has them removed here.
             outbox::purge_wallet_rows(&tx, wallet_id)?;
-            tx.commit()?;
+            tx.commit().map_err(WalletStorageError::from_commit)?;
             Ok(DeleteWalletReport {
                 wallet_id,
                 backup_path,
@@ -1021,7 +1021,7 @@ impl PlatformWalletPersistence for SqlitePersister {
         schema::tracked_masternodes::replace_all(&tx, network, records)
             .map_err(PersistenceError::from)?;
         tx.commit()
-            .map_err(|e| PersistenceError::from(WalletStorageError::from(e)))
+            .map_err(|e| PersistenceError::from(WalletStorageError::from_commit(e)))
     }
 
     fn load_tracked_masternodes(
@@ -1040,7 +1040,8 @@ impl PlatformWalletPersistence for SqlitePersister {
     ///
     /// # Errors
     ///
-    /// Nothing of the changeset is on disk after any error. Refused with
+    /// Nothing of the changeset is on disk after any error but
+    /// [`WalletStorageError::CommitUnsettled`]. Refused with
     /// [`WalletStorageError::IdentityIndexConflict`] or
     /// [`WalletStorageError::WalletlessIdentityIndex`] when it would put two
     /// identities in one wallet's derivation slot, and under
@@ -1827,7 +1828,7 @@ fn reset_platform_address_state_in_one_tx(
 ) -> Result<(), WalletStorageError> {
     let tx = conn.transaction()?;
     schema::platform_addrs::reset(&tx, wallet_id)?;
-    tx.commit()?;
+    tx.commit().map_err(WalletStorageError::from_commit)?;
     Ok(())
 }
 
@@ -1838,7 +1839,7 @@ fn write_changeset_in_one_tx(
 ) -> Result<(), WalletStorageError> {
     let tx = conn.transaction()?;
     apply_changeset_to_tx(&tx, wallet_id, cs)?;
-    tx.commit()?;
+    tx.commit().map_err(WalletStorageError::from_commit)?;
     Ok(())
 }
 

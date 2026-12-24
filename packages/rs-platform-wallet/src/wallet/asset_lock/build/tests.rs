@@ -7289,6 +7289,62 @@ async fn should_refuse_a_recipient_lock_whose_funding_pool_was_not_stored() {
     }
 }
 
+/// A store that is busy keeps nothing of the row, so the inputs of the
+/// unsent lock are free again at once, also while the store would refuse a
+/// removal: the next call funds the lock from the wallet's only coins.
+#[tokio::test]
+async fn should_free_the_inputs_of_a_recipient_lock_a_busy_store_refused() {
+    for (funding_type, recipient, kind) in recorded_recipient_fundings(0x4a) {
+        let broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let persistence = Arc::new(CapturingPersistence {
+            fail_lock_store: std::sync::atomic::AtomicBool::new(true),
+            lock_store_failure_is_transient: std::sync::atomic::AtomicBool::new(true),
+            fail_remove_store: true,
+            ..recipient_recording_persistence()
+        });
+        let (manager, signer) = funded_asset_lock_manager_with_persistence(
+            Arc::clone(&broadcaster),
+            Arc::clone(&persistence),
+        )
+        .await;
+        let fund = || {
+            manager.broadcast_funded_asset_lock_tracked(
+                super::AssetLockBuildAmount::Exact(1_000_000),
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                funding_type,
+                0,
+                Some(recipient.clone()),
+                &signer,
+                None,
+                None,
+                |_| {},
+            )
+        };
+
+        let refused = fund().await.map(|_| ()).unwrap_err();
+        assert!(
+            matches!(
+                &refused,
+                PlatformWalletError::AssetLockAbandonedBeforeSend {
+                    retryable: true,
+                    ..
+                }
+            ),
+            "{kind}: {refused:?}"
+        );
+        assert_eq!(broadcaster.calls(), 0, "{kind}");
+        assert!(manager.list_tracked_locks().await.is_empty(), "{kind}");
+
+        persistence.fail_lock_store.store(false, Ordering::SeqCst);
+        fund()
+            .await
+            .map(|_| ())
+            .unwrap_or_else(|error| panic!("{kind}: {error:?}"));
+        assert_eq!(broadcaster.calls(), 1, "{kind}");
+    }
+}
+
 /// The pool stored with a recipient lock's row is the one a resume signs
 /// with: the funding account of the lock's type, with the credit-output
 /// address the build used marked used. Any other pool in the same write

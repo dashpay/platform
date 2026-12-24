@@ -359,6 +359,15 @@ fn samples() -> Vec<WalletStorageError> {
         WalletStorageError::DatabasePathIsSymlink {
             path: PathBuf::from("/tmp/wallet.db"),
         },
+        WalletStorageError::CommitUnsettled {
+            source: SqlErr::SqliteFailure(
+                rusqlite::ffi::Error {
+                    code: ErrorCode::SystemIoFailure,
+                    extended_code: rusqlite::ffi::SQLITE_IOERR_FSYNC,
+                },
+                None,
+            ),
+        },
     ]
 }
 
@@ -507,6 +516,7 @@ fn tc_p2_005_is_transient_table() {
                 (false, "empty_pool_address_script")
             }
             WalletStorageError::DatabasePathIsSymlink { .. } => (false, "database_path_is_symlink"),
+            WalletStorageError::CommitUnsettled { .. } => (false, "sqlite_commit_unsettled"),
         }
     }
 

@@ -658,7 +658,7 @@ pub fn assign_identity_recipient(
             Some(None) => IdentityRecipientAssignment::Consumed,
         }
     };
-    tx.commit()?;
+    tx.commit().map_err(WalletStorageError::from_commit)?;
     Ok(outcome)
 }
 

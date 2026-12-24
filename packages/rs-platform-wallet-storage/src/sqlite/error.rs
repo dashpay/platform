@@ -693,6 +693,15 @@ pub enum WalletStorageError {
     /// database file itself.
     #[error("database path is a symlink: {}", path.display())]
     DatabasePathIsSymlink { path: PathBuf },
+
+    /// The engine failed while it committed a transaction, after it may have
+    /// written the commit to the write-ahead log. This session does not see
+    /// the transaction; a restart may ([`Self::from_commit`]).
+    #[error("the commit failed, and a restart may still find the transaction: {source}")]
+    CommitUnsettled {
+        #[source]
+        source: rusqlite::Error,
+    },
 }
 
 impl From<WalletStorageError> for PersistenceError {
@@ -713,6 +722,20 @@ impl WalletStorageError {
     /// bytes).
     pub(crate) fn blob_decode(reason: &'static str) -> Self {
         Self::BlobDecode { reason }
+    }
+
+    /// The error of a failed `COMMIT`. An I/O or memory failure there can come
+    /// after the commit frame was written (a sync that fails, a log index that
+    /// cannot grow), so it says nothing about what a restart finds. A busy or
+    /// full database fails before that frame.
+    pub(crate) fn from_commit(source: rusqlite::Error) -> Self {
+        use rusqlite::ErrorCode;
+        match source.sqlite_error_code() {
+            Some(ErrorCode::SystemIoFailure | ErrorCode::OutOfMemory) => {
+                Self::CommitUnsettled { source }
+            }
+            _ => Self::Sqlite(source),
+        }
     }
 
     /// `true` when the failure is safe to retry — the caller should
@@ -804,7 +827,8 @@ impl WalletStorageError {
             | Self::UnownedIdentityHasRegistrationIndex { .. }
             | Self::EmptyUtxoScript { .. }
             | Self::EmptyPoolAddressScript { .. }
-            | Self::DatabasePathIsSymlink { .. } => false,
+            | Self::DatabasePathIsSymlink { .. }
+            | Self::CommitUnsettled { .. } => false,
         }
     }
 
@@ -915,7 +939,8 @@ impl WalletStorageError {
             | Self::UnownedIdentityHasRegistrationIndex { .. }
             | Self::EmptyUtxoScript { .. }
             | Self::EmptyPoolAddressScript { .. }
-            | Self::DatabasePathIsSymlink { .. } => PersistenceErrorKind::Fatal,
+            | Self::DatabasePathIsSymlink { .. }
+            | Self::CommitUnsettled { .. } => PersistenceErrorKind::Fatal,
         }
     }
 
@@ -934,6 +959,7 @@ impl WalletStorageError {
                 _ => "sqlite_other",
             },
             Self::Sqlite(_) => "sqlite_other",
+            Self::CommitUnsettled { .. } => "sqlite_commit_unsettled",
             Self::Io(_) => "io",
             Self::Migration(_) => "migration",
             Self::IntegrityCheckFailed { .. } => "integrity_check_failed",
@@ -1044,6 +1070,38 @@ impl From<dashcore::address::Error> for WalletStorageError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a commit that failed before its frame was written may be called
+    /// transient: callers take that for proof that nothing is stored.
+    #[test]
+    fn should_not_call_a_commit_transient_that_a_restart_may_find() {
+        use rusqlite::ErrorCode;
+
+        for (code, extended_code, settled) in [
+            (ErrorCode::DatabaseBusy, rusqlite::ffi::SQLITE_BUSY, true),
+            (ErrorCode::DiskFull, rusqlite::ffi::SQLITE_FULL, true),
+            (
+                ErrorCode::SystemIoFailure,
+                rusqlite::ffi::SQLITE_IOERR_FSYNC,
+                false,
+            ),
+            (ErrorCode::OutOfMemory, rusqlite::ffi::SQLITE_NOMEM, false),
+        ] {
+            let error = WalletStorageError::from_commit(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error {
+                    code,
+                    extended_code,
+                },
+                None,
+            ));
+            let kind = if settled {
+                PersistenceErrorKind::Transient
+            } else {
+                PersistenceErrorKind::Fatal
+            };
+            assert_eq!(error.persistence_kind(), kind, "{code:?}");
+        }
+    }
 
     /// Invariant: `MissingAccount` must hex-encode `wallet_id` like every
     /// other wallet-id-bearing variant, not `Debug`-print it as thirty-two

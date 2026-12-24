@@ -100,8 +100,8 @@ struct ReleasedFundingAddress {
 ///   registration, an identity top-up, an external Platform-address funding, or
 ///   a shielded funding on a backend that records shielded recipients) the
 ///   callback likewise runs before the row is stored and before the lock is
-///   tracked. If that store fails, the row's removal is stored behind it: once
-///   that removal is durable the inputs are released and the call fails with
+///   tracked. If that store fails for good, the row's removal is stored behind
+///   it: once no row can be left the inputs are released and the call fails with
 ///   [`PlatformWalletError::AssetLockAbandonedBeforeSend`], and nothing was
 ///   sent; otherwise the row may come back after a restart, the inputs stay
 ///   reserved, and the call fails with
@@ -1775,7 +1775,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             if let Err(error) = durable {
                 // Only a transient failure lets a new call get past it.
                 let transient = error.is_transient();
-                // The row may survive the failure: a host without atomic
+                // It also kept nothing of the row
+                // ([`PersistenceErrorKind::Transient`]), so there is none to
+                // remove, and the store may still be busy for a removal. After
+                // any other failure the row may survive: a host without atomic
                 // changesets can write the row and fail on its recipient
                 // sidecar, and a restart would then surface a resumable row.
                 // So its removal is stored before the inputs are released. If
@@ -1787,10 +1790,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 // removal after a rejected broadcast. Once the removal is
                 // durable nothing can send the lock, so its funding index is
                 // handed back, before the build→persist gate is dropped.
-                let removal = self.store_lock_removal(AssetLockChangeSet {
-                    removed: [out_point].into(),
-                    ..Default::default()
-                });
+                let removal = if transient {
+                    Ok(())
+                } else {
+                    self.store_lock_removal(AssetLockChangeSet {
+                        removed: [out_point].into(),
+                        ..Default::default()
+                    })
+                };
                 // The row may have been written before its removal, and the wallet removed and
                 // loaded again meanwhile: the replacement may then track the lock and resume it, so
                 // nothing here may report the build abandoned. A load re-reads the store after the

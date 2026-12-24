@@ -1011,7 +1011,7 @@ pub enum PlatformWalletFFIResultCode {
     ErrorWithdrawalAmountOutOfRange = 92,
     /// Maps `PlatformWalletError::AssetLockAbandonedBeforeSend`: an asset lock
     /// was built, but its row could not be made durable before the broadcast,
-    /// so the row was removed and its inputs released. Nothing was sent and
+    /// so no row of it is left and its inputs are released. Nothing was sent and
     /// nothing can send it (`NotSent`): a new call builds another lock and
     /// cannot pay twice. The result's `retryable` says whether the store's
     /// failure was transient, so the same call may get past it; a permanent
