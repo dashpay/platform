@@ -215,8 +215,8 @@ async fn should_skip_stored_identities_and_unconsumed_registration_locks() {
 }
 
 /// Slots given back while other provisionings still hold theirs are taken again, lowest first,
-/// so overlapping abandoned attempts leave no run of empty slots below the identity that is
-/// finally registered.
+/// so after overlapping abandoned attempts the next provisioning lands on the lowest given-back
+/// slot instead of past them all.
 #[tokio::test]
 async fn should_take_given_back_slots_again_when_attempts_overlap() {
     let (_manager, wallet) = wallet_on_network_version(latest()).await;

@@ -1387,9 +1387,10 @@ unsafe fn platform_wallet_provision_new_identity_with_private_keys_unguarded(
 /// the wallet behind `wallet_handle`, for a host that will register nothing there: the user
 /// cancelled, or a check of the host's own refused the attempt before any registration was asked
 /// for (`IdentityWallet::release_provisioned_identity_slot`). The next provisioning may then take
-/// the slot again, so abandoned attempts leave no gap past the gap limit a seed's identities are
-/// searched with. Keys stored for the slot may stay where they are: the same keys are derived
-/// there again.
+/// the slot again, and its identity fills the gap the abandoned attempt left; the release alone
+/// fills nothing, so six or more overlapping attempts of which only the last registers still leave
+/// a run a restore from the seed stops at until the next identity is created. Keys stored for the
+/// slot may stay where they are: the same keys are derived there again.
 ///
 /// Only the wallet's in-memory hold ends: a stored identity or a tracked registration lock at the
 /// slot keeps it, and Platform is asked again before the slot is provisioned. Do not call it while

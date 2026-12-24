@@ -7,8 +7,11 @@
 //! registration asset lock it tracks and has not consumed (a funded registration that did not
 //! finish, which only that slot can resume), and not a slot a provisioning of this process still
 //! holds. It is picked and held under one lock, so two flows provisioning at the same moment never
-//! get the same slot, and a slot given back is taken again by the next provisioning, so abandoned
-//! attempts leave no gap a restore from the seed would stop at. Before its keys are derived the
+//! get the same slot, and a slot given back is taken again by the next provisioning, whose
+//! identity then fills the gap the abandoned attempt left. Giving a slot back fills nothing by
+//! itself: when six or more attempts overlap and only the last registers, a restore from the seed
+//! made before the next identity is created stops at the empty slots below it (the search gives
+//! up after five in a row). Before its keys are derived the
 //! slot is looked up on Platform the way identity discovery looks an index up: a slot an identity
 //! is registered at (an identity the wallet no longer stores, one another device of the seed
 //! registered, or one an earlier run sent without learning the outcome) stays held and the next is
@@ -323,8 +326,8 @@ impl IdentityWallet {
     /// Gives up the hold [`Self::provision_new_identity_keys`] keeps on `identity_index`, for a
     /// host that provisioned a new identity there and will register nothing at it: the user
     /// cancelled, or a check of the host's own refused the attempt before any registration was
-    /// asked for. The next provisioning may then take the slot again, so abandoned attempts leave
-    /// no gap a restore from the seed would stop at.
+    /// asked for. The next provisioning may then take the slot again, and its identity fills the
+    /// gap; the release alone fills nothing (see the module documentation).
     ///
     /// Only the in-memory hold ends: a stored identity or a tracked registration lock at the
     /// slot keeps it by itself, and Platform is asked again before the slot is provisioned. The

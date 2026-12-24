@@ -431,9 +431,12 @@ impl IdentityWallet {
         settings: Option<PutSettings>,
     ) -> WalletResult<(Identity, dash_sdk::query_types::AddressInfos, u64)> {
         if inputs.is_empty() {
+            // Refused before anything is fetched or sent, so a provisioning's hold on the slot
+            // ends too.
             return Err(PlatformWalletError::InvalidIdentityData(
                 "At least one input address is required".to_string(),
-            ));
+            )
+            .before_dispatch());
         }
 
         let network_version =
