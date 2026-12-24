@@ -3,7 +3,7 @@
 use crate::broadcaster::TransactionBroadcaster;
 use crate::WalletResult;
 use dashcore::OutPoint;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::changeset::changeset::AssetLockChangeSet;
@@ -50,15 +50,6 @@ impl Drop for ResumeDispatchClaim<'_> {
             }
         }
     }
-}
-
-/// What Platform used a lock for, as [`AssetLockManager::consume_asset_lock_as`] records it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AssetLockUse {
-    /// The operation the lock was built for.
-    Funded,
-    /// The refund of an external Platform-address funding: its recorded recipients got nothing.
-    Refunded,
 }
 
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
@@ -315,16 +306,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
     ) -> WalletResult<AssetLockChangeSet> {
-        self.consume_asset_lock_as(out_point, AssetLockUse::Funded)
-            .await
-    }
-
-    /// [`Self::consume_asset_lock`], recording what Platform used the lock for.
-    pub(crate) async fn consume_asset_lock_as(
-        &self,
-        out_point: &OutPoint,
-        used_for: AssetLockUse,
-    ) -> WalletResult<AssetLockChangeSet> {
         let cs = {
             let mut info = self.core.write_info().await?;
             let mut cs = AssetLockChangeSet::default();
@@ -335,10 +316,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     ));
                 }
                 Some(entry) if !entry.status.is_consumed() => {
-                    entry.status = match used_for {
-                        AssetLockUse::Funded => AssetLockStatus::Consumed,
-                        AssetLockUse::Refunded => AssetLockStatus::Refunded,
-                    };
+                    entry.status = AssetLockStatus::Consumed;
                     entry.proof = None; // one-shot — never relevant after consumption
                     cs.asset_locks.insert(*out_point, (&*entry).into());
                     self.operations
@@ -364,6 +342,64 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         };
         self.queue_asset_lock_changeset(cs.clone());
         Ok(cs)
+    }
+
+    /// End the lock at `out_point` as [`AssetLockStatus::Refunded`] and make that durable. Called
+    /// once a verified receipt shows that its refund executed, or again for a refund whose record
+    /// did not reach the store ([`Self::refund_awaits_storage`]).
+    ///
+    /// Nothing can show this again later: Platform then only says that the lock is used, not for
+    /// what. So the live row is final at once, which also keeps the lock from another dispatch,
+    /// and a failed store is an error the caller sees. The refund is remembered until a call
+    /// stores it.
+    pub(crate) async fn record_asset_lock_refund(&self, out_point: &OutPoint) -> WalletResult<()> {
+        let mut changes = AssetLockChangeSet::default();
+        {
+            let mut info = self.core.write_info().await?;
+            let entry = info
+                .tracked_asset_locks
+                .get_mut(out_point)
+                .ok_or(PlatformWalletError::AssetLockNotTracked(*out_point))?;
+            if !entry.status.is_consumed() {
+                entry.status = AssetLockStatus::Refunded;
+                entry.proof = None;
+            } else if entry.status != AssetLockStatus::Refunded {
+                return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
+            }
+            changes.asset_locks.insert(*out_point, (&*entry).into());
+        }
+        self.release_resume_dispatch_claims(out_point);
+        let stored = self.persister.store_durably(PlatformWalletChangeSet {
+            asset_locks: Some(changes),
+            ..Default::default()
+        });
+        let mut awaiting = self.refunds_awaiting_storage();
+        match stored {
+            Ok(()) => {
+                awaiting.remove(out_point);
+                Ok(())
+            }
+            Err(error) => {
+                awaiting.insert(*out_point);
+                Err(PlatformWalletError::Persistence(format!(
+                    "Platform refunded asset lock {out_point} to this wallet, but the record of \
+                     it could not be stored; ask for the refund again to store it, which sends \
+                     nothing: {error}"
+                )))
+            }
+        }
+    }
+
+    /// Whether a refund of the lock at `out_point` executed and its record is not stored yet.
+    pub(crate) fn refund_awaits_storage(&self, out_point: &OutPoint) -> bool {
+        self.refunds_awaiting_storage().contains(out_point)
+    }
+
+    fn refunds_awaiting_storage(&self) -> std::sync::MutexGuard<'_, BTreeSet<OutPoint>> {
+        self.operations
+            .refunds_awaiting_storage
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     pub(crate) async fn mark_asset_lock_consumption_unknown(

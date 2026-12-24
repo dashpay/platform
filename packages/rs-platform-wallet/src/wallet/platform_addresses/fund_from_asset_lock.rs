@@ -5,7 +5,6 @@ use crate::wallet::asset_lock::orchestration::{
     credits_a_deprecated_address, out_point_from_proof, verified_network_version, AssetLockFunding,
     ExistingLockAuthority, FundingResolution, ResolvedFunding,
 };
-use crate::wallet::asset_lock::sync::tracking::AssetLockUse;
 use crate::wallet::asset_lock::AssetLockBuiltObserver;
 use crate::wallet::platform_addresses::DEFAULT_P2PQKH_KEY_TYPE;
 use crate::wallet::{PlatformAddressWallet, PlatformWallet};
@@ -300,6 +299,10 @@ impl PlatformAddressWallet {
     /// sent ([`dash_sdk::Error::ExecutionNotProved`]) and the lock stays as it was: a retry
     /// either refunds it or learns that Platform already used it.
     ///
+    /// A refund that executed and could not be stored fails with
+    /// [`PlatformWalletError::Persistence`], also as maybe sent. The lock is final in memory;
+    /// calling again in this session stores the record and submits nothing.
+    ///
     /// A lock whose Core transaction was never sent (`Built`) is sent by the refund, as by a
     /// resume: an earlier attempt may have sent it without the wallet learning so.
     ///
@@ -331,6 +334,13 @@ impl PlatformAddressWallet {
         S: Signer<PlatformAddress> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
+        if self.asset_locks.refund_awaits_storage(&out_point) {
+            self.asset_locks
+                .record_asset_lock_refund(&out_point)
+                .await
+                .map_err(PlatformWalletError::after_dispatch)?;
+            return Ok(PlatformAddressChangeSet::default());
+        }
         let (recorded, payable) = self.recorded_recipients_and_payable(out_point).await?;
         if payable || recorded != *confirmed_recipients {
             let error = PlatformWalletError::AssetLockPlatformAddressRecipientMismatch {
@@ -760,23 +770,27 @@ impl PlatformAddressWallet {
             )
             .await;
 
-        let use_of_lock =
-            match ownership {
-                RecipientOwnership::AllOwned | RecipientOwnership::ExternalExplicitOutputs => {
-                    AssetLockUse::Funded
-                }
-                RecipientOwnership::RefundOf(_) if waited.is_execution_proved() => {
-                    AssetLockUse::Refunded
-                }
-                RecipientOwnership::RefundOf(_) => return Err(PlatformWalletError::Sdk(
-                    dash_sdk::Error::ExecutionNotProved(
+        if matches!(ownership, RecipientOwnership::RefundOf(_)) {
+            if !waited.is_execution_proved() {
+                return Err(
+                    PlatformWalletError::Sdk(dash_sdk::Error::ExecutionNotProved(
                         "the balance of the refund address is proved, and nothing shows that the \
-                         refund itself executed; the asset lock is kept"
+                     refund itself executed; the asset lock is kept"
                             .to_string(),
-                    ),
-                )
-                .after_dispatch()),
-            };
+                    ))
+                    .after_dispatch(),
+                );
+            }
+            // Recorded also when the balance was not stored. A sync reads the balance again;
+            // nothing shows a second time what the lock was used for.
+            if let Some(out_point) = tracked_out_point {
+                self.asset_locks
+                    .record_asset_lock_refund(&out_point)
+                    .await
+                    .map_err(PlatformWalletError::after_dispatch)?;
+            }
+            return Ok(cs);
+        }
 
         if let Some(out_point) = tracked_out_point {
             if !persisted {
@@ -790,11 +804,7 @@ impl PlatformAddressWallet {
             }
             // Platform accepted the top-up. A local write failure must not suggest the caller
             // can safely send another payment.
-            if let Err(e) = self
-                .asset_locks
-                .consume_asset_lock_as(&out_point, use_of_lock)
-                .await
-            {
+            if let Err(e) = self.asset_locks.consume_asset_lock(&out_point).await {
                 match &e {
                     PlatformWalletError::WalletNotFound(_) => {
                         tracing::warn!(

@@ -841,7 +841,9 @@ pub unsafe extern "C" fn platform_address_wallet_external_funding_is_unpayable(
 /// The refunded lock keeps its recorded recipients and gets status 7
 /// (`Refunded`), which a paid one never has. A submission nothing shows
 /// executed fails with `payment_delivery` `MaybeSent` and leaves the lock as
-/// it was: call again, which either refunds it or reports it as used.
+/// it was: call again, which either refunds it or reports it as used. A refund
+/// that executed and that the host could not store fails the same way with
+/// `ErrorUnknown` (99): calling again stores its record and submits nothing.
 ///
 /// `out_changeset` lists only P2PKH addresses, so it is empty after a
 /// success: read the new balance with

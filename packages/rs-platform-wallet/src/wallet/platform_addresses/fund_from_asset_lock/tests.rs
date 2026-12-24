@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     broadcast_outcome::test_sdks::cold_sdk_refusing_connections,
-    changeset::SHIELDED_RECIPIENT_SIZE,
+    changeset::{PersistenceErrorKind, SHIELDED_RECIPIENT_SIZE},
     test_support::{
         cold_mock_sdk_on_network_at, fund_test_platform_wallet, pinned_mock_sdk_on_network_at,
         platform_address_wallet_in, prelude::*, test_platform_wallet_manager,
@@ -1824,6 +1824,7 @@ fn should_refuse_a_funding_transition_generation_the_preflight_cannot_build() {
 struct RecordedLockFixture {
     _manager: Arc<PlatformWalletManager<RecordingPersister>>,
     wallet: Arc<PlatformWallet>,
+    persister: Arc<RecordingPersister>,
     recipients: BTreeMap<PlatformAddress, Option<Credits>>,
     out_point: OutPoint,
 }
@@ -1846,6 +1847,7 @@ async fn recorded_lock_fixture_over(
     let ExternalFunding {
         _manager,
         wallet,
+        persister,
         recipients,
         ..
     } = external_funding_over(persister).await;
@@ -1882,6 +1884,7 @@ async fn recorded_lock_fixture_over(
     RecordedLockFixture {
         _manager,
         wallet,
+        persister,
         recipients,
         out_point,
     }
@@ -2584,6 +2587,104 @@ async fn should_give_up_a_refunded_lock_only_when_the_refund_is_proved_to_have_e
             fixture.assert_untouched().await;
         }
     }
+}
+
+impl RecordedLockFixture {
+    /// Settles a refund to the wallet's own address that a verified receipt shows executed.
+    async fn settle_proved_refund(&self) -> WalletResult<PlatformAddressChangeSet> {
+        let platform = self.wallet.platform();
+        let own = platform
+            .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+            .await
+            .unwrap();
+        platform
+            .settle_address_funding(
+                RecipientOwnership::RefundOf(&self.recorded()),
+                Some(self.out_point),
+                &BTreeMap::from([(own, None)]),
+                waited_for(own, Some(0)),
+            )
+            .await
+    }
+
+    async fn status(&self) -> AssetLockStatus {
+        let wm = self.wallet.wallet_manager().read().await;
+        wm.info(&self.wallet.wallet_id()).tracked_asset_locks[&self.out_point]
+            .status
+            .clone()
+    }
+
+    /// The last status of the lock's row the store committed.
+    fn committed_status(&self) -> Option<AssetLockStatus> {
+        self.persister
+            .committed(&self.wallet.wallet_id())
+            .iter()
+            .filter_map(|cs| cs.asset_locks.as_ref()?.asset_locks.get(&self.out_point))
+            .map(|row| row.status.clone())
+            .next_back()
+    }
+}
+
+/// Nothing can show later what a used lock was used for, so a proved refund whose record does not
+/// reach the store is an error, not a success. The lock is final meanwhile, and calling again
+/// stores the record without sending anything.
+#[tokio::test]
+async fn should_store_an_executed_refund_on_a_second_call_when_the_first_store_failed() {
+    let fixture = recorded_lock_fixture_on(refundable_capabilities(), true).await;
+    fixture.upgrade_network();
+    let recorded = fixture.recorded();
+    fixture
+        .persister
+        .refuse_stores(Some(PersistenceErrorKind::Fatal));
+
+    for refused in [
+        fixture.settle_proved_refund().await,
+        fixture.refund(&recorded).await,
+    ] {
+        let refused = refused.unwrap_err();
+        assert_matches!(
+            refused.dispatched_source(),
+            PlatformWalletError::Persistence(message) if message.contains("could not be stored"),
+            "{refused:?}"
+        );
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::MaybeSent);
+        assert_eq!(fixture.status().await, AssetLockStatus::Refunded);
+        assert_ne!(fixture.committed_status(), Some(AssetLockStatus::Refunded));
+    }
+
+    fixture.persister.refuse_stores(None);
+    // `NullAssetLockSigner` panics when it is asked to sign: nothing is submitted.
+    fixture.refund(&recorded).await.unwrap();
+    assert_eq!(fixture.committed_status(), Some(AssetLockStatus::Refunded));
+    assert_matches!(
+        fixture.refund(&recorded).await,
+        Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point))
+            if out_point == fixture.out_point
+    );
+}
+
+/// The balance a refund credited can be read from Platform again and its receipt cannot, so the
+/// refund is recorded also when the balance could not be stored.
+#[tokio::test]
+async fn should_record_an_executed_refund_whose_balance_could_not_be_stored() {
+    let fixture = recorded_lock_fixture_on(refundable_capabilities(), true).await;
+    fixture.upgrade_network();
+    fixture
+        .persister
+        .fail_next_store(PersistenceErrorKind::Fatal);
+
+    fixture.settle_proved_refund().await.unwrap();
+
+    assert_eq!(fixture.committed_status(), Some(AssetLockStatus::Refunded));
+    assert_eq!(
+        fixture
+            .wallet
+            .platform()
+            .p2pqkh_addresses_awaiting_storage()
+            .len(),
+        1,
+        "the balance is written again with the next one"
+    );
 }
 
 /// A payment that went through ends as `Consumed`, never as `Refunded`, and as before it does not
