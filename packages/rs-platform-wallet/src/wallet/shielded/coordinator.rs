@@ -126,6 +126,11 @@ pub struct NetworkShieldedCoordinator {
     /// Rows [`Self::fail_unresolvable_pending_spends`] failed whose Failed status the host's
     /// persister refused: sent again on each later pass until one is taken.
     undelivered_failed_rows: std::sync::Mutex<BTreeSet<(SubwalletId, [u8; 32])>>,
+    /// Pending rows [`Self::fail_unresolvable_pending_spends`] found an output of in the commitment
+    /// tree, by entry id. They stay Pending until a scan reads that output again, and the search
+    /// reads the whole tree, so it is made once for each and not on every pass. An id commits to
+    /// the row's outputs, and an output on chain stays there: nothing has to clear it.
+    executed_pending_rows: std::sync::Mutex<BTreeSet<[u8; 32]>>,
     /// Accounts whose activity derivation a test makes fail ([`Self::settle_activity`]).
     #[cfg(test)]
     failing_derivations: std::sync::Mutex<BTreeSet<SubwalletId>>,
@@ -316,6 +321,7 @@ impl NetworkShieldedCoordinator {
             sync_pass: tokio::sync::Mutex::new(()),
             fan_out: tokio::sync::Mutex::new(()),
             undelivered_failed_rows: std::sync::Mutex::new(BTreeSet::new()),
+            executed_pending_rows: std::sync::Mutex::new(BTreeSet::new()),
             #[cfg(test)]
             failing_derivations: std::sync::Mutex::new(BTreeSet::new()),
         }
@@ -2517,7 +2523,7 @@ impl NetworkShieldedCoordinator {
 
     /// Fail, save and hand to the host each row of `id` [`Self::fail_unresolvable_pending_spends`]
     /// fails. Reads the account's notes only when a row could qualify and the scan reached far
-    /// enough to judge it, and the commitment tree only for a row nothing else keeps.
+    /// enough to judge it, and the commitment tree only for a row nothing else keeps, once.
     async fn fail_unresolvable_rows(
         &self,
         delivery: &PassDelivery<'_, '_>,
@@ -2534,6 +2540,10 @@ impl NetworkShieldedCoordinator {
                 .into_iter()
                 .map(|(_, record)| record.activity_id)
                 .collect();
+            let executed = self
+                .executed_pending_rows
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let candidates: Vec<_> = store
                 .get_activity(id, 0, usize::MAX)?
                 .into_iter()
@@ -2543,8 +2553,10 @@ impl NetworkShieldedCoordinator {
                         && !row.spent_nullifiers.is_empty()
                         && !is_token_pool_spend(&row.kind)
                         && !recorded.contains(&row.id)
+                        && !executed.contains(&row.id)
                 })
                 .collect();
+            drop(executed);
             if candidates.is_empty() {
                 return Ok::<_, PlatformWalletError>(None);
             }
@@ -2615,6 +2627,10 @@ impl NetworkShieldedCoordinator {
                         "a pending spend executed, but the host lost what the scan found of it; \
                          its row stays pending until the scan is restarted"
                     );
+                    self.executed_pending_rows
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(row.id);
                     continue;
                 }
                 Err(e) => {

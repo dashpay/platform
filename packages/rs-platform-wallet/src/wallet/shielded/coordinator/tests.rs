@@ -4754,6 +4754,41 @@ async fn should_keep_an_executed_spend_s_record_until_its_confirmed_row_reaches_
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The search for a row's output reads the whole commitment tree, so a row it was found for is not
+/// searched for again: emptying the tree afterwards changes nothing.
+#[tokio::test]
+async fn should_search_the_tree_once_for_a_pending_spend_that_executed() {
+    let dir = temp_dir("tree_searched_once");
+    let (coordinator, host, id, keys, row) =
+        coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::ShieldedSpend).await;
+    let mut output = LEFT_CHANGE_CMX;
+    output[31] = 0;
+    let row = ShieldedActivityEntry {
+        note_cmxs: vec![output],
+        ..row
+    };
+    {
+        let mut store = coordinator.store().write().await;
+        store.save_activity(id, &row).unwrap();
+        store.append_commitment(&output, true).unwrap();
+    }
+    end_completed_pass(&coordinator, id, keys.clone()).await;
+    coordinator
+        .store()
+        .write()
+        .await
+        .reset_commitment_tree()
+        .unwrap();
+    end_completed_pass(&coordinator, id, keys).await;
+
+    assert_eq!(
+        row_status(&coordinator, id, &row.id).await,
+        ShieldedActivityStatus::Pending
+    );
+    assert_eq!(host_statuses(&host, id, &row.id), vec![]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A spend must be able to leave Unknown once a scan sees it. Only a status of a later build comes
 /// with a height, and that one is not written over.
 #[tokio::test]
