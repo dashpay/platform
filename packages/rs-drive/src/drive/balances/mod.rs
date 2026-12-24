@@ -4,6 +4,8 @@
 
 #[cfg(feature = "server")]
 mod add_to_system_credits;
+#[cfg(feature = "server")]
+mod prove_total_credits_in_platform;
 #[cfg(all(feature = "server", any(test, feature = "structure")))]
 pub(crate) mod structure;
 
@@ -18,6 +20,9 @@ mod remove_from_system_credits_operations;
 
 #[cfg(feature = "server")]
 mod calculate_total_credits_balance;
+
+#[cfg(feature = "server")]
+mod fetch_total_system_credits;
 
 use crate::drive::credit_pools::epochs::epoch_key_constants::KEY_START_BLOCK_CORE_HEIGHT;
 use crate::drive::credit_pools::epochs::epochs_root_tree_key_constants::KEY_UNPAID_EPOCH_INDEX;
@@ -209,6 +214,25 @@ mod tests {
             .calculate_total_credits_balance(Some(&db_transaction), &platform_version.drive)
             .expect("expected to get the result of the verification");
         assert!(credits_match_expected.ok().expect("no overflow"));
+    }
+
+    #[test]
+    fn should_fetch_the_total_system_credits_at_every_protocol_version() {
+        for platform_version in PLATFORM_VERSIONS {
+            let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+            drive
+                .add_to_system_credits(1_000, None, platform_version)
+                .expect("expected to add to the system credits");
+
+            assert_eq!(
+                drive
+                    .fetch_total_system_credits(None, platform_version)
+                    .expect("expected to fetch the total credits"),
+                Some(1_000),
+                "protocol version {}",
+                platform_version.protocol_version
+            );
+        }
     }
 
     mod path_helpers {

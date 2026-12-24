@@ -492,6 +492,28 @@ pub struct SystemLimits {
     pub max_contract_group_name_length: u16,
     /// Maximum length, in characters, of a contract group description.
     pub max_contract_group_description_length: u16,
+    /// Most keywords a data contract may have. Read by `DataContract::validate_keywords`, which
+    /// contract create (`validate_basic_structure` 0) and contract update (`validate_update` 0
+    /// and later) run, like the two limits on a keyword's length below.
+    pub max_contract_keywords: u16,
+    /// Least bytes of UTF-8 a data contract keyword takes.
+    pub min_contract_keyword_length: u16,
+    /// Most bytes of UTF-8 a data contract keyword takes.
+    pub max_contract_keyword_length: u16,
+    /// Least length of a data contract description, counted in bytes of UTF-8 at contract
+    /// create (`validate_basic_structure` 0) and in characters at contract update
+    /// (`validate_update` 0 and later). Read by `DataContract::validate_description`, which both
+    /// run and which is given the measure.
+    pub min_contract_description_length: u16,
+    /// Most length of a data contract description, counted as `min_contract_description_length`
+    /// is.
+    pub max_contract_description_length: u16,
+    /// Least credits an identity credit transfer to another identity moves. Read by the
+    /// transition's `validate_basic_structure` 0.
+    pub min_identity_credit_transfer_amount: u64,
+    /// Most keys one identity update may disable. Read by the transition's
+    /// `validate_basic_structure` 0.
+    pub max_keys_disabled_per_identity_update: u16,
     /// Maximum number of moderator identities a moderated data contract may name
     /// (`DataContractConfigV2::moderation`); the owner counts when it is named, and moderates
     /// without being named. Contract moderation exists from protocol

@@ -13,6 +13,7 @@ pub const DRIVE_DOCUMENT_METHOD_VERSIONS_V2: DriveDocumentMethodVersions =
         query: DriveDocumentQueryMethodVersions {
             fetch_document_lifecycle: None,
             fetch_document_type_sum: None,
+            has_document_history: None,
 
             query_documents: 0,
             query_chained_documents: 0,

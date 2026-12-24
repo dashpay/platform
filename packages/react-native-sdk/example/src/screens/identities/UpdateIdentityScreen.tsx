@@ -26,6 +26,7 @@ export function UpdateIdentityScreen({ params }: ScreenProps) {
   const { keys, stagedKeys, identities } = useIdentitiesState();
   const ownStaged = stagedKeysOf(stagedKeys, managerId, walletId);
   const [addKeys, setAddKeys] = useState('[]');
+  const [externalIds, setExternalIds] = useState('');
   const [disableIds, setDisableIds] = useState(params.disableKeyIds ?? '');
   const stored = keys[identityId] ?? [];
   const nextKeyId = stored.length === 0 ? '' : String(Math.max(...stored.map(row => row.keyId)) + 1);
@@ -73,6 +74,7 @@ export function UpdateIdentityScreen({ params }: ScreenProps) {
         run={() =>
           updateIdentity(managerId, walletId, identityId, {
             addPublicKeys: jsonArg(addKeys) as IdentityKey[],
+            ...(externalIds === '' ? {} : { externalKeyIds: numberListArg(externalIds) }),
             disablePublicKeyIds: disableIds === '' ? [] : numberListArg(disableIds),
           })
         }
@@ -83,6 +85,12 @@ export function UpdateIdentityScreen({ params }: ScreenProps) {
           label="addPublicKeys (JSON array of IdentityKey)"
           value={addKeys}
           onChangeText={setAddKeys}
+        />
+        <TextField
+          testID="updateIdentity-externalKeyIds-input"
+          label="externalKeyIds (added keys this wallet did not derive)"
+          value={externalIds}
+          onChangeText={setExternalIds}
         />
         <TextField
           testID="updateIdentity-disablePublicKeyIds-input"
