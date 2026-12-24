@@ -346,7 +346,7 @@ mod tests {
         let transfer_bytes = create_signed_transfer(
             identity.id(),
             Identifier::random(), // any valid recipient
-            99_999,               // below MIN_TRANSFER_AMOUNT of 100_000
+            99_999,               // below min_identity_credit_transfer_amount (100_000)
             1,
             &signer,
             &transfer_key,

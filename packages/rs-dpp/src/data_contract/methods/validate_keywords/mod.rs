@@ -20,9 +20,10 @@ impl DataContract {
     /// - `keywords`: the keywords the transition carries.
     /// - `contract_id`: the contract the errors name.
     /// - `submitted_contract_id`: the contract an `InvalidKeywordCharacterError` names instead,
-    ///   the one the keywords were submitted in. A node always gives one id as both: a contract
-    ///   update is judged against the stored contract with the submitted one's id. They differ
-    ///   only for a client that compares two contracts of different ids.
+    ///   the one the keywords were submitted in. Contract update passes the stored contract's id
+    ///   and the submitted one's, which are equal on a node, since it reads the stored contract
+    ///   by the submitted id. They differ only for a client that compares two contracts of
+    ///   different ids. Contract create has one contract and passes its id for both.
     /// - `platform_version`: holds the limits.
     ///
     /// # Returns
