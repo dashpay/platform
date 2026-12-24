@@ -175,6 +175,19 @@ pub struct Cluster {
     /// The block each height was decided on.
     decided: BTreeMap<i64, BlockId>,
     report: Report,
+    /// How long a message takes between two nodes, in microseconds, when a run measures the pace.
+    latency: Option<Vec<Vec<i64>>>,
+    pace: Pace,
+}
+
+/// How fast a network without faults decides blocks, in simulated time, and what it sends for that.
+/// Nothing in it takes any processor time.
+#[derive(Debug, Default)]
+pub struct Pace {
+    /// When most nodes had decided each height, in milliseconds.
+    pub decided: Vec<f64>,
+    /// The messages by their kind.
+    pub messages: BTreeMap<&'static str, u64>,
 }
 
 type Failure = String;
@@ -230,7 +243,11 @@ impl Cluster {
                 timer: 0,
                 watch: 0,
                 notified: 0,
-                skew: random.below(200) as i64 * MILLISECOND - 100 * MILLISECOND,
+                skew: match settings.seconds {
+                    // A run that only measures the pace has exact clocks.
+                    0 => 0,
+                    _ => random.below(200) as i64 * MILLISECOND - 100 * MILLISECOND,
+                },
             })
             .collect();
         let mut cluster = Self {
@@ -255,6 +272,8 @@ impl Cluster {
             transactions: 0,
             decided: BTreeMap::new(),
             report: Report::default(),
+            latency: None,
+            pace: Pace::default(),
             settings,
         };
         for index in 0..count {
@@ -279,6 +298,29 @@ impl Cluster {
             event,
         };
         self.events.push(Reverse(entry));
+    }
+
+    /// Measures how fast the network decides `heights` blocks with these latencies between its nodes.
+    pub fn measure(mut self, latency: Vec<Vec<i64>>, heights: i64) -> Result<Pace, Failure> {
+        self.latency = Some(latency);
+        self.is_calm = true;
+        let half = self.members.len() / 2;
+        let mut height = 0;
+        while height < heights {
+            let next = self.time().plus(MILLISECOND);
+            self.run_until(next)?;
+            let mut at: Vec<_> = self
+                .members
+                .iter()
+                .map(|member| lock(&member.disk.app).height)
+                .collect();
+            at.sort_unstable();
+            while at[half] > height {
+                height += 1;
+                self.pace.decided.push(self.time().0 as f64 / 1e6);
+            }
+        }
+        Ok(self.pace)
     }
 
     /// Runs the network through its faults and then lets it recover. Gives an account, or what
@@ -405,7 +447,9 @@ impl Cluster {
                 self.sign_skip(index, life, silence, position)
             }
             Event::Gossip => {
-                self.schedule(50 * MILLISECOND, Event::Gossip);
+                // A running node looks at once when it has something to send.
+                let pause = if self.latency.is_some() { 1 } else { 50 };
+                self.schedule(pause * MILLISECOND, Event::Gossip);
                 self.gossip()
             }
             Event::Transaction => self.add_transaction(),
@@ -741,18 +785,23 @@ impl Cluster {
             let Some(link) = self.link(from, to) else {
                 continue;
             };
+            if self.latency.is_some() {
+                *self.pace.messages.entry(kind(&message)).or_default() += 1;
+            }
             // Only this channel drops messages, when its queue is full.
             if channel == STATE_CHANNEL && !self.is_calm && self.random.below(12) == 0 {
                 continue;
             }
-            let latency = if self.is_calm || self.random.below(10) != 0 {
-                1 + self.random.below(60)
-            } else {
-                self.random.below(3000)
+            let latency = match &self.latency {
+                Some(latency) => latency[from][to] * (MILLISECOND / 1000),
+                None if self.is_calm || self.random.below(10) != 0 => {
+                    (1 + self.random.below(60) as i64) * MILLISECOND
+                }
+                None => self.random.below(3000) as i64 * MILLISECOND,
             };
             let now = self.time();
             let last = self.arrivals.entry((from, to, channel)).or_insert(now);
-            *last = (*last).max(now.plus(latency as i64 * MILLISECOND));
+            *last = (*last).max(now.plus(latency));
             let wait = last.since(now);
             let message = Box::new(message);
             self.schedule(
@@ -1071,6 +1120,20 @@ impl Cluster {
                 },
             );
         }
+    }
+}
+
+fn kind(message: &Sum) -> &'static str {
+    match message {
+        Sum::Vote(_) => "vote",
+        Sum::HasVote(_) => "has vote",
+        Sum::NewRoundStep(_) => "round step",
+        Sum::NewValidBlock(_) => "valid block",
+        Sum::Proposal(_) => "proposal",
+        Sum::BlockPart(_) => "block part",
+        Sum::Commit(_) => "commit",
+        Sum::HasCommit(_) => "has commit",
+        _ => "other",
     }
 }
 
