@@ -3900,6 +3900,7 @@ async fn should_leave_no_pending_row_after_a_restart_from_a_spend_stopped_before
             &coordinator.epoch_watch(),
             &[(id, views.clone())],
             &BTreeMap::new(),
+            &BTreeMap::new(),
             &mut ShieldedChangeSet::default(),
             None,
             &CancellationToken::new(),

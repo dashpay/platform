@@ -347,7 +347,9 @@ pub(super) fn host_note_values(host: &RecordingPersistence, sub: SubwalletId) ->
     values
 }
 
-async fn activity(coordinator: &NetworkShieldedCoordinator) -> Vec<ShieldedActivityEntry> {
+pub(super) async fn activity(
+    coordinator: &NetworkShieldedCoordinator,
+) -> Vec<ShieldedActivityEntry> {
     let mut entries = coordinator
         .store()
         .read()

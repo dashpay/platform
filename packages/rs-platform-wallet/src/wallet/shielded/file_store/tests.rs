@@ -818,6 +818,41 @@ fn should_keep_a_note_spent_when_a_stale_copy_is_re_saved() {
 }
 
 #[test]
+fn should_report_the_end_of_the_held_notes_across_a_reopen() {
+    let path = temp_tree_path("held_notes_end");
+    let id = SubwalletId::new([0x9; 32], 0);
+    let mut store = fixtures::open_store(&path);
+    assert_eq!(store.held_notes_end(id).unwrap(), 0);
+    for (tag, position) in [(1u8, 7u64), (2, 3)] {
+        let note = ShieldedNote {
+            position,
+            ..fixtures::note([tag; 32], [tag; 32], 500, vec![0u8; 115])
+        };
+        store.save_note(id, &note).unwrap();
+    }
+    store.mark_spent(id, &[2; 32]).unwrap();
+    assert_eq!(store.held_notes_end(id).unwrap(), 8);
+    assert_eq!(
+        store.held_notes_end(id).unwrap(),
+        store
+            .get_all_notes(id)
+            .unwrap()
+            .iter()
+            .map(|note| note.position + 1)
+            .max()
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .held_notes_end(SubwalletId::new([0x9; 32], 1))
+            .unwrap(),
+        0
+    );
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn mark_spent_on_restored_spent_note_clears_durable_redrive() {
     let path = temp_tree_path("mark_spent_idempotent");
     let id = SubwalletId::new([0x9; 32], 0);

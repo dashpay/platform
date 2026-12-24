@@ -169,14 +169,17 @@ pub struct ShieldedActivityFFI {
     pub has_block_height: u8,
     /// Created-at time in ms since the Unix epoch (display-only;
     /// `block_height` is the canonical sort key). `0` = unknown —
-    /// scan-derived (restored) entries carry no wall-clock provenance.
+    /// scan-derived entries of a first scan or a restore carry no
+    /// wall-clock provenance. A payment a later sync finds carries the
+    /// time that sync first saw it (and its batch's height, an upper bound).
     pub created_at_ms: u64,
     /// Chain-order key when `has_min_note_position == 1`: the smallest
     /// commitment-tree position among the entry's own received notes.
     /// Tree positions are exact append-only chain order — hosts use
     /// this to order otherwise-undatable restored entries. Set by the
-    /// scan deriver; live entries (which carry a real `created_at_ms`)
-    /// and outgoing-only clusters report `0`/`0`.
+    /// scan deriver, also on an entry a sync dated; live entries (which
+    /// carry a real `created_at_ms`) and outgoing-only clusters report
+    /// `0`/`0`.
     pub min_note_position: u64,
     /// `1` if `min_note_position` is meaningful.
     pub has_min_note_position: u8,
