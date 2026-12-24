@@ -61,6 +61,7 @@ import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.security.BiometricGate
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.dashsdk.wallet.pendingOperations
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
@@ -138,13 +139,7 @@ fun WalletDetailScreen(
         }
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             current.lastResolvedPendingOperation.collectLatest {
-                openPendingOperations = try {
-                    current.pendingOperations(walletId).count { it.isOpen }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    null
-                }
+                openPendingOperations = openPendingOperationCount(current, walletId)
             }
         }
     }
@@ -503,7 +498,16 @@ fun WalletDetailScreen(
             // footprint (CORE-17).
             FormSection(title = "Danger Zone") {
                 Button(
-                    onClick = { showDeleteConfirmation = true },
+                    onClick = {
+                        // An operation can have started since the count was read (a top-up
+                        // from another screen raises no event here). The confirmation keeps
+                        // its warning until the count is read again.
+                        openPendingOperations = null
+                        showDeleteConfirmation = true
+                        manager?.let { current ->
+                            scope.launch { openPendingOperations = openPendingOperationCount(current, walletId) }
+                        }
+                    },
                     enabled = !isDeleting,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
@@ -776,3 +780,16 @@ private fun ShieldedBalanceRow(
         }
     }
 }
+
+/**
+ * How many of the wallet's pending operations Rust lists as open; null when they could not
+ * be listed, which is not the same as none.
+ */
+private suspend fun openPendingOperationCount(manager: PlatformWalletManager, walletId: ByteArray): Int? =
+    try {
+        manager.pendingOperations(walletId).count { it.isOpen }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }

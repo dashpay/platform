@@ -149,7 +149,12 @@ fun PendingOperationsScreen(
                     } else {
                         item { SectionHeader("Operations") }
                         items(operations, key = { it.idHex }) { operation ->
-                            OperationRow(operation, onStopRetrying = { abandonTarget = operation })
+                            OperationRow(
+                                operation,
+                                // One give-up at a time: a second one would not be started.
+                                canStopRetrying = !state.abandoning,
+                                onStopRetrying = { abandonTarget = operation },
+                            )
                             HorizontalDivider()
                         }
                     }
@@ -218,7 +223,7 @@ private fun StoreRow(status: PendingOperationStoreStatus?) {
 }
 
 @Composable
-private fun OperationRow(operation: PendingOperation, onStopRetrying: () -> Unit) {
+private fun OperationRow(operation: PendingOperation, canStopRetrying: Boolean, onStopRetrying: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -260,6 +265,7 @@ private fun OperationRow(operation: PendingOperation, onStopRetrying: () -> Unit
         if (operation.canAbandon) {
             TextButton(
                 onClick = onStopRetrying,
+                enabled = canStopRetrying,
                 modifier = Modifier.testTag("pendingOperations.abandon.${operation.idHex}"),
             ) { Text("Stop Retrying", color = MaterialTheme.colorScheme.error) }
         }

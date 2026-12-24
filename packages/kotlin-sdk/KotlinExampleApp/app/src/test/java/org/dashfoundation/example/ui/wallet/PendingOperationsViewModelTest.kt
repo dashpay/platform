@@ -227,6 +227,7 @@ class PendingOperationsViewModelTest {
         model.load(manager, access)
         advanceUntilIdle()
         assertEquals("a read does not cancel a give-up the user confirmed", 1, giveUps)
+        assertTrue("the screen offers no other give-up while one runs", model.state.abandoning)
 
         // A second confirmation while the first runs starts nothing.
         model.abandon(manager, access, open.id)
@@ -241,6 +242,7 @@ class PendingOperationsViewModelTest {
 
         assertEquals("it is no longer open", model.state.abandonError)
         assertEquals(settled, model.state.operations)
+        assertFalse(model.state.abandoning)
     }
 
     @Test
