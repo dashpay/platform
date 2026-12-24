@@ -14,6 +14,10 @@ impl BatchTransition {
     /// For documents alone, resolve the required security level from the contracts.
     /// A batch containing tokens requires a critical authentication key, except that
     /// a lone transfer or claim also accepts a critical transfer key.
+    /// From protocol version 16, a document paying its token cost in another contract's token
+    /// requires a critical authentication key (`Self::verify_token_payment_signing_key`).
+    /// The document types are not known here, so such a payment is always taken as due. Leave the
+    /// payment info out of a transition whose document type declares no token cost for its action.
     /// Supply completed legacy bundles. Signing does not imply admission under the network cap.
     pub async fn new_from_transitions<S: Signer<IdentityPublicKey>>(
         transitions: Vec<BatchedTransition>,
@@ -107,7 +111,7 @@ impl BatchTransition {
             )
             .into());
         }
-        let transition: StateTransition = BatchTransitionV1 {
+        let batch: BatchTransition = BatchTransitionV1 {
             transitions,
             owner_id,
             user_fee_increase,
@@ -115,6 +119,13 @@ impl BatchTransition {
             signature: Default::default(),
         }
         .into();
+        batch.verify_token_payment_signing_key(
+            identity_public_key,
+            |_, _| None,
+            StateTransitionSigningOptions::default(),
+            platform_version,
+        )?;
+        let transition: StateTransition = batch.into();
         transition.check_active_version(platform_version)?;
         Ok(transition)
     }

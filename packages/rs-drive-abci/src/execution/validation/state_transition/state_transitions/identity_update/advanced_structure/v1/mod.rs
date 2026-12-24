@@ -1,13 +1,14 @@
 use crate::error::execution::ExecutionError::CorruptedCodeExecution;
 use crate::error::Error;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
-use crate::execution::validation::state_transition::identity_update::added_key_proofs_of_possession::v0::IdentityUpdateAddedKeyProofsOfPossessionValidationV0;
+use crate::execution::validation::state_transition::identity_update::added_key_proofs_of_possession::IdentityUpdateAddedKeyProofsOfPossessionValidation;
 use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIdentityRevisionError;
 use dpp::consensus::state::state_error::StateError;
 use dpp::identity::PartialIdentity;
 use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
 use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
 use dpp::validation::ConsensusValidationResult;
+use dpp::version::PlatformVersion;
 use drive::state_transition_action::system::bump_identity_nonce_action::BumpIdentityNonceAction;
 use drive::state_transition_action::StateTransitionAction;
 
@@ -18,6 +19,7 @@ pub(in crate::execution::validation::state_transition) trait IdentityUpdateState
         signable_bytes: Vec<u8>,
         partial_identity: &PartialIdentity,
         execution_context: &mut StateTransitionExecutionContext,
+        platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error>;
 }
 
@@ -39,6 +41,7 @@ impl IdentityUpdateStateTransitionIdentityAndSignaturesValidationV1 for Identity
         signable_bytes: Vec<u8>,
         partial_identity: &PartialIdentity,
         execution_context: &mut StateTransitionExecutionContext,
+        platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
         let Some(revision) = partial_identity.revision else {
             return Err(Error::Execution(CorruptedCodeExecution(
@@ -63,8 +66,13 @@ impl IdentityUpdateStateTransitionIdentityAndSignaturesValidationV1 for Identity
             ));
         }
 
-        let validation_result =
-            self.validate_added_key_proofs_of_possession_v0(&signable_bytes, execution_context);
+        // In place: the version table selects the check that was called here by name, generation 0
+        // for every protocol version that selects this generation, so nothing changes.
+        let validation_result = self.validate_added_key_proofs_of_possession(
+            &signable_bytes,
+            execution_context,
+            platform_version,
+        )?;
 
         if validation_result.is_valid() {
             Ok(ConsensusValidationResult::new())

@@ -109,7 +109,7 @@ where
         })
     }
 
-    pub(crate) fn update_state_masternode_list_v1(
+    pub(super) fn update_state_masternode_list_v1(
         &self,
         state: &mut PlatformState,
         core_block_height: u32,

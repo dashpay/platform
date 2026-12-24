@@ -1,9 +1,11 @@
-use crate::drive::shielded::paths::{shielded_credit_pool_path_vec, SHIELDED_TOTAL_BALANCE_KEY};
+use crate::drive::shielded::paths::{
+    shielded_credit_pool_path_vec, shielded_pool_state_path_query,
+};
 use crate::drive::Drive;
 use crate::error::proof::ProofError;
 use crate::error::Error;
 use crate::verify::RootHash;
-use grovedb::{Element, GroveDb, PathQuery, Query, SizedQuery};
+use grovedb::{Element, GroveDb};
 use platform_version::version::PlatformVersion;
 
 impl Drive {
@@ -34,14 +36,7 @@ impl Drive {
         verify_subset_of_proof: bool,
         platform_version: &PlatformVersion,
     ) -> Result<(RootHash, Option<u64>), Error> {
-        let path_query = PathQuery {
-            path: pool_path,
-            query: SizedQuery {
-                query: Query::new_single_key(vec![SHIELDED_TOTAL_BALANCE_KEY]),
-                limit: Some(1),
-                offset: None,
-            },
-        };
+        let path_query = shielded_pool_state_path_query(pool_path);
 
         let (root_hash, mut proved_key_values) = if verify_subset_of_proof {
             GroveDb::verify_subset_query_with_absence_proof(
@@ -91,9 +86,7 @@ impl Drive {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drive::shielded::paths::{
-        shielded_credit_pool_path_vec, SHIELDED_TOTAL_BALANCE_KEY,
-    };
+    use crate::drive::shielded::paths::SHIELDED_TOTAL_BALANCE_KEY;
     use crate::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
     use crate::util::batch::GroveDbOpBatch;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
@@ -125,15 +118,7 @@ mod tests {
             )
             .expect("should apply batch");
 
-        // Construct and prove the same path query as the verify function
-        let path_query = PathQuery {
-            path: pool_path,
-            query: SizedQuery {
-                query: Query::new_single_key(vec![SHIELDED_TOTAL_BALANCE_KEY]),
-                limit: Some(1),
-                offset: None,
-            },
-        };
+        let path_query = shielded_pool_state_path_query(pool_path);
 
         let proof = drive
             .grove_get_proved_path_query(&path_query, None, &mut vec![], &platform_version.drive)
@@ -161,14 +146,7 @@ mod tests {
 
         // The initialization creates SHIELDED_TOTAL_BALANCE_KEY as SumItem(0)
         // So we should get Some(0) from the proof
-        let path_query = PathQuery {
-            path: pool_path,
-            query: SizedQuery {
-                query: Query::new_single_key(vec![SHIELDED_TOTAL_BALANCE_KEY]),
-                limit: Some(1),
-                offset: None,
-            },
-        };
+        let path_query = shielded_pool_state_path_query(pool_path);
 
         let proof = drive
             .grove_get_proved_path_query(&path_query, None, &mut vec![], &platform_version.drive)

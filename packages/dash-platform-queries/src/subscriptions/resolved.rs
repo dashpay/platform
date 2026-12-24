@@ -1,6 +1,6 @@
 //! Filters validated and bound to their data contracts, and matching.
 
-use super::participants::{addresses, credited_identity};
+use super::participants::{addresses, identities};
 use super::{
     check_filter_count, missing_action, DocumentAction, DocumentActionMatch, DocumentFilter, Role,
     StateTransitionFilter, SubscriptionFilterError, MAX_ACTIONS_PER_DOCUMENT_FILTER,
@@ -53,7 +53,10 @@ enum ResolvedFilter {
         addresses: BTreeSet<PlatformAddress>,
         role: Role,
     },
-    IdentityRecipients(BTreeSet<Identifier>),
+    Identities {
+        identity_ids: BTreeSet<Identifier>,
+        role: Role,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -106,8 +109,9 @@ impl ResolvedFilters {
         state_transition: &StateTransition,
         platform_version: &PlatformVersion,
     ) -> Option<FilterMatch> {
-        // Read only when an address filter needs them.
+        // Each read only when a filter of its kind needs them.
         let mut named_addresses = None;
+        let mut named_identities = None;
         let mut matched_filters = Vec::new();
         let mut matched_batch_positions = BTreeSet::new();
 
@@ -120,8 +124,13 @@ impl ResolvedFilters {
                     .get_or_insert_with(|| addresses(state_transition))
                     .iter()
                     .any(|(address, side)| role.admits(*side) && watched.contains(address)),
-                ResolvedFilter::IdentityRecipients(watched) => credited_identity(state_transition)
-                    .is_some_and(|identity| watched.contains(&identity)),
+                ResolvedFilter::Identities {
+                    identity_ids: watched,
+                    role,
+                } => named_identities
+                    .get_or_insert_with(|| identities(state_transition))
+                    .iter()
+                    .any(|(identity, side)| role.admits(*side) && watched.contains(identity)),
                 ResolvedFilter::Documents(filter) => {
                     let StateTransition::Batch(batch) = state_transition else {
                         continue;
@@ -233,14 +242,17 @@ fn resolve_filter(
                 role,
             }
         }
-        StateTransitionFilter::IdentityRecipients(identity_ids) => {
+        StateTransitionFilter::Identities { identity_ids, role } => {
             if identity_ids.is_empty() || identity_ids.len() > MAX_IDENTITIES_PER_FILTER {
                 return Err(invalid(format!(
                     "an identity filter takes 1 to {MAX_IDENTITIES_PER_FILTER} identities, got {}",
                     identity_ids.len()
                 )));
             }
-            ResolvedFilter::IdentityRecipients(identity_ids.into_iter().collect())
+            ResolvedFilter::Identities {
+                identity_ids: identity_ids.into_iter().collect(),
+                role,
+            }
         }
     })
 }

@@ -20,12 +20,20 @@ impl<C> Platform<C> {
             .drive
             .prove_address_funds_trunk_query(platform_version));
 
-        let (grovedb_used, proof) =
-            self.response_proof_v0(platform_state, proof, GroveDBToUse::LatestCheckpoint)?;
+        let (grovedb_used, proof) = self.response_proof(
+            platform_state,
+            proof,
+            GroveDBToUse::LatestCheckpoint,
+            platform_version,
+        )?;
 
         let response = GetAddressesTrunkStateResponseV0 {
             proof: Some(proof),
-            metadata: Some(self.response_metadata_v0(platform_state, grovedb_used)),
+            metadata: Some(self.response_metadata(
+                platform_state,
+                grovedb_used,
+                platform_version,
+            )?),
         };
 
         Ok(QueryValidationResult::new_with_data(response))

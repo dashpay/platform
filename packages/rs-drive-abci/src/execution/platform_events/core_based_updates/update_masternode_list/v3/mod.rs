@@ -16,10 +16,10 @@ where
     /// Updates the masternode list in the platform state based on changes in the masternode list
     /// from Dash Core between two block heights.
     ///
-    /// Version 2's steps with `update_state_masternode_list_v3`, which keeps a diff's operator
-    /// payouts, reads from Core the payout of an operator key change printed without one, keeps
-    /// revived heights a diff does not print, and reads whether Dash Core's V24 is active from
-    /// the Core fork record.
+    /// Version 2's steps, selected together with `update_state_masternode_list` 3, which keeps a
+    /// diff's operator payouts, reads from Core the payout of an operator key change printed
+    /// without one, keeps revived heights a diff does not print, and reads whether Dash Core's
+    /// V24 is active from the Core fork record.
     ///
     /// # Arguments
     ///
@@ -65,10 +65,12 @@ where
             block_platform_state.last_committed_core_height()
         );
 
+        // In place: the version table selects the generation that was called here by name, 3 for
+        // every protocol version that selects this generation, so nothing changes.
         let update_state_masternode_list_outcome::v0::UpdateStateMasternodeListOutcome {
             masternode_list_diff,
             removed_masternodes,
-        } = self.update_state_masternode_list_v3(
+        } = self.update_state_masternode_list(
             block_platform_state,
             core_block_height,
             is_init_chain,

@@ -391,17 +391,17 @@ fn top_up_of(identity: u8) -> Vec<u8> {
 #[tokio::test]
 async fn should_replay_and_follow_credits_to_a_watched_identity() {
     let harness = harness(SubscriptionLimits::default());
-    // Identity 1, also watched, sends every credit transfer: a sender is not matched,
-    // and neither is the top-up of 9 or the address transfer to address 7.
+    // Identity 1, also watched, sends every credit transfer: a recipient filter does not match
+    // a sender, nor the top-up of 9 or the address transfer to address 7.
     harness.commit(vec![credit_transfer_to(9)]);
     harness.commit(vec![credit_transfer_to(7)]);
     harness.commit(vec![top_up_of(9), top_up_of(7)]);
     harness.commit(vec![transfer_to(7)]);
     let filters = ResolvedFilters::resolve(
-        vec![StateTransitionFilter::IdentityRecipients(vec![
-            Identifier::from([7; 32]),
-            Identifier::from([1; 32]),
-        ])],
+        vec![StateTransitionFilter::Identities {
+            identity_ids: vec![Identifier::from([7; 32]), Identifier::from([1; 32])],
+            role: Role::Recipient,
+        }],
         |_| None,
         PlatformVersion::latest(),
     )
@@ -421,6 +421,51 @@ async fn should_replay_and_follow_credits_to_a_watched_identity() {
     let height = harness.commit(vec![top_up_of(9), credit_transfer_to(7)]);
     expect_match(&mut stream, height, &credit_transfer_to(7)).await;
     expect_checkpoint(&mut stream, height).await;
+}
+
+/// What a wallet watches to hear of its identity's activity on another device: what the
+/// identity signed and what credits it, and nothing it neither signed nor received.
+#[tokio::test]
+async fn should_replay_and_follow_the_activity_of_a_watched_identity_by_role() {
+    let harness = harness(SubscriptionLimits::default());
+    // Identity 1 sends every credit transfer.
+    harness.commit(vec![top_up_of(9)]);
+    harness.commit(vec![credit_transfer_to(9)]);
+    harness.commit(vec![top_up_of(1)]);
+    let subscribe = |role| {
+        let filters = ResolvedFilters::resolve(
+            vec![StateTransitionFilter::Identities {
+                identity_ids: vec![Identifier::from([1; 32])],
+                role,
+            }],
+            |_| None,
+            PlatformVersion::latest(),
+        )
+        .unwrap();
+        harness
+            .service
+            .start(harness.service.admit(None).unwrap(), filters, Some(1))
+    };
+    let mut any = subscribe(Role::Any).await.unwrap();
+    let mut sender = subscribe(Role::Sender).await.unwrap();
+
+    expect_checkpoint(&mut any, 0).await;
+    expect_match(&mut any, 2, &credit_transfer_to(9)).await;
+    expect_checkpoint(&mut any, 2).await;
+    expect_match(&mut any, 3, &top_up_of(1)).await;
+    expect_checkpoint(&mut any, 3).await;
+
+    expect_checkpoint(&mut sender, 0).await;
+    expect_match(&mut sender, 2, &credit_transfer_to(9)).await;
+    expect_checkpoint(&mut sender, 2).await;
+
+    let height = harness.commit(vec![top_up_of(1), top_up_of(9), credit_transfer_to(7)]);
+    expect_match(&mut any, height, &top_up_of(1)).await;
+    expect_match(&mut any, height, &credit_transfer_to(7)).await;
+    expect_checkpoint(&mut any, height).await;
+    // The top-ups at 3 and here are not the identity's own doing.
+    expect_match(&mut sender, height, &credit_transfer_to(7)).await;
+    expect_checkpoint(&mut sender, height).await;
 }
 
 #[tokio::test]
