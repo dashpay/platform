@@ -490,7 +490,7 @@ pub struct IdentityKeysQuery {
     pub key_ids: Vec<KeyID>,
     /// Optional limit for the number of keys to return
     pub limit: Option<u32>,
-    /// Optional offset for pagination
+    /// Sent to the node, which ignores it for keys asked for by id
     pub offset: Option<u32>,
 }
 
@@ -526,7 +526,9 @@ impl IdentityKeysQuery {
         self
     }
 
-    /// Set an offset for pagination
+    /// Set the offset that is sent to the node. A node ignores it for keys asked for by id: to
+    /// page through them, use
+    /// [`fetch_filtered_identity_keys`](crate::platform::filtered_identity_keys::fetch_filtered_identity_keys).
     pub fn with_offset(mut self, offset: u32) -> Self {
         self.offset = Some(offset);
         self
