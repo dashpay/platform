@@ -475,7 +475,9 @@ impl From<&KeyExchangeSendOutcome> for KeyExchangeSentFFI {
 /// reads as [`platform_wallet_sync_key_exchanges`] does.
 ///
 /// Before anything is paid the wallet refuses a second exchange for a pair
-/// that has one or has one unconfirmed, an initiator or a recipient without the key an exchange needs, and an
+/// that has one unconfirmed, or keeps one whose recipient still holds the
+/// key it was written to (an older one does not stand in the way), an
+/// initiator or a recipient without the key an exchange needs, and an
 /// account without spendable notes. Every such refusal carries the payment
 /// class `NotSent`; `retryable` says whether the same call may be run again.
 /// The first of these makes a second exchange rare and is no guarantee
