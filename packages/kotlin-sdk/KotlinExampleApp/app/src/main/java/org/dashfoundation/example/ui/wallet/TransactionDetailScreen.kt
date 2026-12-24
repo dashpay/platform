@@ -40,7 +40,7 @@ import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.util.formatDate
 import org.dashfoundation.example.util.formatDuffs
-import org.dashfoundation.example.util.toHex
+import org.dashfoundation.example.util.toDisplayHashHex
 import java.util.Date
 
 /**
@@ -54,6 +54,7 @@ import java.util.Date
 @Composable
 fun TransactionDetailScreen(
     walletIdHex: String,
+    /** The txid in wire order, the key of the stored row; the screen shows it in display order. */
     txidHex: String,
     navController: NavHostController,
     /**
@@ -106,6 +107,7 @@ fun TransactionDetailScreen(
         }
 
         val record = tx.record
+        val displayTxid = record.txid.toDisplayHashHex()
         val confirmed = record.context >= 2
 
         Column(
@@ -150,18 +152,18 @@ fun TransactionDetailScreen(
 
             FormSection(title = "Transaction ID") {
                 Text(
-                    txidHex,
+                    displayTxid,
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { copy(txidHex) }
+                        .clickable { copy(displayTxid) }
                         .padding(vertical = 8.dp),
                 )
             }
 
             record.blockHash?.takeIf { it.isNotEmpty() }?.let { hash ->
-                val hashHex = hash.toHex()
+                val hashHex = hash.toDisplayHashHex()
                 FormSection(title = "Block Hash") {
                     Text(
                         hashHex,
