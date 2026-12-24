@@ -666,6 +666,58 @@ test('should give nothing back when the screen goes away while a claim with its 
   expect(nativeCalls().releaseProvisionedIdentitySlot).toBeUndefined();
 });
 
+test('should try a release that failed again at the next preparation, without holding up that preparation', async () => {
+  nativeModule.provisionNewIdentity
+    .mockResolvedValueOnce(provisioned(4, false, false))
+    .mockResolvedValueOnce(provisioned(5, false, false))
+    .mockResolvedValueOnce(provisioned(4, false, false));
+  nativeModule.releaseProvisionedIdentitySlot
+    .mockRejectedValueOnce(walletRefusal('notSent', 'release failed'))
+    .mockResolvedValue(true);
+  await open('dashpay-claim-invitation');
+
+  await press('prepareClaimKeys-button');
+  // Slot 4's release fails: the wallet still holds it, so this press gets 5.
+  await press('prepareClaimKeys-button');
+  expect(text('prepareClaimKeys-status')).toBe('ok');
+  expect(text('claim-keys-rows')).toContain('Prepared keys, slot 5,');
+  // The next press tries slot 4 again, then gives back slot 5's unsent keys.
+  await press('prepareClaimKeys-button');
+  await press('back-button');
+
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toStrictEqual([
+    ['m', 'w', 4],
+    ['m', 'w', 4],
+    ['m', 'w', 5],
+    ['m', 'w', 4],
+  ]);
+});
+
+test('should try a release that failed again when the screen goes away', async () => {
+  nativeModule.provisionNewIdentity
+    .mockResolvedValueOnce(provisioned(4, false, false))
+    .mockResolvedValueOnce(provisioned(5, false, false));
+  nativeModule.releaseProvisionedIdentitySlot
+    .mockRejectedValueOnce(bridgeRefusal('release failed'))
+    .mockResolvedValue(true);
+  await open('dashpay-claim-invitation');
+
+  await press('prepareClaimKeys-button');
+  await press('prepareClaimKeys-button');
+  await press('back-button');
+
+  // Slot 4 failed once and is given back on leaving, with slot 5's keys.
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toStrictEqual([
+    ['m', 'w', 4],
+    ['m', 'w', 4],
+    ['m', 'w', 5],
+  ]);
+  // Given back once each: leaving again releases nothing more.
+  await open('dashpay-claim-invitation');
+  await press('back-button');
+  expect(nativeCalls().releaseProvisionedIdentitySlot).toHaveLength(3);
+});
+
 test('should drop the replaced keys and give their slot back only once when the new preparation fails', async () => {
   nativeModule.provisionNewIdentity
     .mockResolvedValueOnce(provisioned(4, false, false))

@@ -32,9 +32,9 @@ import { useScoped } from '../../scoped';
 import { useSession } from '../../session';
 import {
   PREPARE_NOTE,
+  isWithdrawn,
   markSent,
   usePrepareIdentityKeys,
-  wasGivenBack,
 } from '../dashpay/claimKeys';
 import type { PreparedIdentityKeys } from '../dashpay/claimKeys';
 import { SHIELDED_IDENTITY_DENOMINATIONS, shieldedIdentityKey } from './shieldedLogic';
@@ -112,8 +112,8 @@ export function ShieldedIdentityPoolScreen() {
           return prepareKeys(managerId, walletId, { withDashPayPair: true });
         }}
         onSuccess={next => {
-          // Keys a later press overtook had their slot given back.
-          if (!wasGivenBack(next)) {
+          // Keys a later press overtook are withdrawn, their slot given back.
+          if (!isWithdrawn(next)) {
             setRegistration({
               identityIndex: String(next.identityIndex),
               keys: JSON.stringify(next.keys.map(shieldedIdentityKey)),
@@ -136,15 +136,25 @@ export function ShieldedIdentityPoolScreen() {
           };
           // A creation at the provisioned slot ends the hold itself when it
           // sends nothing: the slot is never given back after it. Marked
-          // only once the arguments are built.
-          if (prepared !== null && args.identityIndex === prepared.identityIndex) {
+          // only once the arguments are built. One at an edited slot leaves
+          // the provisioned slot held and its keys unsent.
+          const atProvisionedSlot =
+            prepared !== null && args.identityIndex === prepared.identityIndex;
+          if (atProvisionedSlot) {
             markSent(prepared);
           }
           const sentKeys = keys;
           return shieldedIdentityCreateFromPool(managerId, args).catch((error: unknown) => {
-            // Nothing was sent: the wallet gave the slot back, so these keys
-            // are spent. Keys prepared again meanwhile are kept.
-            if (isDashSdkError(error) && error.delivery === 'notSent' && shownKeys.current === sentKeys) {
+            // Nothing was sent at the provisioned slot: the wallet gave it
+            // back, so these keys are spent. After one at an edited slot the
+            // provisioned slot is still held, and the form keeps it. Keys
+            // prepared again meanwhile are kept.
+            if (
+              atProvisionedSlot &&
+              isDashSdkError(error) &&
+              error.delivery === 'notSent' &&
+              shownKeys.current === sentKeys
+            ) {
               setRegistration(null);
             }
             throw error;

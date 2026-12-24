@@ -378,6 +378,29 @@ describe('an identity created from the shielded pool', () => {
       inputValue('shieldedIdentityCreateFromPool-identityIndex-input'),
     ).toBe('4');
   });
+
+  test('should keep the provisioned keys after a creation at an edited slot sent nothing, and give back the provisioned slot, never the edited one', async () => {
+    provisions(4, false);
+    nativeModule.releaseProvisionedIdentitySlot.mockResolvedValue(true);
+    await open('shieldedIdentityPool');
+    await press('prepareShieldedIdentityKeys-button');
+    const provisionedKeys = inputValue('shieldedIdentityCreateFromPool-keys-input');
+    await type('shieldedIdentityCreateFromPool-identityIndex-input', '9');
+    nativeModule.shieldedIdentityCreateFromPool.mockRejectedValueOnce(
+      sdkError('notSent'),
+    );
+    await press('shieldedIdentityCreateFromPool-button');
+
+    // Slot 4 is still held and its keys unsent: the form keeps them.
+    expect(text('shieldedIdentityCreateFromPool-status')).toBe('error');
+    expect(inputValue('shieldedIdentityCreateFromPool-keys-input')).toBe(provisionedKeys);
+    expect(
+      inputValue('shieldedIdentityCreateFromPool-identityIndex-input'),
+    ).toBe('9');
+    expect(callsOf('releaseProvisionedIdentitySlot')).toHaveLength(0);
+    await press('back-button');
+    expect(callsOf('releaseProvisionedIdentitySlot')).toStrictEqual([['m', W, 4]]);
+  });
 });
 
 describe('the DashPay status under the home list', () => {

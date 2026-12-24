@@ -51,10 +51,10 @@ import { QrCode } from '../wallet/QrCode';
 import { keyTypeName, purposeName, securityLevelName } from '../identities/format';
 import {
   PREPARE_NOTE,
+  isWithdrawn,
   markSent,
   preparedUnder,
   usePrepareIdentityKeys,
-  wasGivenBack,
 } from './claimKeys';
 import type { PreparedIdentityKeys } from './claimKeys';
 import {
@@ -389,14 +389,14 @@ export function ClaimInvitationScreen() {
 type IdentityKeys = PreparedIdentityKeys['keys'];
 
 /**
- * Shows the keys a preparation resolved with, unless they were overtaken by
- * a later press and their slot given back.
+ * Shows the keys a preparation resolved with, unless a later press overtook
+ * them and they were withdrawn, their slot given back.
  */
 function keptOnly(
   setPrepared: Dispatch<SetStateAction<PreparedIdentityKeys | null>>,
 ): (next: PreparedIdentityKeys) => void {
   return next => {
-    if (!wasGivenBack(next)) {
+    if (!isWithdrawn(next)) {
       setPrepared(next);
     }
   };
