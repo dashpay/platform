@@ -252,11 +252,13 @@ pub struct PenaltyAmounts {
 pub struct DriveAbciAssetLockValidationVersions {
     pub fetch_asset_lock_transaction_output_sync: FeatureVersion,
     pub verify_asset_lock_is_not_spent_and_has_enough_balance: FeatureVersion,
-    /// Validation of an instant asset lock proof: the asset lock is unspent, and its instant lock is
-    /// signed by a recent quorum.
+    /// Validation of an instant asset lock proof: the asset lock has enough left to spend, and a
+    /// recent quorum signed its instant lock. The generation says when the signature is not checked:
+    /// 0 skips it for a partly spent asset lock and on a mempool recheck.
     pub validate_instant_asset_lock_proof: FeatureVersion,
     /// Validation of a chain asset lock proof: Platform has reached the core height the proof
-    /// names, and the asset lock is unspent.
+    /// names, and the asset lock has enough left to spend. The generation says when the height is
+    /// not checked: 0 skips it on a mempool recheck.
     pub validate_chain_asset_lock_proof: FeatureVersion,
 }
 
