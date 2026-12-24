@@ -1164,7 +1164,9 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// `payment`, not this case, for what to offer. A host asks before
     /// adding the pair
     /// (`ManagedPlatformWallet.newIdentityTakesClassicalDashPayKeys()`, or
-    /// `NewIdentityKeySet.takesClassicalDashPayKeys`) and never infers it.
+    /// `NewIdentityKeySet.takesClassicalDashPayKeys`) and never infers it,
+    /// or lets the wallet add it
+    /// (`ManagedPlatformWallet.provisionNewIdentity(withClassicalDashPayKeys:)`).
     case newIdentityClassicalDashPayKeys(keyIds: [UInt32], networkVersion: UInt32, payment: PlatformPaymentClass? = nil)
     /// An identity update would add a key the identity (base58 `identityId`,
     /// as Rust sends it) already holds, by its key id or as the same key: the
@@ -1402,7 +1404,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// did not send it, whatever the network runs (code 75). Only raising or
     /// removing the SDK's protocol version pin lifts it: a developer's
     /// setting, not something the user or a network upgrade changes. Also
-    /// thrown by `ManagedPlatformWallet.prePersistIdentityKeysForRegistration(identityIndex:)`
+    /// thrown by `ManagedPlatformWallet.prePersistIdentityKeysForRegistration(identityIndex:)`,
+    /// `provisionNewIdentity(withClassicalDashPayKeys:)`
     /// and `newIdentityFundingMinimumCredits(includeDashPayKeys:)` when the
     /// keys a new identity would register at the network's protocol version
     /// need a version the pin does not reach: no key was stored and nothing
@@ -1441,7 +1444,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// 81), so a shielded transfer, unshield, withdrawal or identity top-up
     /// from the pool, or its plan, cannot be priced, and the keys a new
     /// identity registers cannot be decided
-    /// (`prePersistIdentityKeysForRegistration(identityIndex:)`). Nothing is
+    /// (`prePersistIdentityKeysForRegistration(identityIndex:)`,
+    /// `provisionNewIdentity(withClassicalDashPayKeys:)`). Nothing is
     /// built or broadcast and no note stays reserved; only an app update
     /// lifts it.
     case networkProtocolVersionUnsupported(String, payment: PlatformPaymentClass? = nil)
@@ -1729,7 +1733,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// this payment either.
     ///
     /// `ManagedPlatformWallet.prePersistIdentityKeysForRegistration(identityIndex:)`
-    /// throws it, `.notSent`, when the wallet was removed, or re-created under
+    /// and `provisionNewIdentity(withClassicalDashPayKeys:)` throw it,
+    /// `.notSent`, when the wallet was removed, or re-created under
     /// its id, while its keys were being stored: no key reached the Keychain
     /// after that, and keys stored before it stay there.
     case notFound(String, payment: PlatformPaymentClass? = nil)

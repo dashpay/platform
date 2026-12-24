@@ -7,7 +7,10 @@ import XCTest
 /// The keys a new identity registers, as Swift marshals them:
 /// `ManagedPlatformWallet.prePersistIdentityKeysForRegistration(identityIndex:)`
 /// returns the rows of `platform_wallet_derive_and_persist_new_identity_keys`
-/// with the roles and contract bounds Rust gave each one, and the
+/// with the roles and contract bounds Rust gave each one,
+/// `provisionNewIdentity(withClassicalDashPayKeys:)` returns those of
+/// `platform_wallet_provision_new_identity` with the slot the wallet picked,
+/// and the
 /// `IdentityKeyPersister` callback stores each private key, at the length Rust
 /// gives for its type, so `KeychainSigner` signs it by its key type, during
 /// registration and afterwards. The network decides the set, so no test here
@@ -349,6 +352,187 @@ final class NewIdentityKeysTests: XCTestCase {
             XCTFail("expected notFound, got \(error)")
         }
         XCTAssertTrue(keychain.allIdentityPrivateKeyMetadata().isEmpty)
+    }
+
+    // MARK: - Provisioned identity
+
+    /// The struct `platform_wallet_provision_new_identity` hands back is read
+    /// at Rust's offsets: 40 bytes, the slot at 0, whether the DashPay pair
+    /// is among the keys at 4, and the keys struct at 8.
+    func testTheProvisionedIdentityStructHasRustsLayout() {
+        XCTAssertEqual(MemoryLayout<ProvisionedIdentityFFI>.size, 40)
+        XCTAssertEqual(MemoryLayout<ProvisionedIdentityFFI>.stride, 40)
+        XCTAssertEqual(MemoryLayout<ProvisionedIdentityFFI>.alignment, 8)
+        XCTAssertEqual(MemoryLayout<ProvisionedIdentityFFI>.offset(of: \.identity_index), 0)
+        XCTAssertEqual(MemoryLayout<ProvisionedIdentityFFI>.offset(of: \.includes_classical_dashpay_keys), 4)
+        XCTAssertEqual(MemoryLayout<ProvisionedIdentityFFI>.offset(of: \.keys), 8)
+    }
+
+    /// A provisioned identity carries the slot the wallet picked, the rows
+    /// as the other key exports' rows are read, the funding minimum for all
+    /// of them and Rust's two answers on the classical DashPay pair, each as
+    /// Rust gave it. Before protocol version 16, asked for the pair: the
+    /// classical four, then the pair at 4 and 5 bound to DashPay's
+    /// `contactRequest` type.
+    func testAProvisionedIdentityWithTheDashPayPairKeepsWhatRustGave() throws {
+        let dashpayContractId = Data((0..<32).map { UInt8(0xA2 &+ $0) })
+        let specs = [
+            RowSpec(keyId: 0, keyType: 0, purpose: 0, securityLevel: 0, publicKey: secp256k1Key(0xB0)),
+            RowSpec(keyId: 1, keyType: 0, purpose: 0, securityLevel: 1, publicKey: secp256k1Key(0xB1)),
+            RowSpec(keyId: 2, keyType: 0, purpose: 0, securityLevel: 2, publicKey: secp256k1Key(0xB2)),
+            RowSpec(keyId: 3, keyType: 0, purpose: 3, securityLevel: 1, publicKey: secp256k1Key(0xB3)),
+            RowSpec(
+                keyId: 4, keyType: 0, purpose: 1, securityLevel: 3, publicKey: secp256k1Key(0xB4),
+                boundsKind: 2, boundsId: dashpayContractId, boundsDocumentType: "contactRequest"
+            ),
+            RowSpec(
+                keyId: 5, keyType: 0, purpose: 2, securityLevel: 3, publicKey: secp256k1Key(0xB5),
+                boundsKind: 2, boundsId: dashpayContractId, boundsDocumentType: "contactRequest"
+            ),
+        ]
+
+        let provisioned = try withRows(specs, takesClassicalDashPayKeys: true) { keys in
+            try ManagedPlatformWallet.provisionedIdentity(fromProvisioned: ProvisionedIdentityFFI(
+                identity_index: 7,
+                includes_classical_dashpay_keys: true,
+                keys: keys
+            ))
+        }
+
+        XCTAssertEqual(provisioned.identityIndex, 7)
+        XCTAssertEqual(provisioned.fundingMinimumCredits, 366_789_000)
+        XCTAssertTrue(provisioned.takesClassicalDashPayKeys)
+        XCTAssertTrue(provisioned.includesClassicalDashPayKeys)
+        XCTAssertEqual(
+            provisioned.keys,
+            try withRows(specs) { try ManagedPlatformWallet.identityPubkeys(fromNewIdentityKeys: $0) }
+        )
+        let contactRequest = Bounds.singleContractDocumentType(
+            id: dashpayContractId, documentTypeName: "contactRequest"
+        )
+        XCTAssertEqual(Array(provisioned.keys.suffix(2)), [
+            Pubkey(keyId: 4, keyType: .ecdsaSecp256k1, purpose: .encryption, securityLevel: .medium,
+                   pubkeyBytes: secp256k1Key(0xB4), contractBounds: contactRequest),
+            Pubkey(keyId: 5, keyType: .ecdsaSecp256k1, purpose: .decryption, securityLevel: .medium,
+                   pubkeyBytes: secp256k1Key(0xB5), contractBounds: contactRequest),
+        ])
+    }
+
+    /// On protocol version 16 the network takes no pair, so none is among
+    /// the keys whatever was asked: the six keys, 4 and 5 bound to
+    /// `keyExchange`, with both answers `false`.
+    func testAProvisionedIdentityOnProtocolVersion16HasNoDashPayPair() throws {
+        let specs = [
+            RowSpec(keyId: 0, keyType: 11, purpose: 0, securityLevel: 0, publicKey: mlDsa65EcdsaP384Key(0xE0)),
+            RowSpec(keyId: 1, keyType: 12, purpose: 0, securityLevel: 2, publicKey: mlDsa44Key(0xE1)),
+            RowSpec(keyId: 2, keyType: 5, purpose: 0, securityLevel: 1, publicKey: mlDsa65Key(0xE2)),
+            RowSpec(keyId: 3, keyType: 5, purpose: 3, securityLevel: 1, publicKey: mlDsa65Key(0xE3)),
+            RowSpec(
+                keyId: 4, keyType: 13, purpose: 2, securityLevel: 3, publicKey: mlKem768EcdhP384Key(0xE4),
+                boundsKind: 2, boundsId: keyExchangeContractId, boundsDocumentType: "keyExchange"
+            ),
+            RowSpec(
+                keyId: 5, keyType: 10, purpose: 0, securityLevel: 3, publicKey: ecdsaP384Key(0xE5),
+                boundsKind: 2, boundsId: keyExchangeContractId, boundsDocumentType: "keyExchange"
+            ),
+        ]
+
+        let provisioned = try withRows(specs, takesClassicalDashPayKeys: false) { keys in
+            try ManagedPlatformWallet.provisionedIdentity(fromProvisioned: ProvisionedIdentityFFI(
+                identity_index: 0,
+                includes_classical_dashpay_keys: false,
+                keys: keys
+            ))
+        }
+
+        XCTAssertEqual(provisioned.identityIndex, 0)
+        XCTAssertFalse(provisioned.takesClassicalDashPayKeys)
+        XCTAssertFalse(provisioned.includesClassicalDashPayKeys)
+        XCTAssertEqual(provisioned.keys.map(\.keyId), [0, 1, 2, 3, 4, 5])
+        XCTAssertEqual(provisioned.keys.filter { $0.contractBounds != nil }.map(\.keyId), [4, 5])
+    }
+
+    /// A provisioned identity without rows is a broken contract, refused
+    /// with the export's name, as the other key exports' rows are.
+    func testAProvisionedIdentityWithoutRowsIsRefused() {
+        XCTAssertThrowsError(
+            try ManagedPlatformWallet.provisionedIdentity(fromProvisioned: ProvisionedIdentityFFI())
+        ) { error in
+            guard case PlatformWalletError.walletOperation(let message, _) = error else {
+                return XCTFail("expected walletOperation, got \(error)")
+            }
+            XCTAssertTrue(message.contains("provision_new_identity"), message)
+        }
+    }
+
+    /// Every returned key must have reached the Keychain: the key ids the
+    /// persister stored, in the order Rust called it, are the rows' key ids.
+    /// A key missing, an extra one or another order is refused, naming the
+    /// export.
+    func testEveryReturnedKeyMustHaveBeenPersistedInOrder() throws {
+        let keys = (0..<6).map { keyId in
+            Pubkey(keyId: UInt32(keyId), keyType: .ecdsaSecp256k1, purpose: .authentication,
+                   securityLevel: .high, pubkeyBytes: secp256k1Key(UInt8(keyId)))
+        }
+        XCTAssertNoThrow(try ManagedPlatformWallet.requireEveryKeyPersisted(
+            [0, 1, 2, 3, 4, 5], keys: keys, export: "provision_new_identity"
+        ))
+        for persisted: [UInt32] in [[0, 1, 2, 3], [0, 1, 2, 3, 4, 5, 6], [0, 1, 2, 3, 5, 4], []] {
+            XCTAssertThrowsError(
+                try ManagedPlatformWallet.requireEveryKeyPersisted(
+                    persisted, keys: keys, export: "provision_new_identity"
+                ),
+                "\(persisted)"
+            ) { error in
+                guard case PlatformWalletError.walletOperation(let message, _) = error else {
+                    return XCTFail("expected walletOperation, got \(error)")
+                }
+                XCTAssertTrue(message.hasPrefix("provision_new_identity returned keys"), message)
+            }
+        }
+    }
+
+    /// A wallet handle Rust does not know is refused as `.notFound`, with no
+    /// class, before any slot is held, the resolver is called or a key is
+    /// stored.
+    func testProvisioningForAnUnknownWalletHandleStoresNothing() async {
+        let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+        let requests = MnemonicRequests()
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        for withClassicalDashPayKeys in [false, true] {
+            do {
+                try await wallet.provisionNewIdentity(
+                    withClassicalDashPayKeys: withClassicalDashPayKeys,
+                    keychain: keychain,
+                    storage: RecordingWalletStorage(requests: requests)
+                )
+                XCTFail("an unknown wallet handle provisions no identity")
+            } catch PlatformWalletError.notFound(_, let payment) {
+                XCTAssertNil(payment, "refused at the FFI boundary, before any wallet error classified it")
+            } catch {
+                XCTFail("expected notFound, got \(error)")
+            }
+        }
+        XCTAssertFalse(requests.wereMade, "the resolver is not called")
+        XCTAssertTrue(keychain.allIdentityPrivateKeyMetadata().isEmpty, "the persister is not called")
+    }
+
+    /// Giving back a provisioned slot goes to
+    /// `platform_wallet_release_provisioned_identity_slot` with the wallet's
+    /// handle and the slot; a handle Rust does not know comes back as
+    /// `.notFound`, refused at the FFI boundary with no class.
+    func testReleasingAProvisionedSlotOfAnUnknownWalletHandleIsNotFound() async {
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        for identityIndex: UInt32 in [0, 7] {
+            do {
+                try await wallet.releaseProvisionedIdentitySlot(identityIndex)
+                XCTFail("an unknown wallet handle holds no slot")
+            } catch PlatformWalletError.notFound(_, let payment) {
+                XCTAssertNil(payment)
+            } catch {
+                XCTFail("expected notFound, got \(error)")
+            }
+        }
     }
 
     // MARK: - Funding minimum and wallet-selected registration
