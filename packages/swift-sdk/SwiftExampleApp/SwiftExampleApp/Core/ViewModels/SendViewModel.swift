@@ -1151,10 +1151,14 @@ class SendViewModel: ObservableObject {
                     error = message
                     return
                 }
-                // The shield takes no fee limit, so the preflight is read
-                // again here: nothing is sent when it refuses the amount.
-                // A preflight that fails spent nothing: its error is not a
-                // payment failure.
+                // The fee the screen showed is the shield's limit: Rust
+                // plans the inputs again and refuses, before signing, a
+                // shield that would keep more. The preflight is also read
+                // again here, so the screen then shows the new fee and
+                // nothing is sent when it refuses the amount. A preflight
+                // that fails spent nothing: its error is not a payment
+                // failure.
+                let shownFeeReserve = platformShieldQuote?.feeReserveCredits
                 let quote: PlatformShieldQuote
                 do {
                     quote = try await resolvePlatformShieldQuote(
@@ -1174,6 +1178,7 @@ class SendViewModel: ObservableObject {
                     shieldedAccount: 0,
                     paymentAccount: quote.paymentAccount,
                     amount: amountCredits,
+                    maxFeeCredits: shownFeeReserve ?? quote.feeReserveCredits,
                     addressSigner: signer
                 )
                 successMessage = "Shielding complete"

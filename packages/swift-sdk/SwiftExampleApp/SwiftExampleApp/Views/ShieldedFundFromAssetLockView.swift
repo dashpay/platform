@@ -892,9 +892,13 @@ struct ShieldedFundFromAssetLockView: View {
             let walletId = wallet.walletId
             platformShieldPhase = .inFlight
             Task { @MainActor in
-                // The shield takes no fee limit, so the preflight is read
-                // again here: nothing is sent when it refuses the amount.
-                // Its own failure spent nothing and is not a payment failure.
+                // The fee the screen showed is the shield's limit: Rust
+                // plans the inputs again and refuses, before signing, a
+                // shield that would keep more. The preflight is also read
+                // again here, so the screen then shows the new fee and
+                // nothing is sent when it refuses the amount. Its own
+                // failure spent nothing and is not a payment failure.
+                let shownFeeReserve = platformShieldQuote?.feeReserveCredits
                 let quote: PlatformShieldQuote
                 do {
                     quote = PlatformShieldQuote(
@@ -923,6 +927,7 @@ struct ShieldedFundFromAssetLockView: View {
                         shieldedAccount: 0,
                         paymentAccount: paymentAccount,
                         amount: credits,
+                        maxFeeCredits: shownFeeReserve ?? quote.feeReserveCredits,
                         addressSigner: signer
                     )
                     await MainActor.run { platformShieldPhase = .completed }
