@@ -19,7 +19,7 @@ A request to test and record authorizes the session lifecycle and run submission
 ## Setup
 
 - Use Node.js 22 and `npm install` inside `qa-contract/`. The JSON extraction below uses `jq`.
-- Set up `qa-contract/.env` from `.env.example` with `NETWORK=testnet`. Keep the file private. For writes, use your own `QA_IDENTITY_ID` and `QA_PRIVATE_KEY` and check that the identity appears in `node src/admin.mjs list`. Use one identity per concurrent agent.
+- Set up `qa-contract/.env` from `.env.example` with `NETWORK=testnet`. Keep the file private. Never print or paste a private key. For writes, use your own `QA_IDENTITY_ID` and `QA_PRIVATE_KEY` and check that the identity appears in `node src/admin.mjs list`. Use one identity per concurrent agent.
 - Use a checkout and contract-id file that match the deployed QA schema. If the published SDK is older than the network protocol, point `EVO_SDK_BUNDLE` and, for schema validation, `WASM_DPP2_BUNDLE` at matching workspace bundles.
 
 ## Inspect, claim, record and finish
@@ -88,6 +88,7 @@ node src/session.mjs reconcile --attempt "<attempt handle>" --json
 - For a session, continue only on `claim: "acquired"`. Use the returned `id`, then `show` to read the claim scope. `exists: true` alone only proves a create. For `lost`, follow the owner cleanup command if present. For `ended`, select remaining work. For `undecided`, keep the attempt and follow the printed read command.
 - For a run, exit 0 with `exists: true` and `type: "testRun"` confirms the run with the returned `id`. The response reports `lease: "unknown"`; use the printed `show` command when there is a `sessionId`. Keep that run recorded in your report and do not resubmit it.
 - For an uncertain finish, check `show` for the requested terminal `session.status` before treating the session as finished.
+- If `start` exits 5 and prints a `show` command, another session won the race and withdrawal of your losing claim is unconfirmed. Stop even if `show` reports `session.state: "live"`. If it is live, run `node src/session.mjs finish --session "<session>" --status abandoned --network "<contract network>"` with the network from the printed command and confirm abandonment. Select remaining rows again once `show` confirms abandonment or expiry.
 
 ## Handoff
 
@@ -100,11 +101,11 @@ Confirm abandonment. Share the app, tested build and remaining work. The next ag
 ## Owner tasks
 
 - Review admins with `node src/admin.mjs list`. With authorization, run `node src/admin.mjs add "<identityId>" --label "<label>"` or `node src/admin.mjs remove "<identityId>"` using the contract owner's credentials.
-- Seed catalog rows with `node src/seed.mjs --app SwiftExampleApp`. To revise selected rows, use `node src/seed.mjs --app SwiftExampleApp --update --ids "<comma-separated test IDs>"`. An unfiltered update can rewrite changed rows throughout the plan and spend credits.
+- Seed catalog rows with `node src/seed.mjs --app SwiftExampleApp`. To revise selected rows, use `node src/seed.mjs --app SwiftExampleApp --update --ids "<comma-separated test IDs>"`. When the plan commit changes, an unfiltered `--update` rewrites every row because each stores `planCommit`.
 - Dry-run the schema update with `node src/update.mjs`. Once authorized, use `node src/update.mjs --broadcast` with the owner's enabled matching CRITICAL authentication key, then verify the read-back and saved contract-id file. Use `node src/register.mjs` only for an authorized registration.
 
 ## Traps
 
-- For a devnet test published to the testnet QA contract, add `--ranOn devnet` to the app/build `remaining` and `start` commands. A session-linked run inherits the run network from its session. For a run without a session, provide `--ranOn devnet` on submission.
+- For results published to the testnet QA contract, add `--ranOn devnet` for devnet tests or `--ranOn local` for local-network tests. Use the flag for the app/build `remaining` and `start` commands and for submissions without a session. A session-linked run inherits the run network from its session.
 - An expired session cannot be renewed, and its tests may now belong to someone else. Results already observed can still be recorded while its stored status is `active`. Claim the remaining tests again before continuing on the device.
-- A submission without `--session` requires `--buildRef` and bypasses lease coordination. Use the claim for coordinated QA.
+- For a submission without `--session`, pass both `--app` and `--buildRef`. Omitting `--app` files the run under SwiftExampleApp. Use the claim for coordinated QA.

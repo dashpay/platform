@@ -41,6 +41,7 @@ You run a QA pass of <SwiftExampleApp | KotlinExampleApp> against the <network> 
 For each row follow the plan's steps in the UI, then confirm the result independently: a proved read with a read-only script (SDK of the network's protocol version, in `$QA_HOME/reports/<app>/tools/`), or the app's stored data. A row is PASS only when you saw the expected result. Otherwise FAIL (what happened: screenshot, log lines, consensus error code), BLOCKED (by what), or NOT RUN.
 
 ## Rules on the chain
+- Leave the QA contract to the coordinator. Report results and evidence privately in your report file.
 - After any error that says the outcome is unconfirmed or "may have gone through", do NOT send again. Check with a proved read first.
 - A proved read can fail for a few minutes after a validator rotation. Wait and read again.
 - <Fixtures that are single use, and which of them are yours.>
@@ -81,6 +82,7 @@ Device: <name>, running the build of <previous sha> with <wallets> loaded. Insta
 
 ## Rules
 <Wallet, single-use fixtures, "may have gone through", proved reads after rotation, faucet, keys: as in the device pass.>
+Leave the QA contract to the coordinator. Report results and evidence privately in your report file.
 
 ## What to retest (fix in brackets)
 1. <Row or behaviour> [#<number>]: <exact steps, the expected result, and the proved read that confirms it. Name the fixture by its id.>

@@ -163,6 +163,8 @@ Read the open passes in the ledger. Apply the renewal rules for each phase and i
 
 Update the phase with `pass-set "<pass-id>" phase=returned` or `phase=failed` when you establish the outcome. For a live session, the coordinator renews with `node src/session.mjs heartbeat --session "<session>"` from `qa-contract/`. Follow the recovery rules if the lease is lost or uncertain. Offline passes skip the on-chain steps.
 
+`pass-set` replaces the whole `note` when you supply `note=`. Read the current pass note from `ledger.json` and write back the earlier entries, including run IDs and unresolved attempts, along with the new entry.
+
 ```sh
 node .claude/skills/qa-fix-loop/scripts/ledger.mjs --home "$QA_HOME" sync &&
   node .claude/skills/qa-fix-loop/scripts/ledger.mjs --home "$QA_HOME" next
@@ -224,7 +226,7 @@ Record on the QA contract only when the user asks. This applies to every public 
   node src/session.mjs start --app KotlinExampleApp --agent "<coordinator/device>" \
     --buildRef "<tested-commit>" --ids "<comma-separated test IDs>" --ttl 90 --json
   ```
-  For devnet results on the testnet QA contract, add `--ranOn devnet`. On exit 3, choose rows again. Save the confirmed `session.id` in the pass ledger and use only the returned scope. A 90-minute lease survives three missed 20-minute ticks.
+  For results on the testnet QA contract, add `--ranOn devnet` for devnet tests or `--ranOn local` for local-network tests. Use the same flag in the app/build `remaining` preflight. On exit 3, choose rows again. Save the confirmed `session.id` in the pass ledger and use only the returned scope. A 90-minute lease survives three missed 20-minute ticks.
 - As you verify a report, submit individual results with `node src/submit-run.mjs --session "<session>" --testId "<testId>" --result pass --json`. Choose the actual result and include public-safe evidence for failures or `--blockerReason` for blocked or skipped rows. Use the recovery rules in [dash-qa](../dash-qa/SKILL.md). Keep the confirmed run id or unresolved attempt in the private ledger note so reprocessing a report does not repeat a submission.
 - If a lease expires, pause work on untested rows. Account for results already seen under the old session while it is still active. When those results are accounted for, confirm abandonment of the old session. If the agent is still working, start a replacement session for the remaining rows and update the ledger with `pass-set "<pass-id>" phase=running "session=<replacement>"`. On exit 3, tell the agent to leave contested rows.
 - Once results are recorded or deliberate omissions are documented, finish using `node src/session.mjs finish --session "<session>" --status completed`. For a failed pass or a claim you are giving up, use `--status abandoned --note "<public reason>"`. Confirm `session.status` before closing the pass. Account for uncertain run submissions before finishing, and keep an unconfirmed finish open in the ledger.
