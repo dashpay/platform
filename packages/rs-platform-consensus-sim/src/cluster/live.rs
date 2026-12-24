@@ -27,7 +27,7 @@ use super::parts::{
 };
 use super::snapshots::{Quorums, Snapshots};
 use super::socket::serve;
-use super::tenderdash::{run, Setup, Tenderdash};
+use super::tenderdash::{run, Setup, Tenderdash, TX_SEND_RATE};
 use crate::world::{genesis_params, offered, App, World};
 
 /// What a live network is like.
@@ -346,7 +346,10 @@ impl LiveNetwork {
             store: Store::new(Arc::new(disks())),
             logs: Box::new(disks()),
             validator,
-            mempool: MempoolSettings::default(),
+            mempool: MempoolSettings {
+                sent_per_second: TX_SEND_RATE.into(),
+                ..MempoolSettings::default()
+            },
             checker,
             snapshots,
             state_sync,
