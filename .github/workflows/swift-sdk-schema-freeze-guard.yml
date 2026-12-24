@@ -81,6 +81,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          guard=packages/swift-sdk/scripts/schema_freeze_guard.py
+          # GitHub runs this workflow from the default branch for every base.
+          if [[ ! -f "$guard" ]]; then
+            echo "::notice::The base branch has no schema freeze guard"
+            exit 0
+          fi
           if [[ -n "$PR" ]]; then
             args=(--pr "$PR" --action "$ACTION")
             if [[ -n "$PREVIOUS_BASE" ]]; then args+=(--previous-base "$PREVIOUS_BASE"); fi
@@ -93,4 +99,4 @@ jobs:
             args=(--all-open --base "$BASE")
             if [[ "$DRY_RUN" == true ]]; then args+=(--dry-run); fi
           fi
-          python3 -I packages/swift-sdk/scripts/schema_freeze_guard.py "${args[@]}"
+          python3 -I "$guard" "${args[@]}"

@@ -335,10 +335,18 @@ class EventTests(Repository):
 
 
 class WorkflowTests(unittest.TestCase):
-    def test_should_run_for_every_path_the_guard_compares(self):
-        path = os.path.join(gen.repo_root(None), ".github/workflows/swift-sdk-schema-freeze-guard.yml")
+    def setUp(self):
+        self.root = gen.repo_root(None)
+        path = os.path.join(self.root, ".github/workflows/swift-sdk-schema-freeze-guard.yml")
         with open(path, encoding="utf-8") as file:
-            trigger = file.read().split("workflow_dispatch:")[0]
+            self.workflow = file.read()
+
+    def test_should_name_the_guard_script_that_a_base_without_it_skips(self):
+        named = re.findall(r"^ +guard=(\S+)$", self.workflow, re.M)
+        self.assertEqual(named, [os.path.relpath(os.path.realpath(guard.__file__), os.path.realpath(self.root))])
+
+    def test_should_run_for_every_path_the_guard_compares(self):
+        trigger = self.workflow.split("workflow_dispatch:")[0]
         filters = re.findall(r"^    paths:\n((?:      - .*\n)+)", trigger, re.M)
         self.assertEqual(filters, [f"      - '{guard.SDK_PREFIX}**'\n"])
 
