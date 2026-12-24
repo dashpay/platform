@@ -341,6 +341,14 @@ export interface IdentityWithdrawal {
 /** What {@link updateIdentity} takes. */
 export interface UpdateIdentityArgs {
   addPublicKeys: IdentityKey[];
+  /**
+   * Ids of the added keys that are not the key the wallet derives at the
+   * identity's index and the key's id: a key generated or received outside the
+   * wallet, or derived at another path, such as an app's session key. They are
+   * stored without a derivation path. The wallet cannot tell them apart by
+   * itself; omit when {@link deriveAndStoreIdentityKey} made every added key.
+   */
+  externalKeyIds?: number[];
   disablePublicKeyIds: number[];
 }
 
@@ -905,9 +913,9 @@ export function identityWithdrawals(
  * signed by its MASTER key. Each added key's private key must already be
  * stored ({@link deriveAndStoreIdentityKey}).
  *
- * iOS: `ManagedPlatformWallet.updateIdentity(identityId:addPublicKeys:disablePublicKeyIds:signer:)`.
+ * iOS: `ManagedPlatformWallet.updateIdentity(identityId:addPublicKeys:externalKeyIds:disablePublicKeyIds:signer:)`.
  * Android: `identityUpdates.update(walletHandle, identityId, addPublicKeys,
- * disablePublicKeyIds, signerHandle)`.
+ * disablePublicKeyIds, signerHandle, externalKeyIds)`.
  */
 export function updateIdentity(
   managerId: ManagerId,

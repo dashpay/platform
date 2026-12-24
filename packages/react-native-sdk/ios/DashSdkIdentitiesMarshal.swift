@@ -49,6 +49,11 @@ enum DashSdkIdentitiesArguments {
             try DashSdkArguments.numbers(fields[key], path(key))
         }
 
+        /// None for an absent or `null` field.
+        func optionalNumbers(_ key: String) throws -> [UInt32] {
+            DashSdkArguments.given(fields[key]) == nil ? [] : try numbers(key)
+        }
+
         func strings(_ key: String) throws -> [String] {
             try DashSdkIdentitiesArguments.strings(fields[key], path(key))
         }

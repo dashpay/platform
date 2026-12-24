@@ -68,6 +68,9 @@ internal class IdentityArgs(private val map: ReadableMap, private val path: Stri
 
     fun counts(key: String): List<Int> = counts(array(key), name(key))
 
+    /** None when absent. */
+    fun optCounts(key: String): List<Int> = if (present(key)) counts(key) else emptyList()
+
     fun strings(key: String): List<String> = IdentitiesMarshal.strings(array(key), name(key))
 
     fun identityKeys(key: String): List<IdentityPubkey> = IdentitiesMarshal.identityKeys(array(key), name(key))

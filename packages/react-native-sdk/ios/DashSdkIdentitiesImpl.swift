@@ -553,13 +553,14 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
                 ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
                 identity: try DashSdkCalls.id(identityId, "identityId"),
                 add: try given.identityKeys("addPublicKeys"),
+                external: try given.optionalNumbers("externalKeyIds"),
                 disable: try given.numbers("disablePublicKeyIds"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let found = try Self.lookUp(input.ids)
             try await found.wallet.updateIdentity(
-                identityId: input.identity, addPublicKeys: input.add, disablePublicKeyIds: input.disable,
-                signer: Self.signer(found.entry))
+                identityId: input.identity, addPublicKeys: input.add, externalKeyIds: input.external,
+                disablePublicKeyIds: input.disable, signer: Self.signer(found.entry))
             return nil
         }
     }
