@@ -14,8 +14,9 @@ jobs:
   build-js:
     name: Build JS
     runs-on: ${{ fromJSON(inputs.rust-x64 || '["ubuntu-24.04"]') }}
-    # Allow for a cold native compiler build and the final artifact upload.
-    timeout-minutes: 25
+    # A full checkout and cold wasm build on rust-ci can take 25 minutes
+    # before the JS artifact upload starts.
+    timeout-minutes: 45
     steps:
       - uses: softwareforgood/check-artifact-v4-existence@v0
         id: check-artifact
