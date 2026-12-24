@@ -105,7 +105,12 @@ impl<C> Platform<C> {
             };
             // The signature authenticates the history proof root.
             let proof = self
-                .response_proof_v0(platform_state, proof, GroveDBToUse::Current)?
+                .response_proof(
+                    platform_state,
+                    proof,
+                    GroveDBToUse::Current,
+                    platform_version,
+                )?
                 .1;
             ResponseResult::Proof(proof)
         } else {
@@ -152,7 +157,11 @@ impl<C> Platform<C> {
         Ok(QueryValidationResult::new_with_data(
             GetDocumentHistoryResponseV1 {
                 result: Some(result),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             },
         ))
     }

@@ -48,14 +48,22 @@ impl<C> Platform<C> {
                 platform_version,
             )?;
 
-            let (grovedb_used, proof) =
-                self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)?;
+            let (grovedb_used, proof) = self.response_proof(
+                platform_state,
+                proof,
+                GroveDBToUse::Current,
+                platform_version,
+            )?;
 
             GetRecentCompactedAddressBalanceChangesResponseV0 {
                 result: Some(
                     get_recent_compacted_address_balance_changes_response_v0::Result::Proof(proof),
                 ),
-                metadata: Some(self.response_metadata_v0(platform_state, grovedb_used)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    grovedb_used,
+                    platform_version,
+                )?),
             }
         } else {
             let compacted_address_balance_changes =
@@ -119,7 +127,11 @@ impl<C> Platform<C> {
                         CompactedAddressBalanceUpdateEntries { compacted_block_changes },
                     ),
                 ),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         };
 
