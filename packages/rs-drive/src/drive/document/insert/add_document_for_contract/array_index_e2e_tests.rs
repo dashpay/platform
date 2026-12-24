@@ -1183,6 +1183,7 @@ fn proved_counts(
         document_type.indexes(),
         &keyed,
         &[],
+        platform_version,
     )
     .expect("byHashtag counts the elements");
     let (root_hash, entries) = DriveDocumentCountQuery {
@@ -1648,9 +1649,14 @@ fn element_totals(
     else {
         panic!("expected a sum proof");
     };
-    let index =
-        find_summable_index_for_where_clauses(document_type.indexes(), &keyed, "amount", &[])
-            .expect("byHashtag sums the elements");
+    let index = find_summable_index_for_where_clauses(
+        document_type.indexes(),
+        &keyed,
+        "amount",
+        &[],
+        platform_version,
+    )
+    .expect("byHashtag sums the elements");
     let (root_hash, proved) = sum_query(index)
         .verify_point_lookup_sum_proof(&proof, platform_version)
         .expect("the sum proof verifies");
@@ -1693,6 +1699,7 @@ fn element_totals(
         &keyed,
         "amount",
         &[],
+        platform_version,
     )
     .expect("byHashtag counts and sums the elements");
     let (root_hash, proved) = sum_query(index)

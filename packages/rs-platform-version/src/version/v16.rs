@@ -1195,6 +1195,20 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     `findBy` query that no index of the referenced type can serve finds no
 ///     document. The reference fails with `ReferencedEntityNotFoundError` (40120),
 ///     so an `anyOf` can try the next operand.
+///
+/// 50. **Index properties and unique values**. Registration and update require each
+///     property at most once per index (`validate_distinct_index_properties` Some(0),
+///     10231). The whole dotted path is the name. A stored contract with a repeated
+///     property can be read but cannot be updated from protocol version 16.
+///     - An index answering a filtered `countOf` or `sumOf` in a submitted contract
+///       lists each filter key once. Count, sum and average queries and their proof
+///       plans require every filter field in the part of the index they compare
+///       (`aggregate_index_shape` Some(0)).
+///     - `validate_uniqueness_of_data` 3 checks every position of a stored unique
+///       index. A write taking another document's values is refused (40105).
+///       A replace may keep its own values.
+///     - A write whose values for a unique index cannot be checked is refused
+///       (`ValueError`, 10103).
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,
@@ -1210,7 +1224,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         }),
         evidence: PLATFORM_V15.consensus.evidence,
     },
-    drive: DRIVE_VERSION_V11, // changed: pool mint and burn conversion 1 (note 48), fetch_withdrawal_destination_key 1 orders TRANSFER keys by numeric id (note 42); epoch query bounds and keyed storage updates (note 33), create_initial_state_structure 5 creates the archive fee pool, generation 1 epoch readers skip root items and include archive shares in totals; create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name, and document_from_replace_transition_action 2 records the editor (note 28); verify_token_pre_programmed_distributions 1 and fetch pre_programmed_distributions 1 leave a token's last claims out of its schedule (note 38)
+    drive: DRIVE_VERSION_V11, // changed: pool mint and burn conversion 1 (note 48), aggregate_index_shape Some(0) checks query coverage and validate_uniqueness_of_data 3 checks unique tuples and their lookups (note 50), fetch_withdrawal_destination_key 1 orders TRANSFER keys by numeric id (note 42); epoch query bounds and keyed storage updates (note 33), create_initial_state_structure 5 creates the archive fee pool, generation 1 epoch readers skip root items and include archive shares in totals; create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name, and document_from_replace_transition_action 2 records the editor (note 28); verify_token_pre_programmed_distributions 1 and fetch pre_programmed_distributions 1 leave a token's last claims out of its schedule (note 38)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: witness handling and consensus parameters (note 48), execute_event 3 pays storage refunds only to registered identities and validate_fees_of_event 2 reserves the balance reads (note 44). masternode identity updates preserve payout kinds (note 39). add_distribute_block_fees_into_pools_operations 2 collects archive fees, add_process_epoch_change_operations 1 spreads them with add_distribute_archive_fee_to_epochs_operations Some(0), add_epoch_pool_to_proposers_payout_operations 2 widens payout products and add_distribute_fees_from_oldest_unpaid_epoch_pool_to_proposers_operations 2 records archive totals in finalized epochs. validate_fees_of_event (2) and execute_event (3) check and collect the archive fee (note 32). decode_raw_state_transitions 2 selects the wire limit by type (note 9), evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
         // With archive pricing, validate_minimum_shielded_fee 1 and the transform_into_action
@@ -1222,7 +1236,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
-        contract_versions: CONTRACT_VERSIONS_V8, // changed: max_serialized_size is 100,000 bytes (note 9), try_from_definition Some(1) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18); parse_private_document 1 reads buckets from a schema (note 25); try_from_schema 5, parse_permission_condition, validate_permissions and compile_role Some(0), check_document_type_schema 3, apply_property_reference Some(2), validate_schema_compatibility 3, config up to V3 and compiled document type form 1 register document permissions, parse_property_constraints Some(2) reads the actor in a rule, and authorize_document_action Some(0) decides a document action under permissions (note 28)
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: validate_distinct_index_properties Some(0) checks submitted indexes (note 50), max_serialized_size is 100,000 bytes (note 9), try_from_definition Some(1) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18); parse_private_document 1 reads buckets from a schema (note 25); try_from_schema 5, parse_permission_condition, validate_permissions and compile_role Some(0), check_document_type_schema 3, apply_property_reference Some(2), validate_schema_compatibility 3, config up to V3 and compiled document type form 1 register document permissions, parse_property_constraints Some(2) reads the actor in a rule, and authorize_document_action Some(0) decides a document action under permissions (note 28)
         methods: DPP_METHOD_VERSIONS_V5, // changed: max_withdrawal_amount_with_core_fee Some(0) applies the largest withdrawal after the Core fee, and daily_withdrawal_limit 3 floors the daily limit at the most one withdrawal may reserve (note 19)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3); document type update 4 and config update 3 freeze permissions and shared roles (note 28). Document type update 4 checks new required properties against moderator abilities and immutable fields (note 45)
@@ -1235,3 +1249,57 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address and whose `privateContactRequestV2` goes through key exchanges (notes 22 and 26); the key exchange contract (note 25)
     system_limits: SYSTEM_LIMITS_V6, // changed: max_transfer_keys_read_for_withdrawal bounds destination selection (note 42); max_contract_state_transition_size is 112,000 bytes and max_state_transition_size is 65,535 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores, and max_private_document_targets_per_transition one private document create to 4 stores (note 27). max_paid_rewinds_per_block: Some(4) stays unread while the item cap is 1 (note 34); max_temporary_classical_key_lifetime_ms and max_temporary_classical_key_budget bound a temporary classical key (note 15)
 };
+
+#[cfg(test)]
+mod tests {
+    use crate::version::{PlatformVersion, PLATFORM_VERSIONS};
+
+    #[test]
+    fn should_select_index_shape_checks_from_protocol_version_16() {
+        for version in PLATFORM_VERSIONS.iter().filter(|v| v.protocol_version < 16) {
+            assert_eq!(
+                version
+                    .dpp
+                    .contract_versions
+                    .methods
+                    .validate_distinct_index_properties,
+                None
+            );
+            assert_eq!(
+                version.drive.methods.document.query.aggregate_index_shape,
+                None
+            );
+            assert!(
+                version
+                    .drive
+                    .methods
+                    .document
+                    .index_uniqueness
+                    .validate_uniqueness_of_data
+                    < 3
+            );
+        }
+        let version = PlatformVersion::latest();
+        assert_eq!(
+            version
+                .dpp
+                .contract_versions
+                .methods
+                .validate_distinct_index_properties,
+            Some(0)
+        );
+        assert_eq!(
+            version.drive.methods.document.query.aggregate_index_shape,
+            Some(0)
+        );
+        assert_eq!(
+            version
+                .drive
+                .methods
+                .document
+                .index_uniqueness
+                .validate_uniqueness_of_data,
+            3
+        );
+    }
+}

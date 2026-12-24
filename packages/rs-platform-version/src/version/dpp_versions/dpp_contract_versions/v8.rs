@@ -128,6 +128,7 @@ pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
     methods: DataContractMethodVersions {
         validate_update: 3,
         validate_gained_requirements: Some(1),
+        validate_distinct_index_properties: Some(0), // registration and update (note 50)
         validate_compiled_size: 1,
         validate_document: 3,
         ..CONTRACT_VERSIONS_V7.methods
