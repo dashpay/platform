@@ -425,8 +425,9 @@ pub(crate) async fn prepare_document_state_transition<S: Signer<IdentityPublicKe
         .and_then(|s| s.user_fee_increase)
         .unwrap_or_default();
     let placeholder = PlaceholderSigner(signer);
-    sdk.ensure_valid_before_signing(
+    sdk.ensure_valid_before_signing_with_contract(
         settings,
+        None,
         |version| {
             build_document(
                 document.clone(),

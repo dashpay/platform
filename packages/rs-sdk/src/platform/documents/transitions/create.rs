@@ -224,8 +224,9 @@ impl DocumentCreateTransitionBuilder {
         }
 
         let placeholder = PlaceholderSigner(signer);
-        sdk.ensure_valid_before_signing(
+        sdk.ensure_valid_before_signing_with_contract(
             self.settings,
+            Some(&self.data_contract),
             |version| {
                 self.build(
                     document_type,

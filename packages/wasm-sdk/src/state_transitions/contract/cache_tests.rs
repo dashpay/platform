@@ -570,6 +570,15 @@ async fn should_preserve_promoted_contract_when_a_stale_query_observes_its_versi
     sdk.update_contract(contract(2), identity_key(), &signer, None)
         .await
         .expect("authenticated contract update");
+    assert_eq!(
+        sdk.inner_sdk()
+            .clone()
+            .mock()
+            .request_count(&fetch_request)
+            .await,
+        1,
+        "update validation must read the stored contract once"
+    );
 
     let stamped = Document::V0(DocumentV0 {
         contract_version: Some(2),
@@ -620,8 +629,8 @@ async fn should_preserve_promoted_contract_when_a_stale_query_observes_its_versi
             .mock()
             .request_count(&fetch_request)
             .await,
-        1,
-        "the older response was actually authenticated rather than skipped by a cache hit"
+        2,
+        "the explicit refresh must authenticate one older snapshot after validation"
     );
     assert_eq!(
         sdk.inner_sdk()
@@ -960,6 +969,15 @@ async fn should_use_updated_schema_when_an_older_shared_fetch_finishes_late() {
     sdk.update_contract(contract(2), identity_key(), &signer, None)
         .await
         .expect("authenticated newer update");
+    assert_eq!(
+        sdk.inner_sdk()
+            .clone()
+            .mock()
+            .request_count(&fetch_request)
+            .await,
+        1,
+        "update validation must read the stored contract once"
+    );
     release.send(()).expect("old fetch is still waiting");
     let (producer, first, second) = futures::join!(producer, first, second);
     assert_eq!(
@@ -975,8 +993,8 @@ async fn should_use_updated_schema_when_an_older_shared_fetch_finishes_late() {
             .mock()
             .request_count(&fetch_request)
             .await,
-        1,
-        "both cold waiters must share one authenticated fetch"
+        2,
+        "both cold waiters must share one authenticated fetch after validation"
     );
     let first = first.expect("first cold waiter");
     let second = second.expect("second cold waiter");

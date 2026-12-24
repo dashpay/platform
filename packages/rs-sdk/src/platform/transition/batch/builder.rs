@@ -20,6 +20,7 @@ use dpp::state_transition::split_form::{
     split_transaction_len, DecodedStateTransition, RawStateTransition, SlotDeclaration,
     SplitStateTransition, SplitStateTransitionV0, StateTransitionForm,
 };
+use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use std::collections::BTreeMap;
@@ -110,7 +111,8 @@ impl<'a> BatchBuilder<'a> {
         let Some(first) = batch.transitions.first() else {
             return Err(Error::InvalidRequest("a batch requires at least one item".into()).into());
         };
-        BatchTransition::V1(batch.clone())
+        let preview = BatchTransition::V1(batch.clone());
+        preview
             .validate_batch_count_v1(platform_version)
             .map_err(|e| BatchError::refusal(e.into(), None, None))?;
         // The check the signing path runs, under placeholder nonces, so that an invalid batch
@@ -122,6 +124,18 @@ impl<'a> BatchBuilder<'a> {
             }
         }
         validate(&mut preview, form, true, platform_version)?;
+        sdk.ensure_documents_valid(
+            &StateTransition::Batch(BatchTransition::V1(preview)),
+            None,
+            Some(self.settings),
+        )
+        .await
+        .map_err(|error| match error {
+            Error::Protocol(ProtocolError::ConsensusError(error)) => {
+                BatchError::refusal(*error, None, None)
+            }
+            other => other.into(),
+        })?;
         let first_contract = first.borrow_as_ref().data_contract_id();
         let mut positions = BTreeMap::<Identifier, Vec<usize>>::new();
         for (index, item) in batch.transitions.iter().enumerate() {
