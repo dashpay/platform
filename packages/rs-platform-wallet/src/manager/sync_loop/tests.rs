@@ -137,6 +137,155 @@ impl SyncCoordinator for CountingCoordinator {
     }
 }
 
+/// A coordinator with work it can do alone when it is marked as due. It records when each
+/// pass ran, since the loop started.
+struct MarkingCoordinator {
+    sync: SyncLoop,
+    started: Instant,
+    whole: std::sync::Mutex<Vec<Duration>>,
+    due: std::sync::Mutex<Vec<Duration>>,
+}
+
+impl MarkingCoordinator {
+    /// A coordinator on a 15 s timer, which a stream covers: its backstop is 120 s.
+    fn streamed() -> Self {
+        let coordinator = Self {
+            sync: make_loop(),
+            started: Instant::now(),
+            whole: Default::default(),
+            due: Default::default(),
+        };
+        coordinator.sync.set_interval(Duration::from_secs(15));
+        coordinator.sync.trigger().set_streamed(true);
+        coordinator
+    }
+
+    fn whole(&self) -> Vec<Duration> {
+        self.whole.lock().unwrap().clone()
+    }
+
+    fn due(&self) -> Vec<Duration> {
+        self.due.lock().unwrap().clone()
+    }
+
+    /// Run `steps` while the loop runs.
+    async fn looping<T>(&self, steps: impl Future<Output = T>) -> T {
+        let cancel = CancellationToken::new();
+        tokio::select! {
+            biased;
+            out = steps => out,
+            _ = run_sync_loop(self, &cancel) => panic!("the loop ended"),
+        }
+    }
+}
+
+impl SyncCoordinator for MarkingCoordinator {
+    fn sync_loop(&self) -> &SyncLoop {
+        &self.sync
+    }
+
+    async fn background_pass(&self) {
+        if let Admission::Admitted(_permit) = self.sync.admit_sweep() {
+            self.whole.lock().unwrap().push(self.started.elapsed());
+        }
+    }
+
+    async fn due_pass(&self) {
+        if let Admission::Admitted(_permit) = self.sync.admit_sweep() {
+            self.due.lock().unwrap().push(self.started.elapsed());
+        }
+    }
+}
+
+const SECOND: Duration = Duration::from_secs(1);
+
+/// A wake for what is due runs the due pass, at once and again after the follow-up delay, and
+/// no whole pass; the timed whole pass still comes when it was due.
+#[tokio::test(start_paused = true)]
+async fn should_run_only_the_due_pass_on_a_wake_for_what_is_due() {
+    let coordinator = MarkingCoordinator::streamed();
+    coordinator
+        .looping(async {
+            tokio::time::sleep(30 * SECOND).await;
+            assert_eq!(coordinator.whole(), [Duration::ZERO]);
+
+            coordinator.sync.trigger().wake_for_due();
+            tokio::time::sleep(20 * SECOND).await;
+            assert_eq!(coordinator.due(), [30 * SECOND, 35 * SECOND]);
+            assert_eq!(coordinator.whole(), [Duration::ZERO]);
+
+            tokio::time::sleep(71 * SECOND).await;
+            assert_eq!(coordinator.due().len(), 2);
+            assert_eq!(
+                coordinator.whole(),
+                [Duration::ZERO, 120 * SECOND],
+                "the due passes did not move the backstop"
+            );
+        })
+        .await;
+}
+
+/// Wakes that come faster than the follow-up delay share a pass: a contact that changes its
+/// profile every second makes one read every five seconds, not one each.
+#[tokio::test(start_paused = true)]
+async fn should_share_a_due_pass_between_wakes_closer_than_the_follow_up_delay() {
+    let coordinator = MarkingCoordinator::streamed();
+    coordinator
+        .looping(async {
+            tokio::time::sleep(30 * SECOND).await;
+            for _ in 0..20 {
+                coordinator.sync.trigger().wake_for_due();
+                tokio::time::sleep(SECOND).await;
+            }
+            tokio::time::sleep(20 * SECOND).await;
+            assert_eq!(
+                coordinator.due(),
+                [30, 35, 40, 45, 50, 55].map(|at| at * SECOND),
+                "one pass per follow-up delay while the wakes last, and the last wake's two"
+            );
+            assert_eq!(coordinator.whole(), [Duration::ZERO]);
+        })
+        .await;
+}
+
+/// A wake for a whole pass that arrives with one for what is due runs whole passes: a whole
+/// pass does the due work too.
+#[tokio::test(start_paused = true)]
+async fn should_run_a_whole_pass_when_both_kinds_of_wake_are_waiting() {
+    let coordinator = MarkingCoordinator::streamed();
+    coordinator
+        .looping(async {
+            tokio::time::sleep(30 * SECOND).await;
+            coordinator.sync.trigger().wake_for_due();
+            coordinator.sync.trigger().wake();
+            tokio::time::sleep(20 * SECOND).await;
+            assert_eq!(
+                coordinator.whole(),
+                [Duration::ZERO, 30 * SECOND, 35 * SECOND]
+            );
+            assert!(coordinator.due().is_empty());
+        })
+        .await;
+}
+
+/// A due pass another pass held off is tried again after the follow-up delay.
+#[tokio::test(start_paused = true)]
+async fn should_retry_a_due_pass_another_pass_held_off() {
+    let coordinator = MarkingCoordinator::streamed();
+    coordinator
+        .looping(async {
+            tokio::time::sleep(30 * SECOND).await;
+            assert!(coordinator.sync.wedge_slot_for_test());
+            coordinator.sync.trigger().wake_for_due();
+            tokio::time::sleep(7 * SECOND).await;
+            assert!(coordinator.due().is_empty());
+            coordinator.sync.release_slot_for_test();
+            tokio::time::sleep(20 * SECOND).await;
+            assert_eq!(coordinator.due(), [40 * SECOND, 45 * SECOND]);
+        })
+        .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_poll_briskly_behind_a_latched_gate_and_resume_when_it_drains() {
     let coordinator = Arc::new(CountingCoordinator {

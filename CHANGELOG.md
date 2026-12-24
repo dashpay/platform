@@ -111,10 +111,15 @@
   from a contract of protocol version 16 shows the names, so a client that
   switches on `"integer"` to find integer fields has to take the eight names
   too. Protocol version 15 and below are unchanged, and refuse the names.
-- **platform-wallet (breaking):** a contact's DashPay profile is refetched
-  at most once a minute, where it was once an hour, and stored when it changed; a
-  store that fails or is not confirmed durable is retried on every sweep
-  until one is.
+- **platform-wallet (breaking):** a contact's new DashPay profile shows when
+  it changes, where it took up to an hour. From protocol version 16 the
+  wallet's state transition watch also subscribes to every profile change on
+  the network, with a filter that names no contact, and reads a contact's
+  profile when a match shows it changed; a profile the stream covers is
+  otherwise refetched once an hour. While no stream works (interrupted, or
+  below protocol version 16) every contact's profile is refetched at most
+  once a minute. A profile is stored when it changed; a store that fails or
+  is not confirmed durable is retried on every sweep until one is.
   A cached contact profile is not replaced by an answer proved at a lower
   block height within a session. `ManagedIdentity::dashpay_contact_profiles_mut`
   is removed: to restore cached contact profiles, pass each

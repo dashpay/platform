@@ -172,6 +172,45 @@ impl ManagedIdentity {
         )
     }
 
+    /// Record a state transition stream's word that `contact_id`'s profile
+    /// changed in the block at `height`, when
+    /// [`DashPayState::owes_contact_profile_read`] says a read is owed for
+    /// it; see [`DashPayState::contact_profile_changes`]. Of two changes, the
+    /// later one is kept. Returns whether a read is owed.
+    pub(crate) fn note_dashpay_contact_profile_change(
+        &mut self,
+        contact_id: dpp::prelude::Identifier,
+        height: u64,
+    ) -> bool {
+        if !self.dashpay.owes_contact_profile_read(&contact_id, height) {
+            return false;
+        }
+        let changed_at = self
+            .dashpay
+            .contact_profile_changes
+            .entry(contact_id)
+            .or_insert(height);
+        *changed_at = (*changed_at).max(height);
+        true
+    }
+
+    /// A profile read of `contact_id` was proved at `height`: it has seen
+    /// every change a stream reported at or below that height. A change
+    /// reported above it stays, and the contact stays due.
+    pub(crate) fn settle_dashpay_contact_profile_change(
+        &mut self,
+        contact_id: &dpp::prelude::Identifier,
+        height: u64,
+    ) {
+        let changes = &mut self.dashpay.contact_profile_changes;
+        if changes
+            .get(contact_id)
+            .is_some_and(|changed_at| height >= *changed_at)
+        {
+            changes.remove(contact_id);
+        }
+    }
+
     /// Mutable access to the per-session contact-rescan guard set.
     ///
     /// In-memory only — never persisted; see the field docs on [`DashPayState::rescan_triggered`]

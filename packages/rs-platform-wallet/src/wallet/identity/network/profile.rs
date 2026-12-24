@@ -349,26 +349,51 @@ fn profile_from_properties(props: &std::collections::BTreeMap<String, Value>) ->
 }
 
 const MAX_AVATAR_URL_LEN: usize = 2048;
-/// Re-fetch / re-check window for a cached contact profile: a present
-/// profile is refreshed and a confirmed-absent one re-checked at most once
-/// per window, so a contact's rename shows within about a window plus one
-/// DashPay sweep interval.
+/// Re-fetch / re-check window for a cached contact profile that no state
+/// transition stream covers: a present profile is refreshed and a
+/// confirmed-absent one re-checked at most once per window, so a contact's
+/// rename shows within about a window plus one DashPay sweep interval.
 const CONTACT_PROFILE_REFRESH_MS: u64 = 60_000;
+
+/// The window for a contact profile a state transition stream covers
+/// ([`refresh_window_ms`]). The stream reports the contact's changes, so this
+/// check only finds one the stream left out: a node can skip a match, and no
+/// proof shows it.
+const STREAMED_CONTACT_PROFILE_REFRESH_MS: u64 = 3_600_000;
 
 fn is_valid_avatar_url(url: &str) -> bool {
     !url.is_empty() && url.len() <= MAX_AVATAR_URL_LEN && url.starts_with("https://")
 }
 
+/// The refresh window of a cached contact profile proved at `proved_at`,
+/// while a working stream delivers every profile change from the block
+/// `streamed_from` on (`None`: no stream does).
+///
+/// The stream covers the profile only when the proof is of the block before
+/// `streamed_from` or a later one: between an older proof and the stream's
+/// first block, a change would reach the wallet from neither. An unknown
+/// height (an entry restored from persistence) is not covered either, so
+/// after a relaunch, and after a stream that had to start again live, every
+/// contact is read once at the polling window before the long one applies.
+fn refresh_window_ms(proved_at: Option<u64>, streamed_from: Option<u64>) -> u64 {
+    match (proved_at, streamed_from) {
+        (Some(height), Some(from)) if height.saturating_add(1) >= from => {
+            STREAMED_CONTACT_PROFILE_REFRESH_MS
+        }
+        _ => CONTACT_PROFILE_REFRESH_MS,
+    }
+}
+
 /// Whether a contact id should be (re)fetched this sweep: never-checked ids
-/// always, otherwise only past the refresh window, for present and
+/// always, otherwise only past `window_ms`, for present and
 /// confirmed-absent entries alike. The window is measured both ways: a check
 /// stamped a window or more in the future (the clock moved back since) is
 /// due too, or the contact would freeze until the clock caught up with it,
 /// while a small step back keeps the once-per-window rate.
-fn should_fetch_profile(entry: Option<&ContactProfileEntry>, now_ms: u64) -> bool {
+fn should_fetch_profile(entry: Option<&ContactProfileEntry>, window_ms: u64, now_ms: u64) -> bool {
     match entry {
         None => true,
-        Some(e) => now_ms.abs_diff(e.checked_at_ms) >= CONTACT_PROFILE_REFRESH_MS,
+        Some(e) => now_ms.abs_diff(e.checked_at_ms) >= window_ms,
     }
 }
 
@@ -426,31 +451,45 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Fetch and cache **contact** profiles — established contacts + pending
     /// incoming-request senders — so the UI can show their name/avatar.
     ///
-    /// Like Android's `updateContactProfiles`, it iterates the full contact
-    /// set every sweep (so a contact established before this shipped is
-    /// backfilled, and a dropped fetch is retried next sweep), but fetches a
-    /// contact only once per `CONTACT_PROFILE_REFRESH_MS` where Android
-    /// fetches every 15 s pass. It fetches per owner with failure isolation
-    /// and writes the per-owner cache with full-replace + persist-on-change. Contacts that
-    /// are themselves managed identities are skipped (their own
-    /// `dashpay_profile` is authoritative). Display-only: a failure never
-    /// aborts the sweep. Returns the number of cache entries changed.
+    /// It iterates the full contact set every sweep (so a contact
+    /// established before this shipped is backfilled, and a dropped fetch is
+    /// retried next sweep), and fetches the contacts that are due. A contact
+    /// is due when it was never checked, when its refresh window has passed
+    /// since its last check, or when a stream match reported a change of its
+    /// profile that no read has seen yet
+    /// ([`Self::note_contact_profile_change`]). It fetches per owner with
+    /// failure isolation and writes the per-owner cache with full-replace +
+    /// persist-on-change. Contacts that are themselves managed identities are
+    /// skipped (their own `dashpay_profile` is authoritative). Display-only: a
+    /// failure never aborts the sweep. Returns the number of cache entries
+    /// changed.
+    ///
+    /// **The refresh window.** This call assumes no stream: every contact is
+    /// refetched once per `CONTACT_PROFILE_REFRESH_MS` (a minute), so a rename
+    /// shows within about a minute plus one DashPay sweep interval. Android's
+    /// `updateContactProfiles` refetches on every 15 s pass. The DashPay
+    /// coordinator's sweep says from which block the state transition watch
+    /// streams profile changes, when it does; a contact the stream covers
+    /// ([`refresh_window_ms`]) is then read when a match reports its change,
+    /// and otherwise once per `STREAMED_CONTACT_PROFILE_REFRESH_MS` (an hour).
     ///
     /// Fetching contacts' profiles is an accepted privacy cost: the
-    /// `$ownerId In [...]` query shows a DAPI node the contact set it names,
-    /// once per refresh window. For public contact requests the node serving
-    /// our `toUserId == me` query sees that set already; contacts made through
-    /// private requests are not visible there and are exposed by this query
-    /// alone.
+    /// `$ownerId In [...]` query shows a DAPI node the contacts it names. For
+    /// public contact requests the node serving our `toUserId == me` query
+    /// sees that set already; contacts made through private requests are not
+    /// visible there and are exposed by this query alone. Without a stream
+    /// the query names every contact once per window. With one it names the
+    /// contact whose profile changed, and every contact once an hour; the
+    /// stream's own filter names no contact.
     ///
-    /// Each contact is refetched once per `CONTACT_PROFILE_REFRESH_MS`: one
-    /// `$ownerId In [...]` query per owner and batch of up to 100 contacts. An
-    /// `$updatedAt` filter on the `[$ownerId, $updatedAt]` index could be
-    /// proven in one query too, but a profile missing from a filtered answer
-    /// may be unchanged or deleted, so the full lookup, which proves absence,
-    /// is used.
+    /// One `$ownerId In [...]` query goes out per owner and batch of up to
+    /// 100 due contacts. An `$updatedAt` filter on the `[$ownerId, $updatedAt]`
+    /// index could be proven in one query too, but a profile missing from a
+    /// filtered answer may be unchanged or deleted, so the full lookup, which
+    /// proves absence, is used.
     ///
-    /// A restored entry is due unless it was checked within the window, so
+    /// A restored entry is due unless it was checked within the polling
+    /// window: its proof height is not known, so no stream covers it yet, and
     /// the first sweep after a relaunch normally refetches every contact. The
     /// restore makes names show before that sweep, and is the baseline the
     /// sweep compares its answers to, so an unchanged profile is not stored.
@@ -465,14 +504,25 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// earlier sweep's answers never land after a later one's and move a
     /// check time back.
     pub async fn sync_contact_profiles(&self) -> WalletResult<u32> {
+        self.sync_contact_profiles_streamed_from(None).await
+    }
+
+    /// [`Self::sync_contact_profiles`], told that a working stream delivers
+    /// every profile change from the block `streamed_from` on (`None`: no
+    /// stream does), which decides each contact's refresh window
+    /// ([`refresh_window_ms`]).
+    pub(crate) async fn sync_contact_profiles_streamed_from(
+        &self,
+        streamed_from: Option<u64>,
+    ) -> WalletResult<u32> {
         let _turn = self.operations.contact_profile_sync_turn.lock().await;
         let now_ms = crate::util::now_ms();
         let dashpay_contract = super::dashpay_contract()?;
 
         // 1. Under a read guard: per owner, the contact ids due this sweep
         //    (established ∪ pending senders, minus own identities, minus those
-        //    checked within the window), and whether any owner still owes a
-        //    durable store.
+        //    checked within their window with no change reported since), and
+        //    whether any owner still owes a durable store.
         let (plan, unsettled): (Vec<(Identifier, Vec<Identifier>)>, bool) = {
             let Ok(info) = self.core.ledger().read().await else {
                 return Ok(0);
@@ -488,24 +538,22 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .iter()
                 .filter_map(|owner_id| {
                     let managed = info.identity_manager.managed_identity(owner_id)?;
-                    let mut targets: std::collections::BTreeSet<Identifier> = managed
-                        .dashpay()
-                        .established_contacts()
-                        .keys()
-                        .copied()
-                        .collect();
-                    targets.extend(
-                        managed
-                            .dashpay()
-                            .incoming_contact_requests()
-                            .keys()
-                            .copied(),
-                    );
+                    let dashpay = managed.dashpay();
+                    let targets: std::collections::BTreeSet<Identifier> =
+                        dashpay.contact_profile_targets().copied().collect();
                     let to_fetch: Vec<Identifier> = targets
                         .into_iter()
                         .filter(|id| !own.contains(id))
                         .filter(|id| {
-                            should_fetch_profile(managed.dashpay().contact_profiles.get(id), now_ms)
+                            dashpay.contact_profile_changes.contains_key(id)
+                                || should_fetch_profile(
+                                    dashpay.contact_profiles.get(id),
+                                    refresh_window_ms(
+                                        dashpay.contact_profile_heights.get(id).copied(),
+                                        streamed_from,
+                                    ),
+                                    now_ms,
+                                )
                         })
                         .collect();
                     (!to_fetch.is_empty()).then_some((*owner_id, to_fetch))
@@ -545,8 +593,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
         }
 
-        // 3. Under the write guard: full-replace, refusing older proofs; then
-        //    a durable store for every owner whose cache is not yet settled.
+        // 3. Under the write guard: full-replace, refusing older proofs, and
+        //    settling the changes a stream reported at or below each proof;
+        //    then a durable store for every owner whose cache is not yet
+        //    settled.
         let mut written = 0u32;
         {
             let Ok(mut info) = self.core.ledger().write().await else {
@@ -556,8 +606,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 let Some(managed) = info.identity_manager.managed_identity_mut(&owner_id) else {
                     continue;
                 };
-                let (cache, heights, unsettled) = managed.dashpay_contact_profile_sync_mut();
                 for (contact_id, profile, height) in fetched {
+                    let (cache, heights, unsettled) = managed.dashpay_contact_profile_sync_mut();
                     if take_fetched_profile(
                         cache,
                         heights,
@@ -569,6 +619,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         *unsettled = true;
                         written += 1;
                     }
+                    managed.settle_dashpay_contact_profile_change(&contact_id, height);
                 }
             }
             let owners: Vec<Identifier> = info
@@ -599,6 +650,55 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
 
         Ok(written)
+    }
+
+    /// Take a state transition stream's word that `changed_id` created,
+    /// replaced or deleted its profile in the block at `height`. When it is an
+    /// established contact, or a pending sender, of an identity of this
+    /// wallet, that contact is due at the next sweep, and at every later one
+    /// until a profile read is proved at `height` or above: a node still
+    /// behind the change answers with the profile from before it. Returns
+    /// whether a contact became due. Anyone else's change is dropped here, and
+    /// so is one the cached profile was already proved at or above.
+    ///
+    /// The mark is kept in memory only. A relaunch loses it together with
+    /// every proof height, so the first sweeps after it read each contact at
+    /// the polling window ([`refresh_window_ms`]).
+    pub(crate) async fn note_contact_profile_change(
+        &self,
+        changed_id: &Identifier,
+        height: u64,
+    ) -> bool {
+        let owners: Vec<Identifier> = {
+            let Ok(info) = self.core.ledger().read().await else {
+                return false;
+            };
+            if info.identity_manager.managed_identity(changed_id).is_some() {
+                return false;
+            }
+            info.identity_manager
+                .managed_identities()
+                .filter(|managed| {
+                    managed
+                        .dashpay()
+                        .owes_contact_profile_read(changed_id, height)
+                })
+                .map(|managed| managed.id())
+                .collect()
+        };
+        if owners.is_empty() {
+            return false;
+        }
+        let Ok(mut info) = self.core.ledger().write().await else {
+            return false;
+        };
+        let mut noted = false;
+        for owner_id in owners {
+            if let Some(managed) = info.identity_manager.managed_identity_mut(&owner_id) {
+                noted |= managed.note_dashpay_contact_profile_change(*changed_id, height);
+            }
+        }
+        noted
     }
 
     #[cfg(feature = "shielded")]

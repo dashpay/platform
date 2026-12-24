@@ -17,10 +17,12 @@ use dash_sdk::dpp::address_funds::PlatformAddress;
 use dash_sdk::dpp::data_contracts::SystemDataContract;
 use dash_sdk::dpp::platform_value::Value;
 use dash_sdk::dpp::prelude::Identifier;
-use dash_sdk::dpp::state_transition::StateTransition;
+use dash_sdk::dpp::state_transition::{StateTransition, StateTransitionOwned};
 use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::drive::query::{WhereClause, WhereOperator};
-use dash_sdk::platform::subscriptions::SubscriptionEvent;
+use dash_sdk::platform::subscriptions::{
+    StateTransitionEvent, StateTransitionSubscription, SubscriptionEvent,
+};
 use dash_sdk::Sdk;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -43,18 +45,24 @@ const MAX_RESUBSCRIBE_DELAY: Duration = Duration::from_secs(600);
 
 const CONTACT_REQUEST_RECIPIENT: &str = "toUserId";
 
+const PROFILE: &str = "profile";
+
 const MAX_IN_VALUES: usize = 100;
 
 const MAX_REQUEST_BYTES: usize = 112 * 1024;
 
-/// A coordinator the watch can wake.
+/// What a filter of the watch reports, and so what a match of it wakes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Covered {
+    /// A transition naming a platform address of the wallets: a pass of the platform address
+    /// coordinator.
     PlatformAddresses,
-    DashPay,
+    /// A contact request to an identity of the wallets: a pass of the DashPay coordinator.
+    ContactRequests,
+    /// A DashPay profile anyone created, replaced or deleted: when its owner is a contact of the
+    /// wallets, the DashPay coordinator's contact-profile sweep, which reads that profile.
+    ContactProfiles,
 }
-
-const ALL_COVERED: [Covered; 2] = [Covered::PlatformAddresses, Covered::DashPay];
 
 type Filters = Vec<(StateTransitionFilter, Covered)>;
 
@@ -63,12 +71,18 @@ type Filters = Vec<(StateTransitionFilter, Covered)>;
 struct Watched {
     addresses: BTreeSet<PlatformAddress>,
     identities: BTreeSet<Identifier>,
+    /// Whether an identity of the wallets keeps the profile of a contact.
+    contact_profiles: bool,
 }
 
 impl Watched {
     fn filters(&self) -> Filters {
         let mut filters = Filters::new();
-        for kind in [self.contact_request_filters(), self.address_filters()] {
+        for kind in [
+            self.contact_request_filters(),
+            self.contact_profile_filters(),
+            self.address_filters(),
+        ] {
             if kind.is_empty() {
                 continue;
             }
@@ -98,9 +112,36 @@ impl Watched {
                         .with_document_type("contactRequest"),
                     DocumentFilter::with_action,
                 );
-                (StateTransitionFilter::Documents(filter), Covered::DashPay)
+                (
+                    StateTransitionFilter::Documents(filter),
+                    Covered::ContactRequests,
+                )
             })
             .collect()
+    }
+
+    /// Every create, replace and delete of a DashPay profile, by anyone: the filter names no
+    /// owner, so the request does not show who the wallets' contacts are. The watch picks out
+    /// the contacts' own ([`StateTransitionWatch::note_contact_profile_change`]).
+    fn contact_profile_filters(&self) -> Filters {
+        if !self.contact_profiles {
+            return Filters::new();
+        }
+        let filter = [
+            DocumentAction::Create,
+            DocumentAction::Replace,
+            DocumentAction::Delete,
+        ]
+        .into_iter()
+        .map(DocumentActionMatch::new)
+        .fold(
+            DocumentFilter::new(SystemDataContract::Dashpay.id()).with_document_type(PROFILE),
+            DocumentFilter::with_action,
+        );
+        vec![(
+            StateTransitionFilter::Documents(filter),
+            Covered::ContactProfiles,
+        )]
     }
 
     fn address_filters(&self) -> Filters {
@@ -143,8 +184,35 @@ fn recipient_in(ids: &[Identifier]) -> WhereClause {
     }
 }
 
+/// The stream the watch follows: the SDK's subscription, or in tests a scripted one.
+enum Stream {
+    Sdk(Box<StateTransitionSubscription>),
+    #[cfg(test)]
+    Scripted(tests::ScriptedStream),
+}
+
+impl Stream {
+    async fn next(&mut self) -> Result<SubscriptionEvent, dash_sdk::Error> {
+        match self {
+            Stream::Sdk(subscription) => subscription.next().await,
+            #[cfg(test)]
+            Stream::Scripted(stream) => stream.next().await,
+        }
+    }
+
+    fn resume_height(&self) -> u64 {
+        match self {
+            Stream::Sdk(subscription) => subscription.resume_height(),
+            #[cfg(test)]
+            Stream::Scripted(stream) => stream.resume_height(),
+        }
+    }
+}
+
 /// Keeps a state transition subscription on what the running DashPay and platform address
-/// coordinators sync, wakes them on a match, and paces their timers by whether it works.
+/// coordinators sync, wakes them on a match, and paces their timers by whether it works. It
+/// reads nothing itself: a match only says what to read, and the coordinators read it with
+/// proof.
 pub struct StateTransitionWatch {
     sdk: Arc<Sdk>,
     wallets: Arc<ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>>,
@@ -154,6 +222,8 @@ pub struct StateTransitionWatch {
     streaming: AtomicBool,
     stream_addresses: AtomicBool,
     stream_addresses_changed: Notify,
+    #[cfg(test)]
+    script: std::sync::Mutex<Option<Arc<tests::Script>>>,
 }
 
 impl StateTransitionWatch {
@@ -173,10 +243,12 @@ impl StateTransitionWatch {
             streaming: AtomicBool::new(false),
             stream_addresses: AtomicBool::new(false),
             stream_addresses_changed: Notify::new(),
+            #[cfg(test)]
+            script: std::sync::Mutex::new(None),
         });
-        for covered in ALL_COVERED {
+        for trigger in [watch.address_trigger(), watch.dashpay_trigger()] {
             let weak = Arc::downgrade(&watch);
-            watch.trigger(covered).on_loop_start(move || {
+            trigger.on_loop_start(move || {
                 if let Some(watch) = weak.upgrade() {
                     watch.start();
                 }
@@ -231,24 +303,49 @@ impl StateTransitionWatch {
         });
     }
 
-    fn trigger(&self, covered: Covered) -> &StreamTrigger {
-        match covered {
-            Covered::PlatformAddresses => self.address_sync.sync_loop().trigger(),
-            Covered::DashPay => self.dashpay_sync.sync_loop().trigger(),
-        }
+    fn address_trigger(&self) -> &StreamTrigger {
+        self.address_sync.sync_loop().trigger()
     }
 
-    fn runs(&self, covered: Covered) -> bool {
-        match covered {
-            Covered::PlatformAddresses => self.address_sync.is_running(),
-            Covered::DashPay => self.dashpay_sync.is_running(),
-        }
+    fn dashpay_trigger(&self) -> &StreamTrigger {
+        self.dashpay_sync.sync_loop().trigger()
     }
 
-    fn set_streamed(&self, covered: &BTreeSet<Covered>) {
-        for kind in ALL_COVERED {
+    #[cfg(test)]
+    fn scripted(&self) -> Option<Arc<tests::Script>> {
+        self.script.lock().unwrap().clone()
+    }
+
+    fn address_sync_runs(&self) -> bool {
+        #[cfg(test)]
+        if self.scripted().is_some() {
+            return true;
+        }
+        self.address_sync.is_running()
+    }
+
+    fn dashpay_sync_runs(&self) -> bool {
+        #[cfg(test)]
+        if self.scripted().is_some() {
+            return true;
+        }
+        self.dashpay_sync.is_running()
+    }
+
+    /// Say what a working stream covers. A coordinator whose timed pass it covers
+    /// ([`Covered::PlatformAddresses`], [`Covered::ContactRequests`]) slows to the backstop,
+    /// and one that stops or starts being covered runs a pass at once. `profiles_from` is the
+    /// block the stream delivers profile changes from, when it covers them.
+    fn set_streamed(&self, covered: &BTreeSet<Covered>, profiles_from: Option<u64>) {
+        // Before the wakes below: the pass a wake starts reads the window from it.
+        self.dashpay_sync.set_contact_profiles_streamed_from(
+            profiles_from.filter(|_| covered.contains(&Covered::ContactProfiles)),
+        );
+        for (trigger, kind) in [
+            (self.address_trigger(), Covered::PlatformAddresses),
+            (self.dashpay_trigger(), Covered::ContactRequests),
+        ] {
             let streamed = covered.contains(&kind);
-            let trigger = self.trigger(kind);
             if trigger.set_streamed(streamed) != streamed {
                 trigger.wake();
             }
@@ -256,12 +353,71 @@ impl StateTransitionWatch {
         self.streaming.store(!covered.is_empty(), Ordering::Release);
     }
 
+    fn stop_streaming(&self) {
+        self.set_streamed(&BTreeSet::new(), None);
+    }
+
     async fn watched(&self) -> Watched {
         self.read_watched(
-            self.runs(Covered::PlatformAddresses) && self.streams_platform_addresses(),
-            self.runs(Covered::DashPay),
+            self.address_sync_runs() && self.streams_platform_addresses(),
+            self.dashpay_sync_runs(),
         )
         .await
+    }
+
+    async fn subscribe(
+        &self,
+        filters: Vec<StateTransitionFilter>,
+        from: Option<u64>,
+    ) -> Result<Stream, dash_sdk::Error> {
+        #[cfg(test)]
+        if let Some(script) = self.scripted() {
+            return script.subscribe(filters, from).map(Stream::Scripted);
+        }
+        let subscription = self.sdk.subscribe_to_events(filters, from, None).await?;
+        Ok(Stream::Sdk(Box::new(subscription)))
+    }
+
+    /// Act on a transition the stream delivered: wake what each filter it matches reports.
+    /// The filters are evaluated here, against the proved transition, not taken from the node.
+    async fn act_on(
+        &self,
+        resolved: &ResolvedFilters,
+        wakes: &[Covered],
+        event: &StateTransitionEvent,
+    ) {
+        let platform_version =
+            PlatformVersion::get(event.protocol_version).unwrap_or_else(|_| self.sdk.version());
+        for kind in woken(resolved, wakes, &event.state_transition, platform_version) {
+            match kind {
+                Covered::PlatformAddresses => self.address_trigger().wake(),
+                Covered::ContactRequests => self.dashpay_trigger().wake(),
+                Covered::ContactProfiles => {
+                    if self.note_contact_profile_change(event).await {
+                        self.dashpay_trigger().wake_for_due();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Mark the profile of the identity that signed `event`'s batch as changed, in every wallet
+    /// that keeps it as a contact's. Returns whether a wallet does: nearly every profile the
+    /// stream delivers is a stranger's, and costs this check and nothing else.
+    async fn note_contact_profile_change(&self, event: &StateTransitionEvent) -> bool {
+        let StateTransition::Batch(batch) = &event.state_transition else {
+            return false;
+        };
+        let owner_id = batch.owner_id();
+        let mut noted = false;
+        for wallet in self.wallets.load_full().values() {
+            noted |= wallet
+                .identity()
+                .dashpay()
+                .note_contact_profile_change(&owner_id, event.block_height)
+                .await;
+        }
+        noted
     }
 
     async fn snapshot(&self, cancel: &CancellationToken) -> Option<Watched> {
@@ -294,6 +450,10 @@ impl StateTransitionWatch {
                 watched
                     .identities
                     .extend(info.identity_manager.identity_ids());
+                watched.contact_profiles |= info
+                    .identity_manager
+                    .managed_identities()
+                    .any(|managed| managed.dashpay().contact_profile_targets().next().is_some());
             }
         }
         watched
@@ -310,21 +470,24 @@ impl StateTransitionWatch {
 
     async fn run(&self, cancel: CancellationToken) {
         self.follow(&cancel).await;
-        self.set_streamed(&BTreeSet::new());
+        self.stop_streaming();
     }
 
     async fn follow(&self, cancel: &CancellationToken) {
-        let none = BTreeSet::new();
         let mut delay = FIRST_RESUBSCRIBE_DELAY;
         let mut resume_from = None;
+        // The block profile changes have been delivered from without a gap, across streams that
+        // each took over at the resume height of the one before.
+        let mut profiles_from: Option<u64> = None;
         loop {
             let Some(mut watched) = self.snapshot(cancel).await else {
                 return;
             };
             let sent = watched.filters();
             if sent.is_empty() {
-                self.set_streamed(&none);
+                self.stop_streaming();
                 resume_from = None;
+                profiles_from = None;
                 if self.waited_out(cancel, RECHECK_INTERVAL).await {
                     return;
                 }
@@ -336,7 +499,7 @@ impl StateTransitionWatch {
                 Ok(resolved) => resolved,
                 Err(error) => {
                     tracing::debug!(%error, "cannot resolve the stream's filters; polling");
-                    self.set_streamed(&none);
+                    self.stop_streaming();
                     if self.waited_out(cancel, delay).await {
                         return;
                     }
@@ -349,17 +512,18 @@ impl StateTransitionWatch {
                 biased;
                 _ = cancel.cancelled() => return,
                 _ = self.stream_addresses_changed.notified() => {
-                    self.set_streamed(&none);
+                    self.stop_streaming();
                     resume_from = from;
                     continue;
                 }
-                subscribed = self.sdk.subscribe_to_events(filters, from, None) => subscribed,
+                subscribed = self.subscribe(filters, from) => subscribed,
             };
             let mut subscription = match subscribed {
                 Ok(subscription) => subscription,
                 Err(error) => {
                     tracing::debug!(%error, "cannot subscribe to state transitions; polling");
-                    self.set_streamed(&none);
+                    self.stop_streaming();
+                    profiles_from = None;
                     if self.waited_out(cancel, delay).await {
                         return;
                     }
@@ -367,6 +531,15 @@ impl StateTransitionWatch {
                     continue;
                 }
             };
+            // This stream delivers profile changes from the block it scans first. One that took
+            // over at the resume height of a stream that delivered them goes on from that
+            // stream's start; one that started live leaves a gap before it, which the sweep
+            // closes by reading every contact once at the polling window.
+            profiles_from = covered.contains(&Covered::ContactProfiles).then(|| {
+                profiles_from
+                    .filter(|_| from.is_some())
+                    .unwrap_or_else(|| subscription.resume_height())
+            });
             let start = tokio::time::Instant::now() + RECHECK_INTERVAL;
             let mut recheck = tokio::time::interval_at(start, RECHECK_INTERVAL);
             loop {
@@ -374,7 +547,7 @@ impl StateTransitionWatch {
                     biased;
                     _ = cancel.cancelled() => return,
                     _ = self.stream_addresses_changed.notified() => {
-                        self.set_streamed(&none);
+                        self.stop_streaming();
                         resume_from = Some(subscription.resume_height());
                         break;
                     }
@@ -384,7 +557,7 @@ impl StateTransitionWatch {
                         };
                         if now != watched {
                             if now.filters() != sent {
-                                self.set_streamed(&none);
+                                self.stop_streaming();
                                 resume_from = Some(subscription.resume_height());
                                 break;
                             }
@@ -393,25 +566,22 @@ impl StateTransitionWatch {
                     }
                     event = subscription.next() => match event {
                         Ok(SubscriptionEvent::StateTransition(event)) => {
-                            self.set_streamed(&covered);
+                            self.set_streamed(&covered, profiles_from);
                             delay = FIRST_RESUBSCRIBE_DELAY;
-                            let platform_version = PlatformVersion::get(event.protocol_version)
-                                .unwrap_or_else(|_| self.sdk.version());
-                            for kind in woken(&resolved, &wakes, &event.state_transition, platform_version) {
-                                self.trigger(kind).wake();
-                            }
+                            self.act_on(&resolved, &wakes, &event).await;
                         }
                         Ok(SubscriptionEvent::Checkpoint { .. } | SubscriptionEvent::Resumed) => {
-                            self.set_streamed(&covered);
+                            self.set_streamed(&covered, profiles_from);
                             delay = FIRST_RESUBSCRIBE_DELAY;
                         }
                         Ok(SubscriptionEvent::Interrupted) => {
                             tracing::debug!("state transition stream interrupted; polling");
-                            self.set_streamed(&none);
+                            self.stop_streaming();
                         }
                         Err(error) => {
                             tracing::debug!(%error, "state transition subscription ended; polling");
-                            self.set_streamed(&none);
+                            self.stop_streaming();
+                            profiles_from = None;
                             if self.waited_out(cancel, delay).await {
                                 return;
                             }
