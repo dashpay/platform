@@ -5,7 +5,6 @@ use crate::error::drive::DriveError;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
-use crate::query::{DriveDocumentQuery, ResolvedTimeRange, WhereClause, WhereOperator};
 use crate::util::grove_operations::DirectQueryType;
 use dpp::consensus::basic::value_error::ValueError;
 use dpp::consensus::state::document::duplicate_unique_index_error::DuplicateUniqueIndexError;
@@ -16,7 +15,6 @@ use dpp::data_contract::document_type::Index;
 use dpp::document::document_methods::DocumentMethodsV0;
 use dpp::document::{Document, DocumentV0};
 use dpp::platform_value::btreemap_extensions::BTreeValueMapPathHelper;
-use dpp::platform_value::Value;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
@@ -27,27 +25,6 @@ impl Drive {
     /// An index that repeats a property is checked by its exact entry.
     /// The others are checked as in generation 2.
     pub(super) fn validate_uniqueness_of_data_v3(
-        &self,
-        request: UniquenessOfDataRequestV1,
-        transaction: TransactionArg,
-        drive_operations: &mut Vec<LowLevelDriveOperation>,
-        platform_version: &PlatformVersion,
-    ) -> Result<SimpleConsensusValidationResult, Error> {
-        match self.check_unique_entries(request, transaction, drive_operations, platform_version) {
-            Err(Error::Query(
-                QuerySyntaxError::WhereClauseOnNonIndexedProperty(_)
-                | QuerySyntaxError::QueryTooFarFromIndex(_),
-            )) => Ok(SimpleConsensusValidationResult::new_with_error(
-                ValueError::new_from_string(
-                    "no index can check the supplied combination of unique values".to_string(),
-                )
-                .into(),
-            )),
-            result => result,
-        }
-    }
-
-    fn check_unique_entries(
         &self,
         request: UniquenessOfDataRequestV1,
         transaction: TransactionArg,
@@ -73,7 +50,18 @@ impl Drive {
                 ));
             }
         }
-        self.validate_uniqueness_of_data_v2(request, transaction, platform_version)
+        match self.validate_uniqueness_of_data_v2(request, transaction, platform_version) {
+            Err(Error::Query(
+                QuerySyntaxError::WhereClauseOnNonIndexedProperty(_)
+                | QuerySyntaxError::QueryTooFarFromIndex(_),
+            )) => Ok(SimpleConsensusValidationResult::new_with_error(
+                ValueError::new_from_string(
+                    "no index can check the supplied combination of unique values".to_string(),
+                )
+                .into(),
+            )),
+            result => result,
+        }
     }
 
     /// A non-null unique tuple holds a single reference at key zero. Read
@@ -90,10 +78,6 @@ impl Drive {
             request.contract.id_ref().as_bytes(),
             request.document_type.name(),
         );
-        // The ordered probe visits repeated positions directly. An empty skip key
-        // also needs the ordinary selector to establish that some index can serve
-        // the equality lookup. Only a complete tuple needs that check.
-        let mut check_selection = false;
         for (position, property) in index.properties.iter().enumerate() {
             let raw = if property.name.starts_with('$') {
                 request.system_property_key(&property.name, platform_version)?
@@ -103,11 +87,6 @@ impl Drive {
                     .get_optional_at_path(&property.name)
                     .map_err(ProtocolError::from)?
                     .map(|value| {
-                        if matches!(value, Value::Text(text) if text.is_empty())
-                            && index.skip_if_absent_properties.contains(&property.name)
-                        {
-                            check_selection = true;
-                        }
                         request.document_type.serialize_value_for_key(
                             &property.name,
                             value,
@@ -134,9 +113,6 @@ impl Drive {
             }
             path.push(index.level_key(position, &property.name).into_bytes());
             path.push(key);
-        }
-        if check_selection {
-            request.check_repeated_index_selection(index, platform_version)?;
         }
         let Some(entry) = self.grove_get_raw_optional(
             path.as_slice().into(),
@@ -173,46 +149,6 @@ impl Drive {
 }
 
 impl UniquenessOfDataRequestV1<'_, '_> {
-    /// Select on the distinct equalities. The ordered entry is still read directly.
-    fn check_repeated_index_selection(
-        &self,
-        index: &Index,
-        platform_version: &PlatformVersion,
-    ) -> Result<(), Error> {
-        let mut query = DriveDocumentQuery::any_item_query(self.contract, self.document_type);
-        if let Some(transform) = index.bucketing() {
-            query
-                .resolved_time_ranges
-                .push(ResolvedTimeRange { transform });
-        }
-        for property in &index.properties {
-            let name = &property.name;
-            // Only presence matters for a system field in index selection. Use
-            // its nonempty encoded key, as this query never reads documents.
-            let value = if name.starts_with('$') {
-                self.system_property_key(name, platform_version)?
-                    .map(Value::Bytes)
-            } else {
-                self.data
-                    .get_optional_at_path(name)
-                    .map_err(ProtocolError::from)?
-                    .cloned()
-            };
-            let Some(value) = value else {
-                return Ok(());
-            };
-            query.internal_clauses.equal_clauses.insert(
-                name.clone(),
-                WhereClause {
-                    field: name.clone(),
-                    operator: WhereOperator::Equal,
-                    value,
-                },
-            );
-        }
-        query.find_best_index(platform_version).map(|_| ())
-    }
-
     /// System keys use the document writer's timestamp, height and identifier encodings.
     /// User properties are read directly from the borrowed data.
     fn system_property_key(

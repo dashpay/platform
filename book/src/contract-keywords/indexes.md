@@ -112,7 +112,7 @@ On a unique index no two documents may hold the same values for all of the index
 
 A document that leaves any of the indexed properties out is not held to the index: uniqueness cannot be decided on a missing value, so two such documents may coexist. Make the properties `required` when every document must be unique.
 
-Every position of a unique index counts, including a repeated property. On `(a, b, a)` two documents may share `a` if they differ on `b`. From protocol version 16 a write taking another document’s combination is refused (40105).
+Every position of a unique index counts, including a repeated property. On `(a, b, a)` two documents may share `a` if they differ on `b`.
 
 Uniqueness is per index. `bySlug` above is unique over the pair (`$ownerId`, `slug`), so two authors may use the same slug; a unique index on `slug` alone would make each slug global.
 
@@ -179,7 +179,7 @@ An untagged post writes nothing into either index: no entry under `hashtag`, and
 
 ### Empty values and unique indexes
 
-From protocol version 16, a write for which no index can serve a required uniqueness lookup is refused (`ValueError`, 10103). For example, take a unique index on `(code, region)` that skips documents without `code`. An empty `region` is allowed with a non-empty `code`. An empty `code` with a present `region` requires another index that can serve the lookup. If both properties are in the skip set and `region` is absent, the document does not enter the index.
+From protocol version 16, a write is refused (`ValueError`, 10103) if its values for a unique index cannot be checked. Set `minLength` to at least 1 on a string property in the skip set of a unique index.
 
 A query only uses a skip index when it constrains every skip property, so it cannot silently miss the documents the index skipped. On a stored type the constraint must be one no missing value can meet: an equality or `in` with values that are neither null nor empty (an empty byte array is keyed like null), a range with a non-empty lower bound, `startsWith` with a non-empty prefix, or ranking by the property. Ordering by the property alone, or a range with only an upper bound, does not count: an index that does not skip would return the documents without the property too (they sort first, under null).
 

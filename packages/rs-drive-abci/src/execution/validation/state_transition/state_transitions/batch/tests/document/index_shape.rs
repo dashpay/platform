@@ -1,6 +1,8 @@
 //! Unique index checks through committed document batches.
-use super::reference_test_setup::{assert_successful, ReferenceTestSetup};
+use super::reference_test_setup::{assert_successful, create_transition, process_and_commit, ReferenceTestSetup};
 use super::*;
+use crate::execution::check_tx::CheckTxLevel;
+use crate::platform_types::platform::PlatformRef;
 use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::indexed_pair_schema;
 use crate::platform_types::state_transitions_processing_result::StateTransitionsProcessingResult;
 use dpp::consensus::basic::BasicError;
@@ -246,7 +248,7 @@ async fn should_accept_empty_text_when_the_unique_lookup_can_be_checked_or_is_ab
 }
 
 #[tokio::test]
-async fn should_refuse_uncheckable_empty_text_in_a_repeated_unique_index() {
+async fn should_accept_empty_text_in_a_repeated_unique_index() {
     let mut fixture = setup(
         code_and_region(platform_value!([{
             "name":"byPair","properties":[{"code":"asc"},{"region":"asc"},{"code":"asc"}],
@@ -254,18 +256,85 @@ async fn should_refuse_uncheckable_empty_text_in_a_repeated_unique_index() {
         }])),
         false,
     );
+    let fields = [
+        ("code", Value::Text(String::new())),
+        ("region", Value::Text("b".into())),
+    ];
+    let (mut document, created) = fixture.create("item", &fields).await;
+    assert_successful(&created, "empty code in a repeated index");
+    document.set("label", Value::Text("edited".into()));
+    assert_successful(&fixture.replace("item", &mut document).await, "edit label");
+
     let before = balance(&fixture);
-    let (_, created) = fixture
-        .create(
-            "item",
-            &[
-                ("code", Value::Text(String::new())),
-                ("region", Value::Text("b".into())),
-            ],
-        )
-        .await;
+    let (_, duplicate) = fixture.create("item", &fields).await;
     assert_matches!(
-        paid_refusal(&fixture, before, &created),
-        ConsensusError::BasicError(BasicError::ValueError(_))
+        paid_refusal(&fixture, before, &duplicate),
+        ConsensusError::StateError(StateError::DuplicateUniqueIndexError(_))
     );
+}
+
+#[tokio::test]
+async fn should_reserve_each_repeated_unique_index_on_create() {
+    let version = PlatformVersion::latest();
+    let mut fixture = setup(
+        code_and_region(platform_value!([
+            {"name":"byCode","properties":[{"code":"asc"},{"code":"asc"}],"unique":true},
+            {"name":"byRegion","properties":[{"region":"asc"},{"region":"asc"}],"unique":true},
+            {"name":"byPair","properties":[{"code":"asc"},{"region":"asc"}],"unique":true}
+        ])),
+        false,
+    );
+    let (_, create) = create_transition(
+        &fixture.contract,
+        "item",
+        &[
+            ("code", Value::Text("one".into())),
+            ("region", Value::Text("red".into())),
+        ],
+        fixture.owner,
+        &fixture.key,
+        1,
+        &fixture.signer,
+        &mut fixture.rng,
+        version,
+    )
+    .await;
+    let raw = create.serialize_to_bytes().unwrap();
+    let platform = &fixture.platform;
+    let platform_ref = PlatformRef {
+        drive: &platform.drive,
+        state: &fixture.platform_state,
+        config: &platform.config,
+        core_rpc: &platform.core_rpc,
+    };
+    let check = || {
+        platform
+            .check_tx(&raw, CheckTxLevel::FirstTimeCheck, &platform_ref, version)
+            .unwrap()
+    };
+    let checked = check().data.expect("check tx admits the funded create");
+    let required = checked
+        .fee_result
+        .expect("estimated create cost")
+        .total_base_fee();
+    let allowance = version
+        .fee_version
+        .document_reference
+        .lookup_query_credits_reserved;
+    assert_eq!(required - checked.gas_wanted, 2 * allowance);
+    platform
+        .drive
+        .remove_from_identity_balance(
+            fixture.owner.to_buffer(),
+            balance(&fixture) - required,
+            &BlockInfo::default(),
+            true,
+            None,
+            version,
+        )
+        .unwrap();
+    assert_eq!(balance(&fixture), required);
+    assert!(check().errors.is_empty());
+    let result = process_and_commit(platform, &fixture.platform_state, &create, version);
+    assert_successful(&result, "create with exactly the balance check tx requires");
 }

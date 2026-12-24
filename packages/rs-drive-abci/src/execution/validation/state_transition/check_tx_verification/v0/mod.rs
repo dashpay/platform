@@ -7,6 +7,10 @@ use dpp::fee::archive_fee::ArchiveBytes;
 use dpp::block::block_info::BlockInfo;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::check_tx_reservation::CheckTxReservation;
+use crate::execution::types::execution_operation::ValidationOperation;
+use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
+use dpp::fee::fee_result::FeeResult;
+use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionActionAccessorsV0;
 use crate::execution::validation::state_transition::check_tx_verification::sponsored_refusal::{signer_for_recheck, unreserved_reads};
 use crate::execution::validation::state_transition::check_tx_verification::CheckTxExecutionEvent;
 use crate::execution::validation::state_transition::transformer::StateTransitionSignerAwareActionTransformer;
@@ -1224,8 +1228,9 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
 /// an allowance for each lookup query and the delete of each document a lookup consumes, priced
 /// in the block check tx estimates in), and the permission decisions of its document actions
 /// (`permission_reservation`: an allowance for each role leaf and total a decision may read,
-/// and the fetch of each other contract a leaf reads), and the read of whether the recipient
-/// of each of its transfers is an identity (`transfer_recipient_reservation`).
+/// and the fetch of each other contract a leaf reads), the read of whether the recipient
+/// of each of its transfers is an identity (`transfer_recipient_reservation`), and an allowance
+/// for each repeated unique index the write may probe.
 /// Fee validation holds the payer to all of them; the gas check tx reports leaves out the
 /// bounds (see `CheckTxReservation`).
 ///
@@ -1241,25 +1246,58 @@ pub(in crate::execution) fn reserve_unvalidated_state_work<C>(
     let mut reserved = choose_first_reservation(action, platform_version)?;
     reserved.unreserved_reads = unreserved_reads(action, platform_version)?;
     if let StateTransitionAction::BatchAction(batch) = action {
+        let reserve_repeated_indexes = platform_version
+            .drive
+            .methods
+            .document
+            .index_uniqueness
+            .validate_uniqueness_of_data
+            == 3;
+        let allowance = platform_version
+            .fee_version
+            .document_reference
+            .lookup_query_credits_reserved;
         for transition in batch.transitions() {
-            match transition {
-                BatchedTransitionAction::DocumentAction(DocumentTransitionAction::EraseAction(
-                    _,
-                )) => {
+            let BatchedTransitionAction::DocumentAction(document) = transition else {
+                continue;
+            };
+            match document {
+                DocumentTransitionAction::EraseAction(_) => {
                     reserved.billed.push(erase_refund_recipient_reservation(
                         platform.drive,
                         platform.state.last_committed_block_epoch_ref(),
                         platform_version,
                     )?);
+                    continue;
                 }
-                BatchedTransitionAction::DocumentAction(
-                    DocumentTransitionAction::TransferAction(_),
-                ) => {
+                DocumentTransitionAction::DeleteAction(_)
+                | DocumentTransitionAction::IndexOnlyDeleteAction(_) => continue,
+                DocumentTransitionAction::TransferAction(_) => {
                     reserved
                         .billed
                         .extend(transfer_recipient_reservation(platform_version)?);
                 }
-                _ => {}
+                DocumentTransitionAction::CreateAction(_)
+                | DocumentTransitionAction::ReplaceAction(_)
+                | DocumentTransitionAction::PurchaseAction(_)
+                | DocumentTransitionAction::UpdatePriceAction(_) => {}
+            }
+            if !reserve_repeated_indexes {
+                continue;
+            }
+            let document_type = document.base().document_type()?;
+            // Index-only creates check their terminal entries separately.
+            if document_type.index_only() {
+                continue;
+            }
+            for index in document_type.indexes().values() {
+                if index.unique && index.repeated_property().is_some() {
+                    reserved
+                        .bounds
+                        .push(ValidationOperation::PrecalculatedOperation(
+                            FeeResult::new_from_processing_fee(allowance),
+                        ));
+                }
             }
         }
     }

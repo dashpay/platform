@@ -1189,9 +1189,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     - `validate_uniqueness_of_data` 3 checks every position of a stored unique
 ///       index. A write taking another document's values is refused (40105).
 ///       A replace may keep its own values.
-///     - A write for which no index can serve a required uniqueness lookup is
-///       refused (`ValueError`, 10103). This includes an empty string in the skip
-///       set of a complete unique index when no other index can serve the lookup.
+///     - A write whose values for a unique index cannot be checked is refused
+///       (`ValueError`, 10103).
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,
