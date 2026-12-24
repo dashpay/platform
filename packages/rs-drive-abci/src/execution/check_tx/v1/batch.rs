@@ -1,13 +1,20 @@
 //! Mempool admission prices isolated item views against committed state.
 //! Only block execution judges the effects of earlier items.
-use super::{committed_nonce, gas_wanted_without_reservations};
+use super::priority;
 use crate::execution::validation::state_transition::batch::charge_drive_operations;
 #[cfg(test)]
 use crate::execution::platform_events::state_transition_processing::process_batch::v0::tests::check_tx::OMIT_POOL_READ_COST;
 use crate::error::{execution::ExecutionError, Error};
+use crate::execution::check_tx::v0::{committed_nonce, gas_wanted_without_reservations};
 use crate::execution::check_tx::{CheckTxLevel, CheckTxResult};
 use crate::execution::platform_events::state_transition_processing::process_batch::v0::gates;
+use crate::execution::platform_events::state_transition_processing::process_batch::{
+    eligible, enabled,
+};
 use crate::execution::types::execution_event::ExecutionEvent;
+use crate::execution::types::state_transition_container::v0::{
+    DecodedStateTransition, SuccessfullyDecodedStateTransition,
+};
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
@@ -29,10 +36,62 @@ use crate::rpc::core::CoreRPCLike;
 use dpp::consensus::ConsensusError;
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_single;
+use dpp::validation::ConsensusValidationResult;
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion};
 
 impl<C: CoreRPCLike> Platform<C> {
-    pub(super) fn check_legacy_batch(
+    /// Check a transaction in the legacy form, which carries its authorization itself.
+    /// Generation 0 knows no batch of several items, so one is checked here, and generation 0
+    /// checks every other transaction.
+    pub(super) fn check_legacy_form(
+        &self,
+        raw_tx: &[u8],
+        level: CheckTxLevel,
+        platform: &PlatformRef<C>,
+        platform_version: &PlatformVersion,
+    ) -> Result<ConsensusValidationResult<CheckTxResult>, Error> {
+        // Generation 0 decodes for itself, so nothing is decoded here while batches are off.
+        if enabled(platform_version) {
+            let raw = [raw_tx];
+            let decoded: Vec<DecodedStateTransition> = self
+                .decode_raw_state_transitions(&raw, platform_version)?
+                .into();
+            if let [DecodedStateTransition::SuccessfullyDecoded(
+                SuccessfullyDecodedStateTransition {
+                    decoded: transition,
+                    ..
+                },
+            )] = decoded.as_slice()
+            {
+                if eligible(transition, platform_version) {
+                    let mut result = CheckTxResult {
+                        item_index: None,
+                        level,
+                        fee_result: None,
+                        gas_wanted: 0,
+                        unique_identifiers: transition.unique_identifiers(),
+                        priority: priority(transition, raw_tx.len()),
+                        state_transition_name: Some(transition.name().to_string()),
+                        state_transition_hash: tracing::enabled!(tracing::Level::TRACE)
+                            .then(|| hash_single(raw_tx)),
+                    };
+                    let errors = self.check_legacy_batch(
+                        transition,
+                        raw_tx,
+                        &mut result,
+                        platform,
+                        platform_version,
+                    )?;
+                    return Ok(ConsensusValidationResult::new_with_data_and_errors(
+                        result, errors,
+                    ));
+                }
+            }
+        }
+        self.check_tx_v0(raw_tx, level, platform, platform_version)
+    }
+
+    fn check_legacy_batch(
         &self,
         transition: &StateTransition,
         raw_tx: &[u8],
@@ -71,7 +130,7 @@ impl<C: CoreRPCLike> Platform<C> {
         Ok(proof.errors)
     }
 
-    pub(in crate::execution::check_tx) fn check_batch(
+    pub(super) fn check_batch(
         &self,
         input: &ExecutionInput,
         signature: &dyn IdentitySignatureAuthorization,

@@ -1,7 +1,5 @@
-mod batch;
 use crate::error::Error;
 use crate::execution::check_tx::{inactive_batch_error, CheckTxLevel, CheckTxResult};
-use crate::execution::platform_events::state_transition_processing::process_batch::eligible;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::validation::state_transition::check_tx_verification::state_transition_to_execution_event_for_check_tx;
@@ -189,19 +187,6 @@ where
                 vec![error],
             ));
         }
-        if eligible(&state_transition, platform_version) {
-            let errors = self.check_legacy_batch(
-                &state_transition,
-                raw_tx,
-                &mut check_tx_result,
-                platform_ref,
-                platform_version,
-            )?;
-            return Ok(ValidationResult::new_with_data_and_errors(
-                check_tx_result,
-                errors,
-            ));
-        }
 
         let validation_result = state_transition_to_execution_event_for_check_tx(
             platform_ref,
@@ -355,7 +340,7 @@ where
     }
 }
 
-fn committed_nonce<C: CoreRPCLike>(
+pub(super) fn committed_nonce<C: CoreRPCLike>(
     admission_key: ShieldedProofAdmissionKey,
     platform_ref: &PlatformRef<C>,
     platform_version: &PlatformVersion,
@@ -389,7 +374,7 @@ fn committed_nonce<C: CoreRPCLike>(
 /// Tenderdash reads it to reap transactions into a proposal and to refuse one wanting more than
 /// a block's gas (its post-check), so leaving the bounds out also admits a transition only they
 /// made want more than that.
-fn gas_wanted_without_reservations(
+pub(super) fn gas_wanted_without_reservations(
     estimated_fee_result: &FeeResult,
     reserved_bounds: &[ValidationOperation],
     user_fee_increase: UserFeeIncrease,

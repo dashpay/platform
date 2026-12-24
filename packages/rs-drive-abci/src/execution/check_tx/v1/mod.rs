@@ -1,3 +1,5 @@
+mod batch;
+
 use super::{inactive_batch_error, CheckTxInput, CheckTxLevel, CheckTxResult};
 use crate::error::{execution::ExecutionError, Error};
 use crate::execution::platform_events::state_transition_processing::process_batch::{
@@ -35,9 +37,9 @@ use dpp::ProtocolError;
 
 const PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE: u64 = 1_000_000;
 
-fn priority(st: &StateTransition, split: &SplitStateTransitionV0) -> u32 {
+fn priority(st: &StateTransition, transaction_len: usize) -> u32 {
     ((u64::from(st.user_fee_increase()) * PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE)
-        / (split.transaction_len() as u64).max(1))
+        / (transaction_len as u64).max(1))
     .min(u64::from(u32::MAX)) as u32
 }
 
@@ -56,7 +58,7 @@ impl<C: CoreRPCLike> Platform<C> {
             CheckTxInput::Pair(raw) => raw.witness.as_deref().unwrap_or_default(),
         };
         if !split && witness.is_empty() {
-            return self.check_tx_v0(tx, level, platform, platform_version);
+            return self.check_legacy_form(tx, level, platform, platform_version);
         }
         let id = hash_single(tx);
         let result = CheckTxResult {
@@ -122,11 +124,6 @@ impl<C: CoreRPCLike> Platform<C> {
                 return refuse(error);
             }
         };
-        if platform_version.drive_abci.methods.engine.check_tx == 0
-            && !eligible(&split.transition, platform_version)
-        {
-            return self.check_tx_v0(tx, level, platform, platform_version);
-        }
         let checked = self.check_split(&split, witness, id, result, platform, platform_version);
         // Tenderdash retains a busy pair, but evicts a refusal or an internal error.
         let evicted = match &checked {
@@ -218,14 +215,14 @@ impl<C: CoreRPCLike> Platform<C> {
         let increase = st.user_fee_increase();
         let accepted = |mut result: CheckTxResult| {
             result.unique_identifiers = st.unique_identifiers();
-            result.priority = priority(st, split);
+            result.priority = priority(st, split.transaction_len());
             ConsensusValidationResult::new_with_data(result)
         };
         // Both admission paths finish with the same signed bundles, proof permits
         // and nonce lifetime. Only ordinary transitions have a single event to bill.
         let priced_event = if eligible(st, platform_version) {
             result.unique_identifiers = st.unique_identifiers();
-            result.priority = priority(st, split);
+            result.priority = priority(st, split.transaction_len());
             let mut errors =
                 self.check_batch(&input, &auth, &mut result, platform, platform_version)?;
             if errors.is_empty() && input.has_split_batch_bundles() {

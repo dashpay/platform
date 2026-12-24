@@ -193,6 +193,26 @@ mod authorization_split_tests {
         }
     }
 
+    /// Generation 0 of the block loop and of `check_tx` knows no batch of several items: it would
+    /// run one as an ordinary transition, without the undo journal that makes it atomic.
+    #[test]
+    fn should_select_generation_one_of_the_block_loop_and_check_tx_where_batches_execute() {
+        let versions = PLATFORM_VERSIONS.iter();
+        #[cfg(feature = "mock-versions")]
+        let versions = versions.chain(DEFAULT_PLATFORM_TEST_VERSIONS.iter());
+        for version in versions {
+            let methods = &version.drive_abci.methods;
+            let processing = &methods.state_transition_processing;
+            assert!(
+                processing.process_batch.is_none()
+                    || (processing.process_raw_state_transitions >= 1
+                        && methods.engine.check_tx >= 1),
+                "protocol version {}",
+                version.protocol_version
+            );
+        }
+    }
+
     /// The processor guard below also requires the asset lock transforms and
     /// advanced structure generations that consume split authorization.
     #[test]
