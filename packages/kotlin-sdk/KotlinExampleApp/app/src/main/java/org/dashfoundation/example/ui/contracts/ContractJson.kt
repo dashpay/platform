@@ -124,16 +124,23 @@ internal fun documentTypeCapabilities(
  * The per-property immutability a mutable document type declares (protocol
  * version 14): [immutable] lists the top-level properties frozen at document
  * creation, [allowSetting] the subset a replace may still set while the
- * stored document has no value for them (frozen from then on). Consensus
- * enforces both on every replace (code 40128), so the UI locks the fields
- * up front instead of paying for a guaranteed rejection.
+ * stored document has no value for them (frozen from then on).
+ * [conditional] maps each property the type freezes under a condition to that
+ * condition, as compact JSON for display.
+ *
+ * Consensus enforces them on every replace (code 40128), so the UI locks the
+ * frozen fields up front instead of paying for a guaranteed rejection. A
+ * conditional field is not locked but marked, with its condition: conditions
+ * are evaluated in Rust only, never here.
+ *
+ * Mirrors `DocumentTypeImmutability` in
+ * packages/swift-sdk/Sources/SwiftDashSDK/Core/Utils/DocumentTypeImmutability.swift.
  */
 internal data class DocumentTypeImmutability(
     val immutable: Set<String>,
     val allowSetting: Set<String>,
+    val conditional: Map<String, String> = emptyMap(),
 ) {
-    val isEmpty: Boolean get() = immutable.isEmpty()
-
     companion object {
         val NONE = DocumentTypeImmutability(emptySet(), emptySet())
     }
@@ -141,9 +148,13 @@ internal data class DocumentTypeImmutability(
 
 /**
  * Read the `immutable` and `immutableAllowSetting` keywords off a document
- * type schema. Non-string entries are ignored, and an `immutableAllowSetting`
- * entry outside `immutable` is dropped: DPP refuses such a contract at
- * registration, so it can only appear in hand-edited JSON.
+ * type schema. An `immutable` entry is a property name, or
+ * `{ "property": "p", "when": { ... } }`, frozen while the condition holds
+ * (a property also listed by name is frozen whatever the condition says); any
+ * other entry is ignored. DPP now refuses a contract with
+ * `immutableAllowSetting`, so only a schema already stored on the device can
+ * carry it, and it is still shown; an entry of it outside `immutable` unlocks
+ * nothing and is dropped.
  */
 internal fun documentTypeImmutability(schema: JsonObject?): DocumentTypeImmutability {
     val immutable = schema?.arrayField("immutable")
@@ -155,7 +166,18 @@ internal fun documentTypeImmutability(schema: JsonObject?): DocumentTypeImmutabi
         ?.filter { it in immutable }
         ?.toSet()
         .orEmpty()
-    return DocumentTypeImmutability(immutable, allowSetting)
+    val conditional = schema?.arrayField("immutable")
+        ?.mapNotNull { entry ->
+            val conditionalEntry = entry as? JsonObject ?: return@mapNotNull null
+            val property = (conditionalEntry["property"] as? JsonPrimitive)
+                ?.takeIf { it.isString }?.content ?: return@mapNotNull null
+            val condition = conditionalEntry.objectField("when") ?: return@mapNotNull null
+            property to condition.toString()
+        }
+        ?.filter { (property, _) -> property !in immutable }
+        ?.toMap()
+        .orEmpty()
+    return DocumentTypeImmutability(immutable, allowSetting, conditional)
 }
 
 /** How the replace form treats one property of a document. */
@@ -171,6 +193,13 @@ internal enum class ImmutablePropertyLock {
      * document: may be set exactly once, after which it is frozen.
      */
     SETTABLE_ONCE,
+
+    /**
+     * Frozen for a replace the property's condition
+     * ([DocumentTypeImmutability.conditional]) holds for, editable for any
+     * other. Not evaluated here.
+     */
+    CONDITIONAL,
 }
 
 /**
@@ -183,6 +212,7 @@ internal fun immutablePropertyLock(
     immutability: DocumentTypeImmutability,
     hasStoredValue: Boolean,
 ): ImmutablePropertyLock = when {
+    property in immutability.conditional -> ImmutablePropertyLock.CONDITIONAL
     property !in immutability.immutable -> ImmutablePropertyLock.EDITABLE
     property in immutability.allowSetting && !hasStoredValue -> ImmutablePropertyLock.SETTABLE_ONCE
     else -> ImmutablePropertyLock.FROZEN
