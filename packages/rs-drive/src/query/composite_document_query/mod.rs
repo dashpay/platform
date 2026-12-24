@@ -85,7 +85,9 @@
 //! merged proof budgets it in.
 //!
 //! Direction: grovedb merges only queries that agree on their walk
-//! direction, so every component walks in the page's. Counts and by-id
+//! direction, so every component walks in the page's: the direction of
+//! the page's OUTERMOST index level, which is not always its `orderBy`
+//! (see `page_direction`). Counts and by-id
 //! joins are aligned freely — their selected sets do not depend on it —
 //! while a documents lookup the caller left unordered on its bound field
 //! inherits it (which decides WHICH rows a limited lookup returns under a
@@ -215,7 +217,11 @@ pub struct DriveSubQuery<'a> {
     /// with it: a bound field the caller did not order by is appended in
     /// the page's direction (a minimal request never conflicts), and an
     /// explicit ordering that disagrees is refused, because changing it
-    /// for the proof would change the rows its limit selects.
+    /// for the proof would change the rows its limit selects. That
+    /// direction is ascending for a page with equality clauses only,
+    /// whatever the page's own ordering is (unless the type is indexOnly
+    /// and ordered by the index's terminal, which it then follows), and the
+    /// ordering of the `in` or range clause for a page that has one.
     pub order_by: Vec<OrderClause>,
     /// Required for a documents lookup on a non-unique index: it caps the
     /// rows the lookup returns in total, in walk order, exactly as the
@@ -1323,6 +1329,26 @@ impl<'a> DriveDocumentQuery<'a> {
 
     /// The page's walk direction: what every component of the merged
     /// proof walks in, and what an unordered documents sub-query inherits.
+    ///
+    /// This is the direction of the page's OUTERMOST index level, the root
+    /// of its path query, and not of the page's `orderBy`:
+    ///
+    /// - with an `in` or a range clause, that clause's level (the first of
+    ///   them in the index), walked as the field is ordered;
+    /// - with equality clauses only, the last equality's level, walked
+    ///   ascending. The ordering of a later index property applies below it.
+    ///   An indexOnly type ordered by the index's terminal is the exception:
+    ///   its root is the terminal level, walked as ordered;
+    /// - with no clause, the index's first property, walked as ordered.
+    ///
+    /// So a feed page `hashtag == x` ordered by `$createdAt` descending
+    /// counts as ascending, and its next page, which adds a range clause on
+    /// `$createdAt`, as descending.
+    ///
+    /// It decides the merged query, which the verifier builds again: another
+    /// answer here gives another proof, and other rows for a limited lookup
+    /// left unordered. Nodes and clients of protocol version 14 and later
+    /// rely on it, so changing it needs a protocol version gate.
     fn page_direction(&self, platform_version: &PlatformVersion) -> Result<bool, Error> {
         Ok(self
             .page_path_query(platform_version)?
@@ -1352,14 +1378,24 @@ impl<'a> DriveDocumentQuery<'a> {
             && !sub_query.is_by_id_join()
             && path_query.query.query.left_to_right != direction
         {
+            let direction = if direction { "ascending" } else { "descending" };
+            let page_rule = "the direction the page's outermost index level is walked in (as \
+                 its first `in` or range field in the index is ordered, or without clauses its \
+                 first orderBy field; with equality clauses only ascending, whatever its \
+                 orderBy, unless the type is indexOnly and ordered by the index's terminal)";
             return Err(unsupported(if sub_query.binding.is_none() {
-                "a sibling sub-query's ordering must match the page's direction; order it \
-                 explicitly by its index property, in the page's direction"
-                    .to_string()
+                format!(
+                    "a sibling sub-query's outermost index level must be {direction}, \
+                     {page_rule}; the sibling's own level follows the same rule: order its \
+                     first `in` or range field {direction}, and with equality clauses only add \
+                     a range clause on the index property after them"
+                )
             } else {
-                "a documents sub-query's outer ordering must match the page's direction; \
-                 changing it for the merged proof would change its result"
-                    .to_string()
+                format!(
+                    "a documents sub-query's outer ordering must be {direction}, {page_rule}; \
+                     order the sub-query's first `in` or range field in the index {direction} \
+                     (the bound field, left unordered, follows the page)"
+                )
             }));
         }
         // Joins restore first-appearance order after decoding. Counts
