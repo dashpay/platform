@@ -775,15 +775,20 @@ pub(crate) fn not_an_unbound_top_up(
 /// What an existing-lock resume reads off a tracked row (see
 /// [`AssetLockManager::tracked_resume_metadata`]).
 ///
-/// Its `Debug` leaves out both recipients: next to the outpoint a log line
-/// carries, either one would tie the public Core transaction to the identity
-/// or shielded address it pays, which the transaction itself does not show.
+/// Its `Debug` leaves out every recipient: next to the outpoint a log line
+/// carries, any of them would tie the public Core transaction to the identity,
+/// shielded address or Platform addresses it pays, which the transaction
+/// itself does not show.
 #[derive(Clone)]
 pub(crate) struct TrackedResumeMetadata {
     pub funding_type: AssetLockFundingType,
     pub identity_index: u32,
     pub status: AssetLockStatus,
     pub identity_recipient: Option<Identifier>,
+    /// The Platform addresses an external Platform-address funding was built
+    /// to pay. Absent for an owned funding, for one tracked before recipients
+    /// were recorded, and for every other lock.
+    pub platform_address_recipients: Option<PlatformAddressRecipients>,
     /// Minimum payout confirmed when building a wallet drain. Absent for legacy and other locks.
     pub minimum_recipient_credits: Option<u64>,
     pub shielded_recipient: Option<ShieldedRecipientRaw>,
@@ -803,6 +808,10 @@ impl std::fmt::Debug for TrackedResumeMetadata {
             .field("identity_index", &self.identity_index)
             .field("status", &self.status)
             .field("has_identity_recipient", &self.identity_recipient.is_some())
+            .field(
+                "has_platform_address_recipients",
+                &self.platform_address_recipients.is_some(),
+            )
             .field("has_shielded_recipient", &self.shielded_recipient.is_some())
             .field(
                 "built_here_for_no_wallet_drain",
@@ -819,6 +828,7 @@ impl TrackedResumeMetadata {
             identity_index: lock.identity_index,
             status: lock.status.clone(),
             identity_recipient: lock.identity_recipient,
+            platform_address_recipients: lock.platform_address_recipients.clone(),
             minimum_recipient_credits: lock.minimum_recipient_credits,
             shielded_recipient: lock.shielded_recipient,
             built_here_for_no_wallet_drain: lock.shielded_recipient.is_some()
@@ -827,8 +837,9 @@ impl TrackedResumeMetadata {
     }
 
     /// Whether `other` is the lock this row was, as far as a resume's
-    /// authorization can tell: same role, same index, same identity or
-    /// shielded recipient and confirmed minimum. A resume can move the status.
+    /// authorization can tell: same role, same index, same identity,
+    /// shielded or Platform-address recipients and confirmed minimum. A
+    /// resume can move the status.
     /// The transaction is left out too: a row at the same outpoint carries
     /// the same txid, so the same transaction.
     pub(crate) fn same_lock_as(&self, other: &Self) -> bool {
@@ -836,6 +847,7 @@ impl TrackedResumeMetadata {
             && self.identity_index == other.identity_index
             && self.identity_recipient == other.identity_recipient
             && self.shielded_recipient == other.shielded_recipient
+            && self.platform_address_recipients == other.platform_address_recipients
             && self.minimum_recipient_credits == other.minimum_recipient_credits
     }
 }
@@ -912,6 +924,12 @@ mod tests {
             identity_index: 0,
             status: AssetLockStatus::Built,
             identity_recipient: Some(Identifier::from([0xab; 32])),
+            platform_address_recipients: Some(
+                PlatformAddressRecipients::new(
+                    [(dpp::address_funds::PlatformAddress::P2pkh([0xef; 20]), None)].into(),
+                )
+                .expect("one remainder recipient"),
+            ),
             minimum_recipient_credits: None,
             shielded_recipient: Some([0xcd; SHIELDED_RECIPIENT_SIZE]),
             built_here_for_no_wallet_drain: true,
@@ -919,7 +937,11 @@ mod tests {
         let shown = format!("{row:?}");
         assert!(shown.contains("has_identity_recipient: true"), "{shown}");
         assert!(shown.contains("has_shielded_recipient: true"), "{shown}");
-        for byte in ["171", "205", "ab", "cd", "AB", "CD"] {
+        assert!(
+            shown.contains("has_platform_address_recipients: true"),
+            "{shown}"
+        );
+        for byte in ["171", "205", "239", "ab", "cd", "ef", "AB", "CD", "EF"] {
             assert!(!shown.contains(byte), "{byte} in {shown}");
         }
     }
