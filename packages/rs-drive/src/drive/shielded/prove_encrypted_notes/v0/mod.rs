@@ -25,6 +25,7 @@ impl Drive {
 mod tests {
     use super::*;
     use crate::drive::shielded::test_pools::{drive_with_pools, note, root_hash, Pool, TOKEN_ID};
+    use crate::state_transition_action::shielded::ShieldedActionNote;
 
     #[test]
     fn should_prove_the_notes_at_the_positions_and_the_number_of_notes() {
@@ -70,8 +71,16 @@ mod tests {
             assert_eq!(proved_root_hash, root_hash(&drive), "{pool:?}");
             assert_eq!(total_count, total, "{pool:?}");
             assert_eq!(
-                notes.iter().map(|note| note.cmx).collect::<Vec<_>>(),
-                proved_tags.map(|tag| note(tag).cmx).collect::<Vec<_>>(),
+                notes
+                    .into_iter()
+                    .map(|note| ShieldedActionNote {
+                        nullifier: note.nullifier,
+                        cmx: note.cmx,
+                        cv_net: note.cv_net,
+                        encrypted_note: note.encrypted_note.to_vec(),
+                    })
+                    .collect::<Vec<_>>(),
+                proved_tags.map(note).collect::<Vec<_>>(),
                 "{pool:?}"
             );
         }

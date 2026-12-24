@@ -4,6 +4,7 @@ use crate::drive::shielded::paths::{
     shielded_pool_encrypted_notes_path_query, shielded_pool_notes_count_path_query,
     SHIELDED_NOTES_CHUNK_POWER,
 };
+use crate::drive::shielded::stored_note::StoredNote;
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::proof::ProofError;
@@ -107,37 +108,20 @@ impl Drive {
         for (_, _key, maybe_element) in proved_key_values {
             match maybe_element {
                 Some(Element::Item(value, _)) => {
-                    // Fixed item layout:
-                    //   cmx(32) || nullifier(32) || cv_net(32) || encrypted_note(216) = 312 bytes.
-                    // The `get(..)` + `try_into()` extractions reject any item whose length
-                    // is not exactly that (cmx/nullifier/cv_net need >= 96 bytes; the trailing
-                    // encrypted_note `try_into::<[u8; 216]>` pins the total to 312).
-                    const BAD_NOTE_ITEM: &str = "shielded note item must be exactly 312 bytes (cmx 32 | nullifier 32 | cv_net 32 | encrypted_note 216)";
+                    // The encrypted note has one size, which pins the item to 312 bytes. An item
+                    // of any other length is refused with this one error, wherever it ends.
+                    let bad_note_item = || {
+                        Error::Drive(DriveError::CorruptedElementType("shielded note item must be exactly 312 bytes (cmx 32 | nullifier 32 | cv_net 32 | encrypted_note 216)"))
+                    };
+                    let note = StoredNote::split(&value).ok_or_else(bad_note_item)?;
                     notes.push(VerifiedShieldedEncryptedNote {
-                        cmx: value
-                            .get(..32)
-                            .and_then(|s| s.try_into().ok())
-                            .ok_or_else(|| {
-                                Error::Drive(DriveError::CorruptedElementType(BAD_NOTE_ITEM))
-                            })?,
-                        nullifier: value
-                            .get(32..64)
-                            .and_then(|s| s.try_into().ok())
-                            .ok_or_else(|| {
-                                Error::Drive(DriveError::CorruptedElementType(BAD_NOTE_ITEM))
-                            })?,
-                        cv_net: value
-                            .get(64..96)
-                            .and_then(|s| s.try_into().ok())
-                            .ok_or_else(|| {
-                                Error::Drive(DriveError::CorruptedElementType(BAD_NOTE_ITEM))
-                            })?,
-                        encrypted_note: value
-                            .get(96..)
-                            .and_then(|s| s.try_into().ok())
-                            .ok_or_else(|| {
-                                Error::Drive(DriveError::CorruptedElementType(BAD_NOTE_ITEM))
-                            })?,
+                        cmx: *note.cmx,
+                        nullifier: *note.nullifier,
+                        cv_net: *note.cv_net,
+                        encrypted_note: note
+                            .encrypted_note
+                            .try_into()
+                            .map_err(|_| bad_note_item())?,
                     });
                 }
                 Some(_) => {

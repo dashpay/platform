@@ -55,8 +55,8 @@ mod read_total_balance;
 mod notes_count;
 
 /// The layout of a note stored in a shielded pool
-#[cfg(feature = "server")]
-mod stored_note;
+#[cfg(any(feature = "server", feature = "verify"))]
+pub(crate) mod stored_note;
 
 /// Read the most recent anchor recorded for a shielded pool
 #[cfg(feature = "server")]
