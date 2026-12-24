@@ -2759,3 +2759,77 @@ mod dashpay_private_contact_request_v2_tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "keywords-contract", feature = "random-documents"))]
+mod keyword_search_tests {
+    use super::*;
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::document_type::accessors::{
+        DocumentTypeV0Getters, DocumentTypeV2Getters,
+    };
+    use crate::data_contract::document_type::random_document::CreateRandomDocument;
+    use crate::data_contract::document_type::DocumentReferenceKind;
+    use crate::document::serialization_traits::DocumentPlatformConversionMethodsV0;
+    use crate::document::Document;
+
+    /// v2 changes what a document type says about deletes and nothing a document stores: a
+    /// client that holds one version of the contract reads the documents written under the
+    /// other, and both write the same bytes.
+    #[test]
+    fn should_store_the_same_bytes_under_both_versions() {
+        let platform_version = PlatformVersion::get(16).expect("protocol version 16");
+        let mut with_version_1 = platform_version.clone();
+        with_version_1.system_data_contracts.keyword_search = 1;
+        let load = |platform_version: &PlatformVersion| {
+            load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
+                .expect("load the keyword search contract")
+        };
+        let (v1, v2) = (load(&with_version_1), load(platform_version));
+        assert_eq!((v1.version(), v2.version()), (1, 2));
+
+        for name in ["contractKeywords", "shortDescription", "fullDescription"] {
+            let of = |contract: &'_ DataContract| {
+                contract
+                    .document_type_for_name(name)
+                    .expect("the document type")
+                    .to_owned_document_type()
+            };
+            let (type_1, type_2) = (of(&v1), of(&v2));
+            let (type_1, type_2) = (type_1.as_ref(), type_2.as_ref());
+            assert_eq!(
+                type_1.document_reference_kind(),
+                DocumentReferenceKind::Permanent
+            );
+            assert_eq!(
+                type_2.document_reference_kind(),
+                DocumentReferenceKind::Deletable
+            );
+            assert!(!type_1.documents_can_be_deleted() && !type_2.documents_can_be_deleted());
+            assert_eq!(type_1.indexes(), type_2.indexes(), "{name}");
+
+            for seed in 0..10 {
+                let document = type_1
+                    .random_document(Some(seed), platform_version)
+                    .expect("a document");
+                let bytes = document
+                    .serialize(type_1, &v1, platform_version)
+                    .expect("serialized under v1");
+                assert_eq!(
+                    document
+                        .serialize(type_2, &v2, platform_version)
+                        .expect("serialized under v2"),
+                    bytes,
+                    "{name}"
+                );
+                for document_type in [type_1, type_2] {
+                    assert_eq!(
+                        Document::from_bytes(&bytes, document_type, platform_version)
+                            .expect("read back"),
+                        document,
+                        "{name}"
+                    );
+                }
+            }
+        }
+    }
+}

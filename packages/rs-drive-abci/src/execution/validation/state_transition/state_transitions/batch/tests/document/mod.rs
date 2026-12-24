@@ -48,6 +48,7 @@ mod referenced_rules;
 mod repeated_properties_update;
 mod replacement;
 mod required_since;
+mod search_entry_reference;
 mod stored_non_document_reference;
 mod sum_overflow;
 mod system_agreement;

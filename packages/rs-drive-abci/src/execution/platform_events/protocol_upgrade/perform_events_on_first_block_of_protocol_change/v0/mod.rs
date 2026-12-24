@@ -1021,7 +1021,8 @@ where
     }
 
     /// When transitioning to version 16 we replace the DashPay contract with its v4 (v16 note
-    /// 22), insert the key exchange contract (v16 note 25) and add the emergency switches
+    /// 22), insert the key exchange contract (v16 note 25), replace the keyword search contract
+    /// with its v2 (v16 note 51) and add the emergency switches
     /// branch of the votes tree (v16 note 2) and the tree of the public keys stored for
     /// platform addresses (v16 note 12). The token marketplace
     /// is not part of version 16 (v16 note 1): its escrow trees and the token market contract
@@ -1077,6 +1078,42 @@ where
             *block_info,
             true,
             None,
+            Some(transaction),
+            platform_version,
+        )?;
+
+        // Keyword search contract v2 (v16 note 51): its documents may leave state, though their
+        // owners can not delete them. Nothing a document or an index stores changes, so the
+        // documents written under v1 stay as they are. The upgrade to 9 stored the contract
+        // with storage flags and genesis stores it without: whoever holds its storage keeps it,
+        // as for the token history contract in the upgrade to 14. A chain that goes from below
+        // 9 to 16 in one block has stored v2 above already, and this changes nothing.
+        let keyword_search_contract =
+            load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)?;
+        let keyword_search_storage_flags = self
+            .drive
+            .fetch_contract(
+                SystemDataContract::KeywordSearch.id().to_buffer(),
+                None,
+                None,
+                Some(transaction),
+                platform_version,
+            )
+            .value?
+            .and_then(|stored| {
+                stored.storage_flags.as_ref().map(|flags| {
+                    StorageFlags::new_single_epoch(
+                        block_info.epoch.index,
+                        flags.owner_id().copied(),
+                    )
+                })
+            });
+
+        self.drive.apply_contract(
+            &keyword_search_contract,
+            *block_info,
+            true,
+            keyword_search_storage_flags.map(Cow::Owned),
             Some(transaction),
             platform_version,
         )?;

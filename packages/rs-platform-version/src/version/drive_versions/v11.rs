@@ -103,11 +103,14 @@ use crate::version::drive_versions::{
 ///   `DRIVE_VERIFY_METHOD_VERSIONS_V5`: `verify_token_pre_programmed_distributions` 1.
 /// * **Withdrawal destination** (protocol v16 note 42): `fetch_withdrawal_destination_key`
 ///   1 selects the enabled TRANSFER key with the highest numeric id and charges for the read.
-/// * **Replacing a contract's only search keyword** (protocol v16 note 51): `contract.update`
-///   `update_keywords` 1 builds the deletes of the keywords an update drops knowing the inserts
-///   of the ones it adds, so the delete of a contract's only keyword leaves the trees of the
-///   index group the new keywords go into. Every update generation 0 can apply is written as
-///   before, for the same fee.
+/// * **An update sets a contract's search entries** (protocol v16 note 51): `contract.update`
+///   `update_keywords` 1 builds the deletes of the keywords an update drops knowing the rest of
+///   the update, so the delete of a contract's only keyword leaves the trees of the index group
+///   the new keywords go into, and the deletes of all of them take the group with them.
+///   `update_contract` 4 runs it also for a contract that lists no keywords, and
+///   `update_description` 1 for one without a description, to delete what the search contract
+///   still holds of them. `apply_contract_with_serialization` 2 prices those deletes in the
+///   estimate. An update with nothing to delete is written as before, for the same fee.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
@@ -141,8 +144,9 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
                 ..DRIVE_VERSION_V10.methods.contract.costs
             },
             update: DriveContractUpdateMethodVersions {
-                update_keywords: 1, // changed in v11: a contract's only search keyword can be replaced (protocol v16 note 51)
-                ..DRIVE_VERSION_V10.methods.contract.update
+                update_contract: 4, // changed in v11: an update deletes the search entries of what the contract no longer lists (protocol v16 note 51)
+                update_description: 1, // changed in v11: a contract without a description has its description entries deleted (protocol v16 note 51)
+                update_keywords: 1, // changed in v11: a contract's only search keyword can be replaced, and clearing them all leaves no empty group (protocol v16 note 51)
             },
             ..DRIVE_VERSION_V10.methods.contract
         },
