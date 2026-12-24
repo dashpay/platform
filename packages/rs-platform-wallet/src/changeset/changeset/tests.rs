@@ -340,18 +340,17 @@ fn asset_lock_merge_never_regresses_consumed() {
         cs
     };
 
-    let mut certified = cs_with(AssetLockStatus::Consumed);
-    certified.merge(cs_with(AssetLockStatus::DrainCompleted));
-    certified.merge(cs_with(AssetLockStatus::Consumed));
-    certified.merge(cs_with(AssetLockStatus::Broadcast));
-    let mut removal = AssetLockChangeSet::default();
-    removal.removed.insert(outpoint);
-    certified.merge(removal);
-    assert_eq!(
-        certified.asset_locks[&outpoint].status,
-        AssetLockStatus::DrainCompleted
-    );
-    assert!(!certified.removed.contains(&outpoint));
+    for receipt in [AssetLockStatus::DrainCompleted, AssetLockStatus::Refunded] {
+        let mut certified = cs_with(AssetLockStatus::Consumed);
+        certified.merge(cs_with(receipt.clone()));
+        certified.merge(cs_with(AssetLockStatus::Consumed));
+        certified.merge(cs_with(AssetLockStatus::Broadcast));
+        let mut removal = AssetLockChangeSet::default();
+        removal.removed.insert(outpoint);
+        certified.merge(removal);
+        assert_eq!(certified.asset_locks[&outpoint].status, receipt);
+        assert!(!certified.removed.contains(&outpoint));
+    }
 
     let mut folded = cs_with(AssetLockStatus::Consumed);
     folded.merge(cs_with(AssetLockStatus::RecoveredFromChain));

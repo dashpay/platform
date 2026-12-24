@@ -300,7 +300,9 @@
     "platform_wallet_forget_key_exchange_wrapping_key": "packages/rs-platform-wallet-ffi/src/key_exchanges.rs",
     "on_persist_asset_lock_platform_address_recipients_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
     "platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer": "packages/rs-platform-wallet-ffi/src/platform_addresses/fund_from_asset_lock.rs",
-    "platform_wallet_get_asset_lock_platform_address_recipients": "packages/rs-platform-wallet-ffi/src/asset_lock/manager.rs"
+    "platform_wallet_get_asset_lock_platform_address_recipients": "packages/rs-platform-wallet-ffi/src/asset_lock/manager.rs",
+    "platform_wallet_sync_private_contact_requests_v2": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
+    "contact_request_came_through_key_exchange": "packages/rs-platform-wallet-ffi/src/contact_request.rs"
   },
   "capabilities": [
     {
@@ -10642,6 +10644,48 @@
           "id": "shouldFindTheBip44PathOfTheFirstReceiveAddressAndRevealItsKey",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.wallet.CoreAddressPrivateKeyRevealTest",
           "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "dashpay.key_exchange_contact_requests",
+      "title": "DashPay contact requests through a key exchange (protocol version 16): read them and track them as contacts",
+      "area": "correctness",
+      "shared_apis": [
+        "platform_wallet_sync_private_contact_requests_v2",
+        "contact_request_came_through_key_exchange"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "No Swift wrapper calls the two exports yet. The contact rows such a request becomes are stored and restored by the existing contact callbacks."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "No JNI wrapper calls the two exports yet, and none calls the key exchange sync they need first. The contact rows such a request becomes are stored and restored by the existing contact callbacks."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests/tests.rs",
+          "id": "should_say_that_an_identity_waits_for_its_exchanges",
+          "command": "cargo test -p platform-wallet-ffi --features shielded --lib key_exchange_contact_requests",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/persistence.rs",
+          "id": "apply_contact_rows_round_trips_all_fields",
+          "command": "cargo test -p platform-wallet-ffi --features shielded --lib apply_contact_rows_round_trips_all_fields",
+          "covers_restart": true
         }
       ]
     },

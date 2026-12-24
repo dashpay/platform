@@ -3798,6 +3798,9 @@ mod tests {
 
     mod keyword_updates {
         use super::*;
+        use dpp::document::DocumentV0Setters;
+        use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
+        use dpp::state_transition::batch_transition::BatchTransition;
         use dpp::{
             data_contract::conversion::value::v0::DataContractValueConversionMethodsV0,
             data_contracts::SystemDataContract,
@@ -3813,6 +3816,8 @@ mod tests {
             system_data_contracts::load_system_data_contract,
             tests::json_document::json_document_to_contract_with_ids,
         };
+        use drive::grovedb::query_result_type::QueryResultType;
+        use drive::grovedb::{PathQuery, Query};
         use drive::{
             drive::document::query::QueryDocumentsOutcomeV0Methods,
             query::{DriveDocumentQuery, WhereClause, WhereOperator},
@@ -3832,6 +3837,27 @@ mod tests {
             keywords: &[&str],
             platform_version: &PlatformVersion,
         ) -> (Identifier, StateTransition) {
+            create_contract(
+                platform,
+                identity,
+                signer,
+                key,
+                |contract| set_keywords(contract, keywords),
+                platform_version,
+            )
+            .await
+        }
+
+        /// Creates the base contract with `change` made to it and commits it to Drive.
+        /// Returns `(contract_id, create_transition)`.
+        async fn create_contract(
+            platform: &mut TempPlatform<MockCoreRPCLike>,
+            identity: &Identity,
+            signer: &SimpleSigner,
+            key: &IdentityPublicKey,
+            change: impl FnOnce(&mut Value),
+            platform_version: &PlatformVersion,
+        ) -> (Identifier, StateTransition) {
             let base = json_document_to_contract_with_ids(
                 "tests/supporting_files/contract/keyword_test/keyword_base_contract.json",
                 None,
@@ -3843,12 +3869,7 @@ mod tests {
 
             let mut val = base.to_value(platform_version).expect("to_value");
 
-            val["keywords"] = Value::Array(
-                keywords
-                    .iter()
-                    .map(|k| Value::Text(k.to_string()))
-                    .collect(),
-            );
+            change(&mut val);
 
             let contract =
                 DataContract::from_value(val, true, platform_version).expect("from_value");
@@ -3923,6 +3944,38 @@ mod tests {
             new_keywords: &[&str],
             platform_version: &PlatformVersion,
         ) -> Result<StateTransitionExecutionResult, Vec<StateTransitionExecutionResult>> {
+            apply_contract_change(
+                platform,
+                contract_id,
+                identity,
+                signer,
+                key,
+                |contract| set_keywords(contract, new_keywords),
+                platform_version,
+            )
+            .await
+        }
+
+        fn set_keywords(contract: &mut Value, keywords: &[&str]) {
+            contract["keywords"] = Value::Array(
+                keywords
+                    .iter()
+                    .map(|k| Value::Text(k.to_string()))
+                    .collect(),
+            );
+        }
+
+        /// Builds and applies an **update** transition with `change` made to the stored
+        /// contract. Returns the result of its execution.
+        async fn apply_contract_change(
+            platform: &mut TempPlatform<MockCoreRPCLike>,
+            contract_id: Identifier,
+            identity: &Identity,
+            signer: &SimpleSigner,
+            key: &IdentityPublicKey,
+            change: impl FnOnce(&mut Value),
+            platform_version: &PlatformVersion,
+        ) -> Result<StateTransitionExecutionResult, Vec<StateTransitionExecutionResult>> {
             // fetch existing contract
             let fetched = platform
                 .drive
@@ -3933,12 +3986,7 @@ mod tests {
 
             let mut val = fetched.contract.to_value(platform_version).unwrap();
 
-            val["keywords"] = Value::Array(
-                new_keywords
-                    .iter()
-                    .map(|k| Value::Text(k.to_string()))
-                    .collect(),
-            );
+            change(&mut val);
 
             let mut updated_contract =
                 DataContract::from_value(val, true, platform_version).unwrap();
@@ -3997,11 +4045,27 @@ mod tests {
             contract_id: Identifier,
             platform_version: &PlatformVersion,
         ) -> Vec<String> {
+            search_docs_for_contract(
+                platform,
+                contract_id,
+                ("contractKeywords", "keyword"),
+                platform_version,
+            )
+        }
+
+        /// The value of `property` in every document of `document_type` the search contract
+        /// holds for a contract id.
+        fn search_docs_for_contract(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            contract_id: Identifier,
+            (document_type, property): (&str, &str),
+            platform_version: &PlatformVersion,
+        ) -> Vec<String> {
             let search_contract =
                 load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
                     .unwrap();
             let doc_type = search_contract
-                .document_type_for_name("contractKeywords")
+                .document_type_for_name(document_type)
                 .unwrap();
 
             let mut query = DriveDocumentQuery {
@@ -4033,7 +4097,7 @@ mod tests {
 
             res.documents()
                 .iter()
-                .map(|d| d.get("keyword").unwrap().as_str().unwrap().to_owned())
+                .map(|d| d.get(property).unwrap().as_str().unwrap().to_owned())
                 .collect()
         }
 
@@ -4264,6 +4328,325 @@ mod tests {
             assert_replaces_keywords(&[&["one", "two", "three"], &["last"], &["four", "five"]])
                 .await;
         }
+
+        /// Registers a contract with three keywords and updates it to each of `listings`, its
+        /// keywords and its description, one after the other. Returns for each update the
+        /// keywords and the descriptions the search contract holds after it. From protocol
+        /// version 16, whose estimate reports the fixed fee of the update too, it also asserts
+        /// that the charge was within the estimate.
+        async fn search_docs_after_updates(
+            listings: &[(&[&str], Option<&str>)],
+            platform_version: &PlatformVersion,
+        ) -> Vec<(Vec<String>, Vec<String>)> {
+            let mut platform = TestPlatformBuilder::new()
+                .with_initial_protocol_version(platform_version.protocol_version)
+                .build_with_mock_rpc()
+                .set_genesis_state();
+            let (identity, signer, key) =
+                setup_identity(&mut platform, 958, dash_to_credits!(10.0));
+            let (cid, _) = create_contract_with_keywords(
+                &mut platform,
+                &identity,
+                &signer,
+                &key,
+                &["one", "two", "three"],
+                platform_version,
+            )
+            .await;
+
+            let mut found = vec![];
+            for (keywords, description) in listings {
+                let result = apply_contract_change(
+                    &mut platform,
+                    cid,
+                    &identity,
+                    &signer,
+                    &key,
+                    |contract| {
+                        set_keywords(contract, keywords);
+                        contract["description"] = description
+                            .map(|text| Value::Text(text.to_string()))
+                            .unwrap_or(Value::Null);
+                    },
+                    platform_version,
+                )
+                .await
+                .expect("the update should succeed");
+                let StateTransitionExecutionResult::SuccessfulExecution {
+                    estimated_fees: Some(estimated),
+                    fee_result: charged,
+                    ..
+                } = result
+                else {
+                    panic!("expected a paid execution, got {result:?}");
+                };
+                assert!(
+                    platform_version.protocol_version < 16
+                        || estimated.total_base_fee() >= charged.total_base_fee(),
+                    "estimated {estimated:?} under the charged {charged:?}"
+                );
+
+                let mut found_keywords =
+                    keyword_docs_for_contract(&platform, cid, platform_version);
+                found_keywords.sort();
+                let found_descriptions = search_docs_for_contract(
+                    &platform,
+                    cid,
+                    ("shortDescription", "description"),
+                    platform_version,
+                );
+                found.push((found_keywords, found_descriptions));
+            }
+            found
+        }
+
+        const CLEARED_AND_LISTED_AGAIN: [(&[&str], Option<&str>); 5] = [
+            (&["one", "two", "three"], Some("a description")),
+            (&[], Some("a description")),
+            (&["one", "two"], None),
+            (&["one", "two"], Some("another one")),
+            (&[], None),
+        ];
+
+        #[tokio::test]
+        async fn should_remove_from_search_what_an_update_no_longer_lists() {
+            let found =
+                search_docs_after_updates(&CLEARED_AND_LISTED_AGAIN, PlatformVersion::latest())
+                    .await;
+
+            for ((keywords, description), (found_keywords, found_descriptions)) in
+                CLEARED_AND_LISTED_AGAIN.into_iter().zip(found)
+            {
+                let mut keywords = keywords.to_vec();
+                keywords.sort();
+                assert_eq!(found_keywords, keywords);
+                assert_eq!(found_descriptions, Vec::from_iter(description));
+            }
+        }
+
+        /// The keys of every description document and index entry, short and full.
+        fn description_trees(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            platform_version: &PlatformVersion,
+        ) -> Vec<Vec<u8>> {
+            ["shortDescription", "fullDescription"]
+                .into_iter()
+                .flat_map(|name| {
+                    [vec![0], b"contractId".to_vec()].map(|tree| {
+                        vec![
+                            vec![drive::drive::RootTree::DataContractDocuments as u8],
+                            SystemDataContract::KeywordSearch.id().to_vec(),
+                            vec![1],
+                            name.as_bytes().to_vec(),
+                            tree,
+                        ]
+                    })
+                })
+                .flat_map(|path| {
+                    platform
+                        .drive
+                        .grove
+                        .query_raw(
+                            &PathQuery::new_unsized(path, Query::new_range_full()),
+                            false,
+                            true,
+                            true,
+                            QueryResultType::QueryKeyElementPairResultType,
+                            None,
+                            &platform_version.drive.grove_version,
+                        )
+                        .unwrap()
+                        .expect("the tree is read")
+                        .0
+                        .to_keys()
+                })
+                .collect()
+        }
+
+        /// Registers a contract with a description, has its owner replace the text of an entry
+        /// as `edit` says, its document type and the text, and removes the description from the
+        /// contract. Asserts that the removal was charged within its estimate and left nothing,
+        /// and returns the storage refund it gave the owner.
+        async fn refund_for_removing_a_description(edit: Option<(&str, String)>) -> Credits {
+            let platform_version = PlatformVersion::latest();
+            let mut platform = TestPlatformBuilder::new()
+                .build_with_mock_rpc()
+                .set_genesis_state();
+            let (identity, signer, key) =
+                setup_identity(&mut platform, 958, dash_to_credits!(10.0));
+            let (cid, _) = create_contract(
+                &mut platform,
+                &identity,
+                &signer,
+                &key,
+                |contract| contract["description"] = Value::Text("a description".to_string()),
+                platform_version,
+            )
+            .await;
+            assert_eq!(
+                description_trees(&platform, platform_version).len(),
+                4,
+                "two documents, each with an index entry"
+            );
+
+            if let Some((document_type_name, text)) = edit {
+                let search =
+                    load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
+                        .expect("load the search contract");
+                let document_type = search
+                    .document_type_for_name(document_type_name)
+                    .expect("the document type");
+                let mut document = platform
+                    .drive
+                    .query_documents(
+                        DriveDocumentQuery::all_items_query(&search, document_type, None),
+                        None,
+                        false,
+                        None,
+                        None,
+                    )
+                    .expect("the entry is read")
+                    .documents_owned()
+                    .remove(0);
+                document.bump_revision();
+                document.set("description", Value::Text(text));
+                let replace = BatchTransition::new_document_replacement_transition_from_document(
+                    document,
+                    document_type,
+                    &key,
+                    1,
+                    0,
+                    None,
+                    &signer,
+                    platform_version,
+                    None,
+                )
+                .await
+                .expect("build the replace")
+                .serialize_to_bytes()
+                .expect("serialize the replace");
+                let transaction = platform.drive.grove.start_transaction();
+                let outcome = platform
+                    .platform
+                    .process_raw_state_transitions(
+                        &[replace],
+                        &platform.state.load(),
+                        &BlockInfo::default(),
+                        &transaction,
+                        platform_version,
+                        false,
+                        None,
+                    )
+                    .expect("process the replace");
+                assert_matches!(
+                    outcome.execution_results().as_slice(),
+                    [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+                );
+                platform
+                    .drive
+                    .grove
+                    .commit_transaction(transaction)
+                    .unwrap()
+                    .expect("commit the replace");
+            }
+
+            let result = apply_contract_change(
+                &mut platform,
+                cid,
+                &identity,
+                &signer,
+                &key,
+                |contract| contract["description"] = Value::Null,
+                platform_version,
+            )
+            .await
+            .expect("the update removes the description");
+            let StateTransitionExecutionResult::SuccessfulExecution {
+                estimated_fees: Some(estimated),
+                fee_result: charged,
+                ..
+            } = result
+            else {
+                panic!("expected a paid execution, got {result:?}");
+            };
+            assert!(
+                estimated.total_base_fee() >= charged.total_base_fee(),
+                "estimated {estimated:?} under the charged {charged:?}"
+            );
+            assert!(
+                description_trees(&platform, platform_version).is_empty(),
+                "neither a document nor an index entry is left"
+            );
+            let issues = platform
+                .drive
+                .grove
+                .verify_grovedb(None, true, false, &platform_version.drive.grove_version)
+                .expect("verify_grovedb must run");
+            assert!(issues.is_empty(), "grovedb reported issues: {issues:?}");
+            assert!(
+                charged
+                    .fee_refunds
+                    .0
+                    .keys()
+                    .all(|owner| *owner == identity.id().to_buffer()),
+                "nobody but the owner is refunded"
+            );
+            charged
+                .fee_refunds
+                .calculate_refunds_amount_for_identity(identity.id())
+                .unwrap_or_default()
+        }
+
+        /// An entry its owner has edited is stored in the owner's name, and removing it refunds
+        /// its storage to them, up to the longest text a field may hold. One that Drive wrote is
+        /// stored in nobody's name.
+        #[tokio::test]
+        async fn should_refund_the_owner_for_a_removed_description_they_had_edited() {
+            let longest = PlatformVersion::latest().system_limits.max_field_value_size as usize;
+
+            let unedited = refund_for_removing_a_description(None).await;
+            let short =
+                refund_for_removing_a_description(Some(("shortDescription", "e".repeat(100))))
+                    .await;
+            let full =
+                refund_for_removing_a_description(Some(("fullDescription", "e".repeat(longest))))
+                    .await;
+
+            assert_eq!(unedited, 0);
+            assert!(short > 0);
+            assert!(
+                full > short,
+                "{full} for the longest text, {short} for a short one"
+            );
+        }
+
+        #[tokio::test]
+        async fn should_keep_in_search_what_an_update_no_longer_lists_before_version_16() {
+            for protocol_version in [14, 15] {
+                let platform_version =
+                    PlatformVersion::get(protocol_version).expect("a known version");
+
+                let found =
+                    search_docs_after_updates(&CLEARED_AND_LISTED_AGAIN, platform_version).await;
+
+                let docs = |keywords: &[&str], description: &str| {
+                    (
+                        keywords.iter().map(|keyword| keyword.to_string()).collect(),
+                        vec![description.to_string()],
+                    )
+                };
+                assert_eq!(
+                    found,
+                    vec![
+                        docs(&["one", "three", "two"], "a description"),
+                        docs(&["one", "three", "two"], "a description"),
+                        docs(&["one", "two"], "a description"),
+                        docs(&["one", "two"], "another one"),
+                        docs(&["one", "two"], "another one"),
+                    ]
+                );
+            }
+        }
     }
 
     mod description_updates {
@@ -4378,14 +4761,14 @@ mod tests {
         }
 
         /// Convenience for building and applying an **update** transition that
-        /// only changes the `description` string.
+        /// only changes the `description` string, or removes it.
         async fn apply_description_update(
             platform: &mut TempPlatform<MockCoreRPCLike>,
             contract_id: Identifier,
             identity: &Identity,
             signer: &SimpleSigner,
             key: &IdentityPublicKey,
-            new_description: &str,
+            new_description: Option<&str>,
             platform_version: &PlatformVersion,
         ) -> Result<(), Vec<StateTransitionExecutionResult>> {
             // fetch existing contract
@@ -4398,7 +4781,9 @@ mod tests {
 
             let mut val = fetched.contract.to_value(platform_version).unwrap();
 
-            val["description"] = Value::Text(new_description.to_string());
+            val["description"] = new_description
+                .map(|description| Value::Text(description.to_string()))
+                .unwrap_or(Value::Null);
 
             let mut updated_contract =
                 DataContract::from_value(val, true, platform_version).unwrap();
@@ -4538,7 +4923,7 @@ mod tests {
                         &identity,
                         &signer,
                         &key,
-                        &$description,
+                        Some(&$description),
                         &platform_version,
                     )
                     .await
@@ -4606,7 +4991,7 @@ mod tests {
                 &identity,
                 &signer,
                 &key,
-                "newA",
+                Some("newA"),
                 platform_version,
             )
             .await
@@ -4629,6 +5014,72 @@ mod tests {
             assert_eq!(docs_after, "newA".to_string());
             // old docs gone
             assert!(!docs_after.contains(&"old1".to_string()));
+        }
+
+        /// A registration writes the description twice. An update without one deletes both from
+        /// protocol version 16, and leaves both before it.
+        #[tokio::test]
+        async fn should_delete_both_descriptions_from_version_16() {
+            for (protocol_version, left) in [(14, 1), (15, 1), (16, 0)] {
+                let platform_version =
+                    PlatformVersion::get(protocol_version).expect("a known version");
+                let mut platform = TestPlatformBuilder::new()
+                    .with_initial_protocol_version(protocol_version)
+                    .build_with_mock_rpc()
+                    .set_genesis_state();
+                let (identity, signer, key) =
+                    setup_identity(&mut platform, 958, dash_to_credits!(1.0));
+                let search =
+                    load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
+                        .expect("load the search contract");
+                let entries = |platform: &TempPlatform<MockCoreRPCLike>| {
+                    ["shortDescription", "fullDescription"].map(|name| {
+                        let document_type = search
+                            .document_type_for_name(name)
+                            .expect("the document type");
+                        platform
+                            .drive
+                            .query_documents(
+                                DriveDocumentQuery::all_items_query(&search, document_type, None),
+                                None,
+                                false,
+                                None,
+                                Some(protocol_version),
+                            )
+                            .expect("the entries are read")
+                            .documents_owned()
+                            .len()
+                    })
+                };
+                let (cid, _) = create_contract_with_description(
+                    &mut platform,
+                    &identity,
+                    &signer,
+                    &key,
+                    "a description",
+                    platform_version,
+                )
+                .await;
+                assert_eq!(entries(&platform), [1, 1]);
+
+                apply_description_update(
+                    &mut platform,
+                    cid,
+                    &identity,
+                    &signer,
+                    &key,
+                    None,
+                    platform_version,
+                )
+                .await
+                .expect("the update removes the description");
+
+                assert_eq!(
+                    entries(&platform),
+                    [left, left],
+                    "protocol version {protocol_version}"
+                );
+            }
         }
     }
 

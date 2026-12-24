@@ -77,6 +77,8 @@ A preorder stays until the name registration that reveals it consumes it (the `p
 - Fixed on update: an update may neither set nor remove it (`DocumentTypeUpdateError`, 40212). Setting it would let documents leave state under the `permanentDocument` references made to a type that promised they never would; removing it would leave the references that consume its documents nothing to delete.
 - Before protocol version 14 the meta-schemas accept only a boolean, so a contract carrying the string is refused (`JsonSchemaError`, 10101).
 
+The keyword search system contract sets it from protocol version 16 on types nothing consumes. Its documents mirror the [keywords and description](contract-config.md#keywords-and-description) of other contracts, and the platform deletes one when its contract no longer lists it. `false` would promise that a document never leaves state, and `true` would let its owner delete it; `"onlyWhenConsumed"` rules out both.
+
 ### A tombstone: deleted for good
 
 A consume also lets a type offer two ways out for a document: a plain delete, after which its unique values are free for anybody, and one that leaves a marker keeping them taken. DPNS v3 (protocol version 15) does this for names. Its `domain` sets `canBeDeleted: true`, and a second type, `tombstone`, consumes the domain it names:

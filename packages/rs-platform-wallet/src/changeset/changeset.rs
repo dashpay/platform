@@ -1303,7 +1303,7 @@ impl Merge for AssetLockChangeSet {
                 ) {
                     continue;
                 }
-                if existing.status == AssetLockStatus::DrainCompleted
+                if existing.status.is_completion_receipt()
                     || (existing.status.is_consumed() && !entry.status.is_consumed())
                 {
                     existing.operation_id = entry.operation_id;

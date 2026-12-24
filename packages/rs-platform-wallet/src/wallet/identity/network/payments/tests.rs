@@ -8994,6 +8994,55 @@ async fn should_send_the_transaction_whose_fee_the_prepared_payment_showed() {
     assert_eq!(recorded, Some(true));
 }
 
+/// The contact's request through a key exchange came while a payment to the address of their older
+/// one waited to be confirmed: it is not sent, and its inputs are free again.
+#[tokio::test]
+async fn should_not_send_a_prepared_payment_the_contact_no_longer_takes() {
+    let sender = FundedSender::new(0xD7).await;
+    let iw = sender.wallet.identity();
+    let core = core_with(sender.wallet.core(), AcceptingBroadcaster);
+    let prepared = sender.prepare(&core, 100_000).await.unwrap();
+
+    let through_key_exchange = ContactRequest::new(
+        sender.contact_id,
+        sender.owner_id,
+        0,
+        0,
+        7,
+        Vec::new(),
+        0,
+        1_800_000_000_000,
+    );
+    {
+        let mut info = iw.core.ledger().write().await.unwrap();
+        info.identity_manager
+            .managed_identity_mut(&sender.owner_id)
+            .unwrap()
+            .track_request_through_key_exchange(through_key_exchange, None, None, &iw.persister)
+            .unwrap();
+    }
+
+    let refusal = iw
+        .dashpay()
+        .send_prepared_payment(prepared)
+        .await
+        .expect_err("not sent")
+        .to_string();
+    assert!(refusal.contains("came through a key exchange"), "{refusal}");
+    assert!(sender.used_indices().await.is_empty());
+
+    // The same inputs take another payment
+    {
+        let mut info = iw.core.ledger().write().await.unwrap();
+        info.identity_manager
+            .managed_identity_mut(&sender.owner_id)
+            .unwrap()
+            .remove_incoming_contact_request(&sender.contact_id);
+    }
+    let again = sender.prepare(&core, 100_000).await.unwrap();
+    iw.dashpay().abandon_prepared_payment(again).await;
+}
+
 #[tokio::test]
 async fn should_free_inputs_and_persist_nothing_when_a_prepared_payment_is_abandoned() {
     let sender = FundedSender::new(0xD2).await;

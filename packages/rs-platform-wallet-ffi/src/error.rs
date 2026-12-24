@@ -685,7 +685,9 @@ pub enum PlatformWalletFFIResultCode {
     /// Also an external Platform-address funding lock (it recorded the
     /// addresses it pays) resumed as an owned funding or to other recipients
     /// (`PlatformWalletError::AssetLockPlatformAddressRecipientMismatch`):
-    /// nothing was submitted; resume to the recorded recipients.
+    /// nothing was submitted; resume to the recorded recipients. The same for
+    /// a refund of a payment the network can still make, or one that names
+    /// other recipients than the lock recorded.
     ErrorAssetLockRecipientMismatch = 61,
 
     /// Maps `PlatformWalletError::InvitationKeysAlreadyRegistered`. A key of

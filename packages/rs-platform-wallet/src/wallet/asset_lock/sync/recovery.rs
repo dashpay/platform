@@ -884,7 +884,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     .proof
                     .clone()
                     .map_or(ResumeStep::Recover, ResumeStep::Validate),
-                AssetLockStatus::Consumed | AssetLockStatus::DrainCompleted => {
+                AssetLockStatus::Consumed
+                | AssetLockStatus::DrainCompleted
+                | AssetLockStatus::Refunded => {
                     return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
                 }
             };

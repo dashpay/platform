@@ -26,9 +26,9 @@ use crate::wallet::identity::KeyExchangeBook;
 use crate::wallet::platform_wallet::PlatformWallet;
 
 /// Canned pages of DashPay's `privateContactRequestV2` store.
-struct TestRequestSource {
+pub(crate) struct TestRequestSource {
     buckets: BTreeMap<u16, Vec<PrivateDocumentEntry>>,
-    page_size: usize,
+    pub(crate) page_size: usize,
     pages_read: Mutex<Vec<(u16, u64)>>,
     /// Per bucket, how many entries a node behind holds: it serves every page after the first
     /// of a walk, so a walk past them gets an empty page proving that many.
@@ -41,14 +41,14 @@ struct TestRequestSource {
     /// Notified when a read reaches `stall_page`.
     stall_entered: tokio::sync::Notify,
     /// A bucket and a position whose page, read once, fails.
-    failing_page: Mutex<Option<(u16, u64)>>,
+    pub(crate) failing_page: Mutex<Option<(u16, u64)>>,
 }
 
 /// A bucket and a position, and what runs when the page there is read.
 type OnRequestPage = ((u16, u64), Box<dyn FnOnce() + Send>);
 
 impl TestRequestSource {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             buckets: BTreeMap::new(),
             page_size: 100,
@@ -62,12 +62,23 @@ impl TestRequestSource {
     }
 
     /// Appends `entry` to `bucket` in the block at `block_height`.
-    fn append_at(&mut self, bucket: u16, block_height: u64, entry: Vec<u8>) {
+    pub(crate) fn append_at(&mut self, bucket: u16, block_height: u64, entry: Vec<u8>) {
+        self.append_in_block(bucket, block_height, APPENDED_AT, entry);
+    }
+
+    /// Appends `entry` to `bucket` in the block at `block_height`, made at `block_time_ms`.
+    pub(crate) fn append_in_block(
+        &mut self,
+        bucket: u16,
+        block_height: u64,
+        block_time_ms: u64,
+        entry: Vec<u8>,
+    ) {
         let entries = self.buckets.entry(bucket).or_default();
         entries.push(PrivateDocumentEntry {
             position: entries.len() as u64,
             block_height,
-            block_time_ms: APPENDED_AT,
+            block_time_ms,
             data: entry,
         });
     }
@@ -139,10 +150,10 @@ impl PrivateContactRequestV2Source for TestRequestSource {
 
 /// The height the tests' requests are appended at: past every exchange, below the height the
 /// counts are proved at.
-const REQUESTED_AT: u64 = 2_000;
+pub(crate) const REQUESTED_AT: u64 = 2_000;
 
 /// A request whose fields all come from `byte`.
-fn request(byte: u8) -> PrivateContactRequestV2 {
+pub(crate) fn request(byte: u8) -> PrivateContactRequestV2 {
     PrivateContactRequestV2 {
         account_reference: u32::from(byte),
         address_roots: std::array::from_fn(|index| [byte ^ index as u8; 32]),
@@ -153,7 +164,7 @@ fn request(byte: u8) -> PrivateContactRequestV2 {
 }
 
 /// `request` from `writer` under `exchange`, at the writer's `counter` in the exchange's bucket.
-fn seal(
+pub(crate) fn seal(
     exchange: &SealedKeyExchange,
     writer: &Identifier,
     counter: u64,
@@ -225,18 +236,18 @@ fn seal_payload(
 
 /// Alice, the wallet's identity, Xavier, who wrote her an exchange to her key 5, and that
 /// exchange, kept by a key exchange sync whose counts are proved at `counts_proved_at`.
-struct Fixture {
-    alice: Party,
-    xavier: Party,
-    wallet: Arc<PlatformWallet>,
-    persister: Arc<RecordingPersister>,
-    crypto: TestCrypto,
-    source: TestSource,
-    exchange: SealedKeyExchange,
+pub(crate) struct Fixture {
+    pub(crate) alice: Party,
+    pub(crate) xavier: Party,
+    pub(crate) wallet: Arc<PlatformWallet>,
+    pub(crate) persister: Arc<RecordingPersister>,
+    pub(crate) crypto: TestCrypto,
+    pub(crate) source: TestSource,
+    pub(crate) exchange: SealedKeyExchange,
 }
 
 impl Fixture {
-    async fn new(counts_proved_at: u64) -> Self {
+    pub(crate) async fn new(counts_proved_at: u64) -> Self {
         let alice = Party::new(0xAA, &[(5, 0x45)]);
         let xavier = Party::new(0xC4, &[(5, 0x48)]);
         let (wallet, persister) = wallet_of(&[&alice]).await;
@@ -259,7 +270,7 @@ impl Fixture {
         fixture
     }
 
-    async fn sync_exchanges(&self) -> KeyExchangeSyncReport {
+    pub(crate) async fn sync_exchanges(&self) -> KeyExchangeSyncReport {
         self.wallet
             .identity()
             .sync_key_exchanges_from(&self.source, &self.crypto)
@@ -267,7 +278,7 @@ impl Fixture {
             .expect("synced")
     }
 
-    async fn read(
+    pub(crate) async fn read(
         &self,
         requests: &TestRequestSource,
     ) -> Result<PrivateContactRequestV2SyncReport, PlatformWalletError> {
@@ -278,7 +289,7 @@ impl Fixture {
     }
 
     /// The bucket of DashPay's store the exchange's requests go to.
-    fn bucket(&self) -> u16 {
+    pub(crate) fn bucket(&self) -> u16 {
         u16::from(self.exchange.bucket)
     }
 
@@ -292,7 +303,7 @@ impl Fixture {
         }
     }
 
-    async fn book(&self) -> KeyExchangeBook {
+    pub(crate) async fn book(&self) -> KeyExchangeBook {
         book_of(&self.wallet, &self.alice.id).await
     }
 
@@ -776,6 +787,7 @@ async fn should_count_no_request_kept_for_a_book_loaded_again_while_it_was_read(
 
     let report = fixture.read(&requests).await.expect("read");
     assert_eq!((report.requests_opened, report.requests_rejected), (0, 0));
+    assert_eq!(report.identities_replaced, vec![fixture.alice.id]);
     let book = fixture.book().await;
     assert!(book.private_contact_requests_v2().is_empty());
     assert_eq!(fixture.next_position().await, 0);
@@ -946,8 +958,32 @@ async fn should_read_no_further_bucket_for_an_identity_removed_while_it_was_read
     };
     *requests.on_page.lock().unwrap() = Some(((first, 0), remove));
 
-    fixture.read(&requests).await.expect("read");
+    let report = fixture.read(&requests).await.expect("read");
     assert_eq!(requests.pages_read(), vec![(first, 0)]);
+    assert_eq!(report.identities_replaced, vec![fixture.alice.id]);
+}
+
+/// An identity replaced while the last of its buckets was read, after which no other is asked
+/// for, is reported too.
+#[tokio::test]
+async fn should_report_an_identity_replaced_while_its_last_bucket_was_read() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let last = *private_contact_request_v2_buckets_to_read(
+        &dashpay_contract().unwrap(),
+        identity_buckets(fixture.alice.row(), fixture.alice.column()),
+    )
+    .unwrap()
+    .last()
+    .unwrap();
+    let requests = TestRequestSource::new();
+    let untouched = fixture.read(&requests).await.expect("read");
+    assert_eq!(untouched.identities_replaced, Vec::<Identifier>::new());
+    *requests.on_page.lock().unwrap() =
+        Some(((last, 0), reload_identity(&fixture.wallet, &fixture.alice)));
+
+    let report = fixture.read(&requests).await.expect("read");
+
+    assert_eq!(report.identities_replaced, vec![fixture.alice.id]);
 }
 
 /// A read of requests holds the wallet's key exchange reads for its whole run: while one waits

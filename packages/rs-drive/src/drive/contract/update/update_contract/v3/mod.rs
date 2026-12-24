@@ -144,13 +144,17 @@ impl Drive {
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
         let mut estimated_costs_only_with_layer_info = None::<EstimatedLayers>;
-        let batch_operations = self.update_contract_operations_v3(
+        let mut batch_operations = vec![];
+        // Edited in place, for generation 4 to share this method: the operations come from their
+        // dispatcher, which for protocol version 15 is generation 3
+        self.update_contract_add_operations(
             contract_element,
             contract,
             original_contract,
             block_info,
             &mut estimated_costs_only_with_layer_info,
             transaction,
+            &mut batch_operations,
             platform_version,
         )?;
         self.apply_batch_low_level_drive_operations(

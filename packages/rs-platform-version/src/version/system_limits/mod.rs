@@ -315,13 +315,15 @@ pub struct SystemLimits {
     /// The cap is not the only thing standing between that machinery and a live path, and a
     /// reader raising it needs to know what the others are:
     ///
-    /// * `Drive::update_contract_keywords_operations` puts N blind document deletes and M adds
-    ///   in one batch over a single shared index group. Every batch it actually emits refills
-    ///   the group it empties, but only because its caller skips it outright when the new
-    ///   keyword set is empty — and that skip is a shield, not a fix. Called directly with an
-    ///   empty set it does strand the group, and the skip leaves the old keyword documents in
-    ///   place, so a contract that clears its keywords keeps being found under them. Both
-    ///   halves are pinned by tests; see the call site in `update_contract_v1`.
+    /// * `Drive::update_contract_keywords_operations` puts N document deletes and M adds in one
+    ///   batch over a single shared index group. Up to protocol version 15 the deletes are
+    ///   blind. Every batch it actually emits there refills the group it empties, but only
+    ///   because its caller skips it outright when the new keyword set is empty, and that skip
+    ///   is a shield, not a fix. Called directly with an empty set it does strand the group,
+    ///   and the skip leaves the old keyword documents in place, so a contract that clears its
+    ///   keywords keeps being found under them. Both halves are pinned by tests; see the call
+    ///   site in `update_contract_v1`. From protocol version 16 the deletes know the rest of
+    ///   the batch, and an empty set deletes the documents and their group.
     /// * `DocumentOperationType::MultipleDocumentOperationsForSameContractDocumentType` threads
     ///   the accumulated operations through, so document operations in *that* variant do see
     ///   their siblings — which is why the withdrawal paths batch many documents safely. It is
