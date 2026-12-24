@@ -13,27 +13,30 @@ pub use queries::DpnsUsername;
 
 use crate::platform::documents::document_query::DocumentQuery;
 use crate::platform::documents::transitions::DocumentDeleteTransitionBuilder;
-use crate::platform::transition::put_document::PutDocument;
+use crate::platform::transition::broadcast::TypedWaitResult;
+use crate::platform::transition::put_document::{PutDocument, PutDocumentWithWaitResult};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::{DataContract, Document, Fetch, FetchMany};
 use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::ResponseMetadata;
 use dash_context_provider::ContextProvider;
+use dpp::dashcore::key::rand::rngs::StdRng;
+use dpp::dashcore::key::rand::{Rng, SeedableRng};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
+use dpp::data_contract::document_type::methods::{DocumentTypeBasicMethods, DocumentTypeV0Methods};
 use dpp::data_contract::document_type::{DocumentType, DocumentTypeRef, LookupHashKey};
 use dpp::document::{DocumentV0, DocumentV0Getters};
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey};
+use dpp::identity::{Identity, IdentityPublicKey, SecurityLevel};
 use dpp::platform_value::Value;
 use dpp::prelude::Identifier;
-use dpp::secp256k1::rand::rngs::StdRng;
-use dpp::secp256k1::rand::{Rng, SeedableRng};
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use drive::query::{SelectProjection, WhereClause, WhereOperator};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 use tracing::debug;
@@ -147,15 +150,22 @@ fn preorder_hash_properties(
     let choose_first = lookup.choose_first.as_ref().ok_or_else(|| {
         Error::Generic("the DPNS domain's creatorRefersTo declares no chooseFirst".to_string())
     })?;
+    // The owner signs its own create, so it is the actor a key reading `$actorId` hashes too
     let hash = |key: &LookupHashKey| {
-        key.key_value(domain_document_type, None, owner_id, domain_properties)
-            .map(|(hash, _)| Value::Bytes32(hash))
-            .map_err(|error| {
-                Error::Generic(format!(
-                    "cannot compute the DPNS preorder hash: {} {}",
-                    error.param, error.reason
-                ))
-            })
+        key.key_value(
+            domain_document_type,
+            None,
+            owner_id,
+            Some(owner_id),
+            domain_properties,
+        )
+        .map(|(hash, _)| Value::Bytes32(hash))
+        .map_err(|error| {
+            Error::Generic(format!(
+                "cannot compute the DPNS preorder hash: {} {}",
+                error.param, error.reason
+            ))
+        })
     };
     Ok(BTreeMap::from([
         (name_hash_property.to_string(), hash(name_key)?),
@@ -236,6 +246,7 @@ pub struct RegisterDpnsNameResult {
 }
 
 /// The documents a DPNS registration submits, built against one DPNS contract.
+#[derive(Clone)]
 struct DpnsRegistrationDocuments {
     /// The DPNS contract the network stores now, which the documents were built against.
     dpns_contract: DataContract,
@@ -244,6 +255,10 @@ struct DpnsRegistrationDocuments {
     domain_document_type: DocumentType,
     domain_document: Document,
     normalized_label: String,
+    /// The security level the key signing both documents must meet under `dpns_contract`.
+    signing_requirement: SecurityLevel,
+    /// Whether the domain falls under a contested index of `dpns_contract`'s `domain`.
+    joins_contest: bool,
 }
 
 /// How many DPNS contract responses a registration reads for one proved at the protocol
@@ -285,6 +300,80 @@ where
     )))
 }
 
+/// A DPNS name registration prepared by [`Sdk::prepare_dpns_name_registration`]: the preorder
+/// and domain documents, built against the DPNS contract the network stores now, and what
+/// that same contract requires of the key that signs them. A caller choosing or checking the
+/// key reads its requirement here, then submits through
+/// [`Sdk::submit_dpns_name_registration`], so the key is judged by the contract the
+/// documents are built against and never by another snapshot of it.
+///
+/// A clone submits the same documents, so a caller that tries the next key when the signer
+/// cannot sign with the first submits the registration it prepared, not another one.
+#[derive(Clone)]
+pub struct DpnsNameRegistration {
+    identity_id: Identifier,
+    documents: DpnsRegistrationDocuments,
+}
+
+/// Shows only who registers and what the signing key must meet. The documents stay out: the
+/// domain holds the clear name and, before DPNS v3, the salt its preorder commits to, and a
+/// log line revealing them before the preorder lands would let anyone race for the name.
+impl fmt::Debug for DpnsNameRegistration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DpnsNameRegistration")
+            .field("identity_id", &self.identity_id)
+            .field("dpns_contract_id", &self.dpns_contract_id())
+            .field(
+                "signing_security_level_requirement",
+                &self.signing_security_level_requirement(),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl DpnsNameRegistration {
+    /// The security level the one key signing both registration documents must meet: the
+    /// strongest the `preorder` and `domain` document types require.
+    pub fn signing_security_level_requirement(&self) -> SecurityLevel {
+        self.documents.signing_requirement
+    }
+
+    /// The id of the DPNS contract the registration writes to, which the signing key's
+    /// contract bounds must cover.
+    pub fn dpns_contract_id(&self) -> Identifier {
+        self.documents.dpns_contract.id()
+    }
+
+    /// Whether the domain joins a masternode vote contest, judged by the contested index of
+    /// the DPNS contract the documents are built against. A registration that joins one makes
+    /// the identity a contender: nobody owns the name until the contest ends, and then only
+    /// the identity it is awarded to.
+    pub fn joins_contest(&self) -> bool {
+        self.documents.joins_contest
+    }
+
+    /// The homograph-safe label the domain registers, e.g. `b0b` for `Bob`: the label a contest
+    /// of the name is known by.
+    pub fn normalized_label(&self) -> &str {
+        &self.documents.normalized_label
+    }
+}
+
+/// The security level the one key signing a registration's `preorder` and then its `domain`
+/// must meet: the stronger of what the two document types require.
+fn registration_signing_requirement(
+    preorder: DocumentTypeRef,
+    domain: DocumentTypeRef,
+) -> SecurityLevel {
+    let preorder_requirement = preorder.security_level_requirement();
+    let domain_requirement = domain.security_level_requirement();
+    if domain_requirement.stronger_security_than(preorder_requirement) {
+        domain_requirement
+    } else {
+        preorder_requirement
+    }
+}
+
 impl Sdk {
     /// Helper method to get the DPNS contract ID
     fn get_dpns_contract_id(&self) -> Result<Identifier, Error> {
@@ -321,9 +410,10 @@ impl Sdk {
     /// preorder commits to the hash that contract declares, so neither a contract the
     /// context provider holds for the SDK's protocol version nor one cached before an upgrade
     /// changed it will do: either can be older than the network's, and its hash one the
-    /// domain cannot reveal. The SDK first learns the network's protocol version (a proven
-    /// refresh), then takes a response proved at the version it parsed it under
-    /// ([`dpns_contract_proved_at_parsed_version`]).
+    /// domain cannot reveal. The SDK refreshes its protocol version on a best-effort basis:
+    /// a failed refresh does not roll back a version learned from a verified response,
+    /// including one learned during that refresh. The SDK then takes a response proved at
+    /// the version it parsed it under ([`dpns_contract_proved_at_parsed_version`]).
     ///
     /// The guarantee is the contract proved at the version the SDK parses with. An SDK
     /// pinned to a version ([`SdkBuilder::with_version`](crate::SdkBuilder::with_version))
@@ -438,6 +528,7 @@ impl Sdk {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         // Create domain document
@@ -459,7 +550,20 @@ impl Sdk {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
+
+        let signing_requirement =
+            registration_signing_requirement(preorder_document_type, domain_document_type);
+
+        // Judged on the properties the platform stores, with every `generatedFrom` one
+        // generated from its params, as the create's contest fund is
+        let mut stored_domain_properties = domain_document.properties().clone();
+        domain_document_type
+            .regenerate_generated_properties(&mut stored_domain_properties, self.version())?;
+        let joins_contest = domain_document_type
+            .contested_vote_poll_for_document_properties(&stored_domain_properties, self.version())?
+            .is_some();
 
         Ok(DpnsRegistrationDocuments {
             preorder_document_type: preorder_document_type.to_owned_document_type(),
@@ -468,6 +572,8 @@ impl Sdk {
             domain_document_type: domain_document_type.to_owned_document_type(),
             domain_document,
             normalized_label,
+            signing_requirement,
+            joins_contest,
         })
     }
 
@@ -494,9 +600,9 @@ impl Sdk {
         &self,
         input: RegisterDpnsNameInput<S>,
     ) -> Result<RegisterDpnsNameResult, Error> {
-        self.register_dpns_name_with_owner_balance_and_metadata(input)
+        self.register_dpns_name_with_wait_result(input)
             .await
-            .map(|(result, _owner_balance, _metadata)| result)
+            .map(|waited| waited.value)
     }
 
     /// Register a DPNS username like [`Sdk::register_dpns_name`], and also return
@@ -513,17 +619,103 @@ impl Sdk {
         &self,
         input: RegisterDpnsNameInput<S>,
     ) -> Result<(RegisterDpnsNameResult, Option<Credits>, ResponseMetadata), Error> {
-        let identity_id = input.identity.id().to_owned();
-        let DpnsRegistrationDocuments {
-            dpns_contract,
-            preorder_document_type,
-            preorder_document,
-            domain_document_type,
-            domain_document,
-            normalized_label,
-        } = self
-            .dpns_registration_documents(&input.label, identity_id)
+        self.register_dpns_name_with_wait_result(input)
+            .await
+            .map(|waited| (waited.value, waited.owner_balance, waited.metadata))
+    }
+
+    /// Register a DPNS username like [`Sdk::register_dpns_name`], and return the result with
+    /// what the wait for the domain document established: the guarantee, the registering
+    /// identity's balance after the registration, the metadata, the receipt and the state
+    /// before the domain's block. The domain is the registration's last write. The
+    /// `_with_owner_balance_and_metadata` form shares this twin.
+    pub async fn register_dpns_name_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        input: RegisterDpnsNameInput<S>,
+    ) -> Result<TypedWaitResult<RegisterDpnsNameResult>, Error> {
+        let registration = self
+            .prepare_dpns_name_registration(&input.label, input.identity.id())
             .await?;
+        self.submit_dpns_name_registration_with_wait_result(
+            registration,
+            input.identity_public_key,
+            &input.signer,
+            input.preorder_callback,
+            input.contest_fund,
+        )
+        .await
+    }
+
+    /// Prepare the registration of `label` for `identity_id`: refresh the SDK's protocol
+    /// version, fetch the DPNS contract, and build the preorder and domain documents against
+    /// it. Nothing is signed or submitted. The returned [`DpnsNameRegistration`] tells what
+    /// that contract requires of the signing key; submit it with
+    /// [`Sdk::submit_dpns_name_registration`].
+    ///
+    /// The refresh is best effort ([`Sdk::refresh_protocol_version`]): its failure is not
+    /// returned. The contract is guaranteed only to come from a response proved at the
+    /// protocol version the SDK parsed it under, not to be the network's newest: if the
+    /// refresh fails while the SDK is behind the network, a node still at the SDK's version
+    /// can serve the contract an upgrade replaced.
+    pub async fn prepare_dpns_name_registration(
+        &self,
+        label: &str,
+        identity_id: Identifier,
+    ) -> Result<DpnsNameRegistration, Error> {
+        let documents = self.dpns_registration_documents(label, identity_id).await?;
+        Ok(DpnsNameRegistration {
+            identity_id,
+            documents,
+        })
+    }
+
+    /// Submit a registration [`Sdk::prepare_dpns_name_registration`] prepared, signing both
+    /// documents with `identity_public_key` through `signer`, and return what
+    /// [`Sdk::register_dpns_name_with_owner_balance_and_metadata`] returns. `preorder_callback`
+    /// and `contest_fund` are those of [`RegisterDpnsNameInput`].
+    pub async fn submit_dpns_name_registration<S: Signer<IdentityPublicKey>>(
+        &self,
+        registration: DpnsNameRegistration,
+        identity_public_key: IdentityPublicKey,
+        signer: &S,
+        preorder_callback: Option<PreorderCallback>,
+        contest_fund: Option<Credits>,
+    ) -> Result<(RegisterDpnsNameResult, Option<Credits>, ResponseMetadata), Error> {
+        self.submit_dpns_name_registration_with_wait_result(
+            registration,
+            identity_public_key,
+            signer,
+            preorder_callback,
+            contest_fund,
+        )
+        .await
+        .map(|waited| (waited.value, waited.owner_balance, waited.metadata))
+    }
+
+    /// [`Sdk::submit_dpns_name_registration`] that returns the result with what the wait for the
+    /// domain document established, as [`Sdk::register_dpns_name_with_wait_result`] does.
+    pub async fn submit_dpns_name_registration_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        registration: DpnsNameRegistration,
+        identity_public_key: IdentityPublicKey,
+        signer: &S,
+        preorder_callback: Option<PreorderCallback>,
+        contest_fund: Option<Credits>,
+    ) -> Result<TypedWaitResult<RegisterDpnsNameResult>, Error> {
+        let DpnsNameRegistration {
+            identity_id,
+            documents:
+                DpnsRegistrationDocuments {
+                    dpns_contract,
+                    preorder_document_type,
+                    preorder_document,
+                    domain_document_type,
+                    domain_document,
+                    normalized_label,
+                    signing_requirement: _,
+                    joins_contest: _,
+                },
+        } = registration;
 
         // From DPNS v3 an identity holds one pending preorder of a name: one an earlier
         // registration left behind, whose domain create failed, is revealed again rather
@@ -547,8 +739,8 @@ impl Sdk {
                         "preorder".to_string(),
                         &expiring,
                     ),
-                    &input.identity_public_key,
-                    &input.signer,
+                    &identity_public_key,
+                    signer,
                 )
                 .await
                 .inspect_err(|error| {
@@ -562,9 +754,9 @@ impl Sdk {
                     self,
                     preorder_document_type,
                     None, // entropy: generated together with the id once the nonce is known
-                    input.identity_public_key.clone(),
+                    identity_public_key.clone(),
                     None, // token payment info
-                    &input.signer,
+                    signer,
                     None, // settings
                 )
                 .await
@@ -576,44 +768,42 @@ impl Sdk {
         };
 
         // Call the preorder callback if provided
-        if let Some(callback) = input.preorder_callback {
+        if let Some(callback) = preorder_callback {
             callback(&platform_preorder_document);
         }
 
         // Submit domain document after preorder
         debug!(%identity_id, stage = "domain", "DPNS registration: submitting document");
-        let domain_settings = input.contest_fund.map(|contest_fund| PutSettings {
+        let domain_settings = contest_fund.map(|contest_fund| PutSettings {
             state_transition_creation_options: Some(StateTransitionCreationOptions {
                 contest_fund: Some(contest_fund),
                 ..Default::default()
             }),
             ..Default::default()
         });
-        let (platform_domain_document, owner_balance, metadata) = domain_document
-            .put_to_platform_and_wait_for_response_with_owner_balance_and_metadata(
+        let waited_domain = domain_document
+            .put_to_platform_and_wait_for_response_with_wait_result(
                 self,
                 domain_document_type,
                 None, // entropy: generated together with the id once the nonce is known
-                input.identity_public_key,
+                identity_public_key,
                 None, // token payment info
-                &input.signer,
+                signer,
                 domain_settings,
             )
             .await
             .inspect_err(|error| {
                 warn!(%identity_id, stage = "domain", %error, "DPNS registration: document failed");
             })?;
-        debug!(%identity_id, document_id = %platform_domain_document.id(), stage = "domain", "DPNS registration: document confirmed");
+        debug!(%identity_id, document_id = %waited_domain.value.id(), stage = "domain", "DPNS registration: document confirmed");
 
-        Ok((
-            RegisterDpnsNameResult {
+        Ok(
+            waited_domain.map(|platform_domain_document| RegisterDpnsNameResult {
                 preorder_document: platform_preorder_document,
                 domain_document: platform_domain_document,
                 full_domain_name: format!("{}.dash", normalized_label),
-            },
-            owner_balance,
-            metadata,
-        ))
+            }),
+        )
     }
 
     /// The preorder `owner_id` already holds of the name `preorder_document` commits to,
@@ -741,6 +931,7 @@ fn identity_from_domain_records(
 mod tests {
     use super::*;
     use crate::error::StaleNodeError;
+    use crate::platform::system_data_contract::tests::with_document_security_level;
     use crate::query_types::Documents;
     use crate::sdk::test::expect_epoch_refresh;
     use crate::SdkBuilder;
@@ -1036,6 +1227,143 @@ mod tests {
         assert!(declares_the_preorder_hash(&resolved));
     }
 
+    /// The latest DPNS contract with `domain` and its consumer `tombstone` requiring
+    /// CRITICAL, while `preorder` stays HIGH: what a network upgrade could store.
+    fn dpns_with_critical_domain() -> DataContract {
+        let contract = with_document_security_level(
+            load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest())
+                .expect("the DPNS contract loads"),
+            "tombstone",
+            SecurityLevel::CRITICAL,
+        );
+        with_document_security_level(contract, "domain", SecurityLevel::CRITICAL)
+    }
+
+    #[test]
+    fn should_require_the_strongest_level_of_both_registration_documents() {
+        use dpp::identity::SecurityLevel;
+
+        let dpns = load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest())
+            .expect("the DPNS contract loads");
+        let level_of = |contract: &DataContract| {
+            registration_signing_requirement(
+                contract
+                    .document_type_for_name("preorder")
+                    .expect("preorder"),
+                contract.document_type_for_name("domain").expect("domain"),
+            )
+        };
+        assert_eq!(level_of(&dpns), SecurityLevel::HIGH);
+        assert_eq!(
+            level_of(&dpns_with_critical_domain()),
+            SecurityLevel::CRITICAL,
+            "one key signs both documents, so it must meet the stricter one"
+        );
+    }
+
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_prepare_the_signing_requirement_from_the_dpns_contract_the_network_stores() {
+        use dpp::identity::SecurityLevel;
+
+        // The SDK bundles DPNS contracts requiring HIGH; the network stores one requiring
+        // CRITICAL for `domain`
+        let mut sdk = SdkBuilder::new_mock().build().expect("the mock SDK builds");
+        expect_epoch_refresh(&mut sdk).await;
+        let stored = dpns_with_critical_domain();
+        sdk.mock()
+            .expect_fetch(stored.id(), Some(stored.clone()))
+            .await
+            .expect("the DPNS fetch is expected");
+
+        let registration = sdk
+            .prepare_dpns_name_registration("Bob", Identifier::new([1u8; 32]))
+            .await
+            .expect("the registration is prepared");
+
+        assert_eq!(
+            registration.signing_security_level_requirement(),
+            SecurityLevel::CRITICAL,
+            "the key is checked against the contract the documents are built against"
+        );
+        assert_eq!(registration.dpns_contract_id(), stored.id());
+    }
+
+    /// A name under the DPNS contract's contested index joins a contest, known by its
+    /// normalized label; one outside it does not. The DPNS contract also carries the
+    /// `generatedFrom` of `normalizedLabel`, so the judgement is made on the label the
+    /// platform stores.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_report_whether_a_prepared_registration_joins_a_contest() {
+        let mut sdk = SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("the mock SDK builds");
+        let stored = dpns_v3();
+        sdk.mock()
+            .expect_fetch(stored.id(), Some(stored.clone()))
+            .await
+            .expect("the DPNS fetch is expected");
+        let identity_id = Identifier::new([1u8; 32]);
+
+        for (label, normalized, joins_contest) in [
+            ("Bob", "b0b", true),
+            ("Alice-1", "a11ce-1", true),
+            ("Bob7", "b0b7", false),
+            (
+                "a-very-long-name-of-twenty",
+                "a-very-10ng-name-0f-twenty",
+                false,
+            ),
+        ] {
+            let registration = sdk
+                .prepare_dpns_name_registration(label, identity_id)
+                .await
+                .expect("the registration is prepared");
+            assert_eq!(registration.joins_contest(), joins_contest, "{label}");
+            assert_eq!(registration.normalized_label(), normalized, "{label}");
+        }
+    }
+
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_keep_the_name_and_preorder_salt_out_of_a_prepared_registrations_debug_output() {
+        let mut sdk = SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("the mock SDK builds");
+        let stored = dpns_v3();
+        sdk.mock()
+            .expect_fetch(stored.id(), Some(stored.clone()))
+            .await
+            .expect("the DPNS fetch is expected");
+        let identity_id = Identifier::new([1u8; 32]);
+        let mut registration = sdk
+            .prepare_dpns_name_registration("Bob", identity_id)
+            .await
+            .expect("the registration is prepared");
+        // Before DPNS v3 the domain also carries the salt its preorder commits to
+        const SALT: [u8; 32] = [0xAB; 32];
+        registration
+            .documents
+            .domain_document
+            .properties_mut()
+            .insert("preorderSalt".to_string(), Value::Bytes32(SALT));
+
+        let shown = format!("{registration:?}");
+
+        for secret in ["Bob", "b0b", "preorderSalt", "171, 171", "abab"] {
+            assert!(
+                !shown.contains(secret),
+                "a prepared registration must not show {secret:?} before its preorder lands: \
+                 {shown}"
+            );
+        }
+        assert!(shown.contains(&format!("{identity_id:?}")), "{shown}");
+        assert!(shown.contains("HIGH"), "{shown}");
+    }
+
     /// A tombstone document of `b0b.dash`, as a proof returns it.
     fn bob_tombstone() -> Document {
         Document::V0(DocumentV0 {
@@ -1065,6 +1393,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         })
     }
 
@@ -1386,6 +1715,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         })
     }
 
@@ -1927,6 +2257,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         })
     }
 

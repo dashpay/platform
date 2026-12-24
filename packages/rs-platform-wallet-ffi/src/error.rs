@@ -1,9 +1,17 @@
+use crate::core_wallet_types::OutPointFFI;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::ConsensusError;
 use dpp::platform_value::string_encoding::Encoding;
 use platform_wallet::changeset::PersistenceErrorKind;
-use platform_wallet::PlatformWalletError;
-use std::ffi::CString;
+use platform_wallet::{
+    handback_failure_payment_class, panicked_payment_class,
+    pending_batch_recovery_failure_payment_class, PaymentDelivery, PlatformWalletError,
+};
+use rs_sdk_ffi::{
+    check_resolver_passphrase, MnemonicResolveError, PASSPHRASE_RESOLVER_BUFFER_CAPACITY,
+};
+use std::ffi::{CStr, CString};
+use std::fmt::Display;
 use std::os::raw::c_char;
 
 /// Compile-time drift guard for the signer key-unavailable machine prefix.
@@ -97,6 +105,20 @@ macro_rules! unwrap_option_or_return {
     }};
 }
 
+/// The result codes of this crate's exports.
+///
+/// The integers are public ABI: hosts compare against them, and a host built
+/// against one numbering keeps it. Never renumber or reuse a released code.
+///
+/// A new code takes the highest value here plus one. Never fill a gap: its
+/// number is retired or held by an open branch. A new code is mirrored in the
+/// same change, and nothing checks the mirrors across the ABI:
+///
+/// - Swift, `PlatformWalletResult.swift`: the `PlatformWalletResultCode` case,
+///   its `init(ffi:)` arm (that switch has a `default`, so a missing arm
+///   compiles and reports `errorUnknown`) and the `PlatformWalletError` case.
+/// - Kotlin, `DashSdkError.kt`: the `fromPlatformWalletNative` arm (a missing
+///   one falls back to `PlatformWallet.Generic`, which keeps the integer).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlatformWalletFFIResultCode {
@@ -153,7 +175,8 @@ pub enum PlatformWalletFFIResultCode {
     /// could not confirm its execution result (a broadcast attempt that failed
     /// in transport, an endpoint's refusal or verdict, a result-proof
     /// fetch/verify failure, …), and a direct fetch of the derived id also
-    /// came back empty. The wallet keeps the notes reserved and the create's
+    /// came back empty, without proven reads showing its inputs consumed
+    /// ([`Self::ErrorShieldedIdentityCreateInputsConsumed`]). The wallet keeps the notes reserved and the create's
     /// recovery record, which it saved before the broadcast. The identity may
     /// already exist on chain, so the caller must NOT treat
     /// it as unregistered or re-submit. UNLIKE every other error code,
@@ -173,8 +196,7 @@ pub enum PlatformWalletFFIResultCode {
     /// have executed on chain, or may still execute. For a spend that consumes
     /// notes the wallet intentionally KEEPS the notes reserved and its
     /// recovery record, saved before the broadcast and restored after a
-    /// restart: the next nullifier sync promotes them to spent if the spend
-    /// landed, and the redrive and anchor-prune passes release them once it
+    /// restart: a nullifier sync that sees the spend promotes them to spent, and the redrive and anchor-prune passes release them once it
     /// provably never can. A shield from Platform addresses reserves nothing
     /// and keeps no record: its activity row stays pending until the scan
     /// sees its note. The host must NOT auto-retry: a retry would select
@@ -196,9 +218,10 @@ pub enum PlatformWalletFFIResultCode {
     /// asset-lock funding) failed with an AMBIGUOUS outcome — the transaction
     /// may already be on the network (transport timeout after delivery,
     /// partial peer send, or an internal multi-node retry whose earlier
-    /// attempt may have delivered), or an asset lock Core rejected whose
-    /// tracked row could not be removed durably, so the row may come back
-    /// after a restart and be resumed. The wallet intentionally KEEPS the spent
+    /// attempt may have delivered), or a rejected pooled wallet drain (one
+    /// with an operation context) or unbound identity top-up lock recording
+    /// its identity whose tracked row could not be removed durably, so the row may come back after a restart and be
+    /// resumed. The wallet intentionally KEEPS the spent
     /// inputs' UTXO reservation, so an immediate retry fails at input
     /// selection instead of double-spending; observing the spend reconciles
     /// the outcome. Also covers Platform state transitions whose result
@@ -211,9 +234,9 @@ pub enum PlatformWalletFFIResultCode {
     /// addresses, or an identity registration from them)
     /// because the submitted address nonce raced Platform's expected next
     /// value (a lagging DAPI replica stale read; consensus code 40603). Its
-    /// OWN code so hosts can recognize this specific, self-healing
-    /// failure and retry: the retry re-fetches the address nonce, resolving
-    /// the mismatch without host intervention. A shield from Platform
+    /// OWN code so hosts can recognize this specific failure; it is not a
+    /// retry signal: reconcile the original operation before submitting
+    /// another transition (see its payment delivery below). A shield from Platform
     /// addresses does not report it: an endpoint's nonce verdict on a shield
     /// that was dispatched reads as [`Self::ErrorShieldedSpendUnconfirmed`],
     /// as no proof backs it, and an identity top-up from Platform addresses
@@ -223,8 +246,18 @@ pub enum PlatformWalletFFIResultCode {
     /// expected nonce values travel in the result `message` (the typed
     /// `Display`); they are not exposed as structured out-fields (that would
     /// require an ABI-breaking change to `PlatformWalletFFIResult`).
+    /// Its payment delivery is nonetheless `MaybeSent`: a verdict no proof
+    /// backs can follow an earlier dispatch of the same transition that
+    /// landed, so the re-fetched nonce may sign a second payment.
     ErrorAddressNonceMismatch = 21,
     /// Atomic Core selection found no or insufficient unreserved UTXOs.
+    ///
+    /// Also returned when only coins that are not final yet, neither
+    /// confirmed nor InstantSend-locked, would fund the build
+    /// (`PlatformWalletError::CoreFundsAwaitingFinality`). The message then
+    /// reads "Core funds awaiting finality" and names the waiting duffs: the
+    /// same payment can succeed once those coins are final, so the user waits
+    /// and does not need to add funds.
     ErrorCoreInsufficientFunds = 22,
     /// Existing-lock recovery referenced an outpoint not owned/tracked by the wallet.
     ErrorAssetLockNotTracked = 23,
@@ -235,20 +268,38 @@ pub enum PlatformWalletFFIResultCode {
     /// a rescan loads it if this wallet submitted the claim.
     ErrorAssetLockAlreadyConsumed = 24,
     /// Existing-lock recovery attempted to use a lock for the wrong funding
-    /// family or bound identity index.
+    /// family or bound identity index. A registration lock resumed for
+    /// another identity slot reports
+    /// [`Self::ErrorAssetLockRegistrationSlotMismatch`] (114) instead.
     ErrorAssetLockFundingMismatch = 25,
     /// Maps `PlatformWalletError::TransactionBroadcast`. Core definitively
     /// rejected the transaction, so its UTXO reservation was released and the
-    /// host may safely retry after addressing the rejection reason. For an
-    /// asset lock, only once its tracked row's removal is durable; otherwise
-    /// the outcome is [`Self::ErrorTransactionBroadcastUnconfirmed`] (20).
+    /// host may safely retry after addressing the rejection reason. For a
+    /// pooled wallet drain (one with an operation context) or an unbound
+    /// identity top-up lock recording its identity, only once its tracked
+    /// row's removal is durable; otherwise the outcome is
+    /// [`Self::ErrorTransactionBroadcastUnconfirmed`] (20). For every other
+    /// asset lock, a single-account drain (such as the CoinJoin drain into
+    /// shielded) included, the row's removal is only queued, as before #5931,
+    /// so 26 does not certify that the row is gone: it may come back after a
+    /// restart (#6773).
     ErrorTransactionBroadcastRejected = 26,
     /// A quiesce/drain barrier did not complete within its budget: an
-    /// in-flight sync pass was still running when a Clear / reset /
+    /// in-flight sync pass was still running when a reset or
     /// sync-stop needed it provably drained. The operation failed closed
     /// (no state was wiped) and the host should retry once sync is idle.
     /// Also returned by SPV start, stop and storage clear while an SPV
     /// teardown is still running: call SPV stop again.
+    /// Also returned by the platform address sync-state reset when a
+    /// wallet was being registered under the id of a wallet it was to
+    /// reset and could not be reached yet. That case is not all-or-nothing:
+    /// the wallets the reset could reach ARE reset in Rust's memory, that
+    /// one is not. (The persistence callbacks carry no reset, so nothing in
+    /// the host's store changed in either case.) The
+    /// code does not tell the two reset cases apart, and the host does the
+    /// same for both: it does not clear its own platform address rows, and
+    /// calls the reset again once sync is idle or the registration has
+    /// finished.
     /// NOT returned by `platform_wallet_manager_destroy` — with owned
     /// callback contexts (`release_fn`) a straggling worker keeps its
     /// context alive and releases it on exit, so destroy logs a non-clean
@@ -299,45 +350,6 @@ pub enum PlatformWalletFFIResultCode {
     /// opaque wallet-operation failure.
     ErrorSigningKeyUnavailable = 31,
 
-    // Codes 27-33 are claimed outside this PR and MUST NOT be reused here.
-    // The deferred-token trio below therefore occupies the contiguous block
-    // 34-36. Current owners (see ERROR_CODE_REGISTRY.md, dashpay/platform#4261):
-    //
-    //   27  ErrorShutdownIncomplete         MERGED on v4.2-dev (dashpay/platform#4268)
-    //   28  (free — vacated by this PR)
-    //   29  ErrorAssetLockInsufficientFunds ALLOCATED above. Claimed by
-    //       dashpay/platform#4184, which was closed unmerged along with its
-    //       successor #4316; this PR salvages the code at its reserved number
-    //       so the ABI matches what every host mirror already documents.
-    //   30  (free — vacated by this PR)
-    //   31  ErrorSigningKeyUnavailable      dashpay/platform#4183, #4259
-    //   32  ErrorTransactionBuild           dashpay/platform#4247, #4256
-    //   33  ErrorTransactionSigning         dashpay/platform#4256
-    //
-    // This trio previously sat at 26-28, then 27/28/30. It moved to 34-36 after
-    // #4268 merged `ErrorShutdownIncomplete = 27` into the v4.2-dev ABI; the
-    // contiguous block above every current claim ends the renumbering churn.
-    //
-    // Claimed after the trio, same rule (fresh block above every claim):
-    //
-    //   37  ErrorDocumentNotForSale         DPNS username marketplace
-    //   38  ErrorDocumentPriceChanged       DPNS username marketplace
-    //   39  ErrorInsufficientIdentityCredits DPNS username marketplace,
-    //                                       identity withdrawal / transfer to addresses
-    //   40  ErrorContestedNameNotTradable   DPNS username marketplace
-    //   41  ErrorShieldedInsufficientBalance Platform→Shielded capacity preflight
-    //   42  ErrorMasternodeWithdrawalUnconfirmed masternode withdrawal status
-    //   43-45 RESERVED by open dashpay/platform#4313 (shielded-invite claim)
-    //   46  ErrorMasternodeListUnavailable  masternode list source
-    //   47  ErrorAssetLockInputConflict     asset-lock double-spend detection
-    //                                       (terminal; RESERVED, no emitter yet)
-    //   48  ErrorAssetLockInputContested    asset-lock double-spend detection (provisional)
-    //   49-54 the persister operation x kind block below
-    //
-    // 38/39/40 carry a STABLE JSON detail object in the result `message`
-    // instead of the typed `Display` rendering — see each variant's doc for
-    // the exact object. `PlatformWalletFFIResult` has no per-error value
-    // fields, so structured values ride the message or not at all.
     /// Maps `SignedPaymentError::StaleReservationToken` from the deferred
     /// build → broadcast/release core-send lifecycle (`core_wallet_signed_payment_*`):
     /// the token has outlived the registry's `RESERVATION_MAX_AGE_BLOCKS` bound
@@ -379,8 +391,10 @@ pub enum PlatformWalletFFIResultCode {
     /// Maps `SignedPaymentError::StaleToken`. The deferred reservation token is
     /// unknown, already broadcast, or already released — the guard that turns a
     /// double-broadcast (or a broadcast after release) into a typed error
-    /// instead of a second send. Did NOT touch the network; NOT retryable
-    /// (rebuild the payment). Release is idempotent and never surfaces this.
+    /// instead of a second send. Did NOT touch the network, but an earlier
+    /// broadcast of the token may have sent the payment, so it is `MaybeSent`:
+    /// let sync settle it before building the payment again. NOT retryable.
+    /// Release is idempotent and never surfaces this.
     ErrorReservationTokenConsumed = 35,
 
     /// Maps `SignedPaymentError::WalletMismatch`. The deferred reservation token
@@ -392,14 +406,10 @@ pub enum PlatformWalletFFIResultCode {
     ///
     ErrorReservationWalletMismatch = 36,
 
-    // -----------------------------------------------------------------
-    // DPNS username-marketplace trade rejections (37-40).
-    //
-    // A fresh contiguous block ABOVE every current claim, for the same
-    // reason the 34-36 trio moved there: 28 and 30 are nominally free but
-    // reusing a vacated slot re-opens the renumbering churn the registry
-    // note above exists to end.
-    // -----------------------------------------------------------------
+    // DPNS username-marketplace trade rejections (37-40). 38, 39 and 40 carry
+    // a stable JSON detail object in the result `message` instead of the typed
+    // `Display`, because `PlatformWalletFFIResult` has no per-error value
+    // fields.
     /// Maps `PlatformWalletError::DocumentNotForSale`. The document
     /// carries no `$price`, so it cannot be purchased (and a DPNS delist
     /// has nothing to clear). Raised by the wallet's pre-flight read and
@@ -479,11 +489,6 @@ pub enum PlatformWalletFFIResultCode {
     /// `platform_wallet_manager_locate_masternode` — has nothing to search.
     /// Transient: retry once `platform_wallet_manager_sync_progress` reports
     /// the masternode list synced.
-    ///
-    /// Allocated 46 — 43/44/45 are held by the shielded-invite trio on the
-    /// in-flight #4313 (`ErrorShieldedInviteAlreadyClaimed` /
-    /// `ErrorShieldedScanBudgetExhausted` / `ErrorShieldedLifecycleBusy`),
-    /// per the error-code registry (#4318).
     ErrorMasternodeListUnavailable = 46,
 
     /// Maps `PlatformWalletError::AssetLockInputConflict`. **RESERVED —
@@ -654,21 +659,28 @@ pub enum PlatformWalletFFIResultCode {
     /// An asset lock exceeds the asset-lock input cap (100: Dash Core relay
     /// policy, and Platform consensus for an instant proof): a drain of every
     /// eligible input, or a fixed amount (registration, top-up, invitation,
-    /// platform-address funding) held only in many small coins. Nothing was
-    /// broadcast. A drain host must not silently substitute a partial drain;
-    /// consolidating the coins lets either lock fit.
+    /// platform-address funding) held only in many small coins. A fresh build
+    /// submitted nothing; a resumed lock over the cap may have been sent by an
+    /// earlier attempt, so the result's `payment_delivery` says which. A drain
+    /// host must not silently substitute a partial drain. Consolidating the
+    /// coins can let a fresh build fit; it changes nothing about a lock already
+    /// built, which a resume does not send again: reconcile its earlier send
+    /// before considering a replacement.
     ErrorAssetLockTooManyInputs = 60,
 
     /// A shielded funding is being resumed to a different Orchard recipient
-    /// than the one its tracked asset lock recorded when it was built. Nothing
-    /// was submitted and nothing was paid; resume with the recorded recipient
-    /// (the row exposes it). Rows tracked before the recipient was recorded
-    /// carry none and accept the caller's.
+    /// than the one its tracked asset lock recorded when it was built. This
+    /// call submitted nothing new, but the lock is held (`LockHeld`): resume
+    /// it with the recorded recipient (the row exposes it). Rows tracked
+    /// before the recipient was recorded carry none and accept the caller's.
     ///
     /// Also an unbound identity top-up lock resumed (or assigned) to a
     /// different identity than the one its row recorded
-    /// (`PlatformWalletError::AssetLockIdentityRecipientMismatch`): nothing
-    /// was submitted; resume to the recorded identity, which the row exposes.
+    /// (`PlatformWalletError::AssetLockIdentityRecipientMismatch`). This call
+    /// submitted nothing new. Use `held_asset_lock` only when `payment_delivery`
+    /// is `LockHeld`, and resume it to the recorded identity, which the row
+    /// exposes; a lock recovered from the chain can return `MaybeSent` with no
+    /// held outpoint and needs reconciliation instead.
     ///
     /// Also an external Platform-address funding lock (it recorded the
     /// addresses it pays) resumed as an owned funding or to other recipients
@@ -709,8 +721,13 @@ pub enum PlatformWalletFFIResultCode {
 
     /// Maps `PlatformWalletError::AssetLockNotChainLocked`. The asset lock
     /// cannot be used yet: its transaction has not reached the queried node,
-    /// or it needs a ChainLock proof and is not chain-locked yet. Retry
-    /// later. Produced today by the DashPay invitation claim.
+    /// or it needs a ChainLock proof and is not chain-locked yet. Produced
+    /// today by the DashPay invitation claim. The result's class says when:
+    /// `NotSent` and retryable before the claim was built (retry once the lock
+    /// propagates or is chain-locked), `MaybeSent` and not retryable when the
+    /// claim was submitted with its islock proof and refused (stale islock,
+    /// input cap, or a size verdict that may be a node's): it may have been
+    /// sent, so check the invitation's identity before claiming again.
     ErrorAssetLockNotChainLocked = 66,
 
     /// Maps `PlatformWalletError::PrivateContactRequestNeedsPrivateReply`:
@@ -723,8 +740,7 @@ pub enum PlatformWalletFFIResultCode {
     /// as the in-kind accept can raise it. Send it with
     /// `platform_wallet_manager_send_private_contact_request`, or accept it
     /// with `platform_wallet_manager_accept_contact_request_replying_in_kind`
-    /// or `platform_wallet_manager_accept_private_contact_request`. 62 to 67
-    /// are claimed by open branches, so this takes 68.
+    /// or `platform_wallet_manager_accept_private_contact_request`.
     ErrorPrivateContactRequestNeedsPrivateReply = 68,
 
     /// The operation needs the shielded pool, and this library was built
@@ -860,6 +876,27 @@ pub enum PlatformWalletFFIResultCode {
     /// signing): the top-up of any identity and the deprecated external and
     /// managed ones.
     ErrorIdentityLookupFailed = 80,
+    /// Maps `PlatformWalletError::ShieldedIdentityCreateInputsConsumed`: an
+    /// identity create from the shielded pool did not create its identity and
+    /// can never execute, as proven reads (at the node it was delivered to)
+    /// show: every nullifier it publishes (a padding action's included) is
+    /// spent, and the identity is absent at or
+    /// above the height they were spent by. The wallet keeps the notes
+    /// reserved and the recovery record, as for an unconfirmed create, until a
+    /// scan sees the notes spent. The result describes what the reads proved,
+    /// not what history shows: the activity row stays as for an unconfirmed
+    /// create. Nothing is to be re-submitted. The reads do not show what
+    /// spent the notes: Platform's paid failure path for this transition (a
+    /// key-state check failing in the block, which credits the denomination
+    /// minus a penalty to `send_to_address_on_creation_failure`) is one
+    /// possible cause; for a create of two or more notes, the same notes
+    /// spent by another transition (another device with this wallet's keys)
+    /// is another. A single-note create also carries the nullifier of the
+    /// dummy action that pads it, which no other transition spends, so such a
+    /// spend leaves it unconfirmed (17). `out_identity_id` is not
+    /// written. No consensus code rides the result: the proof is the reads,
+    /// not a node's verdict.
+    ErrorShieldedIdentityCreateInputsConsumed = 91,
 
     /// Maps `PlatformWalletError::NetworkProtocolVersionUnsupported`: the
     /// network runs a protocol version this SDK has no tables for, so a
@@ -879,21 +916,8 @@ pub enum PlatformWalletFFIResultCode {
     /// one. Nothing was changed; the read can be made again later. Only
     /// replies the SDK fetched and proof-verified count: an SDK error (its
     /// own stale-node rejection, a transport or proof failure) keeps its
-    /// existing mapping. 83: open
-    /// branches hold 77 to 82 (see `ERROR_CODE_REGISTRY.md`).
+    /// existing mapping.
     ErrorBalanceHistoryInconsistentHeights = 83,
-
-    /// Maps `PlatformWalletError::ShieldedOperationInProgress`: a shielded
-    /// Clear was refused because a shielded operation (a bind, an account
-    /// being added, a token pool transfer or unshield, a DashPay profile
-    /// write, a tip address preparation or a shielded tip being sent, or
-    /// another Clear) is in flight.
-    /// Clear does not wait for it: it returned at once and changed nothing,
-    /// so the sync loop keeps running and the host must not wipe its own
-    /// rows. Retryable once the operation has finished. Returned by
-    /// `platform_wallet_manager_shielded_clear`. Not the reverse case, an
-    /// operation refused because a Clear holds the wallet.
-    ErrorShieldedOperationInProgress = 84,
 
     /// Maps `PlatformWalletError::ShieldedTipPending`: a shielded tip was
     /// refused before anything was selected, built or sent, because another
@@ -915,9 +939,8 @@ pub enum PlatformWalletFFIResultCode {
 
     /// A local shielded balance read did not finish within its wait budget
     /// (the wallet's state or its shielded store was held, by a scan for
-    /// instance), or a shielded Clear was running. Nothing failed and
-    /// nothing changed: keep the last state shown and read again later.
-    /// The only code of that read that means retry. Maps
+    /// instance). Nothing failed and nothing changed: keep the last state
+    /// shown and read again later. The only code of that read that means retry. Maps
     /// `PlatformWalletError::ShieldedBalanceBusy`, which the wallet's bounded
     /// read (`PlatformWallet::shielded_identity_balance_now`) returns.
     /// Returned by `platform_wallet_manager_shielded_identity_balance`;
@@ -932,11 +955,12 @@ pub enum PlatformWalletFFIResultCode {
     /// while the spend is assembled, before any proof is built or anything
     /// broadcast, and the note reservations are released, so nothing left the
     /// wallet: RETRYABLE. For a credit pool note, the next shielded sync
-    /// checkpoints the tree at its size. For a token pool note, a sync gets
+    /// checkpoints the tree at its size; after a wallet resync, once the scan
+    /// has reached the note again. For a token pool note, a sync gets
     /// past it only when its scan reads the missing positions: the scan
     /// resumes from the lowest account watermark rounded down to a chunk
     /// boundary, so a gap before that point returns 88 after every sync until
-    /// a scan starts at or before it (a shielded Clear restarts the scan from
+    /// a scan starts at or before it (a wallet resync restarts the scan from
     /// position 0). Only those cases: a store that cannot produce the path
     /// (unreadable, poisoned, a covered position the tree cannot witness, or a
     /// token pool tree that does not build) is `ShieldedStoreError`, which
@@ -968,13 +992,49 @@ pub enum PlatformWalletFFIResultCode {
     /// without `acknowledge_unknown_consumption`. Such a lock was not built
     /// with a recipient (it was rebuilt from the chain or recovered from a
     /// host's record), so whether Platform already used it is unknown.
-    /// Nothing was assigned; the lock stays tracked. Retryable with the
-    /// acknowledgement, once the user has been told the lock may be spent:
-    /// Platform uses an outpoint once, so a spent lock is refused there
-    /// (24 on the resume) and nothing is paid twice. Distinct from
-    /// [`Self::ErrorAssetLockAlreadyConsumed`] (24), a confirmed use: this
-    /// one is unknown, and the funds may still be unspent on Platform.
+    /// Nothing was assigned and nothing was sent (`NotSent`). The same call
+    /// is refused again; the assignment made with the acknowledgement, once
+    /// the user has been told the lock may be spent, proceeds: Platform uses
+    /// an outpoint once, so a spent lock is refused there (24 on the resume)
+    /// and nothing is paid twice. Distinct from
+    /// [`Self::ErrorAssetLockAlreadyConsumed`] (24), which says the wallet
+    /// will not use the lock again (it is not proof that Platform consumed
+    /// it): this one refuses only the assignment, until the user
+    /// acknowledges that the lock may already be spent.
     ErrorAssetLockConsumptionUnknown = 90,
+    /// Maps `PlatformWalletError::WithdrawalAmountOutOfRange`: a withdrawal of
+    /// a requested amount from Platform addresses asks for less than the
+    /// protocol minimum at its Core fee rate, or for more than the account's
+    /// addresses can withdraw in one transition. Raised while the withdrawal
+    /// is planned, before anything is signed or broadcast. Another amount
+    /// fits: `platform_address_wallet_preflight_withdrawal_amount` reports
+    /// the bounds.
+    ErrorWithdrawalAmountOutOfRange = 92,
+    /// Maps `PlatformWalletError::AssetLockAbandonedBeforeSend`: an asset lock
+    /// was built, but its row could not be made durable before the broadcast,
+    /// so the row was removed and its inputs released. Nothing was sent and
+    /// nothing can send it (`NotSent`): a new call builds another lock and
+    /// cannot pay twice. The result's `retryable` says whether the store's
+    /// failure was transient, so the same call may get past it; a permanent
+    /// refusal is not retryable.
+    /// `platform_wallet_top_up_external_identity_with_funding_signer` clears
+    /// its outpoint output for this code. An outpoint an export already
+    /// delivered to a build callback (the CoinJoin account drain's, for one)
+    /// names the abandoned lock: it was never sent and must not be resumed.
+    ErrorAssetLockAbandonedBeforeSend = 93,
+
+    /// Maps `PlatformWalletError::AssetLockFeeAboveCeiling`: a fixed-amount
+    /// asset lock built with a fee ceiling (the fee the user approved) would
+    /// pay a higher Core miner fee. The build was abandoned before it was
+    /// tracked or broadcast and its inputs were released, so nothing was
+    /// sent. The host shows the fee and, once the user accepts it, funds
+    /// again with that fee as the ceiling.
+    ///
+    /// Message: a STABLE JSON detail object —
+    /// `{"feeDuffs":<u64>,"maxFeeDuffs":<u64>}` (the fee the build would pay,
+    /// the ceiling it was given). Swift mirror:
+    /// `PlatformWalletError.assetLockFeeAboveCeiling`.
+    ErrorAssetLockFeeAboveCeiling = 94,
 
     /// The named thing does not exist.
     ///
@@ -995,6 +1055,301 @@ pub enum PlatformWalletFFIResultCode {
     /// against (`dashpay/platform#4185`).
     NotFound = 98,
     ErrorUnknown = 99,
+
+    /// Maps `PlatformWalletError::IdentityFundingBelowMinimum`: an
+    /// asset-lock-funded identity registration would lock less than its keys
+    /// need, by the wallet's estimate of what the identity create, submitted
+    /// with its user fee increase, takes from the lock at the network's
+    /// protocol version. From
+    /// `platform_wallet_register_identity_with_funding_signer`, refused before a
+    /// lock was built or funded: not sent, not retryable as it is, and the host
+    /// registers again with at least the minimum, which
+    /// `platform_wallet_new_identity_funding_minimum` and
+    /// `NewIdentityKeysFFI::funding_minimum_credits` give ahead of time (at no
+    /// fee increase). From
+    /// `platform_wallet_resume_identity_with_existing_asset_lock_signer`, for a
+    /// lock the call would relay with no finality proof (`Built` or
+    /// `Broadcast`): this call withheld the relay, the lock stays tracked and
+    /// is named as held, and an earlier send of it may still confirm. A lock
+    /// with its proof is never refused for its amount.
+    ///
+    /// Message: a STABLE JSON detail object,
+    /// `{"fundingDuffs":<u64>,"minimumDuffs":<u64>}` (the lock's amount, the
+    /// minimum, both in duffs).
+    ErrorIdentityFundingBelowMinimum = 100,
+
+    /// Maps `PlatformWalletError::PendingOperationInProgress`: an earlier
+    /// operation of the wallet was sent and its outcome is not known yet,
+    /// and this request is the same operation or spends from what the
+    /// earlier one holds. Nothing was signed or sent for this request: not
+    /// sent, not retryable until the earlier one settles, which the host
+    /// learns from `on_pending_operation_resolved_fn` or from
+    /// `platform_wallet_manager_pending_operations`.
+    ///
+    /// Message: a STABLE JSON detail object, `{"operationId":"<hex>"}`, the
+    /// 16-byte id of the earlier operation as 32 lowercase hex digits, the
+    /// id `PendingOperationFFI::id` carries.
+    ErrorPendingOperationInProgress = 101,
+
+    /// Maps `PlatformWalletError::EarlierOperationExecuted`: an earlier
+    /// request for this same operation, whose outcome was not known, was
+    /// found to have executed. Nothing new was signed or sent, and the
+    /// wallet's state shows the earlier result: not sent, not retryable as
+    /// it is, because the same request made again is a new operation.
+    ///
+    /// Message: a STABLE JSON detail object, `{"operationId":"<hex>"}`, as
+    /// for [`Self::ErrorPendingOperationInProgress`].
+    ErrorEarlierOperationExecuted = 102,
+
+    /// Maps `PlatformWalletError::PendingOperationStore`: the store of
+    /// pending operations could not be read or written; with a host's
+    /// store the message carries the host's reason
+    /// (`platform_wallet_manager_pending_operation_store_status` says which
+    /// store the manager uses). A new
+    /// request refused with it was not sent; it may have been signed first,
+    /// when the store failed while its signed bytes were recorded. This
+    /// says nothing of an operation sent earlier: listing or giving up on
+    /// one can fail with this code too, and that operation may have
+    /// executed. The refused request is not retried by itself; the same
+    /// manager works again once the host's store does.
+    ErrorPendingOperationStore = 103,
+
+    /// Maps `PlatformWalletError::PendingOperationNotAbandoned`:
+    /// `platform_wallet_manager_abandon_pending_operation` changed nothing,
+    /// because the wallet holds no such open operation, the operation is
+    /// not one that can be given up on, or the possible execution was not
+    /// acknowledged.
+    ErrorPendingOperationNotAbandoned = 104,
+
+    /// Maps `PlatformWalletError::NewIdentityClassicalDashPayKeys`: a new
+    /// identity's keys carry the classical DashPay pair (an ENCRYPTION or a
+    /// DECRYPTION secp256k1 key bound to DashPay's `contactRequest`
+    /// documents) on a network with the key exchange contract (protocol
+    /// version 16 on), where a new identity no longer registers it. Refused
+    /// on every way the wallet creates an identity (asset lock, Platform
+    /// addresses, shielded pool, invitation claim), before anything was funded
+    /// or sent: not sent, not retryable as it is. A create whose asset lock was
+    /// already funded (a resumed lock whose keys are otherwise admissible but
+    /// carry the pair) is refused by the check made again before submitting,
+    /// and reports the lock's class instead: `LockHeld` with the lock while it
+    /// can still fund a registration. The host registers the identity without
+    /// the pair. (A protocol version 15 key set that crosses the activation of
+    /// 16 while its lock waits is refused first for its secp256k1 master key,
+    /// not with this code: that host derives the whole key set again.) It asks before adding the pair
+    /// (`platform_wallet_new_identity_takes_classical_dashpay_keys`, or
+    /// `NewIdentityKeysFFI::takes_classical_dashpay_keys`) and never infers
+    /// it.
+    ///
+    /// Message: a STABLE JSON detail object,
+    /// `{"keyIds":[<u32>,...],"networkVersion":<u32>}` (the key ids of the
+    /// pair's keys it found, the network's protocol version).
+    ErrorNewIdentityClassicalDashPayKeys = 105,
+
+    /// Maps `PlatformWalletError::IdentityUpdateKeysAlreadyHeld`: an identity
+    /// update would add a key the identity already holds, by its key id or
+    /// as the same key (its type and data, or its hash). Refused before
+    /// anything was signed: not sent, not retryable as it is. The host plans
+    /// the addition again from the identity as the network holds it now (for
+    /// the key exchange keys, `platform_wallet_key_exchange_keys` again).
+    ///
+    /// Message: a STABLE JSON detail object,
+    /// `{"identityId":"<base58>","keyIds":[<u32>,...]}` (the identity, and
+    /// the key ids of the update's proposed keys that conflict with keys it
+    /// holds, not necessarily ids it holds).
+    ErrorIdentityUpdateKeysAlreadyHeld = 106,
+
+    /// Maps `PlatformWalletError::P2pqkhAddressStorageUnsupported`: the call
+    /// derives the wallet's own `P2pqkh` platform addresses, and the host does
+    /// not store them
+    /// (`PLATFORM_WALLET_PERSISTENCE_CAPABILITY_PLATFORM_P2PQKH_ADDRESSES` is
+    /// not attested). From `platform_address_wallet_p2pqkh_addresses_to_derive`
+    /// and `platform_address_wallet_derive_p2pqkh_addresses`, refused before
+    /// the mnemonic resolver is asked for a seed; nothing was sent. Not
+    /// retryable: only a manager created with such storage lifts it.
+    ErrorP2pqkhAddressStorageUnsupported = 107,
+
+    /// Maps `PlatformWalletError::InvitationVoucherTooSmall`: Platform refused
+    /// a DashPay invitation claim because the voucher does not pay for the
+    /// identity it would create. Platform charges nothing for this refusal and
+    /// does not consume the voucher. An earlier attempt may have reduced
+    /// its balance. The invitee needs a larger invitation. Not retryable,
+    /// classed `MaybeSent`, as every refusal a node answers is. The
+    /// result carries Platform's consensus error.
+    ///
+    /// Message: a STABLE JSON detail object —
+    /// `{"amountDuffs":<u64>,"requiredDuffs":<u64>}`, Platform's figures.
+    /// Swift mirror: `PlatformWalletError.invitationVoucherTooSmall`.
+    ErrorInvitationVoucherTooSmall = 109,
+
+    /// The wallet has no durable pending-batch store.
+    ErrorPendingBatchStoreUnavailable = 110,
+    /// No stored batch matches this wallet, identity and intent.
+    ErrorPendingBatchNotFound = 111,
+    /// The store could not list the identity's pending batches.
+    ErrorPendingBatchLookup = 112,
+    /// Proof lookup or nonce reconciliation failed, or the result could not be persisted.
+    ErrorPendingBatchResolution = 113,
+
+    /// Maps `PlatformWalletError::AssetLockRegistrationSlotMismatch`: an
+    /// identity registration resumed from a tracked registration lock named
+    /// another identity slot than the one the lock was built for (its
+    /// recorded registration index). A lock pays the registration of the
+    /// slot it was built for. From
+    /// `platform_wallet_resume_identity_with_existing_asset_lock_signer`,
+    /// refused before the lock was relayed or anything was signed: not sent,
+    /// not retryable (the same slot meets the same refusal), and the lock
+    /// stays tracked. The host resumes the lock with its recorded slot and
+    /// the keys the wallet derives there. An invitation lock reclaimed with
+    /// `consume_invitation_voucher` registers at any slot and never returns
+    /// it. Such a resume returned [`Self::ErrorAssetLockFundingMismatch`]
+    /// (25) before, with the same class.
+    ///
+    /// Message: a STABLE JSON detail object,
+    /// `{"outPoint":"<txid>:<vout>","recordedIdentityIndex":<u32>,"requestedIdentityIndex":<u32>}`
+    /// (the lock's outpoint as `OutPoint`'s `Display` writes it, the txid in
+    /// display order; the slot the lock was built for; the slot asked for).
+    ErrorAssetLockRegistrationSlotMismatch = 114,
+
+    /// Maps `PlatformWalletError::IdentityKeysNotDerivedAtSlot`: an identity
+    /// registration resumed from a tracked lock was given keys that are not
+    /// all the keys this wallet derives from its seed at the lock's identity
+    /// slot, for their key ids and types (derived at another slot or key id,
+    /// of a type the wallet does not derive, or not from this wallet's seed).
+    /// From `platform_wallet_resume_identity_with_existing_asset_lock_signer`,
+    /// which reads the seed through `core_signer_handle`'s resolver for this
+    /// check before submitting. Refused before the lock was relayed or
+    /// anything was signed, so a funded lock never registers the keys of
+    /// another slot. Not retryable: the same keys meet the same refusal. The
+    /// class is the lock's: `LockHeld`, with the lock in `held_asset_lock`,
+    /// while a resume can still take it on, `NotSent` otherwise. The host
+    /// derives the keys at the lock's slot again (for one,
+    /// `platform_wallet_derive_and_persist_new_identity_keys` at that index)
+    /// and resumes the lock with them; it never funds a new one.
+    ///
+    /// Message: a STABLE JSON detail object,
+    /// `{"outPoint":"<txid>:<vout>","identityIndex":<u32>,"keyIds":[<u32>,...]}`
+    /// (the lock's outpoint as `OutPoint`'s `Display` writes it, the txid in
+    /// display order; the lock's slot; the key ids of the keys that are not
+    /// derived there, in the order given).
+    ErrorIdentityKeysNotDerivedAtSlot = 115,
+
+    /// Maps `PlatformWalletError::AddressFeeAboveLimit`: a transfer or
+    /// withdrawal from Platform addresses given a fee limit (the fee the user
+    /// approved) would keep more for its fee. From the
+    /// `..._within_fee_limit_...` exports, refused before anything was signed;
+    /// nothing was sent. The host shows the fee and, once the user accepts
+    /// it, sends again with that fee as the limit.
+    ///
+    /// Message: a STABLE JSON detail object —
+    /// `{"feeCredits":<u64>,"maxFeeCredits":<u64>}` (the fee the spend would
+    /// keep, the limit it was given). Swift mirror:
+    /// `PlatformWalletError.addressFeeAboveLimit`.
+    ErrorAddressFeeAboveLimit = 116,
+
+    /// Maps `PlatformWalletError::NewIdentityKeysRefused`: Platform's rules
+    /// for the keys of a new identity, at the protocol version the network
+    /// runs, refuse the keys given (a key type the network does not admit
+    /// yet, or a key structure its check refuses). A fresh create is refused
+    /// before anything was funded or sent: not sent, nothing was charged. A
+    /// create whose asset lock was already funded (a resumed lock, or one
+    /// whose wait for its proof crossed a protocol upgrade) is refused by the
+    /// check made again before submitting, and reports the lock's class
+    /// instead: `LockHeld` with the lock while it can still fund a
+    /// registration. The host reads `payment_delivery` and resumes that lock
+    /// with another set of keys instead of funding a new one. Not retryable:
+    /// the same keys meet the same refusal. The
+    /// counterpart of `DashSDKErrorCode::IdentityCreateKeysRefused` (12) in
+    /// `rs-sdk-ffi`; it was `ErrorUnknown` (99) before.
+    ///
+    /// Message: text naming the network's protocol version and Platform's
+    /// reason. It is not a stable format.
+    ErrorNewIdentityKeysRefused = 117,
+
+    /// Maps `PlatformWalletError::DocumentTypeClosedToNewDocuments`: the data
+    /// contract the network holds closes the document type to new documents
+    /// (`creationRestrictionMode` "no creation allowed"), so the wallet
+    /// refused the create before anything was signed, paid or sent: not sent,
+    /// nothing was charged. From protocol version 16 DashPay closes
+    /// `contactRequest` and `privateContactRequest` this way, so it comes from
+    /// the sends and accepts of a public contact request (the network would
+    /// charge for refusing that one, consensus error 10416) and of a version
+    /// 1 private contact request. Not retryable: the same send meets the same
+    /// refusal for as long as the contract closes the type. It was a network
+    /// refusal, reported as unconfirmed or under a general code, before.
+    ///
+    /// Message: text naming the document type and the contract. It is not a
+    /// stable format. Swift mirror:
+    /// `PlatformWalletError.documentTypeClosedToNewDocuments`.
+    ErrorDocumentTypeClosedToNewDocuments = 118,
+
+    /// Maps `PlatformWalletError::IdentityKeysUpdateRefused`: Platform's rules
+    /// for an identity's keys, at the protocol version the network runs,
+    /// refuse a key an identity update adds or the limits a key limits update
+    /// would leave a key with: a key type that may no longer be added (an
+    /// `ECDSA_HASH160` key from protocol version 16, consensus error 10541),
+    /// or a temporary classical key with a total budget or an expiry beyond
+    /// what such a key may carry (10542, and 40223, which the network charges
+    /// for). Refused before anything was signed or sent: not sent, nothing
+    /// was charged. Not retryable as it is: the host changes the key or the
+    /// limits; an expiry refused for the age of the last proved block time
+    /// passes once the identity is refreshed. The counterpart of
+    /// `ErrorNewIdentityKeysRefused` (117) for an identity that exists. The
+    /// key limits refusals were `ErrorInvalidIdentityData`, classed
+    /// `MaybeSent`, before.
+    ///
+    /// Message: text naming the key and the reason. It is not a stable
+    /// format. Swift mirror: `PlatformWalletError.identityKeysUpdateRefused`.
+    ErrorIdentityKeysUpdateRefused = 119,
+}
+
+/// Whether a failed payment may have left the wallet, carried on every
+/// [`PlatformWalletFFIResult`] as `payment_delivery`. Mirror of
+/// [`PaymentDelivery`], plus [`Self::None`] for a successful result and
+/// [`Self::Unknown`] for a failure no wallet error classified; the outpoint
+/// of [`PaymentDelivery::LockHeld`] rides the result's `held_asset_lock`.
+///
+/// The class is only ever the wallet error's own
+/// ([`PlatformWalletError::payment_delivery`]): this crate copies it and never
+/// derives one from a result code.
+///
+/// Hosts decide "retry", "wait" or "resume" from this, never from lists of
+/// result codes: `NotSent` is about this attempt alone (an earlier payment it
+/// was refused for may still have to settle; `retryable` says whether the call
+/// may be run again), `MaybeSent` waits for sync and
+/// never offers a second payment, `LockHeld` resumes the held asset lock and
+/// never pays again.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlatformWalletFFIPaymentDelivery {
+    /// The result is a success.
+    None = 0,
+    /// Nothing was dispatched, or the wallet proved the payment can never
+    /// execute and paid nothing (a proof that leaves a payment possible, as
+    /// for code 91, is `MaybeSent`). An earlier payment this one was refused for may still have to
+    /// settle. Whether the same call may be run again is `retryable`.
+    NotSent = 1,
+    /// The payment may have left the wallet, and may execute or already has.
+    MaybeSent = 2,
+    /// The payment holds the tracked asset lock in `held_asset_lock`: it may
+    /// be on the network and its funds left the spendable balance. Resume
+    /// it; never fund a new one.
+    LockHeld = 3,
+    /// A failure no wallet error classified: refused at the FFI boundary (a
+    /// null pointer, an invalid handle, an argument that does not parse) or
+    /// reported by an export that carries no wallet error. It says nothing
+    /// about whether a payment left the wallet, so it never invites a second
+    /// one.
+    Unknown = 4,
+}
+
+impl From<PaymentDelivery> for PlatformWalletFFIPaymentDelivery {
+    fn from(delivery: PaymentDelivery) -> Self {
+        match delivery {
+            PaymentDelivery::NotSent => Self::NotSent,
+            PaymentDelivery::MaybeSent => Self::MaybeSent,
+            PaymentDelivery::LockHeld(_) => Self::LockHeld,
+        }
+    }
 }
 
 /// Which family a consensus rejection belongs to, paired with the numeric
@@ -1044,13 +1399,19 @@ impl PlatformWalletFFIConsensusErrorKind {
 /// failure came from anywhere else. They let a host branch on a rejection it
 /// would otherwise have to recognize by its rendered text.
 ///
-/// Both language surfaces are generated from this same source tree (Swift
-/// through the cbindgen header inside the xcframework, Kotlin through an rlib
-/// dependency of `rs-unified-sdk-jni`), so appending a field is a
-/// source-compatible change rather than an ABI break. What has not changed is
-/// that the struct carries no room for a *specific* error's values: those
-/// still ride the `message`, as the codes that document a JSON detail object
-/// below describe.
+/// `payment_delivery` and `held_asset_lock` say whether a failed payment may
+/// have left the wallet and, when it holds a tracked asset lock, which one.
+///
+/// **ABI:** the struct is returned by value from every export, so each field
+/// added to it changes its size and layout: a C ABI break. A host binary built
+/// against an older header misreads every result of a newer library (and the
+/// reverse), so hosts rebuild against the new header together with the
+/// library, never one without the other. Swift gets the header inside the
+/// xcframework and Kotlin links this crate as an rlib of
+/// `rs-unified-sdk-jni`, so both ship in lockstep with the library they were
+/// built from. What the struct still has no room for is a *specific* error's
+/// values: those ride the `message`, as the codes that document a JSON detail
+/// object below describe.
 #[repr(C)]
 #[derive(Debug)]
 pub struct PlatformWalletFFIResult {
@@ -1063,7 +1424,43 @@ pub struct PlatformWalletFFIResult {
     /// The family `consensus_code` belongs to, or
     /// [`PlatformWalletFFIConsensusErrorKind::None`] when there is no code.
     pub consensus_kind: PlatformWalletFFIConsensusErrorKind,
+    /// Whether the failed payment may have left the wallet:
+    /// [`PlatformWalletFFIPaymentDelivery::None`] on success, otherwise the
+    /// class of the wallet error behind the failure, or
+    /// [`PlatformWalletFFIPaymentDelivery::Unknown`] when no wallet error is
+    /// behind it.
+    ///
+    /// Added after `consensus_kind`: a C ABI break (see the struct docs), so
+    /// hosts rebuild against the header that has it, together with the
+    /// library.
+    pub payment_delivery: PlatformWalletFFIPaymentDelivery,
+    /// The tracked asset lock the failed payment holds, when
+    /// `payment_delivery` is [`PlatformWalletFFIPaymentDelivery::LockHeld`]:
+    /// resume it (it is the outpoint the resume entry points take, raw txid
+    /// in wire order), never fund a new one. All zero for every other
+    /// `payment_delivery`; read it only under `LockHeld`.
+    ///
+    /// Added with `payment_delivery`, the same C ABI break.
+    pub held_asset_lock: OutPointFFI,
+    /// Whether the host may run the failed operation again, as the wallet
+    /// error behind the failure decided it
+    /// ([`PlatformWalletError::is_retryable`]): never when the payment may
+    /// have left the wallet, and never when it holds `held_asset_lock`
+    /// (running it again would fund a second payment; the payment goes on by
+    /// resuming that lock, read from `payment_delivery`). `false` on success
+    /// and when no
+    /// wallet error is behind the failure. Hosts read it; they never derive
+    /// it from the code or from `payment_delivery`.
+    ///
+    /// Added after `held_asset_lock`: the same kind of C ABI break.
+    pub retryable: bool,
 }
+
+/// The `held_asset_lock` of a result that holds none.
+const NO_HELD_ASSET_LOCK: OutPointFFI = OutPointFFI {
+    txid: [0; 32],
+    vout: 0,
+};
 
 impl Drop for PlatformWalletFFIResult {
     fn drop(&mut self) {
@@ -1083,6 +1480,9 @@ impl PlatformWalletFFIResult {
             message: std::ptr::null_mut(),
             consensus_code: 0,
             consensus_kind: PlatformWalletFFIConsensusErrorKind::None,
+            payment_delivery: PlatformWalletFFIPaymentDelivery::None,
+            held_asset_lock: NO_HELD_ASSET_LOCK,
+            retryable: false,
         }
     }
 
@@ -1094,6 +1494,9 @@ impl PlatformWalletFFIResult {
             message: c_msg.into_raw(),
             consensus_code: 0,
             consensus_kind: PlatformWalletFFIConsensusErrorKind::None,
+            payment_delivery: PlatformWalletFFIPaymentDelivery::Unknown,
+            held_asset_lock: NO_HELD_ASSET_LOCK,
+            retryable: false,
         }
     }
 
@@ -1128,6 +1531,53 @@ impl PlatformWalletFFIResult {
         self
     }
 
+    /// Stamp the payment class of the wallet error behind an already-built
+    /// result (see [`payment_class`]): its delivery, the asset lock it holds
+    /// when that is [`PaymentDelivery::LockHeld`], and whether a retry is
+    /// allowed. Leaves `code` and `message` alone, like
+    /// [`Self::with_consensus_error`].
+    pub(crate) fn with_payment_class(
+        mut self,
+        (delivery, retryable): (PaymentDelivery, bool),
+    ) -> Self {
+        self.payment_delivery = delivery.into();
+        self.retryable = retryable;
+        self.held_asset_lock = match delivery {
+            PaymentDelivery::LockHeld(out_point) => OutPointFFI::from(&out_point),
+            PaymentDelivery::NotSent | PaymentDelivery::MaybeSent => NO_HELD_ASSET_LOCK,
+        };
+        self
+    }
+
+    /// Fold `error` into `code` with `message`, keeping the error's own
+    /// payment class (delivery, held asset lock, retry). For the arms that
+    /// report a payment's failure under a code of their own choosing, such as
+    /// the shared `ErrorWalletOperation`.
+    pub(crate) fn err_from_wallet_error(
+        code: PlatformWalletFFIResultCode,
+        message: impl Into<String>,
+        error: &PlatformWalletError,
+    ) -> Self {
+        Self::err(code, message).with_payment_class(payment_class(error))
+    }
+
+    /// `code` and `message` for a payment whose wallet call succeeded but
+    /// whose result could not be handed back (a txid or link that would not
+    /// marshal), carrying the wallet's class for that failure
+    /// ([`handback_failure_payment_class`]): `MaybeSent`, never retryable.
+    pub fn handback_failure(code: PlatformWalletFFIResultCode, message: impl Into<String>) -> Self {
+        Self::err(code, message).with_payment_class(handback_failure_payment_class())
+    }
+
+    /// Preserve the wallet's recovery class when a boundary rejects the request
+    /// before it can call the wallet.
+    pub fn pending_batch_recovery_failure(
+        code: PlatformWalletFFIResultCode,
+        message: impl Into<String>,
+    ) -> Self {
+        Self::err(code, message).with_payment_class(pending_batch_recovery_failure_payment_class())
+    }
+
     /// A `Success`-coded result that still carries an advisory `message`.
     ///
     /// Used by non-error outcomes that want to convey a human-readable
@@ -1145,8 +1595,67 @@ impl PlatformWalletFFIResult {
             message: c_msg.into_raw(),
             consensus_code: 0,
             consensus_kind: PlatformWalletFFIConsensusErrorKind::None,
+            payment_delivery: PlatformWalletFFIPaymentDelivery::None,
+            held_asset_lock: NO_HELD_ASSET_LOCK,
+            retryable: false,
         }
     }
+}
+
+/// `result` of handing back the output of a paid call that already
+/// succeeded (encoding its JSON, copying it into a C string): its failure is
+/// a handback failure ([`PlatformWalletFFIResult::handback_failure`],
+/// `MaybeSent`, not retryable) under `code`, never an unclassified error that
+/// would read as a refusal before any payment.
+pub(crate) fn paid_output<T, E: Display>(
+    result: Result<T, E>,
+    code: PlatformWalletFFIResultCode,
+    what: &str,
+) -> Result<T, PlatformWalletFFIResult> {
+    result.map_err(|e| PlatformWalletFFIResult::handback_failure(code, format!("{what}: {e}")))
+}
+
+/// `text`, the output of a paid call that already succeeded, as an owned C
+/// string for the caller ([`paid_output`] for an interior NUL).
+pub(crate) fn paid_output_c_string(
+    text: String,
+    what: &str,
+) -> Result<*mut c_char, PlatformWalletFFIResult> {
+    paid_output(
+        CString::new(text),
+        PlatformWalletFFIResultCode::ErrorUtf8Conversion,
+        what,
+    )
+    .map(CString::into_raw)
+}
+
+/// The result for a failure a host detects after this crate reported a paid
+/// call as succeeded: the call handed back no output, or an output the host
+/// cannot read. It carries `ErrorDeserialization`, `message` and the
+/// wallet's class for a failed handback
+/// ([`PlatformWalletFFIResult::handback_failure`]), so the host reports the
+/// same class as a handback failure detected in Rust and never chooses one
+/// itself. The code is fixed: a host-chosen code could be `Success`, which
+/// would erase the failure, or a value outside the enum. A NULL `message`
+/// gives an empty message. The caller frees the result with
+/// [`platform_wallet_ffi_result_free`].
+///
+/// # Safety
+/// `message` must be NULL or point to a NUL-terminated C string valid for
+/// the duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_ffi_handback_failure(
+    message: *const c_char,
+) -> PlatformWalletFFIResult {
+    let message = if message.is_null() {
+        String::new()
+    } else {
+        CStr::from_ptr(message).to_string_lossy().into_owned()
+    };
+    PlatformWalletFFIResult::handback_failure(
+        PlatformWalletFFIResultCode::ErrorDeserialization,
+        message,
+    )
 }
 
 /// Free the Rust-owned message held by an error result.
@@ -1242,6 +1751,18 @@ fn error_json_detail(error: &PlatformWalletError) -> Option<(PlatformWalletFFIRe
             })
             .to_string(),
         )),
+        PlatformWalletError::InvitationVoucherTooSmall {
+            amount_duffs,
+            required_duffs,
+            ..
+        } => Some((
+            PlatformWalletFFIResultCode::ErrorInvitationVoucherTooSmall,
+            serde_json::json!({
+                "amountDuffs": amount_duffs,
+                "requiredDuffs": required_duffs,
+            })
+            .to_string(),
+        )),
         PlatformWalletError::InvitationClaimedByThisWallet { identity_id } => Some((
             PlatformWalletFFIResultCode::ErrorInvitationClaimedByThisWallet,
             serde_json::json!({
@@ -1249,7 +1770,130 @@ fn error_json_detail(error: &PlatformWalletError) -> Option<(PlatformWalletFFIRe
             })
             .to_string(),
         )),
+        PlatformWalletError::AddressFeeAboveLimit {
+            fee_credits,
+            max_fee_credits,
+        } => Some((
+            PlatformWalletFFIResultCode::ErrorAddressFeeAboveLimit,
+            serde_json::json!({
+                "feeCredits": fee_credits,
+                "maxFeeCredits": max_fee_credits,
+            })
+            .to_string(),
+        )),
+        PlatformWalletError::AssetLockFeeAboveCeiling {
+            fee_duffs,
+            max_fee_duffs,
+        } => Some((
+            PlatformWalletFFIResultCode::ErrorAssetLockFeeAboveCeiling,
+            serde_json::json!({
+                "feeDuffs": fee_duffs,
+                "maxFeeDuffs": max_fee_duffs,
+            })
+            .to_string(),
+        )),
+        PlatformWalletError::IdentityFundingBelowMinimum {
+            funding_duffs,
+            minimum_duffs,
+        } => Some((
+            PlatformWalletFFIResultCode::ErrorIdentityFundingBelowMinimum,
+            serde_json::json!({
+                "fundingDuffs": funding_duffs,
+                "minimumDuffs": minimum_duffs,
+            })
+            .to_string(),
+        )),
+        PlatformWalletError::PendingOperationInProgress { operation } => Some((
+            PlatformWalletFFIResultCode::ErrorPendingOperationInProgress,
+            serde_json::json!({ "operationId": operation }).to_string(),
+        )),
+        PlatformWalletError::EarlierOperationExecuted { operation } => Some((
+            PlatformWalletFFIResultCode::ErrorEarlierOperationExecuted,
+            serde_json::json!({ "operationId": operation }).to_string(),
+        )),
+        PlatformWalletError::NewIdentityClassicalDashPayKeys {
+            key_ids,
+            network_version,
+        } => Some((
+            PlatformWalletFFIResultCode::ErrorNewIdentityClassicalDashPayKeys,
+            serde_json::json!({
+                "keyIds": key_ids,
+                "networkVersion": network_version,
+            })
+            .to_string(),
+        )),
+        PlatformWalletError::IdentityUpdateKeysAlreadyHeld {
+            identity_id,
+            key_ids,
+        } => Some((
+            PlatformWalletFFIResultCode::ErrorIdentityUpdateKeysAlreadyHeld,
+            serde_json::json!({
+                "identityId": identity_id.to_string(Encoding::Base58),
+                "keyIds": key_ids,
+            })
+            .to_string(),
+        )),
+        PlatformWalletError::AssetLockRegistrationSlotMismatch {
+            out_point,
+            recorded_identity_index,
+            requested_identity_index,
+        } => Some((
+            PlatformWalletFFIResultCode::ErrorAssetLockRegistrationSlotMismatch,
+            serde_json::json!({
+                "outPoint": out_point.to_string(),
+                "recordedIdentityIndex": recorded_identity_index,
+                "requestedIdentityIndex": requested_identity_index,
+            })
+            .to_string(),
+        )),
+        PlatformWalletError::IdentityKeysNotDerivedAtSlot {
+            out_point,
+            identity_index,
+            key_ids,
+        } => Some((
+            PlatformWalletFFIResultCode::ErrorIdentityKeysNotDerivedAtSlot,
+            serde_json::json!({
+                "outPoint": out_point.to_string(),
+                "identityIndex": identity_index,
+                "keyIds": key_ids,
+            })
+            .to_string(),
+        )),
         _ => None,
+    }
+}
+
+/// What the wallet decided about `error`'s payment: whether it may have left
+/// the wallet ([`PlatformWalletError::payment_delivery`]) and whether a retry
+/// is allowed ([`PlatformWalletError::is_retryable`]). The FFI copies both and
+/// decides neither.
+pub(crate) fn payment_class(error: &PlatformWalletError) -> (PaymentDelivery, bool) {
+    (error.payment_delivery(), error.is_retryable())
+}
+
+/// The text a result reports for `operation` ending in `error`, worded by the
+/// error's payment class: "failed" only when the payment was never sent or
+/// can never execute having paid nothing ([`PaymentDelivery::NotSent`]). A payment that may have been sent, or that
+/// holds its asset lock, "did not complete": a host shows this text, and
+/// "failed" would tell the user nothing happened.
+#[cfg(feature = "shielded")]
+pub(crate) fn outcome_message(operation: &str, error: &PlatformWalletError) -> String {
+    outcome_message_of(error.payment_delivery(), operation, error)
+}
+
+/// [`outcome_message`] for an error read out of its payment-class wrapper:
+/// `delivery` is the wrapper's, the one the result carries.
+#[cfg(feature = "shielded")]
+pub(crate) fn outcome_message_of(
+    delivery: PaymentDelivery,
+    operation: &str,
+    error: &PlatformWalletError,
+) -> String {
+    match delivery {
+        PaymentDelivery::NotSent => format!("{operation} failed: {error}"),
+        PaymentDelivery::MaybeSent | PaymentDelivery::LockHeld(_) => {
+            format!("{operation} did not complete: {error}")
+        }
     }
 }
 
@@ -1257,12 +1901,72 @@ fn error_json_detail(error: &PlatformWalletError) -> Option<(PlatformWalletFFIRe
 /// (code 19): what a host can show the user, with the wallet's own
 /// diagnostic after it. Code 88 carries the wallet's diagnostic alone, which
 /// says how to get past it (for a token pool gap, a sync alone may not).
+#[cfg(feature = "shielded")]
 pub(crate) fn retry_after_sync_message(error: &PlatformWalletError) -> String {
     format!("Wallet is still syncing to a confirmed state — try again shortly. ({error})")
 }
 
+impl PlatformWalletFFIResult {
+    /// The result of a batch the SDK refused or could not finish. A typed refusal is
+    /// `ErrorWalletOperation`, with Platform's verdict stamped beside it when the node sent a
+    /// readable one; `execution_not_proved` is `ErrorInvalidParameter`; any other SDK failure
+    /// keeps the classification every SDK failure gets. The host reads the refusal itself
+    /// from the batch's error JSON. A batch that was signed may still execute (`MaybeSent`),
+    /// and is never retryable: running the call again would sign a second batch beside the
+    /// pending one. One refused before it was signed sent nothing.
+    pub(crate) fn from_batch_error(
+        error: dash_sdk::platform::transition::batch::BatchError,
+        signed: bool,
+    ) -> Self {
+        use dash_sdk::platform::transition::batch::BatchError;
+        let result = match error {
+            BatchError::Sdk(source) => match *source {
+                dash_sdk::Error::ExecutionNotProved(message) => Self::err(
+                    PlatformWalletFFIResultCode::ErrorInvalidParameter,
+                    format!("state transition execution was not proved: {message}"),
+                ),
+                source => Self::from_wallet_error_parts(PlatformWalletError::Sdk(source)),
+            },
+            BatchError::Refused(refusal) => Self::err(
+                PlatformWalletFFIResultCode::ErrorWalletOperation,
+                format!("batch refused: {}", refusal.error),
+            )
+            .with_consensus_error(&refusal.error),
+            error => Self::err(
+                PlatformWalletFFIResultCode::ErrorWalletOperation,
+                error.to_string(),
+            ),
+        };
+        result.with_payment_class(if signed {
+            (PaymentDelivery::MaybeSent, false)
+        } else {
+            (PaymentDelivery::NotSent, true)
+        })
+    }
+}
+
 impl From<PlatformWalletError> for PlatformWalletFFIResult {
     fn from(error: PlatformWalletError) -> Self {
+        let class = payment_class(&error);
+        Self::from_wallet_error_parts(error).with_payment_class(class)
+    }
+}
+
+impl PlatformWalletFFIResult {
+    /// The code, message and consensus verdict of the `From<PlatformWalletError>`
+    /// conversion; the caller stamps the error's payment-delivery class on
+    /// whichever result this returns.
+    fn from_wallet_error_parts(error: PlatformWalletError) -> Self {
+        // A refusal that followed a dispatch, or one proven before it, keeps
+        // its own code, message and verdict; only its payment class (stamped
+        // by the caller) differs.
+        let error = match error {
+            PlatformWalletError::PaymentAlreadyDispatched { source, .. }
+            | PlatformWalletError::RefusedBeforeDispatch { source } => {
+                return Self::from_wallet_error_parts(*source);
+            }
+            other => other,
+        };
         // Preserve the SDK's submission phase before any diagnostic can be
         // interpreted as a definitive nonce, balance or marketplace refusal.
         if matches!(
@@ -1282,13 +1986,19 @@ impl From<PlatformWalletError> for PlatformWalletFFIResult {
         if let Some((code, detail)) = error_json_detail(&error) {
             return PlatformWalletFFIResult::err(code, detail).with_consensus_of(&error);
         }
-        // Map the typed wallet error variants explicitly so they
-        // don't flatten to ErrorUnknown at the FFI boundary. The
-        // catch-all ErrorUnknown remains for variants the FFI hasn't
-        // assigned a dedicated code yet — those still carry the
-        // typed Display rendering as the message.
+        // Every variant is listed, with no wildcard arm, so a new variant
+        // does not compile until its code is chosen here. The variants the
+        // FFI hasn't assigned a dedicated code yet map to ErrorUnknown in
+        // the arms at the end — those still carry the typed Display
+        // rendering as the message.
         let code = match &error {
             PlatformWalletError::DocumentEraseBusy => {
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            }
+            // A reload refused while the wallet's platform address state was
+            // in use: nothing was loaded, and the host loads again later. No
+            // code of its own yet; the message says what to do.
+            PlatformWalletError::PlatformAddressStateBusy => {
                 PlatformWalletFFIResultCode::ErrorWalletOperation
             }
             PlatformWalletError::IdentityBalanceUnavailable(_) => {
@@ -1301,6 +2011,9 @@ impl From<PlatformWalletError> for PlatformWalletFFIResult {
             }
             PlatformWalletError::InputSumOverflow => {
                 PlatformWalletFFIResultCode::ErrorArithmeticOverflow
+            }
+            PlatformWalletError::WithdrawalAmountOutOfRange { .. } => {
+                PlatformWalletFFIResultCode::ErrorWithdrawalAmountOutOfRange
             }
             PlatformWalletError::WalletAlreadyExists(..) => {
                 PlatformWalletFFIResultCode::ErrorWalletAlreadyExists
@@ -1331,6 +2044,9 @@ impl From<PlatformWalletError> for PlatformWalletFFIResult {
             }
             PlatformWalletError::ShieldedBroadcastUnconfirmed { .. } => {
                 PlatformWalletFFIResultCode::ErrorShieldedBroadcastUnconfirmed
+            }
+            PlatformWalletError::ShieldedIdentityCreateInputsConsumed { .. } => {
+                PlatformWalletFFIResultCode::ErrorShieldedIdentityCreateInputsConsumed
             }
             // A broadcast that may have been delivered may still execute: it
             // reads as unconfirmed, never as failed, so a host does not pay
@@ -1404,9 +2120,39 @@ impl From<PlatformWalletError> for PlatformWalletFFIResult {
                 PlatformWalletFFIResultCode::ErrorStaleReservationToken
             }
             // Refused before the network, payment abandoned: the same code
-            // the lifecycle refusals elsewhere use.
-            PlatformWalletError::WalletRemovedBeforeSend(_) => {
+            // the lifecycle refusals elsewhere use. A new identity's keys
+            // refused because their wallet went away while the host stored
+            // them are the same lifecycle refusal.
+            PlatformWalletError::WalletRemovedBeforeSend(_)
+            | PlatformWalletError::WalletRemovedBeforeKeysStored(_) => {
                 PlatformWalletFFIResultCode::NotFound
+            }
+            // Keys the network admits that the SDK's pinned version cannot
+            // build: only the pin lifts it, as for the SDK's own pinned
+            // refusal.
+            PlatformWalletError::IdentityKeysNeedNewerSdkVersion { .. } => {
+                PlatformWalletFFIResultCode::ErrorSdkPinnedBelowProtocolVersion
+            }
+            // Keys Platform's own rules refuse at the network's version.
+            PlatformWalletError::NewIdentityKeysRefused(_) => {
+                PlatformWalletFFIResultCode::ErrorNewIdentityKeysRefused
+            }
+            // Added keys, or key limits, Platform's own rules refuse.
+            PlatformWalletError::IdentityKeysUpdateRefused(_) => {
+                PlatformWalletFFIResultCode::ErrorIdentityKeysUpdateRefused
+            }
+            // A document type its contract closes to new documents.
+            PlatformWalletError::DocumentTypeClosedToNewDocuments { .. } => {
+                PlatformWalletFFIResultCode::ErrorDocumentTypeClosedToNewDocuments
+            }
+            PlatformWalletError::PendingBatchResolution(_) => {
+                PlatformWalletFFIResultCode::ErrorPendingBatchResolution
+            }
+            PlatformWalletError::PendingBatchStoreUnavailable => {
+                PlatformWalletFFIResultCode::ErrorPendingBatchStoreUnavailable
+            }
+            PlatformWalletError::P2pqkhAddressStorageUnsupported => {
+                PlatformWalletFFIResultCode::ErrorP2pqkhAddressStorageUnsupported
             }
             // A coin selection that picked an input still held by an in-flight
             // broadcast dispatch. Typed on the Rust side (it carries the
@@ -1418,23 +2164,30 @@ impl From<PlatformWalletError> for PlatformWalletFFIResult {
             // `TransactionBuild` / `AssetLockTransaction`, neither of which is
             // matched here, so both fell to `ErrorUnknown`.
             //
-            // Minting a dedicated code is a separate, coordinated change — the
-            // numeric space is a cross-PR registry (see the claim table on
-            // `ErrorStaleReservationToken` above) and every new value has to be
-            // mirrored into the Swift and Kotlin result enums. This arm exists
+            // Minting a dedicated code is a separate change, as every new value
+            // has to be mirrored into the Swift and Kotlin result enums. This arm exists
             // so the mapping is an explicit, reviewable decision in one place
             // rather than an accident of the catch-all, and so it is a one-line
             // change when a code is claimed (`dashpay/platform#4309`).
             PlatformWalletError::InputMidBroadcast { .. } => {
                 PlatformWalletFFIResultCode::ErrorUnknown
             }
-            // A definitively-failed address-nonce race (reaches the blanket impl
+            // No key of the identity can sign the transition. Typed on the Rust
+            // side, but kept on the code it had as `InvalidIdentityData`, which
+            // fell to the catch-all: a dedicated code must be mirrored into the
+            // Swift and Kotlin result enums, a separate coordinated change. The
+            // message names the identity, accepted purposes, key types, levels and transition.
+            PlatformWalletError::NoUsableSigningKey { .. } => {
+                PlatformWalletFFIResultCode::ErrorUnknown
+            }
+            // An address-nonce mismatch, which proves nothing about an earlier
+            // dispatch: the host reconciles before submitting again. (Reaches the blanket impl
             // via `?`/`.into()` from the address-funds paths that promote it;
-            // an identity top-up from addresses never does). Exposing
+            // an identity top-up from addresses never does.) Exposing
             // provided/expected nonce as structured out-fields is INTENTIONALLY
             // out of scope: `PlatformWalletFFIResult` is by-value and has no
             // per-error value fields, so the values travel in the message
-            // string and an FFI retry re-fetches the nonce.
+            // string.
             PlatformWalletError::AddressNonceMismatch { .. } => {
                 PlatformWalletFFIResultCode::ErrorAddressNonceMismatch
             }
@@ -1442,8 +2195,12 @@ impl From<PlatformWalletError> for PlatformWalletFFIResult {
             // classify and retry them identically, so the pooled variant rides
             // the same code rather than forcing every host to learn a second
             // insufficient-funds value.
+            // Funds awaiting finality share the code until hosts get a
+            // dedicated one, as the asset-lock variant shares 29. The message
+            // tells the two apart: it names the waiting duffs.
             PlatformWalletError::CoreInsufficientFunds { .. }
-            | PlatformWalletError::CorePooledInsufficientFunds { .. } => {
+            | PlatformWalletError::CorePooledInsufficientFunds { .. }
+            | PlatformWalletError::CoreFundsAwaitingFinality { .. } => {
                 PlatformWalletFFIResultCode::ErrorCoreInsufficientFunds
             }
             PlatformWalletError::AssetLockNotTracked(..) => {
@@ -1465,10 +2222,13 @@ impl From<PlatformWalletError> for PlatformWalletFFIResult {
             PlatformWalletError::AssetLockConsumptionUnknown(..) => {
                 PlatformWalletFFIResultCode::ErrorAssetLockConsumptionUnknown
             }
+            PlatformWalletError::AssetLockAbandonedBeforeSend { .. } => {
+                PlatformWalletFFIResultCode::ErrorAssetLockAbandonedBeforeSend
+            }
             PlatformWalletError::InvitationNotReady(..) => {
                 PlatformWalletFFIResultCode::ErrorInvitationNotReady
             }
-            PlatformWalletError::AssetLockNotChainLocked(..) => {
+            PlatformWalletError::AssetLockNotChainLocked { .. } => {
                 PlatformWalletFFIResultCode::ErrorAssetLockNotChainLocked
             }
             PlatformWalletError::AssetLockFundingMismatch { .. } => {
@@ -1502,6 +2262,12 @@ impl From<PlatformWalletError> for PlatformWalletFFIResult {
             }
             PlatformWalletError::AssetLockTooManyInputs { .. } => {
                 PlatformWalletFFIResultCode::ErrorAssetLockTooManyInputs
+            }
+            PlatformWalletError::AssetLockFeeAboveCeiling { .. } => {
+                PlatformWalletFFIResultCode::ErrorAssetLockFeeAboveCeiling
+            }
+            PlatformWalletError::AddressFeeAboveLimit { .. } => {
+                PlatformWalletFFIResultCode::ErrorAddressFeeAboveLimit
             }
             PlatformWalletError::AssetLockRecipientMismatch { .. }
             | PlatformWalletError::AssetLockIdentityRecipientMismatch { .. }
@@ -1547,11 +2313,6 @@ impl From<PlatformWalletError> for PlatformWalletFFIResult {
             // heights: no history was returned, and the read can be retried.
             PlatformWalletError::BalanceHistoryInconsistentHeights { .. } => {
                 PlatformWalletFFIResultCode::ErrorBalanceHistoryInconsistentHeights
-            }
-            // A Clear refused while a shielded operation is in flight changed
-            // nothing: the host keeps its rows and offers the Clear again.
-            PlatformWalletError::ShieldedOperationInProgress => {
-                PlatformWalletFFIResultCode::ErrorShieldedOperationInProgress
             }
             // A shielded tip refused with nothing sent while an earlier
             // payment to the recipient is unresolved: pending, not failed and
@@ -1658,6 +2419,11 @@ impl From<PlatformWalletError> for PlatformWalletFFIResult {
             // was read and is absent.
             PlatformWalletError::DocumentNotFound { .. } => PlatformWalletFFIResultCode::NotFound,
             PlatformWalletError::AccountNotFound(..) => PlatformWalletFFIResultCode::NotFound,
+            // The same "does not exist" case: the wallet has no voting key
+            // with the hash the masternode registered.
+            PlatformWalletError::MasternodeVotingKeyNotInWallet { .. } => {
+                PlatformWalletFFIResultCode::NotFound
+            }
             // The persister trio, split by the store's own retry
             // classification — flattened to ErrorUnknown a host could not tell
             // a busy database from a corrupt one. `PersisterRestore` carries
@@ -1666,7 +2432,9 @@ impl From<PlatformWalletError> for PlatformWalletFFIResult {
                 Some(PersistenceErrorKind::Transient) => {
                     PlatformWalletFFIResultCode::ErrorPersisterLoadTransient
                 }
-                _ => PlatformWalletFFIResultCode::ErrorPersisterLoadFatal,
+                Some(PersistenceErrorKind::Constraint | PersistenceErrorKind::Fatal) | None => {
+                    PlatformWalletFFIResultCode::ErrorPersisterLoadFatal
+                }
             },
             PlatformWalletError::PersisterStore(source) => match source.kind() {
                 Some(PersistenceErrorKind::Transient) => {
@@ -1675,13 +2443,15 @@ impl From<PlatformWalletError> for PlatformWalletFFIResult {
                 Some(PersistenceErrorKind::Constraint) => {
                     PlatformWalletFFIResultCode::ErrorPersisterStoreConstraint
                 }
-                _ => PlatformWalletFFIResultCode::ErrorPersisterStoreFatal,
+                Some(PersistenceErrorKind::Fatal) | None => {
+                    PlatformWalletFFIResultCode::ErrorPersisterStoreFatal
+                }
             },
             PlatformWalletError::PersisterRestore(..) => {
                 PlatformWalletFFIResultCode::ErrorPersisterRestore
             }
-            // NOTE: `MessageSigningFailed` is deliberately NOT matched, so it
-            // falls to the `ErrorUnknown` catch-all below. Its causes are
+            // NOTE: `MessageSigningFailed` deliberately has no code of its
+            // own and is listed with the `ErrorUnknown` variants below. Its causes are
             // internal invariant breaks (a public key that does not own the
             // address, no recovery id that recovers it) or an unclassifiable
             // signer failure, which should read as a bug rather than as a
@@ -1708,15 +2478,151 @@ impl From<PlatformWalletError> for PlatformWalletFFIResult {
             // A pin below the required version is the host's own setting, which
             // only it can lift: its own code, whatever the network's query
             // showed.
+            // A token read refuses the same way inside `TokenOperationFailed`
+            // (the token history listings below protocol version 14).
             PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive {
                 pinned: true,
                 ..
-            }) => PlatformWalletFFIResultCode::ErrorSdkPinnedBelowProtocolVersion,
+            })
+            | PlatformWalletError::TokenOperationFailed {
+                source: dash_sdk::Error::ProtocolVersionNotActive { pinned: true, .. },
+                ..
+            } => PlatformWalletFFIResultCode::ErrorSdkPinnedBelowProtocolVersion,
             PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive {
+                pinned: false,
                 cause: None,
                 ..
-            }) => PlatformWalletFFIResultCode::ErrorProtocolVersionNotActive,
-            _ => PlatformWalletFFIResultCode::ErrorUnknown,
+            })
+            | PlatformWalletError::TokenOperationFailed {
+                source:
+                    dash_sdk::Error::ProtocolVersionNotActive {
+                        pinned: false,
+                        cause: None,
+                        ..
+                    },
+                ..
+            } => PlatformWalletFFIResultCode::ErrorProtocolVersionNotActive,
+            // Every other SDK and token operation failure: the arms above
+            // take only the shapes with a code of their own.
+            PlatformWalletError::Sdk(_) | PlatformWalletError::TokenOperationFailed { .. } => {
+                PlatformWalletFFIResultCode::ErrorUnknown
+            }
+            PlatformWalletError::PendingOperationStore(..) => {
+                PlatformWalletFFIResultCode::ErrorPendingOperationStore
+            }
+            PlatformWalletError::PendingOperationNotAbandoned { .. } => {
+                PlatformWalletFFIResultCode::ErrorPendingOperationNotAbandoned
+            }
+            // The variants with no code of their own yet. They are listed
+            // instead of left to a wildcard so that a new variant does not
+            // compile until its code is chosen here. See
+            // `PlatformWalletFFIResultCode` for how to add a code.
+            //
+            // Wallet, persistence and key state.
+            PlatformWalletError::WalletCreation(..)
+            | PlatformWalletError::WalletNotFound(..)
+            | PlatformWalletError::WalletLocked
+            | PlatformWalletError::NoWalletsConfigured
+            | PlatformWalletError::Persistence(..)
+            | PlatformWalletError::PersisterFlush(..)
+            | PlatformWalletError::KeyDerivation(..)
+            | PlatformWalletError::SeedMismatch { .. }
+            | PlatformWalletError::SeedBindingUnanswered { .. }
+            | PlatformWalletError::MessageSigningFailed { .. }
+            // Identities and DashPay.
+            | PlatformWalletError::IdentityAlreadyExists(..)
+            | PlatformWalletError::NoPrimaryIdentity
+            | PlatformWalletError::InvalidIdentityData(..)
+            | PlatformWalletError::IdentityIndexNotSet(..)
+            | PlatformWalletError::IdentityDiscoveryIncomplete { .. }
+            | PlatformWalletError::ContactRequestNotFound(..)
+            | PlatformWalletError::ContactSyncUnreachable { .. }
+            | PlatformWalletError::DashpayReceivingAccountAlreadyExists { .. }
+            | PlatformWalletError::DashpayExternalAccountAlreadyExists { .. }
+            | PlatformWalletError::DashpayAccountBuild { .. }
+            // Core transactions, asset locks and SPV.
+            | PlatformWalletError::TransactionBuild(..)
+            | PlatformWalletError::ChangeBelowMinimumOutput { .. }
+            | PlatformWalletError::AssetLockTransaction(..)
+            | PlatformWalletError::AssetLockProofWait(..)
+            | PlatformWalletError::AssetLockExpired(..)
+            | PlatformWalletError::FinalityTimeout(..)
+            | PlatformWalletError::SpvAlreadyRunning
+            | PlatformWalletError::SpvError(..)
+            | PlatformWalletError::QuorumNotVerified { .. }
+            // Platform addresses.
+            | PlatformWalletError::AddressSync(..)
+            | PlatformWalletError::AddressOperation(..)
+            | PlatformWalletError::AddressNotFound(..)
+            // Tokens and shielded pools.
+            | PlatformWalletError::TokenError(..)
+            | PlatformWalletError::TokenConfigurationUnavailable { .. }
+            | PlatformWalletError::TokenMintToPoolNotPermitted { .. }
+            | PlatformWalletError::TokenBurnFromPoolNotPermitted { .. }
+            | PlatformWalletError::TokenShieldedPoolDisabled { .. }
+            | PlatformWalletError::TokenShieldedInsufficientBalance { .. }
+            | PlatformWalletError::TokenShieldedPoolSpendPending { .. }
+            | PlatformWalletError::ShieldedNoUnspentNotes
+            | PlatformWalletError::ShieldedInsufficientBalance { .. }
+            | PlatformWalletError::ShieldedBuildError(..)
+            | PlatformWalletError::ShieldedSpendNotExecuted { .. }
+            | PlatformWalletError::ShieldedSyncFailed(..)
+            | PlatformWalletError::ShieldedTreeUpdateFailed(..)
+            | PlatformWalletError::ShieldedStoreError(..)
+            | PlatformWalletError::ShieldedKeyDerivation(..)
+            | PlatformWalletError::ShieldedNotBound
+            | PlatformWalletError::ShieldedTooManyNotes { .. }
+            | PlatformWalletError::ShieldedProtocolVersionMismatch { .. }
+            // Key exchanges: no C entry point writes one yet; the class
+            // (`NotSent`) and the message carry the refusal. Each needs a
+            // code of its own once a host calls the send.
+            | PlatformWalletError::KeyExchangeNoShieldedFunds { .. }
+            | PlatformWalletError::KeyExchangeSigningKeyMissing { .. }
+            | PlatformWalletError::KeyExchangeRecipientKeyMissing { .. }
+            | PlatformWalletError::KeyExchangeRecipientNotFound { .. }
+            | PlatformWalletError::KeyExchangeRecipientKeysUnsettled { .. }
+            | PlatformWalletError::KeyExchangeProofStale { .. }
+            | PlatformWalletError::KeyExchangeSameIdentity
+            | PlatformWalletError::KeyExchangePending { .. }
+            | PlatformWalletError::KeyExchangeAlreadyEstablished { .. }
+            | PlatformWalletError::KeyExchangeScanBehind { .. }
+            | PlatformWalletError::KeyExchangeSigningKeyNotHeld { .. }
+            | PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { .. }
+            | PlatformWalletError::KeyExchangeKeyNoLongerInForce { .. }
+            | PlatformWalletError::KeyExchangeSigningTurnedOff { .. }
+            | PlatformWalletError::KeyExchangeSigningCutOffStale { .. }
+            | PlatformWalletError::KeyExchangeNotSealed(..)
+            | PlatformWalletError::KeyExchangeSecretNotReopened { .. }
+            | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. }
+            | PlatformWalletError::KeyExchangeNotKept { .. } => {
+                PlatformWalletFFIResultCode::ErrorUnknown
+            }
+            // Never reach this match: the two payment-class wrappers are
+            // unwrapped at the top of this function, and `error_json_detail`
+            // returns the code of the rest before it.
+            PlatformWalletError::PaymentAlreadyDispatched { .. }
+            | PlatformWalletError::RefusedBeforeDispatch { .. }
+            | PlatformWalletError::DocumentPriceChanged { .. }
+            | PlatformWalletError::InsufficientIdentityCredits { .. }
+            | PlatformWalletError::ContestedNameNotTradable { .. }
+            | PlatformWalletError::InvitationKeysAlreadyRegistered { .. }
+            | PlatformWalletError::InvitationClaimedByThisWallet { .. }
+            | PlatformWalletError::InvitationVoucherTooSmall { .. }
+            | PlatformWalletError::IdentityFundingBelowMinimum { .. }
+            | PlatformWalletError::PendingOperationInProgress { .. }
+            | PlatformWalletError::EarlierOperationExecuted { .. }
+            | PlatformWalletError::NewIdentityClassicalDashPayKeys { .. }
+            | PlatformWalletError::IdentityUpdateKeysAlreadyHeld { .. } => {
+                PlatformWalletFFIResultCode::ErrorUnknown
+            }
+            // Never reach this match either (`error_json_detail` returns them
+            // first); listed with their own codes.
+            PlatformWalletError::AssetLockRegistrationSlotMismatch { .. } => {
+                PlatformWalletFFIResultCode::ErrorAssetLockRegistrationSlotMismatch
+            }
+            PlatformWalletError::IdentityKeysNotDerivedAtSlot { .. } => {
+                PlatformWalletFFIResultCode::ErrorIdentityKeysNotDerivedAtSlot
+            }
         };
         PlatformWalletFFIResult::err(code, error.to_string()).with_consensus_of(&error)
     }
@@ -1728,6 +2634,56 @@ impl From<dashcore::consensus::encode::Error> for PlatformWalletFFIResult {
             PlatformWalletFFIResultCode::ErrorDeserialization,
             error.to_string(),
         )
+    }
+}
+
+/// The BIP-39 passphrase a host passes as a C string, null for none, if it
+/// can be the passphrase of a wallet that derives through a mnemonic
+/// resolver ([`check_resolver_passphrase`]). Wallet creation and the
+/// wallet-id lookup both read theirs through this, so they accept the same
+/// passphrases the resolver does.
+///
+/// # Safety
+/// `passphrase` must be null or point to a valid NUL-terminated C string that
+/// outlives the returned borrow.
+pub(crate) unsafe fn resolver_passphrase_from_c_str<'a>(
+    passphrase: *const c_char,
+) -> Result<&'a str, PlatformWalletFFIResult> {
+    if passphrase.is_null() {
+        return Ok("");
+    }
+    let passphrase = CStr::from_ptr(passphrase).to_str()?;
+    check_resolver_passphrase(passphrase).map_err(|_| {
+        PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            format!(
+                "BIP-39 passphrase must be shorter than \
+                 {PASSPHRASE_RESOLVER_BUFFER_CAPACITY} bytes"
+            ),
+        )
+    })?;
+    Ok(passphrase)
+}
+
+impl From<MnemonicResolveError> for PlatformWalletFFIResult {
+    fn from(error: MnemonicResolveError) -> Self {
+        let code = match error {
+            MnemonicResolveError::InvalidMnemonicUtf8
+            | MnemonicResolveError::InvalidPassphraseUtf8 => {
+                PlatformWalletFFIResultCode::ErrorUtf8Conversion
+            }
+            MnemonicResolveError::MnemonicNotFound
+            | MnemonicResolveError::MnemonicBufferTooSmall
+            | MnemonicResolveError::MnemonicResolverFailed(_)
+            | MnemonicResolveError::InvalidMnemonicLength(_)
+            | MnemonicResolveError::PassphraseBufferTooSmall
+            | MnemonicResolveError::PassphraseResolverFailed(_)
+            | MnemonicResolveError::InvalidPassphraseLength(_)
+            | MnemonicResolveError::PassphraseContainsNul => {
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            }
+        };
+        Self::err(code, error.to_string())
     }
 }
 
@@ -1948,6 +2904,11 @@ fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
 /// outcome is genuinely ambiguous and the code must never promise a definitive failure. See
 /// `shielded_send::catch_spend_panic` and the per-export call sites.
 ///
+/// `payment` is the payment class the panic result carries, chosen the same way: a payment
+/// export passes `Some((PaymentDelivery::MaybeSent, false))`, because its panic may come after
+/// a reservation or a broadcast; a read or another export that sends nothing passes `None` and
+/// keeps the [`PlatformWalletFFIPaymentDelivery::Unknown`] of [`PlatformWalletFFIResult::err`].
+///
 /// NOTE: this guard is only effective where panics unwind. The Android (`*-android`) and
 /// host/test profiles build with `panic = "unwind"`, so it works there; the iOS profiles
 /// (`dev-ios` / `release-ios`) build with `panic = "abort"` as part of their staticlib size
@@ -1956,25 +2917,151 @@ fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
 pub(crate) fn catch_panic_to_code(
     operation: &str,
     code: PlatformWalletFFIResultCode,
+    payment: Option<(PaymentDelivery, bool)>,
     guidance: &str,
     body: impl FnOnce() -> PlatformWalletFFIResult,
 ) -> PlatformWalletFFIResult {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
         Ok(result) => result,
-        Err(payload) => PlatformWalletFFIResult::err(
-            code,
-            format!(
-                "{operation} panicked: {}. {guidance}",
-                panic_payload_message(payload.as_ref())
-            ),
-        ),
+        Err(payload) => {
+            let result = PlatformWalletFFIResult::err(
+                code,
+                format!(
+                    "{operation} panicked: {}. {guidance}",
+                    panic_payload_message(payload.as_ref())
+                ),
+            );
+            match payment {
+                Some(class) => result.with_payment_class(class),
+                None => result,
+            }
+        }
     }
+}
+
+/// Post-panic guidance for the asset-lock funding exports. Paired with
+/// `ErrorTransactionBroadcastUnconfirmed` in [`catch_funding_panic`].
+const FUNDING_PANIC_GUIDANCE: &str = "The asset lock may or may not have been broadcast — do \
+     NOT retry. Reconcile the original transaction, and resume a tracked lock via the resume \
+     entry point, before submitting a replacement; a reservation that has expired proves nothing \
+     about the outcome.";
+
+/// [`catch_panic_to_code`] specialized for the asset-lock funding exports: every export that
+/// builds, broadcasts, resumes or consumes an asset lock (identity registration and top-up,
+/// platform-address and shielded funding, the seed pool, the invitation voucher, the bare
+/// funded-proof build and the resume).
+///
+/// The panic is mapped to
+/// [`PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed`], NOT to a definitive
+/// failure code: a panic can strike after the asset-lock transaction reached the wire (broadcast
+/// precedes the ChainLock wait, the Platform submit, and the bookkeeping), so the outcome
+/// is genuinely ambiguous. That code's contract is exactly the conservative one this needs — the
+/// host must not auto-retry, the funding UTXOs' reservation is still held (`ReservationToken` is
+/// a plain id, not a drop-release guard, so the unwind does not free it and an immediate retry
+/// fails at input selection instead of double-spending). That reservation expires without
+/// telling the outcome, so the host reconciles the original transaction before a replacement;
+/// a tracked lock is resumable through the flow's resume entry point. The result's payment class is the wallet's
+/// [`panicked_payment_class`]; this guard only marshals it.
+pub(crate) fn catch_funding_panic(
+    operation: &str,
+    body: impl FnOnce() -> PlatformWalletFFIResult,
+) -> PlatformWalletFFIResult {
+    catch_panic_to_code(
+        operation,
+        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+        Some(panicked_payment_class()),
+        FUNDING_PANIC_GUIDANCE,
+        body,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use dash_sdk::error::StateTransitionBroadcastError;
+    use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
+    use dpp::consensus::state::state_error::StateError;
+
+    /// A failure a host detects after a reported success crosses back with
+    /// the class Rust gives its own handback failures, under the host's code
+    /// and message: the host never picks the class.
+    /// The output of a paid call that cannot be handed back carries the
+    /// handback class under the caller's code, whether encoding it failed or
+    /// its text holds a NUL.
+    #[test]
+    fn should_class_a_paid_output_that_cannot_be_handed_back_as_a_handback_failure() {
+        let expected = PlatformWalletFFIResult::handback_failure(
+            PlatformWalletFFIResultCode::ErrorSerialization,
+            "",
+        );
+        let encoded: Result<(), PlatformWalletFFIResult> = paid_output(
+            Err::<(), _>("no encoding"),
+            PlatformWalletFFIResultCode::ErrorSerialization,
+            "the outcome",
+        );
+        let encoded = encoded.expect_err("a failed encoding");
+        assert_eq!(
+            encoded.code,
+            PlatformWalletFFIResultCode::ErrorSerialization
+        );
+        assert_eq!(encoded.payment_delivery, expected.payment_delivery);
+        assert_eq!(encoded.retryable, expected.retryable);
+
+        let with_nul =
+            paid_output_c_string("a\0b".to_string(), "the outcome").expect_err("an interior NUL");
+        assert_eq!(
+            with_nul.code,
+            PlatformWalletFFIResultCode::ErrorUtf8Conversion
+        );
+        assert_eq!(with_nul.payment_delivery, expected.payment_delivery);
+        assert_eq!(with_nul.retryable, expected.retryable);
+
+        let written = paid_output_c_string("ok".to_string(), "the outcome").expect("no NUL");
+        let written = unsafe { CString::from_raw(written) };
+        assert_eq!(written.to_str().unwrap(), "ok");
+    }
+
+    #[test]
+    fn should_give_a_host_detected_handback_failure_the_wallets_class_under_a_fixed_failure_code() {
+        let message = CString::new("output could not be decoded").unwrap();
+        let mut from_host = unsafe { platform_wallet_ffi_handback_failure(message.as_ptr()) };
+        let from_rust = PlatformWalletFFIResult::handback_failure(
+            PlatformWalletFFIResultCode::ErrorDeserialization,
+            "output could not be decoded",
+        );
+        // The host cannot choose the code, so it can never be `Success`.
+        assert_eq!(
+            from_host.code,
+            PlatformWalletFFIResultCode::ErrorDeserialization
+        );
+        assert_eq!(from_host.payment_delivery, from_rust.payment_delivery);
+        assert_eq!(from_host.retryable, from_rust.retryable);
+        assert_eq!(
+            from_host.held_asset_lock.txid,
+            from_rust.held_asset_lock.txid
+        );
+        assert_eq!(
+            unsafe { CStr::from_ptr(from_host.message) }
+                .to_str()
+                .unwrap(),
+            "output could not be decoded"
+        );
+        unsafe { platform_wallet_ffi_result_free(&mut from_host) };
+
+        let mut without_message = unsafe { platform_wallet_ffi_handback_failure(std::ptr::null()) };
+        assert_eq!(
+            without_message.code,
+            PlatformWalletFFIResultCode::ErrorDeserialization
+        );
+        assert_eq!(without_message.payment_delivery, from_rust.payment_delivery);
+        assert_eq!(
+            unsafe { CStr::from_ptr(without_message.message) }
+                .to_str()
+                .unwrap(),
+            ""
+        );
+        unsafe { platform_wallet_ffi_result_free(&mut without_message) };
+    }
     use dash_sdk::Error as SdkError;
     use dpp::address_funds::PlatformAddress;
     use dpp::consensus::basic::{BasicError, UnsupportedVersionError};
@@ -1985,6 +3072,110 @@ mod tests {
     use key_wallet::account::StandardAccountType;
     use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
     use std::time::Duration;
+
+    /// A refusal that followed a dispatch keeps its source's code and
+    /// message (here the key-unavailable code 31 the host routes to key
+    /// repair) and carries the held lock of its own class.
+    #[test]
+    fn should_keep_the_source_code_of_a_refusal_after_dispatch() {
+        let out_point = dashcore::OutPoint::new(dashcore::Txid::from_byte_array([9; 32]), 2);
+        let source = || {
+            PlatformWalletError::Sdk(SdkError::Protocol(ProtocolError::Generic(format!(
+                "{}no private key",
+                platform_wallet::error::SIGNER_KEY_UNAVAILABLE_PREFIX
+            ))))
+        };
+        let mut result: PlatformWalletFFIResult = PlatformWalletError::PaymentAlreadyDispatched {
+            held_lock: Some(out_point),
+            source: Box::new(source()),
+        }
+        .into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorSigningKeyUnavailable
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::LockHeld
+        );
+        assert_eq!(result.held_asset_lock.vout, 2);
+        assert!(!result.retryable);
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+    }
+
+    /// A panic in a read or another export that sends nothing keeps the
+    /// unclassified result of `err`: no wallet error decided its class.
+    #[test]
+    fn catch_panic_to_code_without_a_class_reports_unknown() {
+        let result = catch_panic_to_code(
+            "read",
+            PlatformWalletFFIResultCode::ErrorWalletOperation,
+            None,
+            "Nothing was sent.",
+            || panic!("read panicked"),
+        );
+
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::Unknown
+        );
+        assert!(!result.retryable);
+    }
+
+    /// A panic in a payment export carries the class its caller chose.
+    #[test]
+    fn catch_panic_to_code_with_a_class_stamps_it() {
+        let result = catch_panic_to_code(
+            "payment",
+            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+            Some((PaymentDelivery::MaybeSent, false)),
+            "Do not retry.",
+            || panic!("payment panicked"),
+        );
+
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::MaybeSent
+        );
+        assert!(!result.retryable);
+        assert_eq!(result.held_asset_lock.txid, [0; 32]);
+        assert_eq!(result.held_asset_lock.vout, 0);
+    }
+
+    #[test]
+    fn should_keep_no_usable_signing_key_on_its_former_code_with_the_context_in_the_message() {
+        let identity_id = Identifier::from([7; 32]);
+        let mut result = PlatformWalletFFIResult::from(PlatformWalletError::NoUsableSigningKey {
+            identity_id,
+            purposes: vec![dpp::identity::Purpose::AUTHENTICATION],
+            security_levels: vec![dpp::identity::SecurityLevel::CRITICAL],
+            key_types: vec![dpp::identity::KeyType::ECDSA_SECP256K1],
+            transition: "an identity update".to_string(),
+        });
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorUnknown);
+        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+        let identity = format!("{identity_id}");
+        for part in [
+            identity.as_str(),
+            "AUTHENTICATION",
+            "CRITICAL",
+            "ECDSA_SECP256K1",
+            "an identity update",
+        ] {
+            assert!(message.contains(part), "{message}");
+        }
+    }
 
     #[test]
     fn ok_has_null_message() {
@@ -2114,6 +3305,29 @@ mod tests {
         );
     }
 
+    /// Core funds awaiting finality have no code of their own yet and cross as
+    /// the insufficient-funds one. The message is what tells a host to wait,
+    /// so it must cross verbatim with the waiting duffs in it.
+    #[test]
+    fn funds_awaiting_finality_share_the_core_insufficient_funds_code() {
+        let error = PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 };
+        let rendered = error.to_string();
+        assert!(
+            rendered.contains("awaiting finality") && rendered.contains("900000"),
+            "the message must say the funds are waiting and how much: {rendered}"
+        );
+
+        let result: PlatformWalletFFIResult = error.into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorCoreInsufficientFunds
+        );
+        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(message, rendered);
+    }
+
     /// A caller-argument rejection raised BELOW the FFI boundary must reach the
     /// host as the same parameter error the boundary itself returns — not as a
     /// not-found, and not through the `ErrorUnknown` catch-all.
@@ -2210,6 +3424,425 @@ mod tests {
         );
     }
 
+    /// A fee above the ceiling crosses with its own code and the fee and the
+    /// ceiling as a JSON detail object, and as not sent. Code 94 is ABI,
+    /// mirrored by hand in the Swift host enum.
+    #[test]
+    fn asset_lock_fee_above_ceiling_carries_the_fee_as_json() {
+        let result: PlatformWalletFFIResult = PlatformWalletError::AssetLockFeeAboveCeiling {
+            fee_duffs: 37_400,
+            max_fee_duffs: 22_600,
+        }
+        .into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorAssetLockFeeAboveCeiling
+        );
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorAssetLockFeeAboveCeiling as i32,
+            94
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+            .to_string_lossy()
+            .into_owned();
+        let detail: serde_json::Value = serde_json::from_str(&message).expect("JSON detail");
+        assert_eq!(
+            detail,
+            serde_json::json!({"feeDuffs": 37_400, "maxFeeDuffs": 22_600})
+        );
+    }
+
+    /// A fee above the limit of a transfer or withdrawal crosses with its own
+    /// code and the fee and the limit as a JSON detail object, and as not
+    /// sent. Code 116 is ABI, mirrored by hand in the Swift host enum.
+    #[test]
+    fn address_fee_above_limit_carries_the_fee_as_json() {
+        let result: PlatformWalletFFIResult = PlatformWalletError::AddressFeeAboveLimit {
+            fee_credits: 54_180_000,
+            max_fee_credits: 17_946_000,
+        }
+        .into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorAddressFeeAboveLimit
+        );
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorAddressFeeAboveLimit as i32,
+            116
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!result.retryable);
+        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+            .to_string_lossy()
+            .into_owned();
+        let detail: serde_json::Value = serde_json::from_str(&message).expect("JSON detail");
+        assert_eq!(
+            detail,
+            serde_json::json!({"feeCredits": 54_180_000, "maxFeeCredits": 17_946_000})
+        );
+    }
+
+    /// A host that does not store `P2pqkh` addresses reads its own code, as not sent and not
+    /// retryable. Code 107 is ABI, mirrored by hand in the Swift result enum.
+    #[test]
+    fn should_report_missing_p2pqkh_address_storage_by_its_own_code() {
+        let result: PlatformWalletFFIResult =
+            PlatformWalletError::P2pqkhAddressStorageUnsupported.into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorP2pqkhAddressStorageUnsupported
+        );
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorP2pqkhAddressStorageUnsupported as i32,
+            107
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!result.retryable);
+    }
+
+    /// A funding amount below what a new identity's keys need crosses with its own code, the
+    /// amount and the minimum as a JSON detail object, as not sent and not retryable. Code 100
+    /// is ABI, mirrored by hand in the host enums.
+    #[test]
+    fn should_carry_an_identity_funding_below_its_minimum_as_json() {
+        let result: PlatformWalletFFIResult = PlatformWalletError::IdentityFundingBelowMinimum {
+            funding_duffs: 250_000,
+            minimum_duffs: 366_789,
+        }
+        .into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorIdentityFundingBelowMinimum
+        );
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorIdentityFundingBelowMinimum as i32,
+            100
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!result.retryable);
+        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+            .to_string_lossy()
+            .into_owned();
+        let detail: serde_json::Value = serde_json::from_str(&message).expect("JSON detail");
+        assert_eq!(
+            detail,
+            serde_json::json!({"fundingDuffs": 250_000, "minimumDuffs": 366_789})
+        );
+    }
+
+    /// The two refusals a pending operation causes cross with their own codes and the id of
+    /// the earlier operation as a JSON detail object, as not sent and not retryable. Codes
+    /// 101 and 102 are ABI, mirrored by hand in the host enums.
+    #[test]
+    fn should_carry_the_id_of_the_earlier_operation_as_json() {
+        let id = "000102030405060708090a0b0c0d0e0f".to_string();
+        for (error, code, number) in [
+            (
+                PlatformWalletError::PendingOperationInProgress {
+                    operation: id.clone(),
+                },
+                PlatformWalletFFIResultCode::ErrorPendingOperationInProgress,
+                101,
+            ),
+            (
+                PlatformWalletError::EarlierOperationExecuted {
+                    operation: id.clone(),
+                },
+                PlatformWalletFFIResultCode::ErrorEarlierOperationExecuted,
+                102,
+            ),
+        ] {
+            let mut result: PlatformWalletFFIResult = error.into();
+            assert_eq!(result.code, code);
+            assert_eq!(code as i32, number);
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
+            assert!(!result.retryable);
+            let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+                .to_string_lossy()
+                .into_owned();
+            let detail: serde_json::Value = serde_json::from_str(&message).expect("JSON detail");
+            assert_eq!(detail, serde_json::json!({ "operationId": id }));
+            unsafe { platform_wallet_ffi_result_free(&mut result) };
+        }
+    }
+
+    /// A store of pending operations that cannot be used, and an operation that was not
+    /// given up on, cross with their own codes (103, 104) as not sent and not retryable.
+    #[test]
+    fn should_map_the_pending_operation_store_and_abandon_refusals_to_their_codes() {
+        for (error, code, number) in [
+            (
+                PlatformWalletError::PendingOperationStore("unavailable".to_string()),
+                PlatformWalletFFIResultCode::ErrorPendingOperationStore,
+                103,
+            ),
+            (
+                PlatformWalletError::PendingOperationNotAbandoned {
+                    operation: "00".to_string(),
+                    reason: "not acknowledged".to_string(),
+                },
+                PlatformWalletFFIResultCode::ErrorPendingOperationNotAbandoned,
+                104,
+            ),
+        ] {
+            let mut result: PlatformWalletFFIResult = error.into();
+            assert_eq!(result.code, code);
+            assert_eq!(code as i32, number);
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
+            assert!(!result.retryable);
+            unsafe { platform_wallet_ffi_result_free(&mut result) };
+        }
+    }
+
+    /// A tracked lock and the string its outpoint crosses as in the JSON details of codes 114
+    /// and 115: `OutPoint`'s `Display`, `txid:vout` with the txid in display order (its bytes
+    /// reversed), so the first txid byte is written last.
+    fn registration_lock_out_point() -> (dashcore::OutPoint, String) {
+        let mut txid = [0; 32];
+        txid[0] = 0xab;
+        let out_point = dashcore::OutPoint::new(dashcore::Txid::from_byte_array(txid), 3);
+        (out_point, format!("{}ab:3", "0".repeat(62)))
+    }
+
+    /// The JSON detail a result carries as its message.
+    fn json_detail(result: &PlatformWalletFFIResult) -> serde_json::Value {
+        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+            .to_string_lossy()
+            .into_owned();
+        serde_json::from_str(&message).expect("JSON detail")
+    }
+
+    /// A registration lock resumed for another slot than the one it was built for crosses with
+    /// its own code, the lock's outpoint and both slots as a JSON detail object, as not sent and
+    /// not retryable. Code 114 is ABI, mirrored by hand in the host enums.
+    #[test]
+    fn should_carry_a_registration_lock_resumed_for_another_slot_as_json() {
+        let (out_point, rendered_out_point) = registration_lock_out_point();
+        assert_eq!(out_point.to_string(), rendered_out_point);
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorAssetLockRegistrationSlotMismatch as i32,
+            114
+        );
+        let mut result: PlatformWalletFFIResult =
+            PlatformWalletError::AssetLockRegistrationSlotMismatch {
+                out_point,
+                recorded_identity_index: 2,
+                requested_identity_index: 5,
+            }
+            .into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorAssetLockRegistrationSlotMismatch
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!result.retryable);
+        assert_eq!(result.held_asset_lock.txid, [0; 32]);
+        assert_eq!(result.held_asset_lock.vout, 0);
+        assert_eq!(
+            json_detail(&result),
+            serde_json::json!({
+                "outPoint": rendered_out_point,
+                "recordedIdentityIndex": 2,
+                "requestedIdentityIndex": 5,
+            })
+        );
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+    }
+
+    /// Keys of a resumed registration that are not the keys the wallet derives at the lock's
+    /// slot cross with their own code, the lock's outpoint, the slot and the key ids as a JSON
+    /// detail object, and never as retryable. The wallet names the lock as held while a resume
+    /// can take it on (`LockHeld`, the lock carried on the result); unwrapped, the refusal is
+    /// not sent. Code 115 is ABI, mirrored by hand in the host enums.
+    #[test]
+    fn should_carry_keys_not_derived_at_the_lock_slot_as_json_with_the_lock_held() {
+        let (out_point, rendered_out_point) = registration_lock_out_point();
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorIdentityKeysNotDerivedAtSlot as i32,
+            115
+        );
+        let refusal = || PlatformWalletError::IdentityKeysNotDerivedAtSlot {
+            out_point,
+            identity_index: 2,
+            key_ids: vec![0, 3],
+        };
+        let expected_detail = serde_json::json!({
+            "outPoint": rendered_out_point,
+            "identityIndex": 2,
+            "keyIds": [0, 3],
+        });
+
+        let mut held: PlatformWalletFFIResult = PlatformWalletError::PaymentAlreadyDispatched {
+            held_lock: Some(out_point),
+            source: Box::new(refusal()),
+        }
+        .into();
+        assert_eq!(
+            held.code,
+            PlatformWalletFFIResultCode::ErrorIdentityKeysNotDerivedAtSlot
+        );
+        assert_eq!(
+            held.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::LockHeld
+        );
+        assert_eq!(held.held_asset_lock.txid, out_point.txid.to_byte_array());
+        assert_eq!(held.held_asset_lock.vout, 3);
+        assert!(!held.retryable);
+        assert_eq!(json_detail(&held), expected_detail);
+        unsafe { platform_wallet_ffi_result_free(&mut held) };
+
+        let mut not_sent: PlatformWalletFFIResult = refusal().into();
+        assert_eq!(
+            not_sent.code,
+            PlatformWalletFFIResultCode::ErrorIdentityKeysNotDerivedAtSlot
+        );
+        assert_eq!(
+            not_sent.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!not_sent.retryable);
+        assert_eq!(not_sent.held_asset_lock.txid, [0; 32]);
+        assert_eq!(json_detail(&not_sent), expected_detail);
+        unsafe { platform_wallet_ffi_result_free(&mut not_sent) };
+    }
+
+    /// Keys the network admits that the SDK's pinned version cannot build cross as the SDK's
+    /// own pinned refusal (75); a wallet removed while a new identity's keys were stored as the
+    /// lifecycle refusal (`NotFound`); the classical DashPay pair a new identity no longer
+    /// registers as its own code (105), and an update adding a key the identity holds as its
+    /// own (106), each with its JSON detail. All as not sent.
+    #[test]
+    fn should_map_the_new_identity_key_refusals_to_their_codes() {
+        for (error, code) in [
+            (
+                PlatformWalletError::NewIdentityClassicalDashPayKeys {
+                    key_ids: vec![4, 5],
+                    network_version: 16,
+                },
+                PlatformWalletFFIResultCode::ErrorNewIdentityClassicalDashPayKeys,
+            ),
+            (
+                PlatformWalletError::IdentityUpdateKeysAlreadyHeld {
+                    identity_id: dpp::prelude::Identifier::from([7; 32]),
+                    key_ids: vec![3],
+                },
+                PlatformWalletFFIResultCode::ErrorIdentityUpdateKeysAlreadyHeld,
+            ),
+            (
+                PlatformWalletError::IdentityKeysNeedNewerSdkVersion {
+                    sdk_version: 15,
+                    network_version: 16,
+                    active_from: 16,
+                },
+                PlatformWalletFFIResultCode::ErrorSdkPinnedBelowProtocolVersion,
+            ),
+            (
+                PlatformWalletError::NewIdentityKeysRefused("refused".into()),
+                PlatformWalletFFIResultCode::ErrorNewIdentityKeysRefused,
+            ),
+            (
+                PlatformWalletError::DocumentTypeClosedToNewDocuments {
+                    contract_id: Identifier::from([7; 32]),
+                    document_type_name: "contactRequest".into(),
+                },
+                PlatformWalletFFIResultCode::ErrorDocumentTypeClosedToNewDocuments,
+            ),
+            (
+                PlatformWalletError::IdentityKeysUpdateRefused("refused".into()),
+                PlatformWalletFFIResultCode::ErrorIdentityKeysUpdateRefused,
+            ),
+            (
+                PlatformWalletError::WalletRemovedBeforeKeysStored("w".into()),
+                PlatformWalletFFIResultCode::NotFound,
+            ),
+        ] {
+            let result: PlatformWalletFFIResult = error.into();
+            assert_eq!(result.code, code);
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
+        }
+    }
+
+    /// The classical DashPay pair a new identity no longer registers (105) and an update
+    /// adding a key the identity holds (106) cross with their own codes, pinned as the hosts
+    /// mirror the numbers, each with its stable JSON detail, not sent and not retryable as is.
+    #[test]
+    fn should_carry_the_new_identity_key_refusals_as_json_under_their_codes() {
+        let detail = |result: &PlatformWalletFFIResult| -> serde_json::Value {
+            let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+                .to_string_lossy()
+                .into_owned();
+            serde_json::from_str(&message).expect("JSON detail")
+        };
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorNewIdentityClassicalDashPayKeys as i32,
+            105
+        );
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorIdentityUpdateKeysAlreadyHeld as i32,
+            106
+        );
+
+        let result: PlatformWalletFFIResult =
+            PlatformWalletError::NewIdentityClassicalDashPayKeys {
+                key_ids: vec![4, 5],
+                network_version: 16,
+            }
+            .into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorNewIdentityClassicalDashPayKeys
+        );
+        assert!(!result.retryable);
+        assert_eq!(
+            detail(&result),
+            serde_json::json!({"keyIds": [4, 5], "networkVersion": 16})
+        );
+
+        let identity_id = dpp::prelude::Identifier::from([7; 32]);
+        let result: PlatformWalletFFIResult = PlatformWalletError::IdentityUpdateKeysAlreadyHeld {
+            identity_id,
+            key_ids: vec![3],
+        }
+        .into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorIdentityUpdateKeysAlreadyHeld
+        );
+        assert!(!result.retryable);
+        assert_eq!(
+            detail(&result),
+            serde_json::json!({
+                "identityId": identity_id.to_string(Encoding::Base58),
+                "keyIds": [3],
+            })
+        );
+    }
+
     /// The numeric value of `ErrorAssetLockInsufficientFunds` is ABI, mirrored
     /// by hand in the Swift and Kotlin host enums. Pin it so a future
     /// renumbering of the surrounding block cannot silently re-point a host's
@@ -2219,8 +3852,7 @@ mod tests {
         assert_eq!(
             PlatformWalletFFIResultCode::ErrorAssetLockInsufficientFunds as i32,
             29,
-            "code 29 is reserved for the asset-lock shortfall in the FFI \
-             error-code registry; hosts mirror the number, not the name"
+            "code 29 is the asset-lock shortfall; hosts mirror the number, not the name"
         );
     }
 
@@ -2346,6 +3978,52 @@ mod tests {
                     assert_eq!(copied, expected);
                 }
             }
+        }
+    }
+
+    /// A refusal the SDK settled with a proved receipt (returned as Platform's refusal, not
+    /// unconfirmed) reaches the host with its consensus code and is not code 20, whether a token
+    /// operation, a DPNS registration or a signed write ends with it. It paid its fee, so its
+    /// delivery stays `MaybeSent`.
+    #[test]
+    fn should_stamp_the_consensus_code_of_a_settled_refusal_and_not_report_it_unconfirmed() {
+        use dpp::consensus::state::token::NewTokensDestinationIdentityDoesNotExistError;
+
+        let cause: dpp::consensus::ConsensusError =
+            NewTokensDestinationIdentityDoesNotExistError::new(dpp::prelude::Identifier::from(
+                [7; 32],
+            ))
+            .into();
+        let refusal = || {
+            SdkError::StateTransitionBroadcastError(StateTransitionBroadcastError {
+                code: 40706,
+                message: cause.to_string(),
+                cause: Some(cause.clone()),
+            })
+        };
+        for error in [
+            PlatformWalletError::TokenOperationFailed {
+                operation: "config update",
+                source: refusal(),
+            },
+            PlatformWalletError::Sdk(refusal()),
+        ] {
+            let result = PlatformWalletFFIResult::from(error);
+
+            assert_ne!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed
+            );
+            assert_eq!(result.consensus_code, 40706);
+            assert_eq!(
+                result.consensus_kind,
+                PlatformWalletFFIConsensusErrorKind::State
+            );
+            // Platform charged its fee: settled, but not "not sent".
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::MaybeSent
+            );
         }
     }
 
@@ -2559,6 +4237,21 @@ mod tests {
     /// fall through to `ErrorUnknown` while carrying the typed
     /// Display rendering as the message. Pin this so the catch-all
     /// stays the only `ErrorUnknown` source.
+    #[test]
+    fn should_report_a_withdrawal_amount_out_of_range_by_its_own_code() {
+        let err = PlatformWalletError::WithdrawalAmountOutOfRange {
+            requested: 5,
+            min: 10,
+            max: 20,
+        };
+        let result: PlatformWalletFFIResult = err.into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorWithdrawalAmountOutOfRange
+        );
+        assert_eq!(result.code as i32, 92);
+    }
+
     #[test]
     fn unmapped_variants_fall_through_to_unknown() {
         let err = PlatformWalletError::AddressOperation("explicit fallthrough".to_string());
@@ -2908,7 +4601,10 @@ mod tests {
                 65,
             ),
             (
-                PlatformWalletError::AssetLockNotChainLocked("later".to_string()),
+                PlatformWalletError::AssetLockNotChainLocked {
+                    message: "later".to_string(),
+                    after_broadcast: false,
+                },
                 PlatformWalletFFIResultCode::ErrorAssetLockNotChainLocked,
                 66,
             ),
@@ -2929,6 +4625,76 @@ mod tests {
             assert_eq!(result.code, expected, "{rendered}");
             assert_eq!(result.code as i32, raw, "{rendered}");
         }
+    }
+
+    /// Code 66 keeps one code for both phases; the class tells them apart:
+    /// nothing sent and retryable before the claim went out, possibly sent
+    /// and not retryable once Platform refused it.
+    #[test]
+    fn should_class_a_not_chain_locked_lock_by_when_it_happened() {
+        for (after_broadcast, delivery, retryable) in [
+            (false, PlatformWalletFFIPaymentDelivery::NotSent, true),
+            (true, PlatformWalletFFIPaymentDelivery::MaybeSent, false),
+        ] {
+            let result: PlatformWalletFFIResult = PlatformWalletError::AssetLockNotChainLocked {
+                message: "later".to_string(),
+                after_broadcast,
+            }
+            .into();
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorAssetLockNotChainLocked
+            );
+            assert_eq!(result.payment_delivery, delivery, "{after_broadcast}");
+            assert_eq!(result.retryable, retryable, "{after_broadcast}");
+        }
+    }
+
+    /// A claimed invitation the preflight found keeps its code (24 for an
+    /// unrecorded owner, 64 with its JSON detail for this wallet's) and is
+    /// `NotSent`, not retryable; found after Platform refused the claim it is
+    /// `MaybeSent`.
+    #[test]
+    fn should_class_a_claimed_invitation_by_when_it_was_found() {
+        use dash_sdk::platform::dashpay::InvitationError;
+        use dpp::prelude::Identifier;
+
+        let id = Identifier::new([5; 32]);
+        for (after_broadcast, delivery) in [
+            (false, PlatformWalletFFIPaymentDelivery::NotSent),
+            (true, PlatformWalletFFIPaymentDelivery::MaybeSent),
+        ] {
+            let result: PlatformWalletFFIResult =
+                PlatformWalletError::from(InvitationError::AlreadyClaimed {
+                    identity_id: id,
+                    after_broadcast,
+                })
+                .into();
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorAssetLockAlreadyConsumed
+            );
+            assert_eq!(result.payment_delivery, delivery, "{after_broadcast}");
+            assert!(!result.retryable, "{after_broadcast}");
+        }
+
+        // The wallet's preflight refusal of its own claim, as `claim_refusal`
+        // builds it.
+        let result: PlatformWalletFFIResult = PlatformWalletError::RefusedBeforeDispatch {
+            source: Box::new(PlatformWalletError::InvitationClaimedByThisWallet {
+                identity_id: id,
+            }),
+        }
+        .into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorInvitationClaimedByThisWallet
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!result.retryable);
     }
 
     /// Codes 63/64 carry the identity they name as a STABLE JSON detail,
@@ -3107,6 +4873,24 @@ mod tests {
         assert_eq!(
             result.code,
             PlatformWalletFFIResultCode::ErrorAssetLockConsumptionUnknown
+        );
+    }
+
+    #[test]
+    fn should_pin_the_abandoned_before_send_code_at_93() {
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorAssetLockAbandonedBeforeSend as i32,
+            93
+        );
+        let result: PlatformWalletFFIResult = PlatformWalletError::AssetLockAbandonedBeforeSend {
+            out_point: dashcore::OutPoint::null(),
+            reason: "row not durable".into(),
+            retryable: false,
+        }
+        .into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorAssetLockAbandonedBeforeSend
         );
     }
 
@@ -3423,6 +5207,43 @@ mod tests {
         );
     }
 
+    /// Platform's refusal of a claim whose voucher is too small has its own code, 109 (ABI,
+    /// mirrored by hand in the host enums), with both amounts as JSON and the refusal's
+    /// consensus code beside them.
+    #[test]
+    fn should_carry_both_amounts_of_a_voucher_too_small_to_claim() {
+        let refusal = ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(
+            IdentityInsufficientBalanceError::new(
+                Identifier::from([1u8; 32]),
+                300_000_000,
+                465_676_660,
+            ),
+        ));
+        let consensus_code = refusal.code();
+        let result: PlatformWalletFFIResult = PlatformWalletError::InvitationVoucherTooSmall {
+            amount_duffs: 300_000,
+            required_duffs: 465_677,
+            rejection: broadcast_rejection(refusal),
+        }
+        .into();
+
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorInvitationVoucherTooSmall
+        );
+        assert_eq!(result.code as i32, 109);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&message_of(&result)).expect("JSON detail"),
+            serde_json::json!({"amountDuffs": 300_000, "requiredDuffs": 465_677})
+        );
+        assert_eq!(result.consensus_code, consensus_code);
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::MaybeSent
+        );
+        assert!(!result.retryable);
+    }
+
     /// The wait-stream shape a state rejection arrives in: accepted by
     /// CheckTx, rejected at block execution.
     fn broadcast_rejection(cause: ConsensusError) -> dash_sdk::Error {
@@ -3590,6 +5411,52 @@ mod private_contact_request_error_tests {
     use crate::shielded_send::map_spend_result;
     use dpp::prelude::Identifier;
 
+    /// A token read the network does not serve yet (the token history
+    /// listings before protocol version 14) arrives inside
+    /// `TokenOperationFailed` and keeps the codes the bare SDK error has.
+    #[test]
+    fn should_keep_the_protocol_version_codes_for_a_refused_token_read() {
+        let refused = |pinned: bool, cause: Option<Box<dash_sdk::Error>>| {
+            PlatformWalletFFIResult::from(PlatformWalletError::token_operation_failed(
+                "history read",
+                dash_sdk::Error::ProtocolVersionNotActive {
+                    method: "get_documents",
+                    required: 14,
+                    feature: Some("token history listings, newest first"),
+                    network: 13,
+                    pinned,
+                    cause,
+                },
+            ))
+        };
+        let no_node = || {
+            Some(Box::new(dash_sdk::Error::Generic(
+                "no node answered".to_string(),
+            )))
+        };
+
+        let lasting = refused(false, None);
+        assert_eq!(
+            lasting.code,
+            PlatformWalletFFIResultCode::ErrorProtocolVersionNotActive
+        );
+        assert_eq!(lasting.code as u32, 70);
+
+        // The version could not be confirmed: the network failing, not an
+        // earlier version.
+        let transient = refused(false, no_node());
+        assert_eq!(transient.code, PlatformWalletFFIResultCode::ErrorUnknown);
+
+        for cause in [None, no_node()] {
+            let pinned = refused(true, cause);
+            assert_eq!(
+                pinned.code,
+                PlatformWalletFFIResultCode::ErrorSdkPinnedBelowProtocolVersion
+            );
+            assert_eq!(pinned.code as u32, 75);
+        }
+    }
+
     /// A store the network does not serve yet (DashPay's private contact
     /// requests before protocol version 15) is told apart from a failure, so
     /// a host can stay quiet about it; a refusal that may lift soon, because
@@ -3752,27 +5619,6 @@ mod private_contact_request_error_tests {
         unsafe { platform_wallet_ffi_result_free(&mut result) };
     }
 
-    /// A shielded Clear refused while an operation is in flight reaches the
-    /// host by its own code with its message, so the host can tell "nothing
-    /// changed, retry" apart from a failed store reset.
-    #[test]
-    fn should_report_a_clear_refused_during_a_shielded_operation_by_its_own_code() {
-        let mut result =
-            PlatformWalletFFIResult::from(PlatformWalletError::ShieldedOperationInProgress);
-
-        assert_eq!(
-            result.code,
-            PlatformWalletFFIResultCode::ErrorShieldedOperationInProgress
-        );
-        assert_eq!(result.code as u32, 84);
-        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
-            .to_str()
-            .expect("UTF-8 message")
-            .to_owned();
-        assert!(message.contains("in progress"), "{message}");
-        unsafe { platform_wallet_ffi_result_free(&mut result) };
-    }
-
     /// A shielded tip refused while an earlier payment to its recipient is
     /// unresolved reaches the host by its own code, through the blanket
     /// conversion and the spend contract alike, never as unconfirmed.
@@ -3847,6 +5693,30 @@ mod private_contact_request_error_tests {
         let message = unsafe { std::ffi::CStr::from_ptr(result.message) }.to_string_lossy();
         assert!(!message.contains("try again shortly"), "{message}");
         assert!(message.contains("position 7"), "{message}");
+    }
+
+    /// A shielded identity create proven unable to execute without its
+    /// identity reaches the host by its own code, with its message, and no
+    /// consensus code: the proof is the reads, not a node's verdict.
+    #[test]
+    fn should_report_a_consumed_shielded_identity_create_by_its_own_code() {
+        let consumed = PlatformWalletError::ShieldedIdentityCreateInputsConsumed {
+            identity_id: dpp::prelude::Identifier::from([7u8; 32]),
+            consumed_by_height: 12,
+            reason: "result wait failed".to_string(),
+        };
+        let rendered = consumed.to_string();
+        let result = PlatformWalletFFIResult::from(consumed);
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorShieldedIdentityCreateInputsConsumed
+        );
+        assert_eq!(result.code as u32, 91);
+        assert_eq!(result.consensus_code, 0);
+        let msg = unsafe { std::ffi::CStr::from_ptr(result.message) }
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(msg, rendered, "Display payload must survive verbatim");
     }
 
     /// A public contact request a loaded wallet refuses until its private
@@ -3998,5 +5868,271 @@ mod private_contact_request_error_tests {
             PlatformWalletFFIResultCode::ErrorIdentityNotFound
         );
         assert_eq!(result.code as u32, 7);
+    }
+}
+
+#[cfg(test)]
+mod payment_delivery_tests {
+    use super::*;
+    #[cfg(feature = "shielded")]
+    use crate::shielded_send::map_spend_result;
+    use dpp::address_funds::PlatformAddress;
+    use dpp::prelude::Identifier;
+
+    fn out_point() -> dashcore::OutPoint {
+        dashcore::OutPoint::new(dashcore::Txid::from_byte_array([3; 32]), 1)
+    }
+
+    /// Wallet errors of every class and every shared code.
+    fn errors() -> Vec<PlatformWalletError> {
+        vec![
+            PlatformWalletError::ShieldedBroadcastFailed("refused".into()),
+            PlatformWalletError::ShutdownIncomplete("drain".into()),
+            PlatformWalletError::PersisterStore(
+                platform_wallet::changeset::PersistenceError::backend_with_kind(
+                    PersistenceErrorKind::Transient,
+                    std::io::Error::other("busy"),
+                ),
+            ),
+            PlatformWalletError::ShieldedSpendUnconfirmed {
+                operation: "transfer",
+                reason: "timeout".into(),
+            },
+            PlatformWalletError::ShieldedBroadcastMaybeDelivered("transport".into()),
+            PlatformWalletError::ShieldedNoRecordedAnchor("mid-block".into()),
+            PlatformWalletError::TransactionBroadcast("rejected".into()),
+            PlatformWalletError::TransactionBroadcastUnconfirmed("timeout".into()),
+            PlatformWalletError::StaleReservation,
+            PlatformWalletError::PreparedPaymentAddressTaken("taken".into()),
+            PlatformWalletError::WalletRemovedBeforeSend("w".into()),
+            PlatformWalletError::InputMidBroadcast {
+                outpoint: out_point(),
+            },
+            PlatformWalletError::InputSumOverflow,
+            PlatformWalletError::AssetLockInsufficientFunds {
+                available: 1,
+                required: 2,
+            },
+            PlatformWalletError::AssetLockFundsAwaitingFinality { waiting: 1 },
+            PlatformWalletError::CoreFundsAwaitingFinality { waiting: 1 },
+            PlatformWalletError::AssetLockNotTracked(out_point()),
+            PlatformWalletError::AssetLockAlreadyConsumed(out_point()),
+            PlatformWalletError::FinalityTimeout(out_point()),
+            PlatformWalletError::AssetLockInputContested {
+                out_point: out_point(),
+                input: out_point(),
+                spent_by: dashcore::Txid::from_byte_array([4; 32]),
+                height: None,
+            },
+            PlatformWalletError::AssetLockRecipientMismatch {
+                out_point: out_point(),
+                recorded: [1; 43],
+                requested: [2; 43],
+            },
+            PlatformWalletError::AssetLockTransaction("funded".into()),
+            PlatformWalletError::AddressNonceMismatch {
+                address: PlatformAddress::P2pkh([7; 20]),
+                provided_nonce: 1,
+                expected_nonce: 2,
+            },
+            PlatformWalletError::PlatformShieldCapacityExceeded {
+                available: 1,
+                required: 2,
+            },
+            PlatformWalletError::MasternodeWithdrawalUnconfirmed {
+                identity_id: Identifier::from([1; 32]),
+                amount_credits: 5,
+                reason: "timeout".into(),
+            },
+            PlatformWalletError::InvalidParameter("bad".into()),
+            PlatformWalletError::IdentityNotFound(Identifier::from([2; 32])),
+            PlatformWalletError::TransactionBuild("fee".into()),
+            PlatformWalletError::ShieldedBuildError("after".into()),
+            PlatformWalletError::WalletNotFound("w".into()),
+            PlatformWalletError::Sdk(dash_sdk::Error::Generic("transport".into())),
+            PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(
+                dash_sdk::Error::Generic("no proof".into()),
+            ))),
+            PlatformWalletError::Sdk(dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(
+                format!(
+                    "{}no key",
+                    platform_wallet::error::SIGNER_KEY_UNAVAILABLE_PREFIX
+                ),
+            ))),
+            PlatformWalletError::RefusedBeforeDispatch {
+                source: Box::new(PlatformWalletError::InsufficientIdentityCredits {
+                    identity_id: Identifier::from([3; 32]),
+                    required: 2,
+                    available: 1,
+                }),
+            },
+            PlatformWalletError::RefusedBeforeDispatch {
+                source: Box::new(PlatformWalletError::PublicContactRequestUnconfirmed(
+                    Identifier::from([4; 32]),
+                )),
+            },
+        ]
+    }
+
+    /// A refusal the wallet proved came before the dispatch keeps its
+    /// source's code, through the blanket conversion and the spend mapping,
+    /// and is `NotSent` with its source's retry decision.
+    #[test]
+    fn should_keep_the_source_code_of_a_refusal_before_dispatch() {
+        let sources = || {
+            [
+                (
+                    PlatformWalletError::DocumentPriceChanged {
+                        document_id: Identifier::from([5; 32]),
+                        expected: 1,
+                        actual: 2,
+                    },
+                    PlatformWalletFFIResultCode::ErrorDocumentPriceChanged,
+                ),
+                (
+                    PlatformWalletError::InsufficientIdentityCredits {
+                        identity_id: Identifier::from([3; 32]),
+                        required: 2,
+                        available: 1,
+                    },
+                    PlatformWalletFFIResultCode::ErrorInsufficientIdentityCredits,
+                ),
+                (
+                    PlatformWalletError::PublicContactRequestUnconfirmed(Identifier::from([4; 32])),
+                    PlatformWalletFFIResultCode::ErrorPublicContactRequestUnconfirmed,
+                ),
+            ]
+        };
+        let refused = |index: usize| {
+            let (source, code) = sources().into_iter().nth(index).expect("a source at index");
+            let rendered = format!("{source:?}");
+            (
+                PlatformWalletError::RefusedBeforeDispatch {
+                    source: Box::new(source),
+                },
+                code,
+                rendered,
+            )
+        };
+        for index in 0..sources().len() {
+            let (error, code, rendered) = refused(index);
+            let mut result: PlatformWalletFFIResult = error.into();
+            assert_eq!(result.code, code, "{rendered}");
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent,
+                "{rendered}"
+            );
+            assert!(!result.retryable, "{rendered}");
+            unsafe { platform_wallet_ffi_result_free(&mut result) };
+            // The spend mapping keeps the codes it maps typed (the marketplace
+            // codes are not among them, unwrapped or not).
+            #[cfg(feature = "shielded")]
+            if code != PlatformWalletFFIResultCode::ErrorDocumentPriceChanged {
+                let mut spent =
+                    map_spend_result(Err(refused(index).0), "shielded shield from identity");
+                assert_eq!(spent.code, code, "{rendered}");
+                assert_eq!(
+                    spent.payment_delivery,
+                    PlatformWalletFFIPaymentDelivery::NotSent,
+                    "{rendered}"
+                );
+                unsafe { platform_wallet_ffi_result_free(&mut spent) };
+            }
+        }
+    }
+
+    /// The `held_asset_lock` a result must carry for `error`: its outpoint
+    /// under `LockHeld`, all zero otherwise.
+    fn expected_held_asset_lock(error: &PlatformWalletError) -> ([u8; 32], u32) {
+        match error.held_asset_lock() {
+            Some(out_point) => (out_point.txid.to_byte_array(), out_point.vout),
+            None => ([0; 32], 0),
+        }
+    }
+
+    #[test]
+    fn should_carry_the_wallet_errors_own_class() {
+        for error in errors() {
+            let expected: PlatformWalletFFIPaymentDelivery = error.payment_delivery().into();
+            let retryable = error.is_retryable();
+            let held = expected_held_asset_lock(&error);
+            let rendered = format!("{error:?}");
+            let result = PlatformWalletFFIResult::from(error);
+            assert_eq!(result.payment_delivery, expected, "{rendered}");
+            assert_eq!(result.retryable, retryable, "{rendered}");
+            assert_eq!(
+                (result.held_asset_lock.txid, result.held_asset_lock.vout),
+                held,
+                "{rendered}"
+            );
+        }
+    }
+
+    #[cfg(feature = "shielded")]
+    #[test]
+    fn should_keep_the_class_through_the_spend_mapping() {
+        for error in errors() {
+            let expected: PlatformWalletFFIPaymentDelivery = error.payment_delivery().into();
+            let retryable = error.is_retryable();
+            let held = expected_held_asset_lock(&error);
+            let rendered = format!("{error:?}");
+            let result = map_spend_result(Err(error), "shielded transfer");
+            assert_eq!(result.payment_delivery, expected, "{rendered}");
+            assert_eq!(result.retryable, retryable, "{rendered}");
+            assert_eq!(
+                (result.held_asset_lock.txid, result.held_asset_lock.vout),
+                held,
+                "{rendered}"
+            );
+        }
+        // A pre-dispatch failure folded into the shared code stays "not sent".
+        let folded = map_spend_result(
+            Err(PlatformWalletError::TransactionBuild("fee".into())),
+            "shielded transfer",
+        );
+        assert_eq!(
+            folded.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
+        assert_eq!(
+            folded.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert_eq!(
+            map_spend_result(Ok(()), "shielded transfer").payment_delivery,
+            PlatformWalletFFIPaymentDelivery::None
+        );
+    }
+
+    /// A result no wallet error is behind carries no class of its own: the
+    /// FFI never guesses one from the code, whichever code it is.
+    #[test]
+    fn should_leave_a_result_built_from_a_code_unclassified() {
+        assert_eq!(
+            PlatformWalletFFIResult::ok().payment_delivery,
+            PlatformWalletFFIPaymentDelivery::None
+        );
+        for code in [
+            PlatformWalletFFIResultCode::ErrorShieldedSpendUnconfirmed,
+            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+            PlatformWalletFFIResultCode::ErrorShieldedBroadcastFailed,
+            PlatformWalletFFIResultCode::ErrorWalletOperation,
+            PlatformWalletFFIResultCode::ErrorUnknown,
+            PlatformWalletFFIResultCode::ErrorNullPointer,
+        ] {
+            let result = PlatformWalletFFIResult::err(code, "x");
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::Unknown,
+                "{code:?}"
+            );
+            assert!(!result.retryable, "{code:?}");
+            assert_eq!(
+                (result.held_asset_lock.txid, result.held_asset_lock.vout),
+                ([0; 32], 0),
+                "{code:?}"
+            );
+        }
     }
 }

@@ -500,6 +500,8 @@ where
                 block_address_balance_changes: std::collections::BTreeMap::new(),
                 block_platform_state,
                 proposer_results: None,
+                // Legacy proposals produce no parameter record.
+                consensus_params_record: None,
             }
             .into();
 

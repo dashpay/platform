@@ -1,3 +1,5 @@
+const rewireStream = require('../../../../lib/utils/rewireStream');
+
 const { PlatformClient } = require('./platform_pb_service');
 
 // Inline promisify shim — avoids requiring Node's `util` module so this file
@@ -326,6 +328,22 @@ class PlatformPromiseClient {
   }
 
   /**
+   * The public keys platform addresses have stored (protocol version 16)
+   *
+   * @param {!GetAddressesPublicKeysRequest} getAddressesPublicKeysRequest
+   * @param {?Object<string, string>} metadata
+   * @return {Promise<!GetAddressesPublicKeysResponse>}
+   */
+  getAddressesPublicKeys(getAddressesPublicKeysRequest, metadata = {}) {
+    return promisify(
+      this.client.getAddressesPublicKeys.bind(this.client),
+    )(
+      getAddressesPublicKeysRequest,
+      metadata,
+    );
+  }
+
+  /**
    * @param {!GetPrivateDocumentEntriesRequest} getPrivateDocumentEntriesRequest
    * @param {?Object<string, string>} metadata
    * @return {Promise<!GetPrivateDocumentEntriesResponse>}
@@ -383,6 +401,25 @@ class PlatformPromiseClient {
       getRecentStateTransitionStatusRequest,
       metadata,
     );
+  }
+
+  /**
+   * Committed state transitions matching the request's filters, block by block, with
+   * checkpoints to resume from. The node asserts what it sends and does not prove it.
+   *
+   * @param {!SubscribeToEventsRequest} subscribeToEventsRequest
+   * @param {?Object<string, string>} metadata
+   * @return {!grpc.web.ClientReadableStream<!SubscribeToEventsResponse>|undefined}
+   */
+  subscribeToEvents(subscribeToEventsRequest, metadata = {}) {
+    const stream = this.client.subscribeToEvents(
+      subscribeToEventsRequest,
+      metadata,
+    );
+
+    rewireStream(stream);
+
+    return stream;
   }
 
   /**

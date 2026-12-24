@@ -59,6 +59,9 @@ use url::Url;
 
 #[cfg(all(test, feature = "validation"))]
 mod tests;
+// The same check of the platform values a document's properties are, which protocol version
+// 16 runs: it reads this module's helpers and changes none
+mod value;
 
 /// The array length up to which `uniqueItems` compares elements pairwise with the JSON
 /// Schema validator's numeric equality; it compares a longer array's elements by their
@@ -978,7 +981,9 @@ fn pointer(segments: &[Segment]) -> String {
 }
 
 /// Whether `instance` is of one of `types`: a number is an integer when it reads as one or
-/// as a float with no fractional part.
+/// as a float with no fractional part. It is of a named integer type when it is an integer,
+/// written as one, inside the type's range: a float is not, whatever its fraction, since a
+/// value is stored as the integer it is given as.
 fn types_admit(types: &JsonTypes, instance: &JsonValue) -> bool {
     let admits = |json_type: &JsonType| match (json_type, instance) {
         (JsonType::Null, JsonValue::Null)
@@ -989,6 +994,18 @@ fn types_admit(types: &JsonTypes, instance: &JsonValue) -> bool {
         | (JsonType::Number, JsonValue::Number(_)) => true,
         (JsonType::Integer, JsonValue::Number(number)) => {
             number.is_u64() || number.is_i64() || value_as_f64(number).fract() == 0.
+        }
+        // Only a type that names an integer type has a range. No validation schema built
+        // through protocol version 15 holds one: its builder refuses the name. For the seven
+        // types of those versions this arm gives `false`, as the arm below gave before it
+        (json_type, JsonValue::Number(number)) => {
+            json_type.integer_range().is_some_and(|(least, most)| {
+                let integer = number
+                    .as_u64()
+                    .map(i128::from)
+                    .or_else(|| number.as_i64().map(i128::from));
+                integer.is_some_and(|integer| (least..=most).contains(&integer))
+            })
         }
         _ => false,
     };
@@ -1001,14 +1018,14 @@ fn types_admit(types: &JsonTypes, instance: &JsonValue) -> bool {
 /// A JSON number, read as the JSON Schema validator reads one: unsigned when it can, else
 /// signed, else a float.
 #[derive(Clone, Copy)]
-enum Num {
+pub(crate) enum Num {
     U(u64),
     I(i64),
     F(f64),
 }
 
 impl Num {
-    fn of_json(number: &JsonNumber) -> Self {
+    pub(crate) fn of_json(number: &JsonNumber) -> Self {
         if let Some(number) = number.as_u64() {
             Num::U(number)
         } else if let Some(number) = number.as_i64() {
@@ -1058,7 +1075,7 @@ fn value_as_f64(number: &JsonNumber) -> f64 {
 
 macro_rules! num_relation {
     ($name:ident, $method:ident) => {
-        fn $name(left: Num, right: Num) -> bool {
+        pub(crate) fn $name(left: Num, right: Num) -> bool {
             match (left, right) {
                 (Num::U(left), Num::U(right)) => NumCmp::$method(left, right),
                 (Num::U(left), Num::I(right)) => NumCmp::$method(left, right),
@@ -1082,7 +1099,7 @@ num_relation!(num_gt, num_gt);
 /// f64: under an integral divisor, an item with no fractional part and no remainder; under
 /// a fractional one, an item whose quotient's remainder modulo 1 is below `f64::EPSILON`,
 /// or, when that quotient overflows, whose quotient `fraction` reads as a whole number.
-fn is_multiple_of(item: f64, divisor: f64) -> bool {
+pub(crate) fn is_multiple_of(item: f64, divisor: f64) -> bool {
     if divisor.fract() == 0. {
         return item.fract() == 0. && (item % divisor) == 0.;
     }
@@ -1262,7 +1279,7 @@ fn hash_json<H: Hasher>(value: &JsonValue, state: &mut H) {
 }
 
 /// Whether `value` follows `format` as the JSON Schema validator reads it.
-fn format_admits(format: ValidatorFormat, value: &str) -> bool {
+pub(crate) fn format_admits(format: ValidatorFormat, value: &str) -> bool {
     match format {
         ValidatorFormat::Date => {
             time::Date::parse(

@@ -17,6 +17,7 @@ import getBaseConfigFactory from '../../../configs/defaults/getBaseConfigFactory
 import obtainLetsEncryptCertificateTaskFactory from '../../../src/listr/tasks/ssl/letsencrypt/obtainLetsEncryptCertificateTaskFactory.js';
 import obtainZeroSSLCertificateTaskFactory from '../../../src/listr/tasks/ssl/zerossl/obtainZeroSSLCertificateTaskFactory.js';
 import getEnquirerMock from '../../../src/test/mock/getEnquirerMock.js';
+import { NODE_STATE } from '../../../src/ssl/readNodeState.js';
 
 describe('renewCertificate', () => {
   let homeDir;
@@ -93,7 +94,7 @@ describe('renewCertificate', () => {
         installed: null,
         expiresInDays: -111,
       },
-      isNodeRunning: true,
+      nodeState: NODE_STATE.RUNNING,
       pull: { ok: true, failed: 0, total: 7 },
       renewal: guidance,
     });
@@ -340,28 +341,81 @@ describe('renewCertificate', () => {
     }).then(() => null, (e) => e);
 
     expect(refusal).to.be.an('error').with.property('message').that.matches(/updated by a newer dashmate/);
-    // Recorded with its cause, so doctor can name it, and with a remedy that
-    // prescribes nothing: a safe repair for an outdated helper does not exist
-    // yet, and anything that restarts the node reloads the gateway from
-    // unchecked files on disk.
+    // Recorded with its cause, so doctor can name it. The remedy replaces the
+    // helper rather than restarting anything here: a restart reloads the
+    // gateway from the files on disk, and that advice belongs to the checks
+    // that can gate it.
     const { code } = classifyRenewalFailure(refusal, { provider: 'zerossl' });
 
     expect(code).to.equal(RENEWAL_FAILURE_CODES.HELPER_OUTDATED);
-    expect(describeRenewalFailure(code).remedy).to.equal(REMEDY_CLASS.SUPPORT);
+    expect(describeRenewalFailure(code).remedy).to.equal(REMEDY_CLASS.REPLACE_HELPER);
+    // The helper logs this message on every refused renewal, where nothing has
+    // checked the files a restart would load.
+    expect(refusal.message).to.not.contain('dashmate restart');
 
     expect(obtainCertificateTask).to.not.have.been.called();
     expect(writeConfigTemplates).to.not.have.been.called();
     expect(fs.readFileSync(homeDir.joinPath('config.json'), 'utf8')).to.equal(migrated);
     expect(fs.existsSync(homeDir.joinPath('.config.json.lock'))).to.be.false();
 
-    // Nothing was asked of the authority, and the guidance says exactly that.
+    // Nothing was asked of the authority, so for the expired certificate the
+    // guidance is rendered for, a new one may be requested straight away.
     const { guidance, text } = guidanceAfter(refusal);
 
     expect(guidance.issuanceStatus).to.equal(ISSUANCE_STATUS.NONE);
-    expect(guidance.safeAction).to.equal(SAFE_ACTION.DO_NOT_OBTAIN);
-    expect(text).to.contain('so none was requested');
+    expect(guidance.safeAction).to.equal(SAFE_ACTION.OBTAIN);
     expect(text).to.not.contain('may already have been issued');
-    expect(text).to.not.contain('ssl obtain');
+    expect(text).to.contain('ssl obtain');
+    expect(text).to.not.contain('dashmate restart');
+  });
+
+  // Reading the configuration can migrate it, render service files and save,
+  // all before the provider task is even built. A lease that goes stale while
+  // that renders lets a newer dashmate save in between, and the helper's save
+  // is then refused - by the same check a later save would hit, but at a point
+  // where nothing has been asked of the certificate authority. Recording it as
+  // a refusal that may have spent an issuance would withhold a certificate the
+  // node can safely ask for, through every later failure, until one arrives.
+  it('should say nothing was requested when the save while reading the configuration is refused', async function it() {
+    const olderHelperRepository = new ConfigFileJsonRepository(
+      (raw) => ({ ...raw, configFormatVersion: '4.1.1' }),
+      homeDir,
+      () => null,
+      '4.1.1',
+    );
+
+    let savedByNewer;
+    const obtainCertificateTask = this.sinon.stub();
+    const writeConfigTemplates = this.sinon.stub().callsFake(() => {
+      // A newer dashmate saves while this lease is stale.
+      const data = JSON.parse(fs.readFileSync(homeDir.joinPath('config.json'), 'utf8'));
+      data.configFormatVersion = '4.2.0';
+      savedByNewer = JSON.stringify(data);
+      fs.writeFileSync(homeDir.joinPath('config.json'), savedByNewer);
+    });
+
+    const refusal = await renewCertificate({
+      configName,
+      provider: 'zerossl',
+      expirationDays: 30,
+      obtainCertificateTask,
+      configFileRepository: olderHelperRepository,
+      writeConfigTemplates,
+    }).then(() => null, (e) => e);
+
+    expect(refusal).to.be.an('error').with.property('message').that.matches(/updated by a newer dashmate/);
+    expect(writeConfigTemplates).to.have.been.calledOnce();
+    expect(obtainCertificateTask).to.not.have.been.called();
+    expect(fs.readFileSync(homeDir.joinPath('config.json'), 'utf8')).to.equal(savedByNewer);
+    expect(fs.existsSync(homeDir.joinPath('.config.json.lock'))).to.be.false();
+
+    expect(classifyRenewalFailure(refusal, { provider: 'zerossl' }).code)
+      .to.equal(RENEWAL_FAILURE_CODES.HELPER_OUTDATED);
+
+    const { guidance, text } = guidanceAfter(refusal);
+
+    expect(guidance.issuanceStatus).to.equal(ISSUANCE_STATUS.NONE);
+    expect(text).to.not.contain('may already have been issued');
   });
 
   // The lease can be lost while a certificate is being issued, and a newer

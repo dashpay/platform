@@ -5,6 +5,9 @@
 // generated types. Later these re-exports could be swapped with actual dash-platform-sdk's requests
 // and while it will change the substance, the API structure will remain the same.
 
+#[cfg(feature = "core_key_wallet")]
+pub mod address_keys;
+pub mod address_public_keys;
 pub mod address_sync;
 pub mod block_info_from_metadata;
 pub mod blocks;
@@ -27,18 +30,24 @@ mod fetch_many;
 mod fetch_unproved;
 pub mod group_actions;
 pub mod identities_contract_keys_query;
+pub mod identity_keys;
 pub mod identity_keys_remaining_budgets;
 pub mod identity_withdrawals;
+#[cfg(feature = "key-exchange-contract")]
+pub mod key_exchange;
 pub mod moderation_charters;
 pub mod private_document_entries;
 #[cfg(test)]
 mod private_document_envelope_tests;
+pub mod private_document_exchange;
 pub mod private_document_scan;
 pub mod private_document_seal;
+pub mod proved_identity;
 pub mod query;
 pub mod query_settings;
 #[cfg(feature = "shielded")]
 pub mod shielded;
+pub mod subscriptions;
 mod system_data_contract;
 pub mod tokens;
 pub mod transition;

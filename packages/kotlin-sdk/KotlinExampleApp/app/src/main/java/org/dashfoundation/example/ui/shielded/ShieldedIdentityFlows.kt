@@ -6,7 +6,7 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.wallet.ShieldedIdentityDebitRecoveryRecord
 import org.dashfoundation.dashsdk.wallet.ShieldedIdentityDebitRecoveryStatus
 import org.dashfoundation.example.ui.wallet.formatCreditsExact
-import org.dashfoundation.example.ui.wallet.shieldedOperationMayHaveGoneThrough
+import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 import org.dashfoundation.example.util.toHex
 
 // The two transitions between an identity's credit balance and the wallet's
@@ -110,7 +110,7 @@ internal object IdentityShieldMessages {
     fun outcome(error: Throwable?): ShieldedPaymentOutcome = when {
         error == null -> ShieldedPaymentOutcome.Submitted
         error is CancellationException -> throw error
-        shieldedOperationMayHaveGoneThrough(error) -> ShieldedPaymentOutcome.MayHaveGoneThrough
+        paymentMayHaveGoneThrough(error) -> ShieldedPaymentOutcome.MayHaveGoneThrough
         else -> ShieldedPaymentOutcome.Failed(
             refusal(error) ?: error.message ?: "Failed to shield from the identity.",
         )
@@ -273,7 +273,7 @@ internal object ShieldedTopUpMessages {
     fun outcome(error: Throwable?): ShieldedPaymentOutcome = when {
         error == null -> ShieldedPaymentOutcome.Submitted
         error is CancellationException -> throw error
-        shieldedOperationMayHaveGoneThrough(error) -> ShieldedPaymentOutcome.MayHaveGoneThrough
+        paymentMayHaveGoneThrough(error) -> ShieldedPaymentOutcome.MayHaveGoneThrough
         else -> ShieldedPaymentOutcome.Failed(refusal(error) ?: error.message ?: "Top up failed")
     }
 }

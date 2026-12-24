@@ -31,7 +31,7 @@ final class IdentityTopUpRecipientTests: XCTestCase {
         // Through the Swift seam: a `strdup` message would hand a libc
         // allocation to Rust's `CString` deallocator.
         let error = PlatformWalletError(code: .errorAssetLockRecipientUnknown, message: "no recorded recipient")
-        guard case .assetLockRecipientUnknown(let detail) = error else {
+        guard case .assetLockRecipientUnknown(let detail, _) = error else {
             return XCTFail("expected assetLockRecipientUnknown, got \(error)")
         }
         XCTAssertEqual(detail, "no recorded recipient")
@@ -48,11 +48,28 @@ final class IdentityTopUpRecipientTests: XCTestCase {
         // Through the Swift seam: a `strdup` message would hand a libc
         // allocation to Rust's `CString` deallocator.
         let error = PlatformWalletError(code: .errorAssetLockConsumptionUnknown, message: "may already be used")
-        guard case .assetLockConsumptionUnknown(let detail) = error else {
+        guard case .assetLockConsumptionUnknown(let detail, _) = error else {
             return XCTFail("expected assetLockConsumptionUnknown, got \(error)")
         }
         XCTAssertEqual(detail, "may already be used")
         XCTAssertEqual(error.localizedDescription, "may already be used")
+    }
+
+    // MARK: - Code 93
+
+    /// A lock built but removed before anything was sent keeps its own code: the typed case, not `unknown`, so a
+    /// caller can tell that a new call is safe.
+    func testShouldMapCode93ToAssetLockAbandonedBeforeSend() {
+        XCTAssertEqual(PlatformWalletResultCode.errorAssetLockAbandonedBeforeSend.rawValue, 93)
+        XCTAssertEqual(
+            PlatformWalletResultCode(ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_ABANDONED_BEFORE_SEND),
+            .errorAssetLockAbandonedBeforeSend)
+        let error = PlatformWalletError(code: .errorAssetLockAbandonedBeforeSend, message: "row not stored")
+        guard case .assetLockAbandonedBeforeSend(let detail, _) = error else {
+            return XCTFail("expected assetLockAbandonedBeforeSend, got \(error)")
+        }
+        XCTAssertEqual(detail, "row not stored")
+        XCTAssertEqual(error.localizedDescription, "row not stored")
     }
 
     // MARK: - Built outpoint
@@ -104,6 +121,34 @@ final class IdentityTopUpRecipientTests: XCTestCase {
                 Result<UInt64, Error>.success(7), built: nil, to: { reported.append($0) }),
             7)
         XCTAssertEqual(reported.all, [built], "nothing reported when nothing was built")
+    }
+
+    /// The build-time callback and the post-return fallback share one
+    /// reporter: an outpoint the native call already reported at build time
+    /// is not reported again when the call returns, whatever its outcome, and
+    /// a call whose build-time report never ran still reports it once.
+    func testShouldReportTheOutPointOnceAcrossTheBuildCallbackAndTheReturn() throws {
+        let raw = txid + Data([4, 0, 0, 0])
+        let built = try XCTUnwrap(AssetLockBuiltOutPoint(rawBytes: raw))
+        for buildTimeReport in [true, false] {
+            let reported = Reported()
+            let report = AssetLockBuiltOnce { reported.append($0) }
+            withAssetLockBuiltCallback(report.deliver) { onBuilt, context in
+                XCTAssertNotNil(onBuilt)
+                if buildTimeReport {
+                    raw.withUnsafeBytes { bytes in
+                        onBuilt?(context, bytes.bindMemory(to: UInt8.self).baseAddress)
+                    }
+                    XCTAssertEqual(reported.all, [built], "reported at build time")
+                }
+            }
+            XCTAssertThrowsError(
+                try ManagedPlatformWallet.deliverTopUpOutcome(
+                    Result<UInt64, Error>.failure(PlatformWalletError.walletOperation("submit failed")),
+                    built: built,
+                    to: report.deliver))
+            XCTAssertEqual(reported.all, [built], "build-time report: \(buildTimeReport)")
+        }
     }
 
     // MARK: - Wrappers

@@ -793,6 +793,7 @@ mod reference_expression_tests {
             data_contract: contract_fetch_info.expect("the contract is in state"),
             token_cost: None,
             shielded_token_payment: None,
+            external_token_payment: None,
             gas_fees_paid_by: GasFeesPaidBy::default(),
             contract_gas_fees_paid_by: GasFeesPaidBy::default(),
             declared_action_fee: None,
@@ -818,6 +819,7 @@ mod reference_expression_tests {
         let result = base
             .validate_document_references(
                 &data,
+                founder,
                 founder,
                 // The resignation type records no creator ids
                 None,
@@ -966,6 +968,7 @@ mod reference_expression_tests {
             data_contract: contract_fetch_info.expect("the contract is in state"),
             token_cost: None,
             shielded_token_payment: None,
+            external_token_payment: None,
             gas_fees_paid_by: GasFeesPaidBy::default(),
             contract_gas_fees_paid_by: GasFeesPaidBy::default(),
             declared_action_fee: None,
@@ -990,6 +993,7 @@ mod reference_expression_tests {
         let result = base
             .validate_document_references(
                 &data,
+                Identifier::from([0x5D; 32]),
                 Identifier::from([0x5D; 32]),
                 None,
                 &DocumentSystemValues::default(),

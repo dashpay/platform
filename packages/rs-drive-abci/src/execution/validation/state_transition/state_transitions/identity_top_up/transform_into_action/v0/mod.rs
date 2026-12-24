@@ -23,7 +23,7 @@ use drive::state_transition_action::StateTransitionAction;
 use crate::error::execution::ExecutionError;
 use drive::grovedb::TransactionArg;
 
-use crate::execution::types::execution_operation::{SHA256_BLOCK_SIZE, ValidationOperation};
+use crate::execution::types::execution_operation::{sha256_block_count, ValidationOperation};
 use crate::execution::types::execution_operation::signature_verification_operation::SignatureVerificationOperation;
 use crate::execution::types::state_transition_execution_context::{StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0};
 use crate::execution::validation::state_transition::common::asset_lock::proof::validate::AssetLockProofValidation;
@@ -159,7 +159,9 @@ impl IdentityTopUpStateTransitionStateValidationV0 for IdentityTopUpTransition {
                     ))
                 })?;
 
-            let block_count = signable_bytes_len as u16 / SHA256_BLOCK_SIZE;
+            // Version 0 of the count, which every shipped protocol version selects, is the
+            // `as u16` narrowing this line did itself; version 1 counts lengths past 65,535.
+            let block_count = sha256_block_count(signable_bytes_len, platform_version)?;
 
             execution_context.add_operation(ValidationOperation::DoubleSha256(block_count));
             execution_context.add_operation(ValidationOperation::SignatureVerification(

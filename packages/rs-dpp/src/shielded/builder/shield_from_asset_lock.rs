@@ -1,3 +1,5 @@
+use super::pricing::verify_lock;
+use crate::state_transition::split_form::StateTransitionForm;
 #[cfg(feature = "core_key_wallet")]
 use dashcore::OutPoint;
 
@@ -5,18 +7,26 @@ use crate::address_funds::{OrchardAddress, PlatformAddress};
 #[cfg(feature = "core_key_wallet")]
 use crate::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use crate::prelude::AssetLockProof;
+use crate::shielded::archive_fee::unsigned_shield_from_asset_lock;
 use crate::shielded::shield_from_asset_lock_extra_sighash_data;
 use crate::state_transition::shield_from_asset_lock_transition::methods::ShieldFromAssetLockTransitionMethodsV0;
 use crate::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
+use crate::state_transition::split_form::{
+    require_split_form, split_signed_part, RawStateTransition,
+};
 use crate::state_transition::StateTransition;
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 
+use super::split_form::{
+    check_pool_amount, check_value_balance, prove_and_sign_bundles, single_bundle, UnprovenBundle,
+};
 use super::{
-    build_output_only_bundle, serialize_authorized_bundle, OrchardProver, SerializedBundle,
+    build_output_only_bundle, output_only_bundle_builder, serialize_authorized_bundle,
+    OrchardProver, SerializedBundle,
 };
 #[cfg(feature = "core_key_wallet")]
-use super::{output_only_bundle_builder, prove_bundle_with, SignBundleFn};
+use super::{prove_bundle_with, SignBundleFn};
 
 /// A `ShieldFromAssetLock` Orchard bundle, proved for a locked outpoint but not yet wrapped into
 /// a transition. Proved by [`Self::prove`]; wrapped any number of times by
@@ -127,7 +137,7 @@ impl ProvedShieldFromAssetLockBundle {
         let sb = serialize_authorized_bundle(&(self.sign)(&[])?);
         let value_balance = pool_inflow(&sb)?;
 
-        ShieldFromAssetLockTransition::try_from_asset_lock_with_bundle_and_signer(
+        let transition = ShieldFromAssetLockTransition::try_from_asset_lock_with_bundle_and_signer(
             asset_lock_proof,
             asset_lock_proof_path,
             asset_lock_signer,
@@ -139,7 +149,9 @@ impl ProvedShieldFromAssetLockBundle {
             surplus_output,
             platform_version,
         )
-        .await
+        .await?;
+        verify_lock(&transition, StateTransitionForm::Legacy, platform_version)?;
+        Ok(transition)
     }
 }
 
@@ -192,7 +204,7 @@ pub fn build_shield_from_asset_lock_transition<P: OrchardProver>(
         platform_version,
     )?;
 
-    ShieldFromAssetLockTransition::try_from_asset_lock_with_bundle(
+    let transition = ShieldFromAssetLockTransition::try_from_asset_lock_with_bundle(
         asset_lock_proof,
         asset_lock_private_key,
         sb.actions,
@@ -202,7 +214,9 @@ pub fn build_shield_from_asset_lock_transition<P: OrchardProver>(
         sb.binding_signature,
         surplus_output,
         platform_version,
-    )
+    )?;
+    verify_lock(&transition, StateTransitionForm::Legacy, platform_version)?;
+    Ok(transition)
 }
 
 /// Builds a ShieldFromAssetLock state transition where the
@@ -273,6 +287,56 @@ where
         platform_version,
     )
     .await
+}
+
+/// Builds the split form of a `ShieldFromAssetLock`: the transaction and its witness. The
+/// parameters and the outputs-only bundle are those of
+/// [`build_shield_from_asset_lock_transition`], and `asset_lock_private_key` is the key of the
+/// asset lock's credit output. The signed part declares the hash of the proof, so the bundle is
+/// proved first; it then signs the split sighash of its slot, which binds the asset lock proof
+/// and the surplus output, and the asset lock key signs its slot message. The split form must be
+/// available at `platform_version`; that is checked before proving.
+#[allow(clippy::too_many_arguments)]
+pub fn build_split_shield_from_asset_lock_transition<P: OrchardProver>(
+    recipient: &OrchardAddress,
+    shield_amount: u64,
+    asset_lock_proof: AssetLockProof,
+    asset_lock_private_key: &[u8; 32],
+    prover: &P,
+    memo: [u8; 36],
+    sender_ovk: Option<grovedb_commitment_tree::OutgoingViewingKey>,
+    surplus_output: Option<PlatformAddress>,
+    dummy_outputs: usize,
+    platform_version: &PlatformVersion,
+) -> Result<RawStateTransition, ProtocolError> {
+    require_split_form(platform_version)?;
+    check_pool_amount("shield amount", shield_amount)?;
+    let builder =
+        output_only_bundle_builder(recipient, shield_amount, memo, sender_ovk, dummy_outputs)?;
+    let bundle = UnprovenBundle::build(builder, &[])?;
+    check_value_balance("shield from asset lock", &bundle, -(shield_amount as i64))?;
+    let (mut transition, _) = prove_and_sign_bundles(
+        vec![bundle],
+        prover,
+        |bundles| {
+            let bundle = single_bundle(bundles)?;
+            unsigned_shield_from_asset_lock(
+                asset_lock_proof.clone(),
+                shield_amount,
+                bundle.actions,
+                bundle.anchor,
+                bundle.proof,
+                bundle.binding_signature,
+                surplus_output,
+                platform_version,
+            )
+        },
+        |transition| split_signed_part(transition, platform_version),
+        platform_version,
+    )?;
+    transition.sign_asset_lock_split(asset_lock_private_key, platform_version)?;
+    verify_lock(&transition, StateTransitionForm::Split, platform_version)?;
+    RawStateTransition::split(&transition, None, platform_version)
 }
 
 /// Proves and signs the outputs-only bundle of a `ShieldFromAssetLock` funded by

@@ -6,7 +6,7 @@ import SwiftDashSDK
 /// Mirrors [`IdentityRegistrationController`] for the
 /// `AddressFundingFromAssetLockTransition` flow. One controller is
 /// created per `(walletId, platformAccountIndex, recipientHash)`
-/// slot, or per `(walletId, outpoint)` for an external resume, when the user submits `FundFromAssetLockPlatformAddressView`. The
+/// slot when the user submits `FundFromAssetLockPlatformAddressView`. The
 /// controller owns the in-flight `Task`, exposes its current `phase`
 /// via `@Published`, and survives view dismissal via
 /// `AddressFundFromAssetLockCoordinator` on `PlatformWalletManager`.
@@ -35,18 +35,17 @@ final class AddressFundFromAssetLockController: ObservableObject {
         /// Stage within this phase is read from the matching
         /// `PersistentAssetLock.statusRaw` row.
         case inFlight
-        /// Step 4: the funding is done. `newBalance` is the picked
-        /// address's proof-attested credit balance the caller should
-        /// surface in the terminal banner, or `nil` when the result
-        /// establishes none: an external payment credits its recorded
-        /// payees, not that address, and an owned funding's result can
-        /// carry no update when sync already applied the balance.
+        /// Step 4: the address has been credited. `newBalance` is
+        /// the proof-attested credit balance the caller should
+        /// surface in the terminal banner.
         case completed(newBalance: UInt64?)
-        /// Failure terminal state. Message is shown inline in
-        /// `AddressFundFromAssetLockProgressView`'s step 4; the row stays in
-        /// the coordinator's map until the user dismisses it
-        /// manually.
-        case failed(String)
+        /// Failure terminal state, presented by `PaymentFailure` from
+        /// Rust's payment class. Its message is shown inline in
+        /// `AddressFundFromAssetLockProgressView`'s step 4, and its action
+        /// says what may run again (a retry, or only the resume of the held
+        /// lock). The row stays in the coordinator's map until the user
+        /// dismisses it manually.
+        case failed(PaymentFailure)
 
         /// Whether the controller is currently holding its slot.
         /// Used by the Resumable Funding surface to hide orphan
@@ -55,12 +54,25 @@ final class AddressFundFromAssetLockController: ObservableObject {
         /// lists during the broadcast-to-success window, letting
         /// the user race a duplicate Resume tap against the
         /// original FFI call.
+        /// What may run on a `.failed` slot again is decided by
+        /// `permitsSubmit` from the failure's payment class.
         var isActive: Bool {
             switch self {
             case .inFlight:
                 return true
             case .idle, .completed, .failed:
                 return false
+            }
+        }
+
+        /// Whether an operation resuming `resuming` (`nil` for a fresh
+        /// funding) may start from this phase: from `.idle`, and from
+        /// `.failed` only as its class allows.
+        func permitsSubmit(resuming: AssetLockBuiltOutPoint?) -> Bool {
+            switch self {
+            case .idle: return true
+            case .failed(let failure): return failure.permitsRestart(resuming: resuming)
+            case .inFlight, .completed: return false
             }
         }
     }
@@ -76,32 +88,24 @@ final class AddressFundFromAssetLockController: ObservableObject {
     let walletId: Data
 
     /// Platform-payment account index of the recipient. Stored for
-    /// the resume surface label and the live progress query. `nil` for
-    /// an external resume: it pays the lock's recorded recipients, and
-    /// the SDK finds the account of its recorded remainder itself.
-    let platformAccountIndex: UInt32?
+    /// the resume surface label and the live progress query.
+    let platformAccountIndex: UInt32
 
-    /// 20-byte hash of the recipient platform address. Composite-key
+    /// Hash of the recipient platform address: 20 bytes for a P2PKH
+    /// address, 32 for the wallet's own P2PQKH one. Composite-key
     /// component so two concurrent funds to different addresses on
-    /// the same account don't collide. `nil` for an external resume,
-    /// which pays no picked address.
-    let recipientHash: Data?
+    /// the same account don't collide.
+    let recipientHash: Data
 
-    /// `PlatformAddress` type byte for the recipient (0 = P2PKH,
-    /// 1 = P2SH). Carried so the post-success back-fill onto
+    /// `PlatformAddress` storage type byte for the recipient (0 = P2PKH,
+    /// 2 = P2PQKH: the two kinds a funding from Core credits). Carried
+    /// so the post-success back-fill onto
     /// `PersistentAssetLock.recipientPlatformAddressType` records
-    /// the real value rather than a hardcoded P2PKH constant. The
-    /// wallet only generates P2PKH today, but the field exists
-    /// because the stored type drives the bech32m encoder's type
-    /// byte (`0xb0` vs `0x80`) and a hardcoded `0` would silently
-    /// mis-tag any future P2SH funding for the lifetime of the row.
-    /// `nil` with `recipientHash`.
-    let recipientType: UInt8?
-
-    /// The resumed lock's `outPointHex`, or `nil` for a fresh funding.
-    /// Part of the slot: an external payment does not credit the picked
-    /// address, so a later resume of another lock can pick it again.
-    let assetLockOutPoint: String?
+    /// the real value rather than a hardcoded P2PKH constant: the
+    /// stored type drives the bech32m encoder's type byte, and a
+    /// hardcoded `0` would mis-tag a post-quantum funding for the
+    /// lifetime of the row.
+    let recipientType: UInt8
 
     /// Timestamp of the most recent `submit` call. Used by the
     /// coordinator's TTL-based retention policy (`.completed` rows
@@ -128,16 +132,14 @@ final class AddressFundFromAssetLockController: ObservableObject {
 
     init(
         walletId: Data,
-        platformAccountIndex: UInt32?,
-        recipientHash: Data?,
-        recipientType: UInt8?,
-        assetLockOutPoint: String? = nil
+        platformAccountIndex: UInt32,
+        recipientHash: Data,
+        recipientType: UInt8
     ) {
         self.walletId = walletId
         self.platformAccountIndex = platformAccountIndex
         self.recipientHash = recipientHash
         self.recipientType = recipientType
-        self.assetLockOutPoint = assetLockOutPoint
     }
 
     /// Submit the funding. Defensively rejects any phase that
@@ -146,32 +148,21 @@ final class AddressFundFromAssetLockController: ObservableObject {
     ///   - `.completed`: re-submitting after success would flip the
     ///     UI from "Done" back to a spinner before failing on the
     ///     consumed lock.
-    /// `.idle` and `.failed` are allowed — the coordinator drives
-    /// the legitimate-restart flow through them (a user retries a
-    /// failure via `failed → submit`).
+    ///   - `.failed` whose class does not allow this operation
+    ///     (`Phase.permitsSubmit`): a fresh funding only after a
+    ///     failure that released the slot (any `.notSent`), a resume
+    ///     only of the lock a held failure names.
     ///
-    /// `body` performs the actual FFI call. It runs detached on a
+    /// `resuming` names the lock `body` resumes, `nil` for a fresh
+    /// funding. `body` performs the actual FFI call. It runs detached on a
     /// background priority and reports the new credit balance on
     /// success or rethrows on failure. The controller flips `phase`
-    /// to `.completed(balance)` / `.failed(message)` accordingly.
-    /// The balance a funding reported for `recipientHash`, or `nil` when
-    /// its result carries no update for that address: reconciliation can
-    /// return an empty changeset when sync already applied the balance.
-    /// `.completed` then shows no balance line instead of a false 0.
-    static func reportedBalance(
-        of recipientHash: Data,
-        in updates: [(hash: Data, balance: UInt64)]
-    ) -> UInt64? {
-        updates.first(where: { $0.hash == recipientHash })?.balance
-    }
-
-    func submit(body: @escaping () async throws -> UInt64?) {
-        switch phase {
-        case .idle, .failed:
-            break
-        case .inFlight, .completed:
-            return
-        }
+    /// to `.completed(balance)` / `.failed(failure)` accordingly.
+    func submit(
+        resuming: AssetLockBuiltOutPoint? = nil,
+        body: @escaping () async throws -> UInt64?
+    ) {
+        guard phase.permitsSubmit(resuming: resuming) else { return }
         phase = .inFlight
         lastSubmittedAt = Date()
         task = Task { [weak self] in
@@ -181,8 +172,9 @@ final class AddressFundFromAssetLockController: ObservableObject {
                     self?.phase = .completed(newBalance: newBalance)
                 }
             } catch {
+                let failure = PaymentFailure(error)
                 await MainActor.run {
-                    self?.phase = .failed(error.localizedDescription)
+                    self?.phase = .failed(failure)
                 }
             }
         }

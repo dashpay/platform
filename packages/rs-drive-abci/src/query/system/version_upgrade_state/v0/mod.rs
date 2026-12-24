@@ -24,12 +24,20 @@ impl<C> Platform<C> {
                 .drive
                 .fetch_proved_versions_with_counter(None, &platform_version.drive));
 
-            let (grovedb_used, proof) =
-                self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)?;
+            let (grovedb_used, proof) = self.response_proof(
+                platform_state,
+                proof,
+                GroveDBToUse::Current,
+                platform_version,
+            )?;
 
             GetProtocolVersionUpgradeStateResponseV0 {
                 result: Some(get_protocol_version_upgrade_state_response_v0::Result::Proof(proof)),
-                metadata: Some(self.response_metadata_v0(platform_state, grovedb_used)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    grovedb_used,
+                    platform_version,
+                )?),
             }
         } else {
             let protocol_versions_counter = self.drive.cache.protocol_versions_counter.read();
@@ -51,7 +59,11 @@ impl<C> Platform<C> {
                         versions,
                     }),
                 ),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         };
 

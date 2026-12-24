@@ -72,15 +72,6 @@ struct AddressFundFromAssetLockProgressSection: View {
         )
     }
 
-    /// The lock this funding drives. A resume names it, so every step reads
-    /// that exact row, never a newer lock of the wallet that sorts first.
-    /// A fresh funding's outpoint is not known yet: it falls back to the
-    /// newest row, the lock it is building.
-    private var trackedLock: PersistentAssetLock? {
-        guard let outPoint = controller.assetLockOutPoint else { return activeLocks.first }
-        return activeLocks.first { $0.outPointHex == outPoint }
-    }
-
     var body: some View {
         // Same TimelineView pattern as RegistrationProgressSection
         // so the elapsed-time heuristic distinguishing step 2 / 3 / 4
@@ -108,7 +99,7 @@ struct AddressFundFromAssetLockProgressSection: View {
             } header: {
                 Text("Top Up Progress")
             } footer: {
-                Text(footerText(step: step, isFailed: isFailed))
+                Text(footerText(step: step))
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
@@ -131,7 +122,7 @@ struct AddressFundFromAssetLockProgressSection: View {
             // Return 6 so every step row (1...5) is marked `.done`.
             return 6
         case .failed:
-            if let lock = trackedLock {
+            if let lock = activeLocks.first {
                 switch lock.statusRaw {
                 case 0: return 1
                 case 1: return broadcastSubStep(for: lock, now: now)
@@ -141,7 +132,7 @@ struct AddressFundFromAssetLockProgressSection: View {
             }
             return 5
         case .inFlight:
-            guard let lock = trackedLock else { return 1 }
+            guard let lock = activeLocks.first else { return 1 }
             switch lock.statusRaw {
             case 0:
                 return 1
@@ -178,7 +169,7 @@ struct AddressFundFromAssetLockProgressSection: View {
     /// "active" — i.e. the lock came back InstantSend-locked
     /// (statusRaw == 2) so the CL fallback was never needed.
     private var step4WasSkipped: Bool {
-        guard let lock = trackedLock else { return false }
+        guard let lock = activeLocks.first else { return false }
         return lock.statusRaw == 2
     }
 
@@ -198,7 +189,7 @@ struct AddressFundFromAssetLockProgressSection: View {
     ///   step 3 anyway, so a simple `statusRaw != 2` covers it
     ///   cleanly.
     private var step3WasSkipped: Bool {
-        guard let lock = trackedLock else { return false }
+        guard let lock = activeLocks.first else { return false }
         return lock.statusRaw != 2
     }
 
@@ -208,7 +199,7 @@ struct AddressFundFromAssetLockProgressSection: View {
     }
 
     private var failureMessage: String? {
-        if case .failed(let msg) = controller.phase { return msg }
+        if case .failed(let failure) = controller.phase { return failure.message }
         return nil
     }
 
@@ -314,9 +305,9 @@ struct AddressFundFromAssetLockProgressSection: View {
         }
     }
 
-    private func footerText(step: Int, isFailed: Bool) -> String {
-        if isFailed {
-            return "Tap Dismiss to clear this entry."
+    private func footerText(step: Int) -> String {
+        if case .failed(let failure) = controller.phase {
+            return failure.progressFooter(dismissText: "Tap Dismiss to clear this entry.")
         }
         switch step {
         case 1: return "Building a Core asset-lock transaction from wallet funds."
@@ -336,6 +327,7 @@ struct AddressFundFromAssetLockProgressView: View {
     @ObservedObject var controller: AddressFundFromAssetLockController
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var walletManager: PlatformWalletManager
+    @State private var confirmingRelease = false
 
     init(controller: AddressFundFromAssetLockController) {
         self.controller = controller
@@ -356,27 +348,21 @@ struct AddressFundFromAssetLockProgressView: View {
         case .completed(let newBalance):
             Section {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label(
-                        newBalance == nil ? "Payment completed" : "Address funded",
-                        systemImage: "checkmark.seal.fill"
-                    )
+                    Label("Address funded", systemImage: "checkmark.seal.fill")
                         .foregroundColor(.green)
                         .font(.headline)
-                    if let newBalance {
-                        HStack {
-                            Text("New balance")
-                                .foregroundColor(.secondary)
-                            Spacer()
-                            Text(formatCredits(newBalance))
-                                .font(.system(.body, design: .monospaced))
-                        }
+                    HStack {
+                        Text("New balance")
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Text(newBalance.map(formatCredits) ?? "Unavailable")
+                            .font(.system(.body, design: .monospaced))
                     }
                     Button {
                         walletManager.addressFundFromAssetLockCoordinator.dismiss(
                             walletId: controller.walletId,
                             platformAccountIndex: controller.platformAccountIndex,
-                            recipientHash: controller.recipientHash,
-                            assetLockOutPoint: controller.assetLockOutPoint
+                            recipientHash: controller.recipientHash
                         )
                         dismiss()
                     } label: {
@@ -387,13 +373,13 @@ struct AddressFundFromAssetLockProgressView: View {
                     .padding(.top, 4)
                 }
             }
-        case .failed(let message):
+        case .failed(let failure):
             Section {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("Top Up failed", systemImage: "xmark.octagon.fill")
+                    Label(failure.title, systemImage: "xmark.octagon.fill")
                         .foregroundColor(.red)
                         .font(.headline)
-                    Text(message)
+                    Text(failure.message)
                         .font(.callout)
                         .foregroundColor(.primary)
                         .textSelection(.enabled)
@@ -405,20 +391,55 @@ struct AddressFundFromAssetLockProgressView: View {
                     // Funding` row's `.swipeActions` doesn't fire
                     // outside a List, so neither surface had a
                     // working dismissal.
-                    Button {
-                        walletManager.addressFundFromAssetLockCoordinator.dismiss(
-                            walletId: controller.walletId,
-                            platformAccountIndex: controller.platformAccountIndex,
-                            recipientHash: controller.recipientHash,
-                            assetLockOutPoint: controller.assetLockOutPoint
-                        )
-                        dismiss()
-                    } label: {
-                        Text("Dismiss")
-                            .frame(maxWidth: .infinity)
+                    // Only a failure that releases its slot
+                    // (`PaymentFailure.holdsSlot`) offers Dismiss: one that
+                    // may have left or holds a lock keeps the controller, so
+                    // a fresh lock is never funded for this recipient (the
+                    // coordinator refuses the same dismissal). Leaving the
+                    // screen keeps it in the pending list.
+                    if !failure.holdsSlot {
+                        Button {
+                            walletManager.addressFundFromAssetLockCoordinator.dismiss(
+                                walletId: controller.walletId,
+                                platformAccountIndex: controller.platformAccountIndex,
+                                recipientHash: controller.recipientHash
+                            )
+                            dismiss()
+                        } label: {
+                            Text("Dismiss")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .padding(.top, 4)
                     }
-                    .buttonStyle(.bordered)
-                    .padding(.top, 4)
+                    // A hold without a lock to resume
+                    // (`PaymentFailure.releasableAfterReconciliation`) is
+                    // released only once the user confirmed the original
+                    // payment in the history.
+                    if failure.releasableAfterReconciliation {
+                        Button {
+                            confirmingRelease = true
+                        } label: {
+                            Text("Payment checked in history — release")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .padding(.top, 4)
+                        .confirmationDialog(
+                            "Release only after the transaction history shows this payment as completed or failed. A new payment for this slot may otherwise pay twice.",
+                            isPresented: $confirmingRelease,
+                            titleVisibility: .visible
+                        ) {
+                            Button("Release", role: .destructive) {
+                                walletManager.addressFundFromAssetLockCoordinator.release(
+                                    walletId: controller.walletId,
+                                    platformAccountIndex: controller.platformAccountIndex,
+                                    recipientHash: controller.recipientHash
+                                )
+                                dismiss()
+                            }
+                        }
+                    }
                 }
             }
         default:

@@ -73,6 +73,8 @@ pub struct DriveAbciMasternodeIdentitiesUpdatesMethodVersions {
     pub update_operator_identity: FeatureVersion,
     pub update_owner_withdrawal_address: FeatureVersion,
     pub update_voter_identity: FeatureVersion,
+    /// Reconciles masternode TRANSFER keys with the payout reported by Core from protocol version 16.
+    pub reconcile_payout_keys: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -131,6 +133,8 @@ pub struct DkgMiningSchedule {
 pub struct DriveAbciFeePoolInwardsDistributionMethodVersions {
     pub add_distribute_block_fees_into_pools_operations: FeatureVersion,
     pub add_distribute_storage_fee_to_epochs_operations: FeatureVersion,
+    /// Recycles skipped epochs and spreads archive credits on an epoch change.
+    pub add_distribute_archive_fee_to_epochs_operations: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -232,6 +236,8 @@ pub struct DriveAbciProtocolUpgradeMethodVersions {
 pub struct DriveAbciStateTransitionProcessingMethodVersions {
     pub execute_event: FeatureVersion,
     pub process_raw_state_transitions: FeatureVersion,
+    /// Separate executor for multi-item batches, disabled when absent.
+    pub process_batch: OptionalFeatureVersion,
     /// Version of `process_validation_result`, the helper that turns a validated execution event into
     /// a `StateTransitionExecutionResult`. v0 records nothing for paid-invalid / unsuccessful-paid
     /// transitions (pre-v13 parity); v1 records their balance effects (charged fees, adjusted outputs,

@@ -235,27 +235,8 @@ public final class PersistentAssetLock {
     ///
     /// Default `nil` on the column keeps SwiftData's lightweight migration
     /// safe for rows that pre-date this field. Lands in the live, not yet
-    /// published, V5 schema.
+    /// published, V7 schema.
     public internal(set) var identityRecipient: Data?
-
-    /// The Platform addresses an external Platform-address funding
-    /// (`fundingTypeRaw == 4`, built by `fundFromAssetLockExternal`) was
-    /// built to pay, in the opaque form Rust hands over
-    /// (`PlatformAddressRecipients::to_bytes`, at most
-    /// `PLATFORM_WALLET_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN`
-    /// bytes). Written by Rust in the same atomic round as the row, before
-    /// the lock is dispatched, and immutable afterwards: a resume pays
-    /// exactly these recipients or is refused (`assetLockRecipientMismatch`),
-    /// so recovery never consumes the payment into the wallet. Read them
-    /// through `ManagedPlatformWallet.assetLockPlatformAddressRecipients(txid:vout:)`,
-    /// never by parsing these bytes. `nil` for owned fundings, other funding
-    /// types, and locks tracked before recipients were recorded.
-    ///
-    /// Default `nil` keeps SwiftData's lightweight migration safe. Lands in
-    /// the live, not yet published, V5 schema. Read-only outside the SDK,
-    /// like `identityRecipient`: only the SDK writes it,
-    /// so client code cannot clear a pending payment's recipients.
-    public internal(set) var platformAddressRecipients: Data?
 
     /// Record timestamps.
     public var createdAt: Date
@@ -289,11 +270,10 @@ public final class PersistentAssetLock {
         self.updatedAt = Date()
     }
 
-    /// A row that records the recipients its lock pays: the identity of an
-    /// unbound top-up or the Platform addresses of an external funding.
-    /// Internal, like the fields' setters: only the SDK records a recipient
-    /// (at build, from Rust's snapshot, and in `assignTopUpRecipient`), so a
-    /// client cannot save a replacement row for the same outpoint with others.
+    /// A row that records the identity its unbound top-up pays. Internal, like
+    /// the field's setter: only the SDK records a recipient (at build, from
+    /// Rust's snapshot, and in `assignTopUpRecipient`), so a client cannot
+    /// save a replacement row for the same outpoint with another identity.
     convenience init(
         outPointHex: String,
         walletId: Data,
@@ -306,8 +286,7 @@ public final class PersistentAssetLock {
         proofBytes: Data? = nil,
         operationId: Data? = nil,
         shieldedRecipientRaw43: Data? = nil,
-        identityRecipient: Data?,
-        platformAddressRecipients: Data? = nil
+        identityRecipient: Data?
     ) {
         self.init(
             outPointHex: outPointHex,
@@ -323,7 +302,6 @@ public final class PersistentAssetLock {
             shieldedRecipientRaw43: shieldedRecipientRaw43
         )
         self.identityRecipient = identityRecipient
-        self.platformAddressRecipients = platformAddressRecipients
     }
 }
 

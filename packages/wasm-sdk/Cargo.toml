@@ -18,6 +18,7 @@ default = [
   "moderation-charters-contract",
   "decision-proposals-contract",
   "token-market-contract",
+  "key-exchange-contract",
 ]
 
 mocks = ["dash-sdk/mocks"]
@@ -65,10 +66,16 @@ token-market-contract = [
   "dash-sdk/token-market-contract",
   "rs-sdk-trusted-context-provider/token-market-contract",
 ]
+key-exchange-contract = [
+  "dash-sdk/key-exchange-contract",
+  "rs-sdk-trusted-context-provider/key-exchange-contract",
+]
 
 token_reward_explanations = ["dash-sdk/token_reward_explanations"]
 
 [dependencies]
+# Core does not expose the ECDH primitives used at this binding boundary.
+secp256k1 = { workspace = true }
 dash-sdk = { path = "../rs-sdk", features = [
   "serde",
   "core_key_wallet",
@@ -110,6 +117,8 @@ hmac = { version = "0.12" }
 sha2 = { version = "0.10" }
 dpp-json-convertible-derive = { path = "../rs-dpp-json-convertible-derive" }
 wasm-dpp2 = { path = "../wasm-dpp2" }
+# Wipes the seeds and private keys the wallet bindings handle.
+zeroize = "1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Smaller secp256k1 precomputed tables: about 1.1 MB less of the Brotli
@@ -126,6 +135,7 @@ wasm-sdk = { path = ".", features = ["mocks"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 # The verified context's tests verify fixture proofs and build checkpoints.
 dash-core-proof = { path = "../rs-core-proof" }
+platform-version = { path = "../rs-platform-version", features = ["mock-versions"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tempfile = "3.3.0"

@@ -11,7 +11,8 @@
 //      `AssetLockAddressTopUp` (4) or `AssetLockShieldedAddressTopUp` (5) —
 //      at a recoverable status (`isVisibleAsResumable`, i.e.
 //      `[1, 3] ∪ {5}`): the crash-recovery case where the user killed the
-//      app between asset-lock broadcast and ST submission. A wallet
+//      app between asset-lock broadcast and ST submission. Built (0)
+//      address top-ups can resume by exact outpoint too. A wallet
 //      drain's Built (0) checkpoint with no Max-transfer marker is also
 //      listed (`isOfferedForResume`).
 //
@@ -24,7 +25,8 @@
 // Anti-join: an orphaned lock is hidden if its outpoint is already
 // claimed by an in-flight controller. (We index by outpoint here
 // rather than by the `(walletId, platformAccountIndex, recipientHash)`
-// triple because an orphaned lock may not record its recipient.)
+// triple because the orphaned lock doesn't know its recipient — the
+// recipient is picked at ST-submit time.)
 
 import SwiftUI
 import SwiftData
@@ -56,22 +58,34 @@ struct PendingPlatformFundFromAssetLocksList: View {
 
     var body: some View {
         let walletControllers = controllersForWallet
-        // A resume names its lock (`assetLockOutPoint`), so while it runs
-        // only that row is hidden: it is listed once, as the controller.
-        // A fresh funding does not know its outpoint until it is built, and
-        // its own lock passes through Broadcast → InstantSendLocked during
-        // its finality wait, indistinguishable here from an unrelated
-        // proof-ready orphan. While one is in flight Resume is therefore
-        // suppressed on every row, which would risk a second consume of the
-        // same outpoint otherwise. Only `.isActive` controllers count: a
-        // failed resume's lock stays eligible for retry, and phase
-        // transitions re-render this view via the coordinator's forwarded
+        // Whether any funding is currently in flight on this wallet (a
+        // controller in `.inFlight`). We can't match a controller to the
+        // outpoint it's driving, so while this holds, ANY resumable row
+        // might be the lock that funding is consuming — a fresh fund's own
+        // lock passes through Broadcast → InstantSendLocked during its
+        // (unbounded) finality wait + ST submit, and it's indistinguishable
+        // here from an unrelated proof-ready (statusRaw 2/3) orphan. The
+        // gate below therefore suppresses Resume on EVERY row while a
+        // funding is in flight; offering it would risk a second consume on
+        // the same outpoint. Safe superset: `.inFlight` controllers are
+        // transient, so a genuinely-orphaned lock always becomes resumable
+        // once they clear. `.completed`/`.failed` controllers aren't
+        // consuming (only `.isActive` counts), and their phase transitions
+        // re-render this view via the coordinator's forwarded
         // `objectWillChange`.
-        let activeControllers = walletControllers.filter { $0.phase.isActive }
-        let hasActiveFunding = activeControllers.contains { $0.assetLockOutPoint == nil }
-        let orphans = resumableLocks(
-            excludingControllerOutpoints: Set(activeControllers.compactMap(\.assetLockOutPoint))
-        )
+        let hasActiveFunding = walletControllers.contains { $0.phase.isActive }
+        let orphans = resumableLocks(excludingControllerOutpoints: Set(walletControllers.compactMap { _ in
+            // Controllers don't currently store the outpoint of the
+            // asset lock they're driving. The de-dupe set therefore
+            // never has entries today — but the status filter
+            // (`isVisibleAsResumable`) already excludes locks that
+            // have been Consumed, so an in-flight controller whose
+            // lock is mid-transition lands at status 2/3 and would
+            // only briefly co-render. The plumbing is here so a future
+            // tweak (controller exposes its outpoint after broadcast)
+            // can de-dupe by returning a non-nil here.
+            nil
+        }))
 
         if !walletControllers.isEmpty || !orphans.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
@@ -147,8 +161,8 @@ struct PendingPlatformFundFromAssetLocksList: View {
     /// checkpoint is offered even at Built, because Rust resumes it by exact
     /// outpoint by rebroadcasting its transaction. A funding type or status
     /// Rust does not know is not offered. Everything else follows
-    /// `isResumableTopUp`, which keeps every other Built row out: that one
-    /// is owned by a build still in flight.
+    /// `isResumableTopUp`, which offers Built address top-ups by exact outpoint.
+    /// The wallet-wide active funding guard prevents concurrent resumes.
     nonisolated static func isOfferedForResume(
         fundingTypeRaw: Int,
         statusRaw: Int,
@@ -218,23 +232,21 @@ struct PendingPlatformFundFromAssetLocksList: View {
 
     nonisolated static func isResumableTopUp(fundingTypeRaw: Int, statusRaw: Int) -> Bool {
         guard fundingTypeRaw == 4 || fundingTypeRaw == 5 else { return false }
+        // Rust can rebroadcast the original transaction after an interrupted top-up.
+        if fundingTypeRaw == 4 && statusRaw == 0 { return true }
         return PersistentAssetLock.isVisibleAsResumable(statusRaw: statusRaw)
     }
 }
 
 private extension AddressFundFromAssetLockController {
-    /// Composite ForEach id: `(walletId hex)-(platformAccountIndex)-(recipientHash hex)`,
-    /// plus `-(outpoint)` for a resume (the outpoint is part of the slot).
+    /// Composite ForEach id: `(walletId hex)-(platformAccountIndex)-(recipientHash hex)`.
     /// The recipient hash is the within-account discriminator: two
     /// concurrent fund calls to different addresses on the same
-    /// account otherwise collide on `(walletId, accountIndex)`. An external
-    /// resume has neither (`-`): its outpoint alone tells it apart.
+    /// account otherwise collide on `(walletId, accountIndex)`.
     var platformFundFromAssetLockRowID: String {
         let walletHex = walletId.map { String(format: "%02x", $0) }.joined()
-        let account = platformAccountIndex.map(String.init) ?? "-"
-        let recipientHex = recipientHash.map { $0.map { String(format: "%02x", $0) }.joined() } ?? "-"
-        let base = "\(walletHex)-\(account)-\(recipientHex)"
-        return assetLockOutPoint.map { "\(base)-\($0)" } ?? base
+        let recipientHex = recipientHash.map { String(format: "%02x", $0) }.joined()
+        return "\(walletHex)-\(platformAccountIndex)-\(recipientHex)"
     }
 }
 
@@ -243,6 +255,7 @@ private extension AddressFundFromAssetLockController {
 struct PendingPlatformFundFromAssetLockRow: View {
     @ObservedObject var controller: AddressFundFromAssetLockController
     @EnvironmentObject var walletManager: PlatformWalletManager
+    @State private var confirmingRelease = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -251,7 +264,7 @@ struct PendingPlatformFundFromAssetLockRow: View {
                     HStack {
                         Image(systemName: phaseIcon)
                             .foregroundColor(phaseTint)
-                        Text(accountLabel)
+                        Text("Platform Account #\(controller.platformAccountIndex)")
                             .font(.body)
                         Spacer()
                         Text(phaseLabel)
@@ -279,14 +292,15 @@ struct PendingPlatformFundFromAssetLockRow: View {
             // this row renders inside a VStack card on the wallet
             // detail screen. Without an inline button the user had
             // no way to clear a failed funding short of an app
-            // restart.
-            if case .failed = controller.phase {
+            // restart. Only a failure that releases its slot
+            // (`PaymentFailure.holdsSlot`) offers it; the coordinator
+            // refuses any other.
+            if case .failed(let failure) = controller.phase, !failure.holdsSlot {
                 Button {
                     walletManager.addressFundFromAssetLockCoordinator.dismiss(
                         walletId: controller.walletId,
                         platformAccountIndex: controller.platformAccountIndex,
-                        recipientHash: controller.recipientHash,
-                        assetLockOutPoint: controller.assetLockOutPoint
+                        recipientHash: controller.recipientHash
                     )
                 } label: {
                     Image(systemName: "trash")
@@ -295,19 +309,37 @@ struct PendingPlatformFundFromAssetLockRow: View {
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Dismiss failed funding")
             }
+            // A hold without a lock to resume
+            // (`PaymentFailure.releasableAfterReconciliation`) is released
+            // only once the user confirmed the original payment in the history.
+            if case .failed(let failure) = controller.phase, failure.releasableAfterReconciliation {
+                Button {
+                    confirmingRelease = true
+                } label: {
+                    Image(systemName: "checkmark.circle")
+                        .foregroundColor(.orange)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Payment checked in history — release")
+            }
+        }
+        .confirmationDialog(
+            "Release only after the transaction history shows this payment as completed or failed. A new payment for this slot may otherwise pay twice.",
+            isPresented: $confirmingRelease,
+            titleVisibility: .visible
+        ) {
+            Button("Release", role: .destructive) {
+                walletManager.addressFundFromAssetLockCoordinator.release(
+                    walletId: controller.walletId,
+                    platformAccountIndex: controller.platformAccountIndex,
+                    recipientHash: controller.recipientHash
+                )
+            }
         }
     }
 
-    /// An external resume picked no account: it pays the lock's recorded
-    /// recipients.
-    private var accountLabel: String {
-        guard let account = controller.platformAccountIndex else { return "External payment" }
-        return "Platform Account #\(account)"
-    }
-
     private var recipientLabel: String {
-        guard let hash = controller.recipientHash else { return "→ recorded payees" }
-        let prefix = hash
+        let prefix = controller.recipientHash
             .prefix(6)
             .map { String(format: "%02x", $0) }
             .joined()
@@ -373,18 +405,6 @@ struct ResumablePlatformFundFromAssetLockRow: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
-                if lock.fundingTypeRaw == 4 {
-                    switch PlatformAddressLockResume(lock) {
-                    case .recordedPayees, .externalWithoutPayees:
-                        Text("Payment to someone else")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    case .unknownPayee:
-                        Text("Recipient not recorded")
-                            .font(.caption)
-                            .foregroundColor(.orange)
-                    }
-                }
             }
             Spacer(minLength: 8)
             trailingAffordance
@@ -406,7 +426,7 @@ struct ResumablePlatformFundFromAssetLockRow: View {
         } else {
             // Nothing is driving a fund on this wallet, so every visible row
             // (statusRaw 1/2/3/5, per the list's `isVisibleAsResumable`
-            // filter, plus a markerless drain checkpoint at 0, which Rust
+            // filter, plus a Built address top-up or markerless drain at 0, which Rust
             // rebroadcasts) is a genuinely-resumable orphan with no driver: a
             // proof-ready (`canFundIdentity`, statusRaw 2/3/5) lock submits
             // as soon as a recipient is picked; a Broadcast (statusRaw 1)

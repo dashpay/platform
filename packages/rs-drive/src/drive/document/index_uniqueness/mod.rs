@@ -132,6 +132,7 @@ mod tests {
             contract_gas_fees_paid_by: GasFeesPaidBy::default(),
             declared_action_fee: None,
             shielded_token_payment: None,
+            external_token_payment: None,
         });
 
         let data = BTreeMap::from([(
@@ -151,6 +152,7 @@ mod tests {
             consumed_documents: Vec::new(),
             derived_index_values: None,
             decision_proposal: None,
+            change_set: None,
         })
     }
 

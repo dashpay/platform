@@ -29,14 +29,16 @@ use std::ffi::CStr;
 use std::os::raw::c_char;
 
 use dpp::identity::accessors::IdentityGettersV0;
+use platform_wallet::broadcaster::SpvBroadcaster;
 use platform_wallet::wallet::identity::crypto::{
     parse_invitation_uri, InviterInfo, ParsedInvitation,
 };
-use platform_wallet::PlatformWalletError;
+use platform_wallet::{AssetLockManager, PlatformWalletError};
 use rs_sdk_ffi::{MnemonicResolverCoreSigner, MnemonicResolverHandle, SignerHandle, VTableSigner};
 
 use platform_wallet::wallet::identity::network::{
-    InvitationClaimStatus, MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
+    parse_invitation_link_for_claim, InvitationClaimStatus, MAX_INVITATION_DUFFS,
+    MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
 };
 
 use crate::core_wallet_types::OutPointFFI;
@@ -44,7 +46,8 @@ use crate::dashpay::resolver_contact_crypto_provider;
 use crate::error::*;
 use crate::handle::*;
 use crate::identity_registration_with_signer::{decode_identity_pubkeys, IdentityPubkeyFFI};
-use crate::runtime::block_on_worker;
+use crate::new_identity_keys::identity_wallet_of;
+use crate::runtime::{block_on_worker, ensure_not_on_runtime, runtime};
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
 
 /// The maximum amount (duffs) an invitation voucher may lock.
@@ -59,14 +62,138 @@ pub extern "C" fn platform_wallet_invitation_max_duffs() -> u64 {
     MAX_INVITATION_DUFFS
 }
 
-/// The minimum amount (duffs) an invitation voucher may lock.
-///
-/// A voucher below this floor can fund neither a claim nor a register-reclaim,
-/// so [`platform_wallet_create_invitation`] rejects it Rust-side. Read through
-/// this getter for the same reason as the cap: no client-side mirror to drift.
+/// The fixed floor (duffs) under every invitation voucher: no voucher below it can fund a claim
+/// or a register-reclaim on any network. It is NOT the minimum a new voucher needs: from
+/// protocol version 16 a new identity's keys cost more than this floor holds. A screen that
+/// creates invitations asks [`platform_wallet_invitation_minimum_duffs`], the figure
+/// [`platform_wallet_create_invitation`] enforces.
 #[no_mangle]
 pub extern "C" fn platform_wallet_invitation_min_duffs() -> u64 {
     MIN_INVITATION_DUFFS
+}
+
+/// The smallest amount (duffs) [`platform_wallet_create_invitation`] funds a voucher with from
+/// the wallet behind `wallet_handle`, for a screen to show and check before it is called: the
+/// wallet's own figure (`IdentityWallet::invitation_minimum_duffs_now`), what a claim needs to
+/// register a new identity's keys at the protocol version the network proves now, or at the
+/// latest this build knows when that costs more. It needs no seed. The network is asked, so
+/// call it off the main thread. Written to `out_duffs` on success.
+///
+/// Errors: `ErrorNullPointer`, `NotFound` for an unknown wallet handle, `ErrorWalletOperation`
+/// inside a Tokio runtime, `ErrorNetworkProtocolVersionUnsupported` for a network version this
+/// build has no tables for, and the SDK's error when the network's version cannot be proved. A
+/// panic is `ErrorWalletOperation` too, where panics unwind (see [`catch_panic_to_code`]).
+/// The query pays for nothing.
+///
+/// # Safety
+/// `out_duffs` must be valid for writes.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_invitation_minimum_duffs(
+    wallet_handle: Handle,
+    out_duffs: *mut u64,
+) -> PlatformWalletFFIResult {
+    catch_panic_to_code(
+        "platform_wallet_invitation_minimum_duffs",
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
+        "Nothing was paid; ask again.",
+        || unsafe { invitation_minimum_duffs_inner(wallet_handle, out_duffs) },
+    )
+}
+
+/// [`platform_wallet_invitation_minimum_duffs`] without its panic guard.
+///
+/// # Safety
+/// As [`platform_wallet_invitation_minimum_duffs`].
+unsafe fn invitation_minimum_duffs_inner(
+    wallet_handle: Handle,
+    out_duffs: *mut u64,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_duffs);
+    if let Err(result) = ensure_not_on_runtime("invitation minimum") {
+        return result;
+    }
+    let (_, identity_wallet) = match identity_wallet_of(wallet_handle) {
+        Ok(found) => found,
+        Err(result) => return result,
+    };
+    match block_on_worker(async move { identity_wallet.invitation_minimum_duffs_now().await }) {
+        Ok(duffs) => {
+            *out_duffs = duffs;
+            PlatformWalletFFIResult::ok()
+        }
+        Err(error) => error.into(),
+    }
+}
+
+/// Whether an invitation holding `amount_duffs` (from
+/// [`platform_wallet_invitation_claim_status_for_identity`]) looks large enough to claim now, for
+/// a screen to warn before the claim. Advice only: `out_estimated_duffs` errs high, so a claim
+/// with `out_may_be_too_small` set may still succeed, and a host must not refuse it or drop the
+/// link. Platform decides, and its refusal (`ErrorInvitationVoucherTooSmall`) does not consume
+/// the voucher. Forwards to `IdentityWallet::invitation_amount_check_now`. The network is asked
+/// for its protocol version, so call it off the main thread. Both outputs are written only on
+/// success.
+///
+/// Errors: those of [`platform_wallet_invitation_minimum_duffs`].
+///
+/// # Safety
+/// `out_estimated_duffs` and `out_may_be_too_small` must be valid for writes.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_invitation_amount_check(
+    wallet_handle: Handle,
+    amount_duffs: u64,
+    out_estimated_duffs: *mut u64,
+    out_may_be_too_small: *mut bool,
+) -> PlatformWalletFFIResult {
+    catch_panic_to_code(
+        "platform_wallet_invitation_amount_check",
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
+        "Nothing was paid; ask again.",
+        || unsafe {
+            invitation_amount_check_inner(
+                wallet_handle,
+                amount_duffs,
+                out_estimated_duffs,
+                out_may_be_too_small,
+            )
+        },
+    )
+}
+
+/// [`platform_wallet_invitation_amount_check`] without its panic guard.
+///
+/// # Safety
+/// As [`platform_wallet_invitation_amount_check`].
+unsafe fn invitation_amount_check_inner(
+    wallet_handle: Handle,
+    amount_duffs: u64,
+    out_estimated_duffs: *mut u64,
+    out_may_be_too_small: *mut bool,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_estimated_duffs);
+    check_ptr!(out_may_be_too_small);
+    if let Err(result) = ensure_not_on_runtime("invitation amount check") {
+        return result;
+    }
+    let (_, identity_wallet) = match identity_wallet_of(wallet_handle) {
+        Ok(found) => found,
+        Err(result) => return result,
+    };
+    let checked = block_on_worker(async move {
+        identity_wallet
+            .invitation_amount_check_now(amount_duffs)
+            .await
+    });
+    match checked {
+        Ok(check) => {
+            *out_estimated_duffs = check.estimated_duffs;
+            *out_may_be_too_small = check.may_be_too_small;
+            PlatformWalletFFIResult::ok()
+        }
+        Err(error) => error.into(),
+    }
 }
 
 /// Create a DashPay invitation: fund a one-time asset-lock voucher at the
@@ -102,6 +229,42 @@ pub extern "C" fn platform_wallet_invitation_min_duffs() -> u64 {
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_create_invitation(
+    wallet_handle: Handle,
+    amount_duffs: u64,
+    funding_account_index: u32,
+    inviter_identity_id: *const u8,
+    inviter_username: *const c_char,
+    now_unix: u32,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_uri: *mut *mut c_char,
+    out_outpoint: *mut OutPointFFI,
+) -> PlatformWalletFFIResult {
+    // A panic must not unwind across this `extern "C"` frame: it can strike after the
+    // asset lock reached the wire, so it becomes the ambiguous funding result.
+    catch_funding_panic("invitation creation", || {
+        platform_wallet_create_invitation_inner(
+            wallet_handle,
+            amount_duffs,
+            funding_account_index,
+            inviter_identity_id,
+            inviter_username,
+            now_unix,
+            core_signer_handle,
+            out_uri,
+            out_outpoint,
+        )
+    })
+}
+
+/// Body of [`platform_wallet_create_invitation`].
+///
+/// An ordinary Rust function, so a panic unwinds into [`catch_funding_panic`] instead of
+/// across the C ABI.
+///
+/// # Safety
+/// Identical contract to the export that calls it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn platform_wallet_create_invitation_inner(
     wallet_handle: Handle,
     amount_duffs: u64,
     funding_account_index: u32,
@@ -174,11 +337,12 @@ pub unsafe extern "C" fn platform_wallet_create_invitation(
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
         (
             wallet.identity().clone(),
+            wallet.asset_locks().clone(),
             wallet.wallet_id(),
             wallet.network(),
         )
     });
-    let (identity_wallet, wallet_id, network) = unwrap_option_or_return!(option);
+    let (identity_wallet, asset_locks, wallet_id, network) = unwrap_option_or_return!(option);
     let result = block_on_worker(async move {
         // SAFETY: see the fn-level safety doc — the caller pins
         // `core_signer_handle` for the duration of this call. Two views over
@@ -225,8 +389,12 @@ pub unsafe extern "C" fn platform_wallet_create_invitation(
     let c_uri = match std::ffi::CString::new(invitation.uri) {
         Ok(c) => c,
         Err(_) => {
-            return PlatformWalletFFIResult::from(
-                "invitation URI contained an interior NUL".to_string(),
+            return voucher_handoff_failure(
+                &asset_locks,
+                invitation.out_point,
+                PlatformWalletFFIResult::from(
+                    "invitation URI contained an interior NUL".to_string(),
+                ),
             )
         }
     };
@@ -234,6 +402,21 @@ pub unsafe extern "C" fn platform_wallet_create_invitation(
         *out_uri = c_uri.into_raw();
     }
     PlatformWalletFFIResult::ok()
+}
+
+/// Stamp `failure`, an invitation whose voucher was funded and recorded but
+/// whose link could not be handed back, with the class the wallet gives that
+/// failure ([`AssetLockManager::handoff_failure`]): `MaybeSent`, naming no
+/// lock, never retryable, so the host reclaims that voucher from its Sent
+/// invitations instead of funding a new one. Code and message stay
+/// `failure`'s.
+fn voucher_handoff_failure(
+    asset_locks: &AssetLockManager<SpvBroadcaster>,
+    out_point: dashcore::OutPoint,
+    failure: PlatformWalletFFIResult,
+) -> PlatformWalletFFIResult {
+    let class = runtime().block_on(asset_locks.handoff_failure(out_point));
+    failure.with_payment_class(payment_class(&class))
 }
 
 /// Claim a DashPay invitation: register a NEW identity for the invitee, funded
@@ -268,8 +451,14 @@ pub unsafe extern "C" fn platform_wallet_create_invitation(
 /// could not be verified yet). `ErrorInvitationKeysAlreadyRegistered` is also
 /// returned when a key was registered after the lookup and Platform refused
 /// the broadcast: that one carries the consensus error and an unknown owner,
-/// and the voucher may have been charged. `ErrorAssetLockNotChainLocked` asks
-/// to retry once the funding transaction propagates or is chain-locked.
+/// and the voucher may have been charged. `ErrorAssetLockNotChainLocked` with a
+/// `NotSent` class asks to retry once the funding transaction propagates or is
+/// chain-locked; with `MaybeSent`, the claim submitted with its islock proof
+/// was refused (stale islock, input cap, or a size verdict that may be a
+/// node's) and no ChainLock fallback could be built yet: the claim may have
+/// been sent, so check the invitation's identity before claiming again.
+/// `ErrorInvitationVoucherTooSmall` is Platform's refusal of a voucher that does
+/// not pay for the new identity: this attempt did not consume it.
 ///
 /// On success writes the new identity id to `*out_identity_id` and a handle into
 /// `MANAGED_IDENTITY_STORAGE` to `*out_identity_handle` (release via
@@ -325,8 +514,7 @@ pub unsafe extern "C" fn platform_wallet_claim_invitation(
     // (scheme/host, size cap, WIF network+compression) is checked here; the
     // funding tx is fetched and the credit-output binding resolved inside
     // `claim_invitation`.
-    let invitation =
-        unwrap_result_or_return!(parse_invitation_uri(&uri).map_err(PlatformWalletError::from));
+    let invitation = unwrap_result_or_return!(parse_invitation_link_for_claim(&uri));
     let keys_map = match decode_identity_pubkeys(identity_pubkeys, identity_pubkeys_count) {
         Ok(m) => m,
         Err(e) => return e,
@@ -780,13 +968,95 @@ pub unsafe extern "C" fn platform_wallet_parse_invitation(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dashcore::ecdsa::EcdsaSecretKey;
     use dashcore::{Network, PrivateKey};
-    use dpp::secp256k1::SecretKey;
+    use dpp::version::PlatformVersion;
+    use platform_wallet::test_support::{test_platform_wallet_manager_on, NoopTestPersister};
+    use std::sync::Arc;
 
     // Marshalling-boundary coverage. The invitation codec and claim semantics
     // are pinned library-side in `dash_sdk::platform::dashpay`'s invitation
     // module and `platform_wallet`'s `network::invitation`; these tests only
     // exercise the FFI's null/parameter guards and the wallet-lookup miss path.
+
+    /// A created invitation whose link cannot be handed back carries the
+    /// wallet's class for it: `MaybeSent`, naming no lock, not retryable,
+    /// whether or not the wallet tracks the voucher lock (the host reclaims
+    /// it from Sent invitations, never funds another invitation).
+    #[test]
+    fn should_name_no_voucher_lock_when_the_link_cannot_be_handed_back() {
+        use platform_wallet::test_support::test_platform_wallet_manager;
+        use platform_wallet::{AssetLockFundingType, AssetLockStatus, TrackedAssetLock};
+
+        let tracked = dashcore::OutPoint {
+            txid: dashcore::Txid::from_byte_array([5; 32]),
+            vout: 2,
+        };
+        let untracked = dashcore::OutPoint {
+            txid: dashcore::Txid::from_byte_array([6; 32]),
+            vout: 0,
+        };
+        let (_manager, wallet) = runtime().block_on(async {
+            let (manager, wallet_id) = test_platform_wallet_manager().await;
+            let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+            wallet
+                .wallet_manager()
+                .write()
+                .await
+                .get_wallet_info_mut(&wallet_id)
+                .expect("wallet registered")
+                .tracked_asset_locks
+                .insert(
+                    tracked,
+                    TrackedAssetLock {
+                        operation_id: None,
+                        shielded_recipient: None,
+                        identity_recipient: None,
+                        minimum_recipient_credits: None,
+                        platform_address_recipients: None,
+                        out_point: tracked,
+                        transaction: dashcore::Transaction {
+                            version: 3,
+                            lock_time: 0,
+                            input: vec![],
+                            output: vec![],
+                            special_transaction_payload: None,
+                        },
+                        account_index: 0,
+                        funding_type: AssetLockFundingType::IdentityInvitation,
+                        identity_index: 0,
+                        amount: 1_000_000,
+                        status: AssetLockStatus::ChainLocked,
+                        proof: None,
+                    },
+                );
+            (manager, wallet)
+        });
+        let link_failure = || {
+            PlatformWalletFFIResult::from("invitation URI contained an interior NUL".to_string())
+        };
+
+        let mut held = voucher_handoff_failure(wallet.asset_locks(), tracked, link_failure());
+        assert_eq!(
+            held.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::MaybeSent
+        );
+        assert_eq!(held.held_asset_lock.txid, [0; 32]);
+        assert!(!held.retryable);
+
+        let mut gone = voucher_handoff_failure(wallet.asset_locks(), untracked, link_failure());
+        assert_eq!(
+            gone.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::MaybeSent
+        );
+        assert_eq!(gone.held_asset_lock.txid, [0; 32]);
+        assert!(!gone.retryable);
+        assert_eq!(gone.code, held.code);
+        unsafe {
+            crate::error::platform_wallet_ffi_result_free(&mut held);
+            crate::error::platform_wallet_ffi_result_free(&mut gone);
+        }
+    }
 
     /// A null `core_signer_handle` is rejected with `ErrorNullPointer` before
     /// any wallet lookup (the `check_ptr!` contract).
@@ -951,8 +1221,8 @@ mod tests {
     /// unknown wallet is looked up, and no signer/network work is attempted.
     #[test]
     fn claim_invitation_rejects_duplicate_key_ids_before_wallet_lookup() {
-        let voucher = SecretKey::from_secret_bytes([0x11u8; 32]).expect("valid scalar");
-        let wif = PrivateKey::from_byte_array(&voucher.to_secret_bytes(), Network::Testnet)
+        let voucher = EcdsaSecretKey::from_bytes(&[0x11u8; 32]).expect("valid scalar");
+        let wif = PrivateKey::from_byte_array(&voucher.to_bytes(), Network::Testnet)
             .expect("valid voucher")
             .to_wif();
         let uri =
@@ -1028,8 +1298,8 @@ mod tests {
     /// (percent-decoded), and both are null for a link that carries neither.
     #[test]
     fn should_surface_inviter_display_name_and_avatar_in_the_preview() {
-        let key = SecretKey::from_secret_bytes([0x11u8; 32]).unwrap();
-        let wif = PrivateKey::from_byte_array(&key.to_secret_bytes(), Network::Testnet)
+        let key = EcdsaSecretKey::from_bytes(&[0x11u8; 32]).unwrap();
+        let wif = PrivateKey::from_byte_array(&key.to_bytes(), Network::Testnet)
             .expect("valid key")
             .to_wif();
         let txid = "ab".repeat(32);
@@ -1163,6 +1433,102 @@ mod tests {
             result.code,
             PlatformWalletFFIResultCode::ErrorInvalidNetwork
         );
+    }
+
+    /// The minimum a screen shows is the wallet's, whatever version the network runs; the fixed
+    /// floor next to it stays a lower figure. Without a wallet or an out pointer there is none.
+    #[test]
+    fn should_give_the_invitation_minimum_the_create_enforces() {
+        use dpp::version::PlatformVersion;
+        use platform_wallet::invitation_minimum_duffs;
+        use platform_wallet::test_support::{test_platform_wallet_manager_on, NoopTestPersister};
+        use std::sync::Arc;
+
+        for version in [15, PlatformVersion::latest().protocol_version] {
+            let sdk = dash_sdk::SdkBuilder::new_mock()
+                .with_network(Network::Testnet)
+                .with_version(PlatformVersion::latest())
+                .build()
+                .expect("a mock SDK");
+            sdk.mock_verified_protocol_version(version)
+                .expect("a mock SDK takes a verified version");
+            let (_manager, wallet) = runtime().block_on(async {
+                let (manager, wallet_id) =
+                    test_platform_wallet_manager_on(sdk, Arc::new(NoopTestPersister)).await;
+                let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+                (manager, wallet)
+            });
+            let handle = PLATFORM_WALLET_STORAGE.insert(wallet);
+            let mut duffs = 0u64;
+            let result = unsafe { platform_wallet_invitation_minimum_duffs(handle, &mut duffs) };
+            PLATFORM_WALLET_STORAGE.remove(handle);
+            assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+            assert_eq!(
+                duffs,
+                invitation_minimum_duffs(Network::Testnet, version).expect("a minimum")
+            );
+            assert!(duffs > platform_wallet_invitation_min_duffs());
+        }
+
+        let mut duffs = 0u64;
+        let result = unsafe { platform_wallet_invitation_minimum_duffs(Handle::MAX, &mut duffs) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::NotFound);
+        let result =
+            unsafe { platform_wallet_invitation_minimum_duffs(Handle::MAX, std::ptr::null_mut()) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+    }
+
+    /// The check warns about a voucher below the estimate at the network's own version, and only
+    /// warns: the call succeeds. A network still at version 15 has nothing to warn about.
+    #[test]
+    fn should_warn_about_a_voucher_that_may_be_too_small() {
+        let latest = PlatformVersion::latest().protocol_version;
+        for (version, amount, expected) in [(15, 300_000, false), (latest, 480_000, true)] {
+            let sdk = dash_sdk::SdkBuilder::new_mock()
+                .with_network(Network::Testnet)
+                .build()
+                .expect("a mock SDK");
+            sdk.mock_verified_protocol_version(version)
+                .expect("a mock SDK takes a verified version");
+            let (_manager, wallet) = runtime().block_on(async {
+                let (manager, wallet_id) =
+                    test_platform_wallet_manager_on(sdk, Arc::new(NoopTestPersister)).await;
+                let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+                (manager, wallet)
+            });
+            let handle = PLATFORM_WALLET_STORAGE.insert(wallet);
+            let (mut estimated, mut too_small) = (0u64, !expected);
+            let result = unsafe {
+                platform_wallet_invitation_amount_check(
+                    handle,
+                    amount,
+                    &mut estimated,
+                    &mut too_small,
+                )
+            };
+            PLATFORM_WALLET_STORAGE.remove(handle);
+            assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+            assert_eq!(too_small, expected, "network at version {version}");
+            assert_eq!(estimated > amount, expected);
+        }
+
+        // A failed call writes neither output.
+        let (mut estimated, mut too_small) = (7u64, true);
+        let result = unsafe {
+            platform_wallet_invitation_amount_check(Handle::MAX, 1, &mut estimated, &mut too_small)
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::NotFound);
+        assert_eq!((estimated, too_small), (7, true));
+        let result = unsafe {
+            platform_wallet_invitation_amount_check(
+                Handle::MAX,
+                1,
+                &mut estimated,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        assert_eq!(estimated, 7);
     }
 
     /// The amount-bound getters hand back the library constants verbatim. This

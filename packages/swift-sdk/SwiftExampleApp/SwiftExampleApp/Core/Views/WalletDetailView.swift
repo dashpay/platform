@@ -32,6 +32,8 @@ struct WalletDetailView: View {
     @State private var showWithdrawPlatformAddress = false
     /// Platform address balance change history (ADDR-10).
     @State private var showPlatformBalanceHistory = false
+    /// The wallet's own post-quantum Platform addresses (ADDR-13).
+    @State private var showPostQuantumAddresses = false
     @State private var showShieldFromAssetLock = false
     /// Devnet/testnet-only shielded pool seeding sheet (Seed Pool Notes).
     @State private var showSeedShieldedPool = false
@@ -98,6 +100,15 @@ struct WalletDetailView: View {
         return seen.count
     }
 
+    /// How many of the wallet's pending operations Rust lists as open;
+    /// `nil` when they could not be listed, which is not the same as none.
+    @State private var openPendingOperations: Int? = 0
+
+    private func readOpenPendingOperations() {
+        openPendingOperations = (try? walletManager.pendingOperations(walletId: wallet.walletId))?
+            .filter(\.isOpen).count
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             // Network indicator
@@ -117,10 +128,12 @@ struct WalletDetailView: View {
             // Balance Card
             BalanceCardView(
                 wallet: wallet,
+                network: wallet.network ?? platformState.currentNetwork,
                 onFundPlatform: { showFundPlatformAddress = true },
                 onTransferPlatform: { showTransferPlatformAddress = true },
                 onWithdrawPlatform: { showWithdrawPlatformAddress = true },
                 onPlatformBalanceHistory: { showPlatformBalanceHistory = true },
+                onPostQuantumAddresses: { showPostQuantumAddresses = true },
                 onFundShielded: { showShieldFromAssetLock = true }
             )
                 .padding()
@@ -262,6 +275,42 @@ struct WalletDetailView: View {
                 .padding(.horizontal)
                 .padding(.top, 8)
                 .accessibilityIdentifier("walletDetail.shieldedTokensLink")
+
+                // Pending Operations row: the operations Rust sent with an
+                // outcome it did not see, read from Rust (not SwiftData).
+                // The count is of the open ones.
+                NavigationLink(value: PendingOperationsRoute(walletId: wallet.walletId)) {
+                    HStack {
+                        Label("Pending Operations", systemImage: "clock.arrow.circlepath")
+                            .font(.subheadline)
+                        Spacer()
+                        if openPendingOperations != 0 {
+                            Text(openPendingOperations.map(String.init) ?? "?")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color(UIColor.secondarySystemBackground))
+                                .cornerRadius(8)
+                                .accessibilityIdentifier("walletDetail.pendingOperations.count")
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 12)
+                    .background(Color(UIColor.secondarySystemBackground))
+                    .cornerRadius(10)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal)
+                .padding(.top, 8)
+                .accessibilityIdentifier("walletDetail.pendingOperations.link")
+                .onAppear { readOpenPendingOperations() }
+                .onChange(of: walletManager.lastResolvedPendingOperation) { _, _ in
+                    readOpenPendingOperations()
+                }
             }
 
             Divider()
@@ -295,7 +344,7 @@ struct WalletDetailView: View {
             ReceiveAddressView(wallet: wallet)
         }
         .sheet(isPresented: $showSendTransaction) {
-            SendTransactionView(wallet: wallet)
+            SendTransactionView(wallet: wallet, network: wallet.network ?? platformState.currentNetwork)
         }
         .sheet(isPresented: $showWalletInfo) {
             WalletInfoView(wallet: wallet) {
@@ -313,6 +362,9 @@ struct WalletDetailView: View {
         }
         .sheet(isPresented: $showPlatformBalanceHistory) {
             PlatformAddressBalanceHistoryView(wallet: wallet)
+        }
+        .sheet(isPresented: $showPostQuantumAddresses) {
+            PostQuantumAddressesView(wallet: wallet)
         }
         .sheet(item: $resumingAssetLock) { lock in
             // Route by funding type. Both top-up types reach this sheet from
@@ -370,6 +422,7 @@ struct WalletInfoView: View {
     @Environment(\.modelContext) var modelContext
     @EnvironmentObject var walletManager: PlatformWalletManager
     @EnvironmentObject var walletManagerStore: WalletManagerStore
+    @EnvironmentObject var platformState: AppState
     let wallet: PersistentWallet
     var onWalletDeleted: () -> Void = {}
 
@@ -383,6 +436,30 @@ struct WalletInfoView: View {
     @State private var errorMessage: String?
     @State private var showError = false
     @State private var showDeleteConfirmation = false
+    /// How many of the wallet's pending operations Rust listed as open when
+    /// the user asked to delete it; the confirmation says what deleting
+    /// means for them. `nil` when they could not be listed.
+    @State private var openPendingOperationsAtDelete: Int? = 0
+
+    /// The Delete Wallet confirmation. With open pending operations it also
+    /// says that deleting only removes their records.
+    static func deleteWalletMessage(openPendingOperations: Int?) -> String {
+        let base = "Are you sure you want to delete this wallet? This action cannot be undone and you will lose access to all funds unless you have backed up your recovery phrase."
+        if openPendingOperations == 0 { return base }
+        let subject: String
+        switch openPendingOperations {
+        case nil:
+            // Not listed is not none: the warning stays.
+            subject = "This wallet's pending operations could not be read. Any whose outcome is not known"
+        case 1:
+            subject = "This wallet has 1 pending operation whose outcome is not known. It"
+        case let count?:
+            subject = "This wallet has \(count) pending operations whose outcome is not known. They"
+        }
+        return base + "\n\n" + subject + " may already have executed or may still execute. "
+            + "Deleting the wallet does not cancel anything: it only removes the records, and the "
+            + "wallet stops looking for the outcome."
+    }
     @State private var isDeleting = false
     @State private var mainnetAccountCount: Int? = nil
     @State private var testnetAccountCount: Int? = nil
@@ -634,6 +711,9 @@ struct WalletInfoView: View {
                 // Delete Wallet Section
                 Section {
                     Button(action: {
+                        openPendingOperationsAtDelete =
+                            (try? walletManager.pendingOperations(walletId: wallet.walletId))?
+                            .filter(\.isOpen).count
                         showDeleteConfirmation = true
                     }) {
                         HStack {
@@ -683,7 +763,7 @@ struct WalletInfoView: View {
                     }
                 }
             } message: {
-                Text("Are you sure you want to delete this wallet? This action cannot be undone and you will lose access to all funds unless you have backed up your recovery phrase.")
+                Text(Self.deleteWalletMessage(openPendingOperations: openPendingOperationsAtDelete))
             }
             .sheet(
                 isPresented: Binding(
@@ -701,7 +781,7 @@ struct WalletInfoView: View {
                         wallet: managed,
                         walletId: wallet.walletId,
                         identities: walletIdentities,
-                        network: wallet.network ?? .testnet
+                        network: wallet.network ?? platformState.currentNetwork
                     )
                 } else {
                     // Wallet manager hasn't loaded this wallet —
@@ -1059,6 +1139,9 @@ struct BalanceCardView: View {
     /// Opens the Platform address balance change history sheet
     /// (`PlatformAddressBalanceHistoryView`, ADDR-10).
     var onPlatformBalanceHistory: (() -> Void)?
+    /// Opens the sheet of the wallet's own post-quantum Platform addresses
+    /// (`PostQuantumAddressesView`, ADDR-13).
+    var onPostQuantumAddresses: (() -> Void)?
     /// Same shape as `onFundPlatform`, for the Shielded Balance row.
     /// Opens the Core L1 → shielded-pool funding sheet
     /// (`ShieldedFundFromAssetLockView`, Type 18).
@@ -1070,14 +1153,26 @@ struct BalanceCardView: View {
 
     @Query private var addressBalances: [PersistentPlatformAddress]
     @Query private var syncStates: [PersistentPlatformAddressesSyncState]
+    // Observe writes even when a short sync passes between polls of isSyncing.
+    // Rust still supplies both the proven sum and its completeness.
+    @Query private var postQuantumAddresses: [PersistentPlatformP2pqkhAddress]
+    private struct BalanceRead: Equatable {
+        let walletId: Data
+        let updates: [Date]
+        let isSyncing: Bool
+    }
+    @State private var lastRead: BalanceRead?
+    @State private var lastBalance: ManagedPlatformAddressWallet.P2pqkhBalance?
     @Query private var shieldedNotes: [PersistentShieldedNote]
 
     init(
         wallet: PersistentWallet,
+        network: Network,
         onFundPlatform: (() -> Void)? = nil,
         onTransferPlatform: (() -> Void)? = nil,
         onWithdrawPlatform: (() -> Void)? = nil,
         onPlatformBalanceHistory: (() -> Void)? = nil,
+        onPostQuantumAddresses: (() -> Void)? = nil,
         onFundShielded: (() -> Void)? = nil
     ) {
         self.wallet = wallet
@@ -1085,14 +1180,20 @@ struct BalanceCardView: View {
         self.onTransferPlatform = onTransferPlatform
         self.onWithdrawPlatform = onWithdrawPlatform
         self.onPlatformBalanceHistory = onPlatformBalanceHistory
+        self.onPostQuantumAddresses = onPostQuantumAddresses
         self.onFundShielded = onFundShielded
         let walletId = wallet.walletId
-        let walletNetworkRaw = (wallet.network ?? .testnet).rawValue
+        let walletNetworkRaw = network.rawValue
         _addressBalances = Query(
             filter: #Predicate<PersistentPlatformAddress> { $0.walletId == walletId }
         )
+        _postQuantumAddresses = Query(
+            filter: #Predicate<PersistentPlatformP2pqkhAddress> {
+                $0.walletId == walletId && $0.networkRaw == walletNetworkRaw
+            }
+        )
         _syncStates = Query(
-            filter: #Predicate<PersistentPlatformAddressesSyncState> { $0.networkRaw == walletNetworkRaw }
+            filter: #Predicate<PersistentPlatformAddressesSyncState> { $0.walletId == walletId }
         )
         _shieldedNotes = Query(
             filter: PersistentShieldedNote.unspentPredicate(walletId: walletId)
@@ -1130,9 +1231,7 @@ struct BalanceCardView: View {
     /// `BackingData.swift:866: This model instance was invalidated…`.
     var platformBalance: UInt64 {
         let blastBalance = addressBalances.reduce(0) { $0 + $1.balance }
-        let hasSynced = syncStates.first.map { $0.syncHeight > 0 || $0.syncTimestamp > 0 }
-            ?? false
-        if blastBalance > 0 || hasSynced {
+        if blastBalance > 0 || !syncStates.isEmpty {
             return blastBalance
         }
         // Fall back to summing credits across the wallet's
@@ -1194,11 +1293,30 @@ struct BalanceCardView: View {
                 )
             )
         }
+        if let postQuantum = onPostQuantumAddresses {
+            items.append(
+                WalletBalanceRow.TrailingMenuItem(
+                    title: "Post-Quantum Addresses",
+                    systemImage: "lock.shield",
+                    accessibilityIdentifier: "balanceCard.platform.postQuantum",
+                    action: postQuantum
+                )
+            )
+        }
         return items
     }
 
     var body: some View {
         let core = coreBalance
+        let read = BalanceRead(
+            walletId: wallet.walletId,
+            updates: postQuantumAddresses.map(\.lastUpdated),
+            isSyncing: platformBalanceSyncService.isSyncing
+        )
+        let balance = lastRead == read ? lastBalance : nil
+        let postQuantum = WalletBalanceCardState.PostQuantum(
+            proven: balance?.proven, unprovenAddresses: balance?.unprovenAddresses
+        )
         // A wallet holding any unspent shielded note row is not empty even
         // when its shielded balance is 0 (for example all its notes sit in
         // identity accounts), and a wallet whose shielded balance is not
@@ -1210,7 +1328,7 @@ struct BalanceCardView: View {
             immatureCore: core.immature,
             platform: platformBalance,
             shielded: shieldedBalance
-        ) && shieldedNotes.isEmpty
+        ) && shieldedNotes.isEmpty && postQuantum.isKnownZero
 
         VStack(spacing: 12) {
             if allZero {
@@ -1227,6 +1345,15 @@ struct BalanceCardView: View {
                     }
                     .accessibilityIdentifier("balanceCard.platform.history")
                 }
+                // A new wallet receives its first credits at one of these
+                // (ADDR-13). Keep the receive action on the empty card.
+                if let postQuantum = onPostQuantumAddresses {
+                    Button(action: postQuantum) {
+                        Label("Post-Quantum Addresses", systemImage: "lock.shield")
+                            .font(.subheadline)
+                    }
+                    .accessibilityIdentifier("balanceCard.platform.postQuantum")
+                }
             } else {
                 // Core Balance row
                 WalletBalanceRow(
@@ -1241,8 +1368,9 @@ struct BalanceCardView: View {
                 // Platform Balance row — on the editable Wallet Detail
                 // surface this exposes a trailing menu with Top Up
                 // (Core→Platform), Transfer (Platform→Platform,
-                // ADDR-02), Withdraw (Platform→Core L1, ADDR-04) and
-                // Balance History (ADDR-10).
+                // ADDR-02), Withdraw (Platform→Core L1, ADDR-04),
+                // Balance History (ADDR-10) and Post-Quantum Addresses
+                // (ADDR-13).
                 // Read-only call sites pass `nil` for all three and the
                 // affordance disappears. A single Top Up closure with no
                 // transfer/withdraw still renders the legacy `+` button.
@@ -1268,6 +1396,24 @@ struct BalanceCardView: View {
                             items: platformMenuItems
                         )
                 )
+
+                // Credits at the wallet's post-quantum addresses, shown
+                // apart: the send screens do not spend from them, so they
+                // are not part of the Platform Balance above.
+                if !postQuantum.isKnownZero {
+                    WalletBalanceRow(
+                        label: "Post-Quantum Addresses",
+                        amount: postQuantum.amount,
+                        color: .teal,
+                        unit: .credits
+                    )
+                    .accessibilityIdentifier("balanceCard.postQuantumBalance")
+                    Text(postQuantum.isComplete
+                         ? "These credits are separate from the spendable Platform Balance."
+                         : "Some balances are unknown. Only proven credits are shown, separately from the spendable Platform Balance.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
 
                 // Shielded Balance row — mirrors the Platform
                 // Balance row's trailing `+` affordance. When
@@ -1295,6 +1441,12 @@ struct BalanceCardView: View {
         .padding()
         .background(Color(UIColor.secondarySystemBackground))
         .cornerRadius(12)
+        .task(id: read) {
+            guard !Task.isCancelled else { return }
+            lastBalance = try? walletManager.wallet(for: read.walletId)?
+                .platformAddressWallet().p2pqkhBalance()
+            lastRead = read
+        }
     }
 }
 
@@ -1308,6 +1460,17 @@ struct WalletCoreBalance {
 /// the empty-state decision here prevents a future UI refactor from silently
 /// dropping non-spendable-but-owned Core value such as immature coinbase funds.
 enum WalletBalanceCardState {
+    struct PostQuantum {
+        let proven: UInt64?
+        let unprovenAddresses: UInt64?
+
+        var isComplete: Bool { proven != nil && unprovenAddresses == 0 }
+        var isKnownZero: Bool { isComplete && proven == 0 }
+
+        /// A partial positive sum is useful, but a partial zero is unknown.
+        var amount: UInt64? { proven == 0 && !isComplete ? nil : proven }
+    }
+
     static func isEmpty(
         confirmedCore: UInt64,
         unconfirmedCore: UInt64,

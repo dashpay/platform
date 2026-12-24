@@ -3966,15 +3966,18 @@ mod token_burn_tests {
             // PROTOCOL_VERSION_15: -48_640: the decision proposals contract adds one
             // sibling to the genesis contracts tree, which reshapes the tree so the token
             // contract's node is billed fewer bytes to reach
-            // PROTOCOL_VERSION_16: +97_280: the token market contract joins the genesis
+            // PROTOCOL_VERSION_16: +97_280: the key exchange contract joins the genesis
             // contracts tree, which reshapes it so the token contract's node is billed more
             // bytes to reach
-            4_404_840,
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+10_100 in fees).
+            // One storage refund recipient balance read (+10_000).
+            4_424_940,
         )
         .await;
     }
 
-    /// PROTOCOL_VERSION_15: the genesis contracts tree without the token market contract.
+    /// PROTOCOL_VERSION_15: the genesis contracts tree without the key exchange contract.
     /// Pinned so v15 chain history stays bit-for-bit reproducible.
     #[tokio::test]
     async fn test_token_burn_group_action_confirmer_fee_includes_transformer_reads_protocol_version_15(

@@ -46,6 +46,16 @@ macro_rules! delegate_transport_request_variant {
                 }
             }
 
+            fn lacks_version(&self) -> bool {
+                use $request::*;
+
+                match self {
+                    $(
+                        $variant(request) => request.lacks_version(),
+                    )*
+                }
+            }
+
             fn needs_protocol_version(&self) -> Option<u32> {
                 use $request::*;
 

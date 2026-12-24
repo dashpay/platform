@@ -36,6 +36,20 @@ describe('WalletStore - Class', ()=> {
     it('should get indexed identity ids', function () {
       expect(walletStore.getIndexedIdentityIds()).to.deep.equal(['abcde1234'])
     });
+    it('should give the slot an identity is stored at, not its position', function () {
+      const store = new WalletStore('slots');
+      // Slot 0 unused
+      store.insertIdentityIdAtIndex('atSlotOne', 1);
+      store.insertIdentityIdAtIndex('atSlotThree', 3);
+
+      expect(store.getIdentityIndexById('atSlotOne')).to.equal(1);
+      expect(store.getIdentityIndexById('atSlotThree')).to.equal(3);
+      expect(store.getIdentityIndexById('unknown')).to.equal(undefined);
+      expect(store.getFirstUnusedIdentityIndex()).to.equal(0);
+
+      store.insertIdentityIdAtIndex('atSlotZero', 0);
+      expect(store.getFirstUnusedIdentityIndex()).to.equal(2);
+    });
     it('should get identity id by index', function () {
       expect(walletStore.getIdentityIdByIndex(0)).to.deep.equal('abcde1234')
     });

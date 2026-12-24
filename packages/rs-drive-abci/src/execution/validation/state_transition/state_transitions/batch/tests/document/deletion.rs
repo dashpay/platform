@@ -24,7 +24,15 @@ mod deletion_tests {
             // 15, which reshapes the tree so the contract's node is billed fewer bytes to
             // reach (-47_280).
             // DashPay v3's privateContactRequest type makes its sibling node larger (+2_860).
-            1773020,
+            // From protocol version 16 the profile holds the post-quantum Platform address
+            // of DashPay v4, 33 bytes where v3's address is 21, after the presence byte of
+            // the 21-byte property it leaves out: 13 bytes more to remove (+5_980).
+            // DashPay v4's privateContactRequestV2 type, in the contract this path reads,
+            // makes its billed reads larger (+2_360).
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+5_100 in fees).
+            // One storage refund recipient balance read (+10_000).
+            1796460,
         )
         .await;
     }
@@ -408,7 +416,9 @@ mod deletion_tests {
 
         assert_eq!(processing_result.valid_count(), 0);
 
-        assert_eq!(processing_result.aggregated_fees().processing_fee, 445700);
+        // From protocol version 16 an identity signature also pays for hashing the
+        // transition's signable bytes (+5_100 in fees).
+        assert_eq!(processing_result.aggregated_fees().processing_fee, 450800);
     }
 
     /// What a delete of a keep-history document does at each protocol version.
@@ -699,7 +709,10 @@ mod deletion_tests {
     async fn test_document_delete_on_document_type_that_is_not_mutable_and_can_be_deleted() {
         run_document_delete_on_document_type_that_is_not_mutable_and_can_be_deleted_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            2779440, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+5_100 in fees).
+            // One storage refund recipient balance read (+10_000).
+            2794540, // +740 per document write from protocol version 14: the contract's version item is one more node to rehash
         )
         .await;
     }
@@ -913,9 +926,11 @@ mod deletion_tests {
 
     #[tokio::test]
     async fn test_document_delete_on_document_type_that_is_not_mutable_and_can_not_be_deleted() {
-        let platform_version = PlatformVersion::latest();
+        // Protocol version 15 is the last whose DashPay takes a new `contactRequest`, the
+        // system contract's immutable, undeletable type this test writes one of.
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
         let mut platform = TestPlatformBuilder::new()
-            .with_latest_protocol_version()
+            .with_initial_protocol_version(15)
             .build_with_mock_rpc()
             .set_genesis_state();
 
@@ -1079,7 +1094,9 @@ mod deletion_tests {
     async fn test_document_delete_that_does_not_yet_exist() {
         run_document_delete_that_does_not_yet_exist_at_protocol_version(
             PlatformVersion::latest().protocol_version,
-            520340,
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+5_100 in fees).
+            525440,
         )
         .await;
     }

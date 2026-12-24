@@ -181,6 +181,27 @@ internal object TransactionsNative {
         signerHandle: Long,
     ): ByteArray
 
+    /**
+     * Delete + broadcast the `indexOnly` document [documentId] on [contractId]'s [documentType],
+     * owned by [ownerId], by its values: [propertiesJson] is the document's own properties as it
+     * was created with them, plus `"$createdAt"` (ms) for a type whose entries commit to it.
+     * Signed via [signerHandle] with the owner key Rust selects. Bridges
+     * `platform_wallet_document_delete_by_values` (Swift
+     * `ManagedPlatformWallet.deleteDocument(...propertiesJSON:signer:)`). [documentId] is the
+     * document's `$id` as a search returns it; Platform identifies an index-only document's
+     * entries by their values and does not match it. Returns [documentId] as passed in, once
+     * Platform's proof shows the entry absent; that proof would also hold had it never existed.
+     */
+    external fun documentDeleteByValues(
+        walletHandle: Long,
+        ownerId: ByteArray,
+        contractId: ByteArray,
+        documentType: String,
+        documentId: ByteArray,
+        propertiesJson: String,
+        signerHandle: Long,
+    ): ByteArray
+
     /** Bridges the Rust wallet's single read/decide/submit/observe operation. */
     external fun documentEraseAndObserve(
         walletHandle: Long,
@@ -239,7 +260,8 @@ internal object TransactionsNative {
         voterProTxHash: ByteArray,
         votingPrivateKey: ByteArray,
         networkOrd: Int,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Cast a masternode contested-resource vote signed by [signerHandle] and
@@ -269,5 +291,6 @@ internal object TransactionsNative {
         voterProTxHash: ByteArray,
         votingAddress: ByteArray,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 }

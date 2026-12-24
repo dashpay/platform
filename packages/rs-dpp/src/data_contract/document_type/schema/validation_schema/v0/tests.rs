@@ -1,4 +1,3 @@
-#[cfg(feature = "validation")]
 use super::super::tests::{existing_validator_accepts, generated_schema, generated_values, Cases};
 use super::*;
 #[cfg(feature = "validation")]
@@ -6,9 +5,11 @@ use crate::data_contract::document_type::property_constraints::DocumentSystemVal
 #[cfg(feature = "validation")]
 use crate::data_contract::methods::validate_document::DataContractDocumentValidationMethodsV0;
 #[cfg(feature = "validation")]
+use crate::data_contract::schema::DataContractSchemaMethodsV0;
+#[cfg(feature = "validation")]
 use crate::tests::fixtures::get_data_contract_fixture;
 #[cfg(feature = "validation")]
-use crate::validation::JsonSchemaValidator;
+use crate::validation::crate_reference::JsonSchemaValidator;
 #[cfg(feature = "validation")]
 use crate::ProtocolError;
 use platform_value::platform_value;
@@ -16,9 +17,10 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-/// The validation schema of `root` as generation 0 of the builder builds it.
+/// The validation schema of `root` as generation 0 of the builder builds it at protocol
+/// version 15, where a `type` names no integer type.
 fn built(root: &Value) -> Result<ValidationSchema, DataContractError> {
-    ValidationSchema::try_from_root_v0(root)
+    ValidationSchema::try_from_root_v0(root, false)
 }
 
 fn build(root: Value) -> ValidationSchema {

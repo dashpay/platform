@@ -490,12 +490,16 @@ async fn should_refuse_restore_while_an_element_of_the_restored_array_is_banned(
 async fn should_preserve_the_rule_free_restore_fee_and_document() {
     // From protocol version 15 the restore reads its contract stored compiled (format version
     // 2), about 1.8 times its bytes; the decision proposals contract registered at genesis from
-    // 15 and the token market contract registered at genesis from 16 add siblings to the
-    // contracts tree the restore's path crosses.
-    run_rule_free_restore_at(PlatformVersion::latest(), 1_493_040).await;
+    // 15 and the key exchange contract registered at genesis from 16 add siblings to the
+    // contracts tree the restore's path crosses. From protocol version 16 the contract is
+    // stored as its typed definitions alone (format version 3), with no schema and no compiled
+    // document type: far fewer bytes to read.
+    // From protocol version 16 an identity signature also pays for hashing the
+    // transition's signable bytes (+10_100 in fees).
+    run_rule_free_restore_at(PlatformVersion::latest(), 1_421_220).await;
 }
 
-/// PROTOCOL_VERSION_15: the genesis contracts tree without the token market contract. Pinned
+/// PROTOCOL_VERSION_15: the genesis contracts tree without the key exchange contract. Pinned
 /// so v15 chain history stays bit-for-bit reproducible.
 #[tokio::test]
 async fn should_preserve_the_rule_free_restore_fee_and_document_protocol_version_15() {
@@ -523,6 +527,11 @@ async fn run_rule_free_restore_at(platform_version: &PlatformVersion, processing
         fee_result,
         FeeResult {
             storage_fee: 9_612_000,
+            archive_fee: if platform_version.protocol_version >= 16 {
+                1_478_250
+            } else {
+                0
+            },
             processing_fee,
             ..Default::default()
         }

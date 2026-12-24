@@ -24,10 +24,10 @@ use platform_wallet::changeset::{DpnsNameSaleStatus, DpnsNameStateEntry};
 /// tracked for a wallet identity, with its sale state.
 ///
 /// The three `*const c_char` fields are NUL-terminated UTF-8 owned by
-/// this struct for the duration of the persistence callback. Optional
-/// values travel as a `has_*` flag plus the value — never as a sentinel,
-/// so "not for sale" stays distinguishable from "listed at 0 credits"
-/// and "no `$updatedAt`" from "updated at the epoch".
+/// this struct for the duration of the persistence callback. The price
+/// and the counterparty travel as a `has_*` flag plus the value, so "not
+/// for sale" stays distinguishable from "listed at 0 credits". The three
+/// document timestamps have no flag: `0` stands for an absent one.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct DpnsNameStateFFI {

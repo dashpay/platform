@@ -5,6 +5,41 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class StorageModelsTest {
+    @Test
+    fun `core address presentation omits retained balance`() {
+        val model = STORAGE_MODELS.single { it.name == "coreAddresses" }
+        val fields = mapOf<String, Any?>("poolTypeTag" to 2L, "addressIndex" to 3L, "isUsed" to 1L)
+        for (balance in listOf(null, 0L, 123L)) {
+            val row = StorageRow(1, fields + ("balance" to balance))
+            assertEquals("pool 2 • #3 • used", model.subtitle(row))
+            assertEquals(fields, model.detailColumns(row))
+        }
+    }
+
+    @Test
+    fun `a shared transaction row shows no wallet's amount, direction or fee`() {
+        val model = STORAGE_MODELS.single { it.name == "transactions" }
+        val shown = mapOf<String, Any?>("transactionType" to "Standard", "blockHeight" to 7L)
+        val row = StorageRow(1, shown + mapOf("netAmount" to 90L, "direction" to 0L, "fee" to 5L))
+        assertEquals("Standard · height 7", model.subtitle(row))
+        assertEquals(shown, model.detailColumns(row))
+
+        val accounting = STORAGE_MODELS.single { it.name == "transactionAccounting" }
+        val own = StorageRow(1, mapOf("walletId" to ByteArray(32) { 0xAB.toByte() }, "netAmount" to -90L))
+        assertEquals("wallet abababab · net -90", accounting.subtitle(own))
+        assertEquals(own.columns, accounting.detailColumns(own))
+    }
+
+    @Test
+    fun `other models retain balance in details`() {
+        val row = StorageRow(1, mapOf("balance" to 123L))
+        STORAGE_MODELS.filter { it.name != "coreAddresses" }.forEach { model ->
+            assertEquals(model.name, row.columns, model.detailColumns(row))
+        }
+        assertEquals("123 credits", STORAGE_MODELS.single { it.name == "identities" }.subtitle(row))
+        val platformAddress = StorageRow(1, mapOf("addressIndex" to 3L, "balance" to 123L))
+        assertEquals("#3 • 123", STORAGE_MODELS.single { it.name == "platformAddresses" }.subtitle(platformAddress))
+    }
 
     @Test
     fun `token balance subtitle decodes unsigned blob`() {

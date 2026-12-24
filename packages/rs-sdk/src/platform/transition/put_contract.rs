@@ -15,7 +15,7 @@ use dpp::state_transition::data_contract_create_transition::methods::DataContrac
 use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
 use dpp::state_transition::StateTransition;
 
-use super::broadcast::{wait_after_broadcast, BroadcastStateTransition};
+use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
 
@@ -108,15 +108,48 @@ impl<S: Signer<IdentityPublicKey>> PutContract<S> for DataContract {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<DataContract, Error> {
+        self.put_to_platform_and_wait_for_response_with_wait_result(
+            sdk,
+            identity_public_key,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+}
+
+/// The [`PutContract`] write that returns the stored contract with what its wait established.
+#[async_trait::async_trait]
+pub trait PutContractWithWaitResult<S: Signer<IdentityPublicKey>>: PutContract<S> {
+    /// [`PutContract::put_to_platform_and_wait_for_response`] that returns the contract with the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    async fn put_to_platform_and_wait_for_response_with_wait_result(
+        &self,
+        sdk: &Sdk,
+        identity_public_key: IdentityPublicKey,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<DataContract>, Error>;
+}
+
+#[async_trait::async_trait]
+impl<S: Signer<IdentityPublicKey>> PutContractWithWaitResult<S> for DataContract {
+    async fn put_to_platform_and_wait_for_response_with_wait_result(
+        &self,
+        sdk: &Sdk,
+        identity_public_key: IdentityPublicKey,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<DataContract>, Error> {
         let state_transition =
             prepare_contract_state_transition(self, sdk, identity_public_key, signer, settings)
                 .await?;
 
-        let broadcast = state_transition.broadcast(sdk, settings).await;
-        wait_after_broadcast(broadcast, async move {
-            Self::wait_for_response(sdk, state_transition, settings).await
-        })
-        .await
+        state_transition
+            .broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
+            .await
     }
 }
 
@@ -130,10 +163,6 @@ async fn prepare_contract_state_transition<S: Signer<IdentityPublicKey>>(
 ) -> Result<StateTransition, Error> {
     ensure_private_document_entries_fit(contract, None)?;
 
-    let new_identity_nonce = sdk
-        .get_identity_nonce(contract.owner_id(), true, settings)
-        .await?;
-
     let key_id = identity_public_key.id();
 
     let partial_identity = PartialIdentity {
@@ -143,26 +172,40 @@ async fn prepare_contract_state_transition<S: Signer<IdentityPublicKey>>(
         revision: None,
         not_found_public_keys: Default::default(),
     };
-    let transition = DataContractCreateTransition::new_from_data_contract(
-        contract.clone(),
-        new_identity_nonce,
-        &partial_identity,
-        key_id,
-        signer,
-        sdk.version(),
-        None,
+    let partial_identity = &partial_identity;
+    sdk.sign_with_identity_nonce(
+        contract.owner_id(),
+        settings,
+        |new_identity_nonce| async move {
+            let transition = DataContractCreateTransition::new_from_data_contract(
+                contract.clone(),
+                new_identity_nonce,
+                partial_identity,
+                key_id,
+                signer,
+                sdk.version(),
+                None,
+            )
+            .await?;
+            ensure_valid_state_transition_structure(&transition, sdk.version())?;
+            Ok(transition)
+        },
     )
-    .await?;
-    ensure_valid_state_transition_structure(&transition, sdk.version())?;
-
-    Ok(transition)
+    .await
 }
 
 #[cfg(all(test, feature = "mocks"))]
 mod submission_tests {
     use super::*;
-    use crate::sdk::put_test_support::PutFixture;
+    use crate::sdk::put_test_support::{
+        assert_answered_wait, entries_before, expect_executed, verify_receipts_of_test_quorum,
+        PutFixture, StateBefore,
+    };
     use dapi_grpc::tonic::Status;
+    use dpp::state_transition::proof_result::{
+        EntryState, StateEntry, StateKey, StateTransitionProofOutcome, StateTransitionProofResult,
+    };
+    use drive::drive::RootTree;
 
     #[tokio::test]
     async fn should_wait_for_original_signed_transition_after_ambiguous_submission() {
@@ -228,6 +271,110 @@ mod submission_tests {
             .await
             .map(|_| ());
         fixture.assert_calls(&requests, 0, result).await;
+    }
+
+    /// What the proof of the state before the create's block holds, as the reader reads a
+    /// contract create's keys: the contract's key under the contracts tree, which the reader
+    /// names `Other`, absent; and the owner's balance.
+    fn no_contract_before(contract: &DataContract) -> StateBefore {
+        StateBefore::with_owner_balance(StateTransitionProofResult::VerifiedStateEntries(vec![
+            StateEntry {
+                key: StateKey::Other {
+                    path: vec![vec![RootTree::DataContractDocuments as u8]],
+                    key: contract.id().to_vec(),
+                },
+                state: EntryState::Absent,
+            },
+        ]))
+    }
+
+    /// A fixture whose create of its contract is answered as a node that executed it answers
+    /// ([`expect_executed`]), carrying the state before the block when `with_state_before`.
+    async fn answered_create(with_state_before: bool) -> PutFixture {
+        let mut fixture = PutFixture::new().await;
+        let prepared = prepare_contract_state_transition(
+            &fixture.contract,
+            &fixture.sdk,
+            fixture.key.clone(),
+            &fixture.signer,
+            PutFixture::settings(),
+        )
+        .await
+        .expect("the create is prepared");
+        // A fresh nonce cache, so that the put prepares the same bytes again
+        fixture.sdk = PutFixture::new().await.sdk;
+        verify_receipts_of_test_quorum(&fixture.sdk);
+        expect_executed(
+            &mut fixture.sdk,
+            &prepared,
+            StateTransitionProofOutcome::affected_state(
+                StateTransitionProofResult::VerifiedDataContract(fixture.contract.clone()),
+            ),
+            with_state_before.then(|| no_contract_before(&fixture.contract)),
+        )
+        .await;
+        fixture
+    }
+
+    #[tokio::test]
+    async fn should_return_the_created_contract_with_the_state_before_its_block() {
+        let fixture = answered_create(true).await;
+        let waited = fixture
+            .contract
+            .put_to_platform_and_wait_for_response_with_wait_result(
+                &fixture.sdk,
+                fixture.key.clone(),
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await
+            .expect("the create is confirmed");
+        let fixture = answered_create(true).await;
+        let plain = fixture
+            .contract
+            .put_to_platform_and_wait_for_response(
+                &fixture.sdk,
+                fixture.key.clone(),
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await
+            .expect("the create is confirmed");
+
+        assert_eq!(waited.value, plain);
+        assert_eq!(waited.value, fixture.contract);
+        assert_answered_wait(&waited, Some(no_contract_before(&fixture.contract)));
+        // The contract's key, absent before the create's block, read through the typed result
+        assert!(
+            matches!(
+                entries_before(&waited),
+                [StateEntry {
+                    state: EntryState::Absent,
+                    ..
+                }]
+            ),
+            "{:?}",
+            entries_before(&waited)
+        );
+    }
+
+    #[tokio::test]
+    async fn should_report_no_state_before_the_block_of_a_contract_create_when_the_answer_has_none()
+    {
+        let fixture = answered_create(false).await;
+        let waited = fixture
+            .contract
+            .put_to_platform_and_wait_for_response_with_wait_result(
+                &fixture.sdk,
+                fixture.key.clone(),
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await
+            .expect("the create is confirmed");
+
+        assert_eq!(waited.value, fixture.contract);
+        assert_answered_wait(&waited, None);
     }
 }
 

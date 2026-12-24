@@ -15,10 +15,14 @@
 //!   on replace: the `byteAt` rules (10422), where the trigger refused it (40500).
 //! - A profile without either payment address or both, on create and on replace:
 //!   accepted by the trigger and by the rules alike.
+//!
+//! Both are judged at protocol version 15, the last whose DashPay is v3. From 16,
+//! DashPay v4 takes no new `contactRequest` at all, gives a profile a post-quantum
+//! Platform address and takes no new one of the two earlier types (`dashpay_v4`).
 
 use super::*;
 
-mod dashpay_v3_tests {
+pub(super) mod dashpay_v3_tests {
     use super::*;
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::TempPlatform;
@@ -35,9 +39,12 @@ mod dashpay_v3_tests {
     /// The last protocol version whose DashPay checks are data triggers.
     const PROTOCOL_VERSION_WITH_TRIGGERS: u32 = 14;
 
-    struct Fixture {
+    /// The last protocol version whose DashPay is v3.
+    const PROTOCOL_VERSION_WITH_DASHPAY_V3: u32 = 15;
+
+    pub(in super::super) struct Fixture {
         platform: TempPlatform<MockCoreRPCLike>,
-        platform_version: &'static PlatformVersion,
+        pub(in super::super) platform_version: &'static PlatformVersion,
         dashpay: Arc<DataContract>,
         sender: Identity,
         signer: SimpleSigner,
@@ -46,7 +53,7 @@ mod dashpay_v3_tests {
     }
 
     impl Fixture {
-        fn new(protocol_version: u32) -> Self {
+        pub(in super::super) fn new(protocol_version: u32) -> Self {
             let platform_version =
                 PlatformVersion::get(protocol_version).expect("expected a known protocol version");
             let mut platform = TestPlatformBuilder::new()
@@ -75,12 +82,20 @@ mod dashpay_v3_tests {
             }
         }
 
-        fn latest() -> Self {
+        pub(in super::super) fn recipient_id(&self) -> Identifier {
+            self.recipient.id()
+        }
+
+        pub(in super::super) fn latest() -> Self {
             Self::new(PlatformVersion::latest().protocol_version)
         }
 
         fn with_triggers() -> Self {
             Self::new(PROTOCOL_VERSION_WITH_TRIGGERS)
+        }
+
+        fn with_dashpay_v3() -> Self {
+            Self::new(PROTOCOL_VERSION_WITH_DASHPAY_V3)
         }
 
         /// A random document of the sender, its id derived for a create under `nonce`.
@@ -114,7 +129,7 @@ mod dashpay_v3_tests {
 
         /// A contact request from the sender to `to_user_id` whose account label
         /// is `label_length` bytes.
-        fn contact_request(
+        pub(in super::super) fn contact_request(
             &self,
             to_user_id: Identifier,
             label_length: usize,
@@ -137,7 +152,7 @@ mod dashpay_v3_tests {
 
         /// A profile of the sender whose two payment addresses are valid, to be
         /// created under `nonce`.
-        fn profile(&self, nonce: IdentityNonce) -> (Document, Bytes32) {
+        pub(in super::super) fn profile(&self, nonce: IdentityNonce) -> (Document, Bytes32) {
             let (mut document, entropy) = self.random_document("profile", 438, nonce);
             set_valid_profile_payment_addresses(
                 &mut document,
@@ -149,7 +164,7 @@ mod dashpay_v3_tests {
             (document, entropy)
         }
 
-        async fn create(
+        pub(in super::super) async fn create(
             &self,
             document_type_name: &str,
             document: Document,
@@ -175,7 +190,7 @@ mod dashpay_v3_tests {
             self.process(transition)
         }
 
-        async fn replace(
+        pub(in super::super) async fn replace(
             &self,
             document_type_name: &str,
             document: Document,
@@ -227,7 +242,7 @@ mod dashpay_v3_tests {
         }
     }
 
-    fn paid_error(result: StateTransitionExecutionResult) -> ConsensusError {
+    pub(in super::super) fn paid_error(result: StateTransitionExecutionResult) -> ConsensusError {
         let StateTransitionExecutionResult::PaidConsensusError { error, .. } = result else {
             panic!("expected a paid consensus error, got {result:?}");
         };
@@ -252,7 +267,7 @@ mod dashpay_v3_tests {
 
     #[tokio::test]
     async fn should_create_a_contact_request_to_another_identity() {
-        for fixture in [Fixture::with_triggers(), Fixture::latest()] {
+        for fixture in [Fixture::with_triggers(), Fixture::with_dashpay_v3()] {
             let (document, entropy) = fixture.contact_request(fixture.recipient.id(), 48);
 
             assert_matches!(
@@ -272,7 +287,7 @@ mod dashpay_v3_tests {
         let error = paid_error(fixture.create("contactRequest", document, entropy, 2).await);
         assert!(is_data_trigger_condition_error(&error), "{error:?}");
 
-        let fixture = Fixture::latest();
+        let fixture = Fixture::with_dashpay_v3();
         let (document, entropy) = fixture.contact_request(fixture.sender.id(), 48);
         assert_matches!(
             paid_error(fixture.create("contactRequest", document, entropy, 2).await),
@@ -294,7 +309,7 @@ mod dashpay_v3_tests {
         let error = paid_error(fixture.create("contactRequest", document, entropy, 2).await);
         assert!(is_data_trigger_condition_error(&error), "{error:?}");
 
-        let fixture = Fixture::latest();
+        let fixture = Fixture::with_dashpay_v3();
         let (document, entropy) = fixture.contact_request(missing, 48);
         assert_matches!(
             paid_error(fixture.create("contactRequest", document, entropy, 2).await),
@@ -316,7 +331,7 @@ mod dashpay_v3_tests {
             StateTransitionExecutionResult::SuccessfulExecution { .. }
         );
 
-        let fixture = Fixture::latest();
+        let fixture = Fixture::with_dashpay_v3();
         let (document, entropy) = fixture.contact_request(fixture.recipient.id(), 50);
         assert_matches!(
             paid_error(fixture.create("contactRequest", document, entropy, 2).await),
@@ -330,7 +345,7 @@ mod dashpay_v3_tests {
     #[tokio::test]
     async fn should_create_a_contact_request_carrying_an_encrypted_shielded_address() {
         for length in [64, 80] {
-            let fixture = Fixture::latest();
+            let fixture = Fixture::with_dashpay_v3();
             let (mut document, entropy) = fixture.contact_request(fixture.recipient.id(), 48);
             document.set("encryptedShieldedAddress", Value::Bytes(vec![9u8; length]));
 
@@ -346,7 +361,7 @@ mod dashpay_v3_tests {
     /// bytes only an IV plus whole AES blocks is accepted.
     #[tokio::test]
     async fn should_refuse_a_shielded_address_that_is_not_an_iv_plus_whole_blocks() {
-        let fixture = Fixture::latest();
+        let fixture = Fixture::with_dashpay_v3();
         let (mut document, entropy) = fixture.contact_request(fixture.recipient.id(), 48);
         document.set("encryptedShieldedAddress", Value::Bytes(vec![9u8; 70]));
 
@@ -370,15 +385,15 @@ mod dashpay_v3_tests {
         );
     }
 
-    /// The profile trigger checked both addresses on create and on replace; from
-    /// protocol version 15 the rules do.
+    /// The profile trigger checked both addresses on create and on replace; at
+    /// protocol version 15 the rules of DashPay v3 do.
     #[tokio::test]
     async fn should_refuse_a_profile_payment_address_of_an_unknown_type_on_create_and_replace() {
         for (field, rule) in [
             ("corePaymentAddress", "corePaymentAddressType"),
             ("platformPaymentAddress", "platformPaymentAddressType"),
         ] {
-            for fixture in [Fixture::with_triggers(), Fixture::latest()] {
+            for fixture in [Fixture::with_triggers(), Fixture::with_dashpay_v3()] {
                 let protocol_version = fixture.platform_version.protocol_version;
                 let expect_refusal = |error: ConsensusError| {
                     if protocol_version <= PROTOCOL_VERSION_WITH_TRIGGERS {
@@ -417,7 +432,7 @@ mod dashpay_v3_tests {
     }
 
     /// Both payment addresses are optional. The trigger checked only an address that
-    /// is present; from protocol version 15 a missing one reads as 0 in its rule's
+    /// is present; at protocol version 15 a missing one reads as 0 in its rule's
     /// `byteAt`, which the rule allows. So a profile without either address or both
     /// is created, and a replace can add them and remove them again.
     #[tokio::test]
@@ -428,7 +443,7 @@ mod dashpay_v3_tests {
             &["corePaymentAddress", "platformPaymentAddress"],
         ];
         for omitted in omissions {
-            for fixture in [Fixture::with_triggers(), Fixture::latest()] {
+            for fixture in [Fixture::with_triggers(), Fixture::with_dashpay_v3()] {
                 let protocol_version = fixture.platform_version.protocol_version;
                 let remove_omitted = |document: &mut Document| {
                     for field in omitted {

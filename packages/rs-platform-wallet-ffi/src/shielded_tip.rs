@@ -25,7 +25,8 @@ use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime, runtime};
 use crate::shielded_send::{
-    catch_spend_panic, encode_memo_text, map_spend_result, resolve_wallet_and_coordinator,
+    catch_spend_panic, encode_memo_text, map_spend_result, read_plan_digest,
+    resolve_wallet_and_coordinator,
 };
 use crate::shielded_sync::{catch_query_panic, map_shielded_error};
 use crate::types::read_identifier;
@@ -35,16 +36,25 @@ use crate::types::read_identifier;
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ShieldedTipRecipientChangeFFI {
-    /// No recipient was confirmed for the name from this wallet before. A
-    /// recipient is confirmed when a send to it is admitted, so none of
-    /// these cases says a tip was paid.
+    /// No recipient was confirmed for the name from this payer before, and no
+    /// earlier tip to it may have been paid. A recipient is confirmed once a
+    /// tip to it executed; a tip proven unable to execute leaves the recipient
+    /// on file as it was.
     #[default]
     New = 0,
     /// The same identity and address as last confirmed.
     Unchanged = 1,
     /// The name now resolves to another identity, or its profile publishes
-    /// another address; `previous_*` hold the recipient last confirmed.
+    /// another address; `previous_*` hold the recipient last confirmed, or the
+    /// one an earlier tip may have paid when that is not known.
     Changed = 2,
+    /// An earlier tip to the name from this payer may have been paid to the
+    /// recipient the name pays now, and the wallet can no longer tell whether
+    /// it was (its saved transfer is gone without its outcome being known);
+    /// `previous_*` hold that recipient. Show that the earlier tip may have
+    /// gone, and send again only on the user's confirmation. When the name now
+    /// pays another recipient the change is `Changed` from it instead.
+    MaybePaid = 3,
 }
 
 /// What the user confirms before tipping a name (`ShieldedTipReview`).
@@ -58,15 +68,17 @@ pub struct ShieldedTipReviewFFI {
     pub recipient_address: [u8; 43],
     /// How the recipient compares with the one last confirmed for the name.
     pub change: ShieldedTipRecipientChangeFFI,
-    /// The identity last confirmed for the name; all zero unless `change`
-    /// is `Changed`.
+    /// The identity last confirmed for the name (`Changed`) or that an earlier
+    /// tip may have paid (`MaybePaid`); all zero for the other cases.
     pub previous_identity_id: [u8; 32],
-    /// The address last confirmed for the name; all zero unless `change` is
-    /// `Changed`.
+    /// The address last confirmed for the name (`Changed`) or that an earlier
+    /// tip may have paid (`MaybePaid`); all zero for the other cases.
     pub previous_address: [u8; 43],
-    /// An earlier shielded payment from this wallet to the recipient may
-    /// still execute, so a send to it is refused until a shielded sync
-    /// resolves that payment.
+    /// An earlier shielded payment from this wallet to the recipient (its
+    /// current address, or an address confirmed or staged for the name by
+    /// this payer), or an earlier tip from this payer to the name, may still
+    /// execute, so a send to it is refused until a shielded sync resolves
+    /// that payment.
     pub unresolved: bool,
 }
 
@@ -92,6 +104,9 @@ impl From<ShieldedTipReview> for ShieldedTipReviewFFI {
             }
             ShieldedTipRecipientChange::Changed { previous } => {
                 (ShieldedTipRecipientChangeFFI::Changed, Some(previous))
+            }
+            ShieldedTipRecipientChange::MaybePaid { recipient } => {
+                (ShieldedTipRecipientChangeFFI::MaybePaid, Some(recipient))
             }
         };
         let (previous_identity_id, previous_address) = previous
@@ -211,9 +226,16 @@ pub unsafe extern "C" fn platform_wallet_parse_shielded_tip_amount(
 /// `PlatformWallet::review_shielded_tip`: whom it pays now (the identity the
 /// DPNS name resolves to and the shielded address its DashPay profile
 /// publishes, both fetched with proof), how that compares with the recipient
-/// this wallet last confirmed for the name, and whether an earlier shielded
-/// payment to that recipient is still unresolved. Changes nothing and moves
-/// no funds. Fetches from the network.
+/// the paying identity or account last confirmed for the name, or may have
+/// paid (`MaybePaid`), and whether an earlier shielded payment to that
+/// recipient is still unresolved. Changes nothing and moves no funds. Fetches
+/// from the network.
+///
+/// The payer is named as [`platform_wallet_manager_send_shielded_tip`] names
+/// it, and must be the one the send will name: a non-null
+/// `source_identity_id` is that wallet identity, a null one account
+/// `source_account`. The review only reads what is on file for that payer;
+/// it proves nothing about it.
 ///
 /// `out_review` is zeroed (`ShieldedTipReviewFFI`'s default) on entry and
 /// written only on success. Show the recipient and the change, then pass
@@ -253,14 +275,17 @@ pub unsafe extern "C" fn platform_wallet_parse_shielded_tip_amount(
 ///
 /// # Safety
 /// - `wallet_id_bytes` must point to 32 readable bytes.
+/// - `source_identity_id` and `contact_identity_id` must each be null or
+///   point to 32 readable bytes.
 /// - `username` must be a valid NUL-terminated C string for the duration of
 ///   the call.
-/// - `contact_identity_id` must be null or point to 32 readable bytes.
 /// - `out_review` must point to a writable `ShieldedTipReviewFFI`.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_manager_review_shielded_tip(
     handle: Handle,
     wallet_id_bytes: *const u8,
+    source_identity_id: *const u8,
+    source_account: u32,
     username: *const c_char,
     contact_identity_id: *const u8,
     out_review: *mut ShieldedTipReviewFFI,
@@ -269,9 +294,15 @@ pub unsafe extern "C" fn platform_wallet_manager_review_shielded_tip(
     // Read before the output is zeroed: a caller may pass the recipient of
     // an earlier review, held in the same struct it passes as `out_review`.
     let contact_identity = read_optional_identifier(contact_identity_id);
+    let source_identity = read_optional_identifier(source_identity_id);
     *out_review = ShieldedTipReviewFFI::default();
     let contact_identity = match contact_identity {
         Ok(id) => id,
+        Err(result) => return result,
+    };
+    let source = match source_identity {
+        Ok(Some(id)) => ShieldedTipSource::Identity(id),
+        Ok(None) => ShieldedTipSource::Account(source_account),
         Err(result) => return result,
     };
     check_ptr!(wallet_id_bytes);
@@ -295,7 +326,7 @@ pub unsafe extern "C" fn platform_wallet_manager_review_shielded_tip(
         };
         match block_on_worker(async move {
             wallet
-                .review_shielded_tip(&coordinator, &username, contact_identity.as_ref())
+                .review_shielded_tip(&coordinator, source, &username, contact_identity.as_ref())
                 .await
         }) {
             Ok(value) => {
@@ -362,7 +393,8 @@ unsafe fn read_optional_identifier(
 ///
 /// Result codes a host must tell apart:
 /// - `ErrorShieldedSpendUnconfirmed` (18): the tip may have left the wallet
-///   and may still execute. Never send it again; a shielded sync resolves it.
+///   and may still execute. Never send it again while it is unresolved; a sync that does not
+///   show it yet does not prove it failed.
 ///   This is also what a panic inside the call returns in a build that
 ///   unwinds. `ErrorTransactionBroadcastUnconfirmed` (20), which the shielded
 ///   spend contract keeps for an SDK outcome it reports unconfirmed, means
@@ -386,7 +418,8 @@ unsafe fn read_optional_identifier(
 ///   `source_identity_id`. Nothing sent.
 /// - Every other code: this call sent nothing (for example
 ///   `ErrorWalletOperation` for a recipient that changed since the review
-///   or for a call made from a callback this library invokes,
+///   or for a call made from inside a Tokio runtime context (a callback
+///   this library invokes among them),
 ///   `ErrorInvalidParameter` for a tip to the account it is paid from,
 ///   `ErrorUtf8Conversion` for a bad string, `ErrorInvalidParameter` for an
 ///   over-long memo, `ErrorShieldedNoRecordedAnchor` while the tree catches
@@ -432,6 +465,67 @@ pub unsafe extern "C" fn platform_wallet_manager_send_shielded_tip(
             contact_identity_id,
             amount,
             memo_text,
+            None,
+        )
+    })
+}
+
+/// [`platform_wallet_manager_send_shielded_tip`] against a transfer plan of
+/// the paying account from
+/// [`platform_wallet_manager_shielded_plan_spend`](crate::platform_wallet_manager_shielded_plan_spend)
+/// that the user confirmed: the tip spends exactly the notes of the plan
+/// `expected_plan_digest` names, for its fee, or is refused with
+/// `ErrorShieldedPlanChanged` (77) with nothing reserved or sent
+/// (`PlatformWallet::send_shielded_tip_with_plan`). The plan no longer holds
+/// when the account's notes would now select other notes or another fee,
+/// when the network moved to another protocol version, or when it was made
+/// for another account, amount or kind of spend: plan again and have the
+/// user confirm the new fee. A result that says nothing was sent, a plan
+/// refusal among them, leaves the recipient on file for the name as it was
+/// before the call.
+///
+/// Every other result code is the one
+/// [`platform_wallet_manager_send_shielded_tip`] gives for the same call,
+/// with the same meaning. A null `expected_plan_digest` is
+/// `ErrorNullPointer`, before any other argument is read.
+///
+/// # Safety
+/// As [`platform_wallet_manager_send_shielded_tip`], and
+/// `expected_plan_digest` must point to 32 readable bytes.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_send_shielded_tip_with_plan(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    source_identity_id: *const u8,
+    source_account: u32,
+    username: *const c_char,
+    expected_identity_id: *const u8,
+    expected_address: *const u8,
+    contact_identity_id: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    expected_plan_digest: *const u8,
+) -> PlatformWalletFFIResult {
+    check_ptr!(expected_plan_digest);
+    let expected_plan = read_plan_digest(expected_plan_digest);
+    // A panic can strike after the notes were reserved or the transfer was
+    // broadcast, so it reports the unconfirmed code, never a failure.
+    catch_spend_panic(SEND_TIP_OPERATION, || {
+        send_shielded_tip_inner(
+            handle,
+            wallet_id_bytes,
+            mnemonic_resolver_handle,
+            source_identity_id,
+            source_account,
+            username,
+            expected_identity_id,
+            expected_address,
+            contact_identity_id,
+            amount,
+            memo_text,
+            Some(expected_plan),
         )
     })
 }
@@ -439,9 +533,10 @@ pub unsafe extern "C" fn platform_wallet_manager_send_shielded_tip(
 /// The operation name the tip send export reports.
 const SEND_TIP_OPERATION: &str = "shielded tip";
 
-/// Body of [`platform_wallet_manager_send_shielded_tip`], as an ordinary Rust
-/// function so a panic unwinds into [`catch_spend_panic`] instead of across
-/// the C ABI.
+/// Body of [`platform_wallet_manager_send_shielded_tip`] and
+/// [`platform_wallet_manager_send_shielded_tip_with_plan`], with the plan
+/// digest when there is one, as an ordinary Rust function so a panic unwinds
+/// into [`catch_spend_panic`] instead of across the C ABI.
 ///
 /// # Safety
 /// Identical contract to the export that calls it.
@@ -458,6 +553,7 @@ unsafe fn send_shielded_tip_inner(
     contact_identity_id: *const u8,
     amount: u64,
     memo_text: *const c_char,
+    expected_plan: Option<[u8; 32]>,
 ) -> PlatformWalletFFIResult {
     check_ptr!(wallet_id_bytes);
     check_ptr!(mnemonic_resolver_handle);
@@ -539,19 +635,39 @@ unsafe fn send_shielded_tip_inner(
     // past the iOS dispatch-thread stack.
     let result = block_on_worker(async move {
         let prover = CachedOrchardProver::new();
-        sender
-            .send(
-                admission,
-                seed.as_ref(),
-                source,
-                &username,
-                &expected,
-                contact_identity.as_ref(),
-                amount,
-                memo,
-                &prover,
-            )
-            .await
+        match expected_plan {
+            Some(expected_plan) => {
+                sender
+                    .send_with_plan(
+                        admission,
+                        seed.as_ref(),
+                        source,
+                        &username,
+                        &expected,
+                        contact_identity.as_ref(),
+                        amount,
+                        memo,
+                        &prover,
+                        &expected_plan,
+                    )
+                    .await
+            }
+            None => {
+                sender
+                    .send(
+                        admission,
+                        seed.as_ref(),
+                        source,
+                        &username,
+                        &expected,
+                        contact_identity.as_ref(),
+                        amount,
+                        memo,
+                        &prover,
+                    )
+                    .await
+            }
+        }
     });
     map_tip_send_result(result)
 }
@@ -564,9 +680,18 @@ unsafe fn send_shielded_tip_inner(
 /// them. Nothing was sent in any of these.
 fn map_tip_send_result(result: Result<(), PlatformWalletError>) -> PlatformWalletFFIResult {
     match result {
-        Err(e @ PlatformWalletError::IdentityNotFound(..))
-        | Err(e @ PlatformWalletError::ShieldedTipRecipientMismatch { .. })
-        | Err(e @ PlatformWalletError::InvalidParameter(..)) => e.into(),
+        // Read through the payment-class wrapper, so a refusal it carries keeps
+        // its code; the conversion stamps the wrapper's class.
+        Err(e)
+            if matches!(
+                e.dispatched_source(),
+                PlatformWalletError::IdentityNotFound(..)
+                    | PlatformWalletError::ShieldedTipRecipientMismatch { .. }
+                    | PlatformWalletError::InvalidParameter(..)
+            ) =>
+        {
+            e.into()
+        }
         other => map_spend_result(other, SEND_TIP_OPERATION),
     }
 }
@@ -589,14 +714,14 @@ fn map_tip_send_result(result: Result<(), PlatformWalletError>) -> PlatformWalle
 /// codes:
 /// - `ErrorShieldedBalanceBusy` (87): the read did not finish within its
 ///   wait budget, because the wallet's state or its shielded store was held
-///   (by a scan, for instance), or a shielded Clear was running. Nothing
+///   (by a scan, for instance). Nothing
 ///   failed: keep the last state shown and read again later. The only code
 ///   of this call that means that.
 /// - `ErrorIdentityNotFound`: the wallet holds no identity with that id.
 /// - `ErrorWalletOperation`: the wallet is unknown, no shielded coordinator
-///   is configured, the call was made from a callback this library invokes
-///   (the shielded balance callback among them: read the balance from
-///   another thread), or another failure, with the reason in the message.
+///   is configured, the call was made from inside a Tokio runtime context (a
+///   callback this library invokes, the shielded balance callback among
+///   them: read the balance from a thread outside any Tokio runtime), or another failure, with the reason in the message.
 /// - `ErrorShieldedRecoveryCorrupted` / `ErrorShieldedRecoveryKeysRequired`:
 ///   the wallet's persisted shielded state is unusable.
 ///
@@ -761,6 +886,8 @@ mod tests {
             platform_wallet_manager_review_shielded_tip(
                 INVALID_HANDLE,
                 std::ptr::null(),
+                std::ptr::null(),
+                0,
                 c"alice".as_ptr(),
                 std::ptr::null(),
                 &mut review,
@@ -775,6 +902,8 @@ mod tests {
             platform_wallet_manager_review_shielded_tip(
                 INVALID_HANDLE,
                 wallet_id.as_ptr(),
+                std::ptr::null(),
+                0,
                 BAD_UTF8.as_ptr().cast(),
                 std::ptr::null(),
                 &mut review,
@@ -791,6 +920,8 @@ mod tests {
             platform_wallet_manager_review_shielded_tip(
                 INVALID_HANDLE,
                 wallet_id.as_ptr(),
+                std::ptr::null(),
+                0,
                 c"alice".as_ptr(),
                 std::ptr::null(),
                 std::ptr::null_mut(),
@@ -808,6 +939,8 @@ mod tests {
             platform_wallet_manager_review_shielded_tip(
                 INVALID_HANDLE,
                 wallet_id.as_ptr(),
+                std::ptr::null(),
+                0,
                 c"alice".as_ptr(),
                 std::ptr::null(),
                 &mut review,
@@ -935,6 +1068,78 @@ mod tests {
         free(result);
     }
 
+    /// The plan-bound tip reads its plan digest before anything else: a null
+    /// digest is a null pointer whatever else is passed. Given one, the call
+    /// runs the tip's own checks (a null argument, an invalid handle), and a
+    /// plan refusal keeps its own code, also wrapped as refused before the
+    /// dispatch, classed not sent.
+    #[test]
+    fn should_check_the_plan_digest_first_and_keep_a_plan_refusal_typed() {
+        let wallet_id = [0u8; 32];
+        let identity = [0u8; 32];
+        let address = [0u8; 43];
+        let digest = [7u8; 32];
+        // Not dereferenced: every call fails before the resolver is used.
+        let resolver = std::ptr::NonNull::<MnemonicResolverHandle>::dangling().as_ptr();
+        let send = |wallet_id: *const u8, digest: *const u8| unsafe {
+            platform_wallet_manager_send_shielded_tip_with_plan(
+                INVALID_HANDLE,
+                wallet_id,
+                resolver,
+                identity.as_ptr(),
+                0,
+                c"alice".as_ptr(),
+                identity.as_ptr(),
+                address.as_ptr(),
+                std::ptr::null(),
+                1,
+                std::ptr::null(),
+                digest,
+            )
+        };
+
+        let result = send(std::ptr::null(), std::ptr::null());
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        assert!(
+            message(&result).contains("expected_plan_digest"),
+            "{}",
+            message(&result)
+        );
+        free(result);
+        let result = send(std::ptr::null(), digest.as_ptr());
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        assert!(
+            message(&result).contains("wallet_id_bytes"),
+            "{}",
+            message(&result)
+        );
+        free(result);
+        let result = send(wallet_id.as_ptr(), digest.as_ptr());
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorInvalidHandle);
+        free(result);
+
+        let changed = || PlatformWalletError::ShieldedPlanChanged {
+            fresh_selection: None,
+        };
+        for refusal in [
+            changed(),
+            PlatformWalletError::RefusedBeforeDispatch {
+                source: Box::new(changed()),
+            },
+        ] {
+            let result = map_tip_send_result(Err(refusal));
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorShieldedPlanChanged
+            );
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
+            free(result);
+        }
+    }
+
     /// A contact identity changes nothing about the local checks: a null
     /// argument and an invalid handle fail as before, with the review left
     /// zeroed.
@@ -947,6 +1152,8 @@ mod tests {
             platform_wallet_manager_review_shielded_tip(
                 INVALID_HANDLE,
                 std::ptr::null(),
+                std::ptr::null(),
+                0,
                 c"alice".as_ptr(),
                 contact.as_ptr(),
                 &mut review,
@@ -961,6 +1168,8 @@ mod tests {
             platform_wallet_manager_review_shielded_tip(
                 INVALID_HANDLE,
                 wallet_id.as_ptr(),
+                std::ptr::null(),
+                0,
                 c"alice".as_ptr(),
                 contact.as_ptr(),
                 &mut review,
@@ -1112,13 +1321,27 @@ mod tests {
         assert!(changed.unresolved);
 
         let unchanged = ShieldedTipReviewFFI::from(ShieldedTipReview {
-            recipient,
+            recipient: recipient.clone(),
             change: ShieldedTipRecipientChange::Unchanged,
             unresolved: false,
         });
         assert_eq!(unchanged.change, ShieldedTipRecipientChangeFFI::Unchanged);
         assert_eq!(unchanged.previous_identity_id, [0; 32]);
         assert_eq!(unchanged.previous_address, [0; 43]);
+
+        let maybe_paid = ShieldedTipReviewFFI::from(ShieldedTipReview {
+            recipient,
+            change: ShieldedTipRecipientChange::MaybePaid {
+                recipient: ShieldedTipRecipient {
+                    identity_id: Identifier::from([7; 32]),
+                    address: [8; 43],
+                },
+            },
+            unresolved: false,
+        });
+        assert_eq!(maybe_paid.change, ShieldedTipRecipientChangeFFI::MaybePaid);
+        assert_eq!(maybe_paid.previous_identity_id, [7; 32]);
+        assert_eq!(maybe_paid.previous_address, [8; 43]);
     }
 
     #[test]
@@ -1164,6 +1387,8 @@ mod tests {
                     platform_wallet_manager_review_shielded_tip(
                         INVALID_HANDLE,
                         wallet_id.as_ptr(),
+                        std::ptr::null(),
+                        0,
                         c"alice".as_ptr(),
                         std::ptr::null(),
                         &mut review,
@@ -1203,7 +1428,7 @@ mod tests {
                 PlatformWalletFFIResultCode::ErrorWalletOperation
             );
             assert!(
-                message(&result).contains("from inside a wallet callback"),
+                message(&result).contains("outside any Tokio runtime"),
                 "{}",
                 message(&result)
             );
@@ -1289,6 +1514,28 @@ mod tests {
             PlatformWalletFFIResultCode::ErrorInvalidParameter
         );
         free(refused);
+
+        // A refusal in a payment-class wrapper keeps its own code; the class
+        // is the wrapper's.
+        for (source, code) in [
+            (
+                PlatformWalletError::IdentityNotFound([7; 32].into()),
+                PlatformWalletFFIResultCode::ErrorIdentityNotFound,
+            ),
+            (
+                PlatformWalletError::InvalidParameter("refused".into()),
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            ),
+        ] {
+            let wrapped = map_tip_send_result(Err(PlatformWalletError::RefusedBeforeDispatch {
+                source: Box::new(source),
+            }));
+            assert_eq!(wrapped.code, code);
+            assert_eq!(
+                wrapped.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
+        }
 
         let sent = map_tip_send_result(Ok(()));
         assert_eq!(sent.code, PlatformWalletFFIResultCode::Success);

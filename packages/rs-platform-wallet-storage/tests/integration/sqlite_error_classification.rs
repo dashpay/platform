@@ -270,6 +270,10 @@ fn samples() -> Vec<WalletStorageError> {
         WalletStorageError::AddressDecode {
             source: dashcore::address::Error::UnrecognizedScript,
         },
+        WalletStorageError::PlatformAddressRecipientsDecode {
+            source: platform_wallet::changeset::PlatformAddressRecipients::from_bytes(&[])
+                .expect_err("empty bytes"),
+        },
         WalletStorageError::AccountRegistrationEntryMismatch,
         WalletStorageError::ProviderKeyAccountEntryMismatch,
         WalletStorageError::ProviderKeyAccountConflict {
@@ -277,6 +281,10 @@ fn samples() -> Vec<WalletStorageError> {
         },
         WalletStorageError::TypedPoolKeyConflict {
             account_type: "provider_platform",
+            address_index: 0,
+        },
+        WalletStorageError::P2pqkhAddressConflict {
+            account_index: 0,
             address_index: 0,
         },
         // BincodeEncode / BincodeDecode / HashDecode / ConsensusCodec
@@ -420,6 +428,9 @@ fn tc_p2_005_is_transient_table() {
             WalletStorageError::HashDecode { .. } => (false, "hash_decode"),
             WalletStorageError::ConsensusCodec { .. } => (false, "consensus_codec"),
             WalletStorageError::AddressDecode { .. } => (false, "address_decode"),
+            WalletStorageError::PlatformAddressRecipientsDecode { .. } => {
+                (false, "platform_address_recipients_decode")
+            }
             WalletStorageError::BackupDestinationExists { .. } => {
                 (false, "backup_destination_exists")
             }
@@ -475,6 +486,7 @@ fn tc_p2_005_is_transient_table() {
                 (false, "provider_key_account_conflict")
             }
             WalletStorageError::TypedPoolKeyConflict { .. } => (false, "typed_pool_key_conflict"),
+            WalletStorageError::P2pqkhAddressConflict { .. } => (false, "p2pqkh_address_conflict"),
             WalletStorageError::MissingAccount { .. } => {
                 (false, "missing_account_registration_entry")
             }

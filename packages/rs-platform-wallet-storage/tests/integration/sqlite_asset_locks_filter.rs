@@ -41,6 +41,7 @@ fn entry(op: OutPoint, status: AssetLockStatus) -> AssetLockEntry {
         operation_id: None,
         shielded_recipient: None,
         identity_recipient: None,
+        minimum_recipient_credits: None,
         platform_address_recipients: None,
         amount_duffs: 1000,
         status,
@@ -1041,7 +1042,7 @@ fn should_preserve_platform_address_recipients_and_reject_a_change() {
     assert_eq!(locks[&0][&legacy].platform_address_recipients, None);
     // The column refuses an empty or over-long value and never changes once
     // set.
-    for refused in [vec![], vec![1_u8; 4097]] {
+    for refused in [vec![], vec![1_u8; 8193]] {
         assert!(conn
             .execute(
                 "UPDATE asset_locks SET platform_address_recipients = ?1 \
@@ -1057,6 +1058,77 @@ fn should_preserve_platform_address_recipients_and_reject_a_change() {
             [platform_address_recipients(0x23).to_bytes()]
         )
         .is_err());
+}
+
+/// Recipients at every address width survive a commit and a reopen under
+/// the strict load: a post-quantum (33-byte) payee beside 21-byte ones, and
+/// the widest map consensus admits (127 post-quantum payees and a
+/// post-quantum remainder).
+#[test]
+fn should_restore_platform_address_recipients_of_every_address_width() {
+    use dpp::address_funds::PlatformAddress;
+    use platform_wallet::changeset::PlatformAddressRecipients;
+
+    let (persister, _tmp, path) = fresh_persister();
+    let w = wid(0xB1);
+    ensure_wallet_meta(&persister, &w);
+    let mixed = PlatformAddressRecipients::new(
+        [
+            (PlatformAddress::P2pkh([0x21; 20]), Some(1_000_000)),
+            (PlatformAddress::P2pqkh([0x22; 32]), Some(2_000_000)),
+            (PlatformAddress::P2pkh([0x01; 20]), None),
+        ]
+        .into(),
+    )
+    .expect("one remainder");
+    let widest = PlatformAddressRecipients::new(
+        (0..127u16)
+            .map(|i| {
+                let mut hash = [0u8; 32];
+                hash[..2].copy_from_slice(&i.to_be_bytes());
+                (PlatformAddress::P2pqkh(hash), Some(1))
+            })
+            .chain([(PlatformAddress::P2pqsh([0xff; 32]), None)])
+            .collect(),
+    )
+    .expect("fits");
+    let rows = [(op(0x4D), mixed.clone()), (op(0x4E), widest.clone())];
+    for (outpoint, recipients) in &rows {
+        persister
+            .store(
+                w,
+                platform_wallet::changeset::PlatformWalletChangeSet {
+                    asset_locks: Some(AssetLockChangeSet {
+                        asset_locks: [(
+                            *outpoint,
+                            AssetLockEntry {
+                                funding_type: AssetLockFundingType::AssetLockAddressTopUp,
+                                platform_address_recipients: Some(recipients.clone()),
+                                ..entry(*outpoint, AssetLockStatus::Broadcast)
+                            },
+                        )]
+                        .into_iter()
+                        .collect(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+    drop(persister);
+
+    let persister = reopen(&path);
+    let conn = persister.lock_conn_for_test();
+    let locks =
+        asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
+            .unwrap();
+    for (outpoint, recipients) in &rows {
+        assert_eq!(
+            locks[&0][outpoint].platform_address_recipients.as_ref(),
+            Some(recipients)
+        );
+    }
 }
 
 /// A stored record that cannot be read fails the load rather than yielding a
@@ -1090,9 +1162,61 @@ fn should_fail_the_load_when_stored_platform_address_recipients_are_malformed() 
         [vec![0x09_u8, 0, 1]],
     )
     .unwrap();
+    let err = asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
+        .expect_err("a malformed record fails the load");
+    // The decoder's reason survives as the error's source.
     assert!(
+        matches!(
+            err,
+            platform_wallet_storage::WalletStorageError::PlatformAddressRecipientsDecode { .. }
+        ),
+        "{err:?}"
+    );
+    assert!(std::error::Error::source(&err).is_some());
+}
+
+/// Recipients are restored as stored, whatever the lock's funding type: the
+/// pairing is checked where a lock is built and consumed, and refusing it
+/// here could leave a wallet that no longer loads (the funding type is
+/// last-write-wins, the recipients immutable).
+#[test]
+fn should_restore_platform_address_recipients_on_any_funding_type_as_stored() {
+    let (persister, _tmp, _) = fresh_persister();
+    let w = wid(0xB3);
+    ensure_wallet_meta(&persister, &w);
+    let outpoint = op(0x40);
+    persister
+        .store(
+            w,
+            platform_wallet::changeset::PlatformWalletChangeSet {
+                asset_locks: Some(AssetLockChangeSet {
+                    asset_locks: [(
+                        outpoint,
+                        AssetLockEntry {
+                            funding_type: AssetLockFundingType::IdentityTopUp,
+                            ..entry(outpoint, AssetLockStatus::Built)
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let conn = persister.lock_conn_for_test();
+    conn.execute(
+        "UPDATE asset_locks SET platform_address_recipients = ?1",
+        [platform_address_recipients(0x44).to_bytes()],
+    )
+    .unwrap();
+    let locks =
         asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
-            .is_err()
+            .expect("restored as stored");
+    assert_eq!(
+        locks[&0][&outpoint].platform_address_recipients,
+        Some(platform_address_recipients(0x44))
     );
 }
 
@@ -1144,6 +1268,51 @@ fn should_restore_consumed_external_fundings_that_record_their_recipients() {
         !locks[&0].contains_key(&owned),
         "a consumed row without recipients stays out of the feed"
     );
+}
+
+/// A late live snapshot carrying the recipients, flushed after the
+/// recipient-less `Consumed` one, leaves the row a folded write leaves: still
+/// consumed, with the recipients filled in and the higher minimum payout
+/// kept, so the tombstone is restored.
+#[test]
+fn should_fill_late_recipients_on_a_consumed_row() {
+    let (persister, _tmp, path) = fresh_persister();
+    let w = wid(0xB3);
+    ensure_wallet_meta(&persister, &w);
+    let paid = op(0x42);
+    let mut consumed = external_funding(paid, AssetLockStatus::Consumed, None);
+    consumed.minimum_recipient_credits = Some(5_000);
+    let mut late = external_funding(paid, AssetLockStatus::Broadcast, Some(0x25));
+    late.minimum_recipient_credits = Some(9_000);
+    for row in [consumed, late] {
+        persister
+            .store(
+                w,
+                platform_wallet::changeset::PlatformWalletChangeSet {
+                    asset_locks: Some(AssetLockChangeSet {
+                        asset_locks: [(paid, row)].into_iter().collect(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        persister.flush(w).unwrap();
+    }
+    drop(persister);
+
+    let persister = reopen(&path);
+    let conn = persister.lock_conn_for_test();
+    let locks =
+        asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
+            .unwrap();
+    let restored = &locks[&0][&paid];
+    assert_eq!(restored.status, AssetLockStatus::Consumed);
+    assert_eq!(
+        restored.platform_address_recipients,
+        Some(platform_address_recipients(0x25))
+    );
+    assert_eq!(restored.minimum_recipient_credits, Some(9_000));
 }
 
 #[test]

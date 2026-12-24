@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 pub use flip::{EmergencySwitchFlip, EvonodeEmergencySwitchFlip};
-pub use status::EmergencySwitchStatus;
+pub use status::{EmergencySwitchEffect, EmergencySwitchStatus};
 
 /// A feature the evonodes can pause and turn off.
 ///
@@ -43,9 +43,12 @@ pub enum EmergencySwitch {
     /// addresses and from the shielded pool are refused, and the withdrawals already queued
     /// are not pooled, signed or re-signed. A transaction Core already holds is not recalled.
     StopTransfersToCore = 0,
-    /// Spends from platform addresses, which are authorized by ECDSA signatures that are not
-    /// identity keys: every state transition that names an address as an input is refused.
-    /// Receiving to an address stays allowed.
+    /// Spends from the platform addresses that are authorized by ECDSA signatures that are
+    /// not identity keys, `P2pkh` and `P2sh`: every state transition that names such an
+    /// address as an input is refused. Receiving to an address stays allowed. A spend from a
+    /// `P2pqkh` or a `P2pqsh` address is not gated by this switch but by the switch of each
+    /// key type that signs it, so the ECDSA addresses can be stopped while their credits move
+    /// on.
     PlatformAddressSpends = 1,
     /// Identity keys of type `ECDSA_SECP256K1`: a state transition signed with one, or adding
     /// one, is refused.
@@ -64,10 +67,58 @@ pub enum EmergencySwitch {
     /// Identity keys of type `EDDSA_25519_HASH160`, which sign no state transition: adding one
     /// is refused.
     KeyTypeEddsa25519Hash160 = 6,
+    /// Every shielded pool, the credit pool and the pool of each token: a state transition
+    /// that carries a shielded bundle is refused, whether it moves value into a pool, inside
+    /// one or out of one. That is every shielded state transition, and a batch with a token
+    /// action on a token's pool or a document paid for from one. Reading a pool stays
+    /// allowed, and nothing already in a pool is changed.
+    ShieldedPools = 7,
+    /// Funding from Dash Core: a state transition that carries an asset lock proof is refused,
+    /// so no asset lock creates an identity, tops one up, funds platform addresses or is
+    /// shielded. A refused asset lock is not used: it funds a transition once the switch
+    /// allows one again. Credits already on Platform are not touched, and what Core pays
+    /// Platform in a block is consensus and is not gated.
+    AssetLockFunding = 8,
+    /// Keys of type `ML_DSA_65`: a state transition signed with an identity key of the type,
+    /// adding one, or spending from a `P2pqkh` or a `P2pqsh` platform address with a key of
+    /// the type that signs, is refused.
+    KeyTypeMlDsa65 = 9,
+    /// Identity keys of type `ML_KEM_768`, which sign no state transition: adding one is
+    /// refused. Keys already registered stay readable; encrypting to one is done by clients
+    /// and is not gated.
+    KeyTypeMlKem768 = 10,
+    /// Identity keys of type `ML_KEM_1024`, which sign no state transition: adding one is
+    /// refused. Keys already registered stay readable; encrypting to one is done by clients
+    /// and is not gated.
+    KeyTypeMlKem1024 = 11,
+    /// Keys of type `SLH_DSA_SHA2_128S`: a state transition signed with an identity key of the
+    /// type, adding one, or spending from a `P2pqkh` or a `P2pqsh` platform address with a
+    /// key of the type that signs, is refused.
+    KeyTypeSlhDsaSha2128s = 12,
+    /// Identity keys of type `ML_DSA_65_HASH256`: a state transition signed with one, or adding
+    /// one, is refused.
+    KeyTypeMlDsa65Hash256 = 13,
+    /// Identity keys of type `ECDSA_P384`: a state transition signed with one, or adding one,
+    /// is refused.
+    KeyTypeEcdsaP384 = 14,
+    /// Keys of type `ML_DSA_65_ECDSA_P384`: a state transition signed with an identity key of
+    /// the type, adding one, or spending from a `P2pqkh` or a `P2pqsh` platform address with a
+    /// key of the type that signs, is refused. It is a switch of its own: the switches of
+    /// `ML_DSA_65` and `ECDSA_P384` do not reach it.
+    KeyTypeMlDsa65EcdsaP384 = 15,
+    /// Identity keys of type `ML_DSA_44`: a state transition signed with one, or adding one, is
+    /// refused. It is a switch of its own: the switch of `ML_DSA_65`, the larger parameter set
+    /// of the same scheme, does not reach it.
+    KeyTypeMlDsa44 = 16,
+    /// Identity keys of type `ML_KEM_768_ECDH_P384`, which sign no state transition: adding one
+    /// is refused. Keys already registered stay readable; encrypting to one is done by clients
+    /// and is not gated. It is a switch of its own: the switches of `ML_KEM_768` and
+    /// `ECDSA_P384` do not reach it.
+    KeyTypeMlKem768EcdhP384 = 17,
 }
 
 /// The switches of protocol version 16, in id order.
-const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 7] = [
+const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 18] = [
     EmergencySwitch::StopTransfersToCore,
     EmergencySwitch::PlatformAddressSpends,
     EmergencySwitch::KeyTypeEcdsaSecp256k1,
@@ -75,6 +126,17 @@ const EMERGENCY_SWITCHES_V0: [EmergencySwitch; 7] = [
     EmergencySwitch::KeyTypeEcdsaHash160,
     EmergencySwitch::KeyTypeBip13ScriptHash,
     EmergencySwitch::KeyTypeEddsa25519Hash160,
+    EmergencySwitch::ShieldedPools,
+    EmergencySwitch::AssetLockFunding,
+    EmergencySwitch::KeyTypeMlDsa65,
+    EmergencySwitch::KeyTypeMlKem768,
+    EmergencySwitch::KeyTypeMlKem1024,
+    EmergencySwitch::KeyTypeSlhDsaSha2128s,
+    EmergencySwitch::KeyTypeMlDsa65Hash256,
+    EmergencySwitch::KeyTypeEcdsaP384,
+    EmergencySwitch::KeyTypeMlDsa65EcdsaP384,
+    EmergencySwitch::KeyTypeMlDsa44,
+    EmergencySwitch::KeyTypeMlKem768EcdhP384,
 ];
 
 impl EmergencySwitch {
@@ -128,6 +190,15 @@ impl EmergencySwitch {
             KeyType::ECDSA_HASH160 => EmergencySwitch::KeyTypeEcdsaHash160,
             KeyType::BIP13_SCRIPT_HASH => EmergencySwitch::KeyTypeBip13ScriptHash,
             KeyType::EDDSA_25519_HASH160 => EmergencySwitch::KeyTypeEddsa25519Hash160,
+            KeyType::ML_DSA_65 => EmergencySwitch::KeyTypeMlDsa65,
+            KeyType::ML_KEM_768 => EmergencySwitch::KeyTypeMlKem768,
+            KeyType::ML_KEM_1024 => EmergencySwitch::KeyTypeMlKem1024,
+            KeyType::SLH_DSA_SHA2_128S => EmergencySwitch::KeyTypeSlhDsaSha2128s,
+            KeyType::ML_DSA_65_HASH256 => EmergencySwitch::KeyTypeMlDsa65Hash256,
+            KeyType::ECDSA_P384 => EmergencySwitch::KeyTypeEcdsaP384,
+            KeyType::ML_DSA_65_ECDSA_P384 => EmergencySwitch::KeyTypeMlDsa65EcdsaP384,
+            KeyType::ML_DSA_44 => EmergencySwitch::KeyTypeMlDsa44,
+            KeyType::ML_KEM_768_ECDH_P384 => EmergencySwitch::KeyTypeMlKem768EcdhP384,
         }
     }
 }
@@ -142,6 +213,17 @@ impl fmt::Display for EmergencySwitch {
             EmergencySwitch::KeyTypeEcdsaHash160 => "KeyTypeEcdsaHash160",
             EmergencySwitch::KeyTypeBip13ScriptHash => "KeyTypeBip13ScriptHash",
             EmergencySwitch::KeyTypeEddsa25519Hash160 => "KeyTypeEddsa25519Hash160",
+            EmergencySwitch::ShieldedPools => "ShieldedPools",
+            EmergencySwitch::AssetLockFunding => "AssetLockFunding",
+            EmergencySwitch::KeyTypeMlDsa65 => "KeyTypeMlDsa65",
+            EmergencySwitch::KeyTypeMlKem768 => "KeyTypeMlKem768",
+            EmergencySwitch::KeyTypeMlKem1024 => "KeyTypeMlKem1024",
+            EmergencySwitch::KeyTypeSlhDsaSha2128s => "KeyTypeSlhDsaSha2128s",
+            EmergencySwitch::KeyTypeMlDsa65Hash256 => "KeyTypeMlDsa65Hash256",
+            EmergencySwitch::KeyTypeEcdsaP384 => "KeyTypeEcdsaP384",
+            EmergencySwitch::KeyTypeMlDsa65EcdsaP384 => "KeyTypeMlDsa65EcdsaP384",
+            EmergencySwitch::KeyTypeMlDsa44 => "KeyTypeMlDsa44",
+            EmergencySwitch::KeyTypeMlKem768EcdhP384 => "KeyTypeMlKem768EcdhP384",
         };
         write!(f, "{}", name)
     }

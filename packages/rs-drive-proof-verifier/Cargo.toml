@@ -34,7 +34,7 @@ dash-context-provider = { path = "../rs-context-provider", features = [
 bincode = { workspace = true, features = ["serde"] }
 platform-serialization-derive = { path = "../rs-platform-serialization-derive", optional = true }
 platform-serialization = { path = "../rs-platform-serialization" }
-tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", tag = "v2.0.0-dev.2", features = [
+tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", rev = "45cb8e63512de21649bba219c174416af9be39a4", features = [
   "crypto",
 ], default-features = false }
 tracing = { version = "0.1.41" }
@@ -55,6 +55,7 @@ dapi-grpc = { path = "../dapi-grpc", default-features = false, features = [
 drive = { path = "../rs-drive", default-features = false, features = [
   "verify",
 ] }
+grovedb-merk = { workspace = true, features = ["verify"] }
 hex = { version = "0.4.3" }
 indexmap = { version = "2.6.0" }
 serde = { version = "1.0.219", features = ["derive"] }

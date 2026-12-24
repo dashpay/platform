@@ -32,12 +32,14 @@
 mod document_token_payment;
 mod identity_create_from_shielded_pool;
 mod identity_top_up_from_shielded_pool;
+pub mod pricing;
 mod private_document_create_from_shielded_pool;
 mod shield;
 mod shield_from_asset_lock;
 mod shield_from_identity;
 mod shielded_transfer;
 mod shielded_withdrawal;
+mod split_form;
 mod token_burn_from_pool;
 mod token_claim_to_pool;
 mod token_direct_purchase_to_pool;
@@ -48,32 +50,72 @@ mod token_shielded_transfer;
 mod token_unshield;
 mod unshield;
 
-pub use self::shield::build_shield_transition;
-pub use document_token_payment::build_document_shielded_token_payment;
-pub use identity_create_from_shielded_pool::{
-    build_identity_create_from_shielded_pool_transition, IdentityCreateFromShieldedPoolBuildResult,
+pub use self::shield::{build_shield_transition, build_split_shield_transition};
+pub use document_token_payment::{
+    build_document_shielded_token_payment, build_split_document_shielded_token_payment_transition,
 };
-pub use identity_top_up_from_shielded_pool::build_identity_top_up_from_shielded_pool_transition;
-pub use private_document_create_from_shielded_pool::build_private_document_create_from_shielded_pool_transition;
-pub use shield_from_asset_lock::build_shield_from_asset_lock_transition;
+pub use identity_create_from_shielded_pool::{
+    build_identity_create_from_shielded_pool_transition,
+    build_split_identity_create_from_shielded_pool_transition,
+    IdentityCreateFromShieldedPoolBuildResult,
+};
+pub use identity_top_up_from_shielded_pool::{
+    build_identity_top_up_from_shielded_pool_transition,
+    build_split_identity_top_up_from_shielded_pool_transition,
+};
+pub use private_document_create_from_shielded_pool::{
+    build_private_document_create_from_shielded_pool_transition,
+    build_private_document_create_from_shielded_pool_transition_for_targets,
+    build_private_document_create_from_shielded_pool_transition_in_bucket,
+    build_split_private_document_create_from_shielded_pool_transition,
+    build_split_private_document_create_from_shielded_pool_transition_for_targets,
+    build_split_private_document_create_from_shielded_pool_transition_in_bucket,
+};
 #[cfg(feature = "core_key_wallet")]
 pub use shield_from_asset_lock::build_shield_from_asset_lock_transition_with_signer;
-pub use shield_from_identity::build_shield_from_identity_transition;
-pub use shielded_transfer::build_shielded_transfer_transition;
-pub use shielded_withdrawal::build_shielded_withdrawal_transition;
-pub use token_burn_from_pool::build_token_burn_from_pool_transition;
-pub use token_claim_to_pool::build_token_claim_to_pool_transition;
-pub use token_direct_purchase_to_pool::build_token_direct_purchase_to_pool_transition;
-pub use token_mint_to_pool::build_token_mint_to_pool_transition;
+pub use shield_from_asset_lock::{
+    build_shield_from_asset_lock_transition, build_split_shield_from_asset_lock_transition,
+};
+pub use shield_from_identity::{
+    build_shield_from_identity_transition, build_split_shield_from_identity_transition,
+};
+pub use shielded_transfer::{
+    build_shielded_transfer_transition, build_split_shielded_transfer_transition,
+};
+pub use shielded_withdrawal::{
+    build_shielded_withdrawal_transition, build_split_shielded_withdrawal_transition,
+};
+pub use token_burn_from_pool::{
+    build_split_token_burn_from_pool_group_confirmation,
+    build_split_token_burn_from_pool_transition, build_token_burn_from_pool_transition,
+};
+pub use token_claim_to_pool::{
+    build_split_token_claim_to_pool_transition, build_token_claim_to_pool_transition,
+};
+pub use token_direct_purchase_to_pool::{
+    build_split_token_direct_purchase_to_pool_transition,
+    build_token_direct_purchase_to_pool_transition,
+};
+pub use token_mint_to_pool::{
+    build_split_token_mint_to_pool_group_confirmation, build_split_token_mint_to_pool_transition,
+    build_token_mint_to_pool_transition,
+};
 pub use token_pool_paid::{
+    build_split_token_purchase_from_shielded_pool_transition,
+    build_split_token_shielded_transfer_with_shielded_fee_transition,
+    build_split_token_unshield_with_shielded_fee_transition,
     build_token_purchase_from_shielded_pool_transition,
     build_token_shielded_transfer_with_shielded_fee_transition,
     build_token_unshield_with_shielded_fee_transition, ShieldedFeePayer, TokenPoolSpender,
 };
-pub use token_shield::build_token_shield_transition;
-pub use token_shielded_transfer::build_token_shielded_transfer_transition;
-pub use token_unshield::build_token_unshield_transition;
-pub use unshield::build_unshield_transition;
+pub use token_shield::{build_split_token_shield_transition, build_token_shield_transition};
+pub use token_shielded_transfer::{
+    build_split_token_shielded_transfer_transition, build_token_shielded_transfer_transition,
+};
+pub use token_unshield::{build_split_token_unshield_transition, build_token_unshield_transition};
+pub use unshield::{
+    build_split_unshield_transition, build_unshield_transition, check_unshield_output_address,
+};
 
 // Prove-then-assemble form of the external-signer `ShieldFromAssetLock` builder, for proving
 // while the asset lock's InstantSend lock is still awaited.
@@ -113,6 +155,7 @@ pub struct SpendableNote {
 
 /// The serialized fields extracted from an authorized Orchard bundle,
 /// ready for use by state transition constructors.
+#[derive(Clone)]
 pub struct SerializedBundle {
     /// Serialized Orchard actions (spends + outputs).
     pub actions: Vec<SerializedAction>,
@@ -583,6 +626,15 @@ pub(crate) mod test_helpers {
 mod max_actions_tests;
 
 #[cfg(test)]
+mod split_form_tests;
+
+#[cfg(test)]
+mod split_form_batch_tests;
+
+#[cfg(test)]
+mod split_form_mixed_tests;
+
+#[cfg(test)]
 mod mod_tests {
     use super::test_helpers::{test_orchard_address, test_spendable_note, TestProver};
     use super::*;
@@ -618,11 +670,12 @@ mod mod_tests {
     // output-only bundle to its 2-action minimum) and the dummies are
     // zero-value, so the bundle's `value_balance` still equals exactly
     // the real recipient amount. This is the invariant the pool-seeding
-    // flow relies on: one transition publishes up to 6 actions (the most
-    // that fits the 20 KiB transition-size limit), all but one carrying
-    // no value. The cases stop at 5 dummies — the seeding maximum — to
-    // keep this real-proving test inside the CI shielded-step budget
-    // (proof cost grows with the action count).
+    // flow relies on: one transition publishes up to
+    // `max_shielded_actions_per_transition` actions (16 from protocol
+    // version 16, and 6 before, the most that fit the 20 KiB
+    // transition-size limit there), all but one carrying no value. The
+    // cases stop at 5 dummies to keep this real-proving test inside the
+    // CI shielded-step budget (proof cost grows with the action count).
     // ------------------------------------------------------------------
 
     #[test]

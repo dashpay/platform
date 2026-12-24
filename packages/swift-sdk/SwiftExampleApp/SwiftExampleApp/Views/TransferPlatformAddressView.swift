@@ -25,6 +25,7 @@ struct TransferPlatformAddressView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @EnvironmentObject var walletManager: PlatformWalletManager
+    @EnvironmentObject var platformState: AppState
     @EnvironmentObject var platformBalanceSyncService: PlatformBalanceSyncService
 
     /// Wallet whose DIP-17 platform-payment accounts/addresses this
@@ -44,10 +45,18 @@ struct TransferPlatformAddressView: View {
 
     @State private var sourceAccountIndex: UInt32? = nil
     @State private var destinationMode: DestinationMode = .ownWallet
-    /// Selected own-wallet recipient (20-byte hash) when mode == .ownWallet.
-    @State private var selectedRecipientHash: Data? = nil
-    /// Pasted/scanned external recipient hash, 40 hex chars (20 bytes).
-    @State private var externalHashHex: String = ""
+    /// Selected own-wallet recipient when mode == .ownWallet, as the
+    /// address's storage bytes (21 for a P2PKH row, 33 for the wallet's own
+    /// P2PQKH address).
+    @State private var selectedRecipient: Data? = nil
+    /// Pasted/scanned external recipient: a bech32m Platform address of any
+    /// type, or a bare 20-byte P2PKH hash in hex.
+    @State private var externalRecipientText: String = ""
+    /// The wallet's own P2PQKH address to receive at in the source account,
+    /// when Rust offers one: it does from protocol version 16, where credits
+    /// can arrive at it. `nil` otherwise, and the picker then lists the
+    /// P2PKH rows alone, as before.
+    @State private var ownPostQuantumAddress: ManagedPlatformAddressWallet.P2pqkhAddress? = nil
     @State private var amountDash: String = "0.0001"
 
     /// Per-input minimum credit amount (`min_input_amount`) the chain
@@ -92,6 +101,9 @@ struct TransferPlatformAddressView: View {
     // MARK: - Submit state
 
     @State private var submitError: SubmitError? = nil
+    /// A failed transfer as Rust classed it. While it says the payment may
+    /// have gone through, the form offers no second transfer.
+    @State private var paymentFailure: PaymentFailure? = nil
     @State private var isSubmitting = false
     @State private var didSucceed = false
     /// Non-fatal caveat shown on the success screen when the transfer
@@ -135,6 +147,9 @@ struct TransferPlatformAddressView: View {
                     sourceAccountSection
                     destinationSection
                     amountSection
+                    if let paymentFailure {
+                        paymentFailureSection(paymentFailure)
+                    }
                     if canSubmit {
                         submitSection
                     }
@@ -160,6 +175,15 @@ struct TransferPlatformAddressView: View {
                 resolveMinOutputAmount()
                 autoSelectDefaults()
             }
+            .task(id: sourceAccountIndex) {
+                await loadOwnPostQuantumAddress()
+            }
+            // A refusal with nothing sent spoke for the request as it was;
+            // it goes once the request changes. One that may have gone
+            // through stays.
+            .onChange(of: resolvedDestination) { _, _ in clearSettledFailure() }
+            .onChange(of: externalRecipientText) { _, _ in clearSettledFailure() }
+            .onChange(of: amountDash) { _, _ in clearSettledFailure() }
             // Block swipe-to-dismiss while a transfer is in flight — only
             // the (disabled) Cancel button otherwise gates it, so a swipe
             // could tear the sheet down mid-submit.
@@ -202,7 +226,8 @@ struct TransferPlatformAddressView: View {
                 }
                 .accessibilityIdentifier("transferPlatform.sourceAccountPicker")
                 .onChange(of: sourceAccountIndex) { _, _ in
-                    selectedRecipientHash = nil
+                    selectedRecipient = nil
+                    ownPostQuantumAddress = nil
                     autoSelectRecipient()
                 }
             }
@@ -227,30 +252,34 @@ struct TransferPlatformAddressView: View {
             switch destinationMode {
             case .ownWallet:
                 let options = ownWalletRecipientCandidates
-                if options.isEmpty {
+                if options.isEmpty && ownPostQuantumAddress == nil {
                     Text("No other addresses available on this wallet to receive credits. Sync first or add funds.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 } else {
-                    Picker("Recipient", selection: $selectedRecipientHash) {
+                    Picker("Recipient", selection: $selectedRecipient) {
                         Text("Select…").tag(Optional<Data>.none)
+                        if let postQuantum = ownPostQuantumAddress {
+                            Text("Post-quantum — \(postQuantum.bech32m.prefix(14))…")
+                                .tag(Optional(postQuantum.destination.storageBytes))
+                        }
                         ForEach(options, id: \.addressHash) { row in
                             Text("Addr #\(row.addressIndex) — \(row.address.prefix(12))…")
-                                .tag(Optional(row.addressHash))
+                                .tag(Optional(PlatformRecipientInput.p2pkhStorageBytes(hash: row.addressHash)))
                         }
                     }
                     .accessibilityIdentifier("transferPlatform.recipientPicker")
                 }
             case .external:
                 VStack(alignment: .leading, spacing: 4) {
-                    TextField("Recipient hash (40 hex chars = 20 bytes)", text: $externalHashHex)
+                    TextField("Platform address, or a 20-byte hash in hex", text: $externalRecipientText)
                         .textFieldStyle(.roundedBorder)
                         .autocapitalization(.none)
                         .disableAutocorrection(true)
                         .monospaced()
                         .accessibilityIdentifier("transferPlatform.externalHashField")
-                    if !externalHashHex.isEmpty && parsedExternalHash == nil {
-                        Text("Enter exactly 40 hexadecimal characters.")
+                    if !externalRecipientText.isEmpty && parsedExternalRecipient == nil {
+                        Text("Enter a Platform address of this network, or exactly 40 hexadecimal characters.")
                             .font(.caption)
                             .foregroundColor(.red)
                     }
@@ -259,7 +288,7 @@ struct TransferPlatformAddressView: View {
         } header: {
             Text("Destination Address")
         } footer: {
-            Text("Send to another address on this wallet, or paste a 20-byte P2PKH address hash. Surplus stays on the source addresses — there's no change address to pick.")
+            Text("Send to another address on this wallet, or paste a Platform address of any type (a bare 20-byte hash is read as P2PKH). From protocol version 16 only post-quantum addresses can be credited; the wallet refuses any other before anything is sent. Surplus stays on the source addresses — there's no change address to pick.")
         }
     }
 
@@ -321,6 +350,20 @@ struct TransferPlatformAddressView: View {
             .listRowBackground(Color.accentColor)
             .disabled(isSubmitting)
             .accessibilityIdentifier("transferPlatform.submitButton")
+        }
+    }
+
+    private func paymentFailureSection(_ failure: PaymentFailure) -> some View {
+        Section {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(failure.title, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundColor(failure.holdsSlot ? .orange : .red)
+                    .font(.headline)
+                Text(failure.message)
+                    .font(.callout)
+                    .foregroundColor(.secondary)
+            }
+            .accessibilityIdentifier("transferPlatform.paymentFailure")
         }
     }
 
@@ -477,12 +520,9 @@ struct TransferPlatformAddressView: View {
     /// dropped from selection — we exclude those here so the button isn't
     /// enabled for a recipient Rust would refuse to fund against.
     ///
-    /// Restricted to P2PKH rows (`addressType == 0`): the transfer FFI's
-    /// `PlatformAddressFFI → PlatformAddress` conversion accepts P2PKH
-    /// only (the P2PKH-only contract established earlier in this PR), so a
-    /// persisted P2SH (`addressType == 1`) own-wallet row would parse here
-    /// but only fail after submit. Filtering it out keeps the picker in
-    /// step with what Rust will actually accept.
+    /// Restricted to P2PKH rows (`addressType == 0`): the wallet derives no
+    /// other kind as a `PersistentPlatformAddress`. Its own P2PQKH address is
+    /// offered apart from these rows (`ownPostQuantumAddress`).
     private var ownWalletRecipientCandidates: [PersistentPlatformAddress] {
         let inputs = sourceInputHashes
         return allPlatformAddresses
@@ -492,45 +532,45 @@ struct TransferPlatformAddressView: View {
             .sorted { ($0.accountIndex, $0.addressIndex) < ($1.accountIndex, $1.addressIndex) }
     }
 
-    /// Parse the pasted external hash (40 hex chars → 20 bytes).
-    private var parsedExternalHash: Data? {
-        let raw = externalHashHex.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard raw.count == 40 else { return nil }
-        var bytes = [UInt8]()
-        bytes.reserveCapacity(20)
-        var idx = raw.startIndex
-        while idx < raw.endIndex {
-            let next = raw.index(idx, offsetBy: 2)
-            guard let b = UInt8(raw[idx..<next], radix: 16) else { return nil }
-            bytes.append(b)
-            idx = next
-        }
-        return Data(bytes)
+    private var recipientNetwork: Network {
+        wallet.network ?? platformState.currentNetwork
     }
 
-    /// Resolved destination (addressType, 20-byte hash) for the current mode.
-    private var resolvedDestination: (addressType: UInt8, hash: Data)? {
+    /// The pasted external recipient as storage bytes: a bech32m Platform
+    /// address of any type, read by Rust, or a bare 20-byte P2PKH hash.
+    private var parsedExternalRecipient: Data? {
+        PlatformRecipientInput.storageBytes(from: externalRecipientText, network: recipientNetwork)
+    }
+
+    /// Resolved destination for the current mode, as the address's storage
+    /// bytes. Which address types may be credited is Rust's decision at
+    /// submit, not this view's.
+    private var resolvedDestination: Data? {
         switch destinationMode {
         case .ownWallet:
-            // Scope by walletId AND hash: a hash-only lookup can match
-            // another wallet's row in a multi-wallet store and route the
-            // transfer to the wrong wallet's address.
-            guard let hash = selectedRecipientHash,
-                let row = allPlatformAddresses.first(where: {
-                    $0.walletId == wallet.walletId && $0.addressHash == hash
-                }),
-                // P2PKH only: the transfer FFI rejects `addressType == 1`
-                // (P2SH). `ownWalletRecipientCandidates` already filters
-                // these out of the picker, but guard here too so a stale
-                // `selectedRecipientHash` can't resolve to a P2SH row.
-                row.addressType == 0
+            guard let selected = selectedRecipient else { return nil }
+            if selected == ownPostQuantumAddress?.destination.storageBytes {
+                return selected
+            }
+            // Scope by walletId AND hash: a stale selection must still name
+            // one of this wallet's rows the picker offers.
+            guard let hash = PlatformRecipientInput.p2pkhHash(ofStorageBytes: selected),
+                ownWalletRecipientCandidates.contains(where: { $0.addressHash == hash })
             else { return nil }
-            return (row.addressType, row.addressHash)
+            return selected
         case .external:
-            guard let hash = parsedExternalHash else { return nil }
-            // External pasted hashes are treated as P2PKH (type 0).
-            return (0, hash)
+            return parsedExternalRecipient
         }
+    }
+
+    /// Whether `destination` is a funded address of the source account, which
+    /// the transfer would use as an input. Only a P2PKH destination can be:
+    /// the source rows are P2PKH addresses.
+    private func collidesWithSourceInput(_ destination: Data) -> Bool {
+        guard let hash = PlatformRecipientInput.p2pkhHash(ofStorageBytes: destination) else {
+            return false
+        }
+        return sourceInputHashes.contains(hash)
     }
 
     /// Exact decimal→credits conversion. The amount is a value-transfer
@@ -595,14 +635,17 @@ struct TransferPlatformAddressView: View {
             // the transition after submit — gate on it up front so the button
             // isn't enabled for an amount the chain will refuse.
             credits >= minOutput,
-            let dest = resolvedDestination
+            let dest = resolvedDestination,
+            // A transfer that may have gone through is never offered again
+            // from this form.
+            !(paymentFailure?.holdsSlot ?? false)
         else { return false }
         // Reject a recipient that collides with a funded source input.
         // The Rust Auto selector excludes recipients from its input set,
         // so a recipient on a funded source input would be dropped from
         // selection and the transfer could come up short Rust-side.
         // Covers both own-wallet picks and pasted externals.
-        if sourceInputHashes.contains(dest.hash) { return false }
+        if collidesWithSourceInput(dest) { return false }
         // Gate on amount + fee cushion <= account balance. The Auto path
         // deducts the on-chain fee from the source balance, so the account
         // must cover amount + fee; this is a conservative UI gate (Rust
@@ -660,9 +703,45 @@ struct TransferPlatformAddressView: View {
         autoSelectRecipient()
     }
 
+    private func clearSettledFailure() {
+        if let failure = paymentFailure, !failure.holdsSlot {
+            paymentFailure = nil
+        }
+    }
+
     private func autoSelectRecipient() {
-        if destinationMode == .ownWallet && selectedRecipientHash == nil {
-            selectedRecipientHash = ownWalletRecipientCandidates.first?.addressHash
+        guard destinationMode == .ownWallet, selectedRecipient == nil else { return }
+        // The wallet's own post-quantum address leads when Rust offers one:
+        // it is the address credits can arrive at there.
+        selectedRecipient = ownPostQuantumAddress?.destination.storageBytes
+            ?? ownWalletRecipientCandidates.first
+                .map { PlatformRecipientInput.p2pkhStorageBytes(hash: $0.addressHash) }
+    }
+
+    /// Ask Rust for the wallet's own P2PQKH address to receive at in the
+    /// source account. Rust offers one only where credits can arrive at it
+    /// (from protocol version 16) and the wallet holds an unused one; any
+    /// refusal leaves the picker with its P2PKH rows, and the wallet's
+    /// Post-Quantum Addresses screen says why and derives more.
+    private func loadOwnPostQuantumAddress() async {
+        guard let accountIndex = sourceAccountIndex,
+            let managedHolder = walletManager.wallet(for: wallet.walletId),
+            let addressWallet = try? managedHolder.platformAddressWallet()
+        else {
+            ownPostQuantumAddress = nil
+            return
+        }
+        let offered = try? await addressWallet.p2pqkhReceiveAddress(accountIndex: accountIndex)
+        guard !Task.isCancelled, sourceAccountIndex == accountIndex else { return }
+        let previous = ownPostQuantumAddress?.destination.storageBytes
+        ownPostQuantumAddress = offered
+        // An automatic P2PKH pick made before the answer arrived gives way to
+        // the post-quantum address; a pick the person made after it stays.
+        if let offered, previous == nil, destinationMode == .ownWallet,
+            selectedRecipient == ownWalletRecipientCandidates.first
+                .map({ PlatformRecipientInput.p2pkhStorageBytes(hash: $0.addressHash) })
+        {
+            selectedRecipient = offered.destination.storageBytes
         }
     }
 
@@ -674,7 +753,7 @@ struct TransferPlatformAddressView: View {
             let dest = resolvedDestination
         else { return }
 
-        guard !sourceInputHashes.contains(dest.hash) else {
+        guard !collidesWithSourceInput(dest) else {
             submitError = SubmitError(
                 message: "The destination is a funded address on the source account, which the transfer uses as an input. Pick a different recipient."
             )
@@ -694,22 +773,25 @@ struct TransferPlatformAddressView: View {
             return
         }
 
-        let signer = KeychainSigner(modelContainer: modelContext.container)
-        let outputs = [
-            ManagedPlatformAddressWallet.TransferOutput(
-                addressType: dest.addressType,
-                hash: dest.hash,
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: wallet.network ?? platformState.currentNetwork)
+        let destinations = [
+            PlatformAddressDestinationCredit(
+                destination: PlatformAddressDestination(storageBytes: dest),
                 credits: credits
             )
         ]
 
         isSubmitting = true
+        paymentFailure = nil
         Task {
             defer { isSubmitting = false }
             do {
+                // The typed transfer pays an address of any type. Rust
+                // refuses a type the network does not credit before anything
+                // is sent, and says so in the error's payment class.
                 let updated = try await addressWallet.transfer(
                     accountIndex: sourceAccount,
-                    outputs: outputs,
+                    destinations: destinations,
                     signer: signer
                 )
                 // The transfer has ALREADY succeeded on-chain here.
@@ -735,7 +817,13 @@ struct TransferPlatformAddressView: View {
                 await platformBalanceSyncService.performSync()
                 didSucceed = true
             } catch {
-                submitError = SubmitError(message: error.localizedDescription)
+                // Rust's class decides what the form may offer next: only a
+                // refusal with nothing sent leaves it free to transfer again.
+                if let classified = PaymentFailure.ofPayment(error) {
+                    paymentFailure = classified
+                } else {
+                    submitError = SubmitError(message: error.localizedDescription)
+                }
             }
         }
     }

@@ -1,0 +1,1727 @@
+/**
+ * Contracts and documents: data contracts, documents, contract moderation,
+ * private document entries and GroveDB path elements (Settings > Contracts
+ * and the data contract and document queries of the reference apps).
+ *
+ * This area's calls go here, over the native module `DashSdkContracts`
+ * (`NativeDashSdkContracts.ts`), with its public types; `index.ts` re-exports
+ * this file. See "Package layout" in the README for the checklist of a new
+ * call.
+ *
+ * Two encodings here differ from the rest of the package, both because the
+ * SDK's own form is passed on:
+ *
+ * - **Base58 ids.** A read the SDK makes with a base58 string id (every
+ *   contract, document, token and moderation query) takes and returns that
+ *   base58 string, the form Platform shows ids in. A call the SDK makes with
+ *   32 bytes (every transition, every wallet call) takes hex, as everywhere
+ *   else. Each argument's doc says which.
+ * - **JSON text.** A contract, a document and the payload of a document
+ *   query are JSON whose shape Platform defines; both SDKs hand it over as
+ *   JSON, and it crosses as that text (`string`), unparsed. Parse it with a
+ *   parser that keeps large integers if they matter. The two SDKs do not
+ *   always produce the same JSON for the same call; where they differ, the
+ *   doc comment says so.
+ */
+import NativeDashSdkContracts from './NativeDashSdkContracts';
+import { call } from './internal/call';
+import type { Credits, Hex, IdentityId, ManagerId, UInt64String, WalletId } from './types';
+
+// ---------------------------------------------------------------------------
+// Types: data contracts
+// ---------------------------------------------------------------------------
+
+/** A data contract with its platform serialization. */
+export interface DataContractWithSerialization {
+  /** The contract as the SDK's JSON text. */
+  json: string;
+  /**
+   * The contract's versioned platform serialization, as hex: what
+   * {@link loadKnownContracts} and {@link documentPropertyConstraints} take.
+   * `null` when the network omitted it.
+   */
+  serialization: Hex | null;
+}
+
+/** A contract to put in the SDK's context ({@link loadKnownContracts}). */
+export interface KnownContract {
+  /** The contract id, base58. */
+  contractId: string;
+  /** Its versioned platform serialization, as hex (not its JSON). */
+  serialization: Hex;
+}
+
+/** Options of {@link saveDataContract}. */
+export interface SaveDataContractOptions {
+  /**
+   * The name to store a new contract under. Left out or blank, the SDK makes
+   * one from its first document type, its token or its id. A contract that is
+   * already stored keeps its name.
+   */
+  name?: string;
+  /**
+   * The version the caller knows Platform holds, such as the new version of
+   * an update just confirmed. An older answer, from a node that is behind, is
+   * refused and nothing is written.
+   */
+  minimumVersion?: number;
+}
+
+/**
+ * What {@link saveDataContract} did to the stored contract:
+ *
+ * - `added`: it was not stored; it is now.
+ * - `updated`: a newer version replaced the stored one.
+ * - `unchanged`: the stored version is the fetched one. Its rows were written
+ *   again, which repairs rows an older build stored incompletely.
+ * - `keptNewer`: the stored version is newer than the fetched one (the node
+ *   is behind) and was kept.
+ */
+export type DataContractSaveChange = 'added' | 'updated' | 'unchanged' | 'keptNewer';
+
+/** The contract {@link saveDataContract} left in the SDK's store. */
+export interface SavedDataContract {
+  /** The contract id, hex: the `contractId` of its `storedTokens` rows. */
+  contractId: Hex;
+  /** The name it is stored under. */
+  name: string;
+  /** The version stored now. */
+  version: number;
+  change: DataContractSaveChange;
+}
+
+/** Options of {@link fetchDataContractHistory}; each one left out is left to the SDK. */
+export interface DataContractHistoryOptions {
+  /**
+   * The most entries to return, 1 to 10, taken from the newest; left out,
+   * Platform's default (10).
+   */
+  limit?: number;
+  /** Leave out or 0: the read asks for proofs, and Platform refuses an offset on a proved read. */
+  offset?: number;
+  /** Milliseconds since the Unix epoch: the entries stored after it. */
+  startAtMs?: UInt64String;
+}
+
+/**
+ * One entry of {@link fetchDataContractHistory}'s JSON text: one version of
+ * the contract.
+ */
+export interface DataContractHistoryEntry {
+  /** When this version was stored, in milliseconds since the Unix epoch. */
+  time_ms: number;
+  /** The contract's version. */
+  version: number;
+  /** The contract's id and owner id, base58. */
+  contract: { id: string; owner_id: string };
+}
+
+/** Options of {@link fetchDataContractsByRange}; each one left out is left to the SDK. */
+export interface DataContractsByRangeOptions {
+  limit?: number;
+  /** A contract id, base58: the page starts after it. */
+  startAfter?: string;
+  /** A contract id, base58: the page starts at it. */
+  startAt?: string;
+  /** Only the ids, with no contract bodies. */
+  idsOnly?: boolean;
+}
+
+/** One property a `propertyConstraints` rule reads, and how. */
+export interface PropertyConstraintRead {
+  /** The property's path in the document. */
+  path: string;
+  /**
+   * How it is read: `value`, `presence`, `text`, `identifier`, `length`,
+   * `count`, `elements` or `bytes`, or a name this SDK does not know yet.
+   */
+  kind: string;
+}
+
+/** A `countOf` or `sumOf` total a rule reads. */
+export interface PropertyConstraintTotalRead {
+  /** `countOf` or `sumOf`, or a name this SDK does not know yet. */
+  kind: string;
+  documentType: string;
+  /** The property a `sumOf` totals; `null` for a `countOf`. */
+  property: string | null;
+  filter: string[];
+}
+
+/** A value of a referenced document a rule reads. */
+export interface PropertyConstraintReferencedRead {
+  reference: string;
+  path: string;
+  /** As {@link PropertyConstraintRead.kind}. */
+  kind: string;
+}
+
+/** One `propertyConstraints` rule of a document type (protocol version 14). */
+export interface DocumentPropertyConstraint {
+  name: string;
+  /** The rule's declaration, as JSON text. */
+  ruleJson: string;
+  reads: PropertyConstraintRead[];
+  readsOwner: boolean;
+  readsActor: boolean;
+  /** The system values it reads (`$createdAt`, `$revision`, ...). */
+  readsSystem: string[];
+  /** Whether it reads the stored version of the document (`$old.`). */
+  readsStored: boolean;
+  readsTotals: PropertyConstraintTotalRead[];
+  readsReferenced: PropertyConstraintReferencedRead[];
+}
+
+/** The first `propertyConstraints` rule a document would break. */
+export interface PropertyConstraintViolation {
+  rule: string;
+  /**
+   * Why: `NotMet`, `Overflow`, `DivisionByZero`, `NegativeExponent` or
+   * `NotAnInteger`, or a name this SDK does not know yet.
+   */
+  violation: string;
+  message: string;
+}
+
+/** Arguments of {@link checkDocumentPropertyConstraints}. */
+export interface CheckDocumentPropertyConstraintsArgs {
+  /** The contract's platform serialization, as hex. */
+  serializedContract: Hex;
+  documentType: string;
+  /** The properties the document would be created with, as JSON text. */
+  propertiesJson: string;
+  /** The identity that would own it. */
+  ownerId: IdentityId;
+}
+
+/**
+ * A contract's source split into the sections an update takes. Each section
+ * is JSON text (`description` plain text), `null` when the source has none.
+ */
+export interface DataContractUpdateSource {
+  documents: string | null;
+  tokens: string | null;
+  groups: string | null;
+  keywords: string | null;
+  description: string | null;
+  config: string | null;
+  /** Whether the source carries shared definitions. */
+  carriesSharedDefinitions: boolean;
+}
+
+/**
+ * The sections of a contract to register ({@link createDataContract}). Every
+ * section but `documentSchemasJson` may be left out; JSON fields are JSON
+ * text, passed to the SDK unchanged.
+ */
+export interface CreateDataContractArgs {
+  ownerIdentityId: IdentityId;
+  /** Document schemas keyed by type name; `"{}"` for a token-only contract. */
+  documentSchemasJson: string;
+  /** Token configurations keyed by position (`"0"`, ...). */
+  tokenSchemasJson?: string;
+  groupsJson?: string;
+  /** A JSON array of strings. */
+  keywordsJson?: string;
+  description?: string;
+  contractConfigJson?: string;
+}
+
+/** The new sections of a contract to update ({@link previewDataContractUpdate}). */
+export interface DataContractUpdateArgs extends CreateDataContractArgs {
+  /** The 32-byte contract id, as hex. */
+  contractId: Hex;
+}
+
+/** Arguments of {@link updateDataContract}. */
+export interface UpdateDataContractArgs extends DataContractUpdateArgs {
+  /**
+   * The version the contract must have now; the update is refused if it has
+   * moved. Left out, the SDK does not check it. `0` is refused on both
+   * platforms: on iOS by the Swift SDK, on Android by the bridge (a `bridge`
+   * error), because the Kotlin SDK takes `0` to mean no check.
+   */
+  expectedCurrentVersion?: number;
+}
+
+/** What an update adds and changes in one section of a contract. */
+export interface DataContractSectionChanges {
+  added: string[];
+  changed: string[];
+}
+
+/** What {@link updateDataContract} would change, before it is signed. */
+export interface DataContractUpdatePreview {
+  currentVersion: number;
+  newVersion: number;
+  hasChanges: boolean;
+  documentTypes: DataContractSectionChanges;
+  tokens: DataContractSectionChanges;
+  groups: DataContractSectionChanges;
+  keywordsChanged: boolean;
+  descriptionChanged: boolean;
+  configChanged: boolean;
+  configChangedFields: string[];
+  moderatorsAdded: string[];
+  moderatorsRemoved: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Types: documents
+// ---------------------------------------------------------------------------
+
+/** Arguments of {@link queryDocuments}. */
+export interface QueryDocumentsArgs {
+  /** The contract id, base58. */
+  contractId: string;
+  documentType: string;
+  /**
+   * The filter, as JSON text: an array of
+   * `{"field": <name>, "operator": <op>, "value": <value>}` objects, with
+   * `op` one of `=` (or `==`), `>`, `>=`, `<`, `<=`, `in`, `startsWith`,
+   * `contains`, `containsAny`.
+   */
+  where?: string;
+  /**
+   * The order, as JSON text: an array of
+   * `{"field": <name>, "ascending": true | false}` objects.
+   */
+  orderBy?: string;
+  /** The most documents to return; left out, the SDK's default (100). */
+  limit?: number;
+  /**
+   * The next page: the `$id` (base58) of the last document of the previous
+   * page, with the same `where`, `orderBy` and `limit`. Left out, the first
+   * page. The page starts after that document in the index's order; if that
+   * document changed on an ordered field since, the page starts from its new
+   * place, and if it was deleted the call rejects. A page with fewer
+   * documents than `limit` is the last.
+   */
+  startAfter?: string;
+}
+
+/** Which revisions of a keep-history document {@link fetchDocumentHistory} reads. */
+export type DocumentHistoryFilter =
+  /** Revisions written at or after `timeMs`, oldest first; `"0"` reads from the start. */
+  | { kind: 'startAtTime'; timeMs: UInt64String }
+  /** Revisions after the last entry of the previous page (its `time_ms` and `revision`). */
+  | { kind: 'startAfter'; timeMs: UInt64String; revision: UInt64String }
+  /** Revisions from the history sequence number `revision` on. */
+  | { kind: 'startAtRevision'; revision: UInt64String }
+  /** Exactly the revision at `revision`; the limit must be one. */
+  | { kind: 'revision'; revision: UInt64String };
+
+/** Arguments of {@link fetchDocumentHistory}. */
+export interface FetchDocumentHistoryArgs {
+  /** The contract id, base58. */
+  contractId: string;
+  documentType: string;
+  /** The document id, base58. */
+  documentId: string;
+  /** Left out, the SDK's default: from the start (`startAtTime` 0). */
+  filter?: DocumentHistoryFilter;
+  /** At most ten; left out, the SDK's default. */
+  limit?: number;
+}
+
+/** Where a keep-history document stands. */
+export type DocumentLifecycleState = 'active' | 'deleted' | 'erasing' | 'absent';
+
+/** A keep-history document's lifecycle, as its history query proves it. */
+export interface DocumentLifecycle {
+  state: DocumentLifecycleState;
+  remainingRevisions: UInt64String;
+  deletedAtMs: UInt64String;
+  erasingStartedAtMs: UInt64String;
+  erasingFromTimeMs: UInt64String;
+  erasingFromRevision: UInt64String;
+}
+
+/** Arguments of {@link countDocuments}. */
+export interface DocumentAggregateArgs {
+  /** The contract id, base58. */
+  contractId: string;
+  documentType: string;
+  /**
+   * As {@link QueryDocumentsArgs.where}; the range operators `between`,
+   * `betweenExcludeBounds`, `betweenExcludeLeft` and `betweenExcludeRight`
+   * (value `[lower, upper]`) are taken here too.
+   */
+  where?: string;
+  /**
+   * The order, as JSON text: an array of
+   * `{"field": <name>, "direction": "asc" | "desc"}` objects. Not the
+   * `ascending` flag {@link QueryDocumentsArgs.orderBy} takes: the aggregate
+   * queries read a direction string.
+   */
+  orderBy?: string;
+  /** A JSON array of property names to group by, as JSON text. */
+  groupBy?: string;
+  /**
+   * The most groups to return; left out, the server's default (the SDKs'
+   * `-1`). Both SDKs refuse 0.
+   */
+  limit?: number;
+}
+
+/** Arguments of {@link sumDocuments} and {@link averageDocuments}. */
+export interface DocumentSumArgs extends DocumentAggregateArgs {
+  /** The integer property to total. */
+  property: string;
+}
+
+/** A document of a contract, by 32-byte ids (hex). */
+export interface DocumentRef {
+  contractId: Hex;
+  documentType: string;
+  documentId: Hex;
+}
+
+/** Arguments of {@link createDocument}. */
+export interface CreateDocumentArgs {
+  ownerIdentityId: IdentityId;
+  contractId: Hex;
+  documentType: string;
+  /**
+   * The properties as a JSON object (text): byte arrays as hex, identifiers
+   * as base58; `"{}"` for a type with no required property.
+   */
+  propertiesJson: string;
+  /**
+   * The most the owner pays into the contest a contested document joins.
+   * Left out, the current fund to join, read just before signing.
+   */
+  maxContestFund?: Credits;
+}
+
+/** Arguments of {@link replaceDocument}. */
+export interface ReplaceDocumentArgs extends DocumentRef {
+  ownerIdentityId: IdentityId;
+  /** The new properties, as for {@link CreateDocumentArgs.propertiesJson}. */
+  propertiesJson: string;
+}
+
+/** Arguments of {@link deleteDocument}. */
+export interface DeleteDocumentArgs extends DocumentRef {
+  ownerIdentityId: IdentityId;
+}
+
+/** Arguments of {@link deleteDocumentByValues}. */
+export interface DeleteDocumentByValuesArgs extends DeleteDocumentArgs {
+  /** The document's own properties as created, and `$createdAt` where its entries commit to it. */
+  propertiesJson: string;
+}
+
+/** Arguments of {@link eraseDocument}. */
+export interface EraseDocumentArgs extends DocumentRef {
+  submittingIdentityId: IdentityId;
+}
+
+/** Arguments of {@link transferDocument}. */
+export interface TransferDocumentArgs extends DocumentRef {
+  ownerIdentityId: IdentityId;
+  recipientId: IdentityId;
+}
+
+/** Arguments of {@link setDocumentPrice}. */
+export interface SetDocumentPriceArgs extends DocumentRef {
+  ownerIdentityId: IdentityId;
+  price: Credits;
+}
+
+/** Arguments of {@link purchaseDocument}. */
+export interface PurchaseDocumentArgs extends DocumentRef {
+  purchaserId: IdentityId;
+  price: Credits;
+}
+
+/** Why {@link eraseDocument} submitted nothing. */
+export type DocumentEraseNotSubmittedReason = 'active' | 'absent' | 'notNewestOwner' | 'preflightUnavailable';
+
+/**
+ * What {@link eraseDocument} did, with the lifecycle observed before and
+ * after (`null` when it could not be read).
+ */
+export type DocumentEraseOutcome =
+  | {
+      kind: 'notSubmitted';
+      reason: DocumentEraseNotSubmittedReason;
+      /** The newest owner, base58, for `notNewestOwner`; `null` otherwise. */
+      owner: string | null;
+      before: DocumentLifecycle | null;
+    }
+  | { kind: 'submitted'; before: DocumentLifecycle | null; after: DocumentLifecycle | null };
+
+// ---------------------------------------------------------------------------
+// Types: contract moderation
+// ---------------------------------------------------------------------------
+
+/** A moderated contract's lists. */
+export type ContractModerationList = 'banlist' | 'suspensions' | 'warnings';
+
+/** A team action's status. */
+export type ContractTeamActionStatus = 'active' | 'closed';
+
+/** A document a moderation reason names (ids base58). */
+export interface ContractModerationDocument {
+  documentTypeName: string;
+  documentId: string;
+}
+
+/** Why a moderator acted. */
+export interface ContractModerationReason {
+  code: number | null;
+  text: string;
+  documents: ContractModerationDocument[] | null;
+  /** base58. */
+  reasonDocumentId: string | null;
+}
+
+/** One warning of an identity. */
+export interface ContractWarning {
+  warnedAtMs: UInt64String;
+  reason: ContractModerationReason;
+}
+
+/** One identity's moderation status on a contract (ids base58, times in milliseconds). */
+export interface ContractModerationStatus {
+  lists: ContractModerationList[];
+  banned: boolean | null;
+  banReason: ContractModerationReason | null;
+  suspendedUntilMs: UInt64String | null;
+  suspensionReason: ContractModerationReason | null;
+  warnings: ContractWarning[] | null;
+}
+
+/** One entry of a moderation list. */
+export interface ContractModerationEntry {
+  /** base58. */
+  identityId: string;
+  untilMs: UInt64String | null;
+  reason: ContractModerationReason;
+  warnings: ContractWarning[] | null;
+}
+
+/** One page of a moderation list. */
+export interface ContractModerationEntriesPage {
+  entries: ContractModerationEntry[];
+  /** Pass as `startAfter` for the next page; `null` on the last. */
+  nextStartAfter: string | null;
+}
+
+/** Options of {@link contractModerationEntries} and {@link contractDocumentRemovals}. */
+export interface ContractModerationPageOptions {
+  /** The previous page's `nextStartAfter`; left out for the first page. */
+  startAfter?: string;
+  /** Left out, the page cap of the network queried. */
+  limit?: number;
+}
+
+/**
+ * A value a removal record keeps of its document, tagged with its platform
+ * kind. 64-bit integers are decimal strings, identifiers base58, bytes hex.
+ */
+export type ContractKeptFieldValue =
+  | { type: 'null' }
+  | { type: 'bool'; value: boolean }
+  | { type: 'int'; value: string }
+  | { type: 'uint'; value: UInt64String }
+  | { type: 'int128'; value: string }
+  | { type: 'uint128'; value: string }
+  | { type: 'double'; value: number }
+  | { type: 'string'; value: string }
+  | { type: 'identifier'; value: string }
+  | { type: 'bytes'; value: Hex }
+  | { type: 'array'; value: ContractKeptFieldValue[] }
+  | { type: 'object'; value: { [name: string]: ContractKeptFieldValue } };
+
+/** A document removal record (ids base58). */
+export interface ContractDocumentRemovalEntry {
+  documentId: string;
+  documentOwnerId: string;
+  moderatorId: string;
+  reason: ContractModerationReason;
+  removedAtMs: UInt64String;
+  documentHash: string;
+  restoredBy: string | null;
+  restoredAtMs: UInt64String | null;
+  keptFields: { [name: string]: ContractKeptFieldValue };
+}
+
+/** One page of removal records. */
+export interface ContractDocumentRemovalsPage {
+  removals: ContractDocumentRemovalEntry[];
+  nextStartAfter: string | null;
+}
+
+/** What a team action does. */
+export interface ContractTeamActionEvent {
+  type: 'deleteSettledDocument';
+  documentTypeName: string;
+  documentId: string;
+  documentLastModifiedAtMs: UInt64String;
+  documentRevision: UInt64String | null;
+  reason: ContractModerationReason;
+}
+
+/** One team action (ids base58). */
+export interface ContractTeamActionEntry {
+  actionId: string;
+  proposerId: string;
+  proposedAtMs: UInt64String;
+  event: ContractTeamActionEvent;
+  approvalCount: number;
+}
+
+/** One page of team actions. */
+export interface ContractTeamActionsPage {
+  actions: ContractTeamActionEntry[];
+  nextStartAtActionId: string | null;
+  nextStartAtActionIdIncluded: boolean | null;
+}
+
+/** Options of {@link contractTeamActions}. */
+export interface ContractTeamActionsOptions {
+  startAtActionId?: string;
+  /** Left out, the SDK's default (`false`). */
+  startAtActionIdIncluded?: boolean;
+  limit?: number;
+}
+
+/** The identities that signed a team action (base58). */
+export interface ContractTeamActionSigners {
+  signerIds: string[];
+}
+
+/** How many moderation actions one identity took. */
+export interface ContractModerationActionCount {
+  identityId: string;
+  count: UInt64String;
+}
+
+/** Moderation action counts of a contract. */
+export interface ContractModerationActionCounts {
+  counts: ContractModerationActionCount[];
+}
+
+/** One fee pot of a contract. */
+export interface ContractFeePotState {
+  credits: Credits;
+  lastClaimEpoch: number | null;
+  lastClaimTimeMs: UInt64String | null;
+  lastClaimantId: string | null;
+}
+
+/** A contract's fee pots. */
+export interface ContractFeePots {
+  owner: ContractFeePotState;
+  moderators: ContractFeePotState;
+}
+
+/** A contract fee pot. */
+export type ContractFeePot = 'owner' | 'moderators';
+
+/** Who may claim a contract's fee pots (ids base58). */
+export interface ContractFeeClaimEligibility {
+  contractId: string;
+  ownerPotClaimants: string[];
+  moderatorsPotClaimants: string[];
+  /** The moderators pot's team, as the Swift SDK names it. */
+  moderatorsPotTeam: string;
+}
+
+/** Arguments of {@link claimContractFees}. */
+export interface ClaimContractFeesArgs {
+  claimantIdentityId: IdentityId;
+  contractId: Hex;
+  pot: ContractFeePot;
+}
+
+/** A claimant's balance after a claim. */
+export interface ContractFeeClaimBalance {
+  identityId: string;
+  balance: Credits;
+}
+
+/** What {@link claimContractFees} claimed. */
+export interface ClaimedContractFees {
+  contractId: string;
+  pot: ContractFeePot;
+  potAfterClaim: ContractFeePotState;
+  balances: ContractFeeClaimBalance[];
+}
+
+/** The approvals a settled deletion needs. */
+export interface ContractSettledDeletionRule {
+  approvals: number;
+  leader: boolean;
+  approversPredateDocument: boolean;
+}
+
+/** What one identity may do to one document type. */
+export interface ContractDocumentTypeModerationOffer {
+  documentTypeName: string;
+  delete: boolean;
+  deleteWithinSeconds: number | null;
+  restore: boolean;
+  changeableFields: string[];
+  settledDeletion: ContractSettledDeletionRule | null;
+}
+
+/** What one of the wallet's identities may moderate. */
+export interface ContractIdentityModerationOffer {
+  identityId: string;
+  /** The identity's moderator role, as the Swift SDK names it. */
+  role: string;
+  /** The user actions it may take, as the Swift SDK names them. */
+  userActions: string[];
+  documentTypes: ContractDocumentTypeModerationOffer[];
+  approveTeamActions: boolean;
+}
+
+/** What the wallet's identities may moderate on a contract. */
+export interface ContractModerationOffer {
+  contractId: string;
+  moderatorsTeam: string;
+  identities: ContractIdentityModerationOffer[];
+}
+
+/** The reason a moderator gives. */
+export interface ContractModerationReasonArgs {
+  text: string;
+  /** A document that explains it, 32 bytes as hex. */
+  reasonDocumentId?: Hex;
+}
+
+/** Arguments of {@link moderateContractUser}. */
+export interface ModerateContractUserArgs {
+  moderatorIdentityId: IdentityId;
+  contractId: Hex;
+  targetIdentityId: IdentityId;
+  /** The action as the Swift SDK names it (`ContractUserModerationAction`). */
+  action: string;
+  /** For a suspension, until when, in milliseconds since the Unix epoch. */
+  suspendUntilMs?: UInt64String;
+  reason: ContractModerationReasonArgs;
+}
+
+/** The result of {@link moderateContractUser}. */
+export interface ModeratedContractUser {
+  contractId: string;
+  identityId: string;
+  status: ContractModerationStatus;
+}
+
+/** Arguments of {@link deleteContractDocument} and {@link proposeSettledContractDocumentDeletion}. */
+export interface ModerateContractDocumentArgs {
+  moderatorIdentityId: IdentityId;
+  contractId: Hex;
+  documentTypeName: string;
+  documentId: Hex;
+  reason: ContractModerationReasonArgs;
+}
+
+/** The result of {@link deleteContractDocument}. */
+export interface ContractDocumentDeletion {
+  contractId: string;
+  documentTypeName: string;
+  documentId: string;
+  removal: ContractDocumentRemovalEntry | null;
+  /** The removed document's bytes, as hex: what {@link restoreContractDocument} takes. */
+  documentBytes: Hex | null;
+}
+
+/** Arguments of {@link restoreContractDocument}. */
+export interface RestoreContractDocumentArgs {
+  moderatorIdentityId: IdentityId;
+  contractId: Hex;
+  documentTypeName: string;
+  /** The removed document's bytes, as hex ({@link ContractDocumentDeletion.documentBytes}). */
+  documentBytes: Hex;
+}
+
+/** The result of {@link restoreContractDocument}. */
+export interface ContractDocumentRestore {
+  contractId: string;
+  documentTypeName: string;
+  documentId: string;
+  removal: ContractDocumentRemovalEntry;
+}
+
+/** Arguments of {@link changeContractDocumentFields}. */
+export interface ChangeContractDocumentFieldsArgs extends ModerateContractDocumentArgs {
+  /** The fields to change, as a JSON object (text). */
+  fieldsJson: string;
+}
+
+/** The result of {@link changeContractDocumentFields}. */
+export interface ContractDocumentFieldsChange {
+  contractId: string;
+  documentTypeName: string;
+  documentId: string;
+  revision: UInt64String | null;
+  /** The changed document, as JSON text. */
+  documentJson: string;
+}
+
+/** Arguments of {@link approveContractTeamAction}. */
+export interface ApproveContractTeamActionArgs {
+  moderatorIdentityId: IdentityId;
+  contractId: Hex;
+  /** 32 bytes, as hex. */
+  actionId: Hex;
+}
+
+/** A team action signed by {@link proposeSettledContractDocumentDeletion} or {@link approveContractTeamAction}. */
+export interface ContractTeamActionSignature {
+  contractId: string;
+  actionId: string;
+  status: ContractTeamActionStatus;
+}
+
+// ---------------------------------------------------------------------------
+// Types: private document entries
+// ---------------------------------------------------------------------------
+
+/** Arguments of {@link readPrivateDocumentEntries}. */
+export interface ReadPrivateDocumentEntriesArgs {
+  contractId: Hex;
+  documentTypeName: string;
+  /** The most pages to read in this call. */
+  maxPages: number;
+}
+
+/**
+ * One private document entry the wallet sent or can read. `payload` is
+ * `properties` (the decrypted properties in `propertiesJson`) or `refused`
+ * (why, in `refusedReason`).
+ */
+export interface PrivateDocumentEntry {
+  position: UInt64String;
+  blockHeight: UInt64String;
+  blockTimeMs: UInt64String;
+  direction: 'received' | 'sent';
+  walletIdentityId: IdentityId;
+  walletKeyId: number;
+  recipientIdentityId: IdentityId;
+  authMode: 'anonymous' | 'deniableMac' | 'signature';
+  claimedSenderIdentityId: IdentityId | null;
+  claimedSenderKeyId: number | null;
+  commitment: Hex;
+  payload: 'properties' | 'refused';
+  propertiesJson?: string;
+  refusedReason?: string;
+}
+
+/**
+ * What one {@link readPrivateDocumentEntries} read. The SDKs' read cursor is
+ * opaque and cannot cross the bridge, so every read starts from the
+ * beginning; the position it reached is given here.
+ */
+export interface PrivateDocumentEntriesRead {
+  entries: PrivateDocumentEntry[];
+  cursorPosition: UInt64String;
+  provedTotalCount: UInt64String | null;
+  restarted: boolean;
+  pagesRead: number;
+  rejectedCount: number;
+  identityCount: number;
+  unscannedKeyCount: number;
+  complete: boolean;
+}
+
+/** An identity key a private document can be sent to. */
+export interface PrivateDocumentRecipientKey {
+  keyId: number;
+  /** The key's purpose: 1 encryption, 2 decryption. */
+  purpose: number;
+}
+
+/** How the sender of a private document entry is shown to the recipient. */
+export type PrivateDocumentSenderAuth = 'anonymous' | 'deniableMac';
+
+/** Arguments of {@link createPrivateDocumentEntry}. */
+export interface CreatePrivateDocumentEntryArgs {
+  /** The shielded account that pays; left out, the SDK's default (0). */
+  account?: number;
+  contractId: Hex;
+  documentTypeName: string;
+  senderIdentityId: IdentityId;
+  recipientIdentityId: IdentityId;
+  recipientKeyId: number;
+  auth: PrivateDocumentSenderAuth;
+  /** The entry's properties, as a JSON object (text). */
+  propertiesJson: string;
+}
+
+/** A private document entry {@link createPrivateDocumentEntry} sent. */
+export interface PrivateDocumentEntryCreated {
+  commitment: Hex;
+  senderKeyId: number;
+}
+
+// ---------------------------------------------------------------------------
+// Data contracts
+// ---------------------------------------------------------------------------
+
+/**
+ * Fetches a data contract by its base58 id and returns its JSON text, or
+ * `null` on Android when Platform has no such contract (iOS rejects with the
+ * SDK's not-found error).
+ *
+ * iOS: `SDK.dataContractGetOffMain(id:)`, written back as JSON text.
+ * Android: `Sdk.contracts.fetchJson(contractId)`.
+ */
+export function fetchDataContract(managerId: ManagerId, contractId: string): Promise<string | null> {
+  return call(() => NativeDashSdkContracts.fetchDataContract(managerId, contractId));
+}
+
+/**
+ * Fetches a data contract with its platform serialization. The
+ * serialization is what {@link loadKnownContracts} and the property
+ * constraint calls take. A contract Platform does not hold rejects with the
+ * SDK's not-found error on both platforms.
+ *
+ * iOS: `SDK.dataContractGetWithSerialization(id:)`, never `null`. Android:
+ * `Sdk.contracts.fetchWithSerialization(contractId)`, `null` when the answer
+ * carries no JSON.
+ */
+export function fetchDataContractWithSerialization(
+  managerId: ManagerId,
+  contractId: string,
+): Promise<DataContractWithSerialization | null> {
+  return call(() => NativeDashSdkContracts.fetchDataContractWithSerialization(managerId, contractId));
+}
+
+/**
+ * Puts contracts in the SDK's context, so proofs that need them verify
+ * without fetching them again. In memory only; nothing is stored.
+ *
+ * iOS: `SDK.loadKnownContracts(_:)`. Android:
+ * `Sdk.contracts.loadKnownContracts(contracts)`, which skips an entry with
+ * an empty id or empty bytes.
+ */
+export function loadKnownContracts(managerId: ManagerId, contracts: KnownContract[]): Promise<void> {
+  return call(() => NativeDashSdkContracts.loadKnownContracts(managerId, contracts));
+}
+
+/**
+ * Fetches a data contract by its base58 id and saves it on the device with
+ * its token rows, for the manager's network. `storedTokens` then returns its
+ * tokens.
+ *
+ * Saving a contract again brings it up to date and adds no second row. The
+ * stored contract keeps its name, and its tokens keep their paused status,
+ * balances and history. The contract is also put in the SDK's context, as
+ * {@link loadKnownContracts} does; for `keptNewer`, the stored version is,
+ * unless it was stored without its serialization: then nothing is, until a save
+ * fetches that version or a newer one.
+ *
+ * A failure stores nothing, with one exception on iOS: the contract was saved
+ * but could not be read back. The error's message says so, and saving again
+ * reads it.
+ *
+ * Rejects with the SDK's not-found error for a contract Platform does not
+ * hold, and as an invalid parameter for an answer older than
+ * `options.minimumVersion` or a contract already stored for another network:
+ * the store keeps one row per contract id, and a system contract has the same
+ * id on every network.
+ *
+ * iOS: `SDK.saveDataContract(id:name:minimumVersion:in:)`, in the manager's
+ * model container. Android:
+ * `Sdk.saveDataContract(database, contractId, name, minimumVersion)`.
+ */
+export function saveDataContract(
+  managerId: ManagerId,
+  contractId: string,
+  options?: SaveDataContractOptions,
+): Promise<SavedDataContract> {
+  return call(
+    () => NativeDashSdkContracts.saveDataContract(managerId, contractId, options ?? null) as Promise<SavedDataContract>,
+  );
+}
+
+/**
+ * The history of a keep-history contract, as the JSON text of an array of
+ * {@link DataContractHistoryEntry}: the newest versions stored after
+ * `startAtMs`, listed oldest first,
+ * `[{"time_ms", "version", "contract": {"id", "owner_id"}}]`. `[]` is a
+ * verified empty history, for example of a contract that does not keep
+ * history.
+ *
+ * Options left out are the SDKs' defaults: Platform's default count (10,
+ * also the most it accepts) from offset 0 and time 0.
+ *
+ * iOS: `SDK.dataContractGetHistory(id:limit:offset:startAtMs:)`.
+ * Android: `Sdk.contracts.fetchHistory(contractId, limit, offset, startAtMs)`.
+ */
+export function fetchDataContractHistory(
+  managerId: ManagerId,
+  contractId: string,
+  options?: DataContractHistoryOptions,
+): Promise<string> {
+  return call(() => NativeDashSdkContracts.fetchDataContractHistory(managerId, contractId, options ?? null));
+}
+
+/**
+ * Several contracts by base58 id, as the JSON text of an array in the order
+ * asked. Both SDKs fetch them in one proved request, leave out the ones
+ * Platform proves absent and reject when the request fails.
+ *
+ * iOS: `SDK.dataContractGetMultiple(ids:)`.
+ * Android: `Sdk.contracts.fetchMany(contractIds)`.
+ */
+export function fetchDataContracts(managerId: ManagerId, contractIds: string[]): Promise<string> {
+  return call(() => NativeDashSdkContracts.fetchDataContracts(managerId, contractIds));
+}
+
+/**
+ * One page of every data contract on Platform, in contract id order, as the
+ * JSON text of an array of `{id, dataContract}`. A page shorter than the
+ * limit is the last.
+ *
+ * iOS: `SDK.getDataContractsByRange(limit:startAfter:startAt:idsOnly:)`.
+ * Android: `Sdk.contracts.fetchByRange(limit, startAfter, startAt, idsOnly)`,
+ * which resolves `null` on a failure.
+ */
+export function fetchDataContractsByRange(
+  managerId: ManagerId,
+  options?: DataContractsByRangeOptions,
+): Promise<string | null> {
+  return call(() => NativeDashSdkContracts.fetchDataContractsByRange(managerId, options ?? null));
+}
+
+/**
+ * The contract a token belongs to and its position, as the SDK's JSON text,
+ * for a base58 token id: `{"contract_id": "<base58>",
+ * "token_contract_position": <n>}` (snake case, as the SDK writes it).
+ * `null` when Android finds none.
+ *
+ * iOS: `SDK.getTokenContractInfo(tokenId:)`. Android:
+ * `Sdk.tokenQueries.contractInfo(tokenId)`.
+ */
+export function getTokenContractInfo(managerId: ManagerId, tokenId: string): Promise<string | null> {
+  return call(() => NativeDashSdkContracts.getTokenContractInfo(managerId, tokenId));
+}
+
+/**
+ * The `propertyConstraints` rules of a document type, in the order consensus
+ * checks them. Empty for a type with none. Computed from the contract's
+ * serialization; no network call.
+ *
+ * iOS: `SDK.documentPropertyConstraints(serializedContract:documentType:)`.
+ * Android: `Sdk.contracts.propertyConstraints(serializedContract, documentType)`.
+ */
+export function documentPropertyConstraints(
+  managerId: ManagerId,
+  serializedContract: Hex,
+  documentType: string,
+): Promise<DocumentPropertyConstraint[]> {
+  return call(() => NativeDashSdkContracts.documentPropertyConstraints(managerId, serializedContract, documentType));
+}
+
+/**
+ * The first `propertyConstraints` rule a document to create would break, or
+ * `null` when it meets every rule judged. Rules that read a block height,
+ * a total or a referenced document are not judged, so `null` does not
+ * promise Platform accepts it. No network call.
+ *
+ * iOS: `SDK.checkDocumentPropertyConstraints(serializedContract:documentType:propertiesJSON:ownerId:)`.
+ * Android: `Sdk.contracts.checkPropertyConstraints(serializedContract, documentType, propertiesJson, ownerId)`.
+ */
+export function checkDocumentPropertyConstraints(
+  managerId: ManagerId,
+  args: CheckDocumentPropertyConstraintsArgs,
+): Promise<PropertyConstraintViolation | null> {
+  return call(() => NativeDashSdkContracts.checkDocumentPropertyConstraints(managerId, args));
+}
+
+/**
+ * Splits a contract's source (a whole contract JSON, or its sections) into
+ * the sections {@link previewDataContractUpdate} and
+ * {@link updateDataContract} take. Needs no manager.
+ *
+ * iOS: `DataContractUpdateSource.split(_:)`. Android:
+ * `DataContractUpdateSource.split(text)`.
+ */
+export function splitDataContractUpdateSource(text: string): Promise<DataContractUpdateSource> {
+  return call(() => NativeDashSdkContracts.splitDataContractUpdateSource(text));
+}
+
+/**
+ * Registers a data contract owned by one of the wallet's identities, signed
+ * with its key, and returns the new contract's id (hex) once Platform
+ * confirms it.
+ *
+ * iOS: `ManagedPlatformWallet.createDataContract(ownerIdentityId:documentSchemasJSON:tokenSchemasJSON:groupsJSON:keywordsJSON:description:contractConfigJSON:signer:)`
+ * with a `KeychainSigner`. Android:
+ * `ManagedPlatformWallet.dataContracts.create(ownerIdentityId, documentsSchemaJson, tokensSchemaJson, groupsSchemaJson, keywordsJson, description, configJson, signerHandle = signerHandle)`.
+ */
+export function createDataContract(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: CreateDataContractArgs,
+): Promise<Hex> {
+  return call(() => NativeDashSdkContracts.createDataContract(managerId, walletId, args));
+}
+
+/**
+ * What {@link updateDataContract} would change, read against the contract on
+ * Platform. Nothing is signed.
+ *
+ * iOS: `ManagedPlatformWallet.previewDataContractUpdate(...)`. Android:
+ * `ManagedPlatformWallet.dataContracts.previewUpdate(...)`.
+ */
+export function previewDataContractUpdate(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: DataContractUpdateArgs,
+): Promise<DataContractUpdatePreview> {
+  return call(() => NativeDashSdkContracts.previewDataContractUpdate(managerId, walletId, args));
+}
+
+/**
+ * Updates a data contract its owner (one of the wallet's identities) owns,
+ * and returns the contract id (hex) once Platform confirms it. Fetch the
+ * contract again afterwards to see the new version.
+ *
+ * iOS: `ManagedPlatformWallet.updateDataContract(...)` with a
+ * `KeychainSigner`. Android: `ManagedPlatformWallet.dataContracts.update(...)`.
+ */
+export function updateDataContract(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: UpdateDataContractArgs,
+): Promise<Hex> {
+  return call(() => NativeDashSdkContracts.updateDataContract(managerId, walletId, args));
+}
+
+// ---------------------------------------------------------------------------
+// Documents: reads
+// ---------------------------------------------------------------------------
+
+/**
+ * Documents of one type, as the JSON text of
+ * `{"documents": [...], "total_count": n}`. `null` when Android gets no
+ * answer. Every identifier in a document is a base58 string, a property the
+ * document type declares as an identifier as much as `$id`, so it can be
+ * passed back as an id; other byte arrays are base64 strings (README,
+ * "Encoding").
+ *
+ * iOS: `SDK.documentList(dataContractId:documentType:whereClause:orderByClause:limit:startAfter:)`.
+ * Android: `Sdk.contracts.fetch(contractId)`, then
+ * `Sdk.documents.search(contract, documentType, whereJson, orderByJson, limit, startAt = 0, startAfter)`.
+ */
+export function queryDocuments(managerId: ManagerId, args: QueryDocumentsArgs): Promise<string | null> {
+  return call(() => NativeDashSdkContracts.queryDocuments(managerId, args));
+}
+
+/**
+ * One document by base58 ids, as JSON text, or `null` when Android finds
+ * none (iOS rejects). The two SDKs give different JSON: iOS a flat object of
+ * its fields with `$id`, `$ownerId`, `$revision`, ...; Android the document
+ * as a query returns it.
+ *
+ * iOS: `SDK.documentGet(dataContractId:documentType:documentId:)`. Android:
+ * `Sdk.contracts.fetch(contractId)`, then
+ * `Sdk.documents.fetch(contract, documentType, documentId)`.
+ */
+export function fetchDocument(
+  managerId: ManagerId,
+  contractId: string,
+  documentType: string,
+  documentId: string,
+): Promise<string | null> {
+  return call(() => NativeDashSdkContracts.fetchDocument(managerId, contractId, documentType, documentId));
+}
+
+/**
+ * A page of a keep-history document's revisions with its lifecycle, as the
+ * JSON text of `{"entries": [...], "lifecycle": {...}}`. `null` when Android
+ * gets no answer. Each entry's document is in the form
+ * {@link queryDocuments} returns.
+ *
+ * iOS: `SDK.documentGetHistory(dataContractId:documentType:documentId:filter:limit:)`.
+ * Android: `Sdk.documents.history(contractId, documentType, documentId, filter, limit)`.
+ */
+export function fetchDocumentHistory(managerId: ManagerId, args: FetchDocumentHistoryArgs): Promise<string | null> {
+  return call(() => NativeDashSdkContracts.fetchDocumentHistory(managerId, args));
+}
+
+/**
+ * Where a keep-history document stands now. `null` when Android cannot read
+ * it (iOS rejects).
+ *
+ * iOS: `SDK.documentGetLifecycle(dataContractId:documentType:documentId:)`.
+ * Android: `Sdk.documents.lifecycle(contractId, documentType, documentId)`.
+ */
+export function documentLifecycle(
+  managerId: ManagerId,
+  contractId: string,
+  documentType: string,
+  documentId: string,
+): Promise<DocumentLifecycle | null> {
+  return call(
+    () => NativeDashSdkContracts.documentLifecycle(
+      managerId,
+      contractId,
+      documentType,
+      documentId,
+    ) as Promise<DocumentLifecycle | null>,
+  );
+}
+
+/**
+ * Counts documents, as the JSON text of `{"counts": {"<hex group key>": n}}`;
+ * an ungrouped count is under the key `""`.
+ *
+ * iOS: `SDK.documentCount(...)`, its result written back as that JSON.
+ * Android: `Sdk.contracts.fetch(contractId)`, then `Sdk.documents.count(...)`.
+ */
+export function countDocuments(managerId: ManagerId, args: DocumentAggregateArgs): Promise<string> {
+  return call(() => NativeDashSdkContracts.countDocuments(managerId, args));
+}
+
+/**
+ * Sums an integer property, as the JSON text of
+ * `{"grouped": bool, "sums": {"<hex group key>": "<decimal>"}}`.
+ *
+ * iOS: `SDK.documentSum(...)`, its result written back as that JSON.
+ * Android: `Sdk.contracts.fetch(contractId)`, then `Sdk.documents.sum(...)`.
+ */
+export function sumDocuments(managerId: ManagerId, args: DocumentSumArgs): Promise<string> {
+  return call(() => NativeDashSdkContracts.sumDocuments(managerId, args));
+}
+
+/**
+ * Averages an integer property, as the JSON text of `{"grouped": bool,
+ * "averages": {"<hex group key>": {"count", "sum", "average"}}}`.
+ *
+ * iOS: `SDK.documentAverage(...)`, its result written back as that JSON.
+ * Android: `Sdk.contracts.fetch(contractId)`, then `Sdk.documents.average(...)`.
+ */
+export function averageDocuments(managerId: ManagerId, args: DocumentSumArgs): Promise<string> {
+  return call(() => NativeDashSdkContracts.averageDocuments(managerId, args));
+}
+
+// ---------------------------------------------------------------------------
+// Documents: transitions
+// ---------------------------------------------------------------------------
+
+/**
+ * Creates a document owned by one of the wallet's identities and returns
+ * the confirmed document's JSON text (its id is `$id`, base58).
+ *
+ * iOS: `ManagedPlatformWallet.createDocument(ownerIdentityId:contractId:documentType:propertiesJSON:signer:maxContestFund:)`.
+ * Android: `PlatformWalletManager.documentTransactions.create(walletHandle, ownerId, contractId, documentType, propertiesJson, signerHandle, maxContestFund)`.
+ */
+export function createDocument(managerId: ManagerId, walletId: WalletId, args: CreateDocumentArgs): Promise<string> {
+  return call(() => NativeDashSdkContracts.createDocument(managerId, walletId, args));
+}
+
+/**
+ * Replaces a document's properties and returns the confirmed document's
+ * JSON text.
+ *
+ * iOS: `ManagedPlatformWallet.replaceDocument(...)`. Android:
+ * `PlatformWalletManager.documentTransactions.replace(...)`.
+ */
+export function replaceDocument(managerId: ManagerId, walletId: WalletId, args: ReplaceDocumentArgs): Promise<string> {
+  return call(() => NativeDashSdkContracts.replaceDocument(managerId, walletId, args));
+}
+
+/**
+ * Deletes a document and returns its id (hex).
+ *
+ * iOS: `ManagedPlatformWallet.deleteDocument(ownerIdentityId:contractId:documentType:documentId:signer:)`.
+ * Android: `PlatformWalletManager.documentTransactions.delete(...)`.
+ */
+export function deleteDocument(managerId: ManagerId, walletId: WalletId, args: DeleteDocumentArgs): Promise<Hex> {
+  return call(() => NativeDashSdkContracts.deleteDocument(managerId, walletId, args));
+}
+
+/**
+ * Deletes a document of an `indexOnly` type by its values, and returns its
+ * id (hex). Any other type is refused.
+ *
+ * iOS: `ManagedPlatformWallet.deleteDocument(ownerIdentityId:contractId:documentType:documentId:propertiesJSON:signer:)`.
+ * Android: `PlatformWalletManager.documentTransactions.deleteByValues(...)`.
+ */
+export function deleteDocumentByValues(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: DeleteDocumentByValuesArgs,
+): Promise<Hex> {
+  return call(() => NativeDashSdkContracts.deleteDocumentByValues(managerId, walletId, args));
+}
+
+/**
+ * Erases a deleted keep-history document's retained revisions, when Rust
+ * finds the erase applies, and reports the lifecycle before and after.
+ * Read {@link documentLifecycle} to follow an erase that needs several
+ * submissions.
+ *
+ * iOS: `ManagedPlatformWallet.eraseDocumentAndObserve(...)`. Android:
+ * `PlatformWalletManager.documentTransactions.eraseAndObserve(...)`.
+ */
+export function eraseDocument(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: EraseDocumentArgs,
+): Promise<DocumentEraseOutcome> {
+  return call(() => NativeDashSdkContracts.eraseDocument(managerId, walletId, args)) as Promise<DocumentEraseOutcome>;
+}
+
+/**
+ * Transfers a document to another identity and returns the confirmed
+ * document's JSON text.
+ *
+ * iOS: `ManagedPlatformWallet.transferDocument(...)`. Android:
+ * `PlatformWalletManager.documentTransactions.transfer(...)`.
+ */
+export function transferDocument(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: TransferDocumentArgs,
+): Promise<string> {
+  return call(() => NativeDashSdkContracts.transferDocument(managerId, walletId, args));
+}
+
+/**
+ * Sets a document's sale price and returns the confirmed document's JSON
+ * text.
+ *
+ * iOS: `ManagedPlatformWallet.setDocumentPrice(...)`. Android:
+ * `PlatformWalletManager.documentTransactions.setPrice(...)`.
+ */
+export function setDocumentPrice(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: SetDocumentPriceArgs,
+): Promise<string> {
+  return call(() => NativeDashSdkContracts.setDocumentPrice(managerId, walletId, args));
+}
+
+/**
+ * Buys a document for its price and returns the confirmed document's JSON
+ * text.
+ *
+ * iOS: `ManagedPlatformWallet.purchaseDocument(...)`. Android:
+ * `PlatformWalletManager.documentTransactions.purchase(...)`.
+ */
+export function purchaseDocument(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: PurchaseDocumentArgs,
+): Promise<string> {
+  return call(() => NativeDashSdkContracts.purchaseDocument(managerId, walletId, args));
+}
+
+// ---------------------------------------------------------------------------
+// Contract moderation: reads
+// ---------------------------------------------------------------------------
+
+/**
+ * One identity's moderation status on a contract (base58 ids). `lists` left
+ * out reads every list the contract keeps; `[]` is sent as an empty
+ * selection. `null` when the SDK gets no data.
+ *
+ * iOS: `SDK.contractModerationStatus(contractId:identityId:lists:)`. Android:
+ * `Sdk.contractModeration.status(contractId, identityId, lists)`.
+ */
+export function contractModerationStatus(
+  managerId: ManagerId,
+  contractId: string,
+  identityId: string,
+  lists?: ContractModerationList[],
+): Promise<ContractModerationStatus | null> {
+  return call(
+    () => NativeDashSdkContracts.contractModerationStatus(
+      managerId,
+      contractId,
+      identityId,
+      lists ?? null,
+    ) as Promise<ContractModerationStatus | null>,
+  );
+}
+
+/**
+ * One page of a contract's banlist, suspensions or warnings, in identity id
+ * order.
+ *
+ * iOS: `SDK.contractModerationEntries(contractId:list:startAfter:limit:)`.
+ * Android: `Sdk.contractModeration.entries(contractId, list, startAfter, limit)`.
+ */
+export function contractModerationEntries(
+  managerId: ManagerId,
+  contractId: string,
+  list: ContractModerationList,
+  options?: ContractModerationPageOptions,
+): Promise<ContractModerationEntriesPage | null> {
+  return call(() => NativeDashSdkContracts.contractModerationEntries(managerId, contractId, list, options ?? null));
+}
+
+/**
+ * One page of a document type's removal records, in document id order.
+ *
+ * iOS: `SDK.contractDocumentRemovals(contractId:documentTypeName:startAfter:limit:)`.
+ * Android: `Sdk.contractModeration.documentRemovals(contractId, documentTypeName, startAfter, limit)`.
+ */
+export function contractDocumentRemovals(
+  managerId: ManagerId,
+  contractId: string,
+  documentTypeName: string,
+  options?: ContractModerationPageOptions,
+): Promise<ContractDocumentRemovalsPage | null> {
+  return call(
+    () => NativeDashSdkContracts.contractDocumentRemovals(
+      managerId,
+      contractId,
+      documentTypeName,
+      options ?? null,
+    ) as Promise<ContractDocumentRemovalsPage | null>,
+  );
+}
+
+/**
+ * The removal records of the given documents (base58 ids).
+ *
+ * iOS: `SDK.contractDocumentRemovals(contractId:documentTypeName:documentIds:)`.
+ * Android: `Sdk.contractModeration.documentRemovals(contractId, documentTypeName, documentIds)`.
+ */
+export function contractDocumentRemovalsByIds(
+  managerId: ManagerId,
+  contractId: string,
+  documentTypeName: string,
+  documentIds: string[],
+): Promise<ContractDocumentRemovalsPage | null> {
+  return call(
+    () => NativeDashSdkContracts.contractDocumentRemovalsByIds(
+      managerId,
+      contractId,
+      documentTypeName,
+      documentIds,
+    ) as Promise<ContractDocumentRemovalsPage | null>,
+  );
+}
+
+/**
+ * One page of a contract's team actions with the given status.
+ *
+ * iOS: `SDK.contractTeamActions(contractId:status:startAtActionId:startAtActionIdIncluded:limit:)`.
+ * Android: `Sdk.contractModeration.teamActions(contractId, status, startAtActionId, startAtActionIdIncluded, limit)`.
+ */
+export function contractTeamActions(
+  managerId: ManagerId,
+  contractId: string,
+  status: ContractTeamActionStatus,
+  options?: ContractTeamActionsOptions,
+): Promise<ContractTeamActionsPage | null> {
+  return call(
+    () => NativeDashSdkContracts.contractTeamActions(
+      managerId,
+      contractId,
+      status,
+      options ?? null,
+    ) as Promise<ContractTeamActionsPage | null>,
+  );
+}
+
+/**
+ * The identities that signed a team action (base58 ids).
+ *
+ * iOS: `SDK.contractTeamActionSigners(contractId:status:actionId:)`. Android:
+ * `Sdk.contractModeration.teamActionSigners(contractId, status, actionId)`.
+ */
+export function contractTeamActionSigners(
+  managerId: ManagerId,
+  contractId: string,
+  status: ContractTeamActionStatus,
+  actionId: string,
+): Promise<ContractTeamActionSigners | null> {
+  return call(() => NativeDashSdkContracts.contractTeamActionSigners(managerId, contractId, status, actionId));
+}
+
+/**
+ * How many moderation actions each identity took on a contract.
+ *
+ * iOS: `SDK.contractModerationActionCounts(contractId:)`. Android:
+ * `Sdk.contractModeration.actionCounts(contractId)`.
+ */
+export function contractModerationActionCounts(
+  managerId: ManagerId,
+  contractId: string,
+): Promise<ContractModerationActionCounts | null> {
+  return call(() => NativeDashSdkContracts.contractModerationActionCounts(managerId, contractId));
+}
+
+/**
+ * A contract's owner and moderators fee pots.
+ *
+ * iOS: `SDK.contractFeePots(contractId:)`. Android:
+ * `Sdk.contractModeration.feePots(contractId)`.
+ */
+export function contractFeePots(managerId: ManagerId, contractId: string): Promise<ContractFeePots | null> {
+  return call(() => NativeDashSdkContracts.contractFeePots(managerId, contractId));
+}
+
+// ---------------------------------------------------------------------------
+// Contract moderation: the wallet's actions
+// ---------------------------------------------------------------------------
+
+/**
+ * Which of the wallet's identities may claim each of a contract's fee pots.
+ *
+ * iOS: `ManagedPlatformWallet.contractFeeClaimEligibility(contractId:)`.
+ * Android: `ManagedPlatformWallet.contractFeeClaimEligibility(contractId)`.
+ */
+export function contractFeeClaimEligibility(
+  managerId: ManagerId,
+  walletId: WalletId,
+  contractId: Hex,
+): Promise<ContractFeeClaimEligibility> {
+  return call(() => NativeDashSdkContracts.contractFeeClaimEligibility(managerId, walletId, contractId));
+}
+
+/**
+ * Claims a contract fee pot for one of the wallet's identities.
+ *
+ * iOS: `ManagedPlatformWallet.claimContractFees(claimantIdentityId:contractId:pot:signer:)`.
+ * Android: `ManagedPlatformWallet.claimContractFees(claimantIdentityId, contractId, pot, signerHandle)`.
+ */
+export function claimContractFees(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ClaimContractFeesArgs,
+): Promise<ClaimedContractFees> {
+  return call(
+    () => NativeDashSdkContracts.claimContractFees(
+      managerId,
+      walletId,
+      args,
+    ) as Promise<ClaimedContractFees>,
+  );
+}
+
+/**
+ * What the wallet's identities may moderate on a contract.
+ *
+ * iOS: `ManagedPlatformWallet.contractModerationOffer(contractId:)`.
+ * Android: `ManagedPlatformWallet.contractModerationOffer(contractId)`.
+ */
+export function contractModerationOffer(
+  managerId: ManagerId,
+  walletId: WalletId,
+  contractId: Hex,
+): Promise<ContractModerationOffer> {
+  return call(() => NativeDashSdkContracts.contractModerationOffer(managerId, walletId, contractId));
+}
+
+/**
+ * Bans, suspends or warns a user of a contract, as one of the wallet's
+ * moderator identities.
+ *
+ * iOS: `ManagedPlatformWallet.moderateContractUser(...)`.
+ * Android: `ManagedPlatformWallet.moderateContractUser(...)`.
+ */
+export function moderateContractUser(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ModerateContractUserArgs,
+): Promise<ModeratedContractUser> {
+  return call(
+    () => NativeDashSdkContracts.moderateContractUser(
+      managerId,
+      walletId,
+      args,
+    ) as Promise<ModeratedContractUser>,
+  );
+}
+
+/**
+ * Deletes a document as a moderator. The result carries the removed
+ * document's bytes, which {@link restoreContractDocument} takes.
+ *
+ * iOS: `ManagedPlatformWallet.deleteContractDocument(...)`.
+ * Android: `ManagedPlatformWallet.deleteContractDocument(...)`.
+ */
+export function deleteContractDocument(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ModerateContractDocumentArgs,
+): Promise<ContractDocumentDeletion> {
+  return call(
+    () => NativeDashSdkContracts.deleteContractDocument(
+      managerId,
+      walletId,
+      args,
+    ) as Promise<ContractDocumentDeletion>,
+  );
+}
+
+/**
+ * Restores a document a moderator removed.
+ *
+ * iOS: `ManagedPlatformWallet.restoreContractDocument(...)`.
+ * Android: `ManagedPlatformWallet.restoreContractDocument(...)`.
+ */
+export function restoreContractDocument(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: RestoreContractDocumentArgs,
+): Promise<ContractDocumentRestore> {
+  return call(
+    () => NativeDashSdkContracts.restoreContractDocument(
+      managerId,
+      walletId,
+      args,
+    ) as Promise<ContractDocumentRestore>,
+  );
+}
+
+/**
+ * Changes a document's fields as a moderator.
+ *
+ * iOS: `ManagedPlatformWallet.changeContractDocumentFields(...)`.
+ * Android: `ManagedPlatformWallet.changeContractDocumentFields(...)`.
+ */
+export function changeContractDocumentFields(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ChangeContractDocumentFieldsArgs,
+): Promise<ContractDocumentFieldsChange> {
+  return call(() => NativeDashSdkContracts.changeContractDocumentFields(managerId, walletId, args));
+}
+
+/**
+ * Proposes the settled deletion of a document, a team action other
+ * moderators approve.
+ *
+ * iOS: `ManagedPlatformWallet.proposeSettledContractDocumentDeletion(...)`.
+ * Android: `ManagedPlatformWallet.proposeSettledContractDocumentDeletion(...)`.
+ */
+export function proposeSettledContractDocumentDeletion(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ModerateContractDocumentArgs,
+): Promise<ContractTeamActionSignature> {
+  return call(
+    () => NativeDashSdkContracts.proposeSettledContractDocumentDeletion(
+      managerId,
+      walletId,
+      args,
+    ) as Promise<ContractTeamActionSignature>,
+  );
+}
+
+/**
+ * Approves a team action as one of the wallet's moderator identities.
+ *
+ * iOS: `ManagedPlatformWallet.approveContractTeamAction(...)`.
+ * Android: `ManagedPlatformWallet.approveContractTeamAction(...)`.
+ */
+export function approveContractTeamAction(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ApproveContractTeamActionArgs,
+): Promise<ContractTeamActionSignature> {
+  return call(
+    () => NativeDashSdkContracts.approveContractTeamAction(
+      managerId,
+      walletId,
+      args,
+    ) as Promise<ContractTeamActionSignature>,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Private document entries
+// ---------------------------------------------------------------------------
+
+/**
+ * Reads the private document entries of one document type that the
+ * wallet's identities sent or can decrypt, from the beginning, up to
+ * `maxPages` pages.
+ *
+ * iOS: `ManagedPlatformWallet.readPrivateDocumentEntries(contractId:documentTypeName:maxPages:)`.
+ * Android: `ManagedPlatformWallet.privateDocuments.readPrivateDocumentEntries(contractId, documentTypeName, mnemonicResolverHandle, maxPages = maxPages)`.
+ */
+export function readPrivateDocumentEntries(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ReadPrivateDocumentEntriesArgs,
+): Promise<PrivateDocumentEntriesRead> {
+  return call(
+    () => NativeDashSdkContracts.readPrivateDocumentEntries(
+      managerId,
+      walletId,
+      args,
+    ) as Promise<PrivateDocumentEntriesRead>,
+  );
+}
+
+/**
+ * The keys of an identity a private document entry can be sent to.
+ *
+ * iOS: `PlatformWalletManager.privateDocumentRecipientKeys(identityId:)`.
+ * Android: `PlatformWalletManager.privateDocumentRecipientKeys(identityId)`.
+ */
+export function privateDocumentRecipientKeys(
+  managerId: ManagerId,
+  identityId: IdentityId,
+): Promise<PrivateDocumentRecipientKey[]> {
+  return call(() => NativeDashSdkContracts.privateDocumentRecipientKeys(managerId, identityId));
+}
+
+/**
+ * The fee, in credits, of creating private document entries, paid from the
+ * shielded pool. `entryCount` left out is the SDK's default (1).
+ *
+ * iOS: `PlatformWalletManager.privateDocumentCreateFee(contractId:documentTypeName:entryCount:)`.
+ * Android: `PlatformWalletManager.privateDocumentCreateFee(contractId, documentTypeName, entryCount)`.
+ */
+export function privateDocumentCreateFee(
+  managerId: ManagerId,
+  contractId: Hex,
+  documentTypeName: string,
+  entryCount?: number,
+): Promise<Credits> {
+  return call(
+    () => NativeDashSdkContracts.privateDocumentCreateFee(
+      managerId,
+      contractId,
+      documentTypeName,
+      entryCount ?? null,
+    ),
+  );
+}
+
+/**
+ * Creates a private document entry, paid from the wallet's shielded pool.
+ *
+ * iOS: `PlatformWalletManager.createPrivateDocumentEntry(walletId:resolver:account:contractId:documentTypeName:senderIdentityId:recipientIdentityId:recipientKeyId:auth:propertiesJSON:)`.
+ * Android: `PlatformWalletManager.createPrivateDocumentEntry(walletId, account, contractId, documentTypeName, senderIdentityId, recipientIdentityId, recipientKeyId, auth, propertiesJson)`.
+ */
+export function createPrivateDocumentEntry(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: CreatePrivateDocumentEntryArgs,
+): Promise<PrivateDocumentEntryCreated> {
+  return call(() => NativeDashSdkContracts.createPrivateDocumentEntry(managerId, walletId, args));
+}
+
+// ---------------------------------------------------------------------------
+// GroveDB
+// ---------------------------------------------------------------------------
+
+/**
+ * The raw GroveDB elements under `keys` in `path`, as the JSON text of
+ * `[{"key", "element", "type"}]`. Each path segment and key is hex bytes or
+ * plain text. `null` when Android gets no answer.
+ *
+ * iOS: `SDK.systemPathElements(path:keys:)`, its rows written back as that
+ * JSON. Android: `Sdk.system.groveDbPathElements(pathJson, keysJson)`.
+ */
+export function groveDbPathElements(managerId: ManagerId, path: string[], keys: string[]): Promise<string | null> {
+  return call(() => NativeDashSdkContracts.groveDbPathElements(managerId, path, keys));
+}

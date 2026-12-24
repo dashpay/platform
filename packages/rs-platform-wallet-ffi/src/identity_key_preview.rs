@@ -68,32 +68,25 @@ use dashcore::PrivateKey as DashPrivateKey;
 use key_wallet::bip32::ExtendedPrivKey;
 use key_wallet::Wallet;
 use platform_wallet::wallet::identity::network::derive_ecdsa_identity_auth_keypair_from_master;
-use platform_wallet::{derive_identity_auth_keypair, IDENTITY_GAP_LIMIT, MASTER_KEY_INDEX};
+use platform_wallet::{
+    derive_identity_auth_keypair, CLASSICAL_NEW_IDENTITY_KEY_COUNT, IDENTITY_GAP_LIMIT,
+    MASTER_KEY_INDEX,
+};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::*;
 use crate::handle::*;
 
-/// Canonical default number of keys a freshly-created identity is
-/// provisioned with — the set
-/// [`platform_wallet_preview_identity_registration_key_set`] derives
-/// when the caller passes `count < 0`.
-///
-/// Mirrors the iOS reference (`CreateIdentityView.defaultKeyCount` /
-/// the per-slot table in `identity_derive_and_persist.rs`):
-///   - keyId 0 → AUTHENTICATION / MASTER   (signs IdentityCreate / IdentityUpdate)
-///   - keyId 1 → AUTHENTICATION / CRITICAL (signs token state transitions)
-///   - keyId 2 → AUTHENTICATION / HIGH     (general document operations)
-///   - keyId 3 → TRANSFER / CRITICAL       (signs IdentityCreditTransfer / …Withdrawal)
-///
-/// Without the CRITICAL auth key (keyId 1) the identity cannot mint /
-/// burn / freeze tokens; without the TRANSFER key (keyId 3) credit
-/// transfers and withdrawals are rejected on-chain with "no transfer
-/// public key". This preview row carries only the derived keypair — the
-/// DPP role→keyId mapping lives with each host's registration policy (the
-/// Kotlin `RegistrationKeys` table / the Swift create-identity flow), which
-/// stamps the role onto the registration wire rows.
+/// Number of keys [`platform_wallet_preview_identity_registration_key_set`]
+/// derives when the caller passes `count < 0`: the size of the wallet's
+/// classical new-identity key set
+/// ([`CLASSICAL_NEW_IDENTITY_KEY_COUNT`]), whose roles
+/// [`platform_wallet::classical_new_identity_keys`] owns. This preview row
+/// carries only the derived keypair, without a role. A literal, so the
+/// generated C header carries the number; the assertion below keeps it the
+/// wallet's.
 pub const IDENTITY_REGISTRATION_KEY_SET_COUNT: u32 = 4;
+const _: () = assert!(IDENTITY_REGISTRATION_KEY_SET_COUNT == CLASSICAL_NEW_IDENTITY_KEY_COUNT);
 use crate::identity_keys_from_mnemonic::{resolve_master_from_resolver, zeroize_and_free_row};
 use crate::types::Network;
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
@@ -275,9 +268,11 @@ pub unsafe extern "C" fn platform_wallet_preview_identity_registration_keys(
 /// the registration wire rows (the Kotlin `RegistrationKeys` table / the Swift
 /// create-identity flow).
 ///
-/// `count_or_neg1 < 0` derives the canonical default set
-/// ([`IDENTITY_REGISTRATION_KEY_SET_COUNT`] = 4: MASTER auth, CRITICAL
-/// auth, HIGH auth, TRANSFER/CRITICAL). Release the result with
+/// `count_or_neg1 < 0` derives as many keys as the wallet's classical
+/// new-identity key set holds ([`IDENTITY_REGISTRATION_KEY_SET_COUNT`]).
+/// The keys a new identity registers at the network's protocol version, with
+/// their roles, come from [`crate::platform_wallet_new_identity_keys`].
+/// Release the result with
 /// [`platform_wallet_preview_identity_registration_keys_free`] — same
 /// row layout, same free function.
 ///

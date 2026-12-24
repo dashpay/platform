@@ -88,26 +88,6 @@ struct PlatformWalletNativeShieldedLocalBalanceCalls: Sendable {
 }
 
 extension PlatformWalletManager {
-    /// Clear can purge notes before a later storage error is returned, so
-    /// both its success and its failure invalidate queued delivery. The bump
-    /// follows the native call in the same synchronous MainActor turn, so no
-    /// snapshot delivery can be checked in between. A Clear Rust refused
-    /// because a shielded operation is in flight changed nothing, so it
-    /// leaves queued delivery valid.
-    func withShieldedLocalBalanceMutation<T>(_ body: () throws -> T) rethrows -> T {
-        do {
-            let result = try body()
-            shieldedLocalBalanceGeneration.bump()
-            return result
-        } catch {
-            if case PlatformWalletError.shieldedOperationInProgress(_) = error {
-                throw error
-            }
-            shieldedLocalBalanceGeneration.bump()
-            throw error
-        }
-    }
-
     /// Native bind does not report whether it preserved or changed the
     /// registration. Mark queued delivery obsolete after either successful
     /// outcome; discard on failure because it cannot certify the old ledger.
@@ -130,17 +110,17 @@ extension PlatformWalletManager {
     /// does not hold the store lock across its network I/O, so reads normally
     /// succeed while it runs; they can still return
     /// `PlatformWalletError.walletOperation` (busy) if they contend with a
-    /// scan's tree appends or final commit, a restore, or Clear. On busy,
+    /// scan's tree appends or final commit, or a restore. On busy,
     /// retain the last usable balance and request a fresh read later.
     ///
     /// Each invocation performs one native read. A successful bind overlapping
     /// delivery throws `ShieldedLocalBalanceReadError.bindingChanged`; the host
-    /// decides whether and when to request a fresh read. Clear, stop, failed bind,
+    /// decides whether and when to request a fresh read. A stop, a failed bind
     /// and task cancellation discard obsolete delivery with `CancellationError`.
-    /// For Clear, stop, or failed bind, this cancels the obsolete read even if
+    /// For a stop or a failed bind, this cancels the obsolete read even if
     /// `Task.isCancelled` is false. The owner of that lifecycle operation must
-    /// apply its outcome to the display (for example, clear only after a
-    /// successful Clear) and request a new snapshot after rebind/restart.
+    /// apply its outcome to the display and request a new snapshot after
+    /// rebind/restart.
     /// Cancellation is not a signal to rebind or restart sync automatically.
     ///
     /// Native failures throw; unbound wallets and ledgers lacking complete
@@ -177,7 +157,7 @@ extension PlatformWalletManager {
         try Task.checkCancellation()
         guard isAdmittedNativeHandleValid(h), generation == shieldedSyncGeneration.current(),
               localGeneration == shieldedLocalBalanceGeneration.current() else {
-            // Clear, stop, or a failed bind makes this request obsolete.
+            // A stop or a failed bind makes this request obsolete.
             throw CancellationError()
         }
         guard bindGeneration == shieldedLocalBalanceBindGeneration.current() else {

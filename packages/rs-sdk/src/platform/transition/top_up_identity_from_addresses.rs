@@ -2,11 +2,12 @@ use dapi_grpc::platform::v0::ResponseMetadata;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::address_inputs::fetch_inputs_with_nonce;
+use super::broadcast::{wait_after_broadcast, TypedWaitResult};
+use super::broadcast_request::TransitionSubmission;
 use super::put_settings::PutSettings;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
 use crate::platform::transition::address_inputs::{collect_address_infos_from_proof, nonce_inc};
-use crate::platform::transition::broadcast::{wait_after_broadcast, BroadcastStateTransition};
 use crate::{Error, Sdk};
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
@@ -74,9 +75,9 @@ impl<S: Signer<PlatformAddress>> TopUpIdentityFromAddresses<S> for Identity {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<(AddressInfos, Credits, u64), Error> {
-        self.top_up_from_addresses_with_metadata(sdk, inputs, signer, settings)
+        self.top_up_from_addresses_with_wait_result(sdk, inputs, signer, settings)
             .await
-            .map(|(infos, balance, metadata)| (infos, balance, metadata.height))
+            .map(|waited| (waited.value.0, waited.value.1, waited.metadata.height))
     }
 
     async fn top_up_from_addresses_with_nonce(
@@ -86,9 +87,9 @@ impl<S: Signer<PlatformAddress>> TopUpIdentityFromAddresses<S> for Identity {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<(AddressInfos, Credits, u64), Error> {
-        self.top_up_from_addresses_with_nonce_with_metadata(sdk, inputs, signer, settings)
+        self.top_up_from_addresses_with_nonce_with_wait_result(sdk, inputs, signer, settings)
             .await
-            .map(|(infos, balance, metadata)| (infos, balance, metadata.height))
+            .map(|waited| (waited.value.0, waited.value.1, waited.metadata.height))
     }
 }
 
@@ -101,14 +102,9 @@ impl<S: Signer<PlatformAddress>> TopUpIdentityFromAddressesWithMetadata<S> for I
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<(AddressInfos, Credits, ResponseMetadata), Error> {
-        let inputs_with_nonce = nonce_inc(fetch_inputs_with_nonce(sdk, &inputs).await?);
-        self.top_up_from_addresses_with_nonce_with_metadata(
-            sdk,
-            inputs_with_nonce,
-            signer,
-            settings,
-        )
-        .await
+        self.top_up_from_addresses_with_wait_result(sdk, inputs, signer, settings)
+            .await
+            .map(|waited| (waited.value.0, waited.value.1, waited.metadata))
     }
 
     async fn top_up_from_addresses_with_nonce_with_metadata(
@@ -118,6 +114,67 @@ impl<S: Signer<PlatformAddress>> TopUpIdentityFromAddressesWithMetadata<S> for I
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<(AddressInfos, Credits, ResponseMetadata), Error> {
+        self.top_up_from_addresses_with_nonce_with_wait_result(sdk, inputs, signer, settings)
+            .await
+            .map(|waited| (waited.value.0, waited.value.1, waited.metadata))
+    }
+}
+
+/// The [`TopUpIdentityFromAddresses`] writes that return the proved address infos and the
+/// identity's balance with what their wait established. Each shares its twin with the
+/// `_with_metadata` form: the height those forms return is `metadata.height`.
+#[async_trait::async_trait]
+pub trait TopUpIdentityFromAddressesWithWaitResult<S: Signer<PlatformAddress>>:
+    TopUpIdentityFromAddresses<S>
+{
+    /// [`TopUpIdentityFromAddresses::top_up_from_addresses`] that returns the address infos and
+    /// the identity's new balance with the guarantee, the metadata, the receipt and the state
+    /// before the transition's block.
+    async fn top_up_from_addresses_with_wait_result(
+        &self,
+        sdk: &Sdk,
+        inputs: BTreeMap<PlatformAddress, Credits>,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<(AddressInfos, Credits)>, Error>;
+
+    /// [`TopUpIdentityFromAddresses::top_up_from_addresses_with_nonce`] that returns the
+    /// address infos and the identity's new balance with what the wait established.
+    async fn top_up_from_addresses_with_nonce_with_wait_result(
+        &self,
+        sdk: &Sdk,
+        inputs: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<(AddressInfos, Credits)>, Error>;
+}
+
+#[async_trait::async_trait]
+impl<S: Signer<PlatformAddress>> TopUpIdentityFromAddressesWithWaitResult<S> for Identity {
+    async fn top_up_from_addresses_with_wait_result(
+        &self,
+        sdk: &Sdk,
+        inputs: BTreeMap<PlatformAddress, Credits>,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<(AddressInfos, Credits)>, Error> {
+        let inputs_with_nonce = nonce_inc(fetch_inputs_with_nonce(sdk, &inputs).await?);
+        self.top_up_from_addresses_with_nonce_with_wait_result(
+            sdk,
+            inputs_with_nonce,
+            signer,
+            settings,
+        )
+        .await
+    }
+
+    async fn top_up_from_addresses_with_nonce_with_wait_result(
+        &self,
+        sdk: &Sdk,
+        inputs: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<(AddressInfos, Credits)>, Error> {
         let user_fee_increase = settings
             .as_ref()
             .and_then(|settings| settings.user_fee_increase)
@@ -139,13 +196,16 @@ impl<S: Signer<PlatformAddress>> TopUpIdentityFromAddressesWithMetadata<S> for I
 
         // Only the wait future runs after accepted/possibly accepted submission.
         // Keep preparation and definite broadcast refusals outside the wrapper.
-        wait_after_broadcast(state_transition.broadcast(sdk, settings).await, async {
+        let (submission, broadcast) =
+            TransitionSubmission::submit(&state_transition, sdk, settings).await?;
+        wait_after_broadcast(broadcast, async {
             // `metadata.height` pins these proved balance absolutes.
-            let (st_result, metadata) = state_transition
-                .wait_for_affected_state_with_metadata::<StateTransitionProofResult>(sdk, settings)
-                .await?;
-            top_up_result(self.id(), st_result, &expected_addresses)
-                .map(|(infos, balance)| (infos, balance, metadata))
+            submission
+                .wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
+                    sdk, settings,
+                )
+                .await?
+                .try_map(|st_result| top_up_result(self.id(), st_result, &expected_addresses))
         })
         .await
     }

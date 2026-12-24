@@ -9,6 +9,7 @@ use dapi_grpc::platform::v0::{GetIdentityKeysRequest, GetIdentityKeysResponse};
 use dpp::version::PlatformVersion;
 
 mod v0;
+mod v1;
 
 impl<C> Platform<C> {
     /// Querying of an identity's keys
@@ -32,6 +33,7 @@ impl<C> Platform<C> {
 
         let feature_version = match &version {
             RequestVersion::V0(_) => 0,
+            RequestVersion::V1(_) => 1,
         };
         if !feature_version_bounds.check_version(feature_version) {
             return Ok(QueryValidationResult::new_with_error(
@@ -50,6 +52,13 @@ impl<C> Platform<C> {
 
                 Ok(result.map(|response_v0| GetIdentityKeysResponse {
                     version: Some(ResponseVersion::V0(response_v0)),
+                }))
+            }
+            RequestVersion::V1(request_v1) => {
+                let result = self.query_keys_v1(request_v1, platform_state, platform_version)?;
+
+                Ok(result.map(|response_v1| GetIdentityKeysResponse {
+                    version: Some(ResponseVersion::V1(response_v1)),
                 }))
             }
         }

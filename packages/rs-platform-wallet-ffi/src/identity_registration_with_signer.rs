@@ -62,7 +62,7 @@ use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
-use platform_wallet::derive_identity_auth_keypair;
+use platform_wallet::{derive_identity_auth_keypair, IdentityFundingInputs};
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
 use std::collections::BTreeMap;
 use std::convert::TryFrom;
@@ -76,7 +76,8 @@ use crate::handle::*;
 use crate::identity_key_preview::IdentityKeyPreviewFFI;
 use crate::identity_keys_from_mnemonic::zeroize_and_free_row;
 use crate::identity_registration::{IdentityFundingInputFFI, IdentityFundingOutputFFI};
-use crate::runtime::block_on_worker;
+use crate::platform_address_types::PlatformAddressDestinationCreditFFI;
+use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 
 /// One identity authentication public key the caller has already
@@ -437,6 +438,15 @@ pub(crate) unsafe fn decode_identity_pubkeys(
 /// `out_identity_handle` are populated. The returned handle points at
 /// a freshly-inserted `ManagedIdentity` in `MANAGED_IDENTITY_STORAGE`
 /// wrapping the new identity together with `identity_index`.
+///
+/// ## Protocol version 16
+///
+/// The change `output` names a P2PKH or P2SH address only (a 20-byte
+/// hash), and from protocol version 16 neither may be credited, so a
+/// registration with a change output then fails. Pass a change output
+/// through [`platform_wallet_register_identity_with_signer_typed`], which
+/// takes an address of any type; a registration without one works on both
+/// entry points.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_register_identity_with_signer(
@@ -471,24 +481,7 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_signer(
         );
     }
 
-    let entries = slice::from_raw_parts(inputs, inputs_count);
-    let mut input_map: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
-    for entry in entries {
-        let address = match entry.address_type {
-            0 => PlatformAddress::P2pkh(entry.hash),
-            1 => PlatformAddress::P2sh(entry.hash),
-            _ => {
-                return PlatformWalletFFIResult::err(
-                    PlatformWalletFFIResultCode::ErrorInvalidParameter,
-                    "invalid address_type (expected 0 or 1)",
-                );
-            }
-        };
-        input_map
-            .entry(address)
-            .and_modify(|existing| *existing = existing.saturating_add(entry.credits))
-            .or_insert(entry.credits);
-    }
+    let input_map = unwrap_result_or_return!(decode_funding_inputs(inputs, inputs_count));
 
     let output_map = if output.is_null() {
         None
@@ -510,6 +503,221 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_signer(
             None
         }
     };
+
+    register_from_addresses(
+        wallet_handle,
+        identity_index,
+        identity_pubkeys,
+        identity_pubkeys_count,
+        signer_identity_handle,
+        signer_address_handle,
+        IdentityFundingInputs::Explicit(input_map),
+        output_map,
+        out_identity_id,
+        out_identity_handle,
+    )
+}
+
+/// Register a new identity funded by Platform-address balances, with a
+/// change output of any address type.
+///
+/// Identical to [`platform_wallet_register_identity_with_signer`] except
+/// for `output`: a null pointer means no change output, and otherwise the
+/// output names its address as a
+/// [`PlatformAddressDestinationFFI`](crate::platform_address_types::PlatformAddressDestinationFFI)
+/// (the address's storage bytes, 21 or 33 bytes), so a P2PQKH or P2PQSH address
+/// can receive the change. Rust decodes it and refuses a malformed one
+/// with `ErrorInvalidParameter` before anything is signed. Whether an
+/// address of the decoded type may be credited is the protocol's decision:
+/// from protocol version 16 a P2PKH or P2SH change output is refused with
+/// consensus error 10830.
+///
+/// The `inputs` are spent as on
+/// [`platform_wallet_register_identity_with_signer`]: P2PKH addresses
+/// signed through `signer_address_handle`.
+///
+/// # Safety
+/// As [`platform_wallet_register_identity_with_signer`], and `output`, when
+/// non-null, must point to one valid [`PlatformAddressDestinationCreditFFI`]
+/// whose destination bytes are readable for their length for the duration
+/// of the call.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_register_identity_with_signer_typed(
+    wallet_handle: Handle,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    signer_identity_handle: *mut SignerHandle,
+    signer_address_handle: *mut SignerHandle,
+    inputs: *const IdentityFundingInputFFI,
+    inputs_count: usize,
+    output: *const PlatformAddressDestinationCreditFFI,
+    out_identity_id: *mut [u8; 32],
+    out_identity_handle: *mut Handle,
+) -> PlatformWalletFFIResult {
+    check_ptr!(inputs);
+    check_ptr!(identity_pubkeys);
+    check_ptr!(signer_identity_handle);
+    check_ptr!(signer_address_handle);
+    check_ptr!(out_identity_id);
+    check_ptr!(out_identity_handle);
+    if inputs_count == 0 {
+        return PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            "`inputs_count` is zero",
+        );
+    }
+    if identity_pubkeys_count == 0 {
+        return PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            "`identity_pubkeys_count` must be >= 1",
+        );
+    }
+
+    let input_map = unwrap_result_or_return!(decode_funding_inputs(inputs, inputs_count));
+
+    let output_map = if output.is_null() {
+        None
+    } else {
+        let output_ref = &*output;
+        let address = unwrap_result_or_return!(output_ref
+            .destination
+            .to_platform_address()
+            .map_err(|e| format!("output: {e}")));
+        Some((address, output_ref.credits))
+    };
+
+    register_from_addresses(
+        wallet_handle,
+        identity_index,
+        identity_pubkeys,
+        identity_pubkeys_count,
+        signer_identity_handle,
+        signer_address_handle,
+        IdentityFundingInputs::Explicit(input_map),
+        output_map,
+        out_identity_id,
+        out_identity_handle,
+    )
+}
+
+/// Register a new identity funded by Platform-address balances the wallet
+/// picks: the inputs are chosen among the platform addresses of
+/// `account_index` so that the new identity is created holding
+/// `amount_credits`, and the first input (the lowest address, which pays the
+/// fee under the `[DeductFromInput(0)]` strategy the registration uses) keeps
+/// at least the fee the wallet estimates for the identity's keys at the
+/// network's protocol version. The balances are read from Platform. No change
+/// output.
+///
+/// As [`platform_wallet_register_identity_with_signer`] in every other way:
+/// the keys, both signers, the outputs and the errors. Before anything is
+/// signed, a selection that cannot be made is refused, marked as not sent:
+/// `ErrorNoSelectableInputs` when no address of the account can be an input,
+/// and the wallet's other selection errors (no covering selection whose first
+/// input keeps the fee, more inputs than a transition takes) with their codes.
+///
+/// # Safety
+/// As [`platform_wallet_register_identity_with_signer`], without `inputs`
+/// and `output`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_register_identity_with_signer_auto(
+    wallet_handle: Handle,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    signer_identity_handle: *mut SignerHandle,
+    signer_address_handle: *mut SignerHandle,
+    account_index: u32,
+    amount_credits: u64,
+    out_identity_id: *mut [u8; 32],
+    out_identity_handle: *mut Handle,
+) -> PlatformWalletFFIResult {
+    check_ptr!(identity_pubkeys);
+    check_ptr!(signer_identity_handle);
+    check_ptr!(signer_address_handle);
+    check_ptr!(out_identity_id);
+    check_ptr!(out_identity_handle);
+    if identity_pubkeys_count == 0 {
+        return PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            "`identity_pubkeys_count` must be >= 1",
+        );
+    }
+    register_from_addresses(
+        wallet_handle,
+        identity_index,
+        identity_pubkeys,
+        identity_pubkeys_count,
+        signer_identity_handle,
+        signer_address_handle,
+        IdentityFundingInputs::Auto {
+            account_index,
+            amount: amount_credits,
+        },
+        None,
+        out_identity_id,
+        out_identity_handle,
+    )
+}
+
+/// Marshal the funding inputs of an address-funded registration; rows
+/// naming the same address are summed.
+///
+/// # Safety
+/// `inputs` must point to `inputs_count` valid [`IdentityFundingInputFFI`]
+/// values.
+unsafe fn decode_funding_inputs(
+    inputs: *const IdentityFundingInputFFI,
+    inputs_count: usize,
+) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletFFIResult> {
+    let entries = slice::from_raw_parts(inputs, inputs_count);
+    let mut input_map: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
+    for entry in entries {
+        let address = match entry.address_type {
+            0 => PlatformAddress::P2pkh(entry.hash),
+            1 => PlatformAddress::P2sh(entry.hash),
+            _ => {
+                return Err(PlatformWalletFFIResult::err(
+                    PlatformWalletFFIResultCode::ErrorInvalidParameter,
+                    "invalid address_type (expected 0 or 1)",
+                ));
+            }
+        };
+        input_map
+            .entry(address)
+            .and_modify(|existing| *existing = existing.saturating_add(entry.credits))
+            .or_insert(entry.credits);
+    }
+    Ok(input_map)
+}
+
+/// Body of the registration exports, from the decoded inputs and output
+/// on.
+///
+/// # Safety
+/// As [`platform_wallet_register_identity_with_signer`].
+#[allow(clippy::too_many_arguments)]
+unsafe fn register_from_addresses(
+    wallet_handle: Handle,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    signer_identity_handle: *mut SignerHandle,
+    signer_address_handle: *mut SignerHandle,
+    inputs: IdentityFundingInputs,
+    output_map: Option<(PlatformAddress, Credits)>,
+    out_identity_id: *mut [u8; 32],
+    out_identity_handle: *mut Handle,
+) -> PlatformWalletFFIResult {
+    // Blocking on the runtime panics inside a Tokio context (a wallet
+    // callback runs on it), and the panic cannot unwind through `extern "C"`:
+    // refused before anything is signed, the outputs left unwritten.
+    if let Err(result) = ensure_not_on_runtime("address-funded identity registration") {
+        return result;
+    }
 
     let signer_identity_addr = signer_identity_handle as usize;
     let signer_address_addr = signer_address_handle as usize;
@@ -541,7 +749,7 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_signer(
             wallet
                 .register_from_addresses(
                     &placeholder,
-                    input_map,
+                    inputs,
                     output_map,
                     identity_index,
                     identity_signer,
@@ -1163,6 +1371,150 @@ mod tests {
                 .expect("error message is UTF-8");
             assert!(message.contains(field), "{message}");
             unsafe { platform_wallet_ffi_result_free(&mut err) };
+        }
+    }
+
+    /// The typed registration decodes its change output from storage bytes:
+    /// a P2PQKH output passes the marshalling and the call goes on to the
+    /// wallet lookup (here an unknown handle, so `NotFound`), while a
+    /// malformed one is refused at the boundary with `ErrorInvalidParameter`.
+    #[test]
+    fn should_decode_a_typed_change_output_and_refuse_a_malformed_one() {
+        // The secp256k1 generator, a valid compressed public key.
+        let pubkey: [u8; 33] = [
+            0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce,
+            0x87, 0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81,
+            0x5b, 0x16, 0xf8, 0x17, 0x98,
+        ];
+        let rows = [ffi_row(0, &pubkey)];
+        let inputs = [IdentityFundingInputFFI {
+            address_type: 0,
+            hash: [0x11; 20],
+            credits: 1_000_000,
+        }];
+        let signer = crate::test_fixtures::refusing_signer();
+        let register = |output: &[u8]| {
+            let output = PlatformAddressDestinationCreditFFI {
+                destination: crate::platform_address_types::PlatformAddressDestinationFFI {
+                    bytes: output.as_ptr(),
+                    len: output.len(),
+                },
+                credits: 5_000,
+            };
+            let mut out_id = [0u8; 32];
+            let mut out_handle: Handle = 0;
+            unsafe {
+                platform_wallet_register_identity_with_signer_typed(
+                    // No wallet is registered under this handle.
+                    Handle::MAX,
+                    0,
+                    rows.as_ptr(),
+                    rows.len(),
+                    signer,
+                    signer,
+                    inputs.as_ptr(),
+                    inputs.len(),
+                    &output,
+                    &mut out_id,
+                    &mut out_handle,
+                )
+            }
+        };
+
+        let p2pqkh = PlatformAddress::P2pqkh([0x22; 32]).to_bytes();
+        let result = register(&p2pqkh);
+        assert_eq!(result.code, PlatformWalletFFIResultCode::NotFound);
+
+        let result = register(&p2pqkh[..21]);
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorInvalidParameter
+        );
+        let message = unsafe { CStr::from_ptr(result.message) }.to_string_lossy();
+        assert!(
+            message.starts_with("output: invalid platform address"),
+            "{message}"
+        );
+
+        unsafe { rs_sdk_ffi::dash_sdk_signer_destroy(signer) };
+    }
+
+    /// Called from inside the runtime the registration blocks on, both
+    /// registration exports refuse with `ErrorWalletOperation` instead of
+    /// panicking there, and leave the identity outputs unwritten.
+    #[test]
+    fn should_refuse_a_registration_called_from_inside_the_runtime() {
+        // The secp256k1 generator, a valid compressed public key.
+        let pubkey: [u8; 33] = [
+            0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce,
+            0x87, 0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81,
+            0x5b, 0x16, 0xf8, 0x17, 0x98,
+        ];
+        let rows = [ffi_row(0, &pubkey)];
+        let inputs = [IdentityFundingInputFFI {
+            address_type: 0,
+            hash: [0x11; 20],
+            credits: 1_000_000,
+        }];
+        let fixed_output = IdentityFundingOutputFFI {
+            has_output: false,
+            address_type: 0,
+            hash: [0; 20],
+            credits: 0,
+        };
+        let signer = std::ptr::NonNull::<SignerHandle>::dangling().as_ptr();
+        let results = crate::runtime::runtime().block_on(async {
+            let mut typed_id = [0xEEu8; 32];
+            let mut typed_handle: Handle = 77;
+            let typed = unsafe {
+                platform_wallet_register_identity_with_signer_typed(
+                    Handle::MAX,
+                    0,
+                    rows.as_ptr(),
+                    rows.len(),
+                    signer,
+                    signer,
+                    inputs.as_ptr(),
+                    inputs.len(),
+                    std::ptr::null(),
+                    &mut typed_id,
+                    &mut typed_handle,
+                )
+            };
+            let mut fixed_id = [0xEEu8; 32];
+            let mut fixed_handle: Handle = 77;
+            let fixed = unsafe {
+                platform_wallet_register_identity_with_signer(
+                    Handle::MAX,
+                    0,
+                    rows.as_ptr(),
+                    rows.len(),
+                    signer,
+                    signer,
+                    inputs.as_ptr(),
+                    inputs.len(),
+                    &fixed_output,
+                    &mut fixed_id,
+                    &mut fixed_handle,
+                )
+            };
+            [
+                (typed, typed_id, typed_handle),
+                (fixed, fixed_id, fixed_handle),
+            ]
+        });
+        for (result, id, handle) in results {
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            );
+            let message = unsafe { CStr::from_ptr(result.message) }.to_string_lossy();
+            assert!(
+                message.contains("cannot block inside a Tokio runtime"),
+                "{message}"
+            );
+            assert_eq!(id, [0xEE; 32]);
+            assert_eq!(handle, 77);
         }
     }
 }

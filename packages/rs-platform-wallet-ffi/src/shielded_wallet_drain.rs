@@ -19,11 +19,13 @@ use rs_sdk_ffi::{MnemonicResolverCoreSigner, MnemonicResolverHandle};
 
 use crate::check_ptr;
 use crate::core_wallet_types::OutPointFFI;
-use crate::error::{catch_panic_to_code, PlatformWalletFFIResult, PlatformWalletFFIResultCode};
+use crate::error::{
+    catch_funding_panic, catch_panic_to_code, PlatformWalletFFIResult, PlatformWalletFFIResultCode,
+};
 use crate::handle::Handle;
 use crate::persistence::{funding_type_from_u8, status_from_u8};
 use crate::runtime::block_on_worker;
-use crate::shielded_send::{catch_funding_panic, resolve_wallet_and_coordinator};
+use crate::shielded_send::resolve_wallet_and_coordinator;
 use crate::types::FFINetwork;
 
 use std::sync::Arc;
@@ -42,6 +44,10 @@ pub struct WalletDrainPreviewFFI {
     pub estimated_l1_fee_duffs: u64,
     pub has_estimated_recipient_credits: bool,
     pub estimated_recipient_credits: u64,
+    /// The asset-lock value the drain would carry. Pass it as the drain's
+    /// `minimum_lock_duffs` together with the estimated recipient credits as the net minimum.
+    pub has_estimated_lock_duffs: bool,
+    pub estimated_lock_duffs: u64,
 }
 
 impl From<WalletDrainPreview> for WalletDrainPreviewFFI {
@@ -59,6 +65,8 @@ impl From<WalletDrainPreview> for WalletDrainPreviewFFI {
             estimated_l1_fee_duffs: preview.estimated_l1_fee_duffs.unwrap_or(0),
             has_estimated_recipient_credits: preview.estimated_recipient_credits.is_some(),
             estimated_recipient_credits: preview.estimated_recipient_credits.unwrap_or(0),
+            has_estimated_lock_duffs: preview.estimated_lock_duffs.is_some(),
+            estimated_lock_duffs: preview.estimated_lock_duffs.unwrap_or(0),
         }
     }
 }
@@ -117,6 +125,7 @@ fn catch_wallet_drain_read_panic(
     catch_panic_to_code(
         operation,
         PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
         "This read did not submit a transaction; retain any earlier pending operation.",
         body,
     )
@@ -172,7 +181,10 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_wallet_drain_preview(
 /// it answers `false` (mainnet, until dashpay/platform#5580).
 ///
 /// The caller persists its UUID before calling. Reusing a UUID must never
-/// create another lock. The result's error and `out_outcome` are complementary:
+/// create another lock. `minimum_lock_duffs` is the lowest asset-lock value the
+/// caller accepts. Pass the preview's `estimated_recipient_credits` as
+/// `minimum_recipient_credits` to protect the payout after repricing. Zero
+/// omits the corresponding minimum. The result's error and `out_outcome` are complementary:
 /// a typed error does not erase the outpoint or authorize another fresh drain.
 ///
 /// # Safety
@@ -180,12 +192,14 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_wallet_drain_preview(
 /// respectively. `out_outcome` is writable. The caller keeps `core_signer_handle`
 /// alive until this synchronous call returns, including worker/proving time.
 #[no_mangle]
-pub unsafe extern "C" fn platform_wallet_manager_shielded_fund_from_wallet_drain(
+pub unsafe extern "C" fn platform_wallet_manager_shielded_fund_from_wallet_drain_v2(
     handle: Handle,
     wallet_id_bytes: *const u8,
     operation_id_bytes: *const u8,
     account_index: u32,
     recipient_raw_43: *const u8,
+    minimum_lock_duffs: u64,
+    minimum_recipient_credits: u64,
     core_signer_handle: *mut MnemonicResolverHandle,
     out_outcome: *mut WalletDrainOutcomeFFI,
 ) -> PlatformWalletFFIResult {
@@ -240,7 +254,10 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_fund_from_wallet_drain
                         &coordinator,
                         AssetLockFunding::DrainWalletBalance {
                             account_index,
-                            minimum_lock_duffs: None,
+                            minimum_lock_duffs: (minimum_lock_duffs != 0)
+                                .then_some(minimum_lock_duffs),
+                            minimum_recipient_credits: (minimum_recipient_credits != 0)
+                                .then_some(minimum_recipient_credits),
                             operation: worker_operation,
                         },
                         vec![(recipient, None)],
@@ -476,7 +493,7 @@ pub extern "C" fn platform_wallet_wallet_drain_start_offered(network: FFINetwork
 /// `reported_state` is the `state` a successful
 /// `platform_wallet_manager_shielded_wallet_drain_status` returned, and
 /// `host_call_active` says whether the host has a
-/// `platform_wallet_manager_shielded_fund_from_wallet_drain` call for the
+/// `platform_wallet_manager_shielded_fund_from_wallet_drain_v2` call for the
 /// same operation id that has not returned. `out_state` receives the state to
 /// report, in the same encoding; it is 1 (pending) whenever the call fails.
 ///
@@ -587,12 +604,14 @@ mod tests {
             },
         };
         let mut result = unsafe {
-            platform_wallet_manager_shielded_fund_from_wallet_drain(
+            platform_wallet_manager_shielded_fund_from_wallet_drain_v2(
                 0,
                 std::ptr::null(),
                 std::ptr::null(),
                 0,
                 std::ptr::null(),
+                0,
+                0,
                 std::ptr::null_mut(),
                 &mut outcome,
             )
@@ -613,11 +632,28 @@ mod tests {
             pool_fee_credits: 100_000,
             estimated_l1_fee_duffs: None,
             estimated_recipient_credits: None,
+            estimated_lock_duffs: None,
         });
         assert_eq!(ffi.status, 2);
         assert_eq!(ffi.candidate_input_count, 501);
         assert!(!ffi.has_estimated_l1_fee_duffs);
         assert!(!ffi.has_estimated_recipient_credits);
+        assert!(!ffi.has_estimated_lock_duffs);
+    }
+
+    #[test]
+    fn should_carry_the_estimated_lock_value() {
+        let ffi = WalletDrainPreviewFFI::from(WalletDrainPreview {
+            status: WalletDrainPreviewStatus::Ready,
+            candidate_input_count: 2,
+            candidate_balance_duffs: 1_000_000,
+            pool_fee_credits: 100_000,
+            estimated_l1_fee_duffs: Some(37_400),
+            estimated_recipient_credits: Some(962_600_000 - 100_000),
+            estimated_lock_duffs: Some(962_600),
+        });
+        assert!(ffi.has_estimated_lock_duffs);
+        assert_eq!(ffi.estimated_lock_duffs, 962_600);
     }
 
     #[test]
@@ -626,6 +662,7 @@ mod tests {
             platform_wallet::PlatformWalletError::AssetLockTooManyInputs {
                 count: 501,
                 max: 500,
+                resumed: false,
             }
             .into();
         assert_eq!(

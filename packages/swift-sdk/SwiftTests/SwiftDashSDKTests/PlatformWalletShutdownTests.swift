@@ -155,7 +155,7 @@ final class PlatformWalletShutdownTests: XCTestCase {
         await fulfillment(of: [entered], timeout: 1)
 
         XCTAssertThrowsError(try manager.deleteWallet(walletId: walletId)) { error in
-            guard case .invalidHandle(let message) = error as? PlatformWalletError else {
+            guard case .invalidHandle(let message, _) = error as? PlatformWalletError else {
                 return XCTFail("Expected an in-flight rejection, got \(error)")
             }
             XCTAssertTrue(message.contains("async native operation is in flight"), message)
@@ -166,7 +166,7 @@ final class PlatformWalletShutdownTests: XCTestCase {
         // Admission is released: deleteWallet now passes the in-flight check
         // and stops at the persistence handler this manager does not have.
         XCTAssertThrowsError(try manager.deleteWallet(walletId: walletId)) { error in
-            guard case .invalidHandle(let message) = error as? PlatformWalletError else {
+            guard case .invalidHandle(let message, _) = error as? PlatformWalletError else {
                 return XCTFail("Expected the persistence-handler refusal, got \(error)")
             }
             XCTAssertTrue(message.contains("persistence handler"), message)
@@ -206,7 +206,7 @@ final class PlatformWalletShutdownTests: XCTestCase {
         XCTAssertEqual(manager.handle, NULL_HANDLE, "Admitted work owns its captured handle privately")
 
         func assertShutdownError(_ error: Error, operation: String) {
-            guard case .invalidHandle(let message) = error as? PlatformWalletError else {
+            guard case .invalidHandle(let message, _) = error as? PlatformWalletError else {
                 return XCTFail("Expected shutdown rejection, got \(error)")
             }
             XCTAssertEqual(message, "PlatformWalletManager not configured", operation)
@@ -215,7 +215,6 @@ final class PlatformWalletShutdownTests: XCTestCase {
             ("configureShielded", { try manager.configureShielded(dbPath: "unused.sqlite") }),
             ("startShieldedSync", { try manager.startShieldedSync() }),
             ("stopShieldedSync", { try manager.stopShieldedSync() }),
-            ("clearShielded", { try manager.clearShielded() }),
             ("setShieldedSyncInterval", { try manager.setShieldedSyncInterval(seconds: 1) }),
         ]
         for (name, operation) in syncOperations {
@@ -232,6 +231,14 @@ final class PlatformWalletShutdownTests: XCTestCase {
             XCTFail("Wallet sync was allowed after the early stop")
         } catch {
             assertShutdownError(error, operation: "syncShieldedWalletNow")
+        }
+        do {
+            try await manager.resyncWallet(walletId: Data(repeating: 7, count: 32))
+            XCTFail("Resync was allowed after the early stop")
+        } catch {
+            guard case .invalidHandle = error as? PlatformWalletError else {
+                return XCTFail("Expected shutdown rejection, got \(error)")
+            }
         }
 
         manager.finishNativeOp()
@@ -259,7 +266,7 @@ final class PlatformWalletShutdownTests: XCTestCase {
         let addressGeneration = manager.platformAddressSyncGeneration.current()
         let dpnsGeneration = manager.dpnsSyncGeneration.current()
         manager.handlePlatformAddressSyncCompleted(
-            PlatformAddressSyncEvent(syncUnixSeconds: 100, walletResults: []), generation: addressGeneration)
+            PlatformAddressSyncEvent(syncUnixSeconds: 100, passId: 1, walletResults: []), generation: addressGeneration)
         manager.handleDpnsSyncCompleted(
             DpnsSyncEvent(syncUnixSeconds: 100, walletResults: []), generation: dpnsGeneration)
         let shutdown = Task { await manager.shutdown() }
@@ -270,7 +277,7 @@ final class PlatformWalletShutdownTests: XCTestCase {
         XCTAssertEqual(manager.platformAddressSyncGeneration.current(), addressGeneration)
         XCTAssertEqual(manager.dpnsSyncGeneration.current(), dpnsGeneration)
         manager.handlePlatformAddressSyncCompleted(
-            PlatformAddressSyncEvent(syncUnixSeconds: 200, walletResults: []), generation: addressGeneration)
+            PlatformAddressSyncEvent(syncUnixSeconds: 200, passId: 2, walletResults: []), generation: addressGeneration)
         manager.handleDpnsSyncCompleted(
             DpnsSyncEvent(syncUnixSeconds: 200, walletResults: []), generation: dpnsGeneration)
         XCTAssertEqual(manager.lastPlatformAddressSyncEvent?.syncUnixSeconds, 100)
@@ -278,7 +285,7 @@ final class PlatformWalletShutdownTests: XCTestCase {
         gate.signal()
         _ = await shutdown.value
         manager.handlePlatformAddressSyncCompleted(
-            PlatformAddressSyncEvent(syncUnixSeconds: 300, walletResults: []),
+            PlatformAddressSyncEvent(syncUnixSeconds: 300, passId: 3, walletResults: []),
             generation: manager.platformAddressSyncGeneration.current())
         manager.handleDpnsSyncCompleted(
             DpnsSyncEvent(syncUnixSeconds: 300, walletResults: []), generation: manager.dpnsSyncGeneration.current())
@@ -327,7 +334,7 @@ final class PlatformWalletShutdownTests: XCTestCase {
             destroy: base.destroy)
         let manager = PlatformWalletManager.makeForTesting(handle: 79, calls: calls)
         let resolver = MnemonicResolver()
-        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory())
+        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory(), network: .testnet)
         let malformedWallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: Data())
         // Malformed IDs ensure the baseline fails on parameter validation
         // instead of entering native spending code with this test's fake handle.
@@ -424,7 +431,7 @@ final class PlatformWalletShutdownTests: XCTestCase {
             guard let walletError = error as? PlatformWalletError else {
                 return XCTFail("unexpected error: \(error)")
             }
-            guard case .invalidHandle(let message) = walletError else {
+            guard case .invalidHandle(let message, _) = walletError else {
                 return XCTFail("expected invalidHandle, got \(walletError)")
             }
             XCTAssertTrue(message.contains("cannot be configured after shutdown"))

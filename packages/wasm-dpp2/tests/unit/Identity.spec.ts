@@ -124,6 +124,29 @@ describe('Identity', () => {
       expect(newIdentity).to.be.an.instanceof(wasm.Identity);
       expect(Array.from(newIdentity.toBytes())).to.deep.equal(identityBytesWithoutKeys);
     });
+
+    it('should recreate an identity whose keys take more than 15,000 bytes', async () => {
+      // Ten ML_KEM_1024 keys are 15,680 bytes of key data.
+      const keyCount = 10;
+      const identity = new wasm.Identity(identifier);
+      for (let id = 0; id < keyCount; id += 1) {
+        identity.addPublicKey(new wasm.IdentityPublicKey({
+          keyId: id,
+          purpose: 'ENCRYPTION',
+          securityLevel: 'MEDIUM',
+          keyType: 'ML_KEM_1024',
+          isReadOnly: false,
+          data: Buffer.alloc(1568, id + 1),
+        }));
+      }
+      const bytes = identity.toBytes();
+      expect(bytes.length).to.be.greaterThan(15680);
+
+      const newIdentity = wasm.Identity.fromBytes(bytes);
+
+      expect(newIdentity.publicKeys.length).to.equal(keyCount);
+      expect(Buffer.from(newIdentity.toBytes()).equals(Buffer.from(bytes))).to.equal(true);
+    });
   });
 
   describe('toJSON()', () => {

@@ -8,6 +8,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
+import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.IdentityRegistrationNativeResult
 import org.dashfoundation.dashsdk.wallet.TeardownGate
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
@@ -59,6 +62,16 @@ class IdentityAssetLockRecoveryTest {
                 IdentityRegistrationNativeResult(ByteArray(31), 91L)
             },
             destroyManagedIdentity = destroyed::add,
+            handbackFailure = { what, cause ->
+                DashSdkError.fromNative(
+                    DashSDKException(
+                        code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 5,
+                        message = what,
+                        consensusError = null,
+                        paymentDelivery = PaymentDelivery.MAYBE_SENT,
+                    ),
+                ).also { it.addSuppressed(cause) }
+            },
         )
 
         val failure = runCatching {
@@ -67,7 +80,11 @@ class IdentityAssetLockRecoveryTest {
                 7, keySet(), 2, 3,
             )
         }
-        assertTrue(failure.exceptionOrNull() is IllegalStateException)
+        // The identity is registered: a result Kotlin cannot read carries
+        // Rust's handback class, and the handle is still freed.
+        val error = failure.exceptionOrNull() as DashSdkError
+        assertEquals(PaymentDelivery.MAYBE_SENT, error.delivery)
+        assertTrue(error.suppressed.single() is IllegalStateException)
         assertEquals(listOf(91L), destroyed)
     }
 
@@ -92,32 +109,48 @@ class IdentityAssetLockRecoveryTest {
     }
 
     @Test
-    fun `registration rejects identity index that differs from tracked lock before JNI`() = runTest {
-        var called = false
+    fun `registration leaves the slot check to Rust and surfaces its refusal`() = runTest {
+        var forwardedIndex = -1
         val registration = IdentityRegistration(
-            resumeNative = ResumeIdentityNativeCall { _, _, _, _, _, _, _, _ ->
-                called = true
-                IdentityRegistrationNativeResult(ByteArray(32), 1)
+            resumeNative = ResumeIdentityNativeCall { _, _, _, index, _, _, _, _ ->
+                forwardedIndex = index
+                throw DashSDKException(
+                    code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 114,
+                    message = """{"outPoint":"04:3","recordedIdentityIndex":7,"requestedIdentityIndex":8}""",
+                    consensusError = null,
+                    paymentDelivery = PaymentDelivery.NOT_SENT,
+                )
             },
         )
 
         val failure = runCatching {
             registration.resumeWithExistingAssetLock(
                 1, lock(TrackedAssetLock.FundingType.IDENTITY_REGISTRATION),
-                8, keySet(), 2, 3,
+                8, keySet(identityIndex = 8), 2, 3,
             )
         }
-        assertTrue(failure.exceptionOrNull() is IllegalArgumentException)
-        assertFalse(called)
+        // No Kotlin check: the slot reaches Rust, whose refusal is typed.
+        assertEquals(8, forwardedIndex)
+        val error = failure.exceptionOrNull()
+        assertTrue("$error", error is DashSdkError.PlatformWallet.AssetLockRegistrationSlotMismatch)
+        error as DashSdkError.PlatformWallet.AssetLockRegistrationSlotMismatch
+        assertEquals(7L, error.recordedIdentityIndex)
+        assertEquals(8L, error.requestedIdentityIndex)
+        assertEquals(PaymentDelivery.NOT_SENT, error.delivery)
     }
 
     @Test
-    fun `registration rejects keys derived from a different HD slot before JNI`() = runTest {
+    fun `registration leaves the key check to Rust and surfaces its refusal`() = runTest {
         var called = false
         val registration = IdentityRegistration(
             resumeNative = ResumeIdentityNativeCall { _, _, _, _, _, _, _, _ ->
                 called = true
-                IdentityRegistrationNativeResult(ByteArray(32), 1)
+                throw DashSDKException(
+                    code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 115,
+                    message = """{"outPoint":"04:3","identityIndex":7,"keyIds":[0]}""",
+                    consensusError = null,
+                    paymentDelivery = PaymentDelivery.LOCK_HELD,
+                )
             },
         )
 
@@ -131,8 +164,13 @@ class IdentityAssetLockRecoveryTest {
                 3,
             )
         }
-        assertTrue(failure.exceptionOrNull() is IllegalArgumentException)
-        assertFalse(called)
+        assertTrue(called)
+        val error = failure.exceptionOrNull()
+        assertTrue("$error", error is DashSdkError.PlatformWallet.IdentityKeysNotDerivedAtSlot)
+        error as DashSdkError.PlatformWallet.IdentityKeysNotDerivedAtSlot
+        assertEquals(7L, error.identityIndex)
+        assertEquals(listOf(0L), error.keyIds)
+        assertEquals(PaymentDelivery.LOCK_HELD, error.delivery)
     }
 
     @Test
@@ -174,8 +212,8 @@ class IdentityAssetLockRecoveryTest {
         rows = listOf(key()),
     )
 
-    // Resume carries the rich base MASTER row; registration-only wire
-    // invariants are enforced below JNI after the host-side HD-slot check.
+    // Resume carries the rich base MASTER row; Rust checks it against the
+    // key the wallet derives at the tracked lock's slot, below JNI.
     private fun key() = IdentityPubkey(
         keyId = 0,
         keyType = KeyType.ECDSA_SECP256K1,
