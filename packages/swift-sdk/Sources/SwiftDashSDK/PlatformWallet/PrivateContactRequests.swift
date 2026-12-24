@@ -258,15 +258,8 @@ extension ManagedPlatformWallet {
             }
             defer { platform_wallet_contact_request_handle_array_free(&array) }
             try result.check()
-            var requests: [ContactRequest] = []
-            if let handles = array.handles, array.count > 0 {
-                requests.reserveCapacity(Int(array.count))
-                for i in 0..<Int(array.count) {
-                    requests.append(ContactRequest(handle: handles[i]))
-                }
-            }
             return PrivateContactSyncResult(
-                requests: requests,
+                requests: ContactRequest.owned(from: array),
                 pagesRead: report.pages_read,
                 rejectedCount: report.rejected_count,
                 nextPosition: report.next_position,
