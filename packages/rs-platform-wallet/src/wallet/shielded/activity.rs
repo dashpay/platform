@@ -311,8 +311,8 @@ pub struct DerivedActivity {
     /// doesn't carry). The caller upgrades a still-`Pending` (or height-less) stored row to
     /// `Confirmed` at the height — preserving the live entry's richer fields — and ignores
     /// sightings for rows that are already confirmed. For the live flows this band serves, the pass
-    /// runs near-tip so the bound is within a few blocks of inclusion; scan-derived NEW entries
-    /// never carry it (see [`derive_activity_from_scan_data`]).
+    /// runs near-tip so the bound is within a few blocks of inclusion; a scan-derived NEW entry
+    /// carries it only when a sighting dates it (see [`FirstSeen`]).
     pub confirmations: Vec<([u8; 32], u64)>,
 }
 

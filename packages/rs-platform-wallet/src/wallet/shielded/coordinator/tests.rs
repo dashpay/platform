@@ -908,6 +908,83 @@ async fn should_confirm_an_undecided_tip_whose_own_change_the_scan_found() {
     }
 }
 
+/// A tip whose recipient cannot be confirmed holds back only its own row: a payment found later in
+/// the same pass is still confirmed, the subwallet is not reported saved, and the next pass
+/// confirms the tip.
+#[tokio::test]
+async fn should_hold_back_only_an_undecided_tip_whose_recipient_cannot_be_confirmed() {
+    let dir = temp_dir("undecided_tip_refused");
+    let (coordinator, id, keys, row) = coordinator_with_pending_purchase(&dir).await;
+    let payer = payer_key(ShieldedTipSource::Account(0));
+    let paid = TipStage {
+        payer: payer.clone(),
+        label: "a11ce".to_string(),
+        recipient: ([5; 32], [5; 43]),
+    };
+    let later = pending_purchase_row([0xA5; 32], [0xC5; 32]);
+    {
+        let mut store = coordinator.store().write().await;
+        let record = fixtures::redrive(row.id, [0x52; 32], vec![PURCHASE_INPUT_NF], vec![1]);
+        store.arm_tip_redrive(id, record, &paid).unwrap();
+        store.mark_spent(id, &PURCHASE_INPUT_NF).unwrap();
+        store.save_activity(id, &later).unwrap();
+        for (nullifier, cmx, height) in [
+            ([0xC2; 32], PURCHASE_CHANGE_CMX, 100),
+            ([0xC6; 32], later.note_cmxs[0], 200),
+        ] {
+            let mut change = test_note(nullifier, height, false);
+            change.cmx = cmx;
+            change.block_height = height;
+            store.save_note(id, &change).unwrap();
+        }
+    }
+    let db = rusqlite::Connection::open(dir.join("tree.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse_confirm BEFORE INSERT ON shielded_tip_recipients \
+         BEGIN SELECT RAISE(ABORT, 'confirm refused'); END",
+    )
+    .unwrap();
+    let subwallets = [(id, keys)];
+    let derive = || async {
+        coordinator
+            .derive_activity_into_changeset(
+                &subwallets,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &mut ShieldedChangeSet::default(),
+            )
+            .await
+    };
+
+    assert!(derive().await.is_empty(), "the tip is retried next pass");
+    assert_eq!(
+        row_status(&coordinator, id, &row.id).await,
+        ShieldedActivityStatus::Pending
+    );
+    assert_eq!(
+        row_status(&coordinator, id, &later.id).await,
+        ShieldedActivityStatus::Confirmed
+    );
+    let confirmed = || async {
+        coordinator
+            .store()
+            .read()
+            .await
+            .confirmed_tip_recipient(id.wallet_id, &payer, "a11ce")
+            .unwrap()
+    };
+    assert_eq!(confirmed().await, None);
+
+    db.execute_batch("DROP TRIGGER refuse_confirm").unwrap();
+    assert!(derive().await.contains(&id));
+    assert_eq!(confirmed().await, Some(paid.recipient));
+    assert_eq!(
+        row_status(&coordinator, id, &row.id).await,
+        ShieldedActivityStatus::Confirmed
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn should_hold_back_a_stored_row_holding_an_unretired_debits_output() {
     let dir = temp_dir("guard_clear_fails_stored_row");
