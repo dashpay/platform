@@ -2572,9 +2572,9 @@ extension ManagedPlatformWallet {
     /// `platform_wallet_release_provisioned_identity_slot`
     /// (`IdentityWallet::release_provisioned_identity_slot`): the wallet's
     /// in-memory hold on the slot ends, so the next provisioning may take it
-    /// again and abandoned attempts leave no gap past the gap limit a seed's
-    /// identities are searched with. Keys stored for the slot stay in the
-    /// Keychain; the same keys are derived there again.
+    /// again and its identity fills the gap; the release alone fills
+    /// nothing. Keys stored for the slot stay in the Keychain; the same keys
+    /// are derived there again.
     ///
     /// Only that hold ends: an identity the wallet stores or a registration
     /// asset lock it tracks at the slot keeps it, and Platform is asked again

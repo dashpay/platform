@@ -550,8 +550,8 @@ class IdentityRegistration internal constructor(
      * One FFI call (`IdentityNative.releaseProvisionedIdentitySlot`, over
      * `platform_wallet_release_provisioned_identity_slot`): only the wallet's
      * in-memory hold ends, so the next provisioning may take the slot again
-     * and an abandoned attempt leaves no gap. Keys stored for the slot may
-     * stay: the same keys are derived there again.
+     * and its identity fills the gap; the release alone fills nothing. Keys
+     * stored for the slot may stay: the same keys are derived there again.
      *
      * Not to be called while a flow at the slot may run, nor after one
      * returned: that flow ends the hold itself when nothing was sent. Returns
