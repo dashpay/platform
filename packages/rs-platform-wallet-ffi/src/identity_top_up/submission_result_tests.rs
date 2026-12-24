@@ -21,6 +21,7 @@ use dash_sdk::{RequestSettings, Sdk, SdkBuilder};
 use dpp::address_funds::{AddressWitness, PlatformAddress};
 use dpp::consensus::state::address_funds::AddressInvalidNonceError;
 use dpp::consensus::ConsensusError;
+use dpp::dashcore::signer;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityV0;
@@ -29,6 +30,7 @@ use dpp::prelude::{Identifier, Identity};
 use dpp::serialization::PlatformSerializableWithPlatformVersion;
 use dpp::state_transition::identity_topup_from_addresses_transition::methods::IdentityTopUpFromAddressesTransitionMethodsV0;
 use dpp::state_transition::identity_topup_from_addresses_transition::IdentityTopUpFromAddressesTransition;
+use dpp::state_transition::split_form::sign::AddressInput;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
@@ -40,7 +42,12 @@ use std::ffi::CStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-const ADDRESS: PlatformAddress = PlatformAddress::P2pkh([7; 20]);
+// The hash of the compressed public key for the test signer.
+const SECRET: [u8; 32] = [1; 32];
+const ADDRESS: PlatformAddress = PlatformAddress::P2pkh([
+    0x79, 0xb0, 0x00, 0x88, 0x76, 0x26, 0xb2, 0x94, 0xa9, 0x14, 0x50, 0x1a, 0x4c, 0xd2, 0x26, 0xb5,
+    0x8b, 0x23, 0x59, 0x83,
+]);
 const AMOUNT: u64 = 100_000_000;
 const OLD_BALANCE: u64 = 123_000;
 
@@ -49,9 +56,9 @@ struct AddressSigner(AtomicUsize);
 
 #[async_trait::async_trait]
 impl Signer<PlatformAddress> for AddressSigner {
-    async fn sign(&self, _: &PlatformAddress, _: &[u8]) -> Result<BinaryData, ProtocolError> {
+    async fn sign(&self, _: &PlatformAddress, data: &[u8]) -> Result<BinaryData, ProtocolError> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(vec![7; 65].into())
+        Ok(signer::sign(data, &SECRET)?.to_vec().into())
     }
 
     async fn sign_create_witness(
@@ -159,10 +166,16 @@ impl Fixture {
             None,
         )
         .await
+        .unwrap()
+        .sign_address_inputs_split(
+            &BTreeMap::from([(ADDRESS, AddressInput::P2pkh(SECRET.as_slice()))]),
+            sdk.version(),
+        )
+        .unwrap()
+        .into_raw(sdk.version())
         .unwrap();
         let broadcast_request = transition.broadcast_request_for_state_transition().unwrap();
-        let wait_request =
-            default_wait_request(transition.transaction_id().unwrap(), sdk.version());
+        let wait_request = default_wait_request(transition.id(), sdk.version());
         let directory = tempfile::tempdir().unwrap();
         save(
             &directory,

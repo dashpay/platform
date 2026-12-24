@@ -16,7 +16,6 @@ use crate::error::PlatformWalletError;
 use crate::wallet::persister::{TransientMissTally, WalletPersister};
 
 use super::super::manager::AssetLockManager;
-use super::super::tracked::AssetLockStatus;
 use super::locate::{chain_proof_height_from_lookup, HeaderLookup, Located};
 
 const LOCATE_MIN_INTERVAL: Duration = Duration::from_secs(30);
@@ -414,42 +413,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // status, as on a resume: the proof says nothing about Platform-side
         // consumption, and advancing it would list a recipient-less row as an
         // unassigned top-up even when the caller's resume is then refused.
-        // Each status is checked under the write that applies it.
+        // The status is decided under the write that applies it.
         let advanced = self
-            .advance_asset_lock_status_if(
+            .advance_asset_lock_status_with(
                 out_point,
-                |status| *status != AssetLockStatus::RecoveredFromChain,
-                AssetLockStatus::ChainLocked,
+                |current| current.after_proof(&chain_proof),
                 Some(chain_proof.clone()),
             )
             .await?;
-        let cs = match advanced {
-            Some(cs) => cs,
-            None => {
-                let kept = self
-                    .advance_asset_lock_status_if(
-                        out_point,
-                        |status| *status == AssetLockStatus::RecoveredFromChain,
-                        AssetLockStatus::RecoveredFromChain,
-                        Some(chain_proof.clone()),
-                    )
-                    .await?;
-                match kept {
-                    Some(cs) => cs,
-                    // The row left `RecoveredFromChain` in between: advanced
-                    // as any other.
-                    None => {
-                        self.advance_asset_lock_status(
-                            out_point,
-                            AssetLockStatus::ChainLocked,
-                            Some(chain_proof.clone()),
-                        )
-                        .await?
-                    }
-                }
-            }
-        };
-        self.queue_asset_lock_changeset(cs);
+        if let Some(cs) = advanced {
+            self.queue_asset_lock_changeset(cs);
+        }
         Ok(chain_proof)
     }
 

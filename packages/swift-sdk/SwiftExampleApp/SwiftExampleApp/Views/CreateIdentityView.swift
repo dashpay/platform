@@ -14,7 +14,7 @@
 //      from the wallet's bound Orchard pool).
 //
 // Funding paths wired in `submit()`: Platform Payment
-// (`registerIdentityFromAddresses`), Core / CoinJoin
+// (`registerIdentityFromAccountAddresses`), Core / CoinJoin
 // (`registerIdentityWithFunding`), unused asset-lock resume
 // (`resumeIdentityWithAssetLock`), and Shielded Balance
 // (`shieldedIdentityCreateFromPool`). The walletless raw-proof path
@@ -273,7 +273,7 @@ struct CreateIdentityView: View {
 
     // MARK: - Submit state
 
-    /// True while the FFI `registerIdentityFromAddresses` call is in
+    /// True while the FFI `registerIdentityFromAccountAddresses` call is in
     /// flight. Used to swap the submit button for a progress
     /// indicator and block input.
     @State private var isCreating: Bool = false
@@ -286,6 +286,10 @@ struct CreateIdentityView: View {
     /// from this form (`PaymentFailure.permitsFreshPayment`). It clears on a
     /// success, a later `.notSent` failure or the user's confirmed release.
     @State private var platformPaymentFailure: PaymentFailure? = nil
+
+    /// The selected wallet's P2PQKH address records as Rust last held them,
+    /// for the Platform Payment accounts' balances.
+    @State private var postQuantumRecords: [ManagedPlatformAddressWallet.P2pqkhAddressRecord] = []
 
     /// Success payload, set as soon as the registration succeeds: the form
     /// gives way to the success section, so it cannot be submitted again.
@@ -403,6 +407,14 @@ struct CreateIdentityView: View {
             // Asked once per wallet and network, for the DashPay section.
             .task(id: classicalDashPayKeysRequest) {
                 await loadClassicalDashPayKeys(for: classicalDashPayKeysRequest)
+            }
+            .task(id: selectedWalletId) { loadPostQuantumRecords() }
+            .onReceive(walletManager.$lastPlatformAddressSyncEvent) { event in
+                // A sync may have brought credits to a post-quantum address.
+                guard let walletId = selectedWalletId,
+                      event?.result(for: walletId)?.success == true
+                else { return }
+                loadPostQuantumRecords()
             }
         }
     }
@@ -725,9 +737,7 @@ struct CreateIdentityView: View {
             }
             .accessibleFormPicker("createIdentity.fundingSourcePicker")
             .onChange(of: fundingSelection) { _, newValue in
-                // Pre-fill the amount with the full available balance
-                // of the selected Platform Payment account so the
-                // happy path is one tap. Users can dial it down. A Core
+                // A Platform Payment account's amount starts empty. A Core
                 // account's amount comes from Rust's minimum, filled in
                 // once it is known. The shielded path uses a fixed
                 // denomination, not this free-form field, so clear both
@@ -789,11 +799,8 @@ struct CreateIdentityView: View {
             } header: {
                 Text("Amount")
             } footer: {
-                let available = Self.formatDash(
-                    raw: accountBalance(account),
-                    divisor: Double(Self.creditsPerDash)
-                )
-                Text("Available: \(available). The new identity starts with this amount. The wallet picks this account's addresses to fund it and pays the registration fee from them on top of the amount.")
+                let available = PlatformAccountFundsText.balance(accountFunds(account))
+                Text("Available: \(available). The new identity starts with this amount. The wallet picks this account's addresses to fund it and pays the registration fee from them on top of the amount. Post-quantum (dash1q) addresses count too.")
             }
         } else if let account = selectedCoreAccount {
             Section {
@@ -1164,7 +1171,7 @@ struct CreateIdentityView: View {
     // MARK: - Submit
 
     /// Dispatches identity registration to the correct funding path.
-    /// Platform-Payment funding uses `registerIdentityFromAddresses`;
+    /// Platform-Payment funding uses `registerIdentityFromAccountAddresses`;
     /// Core / CoinJoin funding uses `registerIdentityWithFunding`
     /// (asset-lock proof built Rust-side from wallet UTXOs); unused
     /// asset-lock resume uses `resumeIdentityWithAssetLock`; and the
@@ -1199,14 +1206,6 @@ struct CreateIdentityView: View {
             submitError = .init(message: "The selected wallet isn't loaded. Try restoring it from the wallets list first.")
             return
         }
-        // Every check that does not need the keys runs here, before the
-        // wallet provisions a slot, so its refusal leaves no slot held. The
-        // amount the user approved is read once, before anything is awaited:
-        // a minimum Rust gives while the keys are derived can fill a new
-        // amount in (`loadFundingMinimum`), and this submission funds only
-        // what the user saw.
-        guard let plan = submissionPlan(walletId: walletId) else { return }
-
         // Identity registration goes through the Swift `KeychainSigner`
         // now: every state-transition signature crosses the FFI via
         // the signer's vtable, so the BIP-39 mnemonic stays in
@@ -1242,6 +1241,17 @@ struct CreateIdentityView: View {
         // the button shows progress meanwhile.
         isCreating = true
         Task { @MainActor in
+            // Every check that does not need the keys runs first, before the
+            // wallet provisions a slot, so its refusal leaves no slot held. The
+            // amount the user approved is read once, before anything is awaited:
+            // a minimum Rust gives while the keys are derived can fill a new
+            // amount in (`loadFundingMinimum`), and this submission funds only
+            // what the user saw.
+            guard let plan = await submissionPlan(walletId: walletId, managedWallet: managedWallet) else {
+                isCreating = false
+                return
+            }
+
             let identityIndex: UInt32
             let identityPubkeys: [ManagedPlatformWallet.IdentityPubkey]
             // The slot the wallet provisioned for this submission, given
@@ -1368,7 +1378,6 @@ struct CreateIdentityView: View {
                     identityIndex: identityIndex,
                     identityPubkeys: identityPubkeys,
                     signer: signer,
-                    managedWallet: managedWallet,
                     network: network
                 )
             }
@@ -1378,8 +1387,13 @@ struct CreateIdentityView: View {
     /// What this submission registers with, read from the form before any
     /// key is derived, or `nil` with `submitError` set when the form cannot
     /// be submitted as it is. Every check that does not need the keys runs
-    /// here, so its refusal leaves no slot provisioned.
-    private func submissionPlan(walletId: Data) -> SubmissionPlan? {
+    /// here, so its refusal leaves no slot provisioned. The form is read
+    /// before the one suspension, Rust's answer on the shielded pool's
+    /// fallback address.
+    private func submissionPlan(
+        walletId: Data,
+        managedWallet: ManagedPlatformWallet
+    ) async -> SubmissionPlan? {
         if let account = selectedPlatformAccount {
             guard let amountCredits = parsedAmountCredits, amountCredits > 0 else {
                 submitError = .init(message: "Enter a positive amount.")
@@ -1418,17 +1432,16 @@ struct CreateIdentityView: View {
                 submitError = .init(message: "Pick a shielded denomination first.")
                 return nil
             }
-            // The fallback failure address is REQUIRED for Type-20. Visibility
-            // of the option is already gated on this being non-nil
-            // (`shieldedOptionAvailable`), but re-resolve + guard here so the
-            // submit path is force-unwrap-free if state shifted underneath us.
-            guard let fallbackAddressBytes = shieldedFallbackAddressBytes(for: walletId) else {
-                submitError = .init(
-                    message: "No Platform Payment address is available on this wallet to use as the required shielded creation-failure fallback. Generate one first."
-                )
+            // The fallback failure address is REQUIRED for Type-20, and Rust
+            // decides its type, so it is asked before any key is derived: a
+            // refusal provisions nothing.
+            switch await shieldedFallbackAddress(for: walletId, managedWallet: managedWallet) {
+            case .refuse(let message):
+                submitError = .init(message: message)
                 return nil
+            case .use(let fallbackAddressBytes):
+                return .shieldedPool(denomination: denomination, fallbackAddressBytes: fallbackAddressBytes)
             }
-            return .shieldedPool(denomination: denomination, fallbackAddressBytes: fallbackAddressBytes)
         }
         submitError = .init(message: "Selected funding source is not yet supported.")
         return nil
@@ -1548,8 +1561,8 @@ struct CreateIdentityView: View {
     /// patches its UI-only fields — same as the address-funded path.
     ///
     /// `denomination` and `fallbackAddressBytes` (the REQUIRED Type-20
-    /// creation-failure fallback) are what `submissionPlan` read from the
-    /// form before any key was derived.
+    /// creation-failure fallback, whose type Rust decided) are what
+    /// `submissionPlan` read before any key was derived.
     private func submitShieldedFunded(
         denomination: UInt64,
         fallbackAddressBytes: Data,
@@ -1557,7 +1570,6 @@ struct CreateIdentityView: View {
         identityIndex: UInt32,
         identityPubkeys: [ManagedPlatformWallet.IdentityPubkey],
         signer: KeychainSigner,
-        managedWallet: ManagedPlatformWallet,
         network: Network
     ) {
         isCreating = true
@@ -1601,8 +1613,8 @@ struct CreateIdentityView: View {
     }
 
     /// Platform-Payment funded registration. The wallet selects the
-    /// selected account's addresses that give the new identity the amount
-    /// and keep the registration fee on the address that pays it.
+    /// selected account's addresses, post-quantum ones included, that
+    /// give the new identity the amount and keep the registration fee on the address that pays it.
     /// `amountCredits` is the positive amount `submissionPlan` read before
     /// anything was awaited.
     private func submitPlatformPayment(
@@ -1618,7 +1630,9 @@ struct CreateIdentityView: View {
 
         Task {
             do {
-                let created = try await managedWallet.registerIdentityFromAddresses(
+                // Rust selects the inputs among the account's P2PKH and
+                // P2PQKH addresses.
+                let created = try await managedWallet.registerIdentityFromAccountAddresses(
                     accountIndex: accountIndex,
                     amountCredits: targetCredits,
                     identityIndex: identityIndex,
@@ -1947,33 +1961,95 @@ struct CreateIdentityView: View {
     }
 
     /// Raw credit balance across all addresses in a PlatformPayment
-    /// account.
+    /// account, P2PKH and P2PQKH.
     private func accountBalance(_ account: PersistentAccount) -> UInt64 {
-        account.platformAddresses.reduce(0) { $0 + $1.balance }
+        accountFunds(account).total
+    }
+
+    private func accountFunds(_ account: PersistentAccount) -> PlatformAccountFunds {
+        platformFunds(for: account.wallet.walletId)[account.accountIndex]
+            ?? PlatformAccountFunds(accountIndex: account.accountIndex, classical: 0, postQuantum: 0)
+    }
+
+    /// Credits of the wallet's Platform Payment accounts over both address
+    /// types, by account index: P2PKH from the SwiftData rows, P2PQKH from
+    /// the records Rust last held.
+    private func platformFunds(for walletId: Data) -> [UInt32: PlatformAccountFunds] {
+        let classical: [OwnPlatformFunds.Entry] = allAccounts
+            .filter { $0.wallet.walletId == walletId && $0.accountType == 14 }
+            .flatMap { account in
+                account.platformAddresses.map {
+                    (accountIndex: account.accountIndex, credits: $0.balance)
+                }
+            }
+        return OwnPlatformFunds.byAccount(
+            classical: classical,
+            postQuantum: OwnPlatformFunds.postQuantumEntries(postQuantumRecords)
+        )
+    }
+
+    /// Reads the P2PQKH records Rust holds now for the selected wallet. No
+    /// network call.
+    private func loadPostQuantumRecords() {
+        guard let walletId = selectedWalletId else {
+            postQuantumRecords = []
+            return
+        }
+        postQuantumRecords = OwnPlatformFunds.postQuantumRecords(
+            walletManager: walletManager,
+            walletId: walletId
+        )
     }
 
     /// REQUIRED Type-20 fallback failure address for `walletId`, as raw
-    /// 21-byte `PlatformAddress` storage bytes (1-byte variant tag +
-    /// 20-byte hash). If identity creation fails a stateful check (a
-    /// pubkey hash already registered to another identity) the spend is
-    /// still finalized and the value lands at this address minus a
-    /// penalty — it's bound into the transition sighash, so it can't be
-    /// redirected after signing.
+    /// `PlatformAddress` storage bytes. If identity creation fails a
+    /// stateful check (a pubkey hash already registered to another
+    /// identity) the spend is still finalized and the value lands at this
+    /// address minus a penalty — it's bound into the transition sighash,
+    /// so it can't be redirected after signing.
     ///
-    /// Built from the wallet's Platform Payment account (type tag 14):
-    /// the lowest-`addressIndex` `PersistentPlatformAddress` row gives
-    /// `Data([row.addressType]) + row.addressHash`, the
-    /// `(addressType, hash)` pairing the row stores, so the encoding
-    /// matches `PlatformAddress.toBytes()`. Returns `nil` when the wallet has no
-    /// Platform Payment address yet — the `.shieldedBalance` option is
-    /// gated on this being non-nil so `submit` can guard cleanly.
-    private func shieldedFallbackAddressBytes(for walletId: Data) -> Data? {
-        guard let account = allAccounts.first(where: {
+    /// Rust decides the address type: it is asked for the wallet's P2PQKH
+    /// receive address, which it offers from protocol version 16 (the
+    /// protocol then refuses a P2PKH fallback). Only when it says the
+    /// network has no such addresses is a P2PKH row used. No address means
+    /// the submit is refused with the reason.
+    private func shieldedFallbackAddress(
+        for walletId: Data,
+        managedWallet: ManagedPlatformWallet
+    ) async -> ShieldedCreationFallbackAddress {
+        let account = allAccounts.first(where: {
             $0.wallet.walletId == walletId && $0.accountType == 14
-        }) else {
-            return nil
+        })
+        let classicalBytes = classicalFallbackAddressBytes(of: account)
+        let accountIndex = account?.accountIndex
+            ?? ManagedPlatformAddressWallet.defaultP2pqkhAccountIndex
+        let offer: Result<ManagedPlatformAddressWallet.P2pqkhAddress, Error>
+        var addressesToDerive: UInt64?
+        do {
+            offer = .success(
+                try await managedWallet.platformAddressWallet()
+                    .p2pqkhReceiveAddress(accountIndex: accountIndex))
+        } catch {
+            offer = .failure(error)
         }
-        guard let row = account.platformAddresses
+        if case .unavailable = OwnFundingRecipient.resolved(offer: offer, addressesToDerive: nil) {
+            addressesToDerive = try? await managedWallet.platformAddressWallet()
+                .p2pqkhAddressesToDerive()
+        }
+        return ShieldedCreationFallbackAddress.decide(
+            recipient: OwnFundingRecipient.resolved(
+                offer: offer, addressesToDerive: addressesToDerive),
+            postQuantumBytes: { $0.destination.storageBytes },
+            classicalBytes: classicalBytes
+        )
+    }
+
+    /// The account's lowest-`addressIndex` P2PKH row as
+    /// `Data([row.addressType]) + row.addressHash`, the `(addressType,
+    /// hash)` pairing the row stores, so the encoding matches
+    /// `PlatformAddress.toBytes()`. `nil` when there is none.
+    private func classicalFallbackAddressBytes(of account: PersistentAccount?) -> Data? {
+        guard let row = account?.platformAddresses
             .min(by: { $0.addressIndex < $1.addressIndex })
         else {
             return nil
@@ -1986,13 +2062,12 @@ struct CreateIdentityView: View {
     ///   - the wallet is engine-bound (its default Orchard address
     ///     resolves), so ANY loaded+bound wallet qualifies — not just
     ///     the single UI mirror (`boundWalletId`),
-    ///   - this wallet's own unspent pool balance > 0,
-    ///   - a fallback platform address exists (Type-20 requires it).
-    /// Gating visibility on the fallback lets `submit` guard without a
-    /// force-unwrap and surface a clear error path-free.
+    ///   - this wallet's own unspent pool balance > 0.
+    /// The Type-20 fallback platform address is asked of Rust at submit
+    /// (`shieldedFallbackAddress`), which refuses without one.
     private func shieldedOptionAvailable(for walletId: Data) -> Bool {
         // Engine-bound (address resolves) + this wallet's own unspent
-        // pool balance > 0 + a Type-20 fallback platform address exists.
+        // pool balance > 0.
         // No longer gated on the single UI mirror (`boundWalletId`), so
         // ANY loaded+bound wallet can fund from its own pool.
         shieldedFundingEligible(for: walletId)
@@ -2000,14 +2075,12 @@ struct CreateIdentityView: View {
     }
 
     /// Whether the wallet meets every shielded funding condition except the
-    /// balance: engine-bound (its default Orchard address resolves) and a
-    /// Type-20 fallback platform address exists.
+    /// balance: engine-bound (its default Orchard address resolves).
     private func shieldedFundingEligible(for walletId: Data) -> Bool {
-        let engineBound = (try? walletManager.shieldedDefaultAddress(
+        (try? walletManager.shieldedDefaultAddress(
             walletId: walletId,
             account: 0
         )) != nil
-        return engineBound && shieldedFallbackAddressBytes(for: walletId) != nil
     }
 
     /// Whether the shielded option is missing only because the wallet's
@@ -2060,7 +2133,7 @@ struct CreateIdentityView: View {
     }
 
     /// Default amount string (DASH) for the amount field.
-    /// Platform Payment → full account balance (one-tap happy path).
+    /// Platform Payment → empty: the user types an amount below the balance.
     /// Core → `IdentityRegistrationFunding.prefillDuffs` of Rust's minimum
     /// once it is known for the current request, empty until then
     /// (`loadFundingMinimum` fills it in when Rust answers).
@@ -2075,10 +2148,9 @@ struct CreateIdentityView: View {
         }
         switch account.accountType {
         case 14:
-            let balance = accountBalance(account)
-            if balance == 0 { return "" }
-            let dash = Double(balance) / Double(Self.creditsPerDash)
-            return String(format: "%g", dash)
+            // Nothing is filled in: the fee is paid on top of the amount,
+            // so the whole balance is never an amount the wallet accepts.
+            return ""
         case 0, 1:
             guard case .loaded(let request, let minimumDuffs, _) = fundingMinimum,
                   request == fundingMinimumRequest
@@ -2145,13 +2217,16 @@ struct CreateIdentityView: View {
         // from the platform-wallet manager (same source as
         // `AccountDetailView.balanceCard`).
         let liveBalances = walletManager.accountBalances(for: walletId)
+        // Platform Payment credits over both address types.
+        let platformAccountFunds = platformFunds(for: walletId)
         return allAccounts
             .filter { account in
                 guard account.wallet.walletId == walletId else { return false }
                 guard CreateIdentityView.isFundingAccount(account) else { return false }
                 return CreateIdentityView.hasBalance(
                     account: account,
-                    liveBalances: liveBalances
+                    liveBalances: liveBalances,
+                    platformFunds: platformAccountFunds
                 )
             }
             .sorted { lhs, rhs in
@@ -2162,7 +2237,8 @@ struct CreateIdentityView: View {
             .map { account in
                 let balanceText = Self.balanceText(
                     for: account,
-                    liveBalances: liveBalances
+                    liveBalances: liveBalances,
+                    platformFunds: platformAccountFunds
                 )
                 return FundingAccountOption(
                     persistentId: account.persistentModelID,
@@ -2176,14 +2252,15 @@ struct CreateIdentityView: View {
 
     /// Whether an account has any spendable balance for the picker
     /// filter. Same data sources as `balanceText` (live FFI for Core /
-    /// CoinJoin, SwiftData for PlatformPayment).
+    /// CoinJoin, `platformFunds` for PlatformPayment).
     private static func hasBalance(
         account: PersistentAccount,
-        liveBalances: [PlatformWalletManager.AccountBalance]
+        liveBalances: [PlatformWalletManager.AccountBalance],
+        platformFunds: [UInt32: PlatformAccountFunds]
     ) -> Bool {
         switch account.accountType {
         case 14:
-            return account.platformAddresses.contains { $0.balance > 0 }
+            return (platformFunds[account.accountIndex]?.total ?? 0) > 0
         default:
             let match = liveBalances.first { b in
                 UInt32(b.typeTag) == account.accountType
@@ -2195,16 +2272,19 @@ struct CreateIdentityView: View {
     }
 
     /// Picker-row balance text for an account. Core / CoinJoin reads
-    /// from `liveBalances` (FFI snapshot); PlatformPayment sums
-    /// `platformAddresses[].balance` from SwiftData.
+    /// from `liveBalances` (FFI snapshot); PlatformPayment shows
+    /// `platformFunds`: its P2PKH rows and proven P2PQKH credits.
     private static func balanceText(
         for account: PersistentAccount,
-        liveBalances: [PlatformWalletManager.AccountBalance]
+        liveBalances: [PlatformWalletManager.AccountBalance],
+        platformFunds: [UInt32: PlatformAccountFunds]
     ) -> String {
         switch account.accountType {
         case 14:
-            let credits = account.platformAddresses.reduce(0) { $0 + $1.balance }
-            return credits > 0 ? formatDash(raw: credits, divisor: 100_000_000_000.0) : "empty"
+            guard let funds = platformFunds[account.accountIndex], funds.total > 0 else {
+                return "empty"
+            }
+            return PlatformAccountFundsText.balance(funds)
         default:
             let match = liveBalances.first { b in
                 UInt32(b.typeTag) == account.accountType
@@ -2228,7 +2308,7 @@ struct CreateIdentityView: View {
     /// that silently funds from BIP44 #0 instead.
     ///
     /// PlatformPayment (`accountType == 14`) stays eligible — it
-    /// flows through `registerIdentityFromAddresses`, a separate
+    /// flows through `registerIdentityFromAccountAddresses`, a separate
     /// path that doesn't go through `create_funded_asset_lock_proof`.
     private static func isFundingAccount(_ account: PersistentAccount) -> Bool {
         switch account.accountType {
