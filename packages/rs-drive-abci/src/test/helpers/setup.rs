@@ -5,6 +5,7 @@
 
 use std::ops::{Deref, DerefMut};
 
+use crate::execution::engine::consensus_params_update::activation_consensus_params;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 #[cfg(any(feature = "mocks", test))]
@@ -226,16 +227,25 @@ impl TempPlatform<MockCoreRPCLike> {
     /// Sets Platform to genesis state.
     pub fn set_genesis_state(self) -> Self {
         let platform_state = self.platform.state.load();
+        let version = platform_state
+            .current_platform_version()
+            .expect("valid test version");
         self.platform
-            .create_genesis_state(
-                1,
-                Default::default(),
-                None,
-                PlatformVersion::get(platform_state.current_protocol_version_in_consensus())
-                    .expect("expected to get platform version"),
-            )
+            .create_genesis_state(1, Default::default(), None, version)
             .expect("should create root tree successfully");
-
+        // This fixture bypasses InitChain, which installs the active snapshot.
+        if version.consensus.segregated_witness_active {
+            let params = activation_consensus_params(self.config.network, version)
+                .expect("valid activation parameters");
+            let tx = self.drive.grove.start_transaction();
+            self.store_consensus_params(&params, &tx, version)
+                .expect("store genesis consensus parameters");
+            self.drive
+                .grove
+                .commit_transaction(tx)
+                .value
+                .expect("commit genesis consensus parameters");
+        }
         self
     }
 

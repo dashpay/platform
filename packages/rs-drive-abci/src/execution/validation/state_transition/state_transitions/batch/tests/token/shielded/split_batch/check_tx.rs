@@ -1,4 +1,5 @@
 use super::*;
+use crate::execution::validation::state_transition::authorization::split_authorization_tests::check_tx::set_witness_limit;
 use crate::execution::validation::state_transition::processor::traits::identity_balance::StateTransitionIdentityBalanceValidationV0;
 use crate::execution::validation::state_transition::authorization::TransitionForm;
 use crate::execution::validation::state_transition::processor::traits::shielded_proof::check_batch_anchors;
@@ -225,17 +226,9 @@ async fn should_release_a_reservation_when_a_recheck_refuses_the_pair() {
     assert!(submit(&original, FirstTimeCheck).unwrap().is_valid());
 
     // A smaller block budget evicts the pair without caching a permanent rejection.
-    let mut limited = v.clone();
-    limited.consensus.max_witness_bytes = 1;
+    set_witness_limit(&platform, 1);
     for level in [FirstTimeCheck, Recheck] {
-        let result = check(
-            &platform,
-            &original.transaction,
-            original.witness.as_deref().unwrap(),
-            level,
-            &limited,
-        )
-        .unwrap();
+        let result = submit(&original, level).unwrap();
         assert_eq!(
             result.errors.first().map(|e| e.code()),
             Some(10602),
@@ -248,6 +241,7 @@ async fn should_release_a_reservation_when_a_recheck_refuses_the_pair() {
             .rejected_split(original.id(), v.protocol_version)
             .is_none());
     }
+    set_witness_limit(&platform, v.consensus.max_witness_bytes);
     assert!(submit(&replacement, FirstTimeCheck).unwrap().is_valid());
 }
 
