@@ -141,11 +141,13 @@ impl ManagedIdentity {
             .retain(|(_, key_id), _| held.contains_key(key_id));
         owed.removed
             .retain(|(_, key_id)| !held.contains_key(key_id));
-        let mut current = self.keys_snapshot_changeset();
-        current
-            .upserts
-            .retain(|row, _| owed.upserts.contains_key(row));
-        owed.merge(current);
+        if !owed.upserts.is_empty() {
+            let mut current = self.keys_snapshot_changeset();
+            current
+                .upserts
+                .retain(|row, _| owed.upserts.contains_key(row));
+            owed.merge(current);
+        }
         owed
     }
 }
