@@ -1,8 +1,13 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use dpp::identity::KeyID;
+
 use super::*;
 use crate::changeset::IdentityKeyDerivationIndices;
 use crate::test_support::{fixtures, prelude::*, RecordingPersister};
 use crate::wallet::identity::state::manager::IdentityManager;
-use crate::wallet::identity::{DpnsNameInfo, IdentityStatus};
+use crate::wallet::identity::{DpnsNameInfo, IdentityStatus, PaymentEntry};
+use crate::BlockTime;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
 
 const WALLET: WalletId = [9; 32];
@@ -432,4 +437,75 @@ fn should_store_a_key_removal_and_owe_it_when_refused() {
         BTreeSet::from([(owner(), 3)])
     );
     assert!(!managed.has_unsaved_changes());
+}
+
+#[test]
+fn should_keep_an_owed_key_row_when_a_balance_refresh_stores_the_snapshot() {
+    let (recorder, writer) = store();
+    let mut managed = managed();
+    recorder.fail_next_store(PersistenceErrorKind::Fatal);
+    managed
+        .add_key(key(1), Some((WALLET, 4, 1)), &writer)
+        .expect_err("the refusal is reported");
+
+    managed
+        .persist_refreshed_balance(500, BlockTime::new(10, 10, 10), &writer)
+        .expect("the store takes the balance");
+
+    assert!(!managed.unsaved.record);
+    assert!(managed.has_unsaved_changes());
+    managed.save_owed(&writer).expect("the store takes it now");
+    let stored = last_committed(&recorder);
+    let row = &stored.identity_keys.as_ref().unwrap().upserts[&(owner(), 1)];
+    assert_eq!(row.public_key, key(1));
+    assert_eq!(row.wallet_id, Some(WALLET));
+    assert!(row.derivation_indices.is_some());
+    assert!(!managed.has_unsaved_changes());
+}
+
+#[test]
+fn should_owe_no_snapshot_once_a_recorded_payment_stored_it() {
+    let (recorder, writer) = store();
+    let mut managed = managed();
+    recorder.fail_next_store(PersistenceErrorKind::Fatal);
+    managed.set_status(IdentityStatus::Active, &writer);
+    assert!(managed.has_unsaved_changes());
+
+    let payment = || PaymentEntry::new_sent(identifier(2), 1_000, None);
+    recorder.fail_next_store(PersistenceErrorKind::Fatal);
+    managed
+        .record_dashpay_payment("tx".to_string(), payment(), &writer)
+        .expect_err("the refusal is reported");
+    assert!(managed.has_unsaved_changes());
+
+    managed
+        .record_dashpay_payment("tx".to_string(), payment(), &writer)
+        .expect("the store takes it now");
+
+    assert!(!managed.has_unsaved_changes());
+    assert_eq!(
+        stored_entry(&last_committed(&recorder)).status,
+        IdentityStatus::Active
+    );
+}
+
+#[test]
+fn should_not_give_an_owed_breadcrumb_to_another_key_under_the_same_id() {
+    let (recorder, writer) = store();
+    let mut managed = managed();
+    recorder.fail_next_store(PersistenceErrorKind::Fatal);
+    managed
+        .add_key(key(1), Some((WALLET, 4, 1)), &writer)
+        .expect_err("the refusal is reported");
+    let mut other = key(1);
+    other.set_data(BinaryData::new(vec![0x03; 33]));
+
+    managed
+        .add_key(other.clone(), None, &writer)
+        .expect("the store takes it");
+
+    let stored = last_committed(&recorder);
+    let row = &stored.identity_keys.as_ref().unwrap().upserts[&(owner(), 1)];
+    assert_eq!(row.public_key, other);
+    assert_eq!(row.derivation_indices, None);
 }

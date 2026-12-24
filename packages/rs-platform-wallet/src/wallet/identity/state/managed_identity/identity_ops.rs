@@ -21,7 +21,7 @@ use dpp::prelude::Identifier;
 use dpp::util::hash::ripemd160_sha256;
 use std::collections::BTreeMap;
 
-pub(super) fn pubkey_hash_of(pub_key: &dpp::identity::IdentityPublicKey) -> [u8; 20] {
+fn pubkey_hash_of(pub_key: &dpp::identity::IdentityPublicKey) -> [u8; 20] {
     let mut out = [0u8; 20];
     out.copy_from_slice(ripemd160_sha256(pub_key.data().as_slice()).as_slice());
     out
@@ -188,6 +188,7 @@ impl ManagedIdentity {
             }
             return Err(e);
         }
+        self.note_snapshot_stored();
         Ok(())
     }
 

@@ -24,15 +24,8 @@
 //! balance refresh, a DPNS give-up and the contact-profile sweep store it durably, and a recorded
 //! payment is taken back when its store fails so that the sweep which found it records it again.
 
-use std::collections::{BTreeMap, BTreeSet};
-
-use dpp::identity::KeyID;
-
-use super::identity_ops::pubkey_hash_of;
 use super::ManagedIdentity;
-use crate::changeset::{
-    IdentityKeyEntry, IdentityKeysChangeSet, PersistenceError, PlatformWalletChangeSet,
-};
+use crate::changeset::{IdentityKeysChangeSet, Merge, PersistenceError, PlatformWalletChangeSet};
 use crate::wallet::persister::WalletPersister;
 use dpp::identity::accessors::IdentityGettersV0;
 
@@ -41,38 +34,25 @@ use dpp::identity::accessors::IdentityGettersV0;
 pub(super) struct Unsaved {
     /// The store holds an older snapshot of the identity than the wallet, or none.
     record: bool,
-    /// Key rows the store has not taken. Each keeps the derivation breadcrumb it was first
-    /// handed over with: a later row for the same key that carries none (a disable, a raised
-    /// limit) relies on the store already holding it, which it does not while the row is owed.
-    keys: BTreeMap<KeyID, IdentityKeyEntry>,
-    /// Key rows whose removal the store has not taken.
-    removed_keys: BTreeSet<KeyID>,
+    /// Key rows and key removals the store has not taken. A later row for the same key that
+    /// carries no derivation breadcrumb (a disable, a raised limit) relies on the store already
+    /// holding it, which it does not while the row is owed: merging the two keeps it.
+    keys: IdentityKeysChangeSet,
 }
 
 impl Unsaved {
     fn is_empty(&self) -> bool {
-        !self.record && self.keys.is_empty() && self.removed_keys.is_empty()
+        !self.record && self.keys.is_empty()
     }
 
     fn owe_keys(&mut self, keys: IdentityKeysChangeSet) {
-        for (_, key_id) in keys.removed {
-            self.keys.remove(&key_id);
-            self.removed_keys.insert(key_id);
+        for row in &keys.removed {
+            self.keys.upserts.remove(row);
         }
-        for ((_, key_id), mut entry) in keys.upserts {
-            if let Some(owed) = self.keys.get(&key_id) {
-                entry.wallet_id = entry.wallet_id.or(owed.wallet_id);
-                entry.derivation_indices = entry.derivation_indices.or(owed.derivation_indices);
-            }
-            self.removed_keys.remove(&key_id);
-            self.keys.insert(key_id, entry);
+        for row in keys.upserts.keys() {
+            self.keys.removed.remove(row);
         }
-    }
-
-    /// A store took the identity's snapshot by a path of its own (the balance refresh stores it
-    /// durably): the record is no longer owed, the key rows still are.
-    pub(super) fn record_stored(&mut self) {
-        self.record = false;
+        self.keys.merge(keys);
     }
 }
 
@@ -80,6 +60,12 @@ impl ManagedIdentity {
     /// Whether the store holds less of this identity than the wallet does.
     pub(crate) fn has_unsaved_changes(&self) -> bool {
         !self.unsaved.is_empty()
+    }
+
+    /// The store took this identity's snapshot by a path of its own: the record is no longer owed,
+    /// the key rows still are.
+    pub(crate) fn note_snapshot_stored(&mut self) {
+        self.unsaved.record = false;
     }
 
     /// Store this identity's snapshot and `keys`, with whatever an earlier save was refused.
@@ -149,28 +135,18 @@ impl ManagedIdentity {
     /// identity no longer holds is left out: the key was removed since, and storing the row would
     /// bring it back.
     fn owed_keys(&self) -> IdentityKeysChangeSet {
-        let identity_id = self.id();
         let held = self.identity.public_keys();
-        let upserts = self
-            .unsaved
-            .keys
-            .iter()
-            .filter_map(|(key_id, owed)| {
-                let key = held.get(key_id)?;
-                let mut entry = owed.clone();
-                entry.public_key_hash = pubkey_hash_of(key);
-                entry.public_key = key.clone();
-                Some(((identity_id, *key_id), entry))
-            })
-            .collect();
-        let removed = self
-            .unsaved
-            .removed_keys
-            .iter()
-            .filter(|key_id| !held.contains_key(key_id))
-            .map(|key_id| (identity_id, *key_id))
-            .collect();
-        IdentityKeysChangeSet { upserts, removed }
+        let mut owed = self.unsaved.keys.clone();
+        owed.upserts
+            .retain(|(_, key_id), _| held.contains_key(key_id));
+        owed.removed
+            .retain(|(_, key_id)| !held.contains_key(key_id));
+        let mut current = self.keys_snapshot_changeset();
+        current
+            .upserts
+            .retain(|row, _| owed.upserts.contains_key(row));
+        owed.merge(current);
+        owed
     }
 }
 
