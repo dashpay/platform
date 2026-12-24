@@ -4,7 +4,7 @@ use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand};
 use drive_abci::config::PlatformConfig;
@@ -12,7 +12,7 @@ use mimalloc::MiMalloc;
 use platform_consensus::proto::abci::ResponseProcessProposal;
 use platform_consensus::{decode, Bls, Time};
 use platform_consensus_cli::{
-    read_genesis, run, take_over, told_to_stop, AppParts, Home, MoveCommand,
+    read_genesis, run, take_over, told_to_stop, AppParts, Home, Interleaving, MoveCommand,
 };
 use platform_consensus_drive::{read_config, rotate_logs, start_logs, stop_on_panic, Drive};
 use platform_consensus_node::{Follower, Genesis, NoSnapshots, RocksDatabase, Store};
@@ -80,6 +80,10 @@ struct NodeArguments {
     /// prototype for new local networks, all of whose nodes need it.
     #[arg(long)]
     interleave: bool,
+    /// With `--interleave`, how many milliseconds to wait before a block runs and again before this
+    /// node signs it, for tests of crashes there.
+    #[arg(long, default_value_t = 0, requires = "interleave")]
+    pause: u64,
 }
 
 /// What nodes may word differently is not part of an answer.
@@ -198,7 +202,13 @@ async fn run_node(node: &NodeArguments, config: PlatformConfig) -> Result<(), Bo
         snapshots: Arc::new(NoSnapshots),
         queries: None,
         version: env!("CARGO_PKG_VERSION").to_string(),
-        interleaves: node.interleave,
+        interleaves: match node.interleave {
+            true => Some(Interleaving {
+                chain_locks: (drive.chain_locks()?, drive.chain_locks()?),
+                pause: Duration::from_millis(node.pause),
+            }),
+            false => None,
+        },
     };
     let result = run(
         &home,

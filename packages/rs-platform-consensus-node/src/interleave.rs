@@ -34,6 +34,7 @@ use platform_consensus::{
 use platform_consensus_safety::Quorum;
 use prost::Message;
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 use tracing::{error, info, warn};
 
 use crate::app::{AppInfo, Application, Genesis};
@@ -49,14 +50,23 @@ pub const LAG: i64 = 2;
 const CARRIER: u8 = 0xfe;
 /// The version of the block protocol.
 const BLOCK_PROTOCOL: u64 = 14;
-/// How long the state machine waits for a block to be completed before it gives the round up.
-const PATIENCE: Duration = Duration::from_secs(20);
 const STACK_SIZE: usize = 8 << 20;
+
+/// What a node asks Dash Core on its own account while it orders blocks.
+pub trait ChainLocks: Send {
+    /// The newest chain lock that Dash Core has.
+    fn newest(&mut self) -> Option<pb::CoreChainLock>;
+    /// Whether Dash Core has the block of a chain lock, and finds the lock good.
+    fn has(&mut self, lock: &pb::CoreChainLock) -> bool;
+}
 
 /// What interleaving needs besides what a node has anyway.
 pub struct InterleavedParts {
     /// The application.
     pub app: Box<dyn Application>,
+    /// Dash Core for the state machine and for the thread that runs blocks, for an application that
+    /// follows it.
+    pub chain_locks: Option<(Box<dyn ChainLocks>, Box<dyn ChainLocks>)>,
     /// How the chain starts, by the name that clients know it by.
     pub genesis: Genesis,
     /// The orders, which the state machine writes.
@@ -67,6 +77,9 @@ pub struct InterleavedParts {
     pub completions: Completions,
     /// The validator, with a signing record for completed blocks alone.
     pub validator: Option<Validator>,
+    /// How long to wait before a block runs, and again before this node signs it. For tests of
+    /// crashes at those points.
+    pub pause: Duration,
     /// The signature scheme.
     pub bls: Arc<dyn SignatureScheme>,
 }
@@ -77,6 +90,7 @@ struct Finished {
     block_id: BlockId,
     commit: Commit,
     response: ResponseProcessProposal,
+    app_version: u64,
 }
 
 /// Where the two chains are.
@@ -101,6 +115,7 @@ struct State {
     finished: std::collections::BTreeMap<i64, Finished>,
     is_running: bool,
     is_closed: bool,
+    completed: watch::Sender<i64>,
 }
 
 /// What the thread that runs blocks and the state machine tell each other.
@@ -131,9 +146,14 @@ impl Line {
         self.state().progress.clone()
     }
 
-    /// Waits for a block to be completed.
-    fn finished(&self, height: i64) -> Result<Finished, String> {
-        let start = std::time::Instant::now();
+    /// The height of the last completed block, as it grows.
+    pub fn completed(&self) -> watch::Receiver<i64> {
+        self.state().completed.subscribe()
+    }
+
+    /// Waits for a block to be completed. That can last as long as a quorum is not there, so only the
+    /// end of the node or of the thread that runs blocks ends it.
+    fn finished(&self, height: i64, completions: &Completions) -> Result<Finished, String> {
         let mut state = self.state();
         loop {
             if let Some(finished) = state.finished.get(&height) {
@@ -142,8 +162,10 @@ impl Line {
             if let Some(failure) = &state.progress.failure {
                 return Err(format!("no more blocks are completed: {failure}"));
             }
-            if state.is_closed || start.elapsed() > PATIENCE {
-                return Err(format!("the block at height {height} is not completed"));
+            if state.is_closed || completions.is_closed() {
+                return Err(format!(
+                    "the node stops before the block at height {height} is completed"
+                ));
             }
             state = self.wait(state);
         }
@@ -153,10 +175,12 @@ impl Line {
 /// Runs decided orders and completes the blocks.
 struct Runner {
     app: Box<dyn Application>,
+    chain_locks: Option<Box<dyn ChainLocks>>,
     orders: Store,
     completed: Store,
     completions: Completions,
     validator: Option<Validator>,
+    pause: Duration,
     bls: Arc<dyn SignatureScheme>,
     chain: Arc<ChainState>,
     line: Line,
@@ -252,6 +276,16 @@ impl Runner {
             .core_chain_lock
             .clone()
             .filter(|lock| lock.core_block_height > chain.last_core_chain_locked_height);
+        if let Some((chain_locks, lock)) = self.chain_locks.as_mut().zip(lock.as_ref()) {
+            // A quorum has it, so this node's Dash Core will have it too. What it does not have yet
+            // must not become an answer.
+            while !chain_locks.has(lock) {
+                if self.line.state().is_closed {
+                    return Err("the node stops".to_string());
+                }
+                thread::sleep(Duration::from_millis(200));
+            }
+        }
         let header = &order.header;
         let response = self.app.complete_order(
             RequestPrepareProposal {
@@ -350,6 +384,7 @@ impl Runner {
     /// Completes an order. Gives `false` when the node stops first.
     fn complete(&mut self, order: &Block) -> Result<bool, String> {
         let height = order.height();
+        thread::sleep(self.pause);
         let (block, parts) = self.build(order)?;
         // The application learns the name of the block it just made, and checks the rest.
         let response = self
@@ -364,6 +399,7 @@ impl Runner {
         if response.status != i32::from(ProposalStatus::Accept) {
             return Err(format!("the application refuses its own block at {height}"));
         }
+        thread::sleep(self.pause);
         self.completions.expect(height, &self.chain.validators);
         self.vote(&block)?;
         let Some(commit) = self.completions.wait(height) else {
@@ -407,10 +443,12 @@ impl Runner {
                 block_id: block.id.clone(),
                 commit: Commit::clone(&commit),
                 response,
+                app_version: block.header.version.unwrap_or_default().app,
             };
             state.finished.insert(height, finished);
             state.finished.retain(|kept, _| *kept > height - KEPT);
             state.progress.completed = height;
+            state.completed.send_replace(height);
         });
         Ok(true)
     }
@@ -484,6 +522,7 @@ impl Runner {
 /// The application as the state machine sees it when it only orders: nothing it asks makes it wait
 /// for the block before.
 pub struct Interleaved {
+    chain_locks: Option<Box<dyn ChainLocks>>,
     first: ResponseInitChain,
     orders: Store,
     bls: Arc<dyn SignatureScheme>,
@@ -497,15 +536,18 @@ impl Interleaved {
     /// Brings the application to the last completed block and starts to run the orders after it.
     pub fn open(parts: InterleavedParts) -> Result<(Self, Line), String> {
         let InterleavedParts {
+            chain_locks,
             mut app,
             genesis,
             orders,
             completed,
             completions,
             mut validator,
+            pause,
             bls,
         } = parts;
         completions.open();
+        let (ours, runners) = chain_locks.unzip();
         let chain = synchronize(app.as_mut(), &completed, bls.as_ref(), &genesis).map_err(text)?;
         let line = Line::default();
         for height in chain.initial_height.max(chain.last_height - KEPT)..=chain.last_height {
@@ -524,6 +566,7 @@ impl Interleaved {
             }
             line.change(|state| {
                 let finished = Finished {
+                    app_version: block.header.version.unwrap_or_default().app,
                     block_id: block.id.clone(),
                     commit,
                     response,
@@ -543,6 +586,7 @@ impl Interleaved {
         let ordered = ordered.map_or(0, |state| state.last_height);
         line.change(|state| {
             state.progress.completed = chain.last_height;
+            state.completed.send_replace(chain.last_height);
             state.progress.ordered = ordered;
         });
         if let Some(validator) = validator.as_mut().filter(|_| chain.last_height > 0) {
@@ -569,10 +613,12 @@ impl Interleaved {
         };
         let runner = Runner {
             app,
+            chain_locks: runners,
             orders: orders.clone(),
             completed,
             completions: completions.clone(),
             validator,
+            pause,
             bls: bls.clone(),
             chain,
             line: line.clone(),
@@ -583,6 +629,7 @@ impl Interleaved {
             .spawn(move || runner.work())
             .map_err(text)?;
         let interleaved = Self {
+            chain_locks: ours,
             first,
             orders,
             bls,
@@ -598,7 +645,7 @@ impl Interleaved {
     fn base(&self, height: i64) -> Result<Option<Finished>, String> {
         match height - LAG {
             below if below < self.initial_height => Ok(None),
-            below => self.line.finished(below).map(Some),
+            below => self.line.finished(below, &self.completions).map(Some),
         }
     }
 
@@ -713,9 +760,13 @@ impl Application for Interleaved {
             app_hash: answer.app_hash,
             tx_results: answer.tx_results,
             consensus_param_updates: answer.consensus_param_updates,
-            core_chain_lock_update: None,
+            core_chain_lock_update: self
+                .chain_locks
+                .as_mut()
+                .and_then(|chain_locks| chain_locks.newest())
+                .filter(|lock| lock.core_block_height > request.core_chain_locked_height),
             validator_set_update: answer.validator_set_update,
-            app_version: 1,
+            app_version: base.map_or(1, |base| base.app_version),
         })
     }
 
@@ -731,6 +782,15 @@ impl Application for Interleaved {
         if let Some(fault) = self.fault(&request, base.as_ref())? {
             warn!(height = request.height, fault, "refusing an order");
             answer.status = ProposalStatus::Reject.into();
+        }
+        // A decided order has a lock that a quorum found good.
+        let is_decided = request.height <= self.line.progress().ordered;
+        let lock = request.core_chain_lock_update.as_ref();
+        if let (Some(chain_locks), Some(lock), false) = (&mut self.chain_locks, lock, is_decided) {
+            if !chain_locks.has(lock) {
+                warn!(height = request.height, "refusing a chain lock");
+                answer.status = ProposalStatus::Reject.into();
+            }
         }
         Ok(answer)
     }

@@ -323,6 +323,7 @@ impl LiveNetwork {
             }
             let votes = Completions::new(&self.genesis.chain.chain_id, Arc::new(Bls));
             let (app, line) = Interleaved::open(InterleavedParts {
+                chain_locks: None,
                 app: Box::new(app),
                 genesis: self.genesis.clone(),
                 orders: Store::new(Arc::new(Disks {
@@ -335,6 +336,7 @@ impl LiveNetwork {
                     pro_tx_hash: member.pro_tx_hash,
                     guard,
                 }),
+                pause: Duration::ZERO,
                 bls: Arc::new(Bls),
             })?;
             completions = Some(votes);

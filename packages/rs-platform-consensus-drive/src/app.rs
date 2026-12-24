@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use dpp::dashcore::hashes::Hash;
 use dpp::dashcore::{BlockHash, ChainLock};
 use drive_abci::abci::app::{
     CheckTxAbciApplication, ConsensusAbciApplication, PlatformApplication,
@@ -17,7 +16,7 @@ use platform_consensus::proto::abci::{
     ResponseVerifyVoteExtension, ValidatorSetUpdate,
 };
 use platform_consensus::proto::types::CoreChainLock;
-use platform_consensus_node::{AppInfo, Application, Checker};
+use platform_consensus_node::{AppInfo, Application, ChainLocks, Checker};
 use prost::Message;
 use tenderdash_abci::proto::abci::abci_application_server::AbciApplication;
 use tenderdash_abci::proto::abci::{CheckTxType, RequestCheckTx, RequestInfo, ResponseException};
@@ -85,6 +84,32 @@ where
 {
     let response = handle(convert(request)?).map_err(|exception| exception.error)?;
     convert(&response)
+}
+
+/// Dash Core's chain locks.
+pub(crate) struct CoreChainLocks<C>(pub(crate) C);
+
+impl<C: CoreRPCLike + Send> ChainLocks for CoreChainLocks<C> {
+    fn newest(&mut self) -> Option<CoreChainLock> {
+        let lock = self.0.get_best_chain_lock().ok()?;
+        Some(CoreChainLock {
+            core_block_height: lock.block_height,
+            core_block_hash: lock.block_hash.to_byte_array().to_vec(),
+            signature: lock.signature.to_bytes().to_vec(),
+        })
+    }
+
+    fn has(&mut self, lock: &CoreChainLock) -> bool {
+        let Ok(lock) = chain_lock(lock.clone()) else {
+            return false;
+        };
+        let height = lock.block_height;
+        let has_block = |core: &C| {
+            let newest = core.submit_chain_lock(&lock);
+            newest.is_ok_and(|newest| newest >= height)
+        };
+        has_block(&self.0) && self.0.verify_chain_lock(&lock).unwrap_or(false)
+    }
 }
 
 fn chain_lock(lock: CoreChainLock) -> Result<ChainLock, String> {

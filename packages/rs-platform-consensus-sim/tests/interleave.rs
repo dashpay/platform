@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use platform_consensus::Bls;
 use platform_consensus_node::{Follower, MemoryDatabase, Store, LAG};
@@ -161,6 +161,40 @@ async fn should_go_on_after_all_nodes_crash_at_once() {
     }
     let height = network.height(0) + 3;
     network.reach(height, PATIENCE).await.expect("blocks");
+    network.check().expect("one chain, and nobody signed twice");
+    follow_as_ordinary_chain(&network, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_wait_for_a_quorum_and_still_stop_at_once() {
+    let mut network = network(5, 0, Duration::from_millis(100)).await;
+    network.reach(3, PATIENCE).await.expect("blocks");
+    for turn in 0..3 {
+        for index in 0..2 {
+            network.stop(index, true).await.expect("the node stops");
+        }
+        // The others order what they can, and wait for votes on a block that they ran.
+        sleep(Duration::from_secs(2)).await;
+        let height = network.height(2);
+        if turn == 1 {
+            let start = Instant::now();
+            for index in 2..5 {
+                network.stop(index, true).await.expect("the node stops");
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "{:?}",
+                start.elapsed()
+            );
+            for index in 2..5 {
+                network.start(index).await.expect("the node starts");
+            }
+        }
+        for index in 0..2 {
+            network.start(index).await.expect("the node starts");
+        }
+        network.reach(height + 3, PATIENCE).await.expect("blocks");
+    }
     network.check().expect("one chain, and nobody signed twice");
     follow_as_ordinary_chain(&network, 1);
 }

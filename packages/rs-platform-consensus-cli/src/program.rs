@@ -7,9 +7,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use platform_consensus::{Bls, SignatureScheme, Time, ORDER_SUFFIX};
 use platform_consensus_node::{
-    order_genesis, run_seed, start, Application, Checker, Completions, FileLogs, Genesis,
-    GossipSettings, Interleaved, InterleavedParts, QuorumSource, RocksDatabase, RuntimeParts,
-    SnapshotSource, StateSyncSettings, Store, Validator,
+    order_genesis, run_seed, start, Application, ChainLocks, Checker, Completions, FileLogs,
+    Genesis, GossipSettings, Interleaved, InterleavedParts, Line, QuorumSource, RocksDatabase,
+    RuntimeParts, SnapshotSource, StateSyncSettings, Store, Validator,
 };
 use platform_consensus_p2p::{NodeAddress, NodeInfo, NodeKey, RouterSettings, P2P_VERSION};
 use platform_consensus_rpc::{serve, serve_metrics, AppVersion, Queries, RpcParts};
@@ -40,8 +40,24 @@ pub struct AppParts {
     pub queries: Option<Arc<dyn Queries>>,
     /// The version of the application's software.
     pub version: String,
-    /// Whether to vote on the order of blocks while the application runs earlier ones.
-    pub interleaves: bool,
+    /// For a node that votes on the order of blocks while the application runs earlier ones.
+    pub interleaves: Option<Interleaving>,
+}
+
+/// What a node needs that votes on the order of blocks while the application runs earlier ones.
+pub struct Interleaving {
+    /// Dash Core, for the votes and for the blocks.
+    pub chain_locks: (Box<dyn ChainLocks>, Box<dyn ChainLocks>),
+    /// How long to wait before a block runs and before this node signs it, for tests of crashes.
+    pub pause: Duration,
+}
+
+/// The part of a node that completes blocks, and what it tells clients.
+struct Completing {
+    app: Interleaved,
+    completions: Completions,
+    database: Arc<RocksDatabase>,
+    line: Line,
 }
 
 pub(crate) fn now() -> Result<Time, Box<dyn Error>> {
@@ -124,12 +140,13 @@ fn open_validator(
 fn interleave(
     home: &Home,
     app: Box<dyn Application>,
+    interleaving: Interleaving,
     genesis: &Genesis,
     orders: Store,
     is_new: bool,
     bls: Arc<dyn SignatureScheme>,
-) -> Result<(Interleaved, Completions), Box<dyn Error>> {
-    let database = RocksDatabase::open(&home.data.join("completed"))?;
+) -> Result<Completing, Box<dyn Error>> {
+    let database = Arc::new(RocksDatabase::open(&home.data.join("completed"))?);
     let validator = (home.mode == Mode::Validator)
         .then(|| -> Result<Validator, Box<dyn Error>> {
             let (pro_tx_hash, signer, _) = home.signer.open()?;
@@ -148,16 +165,23 @@ fn interleave(
         })
         .transpose()?;
     let completions = Completions::new(&genesis.chain.chain_id, bls.clone());
-    let (app, _) = Interleaved::open(InterleavedParts {
+    let (app, line) = Interleaved::open(InterleavedParts {
+        chain_locks: Some(interleaving.chain_locks),
         app,
         genesis: genesis.clone(),
         orders,
-        completed: Store::new(Arc::new(database)),
+        completed: Store::new(database.clone()),
         completions: completions.clone(),
         validator,
+        pause: interleaving.pause,
         bls,
     })?;
-    Ok((app, completions))
+    Ok(Completing {
+        app,
+        completions,
+        database,
+        line,
+    })
 }
 
 /// Reads the genesis file.
@@ -229,7 +253,7 @@ pub async fn run(
     let mut app = parts.app;
     let mut app_info = app.info()?;
     let mut genesis = genesis;
-    if parts.interleaves {
+    if parts.interleaves.is_some() {
         genesis = order_genesis(&genesis);
         info.network.clone_from(&genesis.chain.chain_id);
     }
@@ -250,15 +274,26 @@ pub async fn run(
         .map(|(validator, _)| validator.pro_tx_hash);
     info.pro_tx_hash = pro_tx_hash.map(Vec::from).unwrap_or_default();
     let mut completions = None;
-    if parts.interleaves {
+    let mut clients = None;
+    if let Some(interleaving) = parts.interleaves {
         let mut completed = genesis.clone();
         completed.chain.chain_id = completed
             .chain
             .chain_id
             .trim_end_matches(ORDER_SUFFIX)
             .to_string();
-        let opened = interleave(home, app, &completed, store.clone(), is_new, bls.clone())?;
-        (app, completions) = (Box::new(opened.0) as Box<_>, Some(opened.1));
+        let opened = interleave(
+            home,
+            app,
+            interleaving,
+            &completed,
+            store.clone(),
+            is_new,
+            bls.clone(),
+        )?;
+        app = Box::new(opened.app);
+        completions = Some(opened.completions);
+        clients = Some((completed, opened.database, opened.line.completed()));
         app_info = app.info()?;
     }
     let state_sync = match home.state_sync {
@@ -293,9 +328,21 @@ pub async fn run(
     )?;
     let server = match &home.rpc {
         Some((address, settings)) => {
+            // Clients see the completed blocks.
+            let (node, genesis, database) = match clients {
+                Some((completed, database, height)) => {
+                    let store = Store::new(database.clone());
+                    (
+                        handle.clone().telling_of(store, height),
+                        completed,
+                        database,
+                    )
+                }
+                None => (handle.clone(), genesis, database),
+            };
             let parts = RpcParts {
                 settings: settings.clone(),
-                node: handle.clone(),
+                node,
                 genesis,
                 app: AppVersion {
                     version: parts.version,

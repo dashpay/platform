@@ -133,6 +133,7 @@ pub struct NodeHandle {
     transactions: TransactionGate,
     news: Newsroom,
     questions: mpsc::Sender<oneshot::Sender<Vec<PeerReport>>>,
+    completions: Option<Completions>,
 }
 
 /// What this node knows of a peer.
@@ -200,9 +201,22 @@ impl NodeHandle {
         verdict.await.ok()
     }
 
+    /// The same node for clients that see another chain than the one it votes on: the blocks it
+    /// completes of those that it orders.
+    pub fn telling_of(self, store: Store, height: watch::Receiver<i64>) -> Self {
+        Self {
+            store,
+            height,
+            ..self
+        }
+    }
+
     /// Stops the node.
     pub fn stop(&self) {
         self.inbox.close();
+        if let Some(completions) = &self.completions {
+            completions.close();
+        }
     }
 }
 
@@ -330,7 +344,9 @@ pub fn start(
         blocks: blocks.clone(),
         inbox: inbox.clone(),
         transactions: transactions.clone(),
+        completions: completions.clone(),
     };
+    let orders_first = completions.is_some();
     let (steps, step_events) = mpsc::unbounded_channel();
     let decided = Arc::new(Notify::new());
     let transaction_task = run_transactions(transactions, transaction_events, decided.clone());
@@ -400,7 +416,11 @@ pub fn start(
             .name("consensus".to_string())
             .stack_size(STACK_SIZE)
             .spawn(move || {
-                let _ = done.send(engine.run(origin, start_events));
+                let inbox = engine.inbox.clone();
+                let result = engine.run(origin, start_events);
+                // Its application can wait for a quorum, and gives up when the node stops.
+                let is_cut_short = orders_first && inbox.is_closed();
+                let _ = done.send(if is_cut_short { Ok(()) } else { result });
             })
             .map_err(halt)?;
         tokio::select! {

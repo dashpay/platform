@@ -15,7 +15,7 @@ use drive_abci::platform_types::platform::Platform;
 use drive_abci::rpc::core::DefaultCoreRPC;
 use drive_abci::server::start_grpc;
 use drive_abci::verify::verify_grovedb;
-use platform_consensus_node::Checker;
+use platform_consensus_node::{ChainLocks, Checker};
 use tokio::runtime::Handle;
 use tokio::signal::unix::{signal, SignalKind};
 use tokio_util::sync::CancellationToken;
@@ -23,6 +23,7 @@ use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 use url::Url;
 
+use crate::app::CoreChainLocks;
 use crate::{DriveApplication, DriveChecker};
 
 type Core = Arc<DefaultCoreRPC>;
@@ -161,6 +162,11 @@ impl Drive {
             core.password.clone(),
         )?);
         Ok(Arc::new(DriveChecker::new(self.platform.clone(), core)))
+    }
+
+    /// Dash Core's chain locks, over a connection of their own.
+    pub fn chain_locks(&self) -> Result<Box<dyn ChainLocks>, Box<dyn Error>> {
+        Ok(Box::new(CoreChainLocks(Self::core(&self.config)?)))
     }
 
     /// Answers DAPI's queries until `cancel` is cancelled.

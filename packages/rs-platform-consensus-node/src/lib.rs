@@ -51,7 +51,9 @@ pub use gossip::{
     VOTE_CHANNEL, VOTE_SET_CHANNEL,
 };
 pub use host::Validator;
-pub use interleave::{order_genesis, Interleaved, InterleavedParts, Line, Progress, LAG};
+pub use interleave::{
+    order_genesis, ChainLocks, Interleaved, InterleavedParts, Line, Progress, LAG,
+};
 pub use log::{describe_log, read_log, write_log, LogStore, Logged, MemoryLogs};
 pub use mempool::{Admission, Checker, Dropped, Mempool, MempoolSettings, WitnessError};
 pub use news::News;

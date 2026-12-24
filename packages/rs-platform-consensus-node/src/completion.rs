@@ -186,6 +186,10 @@ impl Completions {
         self.0.completed.notify_all();
     }
 
+    pub(crate) fn is_closed(&self) -> bool {
+        self.state().is_closed
+    }
+
     pub(crate) fn open(&self) {
         self.state().is_closed = false;
     }
