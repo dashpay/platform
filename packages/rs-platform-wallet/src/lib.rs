@@ -99,7 +99,7 @@ pub use wallet::identity::network::{
     new_identity_funding_minimum_now, new_identity_keys, new_identity_keys_now,
     new_identity_takes_classical_dashpay_keys, IdentityKeySeedResolver, InvitationAmountCheck,
     KeyExchangeKeySlot, NewIdentityKey, NewIdentityKeys, PersistedNewIdentityKey,
-    CLASSICAL_NEW_IDENTITY_KEY_COUNT,
+    ProvisionedIdentity, ProvisionedIdentityKeys, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
 };
 pub use wallet::identity::network::{
     private_document_create_fee, private_document_create_fee_for,

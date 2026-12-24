@@ -131,6 +131,43 @@ impl PlatformWallet {
         S: dpp::identity::signer::Signer<dpp::address_funds::PlatformAddress> + Send + Sync,
         P: dpp::shielded::builder::OrchardProver,
     {
+        self.shielded_shield_from_account_within_fee_limit(
+            coordinator,
+            shielded_account,
+            payment_account,
+            amount,
+            None,
+            signer,
+            prover,
+        )
+        .await
+    }
+
+    /// [`Self::shielded_shield_from_account`], refused where it would keep more for its fee
+    /// than the caller agreed to: `max_fee_credits` is the highest
+    /// [`ShieldedShieldPreflight::fee_reserve_credits`] the shield may have, the figure
+    /// [`Self::shielded_shield_preflight`] showed. `None` sets no limit.
+    ///
+    /// The inputs are planned again from the balances the wallet holds when the shield runs. A
+    /// plan that changed since the fee was shown (credits arrived on another address, the
+    /// network began charging the archive fee) and keeps more than the limit is refused with
+    /// [`PlatformWalletError::AddressFeeAboveLimit`] before anything is fetched, signed, proved
+    /// or sent.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn shielded_shield_from_account_within_fee_limit<S, P>(
+        &self,
+        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
+        shielded_account: u32,
+        payment_account: u32,
+        amount: u64,
+        max_fee_credits: Option<Credits>,
+        signer: &S,
+        prover: P,
+    ) -> WalletResult<()>
+    where
+        S: dpp::identity::signer::Signer<dpp::address_funds::PlatformAddress> + Send + Sync,
+        P: dpp::shielded::builder::OrchardProver,
+    {
         self.shielded_shield_from_account_impl(
             coordinator,
             shielded_account,
@@ -139,6 +176,7 @@ impl PlatformWallet {
             None,
             amount,
             [0u8; 36], // empty memo
+            max_fee_credits,
             signer,
             prover,
         )
@@ -179,6 +217,39 @@ impl PlatformWallet {
         S: dpp::identity::signer::Signer<dpp::address_funds::PlatformAddress> + Send + Sync,
         P: dpp::shielded::builder::OrchardProver,
     {
+        self.shielded_shield_from_account_to_recipient_within_fee_limit(
+            coordinator,
+            shielded_account,
+            payment_account,
+            recipient_raw_43,
+            amount,
+            memo,
+            None,
+            signer,
+            prover,
+        )
+        .await
+    }
+
+    /// [`Self::shielded_shield_from_account_to_recipient`], held to `max_fee_credits` as
+    /// [`Self::shielded_shield_from_account_within_fee_limit`] holds a shield to it.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn shielded_shield_from_account_to_recipient_within_fee_limit<S, P>(
+        &self,
+        coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
+        shielded_account: u32,
+        payment_account: u32,
+        recipient_raw_43: &[u8; 43],
+        amount: u64,
+        memo: [u8; 36],
+        max_fee_credits: Option<Credits>,
+        signer: &S,
+        prover: P,
+    ) -> WalletResult<()>
+    where
+        S: dpp::identity::signer::Signer<dpp::address_funds::PlatformAddress> + Send + Sync,
+        P: dpp::shielded::builder::OrchardProver,
+    {
         let recipient = Option::<grovedb_commitment_tree::PaymentAddress>::from(
             grovedb_commitment_tree::PaymentAddress::from_raw_address_bytes(recipient_raw_43),
         )
@@ -196,6 +267,7 @@ impl PlatformWallet {
             Some(recipient),
             amount,
             memo,
+            max_fee_credits,
             signer,
             prover,
         )
@@ -212,6 +284,7 @@ impl PlatformWallet {
         recipient: Option<grovedb_commitment_tree::PaymentAddress>,
         amount: u64,
         memo: [u8; 36],
+        max_fee_credits: Option<Credits>,
         signer: &S,
         prover: P,
     ) -> WalletResult<()>
@@ -229,15 +302,18 @@ impl PlatformWallet {
         let (_admission, _shield_guard) =
             self.admit_single_flight_shielded_spend(coordinator).await?;
 
-        let inputs = self
+        let plan = self
             .shielded_shield_plan_for_account(
                 payment_account,
                 kinds,
                 Some(&|address| signer.can_sign_with(address)),
             )
             .await
-            .map_err(PlatformWalletError::before_dispatch)?
-            .select_inputs(amount)?;
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let inputs = plan.select_inputs(amount)?;
+        // Input 0 keeps the plan's whole reserve whichever inputs the amount takes, so that
+        // is the most the shield can be charged, and the figure the preflight showed.
+        refuse_fee_above_limit(plan.preflight.fee_reserve_credits, max_fee_credits)?;
         // Before the proof is paid for: an operation sent with an unknown outcome may still spend
         // from these addresses, with the nonce the shield would sign.
         self.platform().ensure_no_pending_spend(inputs.keys())?;
@@ -255,7 +331,9 @@ impl PlatformWallet {
                 })?
                 .clone()
         };
-        super::super::shielded::operations::shield_to(
+        // Built at the version the reserve was worked out at, and refused if the network has
+        // moved from it: a shield is not priced by a schedule its limit was not held to.
+        super::super::shielded::operations::shield_to_at_version(
             &self.core().sdk,
             coordinator.store(),
             Some(self.persister()),
@@ -268,6 +346,7 @@ impl PlatformWallet {
             memo,
             signer,
             &prover,
+            plan.platform_version,
         )
         .await
     }

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Ledger of the qa-fix-loop skill: one entry per defect, from "found" to
-// "passed on a device". It lives outside the repository, in the QA home
-// directory, and has one writer: the coordinator.
+// Ledger of the qa-fix-loop skill: defects and device passes. It lives
+// outside the repository, in the QA home directory, and has one writer:
+// the coordinator.
 //
 //   node ledger.mjs --home <dir> <command> [args]     (or set QA_HOME)
 //
@@ -15,6 +15,11 @@ import { execFileSync } from 'node:child_process';
 
 const GH = process.env.GH_BIN || 'gh';
 const STATES = ['found', 'threaded', 'pr-open', 'merged', 'failed', 'passed', 'closed', 'decision'];
+const PASS_ACTIONS = {
+  running: 'Check harness and report progress.',
+  returned: 'Verify and account for results, confirm session completion if applicable, then close.',
+  failed: 'Verify partial results, confirm session abandonment if applicable, then close.',
+};
 const APPS = ['swift', 'kotlin'];
 const CLOSE_REASONS = ['duplicate', 'not-a-bug', 'by-design', 'fixture', 'infra', 'wont-fix'];
 const NUDGE_AFTER_MINUTES = 60;
@@ -31,13 +36,18 @@ const HELP = `Usage: node ledger.mjs [--home <dir>] <command>
   nudged <id>                 count a nudge sent to the item's fix thread
   sync                        read each item's pull request and the base head from GitHub
   next                        print the actions that are due, one per line
+  pass-start --id <slug> --app <app> --commit <sha> [--agent <ref>] [--session <id>]
+  pass-set <id> phase=<phase> [agent=<ref>] [session=<id>] [note=<text>]
   retest-start --app <app> --commit <sha> --ids a,b [--agent <ref>]
   retest-result <id> --app <app> --result pass|fail [--evidence <text>]
   table                       the ledger as a Markdown table
   show <id>                   one item as JSON
 
 States: ${STATES.join(', ')}.
-An item is finished when it is passed, closed, or merged with nothing left to retest.`;
+An item is finished when it is passed, closed, or merged with nothing left to retest.
+A pass starts running, then returns or fails. Keep it open until results are
+accounted for and its session finish (if any) is confirmed. Keep phase=running
+when attaching a worker reference after dispatch.`;
 
 function fail(message) {
   console.error(`ledger: ${message}`);
@@ -327,7 +337,9 @@ const commands = {
 
   next(home) {
     const ledger = load(home);
-    const lines = [];
+    const passes = ledger.passes ?? [];
+    const activePasses = passes.filter((pass) => pass.phase !== 'closed');
+    const lines = activePasses.map((pass) => `PASS ${pass.id}: ${pass.phase} (${pass.app}). ${PASS_ACTIONS[pass.phase]}`);
     for (const item of ledger.items) {
       const pr = item.pr ? `#${item.pr}` : 'no PR';
       if (item.state === 'found') {
@@ -364,13 +376,62 @@ const commands = {
       }
     }
     const open = ledger.items.filter((i) => !finished(i) && i.state !== 'decision');
-    if (ledger.items.length && open.length === 0) {
-      lines.push('DONE: every item is passed, closed or merged with nothing to retest. Write the final report and remove the scheduled check.');
+    if ((ledger.items.length || passes.length) && open.length === 0 && activePasses.length === 0) {
+      const summary = passes.length
+        ? 'all passes are closed and no defect work is due'
+        : 'every item is passed, closed or merged with nothing to retest';
+      lines.push(`DONE: ${summary}. Write the final report and remove the scheduled check.`);
     }
     if (ledger.syncedAt === undefined || minutesSince(ledger.syncedAt) > 10) {
       lines.unshift(`STALE: last sync ${ledger.syncedAt ?? 'never'}. Run sync first.`);
     }
     console.log(lines.length ? lines.join('\n') : 'nothing is due');
+  },
+
+  'pass-start': (home, { flags }) => {
+    const ledger = load(home);
+    const { id, app, commit, agent, session } = flags;
+    for (const key of ['id', 'app', 'commit']) {
+      if (!flags[key] || flags[key] === true) fail(`pass-start needs --${key}`);
+    }
+    for (const key of ['agent', 'session']) {
+      if (flags[key] === true) fail(`--${key} needs a value`);
+    }
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)) fail('pass id must be a lowercase slug');
+    checkApps([app]);
+    ledger.passes ??= [];
+    if (ledger.passes.some((pass) => pass.id === id)) fail(`pass "${id}" already exists`);
+    ledger.passes.push({ id, app, commit, agent, session, phase: 'running', startedAt: now() });
+    save(home, ledger);
+    console.log(`${id}: running`);
+  },
+
+  'pass-set': (home, { positional: [id, ...assignments] }) => {
+    const ledger = load(home);
+    const pass = ledger.passes?.find((entry) => entry.id === id);
+    if (!pass) fail(`no pass "${id ?? ''}"`);
+    const updates = {};
+    for (const assignment of assignments) {
+      const separator = assignment.indexOf('=');
+      const key = assignment.slice(0, separator);
+      const value = assignment.slice(separator + 1);
+      if (separator === -1 || !['phase', 'agent', 'session', 'note'].includes(key)) {
+        fail('pass-set takes phase=, agent=, session= or note= assignments');
+      }
+      if (!value && key !== 'note') fail(`${key} needs a value`);
+      updates[key] = value;
+    }
+    const { phase } = updates;
+    if (!['running', 'returned', 'failed', 'closed'].includes(phase)) {
+      fail('pass-set needs phase=running, returned, failed or closed');
+    }
+    if (phase !== pass.phase) {
+      const allowed = pass.phase === 'running' ? ['returned', 'failed'] : ['closed'];
+      if (!allowed.includes(phase)) fail(`cannot move pass from ${pass.phase} to ${phase}`);
+    }
+    Object.assign(pass, updates);
+    save(home, ledger);
+    console.log(`${id}: ${phase}`);
   },
 
   'retest-start': (home, { flags }) => {

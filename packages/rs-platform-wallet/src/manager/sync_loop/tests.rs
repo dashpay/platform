@@ -448,3 +448,25 @@ async fn should_call_the_start_hook_once_the_loop_runs() {
         .await
         .is_some());
 }
+
+/// A coordinator a stream wakes for whole passes in every block rests between them: one pass
+/// per follow-up delay, not one per wake.
+#[tokio::test(start_paused = true)]
+async fn should_rest_between_whole_passes_that_wakes_ask_for() {
+    let coordinator = MarkingCoordinator::streamed();
+    coordinator
+        .looping(async {
+            tokio::time::sleep(30 * SECOND).await;
+            for _ in 0..12 {
+                coordinator.sync.trigger().wake();
+                tokio::time::sleep(SECOND).await;
+            }
+            tokio::time::sleep(20 * SECOND).await;
+            assert_eq!(
+                coordinator.whole(),
+                [0, 30, 35, 40, 45, 50].map(|at| at * SECOND),
+                "the first wake's pass runs at once, the later ones five seconds apart"
+            );
+        })
+        .await;
+}

@@ -1,138 +1,98 @@
-// Submit a single testRun document (an append-only test-execution record).
-//
-// QA_IDENTITY_ID is whoever records the run: the contract owner or any identity
-// the owner listed with admin.mjs. The run's $ownerId is that identity.
-//
-// Usage:
-//   QA_IDENTITY_ID=... QA_PRIVATE_KEY=... node src/submit-run.mjs \
-//     --testId CORE-05 --result pass --buildRef 45fdf33901 \
-//     --device "iPhone 16 (iOS 18.2)" --evidence "txid:30010050…" --notes "..."
-//
-//   --result must be one of: pass | fail | blocked | skipped
-//   --network defaults to $NETWORK (testnet). --blockerReason for blocked/skipped.
-//   --ranOn names the network the test ran on when it is not the one the run is
-//   recorded on: a devnet or local network run is recorded on the testnet QA
-//   contract with `--ranOn devnet` or `--ranOn local`.
+// A confirmed run is permanent. Lease renewal is a separate, best-effort write.
+import { appCode, APP_BY_CODE, DEFAULT_APP } from './codes.mjs';
+import { check, checkLengths, command, context, fail, options, runCli } from './cli.mjs';
+import { create } from './create-attempt.mjs';
+import { replace, requireOwned, requireLive } from './lease.mjs';
+import { getSession } from './scan.mjs';
+import { scopeIds } from './session-scope.mjs';
+import { findAdmin, networkId } from './sdk.mjs';
 
-import { parseArgs } from 'node:util';
-import { randomBytes } from 'node:crypto';
-import {
-  loadDotEnv, connect, loadOwnerAuth, readConfig, networkId, findAdmin, requireCurrentSchema,
-} from './sdk.mjs';
-import { appCode, DEFAULT_APP } from './codes.mjs';
-
-const RESULTS = ['pass', 'fail', 'blocked', 'skipped'];
-
-async function main() {
-  loadDotEnv();
-  const { values } = parseArgs({
-    options: {
-      testId: { type: 'string' },
-      app: { type: 'string' },
-      result: { type: 'string' },
-      buildRef: { type: 'string' },
-      network: { type: 'string' },
-      ranOn: { type: 'string' },
-      device: { type: 'string' },
-      evidence: { type: 'string' },
-      notes: { type: 'string' },
-      blockerReason: { type: 'string' },
-      force: { type: 'boolean', default: false },
-    },
-  });
-
-  const appName = values.app || DEFAULT_APP;
-  const app = appCode(appName);
-  const testId = values.testId?.trim();
-  const result = values.result?.trim().toLowerCase();
-  const buildRef = values.buildRef?.trim();
-  if (!testId || !result || !buildRef) {
-    throw new Error('Required: --testId, --result, --buildRef.');
+async function renew(ctx, auth, initial, testId) {
+  const id = initial.session.id;
+  try {
+    // Expiry is final even if a subsequent proof comes from an older block.
+    requireLive(initial.session, initial.now);
+    const { session, now } = await getSession(ctx, id);
+    requireOwned(session, auth);
+    requireLive(session, now);
+    const changes = session.currentTestId === testId ? { currentTestId: undefined } : {};
+    const confirmed = await replace(ctx, auth, session, changes);
+    requireLive(confirmed.session, confirmed.now);
+    return { leaseRenewed: true, lease: 'live', reason: null };
+  } catch (error) {
+    return {
+      leaseRenewed: false, lease: error.exitCode === 4 ? 'lost' : 'unknown',
+      reason: `Stop testing. Check node src/session.mjs show --session ${id} --network ${ctx.network}. Do not resubmit.`,
+    };
   }
-  if (!RESULTS.includes(result)) {
-    throw new Error(`--result must be one of: ${RESULTS.join(', ')} (got '${result}').`);
-  }
-  // A run can never be changed or deleted, so an empty --ranOn is refused
-  // rather than read as "where the run is written".
-  if (values.ranOn !== undefined && !values.ranOn.trim()) {
-    throw new Error('--ranOn needs the network the test ran on (devnet, local or testnet).');
-  }
-
-  // --network selects the target network (so the connection, the loaded contract
-  // config, and the stamped properties.network all agree), defaulting to $NETWORK.
-  if (values.network?.trim()) process.env.NETWORK = values.network.trim();
-
-  const { sdk, mod, network } = await connect();
-  const cfg = readConfig(network);
-  if (!cfg?.contractId) throw new Error(`No contract registered for ${network}. Run register.mjs first.`);
-  requireCurrentSchema(cfg, network);
-  const contractId = cfg.contractId;
-
-  const { ownerId, signer, identityKey } = await loadOwnerAuth(sdk, mod, network);
-
-  // The platform accepts a run only from an identity the contract owner listed
-  // (testRun.ownerRefersTo). Say so here rather than let the create be refused
-  // with a reference error, which would also cost the writer its fee. The read
-  // can be a block behind, so a listing made seconds ago may not show yet.
-  if (!await findAdmin(sdk, contractId, ownerId)) {
-    throw new Error(`${ownerId} is not listed as an admin of ${contractId} on ${network}, so it cannot record runs. `
-      + `Ask the contract owner (${cfg.ownerId ?? 'see contract-id file'}) to run: node src/admin.mjs add ${ownerId}. `
-      + 'If it was listed a moment ago, run this again in a few seconds.');
-  }
-
-  // App lookups can never change, so a run filed under a code this contract
-  // stores for another app stays wrong for good: refuse when codes.mjs and the
-  // contract disagree.
-  const appRes = await sdk.documents.query({
-    dataContractId: contractId, documentTypeName: 'app', where: [['code', '==', app]], limit: 1,
-  });
-  let storedAppName;
-  for (const d of appRes.values()) if (d) storedAppName = d.toJSON().name;
-  if (storedAppName !== undefined && storedAppName.toLowerCase() !== appName.toLowerCase()) {
-    throw new Error(`App code ${app} is stored as '${storedAppName}' on ${contractId}, but codes.mjs gives it to '${appName}'. `
-      + 'Fix codes.mjs to match the contract; nothing was recorded.');
-  }
-
-  // testRun is immutable + non-deletable, so a typo'd testId would create a
-  // permanent orphan. Require the matching (testId, app) testCase to exist first.
-  if (!values.force) {
-    const res = await sdk.documents.query({
-      dataContractId: contractId,
-      documentTypeName: 'testCase',
-      where: [['testId', '==', testId], ['app', '==', app]],
-      limit: 1,
-    });
-    let exists = false;
-    for (const d of res.values()) if (d) exists = true;
-    if (!exists) {
-      throw new Error(`No testCase '${testId}' for app '${appName}' (code ${app}) on ${network}. `
-        + 'Seed it first, or pass --force to record the run anyway.');
-    }
-  }
-
-  // The QA contract lives on testnet, so a test run on a devnet or a local
-  // network is recorded there and says where it ran through --ranOn.
-  const ranOn = values.ranOn?.trim() || network;
-  const properties = {
-    testId, app, result, network: networkId(ranOn), buildRef,
-  };
-  if (values.device) properties.device = values.device;
-  if (values.evidence) properties.evidence = values.evidence;
-  if (values.notes) properties.notes = values.notes;
-  if (values.blockerReason) properties.blockerReason = values.blockerReason;
-
-  const { Document } = mod;
-  const doc = new Document({
-    ownerId,
-    dataContractId: contractId,
-    documentTypeName: 'testRun',
-    properties,
-    entropy: Uint8Array.from(randomBytes(32)),
-  });
-
-  console.log(`Submitting testRun: ${appName}/${testId} = ${result} (build ${buildRef}, ran on ${ranOn}) on ${network} ...`);
-  await sdk.documents.create({ document: doc, identityKey, signer });
-  console.log(`✅ testRun recorded for ${appName}/${testId} (${result}).`);
 }
 
-main().catch((e) => { console.error('submit-run failed:', e?.stack || e); process.exit(1); });
+async function checkCatalog(ctx, properties, session, force) {
+  const { app, testId } = properties;
+  const query = (documentTypeName, where) => ctx.sdk.documents.query({
+    dataContractId: ctx.cfg.contractId, documentTypeName, where, limit: 1,
+  });
+  // An immutable run filed under a code for another app stays wrong forever.
+  const apps = await query('app', [['code', '==', app]]);
+  for (const doc of apps.values()) {
+    if (doc && doc.properties.name.toLowerCase() !== APP_BY_CODE[app]?.toLowerCase()) {
+      fail(1, 'Stored app name differs from codes.mjs. Check the app code before recording.');
+    }
+  }
+  if (force) return;
+  const cases = await query('testCase', [['testId', '==', testId], ['app', '==', app]]);
+  const found = [...cases.values()].find(Boolean);
+  if (!found) fail(1, 'No matching testCase for this app. Seed it first or use --force.');
+  if (session) {
+    const { tier, category } = found.properties;
+    const candidate = { app, testId, tier: Number(tier), category: Number(category) };
+    check(scopeIds([candidate], session).length, 'Test outside session scope. Use --force to record anyway.');
+  }
+}
+
+export function submit(args, injected) {
+  return command(async () => {
+    const v = options(args, [
+      'testId', 'app', 'result', 'buildRef', 'ranOn', 'device', 'evidence', 'notes', 'blockerReason', 'session',
+    ], ['force']);
+    const result = v.result?.toLowerCase();
+    check(v.testId && (v.buildRef || v.session), 'Provide --testId and either --session or --buildRef.');
+    check(['pass', 'fail', 'blocked', 'skipped'].includes(result), 'Use --result pass, fail, blocked or skipped.');
+    checkLengths('testRun', v);
+    const ctx = await context(injected, v);
+    const auth = await ctx.auth();
+    const initial = v.session ? await getSession(ctx, v.session) : null;
+    const session = initial?.session;
+    if (v.session) {
+      requireOwned(session, auth);
+      if (session.status !== 'active') fail(4, 'Session finished.');
+    }
+    let app;
+    let network;
+    try {
+      app = v.app ? appCode(v.app) : session?.app ?? appCode(DEFAULT_APP);
+      network = v.ranOn ? networkId(v.ranOn) : session?.network ?? networkId(ctx.network);
+    } catch (e) { fail(2, e.message); }
+    const buildRef = v.buildRef ?? session?.buildRef;
+    check(!session || (session.app === app && session.network === network && session.buildRef === buildRef),
+      'Explicit app, build or run network conflicts with the session.');
+    if (!await findAdmin(ctx.sdk, ctx.cfg.contractId, auth.ownerId)) {
+      fail(1, 'Only listed admins can record runs. Ask the contract owner to add this identity with admin.mjs.');
+    }
+    const properties = { testId: v.testId, app, network, buildRef, result };
+    for (const field of ['device', 'evidence', 'notes', 'blockerReason']) {
+      if (v[field]) properties[field] = v[field];
+    }
+    await checkCatalog(ctx, properties, session, v.force);
+    if (session) {
+      properties.sessionId = new ctx.mod.Identifier(session.id);
+      if (!v.device && session.device) properties.device = session.device;
+    }
+    const { doc } = await create(ctx, auth, 'testRun', properties, v.force);
+    const recorded = { recorded: true, runId: doc.id, sessionId: session?.id ?? null };
+    if (!session) return recorded;
+    return { ...recorded, ...await renew(ctx, auth, initial, v.testId) };
+  });
+}
+
+await runCli(import.meta.url, submit);

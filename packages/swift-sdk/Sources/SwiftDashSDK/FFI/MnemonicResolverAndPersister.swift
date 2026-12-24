@@ -356,8 +356,9 @@ private func mnemonicResolverDestroyTrampoline(_: UnsafeMutableRawPointer?) {}
 /// and the key is linked to its identity by its public key once Platform
 /// accepted it.
 ///
-/// For `platform_wallet_derive_and_persist_new_identity_keys` the callback
-/// runs while Rust holds the wallet's lifecycle gate, which a wallet removal
+/// For `platform_wallet_derive_and_persist_new_identity_keys` and
+/// `platform_wallet_provision_new_identity` the callback runs while Rust
+/// holds the wallet's lifecycle gate, which a wallet removal
 /// (`PlatformWalletManager.deleteWallet`) waits for. So it writes the
 /// Keychain and nothing else: it calls no wallet or manager API, never
 /// removes the wallet (that would wait for itself), and does not wait on the

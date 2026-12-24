@@ -52,6 +52,7 @@ class JsPackagesTest(unittest.TestCase):
                 self.assertNotIn("docker", command)
                 dependencies = {**manifest.get("dependencies", {}), **manifest.get("devDependencies", {})}
                 self.assertNotIn("dockerode", dependencies)
+                self.assertNotIn("@dashevo/dp-services-ctl", dependencies)
 
     def test_should_map_every_filtered_package_to_a_workspace(self):
         known = js.packages_in_filter()
@@ -70,9 +71,10 @@ class JsPackagesTest(unittest.TestCase):
         for package in (*grouped, *js.TEST_COMMANDS):
             self.assertIn(package, known)
 
-    def test_should_test_each_group_in_one_job_and_dashmate_alone(self):
+    def test_should_group_docker_tests_separately_from_node_and_browser_tests(self):
         jobs = js.test_jobs([
             "@dashevo/dpns-contract",
+            "@dashevo/dapi-grpc",
             "@dashevo/wasm-sdk",
             "dash",
             "@dashevo/dapi",
@@ -82,12 +84,19 @@ class JsPackagesTest(unittest.TestCase):
         self.assertEqual(
             jobs,
             [
-                {"name": "dashmate", "packages": [{"package": "dashmate", "command": "test:ci"}]},
+                {
+                    "name": "Docker packages",
+                    "packages": [
+                        {"package": "@dashevo/dapi", "command": "test"},
+                        {"package": "dashmate", "command": "test:ci"},
+                    ],
+                },
                 {
                     "name": js.NODE_ONLY,
+                    "node_only": True,
                     "packages": [
                         {"package": "@dashevo/dpns-contract", "command": "test"},
-                        {"package": "@dashevo/dapi", "command": "test"},
+                        {"package": "@dashevo/dapi-grpc", "command": "test"},
                     ],
                 },
                 {
@@ -107,10 +116,19 @@ class JsPackagesTest(unittest.TestCase):
             jobs,
             [{
                 "name": "@dashevo/platform-test-suite",
+                "node_only": True,
                 "packages": [{"package": "@dashevo/platform-test-suite", "command": "test:unit"}],
             }],
         )
         self.assertEqual(js.test_jobs([]), [])
+
+    def test_should_only_send_node_tests_to_the_light_pool_even_in_single_package_jobs(self):
+        node_only = set(dict(js.GROUPS)[js.NODE_ONLY])
+        self.assertTrue(node_only.isdisjoint({"@dashevo/dapi", "dashmate"}))
+        for package in [*js.packages_in_filter(), "unknown"]:
+            with self.subTest(package=package):
+                job, = js.test_jobs([package])
+                self.assertEqual(job.get("node_only", False), package in node_only)
 
     def test_should_test_every_pull_request_package_in_four_jobs(self):
         tested, _ = js.select("pr", True, True, [], [], js.packages_in_filter())

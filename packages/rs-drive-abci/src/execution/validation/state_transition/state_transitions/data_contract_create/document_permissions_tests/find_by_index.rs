@@ -19,6 +19,13 @@ fn join_requests() -> Value {
     contract
 }
 
+fn requests_without_owner() -> Value {
+    let mut requests = join_requests();
+    requests["documentSchemas"]["joinRequest"]["indices"][0]["properties"][1] =
+        json!({ "message": "asc" });
+    requests
+}
+
 fn vote() -> Value {
     json_document_to_json_value(
         "tests/supporting_files/contract/reference-validation/reference-validation-contract-lookup-registration-foreign-valid.json",
@@ -62,10 +69,11 @@ async fn register(
 
 async fn register_foreign(
     owner: &Owner,
+    requests: Value,
     platform_version: &PlatformVersion,
 ) -> (Outcome, Identifier) {
-    let (outcome, id) = register(owner, join_requests(), 1, platform_version).await;
-    assert_executed(&outcome, "the repeated-property index alone");
+    let (outcome, id) = register(owner, requests, 1, platform_version).await;
+    assert_executed(&outcome, "the index without the owner");
     let mut contract = vote();
     contract["documentSchemas"]["vote"]["properties"]["voterId"]["refersTo"]["contractId"] =
         json!(id.to_string(Encoding::Base58));
@@ -105,7 +113,7 @@ async fn should_reopen_a_local_lookup_registered_at_15_but_refuse_an_update() {
     let (outcome, id) = register(&owner, local_vote(join_requests()), 1, version).await;
     assert_executed(&outcome, "the local lookup at protocol version 15");
     let update = update_registered(&owner, id).await;
-    assert_paid_contract_structure_error_in_block(&update, NO_INDEX, 2);
+    assert_paid_contract_structure_error(&update, "repeats property", 2);
     assert_structure_error_code(&update);
 }
 
@@ -113,19 +121,19 @@ async fn should_reopen_a_local_lookup_registered_at_15_but_refuse_an_update() {
 async fn should_register_a_foreign_lookup_at_15_but_refuse_an_update() {
     let version = PlatformVersion::get(15).unwrap();
     let owner = owner_at(version.protocol_version);
-    let (outcome, id) = register_foreign(&owner, version).await;
+    let (outcome, id) = register_foreign(&owner, join_requests(), version).await;
     assert_executed(&outcome, "the foreign lookup at protocol version 15");
     assert_invalid_foreign_lookup(update_registered(&owner, id).await);
 }
 
 #[tokio::test]
 async fn should_refuse_a_local_lookup_when_the_index_omits_the_owner() {
-    let outcome = register_local(join_requests(), PlatformVersion::latest()).await;
+    let outcome = register_local(requests_without_owner(), PlatformVersion::latest()).await;
     assert_paid_contract_structure_error_in_block(&outcome, NO_INDEX, 1);
 }
 
 #[tokio::test]
-async fn should_register_a_local_lookup_with_an_exact_index_beside_a_repeated_one() {
+async fn should_refuse_a_repeated_index_beside_an_exact_local_lookup_index() {
     let mut requests = join_requests();
     requests["documentSchemas"]["joinRequest"]["indices"]
         .as_array_mut()
@@ -136,14 +144,14 @@ async fn should_register_a_local_lookup_with_an_exact_index_beside_a_repeated_on
             "unique": true
         }));
     let outcome = register_local(requests, PlatformVersion::latest()).await;
-    assert_executed(&outcome, "an index over both keys");
+    assert_paid_contract_structure_error(&outcome, "repeats property", 1);
 }
 
 #[tokio::test]
 async fn should_refuse_a_foreign_lookup_when_the_index_omits_the_owner() {
     let version = PlatformVersion::latest();
     let owner = owner_at(version.protocol_version);
-    let (outcome, _) = register_foreign(&owner, version).await;
+    let (outcome, _) = register_foreign(&owner, requests_without_owner(), version).await;
     assert_invalid_foreign_lookup(outcome);
 }
 

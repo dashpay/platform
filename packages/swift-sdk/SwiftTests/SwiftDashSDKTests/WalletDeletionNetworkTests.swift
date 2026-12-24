@@ -30,6 +30,7 @@ final class WalletDeletionNetworkTests: XCTestCase {
         let container: ModelContainer
         let keychain: KeychainManager
         let storage: WalletStorage
+        let wrappingKeys: KeychainKeyExchangeWrappingKeyStorage
         let manager: PlatformWalletManager
         let log: RemovalLog
     }
@@ -51,8 +52,11 @@ final class WalletDeletionNetworkTests: XCTestCase {
         let container = try DashModelContainer.createInMemory()
         let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
         let storage = WalletStorage(keychainService: "org.dashfoundation.tests.\(UUID().uuidString)")
+        let wrappingKeys = KeychainKeyExchangeWrappingKeyStorage(
+            keychainService: "org.dashfoundation.tests.\(UUID().uuidString)")
         let walletId = self.walletId
         addTeardownBlock {
+            try? wrappingKeys.deleteWrappingKey(walletId: walletId)
             try? keychain.deleteAllIdentityPrivateKeys(forWalletId: walletId)
             try? storage.deleteMnemonic(for: walletId)
         }
@@ -63,6 +67,7 @@ final class WalletDeletionNetworkTests: XCTestCase {
         )
         manager.walletDeletionKeychain = keychain
         manager.walletDeletionStorage = storage
+        manager.walletDeletionWrappingKeyStorage = wrappingKeys
         let log = RemovalLog()
         manager.nativeRemoveWalletCall = { _, walletIdBytes in
             if let walletIdBytes {
@@ -70,7 +75,9 @@ final class WalletDeletionNetworkTests: XCTestCase {
             }
             return PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
         }
-        return Fixture(container: container, keychain: keychain, storage: storage, manager: manager, log: log)
+        return Fixture(
+            container: container, keychain: keychain, storage: storage, wrappingKeys: wrappingKeys,
+            manager: manager, log: log)
     }
 
     /// A stored wallet of `network` (`nil`: its row records no network): its
@@ -245,6 +252,21 @@ final class WalletDeletionNetworkTests: XCTestCase {
         XCTAssertEqual(try assetLockCount(fixture), 0)
         XCTAssertFalse(identityKeyIsStored(fixture))
         XCTAssertFalse(fixture.storage.hasMnemonic(for: walletId))
+    }
+
+    /// The key exchange wrapping key is part of the wallet's Keychain
+    /// footprint: a deleted wallet leaves none behind.
+    func testShouldDeleteTheWalletsKeyExchangeWrappingKey() throws {
+        let fixture = try makeFixture(handle: 0x7FFF_FD3E)
+        try storeWallet(network: .testnet, in: fixture)
+        let key = Data(repeating: 0x5A, count: 32)
+        guard fixture.wrappingKeys.storeWrappingKey(key, walletId: walletId) == .stored else {
+            throw XCTSkip("the Keychain is not available here")
+        }
+
+        try fixture.manager.deleteWallet(walletId: walletId)
+
+        XCTAssertEqual(fixture.wrappingKeys.readWrappingKey(walletId: walletId), .notFound)
     }
 
     func testShouldDeleteAWalletWithNoStoredRowAgainAndAgain() throws {
