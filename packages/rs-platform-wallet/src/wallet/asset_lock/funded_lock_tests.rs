@@ -192,6 +192,7 @@ async fn track_lock_of(
         out_point,
         TrackedAssetLock {
             identity_recipient: None,
+            platform_address_recipients: None,
             operation_id: None,
             shielded_recipient: None,
             minimum_recipient_credits: None,
