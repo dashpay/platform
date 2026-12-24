@@ -57,7 +57,7 @@ use dpp::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
 use dpp::voting::votes::Vote;
 use dpp::ProtocolError;
 
-use super::key_limits::refuse_limits_the_network_refuses;
+use super::key_limits::key_limits_refusal;
 use super::key_selection::PLATFORM_SIGNING_KEY_TYPES;
 use super::state_transition_summary::{summarize, StateTransitionSummary};
 use super::update::{
@@ -480,17 +480,16 @@ fn refuse_what_the_network_refuses(
             let add_budget = update
                 .total_budget()
                 .map(|total_budget| total_budget.saturating_sub(current_budget));
-            raised_key_limits(identity, key_id, add_budget, expires_at)
-                .map_err(|error| PlatformWalletError::InvalidIdentityData(error.to_string()))?;
-            key.map_or(Ok(()), |key| {
-                refuse_limits_the_network_refuses(
-                    key,
-                    update.total_budget(),
-                    expires_at,
-                    Some(block_time),
-                    platform_version,
-                )
-            })
+            raised_key_limits(
+                identity,
+                key_id,
+                add_budget,
+                expires_at,
+                Some(block_time),
+                platform_version,
+            )
+            .map(|_| ())
+            .map_err(key_limits_refusal)
         }
         StateTransition::IdentityCreditTransferToAddresses(transfer) => {
             let credited: Vec<&PlatformAddress> = transfer.recipient_addresses().keys().collect();

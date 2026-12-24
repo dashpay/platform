@@ -1068,3 +1068,25 @@ async fn should_refuse_an_update_adding_a_key_the_network_refuses_before_signing
         4
     );
 }
+
+#[tokio::test]
+async fn should_check_temporary_bounds_before_signing_an_externally_supplied_identity_update() {
+    let wallet = wallet_at_revision(0).await;
+    let wallet = wallet.identity();
+    let identity = cached_identity(wallet, &Identifier::default()).await;
+    let sdk = &wallet.core.sdk;
+    sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .unwrap();
+    sdk.mock_verified_block_time(PROVED_TIME).unwrap();
+    let (most, longest) = temporary_key_bounds();
+    let late = limited_key(Some(most), Some(PROVED_TIME + longest + 1));
+    let error = wallet
+        .update_identity_with_signer(&identity, &0, vec![late], vec![], &NeverSigns, None)
+        .await
+        .unwrap_err();
+    assert!(error.consensus_error().is_some(), "{error:?}");
+    assert!(
+        error.to_string().contains("key 3") && error.to_string().contains("expiry"),
+        "{error:?}"
+    );
+}

@@ -19,13 +19,14 @@ use dash_sdk::dpp::voting::votes::resource_vote::v0::ResourceVoteV0;
 use dash_sdk::dpp::voting::votes::resource_vote::ResourceVote;
 use dash_sdk::dpp::voting::votes::Vote;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
+use dash_sdk::platform::identity_keys::check_added_key_limits_now;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::checked_identity_create::CheckedIdentityCreate;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::top_up_identity::TopUpIdentity;
 use dash_sdk::platform::transition::update_identity::{update_signing_key, UpdateSigningKey};
 use dash_sdk::platform::transition::update_identity_key_limits::{
-    raised_key_limits, UpdateIdentityKeyLimits,
+    key_limit_changes, UpdateIdentityKeyLimits,
 };
 use dash_sdk::platform::transition::vote::PutVote;
 use js_sys::BigInt;
@@ -651,6 +652,7 @@ impl WasmSdk {
         let original_revision = identity.revision();
         identity.set_revision(original_revision + 1);
 
+        check_added_key_limits_now(self.inner_sdk(), &keys_to_add).await?;
         let master_key_id =
             update_master_key_id(&identity, &signer, &self.inner_sdk().stopped_key_types())?;
 
@@ -931,7 +933,7 @@ impl WasmSdk {
         // The wire carries absolute values; the SDK turns "add" into a total from the key the
         // identity holds and refuses what consensus would charge for. An update that sets
         // neither field is left to consensus (10539, unpaid), which is the one home of that rule.
-        let (total_budget, expires_at) = raised_key_limits(
+        let (total_budget, expires_at) = key_limit_changes(
             &identity,
             parsed.key_id,
             parsed.add_budget,

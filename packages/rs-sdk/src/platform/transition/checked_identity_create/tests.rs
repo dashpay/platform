@@ -1,11 +1,15 @@
 use super::CheckedIdentityCreate;
 use crate::platform::identity_keys::IdentityCreateKeysError;
 use crate::{Error, Sdk, SdkBuilder};
+use dpp::consensus::state::identity::identity_public_key_limit_not_set_error::KeyLimit;
+use dpp::consensus::state::state_error::StateError;
+use dpp::consensus::ConsensusError;
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::prelude::Identifier;
-use dpp::util::ml_dsa_65;
+use dpp::util::{ecdsa_p384, ml_dsa_65};
 use dpp::version::PlatformVersion;
 
 /// A mock SDK that builds at the latest protocol version, on a network a verified answer
@@ -110,4 +114,92 @@ async fn should_refuse_when_the_networks_version_cannot_be_proved() {
         ),
         "{refused:?}"
     );
+}
+
+#[tokio::test]
+async fn should_check_temporary_bounds_before_creating_an_identity() {
+    let version = PlatformVersion::latest();
+    let sdk = sdk_on(Some(version.protocol_version));
+    let now = 1_800_000_000_000;
+    let latest = now
+        + version
+            .system_limits
+            .max_temporary_classical_key_lifetime_ms
+            .unwrap();
+    sdk.mock_verified_block_time(now).unwrap();
+    let mut identity = identity_with_master_key(KeyType::ML_DSA_65);
+    let key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
+        id: 1,
+        purpose: Purpose::AUTHENTICATION,
+        security_level: SecurityLevel::HIGH,
+        key_type: KeyType::ECDSA_SECP256K1,
+        data: vec![2; 33].into(),
+        ..Default::default()
+    });
+    identity.add_public_key(key.clone().with_limits(Some(10), Some(latest)));
+    let no_time = sdk_on(Some(version.protocol_version));
+    assert!(CheckedIdentityCreate::check_now(&no_time, &identity)
+        .await
+        .is_err());
+    CheckedIdentityCreate::check_now(&sdk, &identity)
+        .await
+        .unwrap();
+    identity.add_public_key(key.with_limits(Some(10), Some(latest + 1)));
+    let refusal = CheckedIdentityCreate::check_now(&sdk, &identity)
+        .await
+        .unwrap_err();
+    let IdentityCreateKeysError::Refused { error, .. } = refusal else {
+        panic!("{refusal}")
+    };
+    assert!(
+        matches!(*error, ConsensusError::StateError(StateError::TemporaryIdentityPublicKeyLimitExceededError(e))
+        if e.public_key_id() == 1 && e.limit() == KeyLimit::Expiry && e.maximum() == latest)
+    );
+    sdk.mock_verified_block_time(now + 1).unwrap();
+    CheckedIdentityCreate::check_now(&sdk, &identity)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn should_skip_temporary_bounds_for_other_registration_keys_without_a_time() {
+    let latest = PlatformVersion::latest().protocol_version;
+    for (network, key_type, security_level, data) in [
+        (
+            15,
+            KeyType::ECDSA_SECP256K1,
+            SecurityLevel::HIGH,
+            vec![3; 33],
+        ),
+        (
+            latest,
+            KeyType::ECDSA_P384,
+            SecurityLevel::MEDIUM,
+            ecdsa_p384::public_key_from_private_key(&[3; 48]).unwrap(),
+        ),
+        (
+            latest,
+            KeyType::ML_DSA_65,
+            SecurityLevel::HIGH,
+            ml_dsa_65::public_key_from_seed(&[4; 32]),
+        ),
+    ] {
+        let mut identity = identity_with_master_key(if network == 15 {
+            KeyType::ECDSA_SECP256K1
+        } else {
+            KeyType::ML_DSA_65
+        });
+        let key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
+            id: 1,
+            purpose: Purpose::AUTHENTICATION,
+            security_level,
+            key_type,
+            data: data.into(),
+            ..Default::default()
+        });
+        identity.add_public_key(key.with_limits(None, Some(u64::MAX)));
+        CheckedIdentityCreate::check_now(&sdk_on(Some(network)), &identity)
+            .await
+            .unwrap();
+    }
 }
