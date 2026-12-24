@@ -105,13 +105,14 @@ export async function inspectRunningVersion(containers, docker, signal) {
 export async function applyUpdates(configs, {
   listContainers, docker, runApply, verifyRecovered = async () => false,
   stateFile, packageResult, dryRun, deadline, now = Date.now, signal,
+  dashmateVersion = DASHMATE_VERSION,
 }) {
   signal?.throwIfAborted();
   const status = {
     lastTickAt: new Date().toISOString(),
     mode: getEffectiveMode(configs),
     outcome: packageResult.outcome,
-    installedVersion: DASHMATE_VERSION,
+    installedVersion: dashmateVersion,
     newerOutsidePolicy: packageResult.newerOutsidePolicy ?? null,
     package: packageResult,
     configs: Object.create(null),
@@ -149,7 +150,7 @@ export async function applyUpdates(configs, {
     try {
       containers = await withAbort(budget.signal, () => listContainers(config, budget.signal));
       const { core, version } = await inspectRunningVersion(containers, docker, budget.signal);
-      const target = marker && (parseVersion(marker.targetVersion) ?? DASHMATE_VERSION);
+      const target = marker && (parseVersion(marker.targetVersion) ?? dashmateVersion);
       const recovered = marker && core && version && semver.gte(version, target)
         && await withAbort(budget.signal, () => (
           verifyRecovered(config, containers, budget.signal, marker.expectedReplicas)
@@ -166,14 +167,14 @@ export async function applyUpdates(configs, {
         } else if (!version) {
           apply = { outcome: 'unknown', message: 'Could not read the running Dashmate helper version.' };
         } else if (isEnrolled(config)
-          && isUpdateWithinPolicy(version, DASHMATE_VERSION, config.get('dashmate.autoUpdate.mode'))) {
+          && isUpdateWithinPolicy(version, dashmateVersion, config.get('dashmate.autoUpdate.mode'))) {
           budget.signal?.throwIfAborted();
           apply = dryRun ? { outcome: 'apply-available' } : await runApply(name, deadline);
           if (apply.outcome === 'deferred') {
             deferred.push(name);
           }
         } else {
-          apply = { outcome: semver.eq(version, DASHMATE_VERSION) ? 'up-to-date' : 'outside-policy' };
+          apply = { outcome: semver.eq(version, dashmateVersion) ? 'up-to-date' : 'outside-policy' };
         }
       }
     } catch (error) {
