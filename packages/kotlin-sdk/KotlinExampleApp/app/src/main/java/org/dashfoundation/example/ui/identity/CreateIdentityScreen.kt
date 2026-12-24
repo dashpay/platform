@@ -45,8 +45,8 @@ import org.dashfoundation.example.services.assetlock.IdentityAssetLockRecovery
 import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
-import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.wallet.toHexString
+import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.formatDuffs
 
 /**
@@ -259,10 +259,13 @@ fun CreateIdentityScreen(navController: NavHostController) {
                     ?.registrationIndex,
             )
 
-            SubmitButton(
-                text = "Create Identity",
-                isLoading = isSubmitting,
-                enabled = selectedWallet != null &&
+            CreateIdentitySubmitArea(
+                coordinator = coordinator,
+                walletId = selectedWallet?.walletId,
+                resumeLock = selectedRecoveryLock
+                    ?.takeIf { fundingSource == CreateIdentityFundingSource.AssetLockResume },
+                isSubmitting = isSubmitting,
+                canSubmit = selectedWallet != null &&
                     isCreateIdentityFundingAmountValid(
                         fundingSource,
                         amountText.toLongOrNull(),
@@ -270,20 +273,19 @@ fun CreateIdentityScreen(navController: NavHostController) {
                     ) &&
                     (fundingSource != CreateIdentityFundingSource.AssetLockResume ||
                         selectedRecoveryLock != null),
-                modifier = Modifier.fillMaxWidth().testTag("createIdentity.submit"),
             ) {
-                val wallet = selectedWallet ?: return@SubmitButton
+                val wallet = selectedWallet ?: return@CreateIdentitySubmitArea
                 val submission = createIdentitySubmissionSnapshot(
                     fundingSource = fundingSource,
                     amountText = amountText,
                     selectedRecoveryLock = selectedRecoveryLock,
-                ) ?: return@SubmitButton
+                ) ?: return@CreateIdentitySubmitArea
                 val amount = submission.amount
                 if (!isCreateIdentityFundingAmountValid(submission.fundingSource, amount)) {
                     error = "Funding amount must be positive."
-                    return@SubmitButton
+                    return@CreateIdentitySubmitArea
                 }
-                val mgr = manager ?: return@SubmitButton
+                val mgr = manager ?: return@CreateIdentitySubmitArea
                 isSubmitting = true
                 scope.launch {
                     try {
@@ -357,6 +359,18 @@ fun CreateIdentityScreen(navController: NavHostController) {
                         }
                         val identityIndex = keySet.identityIndex
                         val keys = keySet.rows
+                        // The form is off while the lock's slot is on hold, but an
+                        // attempt may have failed on the slot while the keys were
+                        // derived. Starting would only show that old failure again.
+                        // A slot provisioned here is not given back, so the next
+                        // create takes another one.
+                        val resuming = resumedLock?.let {
+                            PaymentFailure.outPoint(it.outpointTxid, it.outpointVout)
+                        }
+                        coordinator.holdAgainst(wallet.walletId, identityIndex, resuming)?.let { hold ->
+                            error = hold.message
+                            return@launch
+                        }
                         // Step 2: hand the single registration FFI entry point to
                         // the coordinator as the body — no orchestration here. The
                         // funding source picks which registration FFI runs (ID-01
@@ -450,10 +464,7 @@ fun CreateIdentityScreen(navController: NavHostController) {
                                     fundingKind = IdentityRegistrationController.FundingKind.AssetLock,
                                     // Names the lock this body resumes, so a slot whose
                                     // failure holds that lock may restart through it.
-                                    resuming = org.dashfoundation.example.util.PaymentFailure.outPoint(
-                                        lock.outpointTxid,
-                                        lock.outpointVout,
-                                    ),
+                                    resuming = resuming,
                                     body = {
                                         IdentityAssetLockRecovery.submitRegistrationResume(lock) {
                                             mgr.identityRegistration.resumeWithExistingAssetLock(
