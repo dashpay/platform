@@ -21,6 +21,7 @@ import kotlinx.coroutines.sync.withLock
 import org.dashfoundation.dashsdk.ffi.IdentityPrivateKeyMatch
 import java.security.GeneralSecurityException
 import java.util.Base64
+import javax.crypto.AEADBadTagException
 import kotlin.coroutines.cancellation.CancellationException
 
 private val Context.secretsStore: DataStore<Preferences> by preferencesDataStore(
@@ -916,6 +917,95 @@ class WalletStorage(
         store.edit {
             it.remove(mnemonicKey(walletId))
             it.remove(mnemonicAliasKey(walletId))
+        }
+    }
+
+    // ── Key exchange wrapping keys ────────────────────────────────────
+
+    /**
+     * The key the secrets of [walletId]'s key exchanges are wrapped under
+     * (32 random bytes Rust made), or null when none is stored. The caller
+     * zeroes it. Read by Rust through [WalletStorageWrappingKeys], never
+     * derived from the mnemonic.
+     *
+     * Kept as the mnemonic is, under the alias its entry records, with the
+     * same retry of a false-locked denial ([retryingFalseLockedDenial]).
+     *
+     * An entry this device's Keystore did not encrypt (a backup restored to
+     * another device brings the entry but never the Keystore key) can never be
+     * read: it is removed and answered as none, so Rust makes a new key. No
+     * exchange is lost with it: Rust reads the exchange's entry again and opens
+     * it with the seed. On iOS such an entry is not restored at all.
+     * @throws KeystoreDeviceLockedException while the Keystore holds the
+     *   device to be locked; the same read succeeds after an unlock.
+     */
+    internal suspend fun keyExchangeWrappingKey(walletId: ByteArray): ByteArray? {
+        val prefs = store.data.first()
+        val encoded = prefs[wrappingKeyKey(walletId)] ?: return null
+        val alias = prefs[wrappingKeyAliasKey(walletId)] ?: KeystoreManager.MASTER_ALIAS
+        return try {
+            retryingFalseLockedDenial(
+                operation = "keyExchangeWrappingKey",
+                denied = "decrypt",
+                attempt = { keystore.decrypt(decode(encoded), alias) },
+                onExhausted = { denial ->
+                    recordLockBindingDefectFromDeniedRead("keyExchangeWrappingKey", denial)
+                },
+            )
+        } catch (_: AEADBadTagException) {
+            store.edit {
+                // Only the entry that was read: one written since is good
+                if (it[wrappingKeyKey(walletId)] == encoded) {
+                    it.remove(wrappingKeyKey(walletId))
+                    it.remove(wrappingKeyAliasKey(walletId))
+                }
+            }
+            null
+        }
+    }
+
+    /**
+     * Keep [key] as the wrapping key of [walletId]. Never replaces one: Rust
+     * asks for a new key to be kept only after a read found none, so one
+     * already there was written since, and replacing it would lose the
+     * exchanges wrapped under it until they are read again. Refused for a
+     * wallet that was removed, whose entry nothing would delete.
+     *
+     * Written under the never-lock-bound alias on a device with the
+     * false-locked defect on record ([isMasterKeyLockBindingDefectObserved]),
+     * as a mnemonic is.
+     * @throws KeystoreDeviceLockedException while the Keystore holds the
+     *   device to be locked; nothing is stored then.
+     */
+    internal suspend fun storeKeyExchangeWrappingKey(walletId: ByteArray, key: ByteArray) {
+        val alias = if (isMasterKeyLockBindingDefectObserved()) {
+            KeystoreManager.MASTER_ALIAS_UNBOUND
+        } else {
+            KeystoreManager.MASTER_ALIAS
+        }
+        val blob = retryingFalseLockedDenial(
+            operation = "storeKeyExchangeWrappingKey",
+            denied = "encrypt",
+            attempt = { keystore.encrypt(key, alias) },
+            onExhausted = { throw it },
+        )
+        privateKeyMutex.withLock {
+            rejectIfTombstonedLocked(walletId)
+            store.edit {
+                check(!it.contains(wrappingKeyKey(walletId))) {
+                    "the wallet already has a key exchange wrapping key"
+                }
+                it[wrappingKeyKey(walletId)] = encode(blob)
+                it[wrappingKeyAliasKey(walletId)] = alias
+            }
+        }
+    }
+
+    /** Remove the wrapping key of [walletId]; a no-op when it has none. */
+    internal suspend fun deleteKeyExchangeWrappingKey(walletId: ByteArray) {
+        store.edit {
+            it.remove(wrappingKeyKey(walletId))
+            it.remove(wrappingKeyAliasKey(walletId))
         }
     }
 
@@ -2229,6 +2319,12 @@ class WalletStorage(
     private fun mnemonicAliasKey(walletId: ByteArray) =
         stringPreferencesKey(MNEMONIC_ALIAS_PREFIX + walletId.toHex())
 
+    private fun wrappingKeyKey(walletId: ByteArray) =
+        stringPreferencesKey(WRAPPING_KEY_PREFIX + walletId.toHex())
+
+    private fun wrappingKeyAliasKey(walletId: ByteArray) =
+        stringPreferencesKey(WRAPPING_KEY_ALIAS_PREFIX + walletId.toHex())
+
     private fun privateKeyKey(pubkeyHex: String) =
         stringPreferencesKey(PRIVKEY_PREFIX + pubkeyHex.lowercase())
 
@@ -2274,6 +2370,14 @@ class WalletStorage(
          * to mnemonics.
          */
         const val MNEMONIC_ALIAS_PREFIX = "mnemonicalias."
+
+        /**
+         * Per-wallet key exchange wrapping key (`keyexchangekey.<walletIdHex>`)
+         * and the AES alias that encrypted it (`keyexchangekeyalias.`), written
+         * in one edit.
+         */
+        const val WRAPPING_KEY_PREFIX = "keyexchangekey."
+        const val WRAPPING_KEY_ALIAS_PREFIX = "keyexchangekeyalias."
 
         /** Per-wallet [WalletMetadata] JSON (`metadata.<walletIdHex>`), the Swift `wallet.metadata.` item. */
         const val METADATA_PREFIX = "metadata."

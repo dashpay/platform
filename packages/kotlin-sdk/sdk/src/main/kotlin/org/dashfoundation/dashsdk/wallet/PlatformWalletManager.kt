@@ -33,6 +33,7 @@ import org.dashfoundation.dashsdk.ffi.DpnsMarketplaceNative
 import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
 import org.dashfoundation.dashsdk.ffi.FundingNative
 import org.dashfoundation.dashsdk.ffi.IdentityRemovalNative
+import org.dashfoundation.dashsdk.ffi.KeyExchangesNative
 import org.dashfoundation.dashsdk.ffi.MnemonicNative
 import org.dashfoundation.dashsdk.ffi.ShieldedTokenPoolNative
 import org.dashfoundation.dashsdk.ffi.ShieldedTokenPurchaseNative
@@ -5011,10 +5012,15 @@ class PlatformWalletManager(
      * mnemonic is untouched, so a wallet created as [MnemonicStorage.STORED]
      * keeps signing. A call already reading the phrase finishes with it.
      *
+     * The key exchange wrapping key Rust holds for a loaded wallet is dropped
+     * too, so the next key exchange read asks the Keystore for it again.
+     *
      * @return whether a mnemonic was held.
      */
     fun lockWallet(walletId: ByteArray): Boolean {
         require(walletId.size == 32) { "walletId must be 32 bytes, got ${walletId.size}" }
+        // Fails only for a wallet Rust no longer knows, which holds no key.
+        _wallets.value[walletId.toHex()]?.let { runCatching { KeyExchangesNative.forgetWrappingKey(it.handle) } }
         return walletStorage.forgetHeldMnemonic(walletId)
     }
 
