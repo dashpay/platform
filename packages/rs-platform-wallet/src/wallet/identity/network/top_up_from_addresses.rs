@@ -10,10 +10,10 @@ use dpp::identity::{Identity, KeyType};
 use dpp::prelude::{AddressNonce, Identifier, UserFeeIncrease};
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
-use dash_sdk::dash_platform_queries::transition::validation::ensure_valid_state_transition_structure;
 use dash_sdk::platform::transition::broadcast_request::{checked_broadcast_request, witness_limit};
 use dash_sdk::platform::transition::fetch_inputs_with_nonce;
 use dash_sdk::platform::transition::put_settings::PutSettings;
+use dash_sdk::platform::transition::validation::ensure_valid_state_transition_structure;
 use dash_sdk::platform::Fetch;
 
 use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressWitness, PlatformAddress};
@@ -195,8 +195,7 @@ pub(crate) fn top_up_size_for_inputs<'v>(
         let top_up =
             top_up_with_full_witnesses(identity_id, user_fee_increase, inputs, p2pqkh_key_types)?;
         let version = platform_version();
-        ensure_valid_state_transition_structure(&top_up, version)
-            .map_err(|e| top_up_error(e.into()))?;
+        ensure_valid_state_transition_structure(&top_up, version).map_err(top_up_error)?;
         if split_top_up(inputs.keys(), version) {
             let raw = split_pair(&top_up, version)?;
             return Ok(raw.transaction.len() + raw.witness.as_ref().map_or(0, Vec::len));
@@ -502,7 +501,7 @@ impl IdentityWallet {
             .map_err(|e| top_up_error(e.into()))?
         };
         ensure_valid_state_transition_structure(&state_transition, version)
-            .map_err(|e| top_up_error(e.into()))?;
+            .map_err(top_up_error)?;
         let raw = if split {
             split_pair(&state_transition, version)?
         } else {

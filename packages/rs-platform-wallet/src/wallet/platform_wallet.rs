@@ -2298,7 +2298,7 @@ mod profile_write_tests {
     use super::*;
     use crate::events::{EventHandler, PlatformEventHandler};
     use crate::wallet::persister::NoPlatformPersistence;
-    use crate::PlatformWalletManager;
+    use crate::{PaymentDelivery, PlatformWalletManager};
     use dashcore::Network;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use simple_signer::signer::SimpleSigner;
@@ -2345,9 +2345,11 @@ mod profile_write_tests {
                 false,
             )
             .await;
+        let error = result.unwrap_err();
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         std::assert_matches!(
-            result,
-            Err(PlatformWalletError::InvalidIdentityData(message))
+            error.dispatched_source(),
+            PlatformWalletError::InvalidIdentityData(message)
                 if message.contains("requires shielded support"));
     }
 
@@ -2389,7 +2391,7 @@ mod profile_write_tests {
                     )
                     .await
                     .unwrap_err();
-                assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
+                assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
                 std::assert_matches!(
                     refused.dispatched_source(),
                     PlatformWalletError::WalletNotFound(_)

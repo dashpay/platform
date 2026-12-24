@@ -129,6 +129,9 @@ impl WasmSdk {
         verified_max_witness_bytes: Option<u64>,
     ) -> Result<IdentityTransitionIntentWasm, WasmSdkError> {
         let unsigned: StateTransition = transition.into();
+        self.as_ref()
+            .ensure_valid_state_transition(&unsigned, None)
+            .await?;
         let intent = IdentityTransitionIntent::sign(
             unsigned.clone(),
             &key.clone().into(),

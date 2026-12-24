@@ -13,6 +13,8 @@ use dpp::state_transition::private_document_create_from_shielded_pool_transition
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::StateTransition;
 use dpp::version::feature_initial_protocol_versions::PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION;
+use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 
 /// Append sealed entries to the store of a private document type (type 29), paying the fee
 /// from shielded notes. The transition names no identity: the bundle's spends pay, and its
@@ -59,6 +61,34 @@ pub trait PrivateDocumentCreateFromShieldedPool {
     ) -> Result<StateTransitionProofResult, Error>;
 }
 
+fn build_transition(
+    data_contract_id: Identifier,
+    document_type_name: String,
+    entries: Vec<BinaryData>,
+    fee: u64,
+    bundle: OrchardBundleParams,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, ProtocolError> {
+    let OrchardBundleParams {
+        actions,
+        anchor,
+        proof,
+        binding_signature,
+    } = bundle;
+
+    PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
+        data_contract_id,
+        document_type_name,
+        entries,
+        actions,
+        fee,
+        anchor,
+        proof,
+        binding_signature,
+        platform_version,
+    )
+}
+
 #[async_trait::async_trait]
 impl PrivateDocumentCreateFromShieldedPool for Sdk {
     fn private_document_create_from_shielded_pool_transition(
@@ -82,22 +112,12 @@ impl PrivateDocumentCreateFromShieldedPool for Sdk {
                  pinned below that"
             )));
         }
-        let OrchardBundleParams {
-            actions,
-            anchor,
-            proof,
-            binding_signature,
-        } = bundle;
-
-        let state_transition = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
+        let state_transition = build_transition(
             data_contract_id,
             document_type_name,
             entries,
-            actions,
             fee,
-            anchor,
-            proof,
-            binding_signature,
+            bundle,
             self.version(),
         )?;
         ensure_valid_state_transition_structure(&state_transition, self.version())?;
@@ -172,13 +192,16 @@ impl PrivateDocumentCreateFromShieldedPoolWithWaitResult for Sdk {
             settings.map(|settings| settings.request_settings),
         )
         .await?;
-        let state_transition = self.private_document_create_from_shielded_pool_transition(
+        let state_transition = build_transition(
             data_contract_id,
             document_type_name,
             entries,
             fee,
             bundle,
+            self.version(),
         )?;
+        self.ensure_valid_state_transition(&state_transition, settings)
+            .await?;
         state_transition
             .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
                 self, settings,

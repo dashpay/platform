@@ -70,7 +70,7 @@ mod document_query_shape_tests;
 mod identity_discovery_tests;
 mod protocol_gate;
 #[cfg(all(test, feature = "mocks"))]
-mod protocol_gate_tests;
+pub(crate) mod protocol_gate_tests;
 #[cfg(all(test, feature = "mocks"))]
 pub(crate) mod put_test_support;
 pub(crate) mod quorum_key;
@@ -393,6 +393,8 @@ pub struct Sdk {
     /// Enforce the protocol version gate on a mock SDK, as on a network one.
     #[cfg(all(test, feature = "mocks"))]
     enforce_protocol_gate_on_mock: bool,
+    #[cfg(all(test, feature = "mocks"))]
+    enforce_send_check_on_mock: bool,
 
     /// Last seen height; used to determine if the remote node is stale.
     ///
@@ -437,6 +439,8 @@ impl Clone for Sdk {
             inside_version_probe: self.inside_version_probe,
             #[cfg(all(test, feature = "mocks"))]
             enforce_protocol_gate_on_mock: self.enforce_protocol_gate_on_mock,
+            #[cfg(all(test, feature = "mocks"))]
+            enforce_send_check_on_mock: self.enforce_send_check_on_mock,
             metadata_last_seen_height: Arc::clone(&self.metadata_last_seen_height),
             metadata_height_tolerance: self.metadata_height_tolerance,
             metadata_time_tolerance_ms: self.metadata_time_tolerance_ms,
@@ -490,6 +494,22 @@ enum SdkInstance {
 }
 
 impl Sdk {
+    pub(crate) fn enforces_send_check(&self) -> bool {
+        match self.inner {
+            SdkInstance::Dapi { .. } => true,
+            #[cfg(all(feature = "mocks", test))]
+            SdkInstance::Mock { .. } => self.enforce_send_check_on_mock,
+            #[cfg(all(feature = "mocks", not(test)))]
+            SdkInstance::Mock { .. } => false,
+        }
+    }
+
+    #[cfg(all(feature = "mocks", test))]
+    pub(crate) fn with_send_check_enforced(mut self) -> Self {
+        self.enforce_send_check_on_mock = true;
+        self
+    }
+
     /// Initialize Dash Platform SDK in mock mode.
     ///
     /// This is a helper method that uses [`SdkBuilder`] to initialize the SDK in mock mode.
@@ -2075,6 +2095,8 @@ impl SdkBuilder {
                     protocol_version_observer: self.protocol_version_observer.clone(),
                     #[cfg(all(test, feature = "mocks"))]
                     enforce_protocol_gate_on_mock: false,
+                    #[cfg(all(test, feature = "mocks"))]
+                    enforce_send_check_on_mock: false,
                     metadata_last_seen_height: Arc::new(atomic::AtomicU64::new(
                         self.trusted_initial_height.unwrap_or(0),
                     )),
@@ -2126,6 +2148,8 @@ impl SdkBuilder {
                     protocol_version_observer: self.protocol_version_observer.clone(),
                     #[cfg(all(test, feature = "mocks"))]
                     enforce_protocol_gate_on_mock: false,
+                    #[cfg(all(test, feature = "mocks"))]
+                    enforce_send_check_on_mock: false,
                     context_provider: Arc::new(ArcSwap::from_pointee(context_provider)),
                     cancel_token: self.cancel_token,
                     metadata_last_seen_height: Arc::new(atomic::AtomicU64::new(

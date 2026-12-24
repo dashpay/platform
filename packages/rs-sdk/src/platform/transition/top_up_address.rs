@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::address_inputs::collect_address_infos_from_proof;
 use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use super::put_settings::PutSettings;
-use super::validation::ensure_valid_state_transition_structure;
 use crate::{Error, Sdk};
 use dpp::address_funds::{AddressFundsFeeStrategy, AddressFundsFeeStrategyStep, PlatformAddress};
 use dpp::consensus::basic::BasicError;
@@ -418,7 +417,8 @@ async fn broadcast_and_collect_address_infos(
     sdk: &Sdk,
     settings: Option<PutSettings>,
 ) -> Result<TypedWaitResult<AddressInfos>, Error> {
-    ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+    sdk.ensure_valid_state_transition(&state_transition, settings)
+        .await?;
     let waited = state_transition
         .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
             sdk, settings,

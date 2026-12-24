@@ -765,9 +765,15 @@ impl Sdk {
     ) -> Result<(), Error> {
         let transition = decode_submission(raw, platform_version)?;
         let request = checked_raw_broadcast_request(raw, platform_version)?;
-        TransitionSubmission::submit_request(&transition, request, self, settings)
-            .await?
-            .1
+        TransitionSubmission::submit_request(
+            &transition,
+            request,
+            self,
+            settings,
+            Some(platform_version),
+        )
+        .await?
+        .1
     }
 
     /// Wait on a retained transaction ID using its construction version for
@@ -843,8 +849,14 @@ pub(super) async fn broadcast_and_wait_at(
     let transition = decode_submission(raw, platform_version)?;
     let request = checked_raw_broadcast_request(raw, platform_version)?;
     let dispatch = async {
-        let (submission, broadcast) =
-            TransitionSubmission::submit_request(&transition, request, sdk, settings).await?;
+        let (submission, broadcast) = TransitionSubmission::submit_request(
+            &transition,
+            request,
+            sdk,
+            settings,
+            Some(platform_version),
+        )
+        .await?;
         check_broadcast_for_wait(broadcast)?;
         Ok(submission)
     };
@@ -1057,6 +1069,13 @@ impl<'a> TransitionSubmission<'a> {
         )
         .await?;
 
+        if let Err(error) = sdk
+            .ensure_sendable(transition, StateTransitionForm::Legacy, settings, None)
+            .await
+        {
+            handle_broadcast_error(Some(transition), sdk, &error).await;
+            return Err(error);
+        }
         let request = match checked_broadcast_request(transition, sdk.version()) {
             Ok(request) => request,
             Err(error) => {
@@ -1076,12 +1095,25 @@ impl<'a> TransitionSubmission<'a> {
         request: BroadcastStateTransitionRequest,
         sdk: &Sdk,
         settings: Option<PutSettings>,
+        built_at: Option<&PlatformVersion>,
     ) -> Result<(Self, Result<(), Error>), Error> {
         sdk.ensure_network_serves(
             transition_protocol_requirement(transition),
             settings.map(|settings| settings.request_settings),
         )
         .await?;
+        let form = if request.witness.is_empty() {
+            StateTransitionForm::Legacy
+        } else {
+            StateTransitionForm::Split
+        };
+        if let Err(error) = sdk
+            .ensure_sendable(transition, form, settings, built_at)
+            .await
+        {
+            handle_broadcast_error(Some(transition), sdk, &error).await;
+            return Err(error);
+        }
         let submission = Self::from_request(transition, request);
         let convert = if matches!(transition, StateTransition::Batch(_))
             || !submission.request().witness.is_empty()
@@ -2680,15 +2712,20 @@ mod transition_protocol_requirement_tests {
             .expect("a mock sdk")
             .with_protocol_gate_enforced();
 
-        let error =
-            match TransitionSubmission::submit_request(&transition, request.clone(), &sdk, None)
-                .await
-            {
-                Ok((_, broadcast)) => {
-                    panic!("expected a refusal before sending, got {broadcast:?}")
-                }
-                Err(error) => error,
-            };
+        let error = match TransitionSubmission::submit_request(
+            &transition,
+            request.clone(),
+            &sdk,
+            None,
+            None,
+        )
+        .await
+        {
+            Ok((_, broadcast)) => {
+                panic!("expected a refusal before sending, got {broadcast:?}")
+            }
+            Err(error) => error,
+        };
 
         assert!(
             matches!(

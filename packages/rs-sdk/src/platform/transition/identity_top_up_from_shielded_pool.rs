@@ -12,6 +12,8 @@ use dpp::state_transition::identity_top_up_from_shielded_pool_transition::method
 use dpp::state_transition::identity_top_up_from_shielded_pool_transition::IdentityTopUpFromShieldedPoolTransition;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::StateTransition;
+use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 
 /// Spend shielded notes to top up an existing identity's balance (type 21 sibling of
 /// `Unshield` with the identity as the output). The bundle must be an already proven
@@ -42,6 +44,30 @@ pub trait IdentityTopUpFromShieldedPool {
     ) -> Result<StateTransitionProofResult, Error>;
 }
 
+fn build_transition(
+    identity_id: Identifier,
+    top_up_amount: u64,
+    bundle: OrchardBundleParams,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, ProtocolError> {
+    let OrchardBundleParams {
+        actions,
+        anchor,
+        proof,
+        binding_signature,
+    } = bundle;
+
+    IdentityTopUpFromShieldedPoolTransition::try_from_bundle(
+        identity_id,
+        actions,
+        top_up_amount,
+        anchor,
+        proof,
+        binding_signature,
+        platform_version,
+    )
+}
+
 #[async_trait::async_trait]
 impl IdentityTopUpFromShieldedPool for Sdk {
     fn identity_top_up_from_shielded_pool_transition(
@@ -50,22 +76,8 @@ impl IdentityTopUpFromShieldedPool for Sdk {
         top_up_amount: u64,
         bundle: OrchardBundleParams,
     ) -> Result<StateTransition, Error> {
-        let OrchardBundleParams {
-            actions,
-            anchor,
-            proof,
-            binding_signature,
-        } = bundle;
-
-        let state_transition = IdentityTopUpFromShieldedPoolTransition::try_from_bundle(
-            identity_id,
-            actions,
-            top_up_amount,
-            anchor,
-            proof,
-            binding_signature,
-            self.version(),
-        )?;
+        let state_transition =
+            build_transition(identity_id, top_up_amount, bundle, self.version())?;
         ensure_valid_state_transition_structure(&state_transition, self.version())?;
 
         Ok(state_transition)
@@ -122,7 +134,9 @@ impl IdentityTopUpFromShieldedPoolWithWaitResult for Sdk {
         )
         .await?;
         let state_transition =
-            self.identity_top_up_from_shielded_pool_transition(identity_id, top_up_amount, bundle)?;
+            build_transition(identity_id, top_up_amount, bundle, self.version())?;
+        self.ensure_valid_state_transition(&state_transition, settings)
+            .await?;
         state_transition
             .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
                 self, settings,

@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::address_inputs::{collect_address_infos_from_proof, fetch_inputs_with_nonce};
 use super::put_settings::PutSettings;
-use super::validation::ensure_valid_state_transition_structure;
 use crate::platform::transition::address_inputs::nonce_inc;
 use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::{Error, Sdk};
@@ -159,7 +158,8 @@ impl<S: Signer<PlatformAddress>> TransferAddressFundsWithWaitResult<S> for Sdk {
             self.version(),
         )
         .await?;
-        ensure_valid_state_transition_structure(&state_transition, self.version())?;
+        self.ensure_valid_state_transition(&state_transition, settings)
+            .await?;
 
         let expected_addresses: BTreeSet<PlatformAddress> =
             inputs.keys().chain(outputs.keys()).copied().collect();

@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use super::address_inputs::{fetch_inputs_with_nonce, nonce_inc};
 use super::broadcast::BroadcastStateTransition;
 use super::put_settings::PutSettings;
-use super::validation::ensure_valid_state_transition_structure;
 use crate::{Error, Sdk};
 use dpp::address_funds::{AddressFundsFeeStrategy, PlatformAddress};
 use dpp::fee::Credits;
@@ -97,7 +96,8 @@ impl<S: Signer<PlatformAddress>> ShieldFunds<S> for Sdk {
             self.version(),
         )
         .await?;
-        ensure_valid_state_transition_structure(&state_transition, self.version())?;
+        self.ensure_valid_state_transition(&state_transition, settings)
+            .await?;
 
         state_transition.broadcast(self, settings).await?;
         Ok(())

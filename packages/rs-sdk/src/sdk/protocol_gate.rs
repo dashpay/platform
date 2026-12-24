@@ -237,7 +237,7 @@ impl Sdk {
         }
     }
 
-    fn enforces_protocol_gate(&self) -> bool {
+    pub(crate) fn enforces_protocol_gate(&self) -> bool {
         match self.inner {
             SdkInstance::Dapi { .. } => true,
             #[cfg(feature = "mocks")]
@@ -431,6 +431,13 @@ impl Sdk {
     /// ([`Self::mock_verified_protocol_version`]) as the network's, and fails with
     /// [`Error::Config`] when no test set one.
     pub async fn network_protocol_version_now(&self) -> Result<u32, Error> {
+        self.network_protocol_version_now_with_settings(None).await
+    }
+
+    pub(crate) async fn network_protocol_version_now_with_settings(
+        &self,
+        settings: Option<RequestSettings>,
+    ) -> Result<u32, Error> {
         if !self.enforces_protocol_gate() {
             return match self.query_settings().verified_protocol_version {
                 0 => Err(Error::Config(
@@ -443,7 +450,7 @@ impl Sdk {
         }
         // With no version required of the network, the probe proves no epoch to hold later
         // probes with: one proved query.
-        if let Some(failure) = self.probe_once_while(0, None, |_| true).await {
+        if let Some(failure) = self.probe_once_while(0, settings, |_| true).await {
             return Err(*failure);
         }
         match self.query_settings().verified_protocol_version {

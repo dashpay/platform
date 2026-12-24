@@ -18,9 +18,10 @@ use dapi_grpc::platform::v0::{
 };
 use dapi_grpc::tonic::Status;
 use dpp::address_funds::{AddressWitness, PlatformAddress};
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
 use dpp::data_contract::document_type::random_document::CreateRandomDocument;
 use dpp::data_contract::document_type::DocumentType;
+use dpp::data_contract::INITIAL_DATA_CONTRACT_VERSION;
 use dpp::document::{Document, DocumentV0Getters, DocumentV0Setters};
 use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
@@ -79,7 +80,8 @@ impl PutFixture {
             .with_version(version)
             .build()
             .unwrap();
-        let contract = load_system_data_contract(SystemDataContract::DPNS, version).unwrap();
+        let mut contract = load_system_data_contract(SystemDataContract::DPNS, version).unwrap();
+        contract.set_version(INITIAL_DATA_CONTRACT_VERSION);
         let document_type = contract.document_type_cloned_for_name("preorder").unwrap();
         let mut document = document_type.random_document(Some(1), version).unwrap();
         document.set_revision(Some(2));

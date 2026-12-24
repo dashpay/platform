@@ -9,6 +9,7 @@ use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::state_transitions::shielded::identity_create_from_shielded_pool_transition::methods::IdentityCreateFromShieldedPoolTransitionMethodsV0;
 use dpp::state_transition::state_transitions::shielded::identity_create_from_shielded_pool_transition::IdentityCreateFromShieldedPoolTransition;
 use dpp::state_transition::StateTransition;
+use dpp::ProtocolError;
 use dpp::version::PlatformVersion;
 
 /// Assemble and validate a signed identity creation using the same version
@@ -20,6 +21,24 @@ pub fn identity_create_from_shielded_pool_transition_at(
     bundle: OrchardBundleParams,
     platform_version: &PlatformVersion,
 ) -> Result<StateTransition, Error> {
+    let transition = build_transition(
+        public_keys,
+        denomination,
+        send_to_address_on_creation_failure,
+        bundle,
+        platform_version,
+    )?;
+    ensure_valid_state_transition_structure(&transition, platform_version)?;
+    Ok(transition)
+}
+
+fn build_transition(
+    public_keys: Vec<IdentityPublicKeyInCreation>,
+    denomination: u64,
+    send_to_address_on_creation_failure: PlatformAddress,
+    bundle: OrchardBundleParams,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, ProtocolError> {
     let OrchardBundleParams {
         actions,
         anchor,
@@ -27,7 +46,7 @@ pub fn identity_create_from_shielded_pool_transition_at(
         binding_signature,
     } = bundle;
 
-    let state_transition = IdentityCreateFromShieldedPoolTransition::try_from_bundle(
+    IdentityCreateFromShieldedPoolTransition::try_from_bundle(
         public_keys,
         denomination,
         send_to_address_on_creation_failure,
@@ -36,10 +55,7 @@ pub fn identity_create_from_shielded_pool_transition_at(
         proof,
         binding_signature,
         platform_version,
-    )?;
-    ensure_valid_state_transition_structure(&state_transition, platform_version)?;
-
-    Ok(state_transition)
+    )
 }
 
 /// Helper trait to create a brand-new Platform identity funded directly from the shielded pool.
@@ -175,12 +191,15 @@ impl IdentityCreateFromShieldedPoolWithWaitResult for Sdk {
         // distinguish broadcast-time from post-broadcast failures should instead drive the two
         // `BroadcastStateTransition` stages themselves off the transition returned by
         // `identity_create_from_shielded_pool_transition`.
-        let state_transition = self.identity_create_from_shielded_pool_transition(
+        let state_transition = build_transition(
             public_keys,
             denomination,
             send_to_address_on_creation_failure,
             bundle,
+            self.version(),
         )?;
+        self.ensure_valid_state_transition(&state_transition, settings)
+            .await?;
         state_transition
             .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
                 self, settings,
@@ -205,6 +224,7 @@ mod wait_result_tests {
     use dpp::state_transition::identity_create_from_shielded_pool_transition::derive_identity_id_from_actions;
     use dpp::state_transition::proof_result::StateTransitionProofOutcome;
     use dpp::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
+    use dpp::util::ml_dsa_65;
 
     /// A member of the denomination set of the latest protocol version.
     const DENOMINATION: u64 = 10_000_000_000;
@@ -232,13 +252,13 @@ mod wait_result_tests {
     fn master_key() -> IdentityPublicKeyInCreation {
         IdentityPublicKeyInCreation::V0(IdentityPublicKeyInCreationV0 {
             id: 0,
-            key_type: KeyType::ECDSA_SECP256K1,
+            key_type: KeyType::ML_DSA_65,
             purpose: Purpose::AUTHENTICATION,
             security_level: SecurityLevel::MASTER,
             contract_bounds: None,
             read_only: false,
-            data: BinaryData::new(vec![2; 33]),
-            signature: BinaryData::new(vec![7; 65]),
+            data: BinaryData::new(ml_dsa_65::public_key_from_seed(&[3; 32])),
+            signature: BinaryData::new(vec![7; ml_dsa_65::SIGNATURE_SIZE]),
         })
     }
 

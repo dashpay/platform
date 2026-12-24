@@ -12,6 +12,7 @@ use dpp::data_contract::config::v1::DataContractConfigGettersV1;
 use dpp::data_contract::config::v3::DataContractConfigGettersV3;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::validate_update::DataContractUpdateValidationMethodsV0;
+use dpp::tests::fixtures::get_token_conventions_with_localizations_fixture;
 use dpp::{data_contract::factory::DataContractFactory, platform_value::platform_value};
 use serde_json::json;
 
@@ -1340,8 +1341,10 @@ async fn should_build_a_token_only_contract_at_protocol_version_14_without_askin
         .unwrap();
     let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
     let signer = MismatchedStoredKeys::new(&[]);
+    let mut token = TokenConfigurationV0::default_most_restrictive();
+    token.conventions = get_token_conventions_with_localizations_fixture(1);
     let tokens = serde_json::to_string(&json!({
-        "0": TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive()),
+        "0": TokenConfiguration::V0(token),
     }))
     .unwrap();
     assert_eq!(

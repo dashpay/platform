@@ -4,7 +4,6 @@ use dpp::identity::accessors::IdentityGettersV0;
 
 use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::platform::transition::put_settings::PutSettings;
-use crate::platform::transition::validation::ensure_valid_state_transition_structure;
 use crate::{Error, Sdk};
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, PartialIdentity};
@@ -149,6 +148,8 @@ impl TransferToIdentityWithWaitResult for Identity {
                             nonce,
                             version,
                         )?;
+                        sdk.ensure_valid_state_transition(&unsigned, settings)
+                            .await?;
                         IdentityTransitionIntent::sign(unsigned, key, signer, None, version).await
                     })
                     .await?;
@@ -182,10 +183,8 @@ impl TransferToIdentityWithWaitResult for Identity {
                                     None,
                                 )
                                 .await?;
-                            ensure_valid_state_transition_structure(
-                                &state_transition,
-                                sdk.version(),
-                            )?;
+                            sdk.ensure_valid_state_transition(&state_transition, settings)
+                                .await?;
                             Ok(state_transition)
                         },
                     )

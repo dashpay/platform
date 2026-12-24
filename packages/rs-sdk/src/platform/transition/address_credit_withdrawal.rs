@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::address_inputs::{collect_address_infos_from_proof, fetch_inputs_with_nonce};
 use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use super::put_settings::PutSettings;
-use super::validation::ensure_valid_state_transition_structure;
 use crate::platform::transition::address_inputs::nonce_inc;
 use crate::{Error, Sdk};
 use dpp::address_funds::{AddressFundsFeeStrategy, PlatformAddress};
@@ -196,7 +195,8 @@ impl<S: Signer<PlatformAddress>> WithdrawAddressFundsWithWaitResult<S> for Sdk {
             self.version(),
         )
         .await?;
-        ensure_valid_state_transition_structure(&state_transition, self.version())?;
+        self.ensure_valid_state_transition(&state_transition, settings)
+            .await?;
 
         // `metadata.height` is the proof's committed block, the height
         // pin for these absolutes (`AddressFunds::as_of_height`).

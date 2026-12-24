@@ -30,6 +30,8 @@ struct LegacyAttempt {
 
 impl IdentityTransitionIntent {
     /// Sign once for the selected network form. No signing material is retained.
+    /// For a structure check before signing, pass the unsigned transition to
+    /// [`Sdk::ensure_valid_state_transition`] with the intended submission settings.
     pub async fn sign<S: Signer<IdentityPublicKey>>(
         unsigned: StateTransition,
         key: &IdentityPublicKey,

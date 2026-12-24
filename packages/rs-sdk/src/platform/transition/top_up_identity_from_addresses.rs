@@ -5,7 +5,6 @@ use super::address_inputs::fetch_inputs_with_nonce;
 use super::broadcast::{wait_after_broadcast, TypedWaitResult};
 use super::broadcast_request::TransitionSubmission;
 use super::put_settings::PutSettings;
-use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
 use crate::platform::transition::address_inputs::{collect_address_infos_from_proof, nonce_inc};
 use crate::{Error, Sdk};
@@ -192,7 +191,8 @@ impl<S: Signer<PlatformAddress>> TopUpIdentityFromAddressesWithWaitResult<S> for
             None,
         )
         .await?;
-        ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+        sdk.ensure_valid_state_transition(&state_transition, settings)
+            .await?;
 
         // Only the wait future runs after accepted/possibly accepted submission.
         // Keep preparation and definite broadcast refusals outside the wrapper.

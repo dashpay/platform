@@ -27,7 +27,6 @@ use dpp::withdrawal::Pooling;
 use dpp::identity::signer::Signer;
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
-use dash_sdk::dash_platform_queries::transition::validation::ensure_valid_state_transition_structure;
 use dash_sdk::platform::identity_withdrawals::IdentityWithdrawal as IdentityWithdrawalDocument;
 use dash_sdk::platform::transition::broadcast_request::checked_broadcast_request;
 use dash_sdk::platform::transition::put_settings::PutSettings;
@@ -140,8 +139,11 @@ impl IdentityWallet {
                 )
                 .await
                 .map_err(|e| withdrawal_failure(e.into()))?;
-                ensure_valid_state_transition_structure(&state_transition, version)
-                    .map_err(|e| withdrawal_failure(e.into()))?;
+                self.core
+                    .sdk
+                    .ensure_valid_state_transition(&state_transition, settings)
+                    .await
+                    .map_err(withdrawal_failure)?;
                 Ok::<_, PlatformWalletError>(state_transition)
             })
             .await?;

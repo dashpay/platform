@@ -2,7 +2,6 @@ use super::broadcast::{wait_after_broadcast, BroadcastStateTransition, TypedWait
 use super::broadcast_request::TransitionSubmission;
 use crate::platform::query::VoteQuery;
 use crate::platform::transition::put_settings::PutSettings;
-use crate::platform::transition::validation::ensure_valid_state_transition_structure;
 use crate::platform::Fetch;
 use crate::{Error, Sdk};
 use dpp::identifier::MasternodeIdentifiers;
@@ -91,7 +90,8 @@ impl<S: Signer<IdentityPublicKey>> PutVote<S> for Vote {
             None,
         )
         .await?;
-        ensure_valid_state_transition_structure(&masternode_vote_transition, sdk.version())?;
+        sdk.ensure_valid_state_transition(&masternode_vote_transition, Some(settings))
+            .await?;
         masternode_vote_transition
             .broadcast(sdk, Some(settings))
             .await?;
@@ -179,7 +179,8 @@ impl<S: Signer<IdentityPublicKey>> PutVoteWithWaitResult<S> for Vote {
             None,
         )
         .await?;
-        ensure_valid_state_transition_structure(&masternode_vote_transition, sdk.version())?;
+        sdk.ensure_valid_state_transition(&masternode_vote_transition, Some(settings))
+            .await?;
         let (submission, broadcast) =
             TransitionSubmission::submit(&masternode_vote_transition, sdk, Some(settings)).await?;
         let duplicate = broadcast

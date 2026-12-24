@@ -1,6 +1,5 @@
 use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use super::put_settings::PutSettings;
-use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
 use crate::{Error, Sdk};
 #[cfg(feature = "core_key_wallet")]
@@ -186,7 +185,8 @@ impl TopUpIdentityWithWaitResult for Identity {
             sdk.version(),
             None,
         )?;
-        ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+        sdk.ensure_valid_state_transition(&state_transition, settings)
+            .await?;
         state_transition
             .broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
             .await?
@@ -218,7 +218,8 @@ impl TopUpIdentityWithWaitResult for Identity {
             None,
         )
         .await?;
-        ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+        sdk.ensure_valid_state_transition(&state_transition, settings)
+            .await?;
         state_transition
             .broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
             .await?
