@@ -9,6 +9,7 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.AddressHistoryNative
 import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
+import org.dashfoundation.dashsdk.ffi.AppTransitionNative
 import org.dashfoundation.dashsdk.ffi.BatchNative
 import org.dashfoundation.dashsdk.ffi.ContractModerationNative
 import org.dashfoundation.dashsdk.ffi.ContractSaveNative
@@ -810,6 +811,29 @@ class FfiSmokeTest {
     }
 
     /**
+     * The three `AppTransitionNative` externals bind with their descriptors and their arguments
+     * arrive in order, without touching the network or a signer: a 0 signer handle is a null
+     * pointer (3, shifted by the platform-wallet offset), and a wallet handle Rust does not
+     * know is `NotFound` (98, shifted), answered before the bytes are read.
+     */
+    @Test
+    fun appTransitionSymbolsBindAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
+        val bytes = byteArrayOf(1, 2, 3)
+        val hash = ByteArray(32) { 7 }
+
+        assertEquals(1000 + 3, code { AppTransitionNative.review(0L, bytes, 0L) })
+        assertEquals(1000 + 98, code { AppTransitionNative.review(0L, bytes, 1L) })
+
+        assertEquals(1000 + 3, code { AppTransitionNative.sign(0L, bytes, 2, hash, 0L) })
+        assertEquals(1000 + 98, code { AppTransitionNative.sign(0L, bytes, 2, hash, 1L) })
+
+        assertEquals(1000 + 98, code { AppTransitionNative.submit(0L, bytes, false) })
+        assertEquals(1000 + 98, code { AppTransitionNative.submit(0L, bytes, true) })
+    }
+
+    /**
      * `IdentityNative.newIdentityKeys` binds with its descriptor `(JJI)[B` and
      * its arguments arrive in order, without touching the network: a negative
      * identity index is refused in the JNI layer (code 1), a null resolver
@@ -1195,11 +1219,14 @@ class FfiSmokeTest {
         assertEquals(1000 + 2, refusal.code)
         assertTrue(refusal.message?.contains(emoji) == true)
 
-        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, shortId, "alice", null) })
-        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, "ali\u0000ce", null) })
+        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, shortId, null, 0, "alice", null) })
+        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, null, 0, "ali\u0000ce", null) })
+        // A payer of the wrong size or a negative account is refused at the boundary.
+        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, shortId, 0, "alice", null) })
+        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, null, -1, "alice", null) })
         assertEquals(1, code { FundingNative.shieldedIdentityBalance(1L, id, shortId) })
         // A contact identity of the wrong size is refused at the boundary too.
-        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, "alice", shortId) })
+        assertEquals(1, code { FundingNative.reviewShieldedTip(1L, id, null, 0, "alice", shortId) })
         assertEquals(1, code {
             FundingNative.sendShieldedTip(1L, id, 1L, null, 0, "alice", id, address, shortId, 1L, null)
         })
@@ -1225,7 +1252,7 @@ class FfiSmokeTest {
         // Valid arguments on an unknown manager reach Rust, which refuses
         // them before any lookup, proof or resolver call. The send is given
         // a null resolver, which Rust refuses first.
-        assertTrue(code { FundingNative.reviewShieldedTip(unknownManager, id, "alice", id) } >= 1000)
+        assertTrue(code { FundingNative.reviewShieldedTip(unknownManager, id, id, 0, "alice", id) } >= 1000)
         assertTrue(code { FundingNative.shieldedIdentityBalance(unknownManager, id, id) } >= 1000)
         assertTrue(code {
             FundingNative.sendShieldedTip(

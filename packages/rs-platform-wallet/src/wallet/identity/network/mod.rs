@@ -10,7 +10,12 @@ pub(crate) const DPNS_USERNAMES_PAGE_LIMIT: u32 = DEFAULT_MAX_QUERY_LIMIT as u32
 /// and is merged, never used to drop names — see `ManagedIdentity::apply_fetched_dpns_names`.
 pub(crate) const DPNS_USERNAMES_MAX_PAGES: usize = 10;
 
+mod app_transition;
 mod balance;
+pub use app_transition::{
+    AppTransitionError, AppTransitionOutcome, AppTransitionReview, AppTransitionSigningKey,
+    SignedAppTransition,
+};
 mod batch;
 #[cfg(test)]
 mod test_versions;
@@ -56,6 +61,7 @@ pub(crate) use key_admission::refuse_keys_the_network_refuses_now;
 mod key_limits;
 mod key_selection;
 mod loading;
+pub(crate) use loading::FoldStoreFailure;
 mod master_key_lookup;
 mod multiple_choice_proposal;
 mod new_identity_keys;
@@ -71,7 +77,8 @@ pub use new_identity_keys::{
 mod register_from_addresses;
 pub use register_from_addresses::IdentityFundingInputs;
 pub(crate) use register_from_addresses::{
-    identity_create_size_for_inputs, identity_funding_fee_for_inputs, stored_input_key_refusal,
+    identity_create_size_for_inputs, identity_funding_counted_archive_for_inputs,
+    identity_funding_fee_for_inputs, identity_funding_fee_for_selection, stored_input_key_refusal,
     NoStoredKeyAddressSigner,
 };
 mod registration;
@@ -187,6 +194,7 @@ pub use contact_requests::{
     AutoAcceptProofSource, ContactCryptoProvider, ContactInfoOpened, ContactInfoSealed,
     ContactSyncReport,
 };
+pub use contacts::{ExternalAccountRegistration, RegisterExternalError};
 pub use dashpay_view::DashPayView;
 pub use discovery::IdentityDiscoveryOptions;
 pub use dpns::{ContestContender, ContestVoteState, ContestWinner};

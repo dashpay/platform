@@ -36,6 +36,8 @@ use crate::version::drive_versions::drive_document_method_versions::{
 ///   and `add_estimation_costs_for_lifecycle_record` are `Some(0)`: bounded erasure removes
 ///   retained revisions and prices the chunk and its lifecycle metadata.
 ///   `delete.erase_refund_recipient_cost` is `Some(0)`: prices the balance updates caused by erase refunds.
+/// * `query.has_document_history` is `Some(0)`: tells whether revisions are kept under a
+///   document's id, which the end of a contest asks before it awards the winner's document.
 /// * `update.update_document_for_contract_operations` is 2: when an update names a new owner,
 ///   the references of the indexes it leaves unchanged are rewritten with that owner.
 /// * `update.update_document_for_contract_apply_and_add_to_operations` is 1: an update applied
@@ -56,6 +58,7 @@ pub const DRIVE_DOCUMENT_METHOD_VERSIONS_V5: DriveDocumentMethodVersions =
         query: DriveDocumentQueryMethodVersions {
             fetch_document_lifecycle: Some(0), // changed: reads the current document or lifecycle record
             fetch_document_type_sum: Some(0), // changed: reads the total a type keeps of its summed property
+            has_document_history: Some(0), // changed: tells whether revisions are kept under a document's id
             single_document_path_query: 1, // changed: a temporal lookup selects the latest retained revision
             fetch_document_history_query: 1,
             fetch_document_history: 1,

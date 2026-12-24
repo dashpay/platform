@@ -21,12 +21,17 @@ import {
   open,
   press,
   renderApp,
+  settle,
   shownTestIds,
   text,
   type,
   unmountApp,
 } from '../jest/harness';
-import { nativeModule, resetNativeModule } from '../jest/nativeDashSdkMock';
+import {
+  emitNativeEvent,
+  nativeModule,
+  resetNativeModule,
+} from '../jest/nativeDashSdkMock';
 
 const E2E = path.join(__dirname, '..', 'e2e');
 
@@ -258,4 +263,28 @@ test('should render the texts the smoke flow waits for in its format', async () 
   expect(inputValue('configureShielded-dbPath-input')).toMatch(
     /^.+\/shielded-testnet\.db$/,
   );
+});
+
+test('should find a shielded event in the text the smoke flow waits for, however many events follow it', async () => {
+  const pattern = /id: 'events-types'\n\s+text: '([^']+)'/.exec(SMOKE)?.[1];
+  // Maestro matches the whole text.
+  const waitedFor = new RegExp(`^(?:${pattern})$`);
+  const event = (eventType: string) => ({ type: eventType, managerId: 'm' });
+  await press('events-subscribe-button');
+
+  await settle(() => emitNativeEvent(event('walletPersisted')));
+  expect(text('events-types')).not.toMatch(waitedFor);
+
+  await settle(() => {
+    emitNativeEvent(event('shieldedSyncCompleted'));
+    // More than the log shows: the shielded event is no longer in it.
+    for (let index = 0; index < 60; index += 1) {
+      emitNativeEvent(event('walletPersisted'));
+    }
+  });
+  expect(text('events-output')).not.toContain('shieldedSyncCompleted');
+  expect(text('events-types')).toBe(
+    'types: walletPersisted 61, shieldedSyncCompleted 1',
+  );
+  expect(text('events-types')).toMatch(waitedFor);
 });

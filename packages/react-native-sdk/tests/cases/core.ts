@@ -144,14 +144,14 @@ export const cases: ForwardCase[] = [
     credits: '5000',
   }),
   forward('parseShieldedTipAmount', [M, '1.5'], 'parseShieldedTipAmount', [M, '1.5'], '150000000000'),
-  forward('reviewShieldedTip', [M, W, 'alice', C], 'reviewShieldedTip', [M, W, 'alice', C], {
+  forward('reviewShieldedTip', [M, W, { kind: 'identity', identityId: I }, 'alice', C], 'reviewShieldedTip', [M, W, { kind: 'identity', identityId: I }, 'alice', C], {
     recipient: { identityId: C, address: ADDR },
     change: { kind: 'changed', previous: { identityId: I, address: ADDR } },
     unresolved: false,
   }),
-  forward('reviewShieldedTip', [M, W, 'alice'], 'reviewShieldedTip', [M, W, 'alice', null], {
+  forward('reviewShieldedTip', [M, W, { kind: 'account', account: 5 }, 'alice'], 'reviewShieldedTip', [M, W, { kind: 'account', account: 5 }, 'alice', null], {
     recipient: { identityId: C, address: ADDR },
-    change: { kind: 'new' },
+    change: { kind: 'maybePaid', recipient: { identityId: C, address: ADDR } },
     unresolved: true,
   }, 'no contact passes null'),
   forward('sendShieldedTip', [M, tipArgs], 'sendShieldedTip', [M, tipArgs], undefined),

@@ -307,6 +307,7 @@ RCT_EXPORT_MODULE(DashSdk)
 
 - (void)reviewShieldedTip:(NSString *)managerId
                  walletId:(NSString *)walletId
+                   source:(NSDictionary *)source
                  username:(NSString *)username
         contactIdentityId:(NSString *_Nullable)contactIdentityId
                   resolve:(RCTPromiseResolveBlock)resolve
@@ -316,6 +317,7 @@ RCT_EXPORT_MODULE(DashSdk)
   // `enableModuleArgumentNSNullConversionIOS`.
   [_impl reviewShieldedTip:managerId
                   walletId:walletId
+                    source:source
                   username:username
          contactIdentityId:RCTNilIfNull(contactIdentityId)
                    resolve:resolve

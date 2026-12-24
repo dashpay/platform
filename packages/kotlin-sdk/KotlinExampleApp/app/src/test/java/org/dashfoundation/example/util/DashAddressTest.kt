@@ -38,12 +38,14 @@ class DashAddressTest {
         assertNull(DashAddress.encodeOrchard(ByteArray(44), Network.TESTNET))
     }
 
+    private val refuse: (String, Network) -> Boolean = { _, _ -> false }
+
     @Test
     fun wrongNetworkHrpIsUnknown() {
         val mainnetEncoded = DashAddress.encodeOrchard(raw43, Network.MAINNET)!!
         assertEquals(
             DashAddressType.Unknown,
-            DashAddress.parse(mainnetEncoded, Network.TESTNET),
+            DashAddress.parse(mainnetEncoded, Network.TESTNET, refuse),
         )
     }
 
@@ -68,23 +70,51 @@ class DashAddressTest {
     }
 
     @Test
-    fun coreBase58AddressDetected() {
-        // 25 decoded bytes = version + hash160 + checksum, the same light
-        // check the send screen shipped with (checksum unverified — the
-        // authoritative validation is Rust-side at send time).
+    fun coreAddressDetectedWhenRustAcceptsIt() {
         val core = Base58.encode(ByteArray(25) { (it + 1).toByte() })
-        val parsed = DashAddress.parse(core, Network.TESTNET)
+        val asked = mutableListOf<Pair<String, Network>>()
+        val parsed = DashAddress.parse(core, Network.DEVNET) { address, network ->
+            asked += address to network
+            true
+        }
         assertTrue(parsed is DashAddressType.Core)
         assertEquals(core, (parsed as DashAddressType.Core).address)
+        // The selected network reaches Rust unchanged: Rust groups the
+        // networks that share address prefixes.
+        assertEquals(listOf(core to Network.DEVNET), asked)
+    }
+
+    @Test
+    fun coreAddressRustRefusesIsUnknown() {
+        // A wrong network or a bad checksum: Rust's answer decides.
+        val core = Base58.encode(ByteArray(25) { (it + 1).toByte() })
+        assertEquals(DashAddressType.Unknown, DashAddress.parse(core, Network.MAINNET) { _, _ -> false })
+    }
+
+    @Test
+    fun textThatIsNoBech32mAddressIsLeftToTheCoreCheck() {
+        // No Kotlin length or alphabet gate: Rust refuses what is not Core.
+        val asked = mutableListOf<String>()
+        val check: (String, Network) -> Boolean = { address, _ -> asked += address; false }
+        val short = Base58.encode(ByteArray(24) { 1 })
+        assertEquals(DashAddressType.Unknown, DashAddress.parse("not-an-address", Network.TESTNET, check))
+        assertEquals(DashAddressType.Unknown, DashAddress.parse(short, Network.TESTNET, check))
+        assertEquals(listOf("not-an-address", short), asked)
+    }
+
+    @Test
+    fun platformAndOrchardAddressesNeverReachTheCoreCheck() {
+        val check: (String, Network) -> Boolean = { _, _ -> error("not a Core candidate") }
+        val orchard = DashAddress.encodeOrchard(raw43, Network.TESTNET)!!
+        val platform = Bech32m.encode("tdash", byteArrayOf(0xb0.toByte()) + ByteArray(20))!!
+        assertTrue(DashAddress.parse(orchard, Network.TESTNET, check) is DashAddressType.Orchard)
+        assertTrue(DashAddress.parse(platform, Network.TESTNET, check) is DashAddressType.Platform)
     }
 
     @Test
     fun garbageIsUnknown() {
-        assertEquals(DashAddressType.Unknown, DashAddress.parse("", Network.TESTNET))
-        assertEquals(DashAddressType.Unknown, DashAddress.parse("   ", Network.TESTNET))
-        assertEquals(
-            DashAddressType.Unknown,
-            DashAddress.parse("not-an-address", Network.TESTNET),
-        )
+        val check: (String, Network) -> Boolean = { _, _ -> error("empty text is never checked") }
+        assertEquals(DashAddressType.Unknown, DashAddress.parse("", Network.TESTNET, check))
+        assertEquals(DashAddressType.Unknown, DashAddress.parse("   ", Network.TESTNET, check))
     }
 }

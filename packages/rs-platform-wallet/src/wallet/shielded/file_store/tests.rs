@@ -818,6 +818,41 @@ fn should_keep_a_note_spent_when_a_stale_copy_is_re_saved() {
 }
 
 #[test]
+fn should_report_the_end_of_the_held_notes_across_a_reopen() {
+    let path = temp_tree_path("held_notes_end");
+    let id = SubwalletId::new([0x9; 32], 0);
+    let mut store = fixtures::open_store(&path);
+    assert_eq!(store.held_notes_end(id).unwrap(), 0);
+    for (tag, position) in [(1u8, 7u64), (2, 3)] {
+        let note = ShieldedNote {
+            position,
+            ..fixtures::note([tag; 32], [tag; 32], 500, vec![0u8; 115])
+        };
+        store.save_note(id, &note).unwrap();
+    }
+    store.mark_spent(id, &[2; 32]).unwrap();
+    assert_eq!(store.held_notes_end(id).unwrap(), 8);
+    assert_eq!(
+        store.held_notes_end(id).unwrap(),
+        store
+            .get_all_notes(id)
+            .unwrap()
+            .iter()
+            .map(|note| note.position + 1)
+            .max()
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .held_notes_end(SubwalletId::new([0x9; 32], 1))
+            .unwrap(),
+        0
+    );
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn mark_spent_on_restored_spent_note_clears_durable_redrive() {
     let path = temp_tree_path("mark_spent_idempotent");
     let id = SubwalletId::new([0x9; 32], 0);
@@ -908,6 +943,40 @@ fn tree_size_tracks_leaf_count_across_reload() {
     let _ = std::fs::remove_file(&path);
 
     assert_eq!(size, N);
+}
+
+/// The sweep of unresolvable pending spends asks the tree whether an output landed. Pins that the
+/// tree's stored shards hold each commitment as its own bytes, over more than one shard, after
+/// checkpoints and a reopen.
+#[test]
+fn should_find_every_commitment_a_scan_read_in_the_tree_and_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tree.sqlite");
+    let cmx = |leaf: u8| {
+        let mut cmx = [0xA0; 32];
+        cmx[0] = leaf;
+        cmx[31] = 0;
+        cmx
+    };
+    {
+        let mut store = fixtures::open_store(&path);
+        assert!(!store.tree_holds_any(&[cmx(0)]).unwrap(), "an empty tree");
+        for leaf in 0..40u8 {
+            store.append_commitment(&cmx(leaf), true).unwrap();
+            if leaf % 7 == 0 {
+                store.checkpoint_tree(u32::from(leaf) + 1).unwrap();
+            }
+        }
+    }
+    let mut store = fixtures::open_store(&path);
+    for leaf in 0..40u8 {
+        assert!(store.tree_holds_any(&[cmx(leaf)]).unwrap(), "leaf {leaf}");
+    }
+    assert!(store.tree_holds_any(&[cmx(200), cmx(39)]).unwrap());
+    assert!(!store.tree_holds_any(&[cmx(200), cmx(201)]).unwrap());
+    assert!(!store.tree_holds_any(&[]).unwrap());
+    store.reset_commitment_tree().unwrap();
+    assert!(!store.tree_holds_any(&[cmx(0)]).unwrap(), "an emptied tree");
 }
 
 #[test]

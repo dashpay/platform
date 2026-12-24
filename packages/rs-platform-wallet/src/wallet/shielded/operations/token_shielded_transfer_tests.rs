@@ -347,6 +347,7 @@ async fn transfer_with_outcome(
     let pending_entry = Some(entry);
     let result = save_spend_then_broadcast(
         store,
+        None,
         subwallet(),
         &pending_entry,
         [7; 32],
@@ -355,6 +356,7 @@ async fn transfer_with_outcome(
         &mut reservation,
         &placeholder_transfer(),
         TOKEN_SHIELDED_TRANSFER_OPERATION,
+        None,
         None,
         || Ok(()),
         move || std::future::ready(outcome),

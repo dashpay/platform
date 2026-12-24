@@ -393,11 +393,14 @@ name: Example app testnet smoke
       id: 'events-count'
       text: 'received: [1-9][0-9]*'
     timeout: 900000
+# From the short list of types, not from the log itself: Maestro leaves out an
+# element with less than a tenth of its height on screen, and the log grows to
+# many screens.
 - extendedWaitUntil:
-    label: Wait for a shielded event in the log
+    label: Wait for a shielded event
     visible:
-      id: 'events-output'
-      text: '.*"type": "shielded(Balance|SyncProgress|TreeProgress|SyncCompleted)".*'
+      id: 'events-types'
+      text: 'types: .*shielded(Balance|SyncProgress|TreeProgress|SyncCompleted) .*'
     timeout: 900000
 - tapOn:
     id: 'tab-wallets'

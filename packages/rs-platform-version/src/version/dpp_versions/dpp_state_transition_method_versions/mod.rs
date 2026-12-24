@@ -1,4 +1,4 @@
-use versioned_feature_core::FeatureVersion;
+use versioned_feature_core::{FeatureVersion, OptionalFeatureVersion};
 
 pub mod v1;
 pub mod v2;
@@ -27,6 +27,11 @@ pub struct DPPStateTransitionMethodVersions {
     /// script naming one key twice, only ever funded before protocol version 16, keeps a few
     /// orderings of its signatures, each walk trying at most the script's keys).
     pub verify_p2sh_witness: FeatureVersion,
+    /// `TokenPaymentInfo::verify_signing_key`, the check a client makes of the key it signs a
+    /// document action's token payment with, before the network does: `None` asks nothing of
+    /// the key beyond what the document asks, 0 holds a payment in another contract's token to
+    /// a key that could transfer that token.
+    pub verify_token_payment_signing_key: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

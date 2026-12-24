@@ -1,5 +1,10 @@
 on:
   workflow_call:
+    inputs:
+      filter:
+        description: ultra filter of the packages to build, such as +packages/@(dashmate); every package if empty
+        type: string
+        default: ''
 
 jobs:
   build-js:
@@ -63,7 +68,14 @@ jobs:
         if: ${{ steps.check-artifact.outputs.exists != 'true' }}
 
       - name: Build JS packages
-        run: yarn build
+        env:
+          FILTER: ${{ inputs.filter }}
+        run: |
+          if [ -n "$FILTER" ]; then
+            yarn run ultra --recursive --filter "$FILTER" --build
+          else
+            yarn build
+          fi
         if: ${{ steps.check-artifact.outputs.exists != 'true' }}
 
       - name: Ignore only already cached artifacts
@@ -78,9 +90,13 @@ jobs:
           echo "db/*" >> .gitignore
         if: ${{ steps.check-artifact.outputs.exists != 'true' }}
 
+      # The archive's root is the deepest directory that holds every file, and it
+      # is unpacked into packages/. This file keeps the root there when only one
+      # package has build output.
       - name: Get modified files
         id: diff
         run: |
+          touch packages/.js-build
           echo "files<<EOF" >> $GITHUB_OUTPUT
           git ls-files --others --exclude-standard >> $GITHUB_OUTPUT
           echo "EOF" >> $GITHUB_OUTPUT

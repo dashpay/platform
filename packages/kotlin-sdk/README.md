@@ -193,11 +193,16 @@ publishes. Rust decides everything; a screen shows what it returns.
 1. Parse the typed amount with `manager.parseShieldedTipAmount(text)`, which
    returns credits. Show the parsed amount in the confirmation, not the typed
    text.
-2. Call `manager.reviewShieldedTip(walletId, username)`. Show the recipient and
-   the change: `New` when no recipient was confirmed for the name from this
-   wallet before, `Unchanged`, or `Changed(previous)` when the name now pays
-   another identity or address. A recipient is confirmed when a send to it is
-   admitted, so none of these says a tip was paid.
+2. Call `manager.reviewShieldedTip(walletId, source, username)` with the
+   `source` the send will pay from. Show the recipient and the change: `New`
+   when this payer confirmed no recipient for the name before, `Unchanged`,
+   `Changed(previous)` when the name now pays another identity or address, or
+   `MaybePaid(recipient)` when an earlier tip from this payer to the name may
+   have been paid and the wallet can no longer tell (its saved transfer is
+   gone without its outcome being known): show that the earlier tip may have gone,
+   and send again only if the user confirms. A recipient is confirmed once a
+   tip to it executed; a tip proven unable to execute leaves the recipient on
+   file as it was.
    `unresolved` means an earlier payment to the recipient may still execute, so
    a send would be refused.
 3. Send with `manager.sendShieldedTip(walletId, source, username,
@@ -212,6 +217,12 @@ When the tip starts from a saved contact, pass the contact's identity id as
 `ShieldedTipRecipientMismatch` when the contact's name now belongs to another
 identity, with nothing sent; the user picks the recipient again. Leave it out
 when the user typed the name, and do not compare the ids on the host.
+
+The review and the send refuse a name that does not exist with
+`ShieldedTipNameNotFound`, and an identity for which no valid shielded address
+is published with `ShieldedTipNoShieldedAddress`. The send refuses a name that
+now resolves to another identity or address than the reviewed one with
+`ShieldedTipRecipientChanged`, and the user reviews again. None sent anything.
 
 `DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed` means the tip may have
 left the wallet and may still execute: never send it again; a shielded sync

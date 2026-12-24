@@ -13,7 +13,10 @@ use crate::version::dpp_versions::dpp_state_transition_method_versions::{
 /// 65-byte compact signature in the one form its signer makes, so nobody can pad a signed
 /// transition with entries the check never reads or rewrite a signature; the witness of a script
 /// whose keys are distinct has one encoding, and a script naming one key twice keeps only a few
-/// orderings of the same signatures. V3 stays as is for replay.
+/// orderings of the same signatures. `verify_token_payment_signing_key` `None` -> `Some(0)`: a
+/// client signs a document action whose token cost is paid in another contract's token only
+/// with a key that could transfer that token, as the batch `advanced_structure` 3 requires. V3
+/// stays as is for replay.
 pub const STATE_TRANSITION_METHOD_VERSIONS_V4: DPPStateTransitionMethodVersions =
     DPPStateTransitionMethodVersions {
         public_key_in_creation_methods: PublicKeyInCreationMethodVersions {
@@ -21,5 +24,6 @@ pub const STATE_TRANSITION_METHOD_VERSIONS_V4: DPPStateTransitionMethodVersions 
             ..STATE_TRANSITION_METHOD_VERSIONS_V3.public_key_in_creation_methods
         },
         verify_p2sh_witness: 1,
+        verify_token_payment_signing_key: Some(0),
         ..STATE_TRANSITION_METHOD_VERSIONS_V3
     };

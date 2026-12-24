@@ -1203,6 +1203,39 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
+         * `ErrorShieldedTipNameNotFound` (native code 95). A shielded tip was
+         * reviewed or sent for a username that has no DPNS name. Nothing was
+         * sent. Not retryable.
+         * ← Swift `PlatformWalletError.shieldedTipNameNotFound`.
+         */
+        class ShieldedTipNameNotFound(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorShieldedTipNoShieldedAddress` (native code 96). The identity
+         * a tip's username resolves to has no DashPay profile, or its profile
+         * publishes no valid shielded address, as the profile read proved.
+         * Nothing was sent. Not retryable. Never the error of a read that
+         * failed.
+         * ← Swift `PlatformWalletError.shieldedTipNoShieldedAddress`.
+         */
+        class ShieldedTipNoShieldedAddress(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorShieldedTipRecipientChanged` (native code 97). A tip was
+         * sent against a reviewed recipient, and the username now resolves to
+         * another one: another identity, another shielded address, or both.
+         * Nothing was sent. Not retryable: the user reviews and confirms the
+         * payment again. When the tip started from a saved contact, a name
+         * that moved to another identity is [ShieldedTipRecipientMismatch]
+         * instead.
+         * ← Swift `PlatformWalletError.shieldedTipRecipientChanged`.
+         */
+        class ShieldedTipRecipientChanged(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
          * `ErrorShieldedBalanceBusy` (native code 87). A local shielded
          * balance read did not finish within its wait budget (the wallet's
          * state or its shielded store was held, by a scan for instance).
@@ -1806,6 +1839,9 @@ sealed class DashSdkError(
             86 -> PlatformWallet.ShieldedTipRecipientMismatch(message, cause) // ErrorShieldedTipRecipientMismatch
             87 -> PlatformWallet.ShieldedBalanceBusy(message, cause) // ErrorShieldedBalanceBusy
             91 -> PlatformWallet.ShieldedIdentityCreateInputsConsumed(message, cause) // ErrorShieldedIdentityCreateInputsConsumed
+            95 -> PlatformWallet.ShieldedTipNameNotFound(message, cause) // ErrorShieldedTipNameNotFound
+            96 -> PlatformWallet.ShieldedTipNoShieldedAddress(message, cause) // ErrorShieldedTipNoShieldedAddress
+            97 -> PlatformWallet.ShieldedTipRecipientChanged(message, cause) // ErrorShieldedTipRecipientChanged
             // ErrorIdentityFundingBelowMinimum.
             100 -> parseErrorDetail(message)?.let { detail ->
                 runCatching {

@@ -42,7 +42,7 @@ CALLEE_POLICY = (
     "||github.event.pull_request.head.repo.owner.login=='thepastaclaw'"
 )
 CALLER_POLICY = (
-    "always()"
+    "!cancelled()"
     f"&&({CALLEE_POLICY})"
     "&&needs.changes.outputs.swift-sdk-changed=='true'"
     "&&needs.changes.result!='failure'"

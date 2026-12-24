@@ -573,7 +573,9 @@ async fn register_shorthand_contract_at_15() -> RegisteredFromSchemas {
 }
 
 /// Moves the platform to protocol version 16, as the first block of that version does.
-fn upgrade_to_16(platform: &TempPlatform<MockCoreRPCLike>) {
+pub(in crate::execution::validation::state_transition::state_transitions) fn upgrade_to_16(
+    platform: &TempPlatform<MockCoreRPCLike>,
+) {
     let version_16 = platform_version(DEFINITIONS_VERSION);
     let mut upgraded_state = platform.state.load().as_ref().clone();
     upgraded_state.set_current_protocol_version_in_consensus(DEFINITIONS_VERSION);

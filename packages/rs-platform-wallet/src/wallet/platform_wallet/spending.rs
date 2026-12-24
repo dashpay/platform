@@ -1,7 +1,9 @@
 use super::*;
 use crate::wallet::shielded::{
     note_selection::{ShieldedSpendAmount, ShieldedSpendPlan},
-    operations, SubwalletId,
+    operations,
+    store::TipStage,
+    SubwalletId,
 };
 use crate::WalletResult;
 use dashcore::address::NetworkUnchecked;
@@ -177,10 +179,16 @@ impl PlatformWallet {
             prover,
             expected_plan,
             || async { Ok(()) },
+            None,
         )
         .await
     }
 
+    /// The transfer behind [`shielded_transfer_to_with_plan`](Self::shielded_transfer_to_with_plan)
+    /// and a tip. `once_claimed` runs right after the transfer's notes are reserved and before
+    /// anything is built or sent (`operations::transfer_once_claimed`): an `Err` from it releases
+    /// the notes and is returned, with nothing sent. `tip`, for a tip, is staged with the
+    /// transfer's saved record.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn shielded_transfer_once_claimed<P, C, CFut>(
         &self,
@@ -193,6 +201,7 @@ impl PlatformWallet {
         prover: P,
         expected_plan: Option<&[u8; 32]>,
         once_claimed: C,
+        tip: Option<&TipStage>,
     ) -> WalletResult<()>
     where
         P: OrchardProver,
@@ -222,6 +231,7 @@ impl PlatformWallet {
             &prover,
             expected_plan,
             once_claimed,
+            tip,
         )
         .await
     }

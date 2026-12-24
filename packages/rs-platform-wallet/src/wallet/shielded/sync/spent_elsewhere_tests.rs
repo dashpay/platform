@@ -26,7 +26,7 @@ use crate::wallet::shielded::{
     activity::{ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus},
     file_store::FileBackedShieldedStore,
     keys::AccountViewingKeys,
-    store::{PendingRedrive, ShieldedNote, ShieldedStore, SubwalletId},
+    store::{PendingRedrive, ShieldedNote, ShieldedStore, SubwalletId, TipStage},
 };
 
 type BatchItem = Result<ShieldedChunkBatch, dash_sdk::Error>;
@@ -766,4 +766,123 @@ async fn should_tell_a_token_purchase_s_own_fee_action_from_another_spend_of_its
         drop(store);
         let _ = std::fs::remove_file(&path);
     }
+}
+
+/// The recipient a tip staged on [`SPEND`] pays.
+const TIP_PAID: ([u8; 32], [u8; 43]) = ([0x3A; 32], [0x4A; 43]);
+/// The recipient confirmed for the name before that tip.
+const TIP_BEFORE: ([u8; 32], [u8; 43]) = ([0x3B; 32], [0x4B; 43]);
+
+fn tip_stage() -> TipStage {
+    TipStage {
+        payer: 0u32.to_be_bytes().to_vec(),
+        label: "a11ce".to_owned(),
+        recipient: TIP_PAID,
+    }
+}
+
+/// [`save_unconfirmed_spend`] for a transfer paying a tip, with a recipient
+/// confirmed for the name before it.
+fn save_unconfirmed_tip(
+    store: &mut FileBackedShieldedStore,
+    id: SubwalletId,
+    transition: &StateTransition,
+    inputs: &[[u8; 32]],
+) {
+    restore_notes_and_row(store, id, SPEND, inputs);
+    for input in inputs {
+        store.mark_pending(id, input).unwrap();
+        store
+            .set_pending_spend(id, input, ANCHOR, SPEND, Some(5))
+            .unwrap();
+    }
+    let stage = tip_stage();
+    store
+        .confirm_tip_recipient(id.wallet_id, &stage.payer, &stage.label, &TIP_BEFORE)
+        .unwrap();
+    store
+        .arm_tip_redrive(
+            id,
+            PendingRedrive {
+                anchor_height: Some(5),
+                ..fixtures::redrive(
+                    SPEND,
+                    ANCHOR,
+                    inputs.to_vec(),
+                    transition.serialize_to_bytes().unwrap(),
+                )
+            },
+            &stage,
+        )
+        .unwrap();
+}
+
+/// A tip recipient: identity id and address.
+type TipRecipient = ([u8; 32], [u8; 43]);
+
+/// The staged rows of a name, each with whether its record is on file, and the
+/// recipient confirmed for it.
+type TipOnFile = (Vec<(TipRecipient, bool)>, Option<TipRecipient>);
+
+/// The tip's staged rows and the recipient confirmed for its name.
+fn tip_on_file(store: &FileBackedShieldedStore, id: SubwalletId) -> TipOnFile {
+    let stage = tip_stage();
+    (
+        store
+            .staged_tip_recipients(id.wallet_id, &stage.payer, &stage.label)
+            .unwrap(),
+        store
+            .confirmed_tip_recipient(id.wallet_id, &stage.payer, &stage.label)
+            .unwrap(),
+    )
+}
+
+/// A scan that reads the tip's own transition spending its note confirms the
+/// tip's recipient, though the note's spend dropped the record first.
+#[tokio::test]
+async fn should_confirm_a_tip_whose_own_transition_a_scan_reads_executing() {
+    let path = temp_tree_path("tip_executed");
+    let store = open(&path);
+    let (id, _) = subwallet();
+    let input = nullifier(0xA1);
+    save_unconfirmed_tip(
+        &mut *store.write().await,
+        id,
+        &single_input_spend(),
+        &[input],
+    );
+
+    scan_pool(&store, vec![scanned(input, cmx(1))]).await;
+
+    let store = store.read().await;
+    assert!(store.pending_redrives(id).unwrap().is_empty());
+    assert_eq!(tip_on_file(&store, id), (vec![], Some(TIP_PAID)));
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// A scan that reads another transition spending the tip's note drops the
+/// tip's recipient, though the note's spend dropped the record first, and
+/// leaves the recipient confirmed before it.
+#[tokio::test]
+async fn should_unstage_a_tip_whose_note_another_transition_spent() {
+    let path = temp_tree_path("tip_spent_elsewhere");
+    let store = open(&path);
+    let (id, _) = subwallet();
+    let input = nullifier(0xA1);
+    save_unconfirmed_tip(
+        &mut *store.write().await,
+        id,
+        &single_input_spend(),
+        &[input],
+    );
+
+    scan_pool(&store, vec![scanned(input, cmx(9))]).await;
+
+    let store = store.read().await;
+    assert_eq!(status(&store, id, SPEND), ShieldedActivityStatus::Failed);
+    assert!(store.pending_redrives(id).unwrap().is_empty());
+    assert_eq!(tip_on_file(&store, id), (vec![], Some(TIP_BEFORE)));
+    drop(store);
+    let _ = std::fs::remove_file(&path);
 }

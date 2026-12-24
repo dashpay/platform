@@ -218,6 +218,7 @@ pub(super) async fn execute_payout<S: ShieldedStore, P: OrchardProver, Fut>(
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
     once_claimed: impl FnOnce() -> Fut,
+    tip: Option<&TipStage>,
 ) -> WalletResult<ProvedSpend>
 where
     Fut: Future<Output = WalletResult<()>>,
@@ -240,7 +241,7 @@ where
     let script = payout.script();
     let (change, notes, total_input, exact_fee, mut reservation) = async {
         let change = default_orchard_address(&views)?;
-        let (notes, total_input, exact_fee, reservation) = reserve_priced_spend(
+        let reserved = reserve_priced_spend(
             sdk,
             store,
             id,
@@ -250,7 +251,17 @@ where
             expected_plan,
             platform_version,
         )
-        .await?;
+        .await;
+        let (notes, total_input, exact_fee, reservation) = match reserved {
+            Ok(reserved) => reserved,
+            // The plan is checked last: a spend that would be refused without
+            // one is refused for that, as it would be with the notes claimed.
+            Err(refusal @ PlatformWalletError::ShieldedPlanChanged { .. }) => {
+                once_claimed().await?;
+                return Err(refusal);
+            }
+            Err(refusal) => return Err(refusal),
+        };
         if let Err(refusal) = once_claimed().await {
             reservation.cancel().await;
             return Err(refusal);
@@ -301,10 +312,8 @@ where
             expected_plan,
         };
         dispatch_check.ensure_holds()?;
-        pending = record_pending_activity(
+        pending = stage_pending_activity(
             store,
-            persister,
-            wallet_id,
             id,
             &views,
             LiveEntryParams {
@@ -318,11 +327,12 @@ where
                 spent_notes: &notes,
             },
         )
-        .await;
+        .await?;
         broadcast_shielded_spend_with_redrive(
             sdk,
             &dispatch_check,
             store,
+            persister,
             id,
             &pending,
             root,
@@ -335,6 +345,7 @@ where
                 Payout::IdentityTopUp(_) => SpendResultWait::AffectedState,
                 _ => SpendResultWait::ExecutionProved,
             },
+            tip,
         )
         .await
     }
@@ -373,7 +384,7 @@ where
         .await?;
         return Ok(receipt);
     }
-    write_activity_status(
+    let confirmed = write_activity_status(
         store,
         persister,
         wallet_id,
@@ -385,7 +396,15 @@ where
         receipt.execution,
     )
     .await;
-    if let Err(error) = finalize_pending(store, persister, wallet_id, id, &notes).await {
+    if tip.is_some() {
+        // A tip's recipient is confirmed with its record before the notes are marked spent.
+        mark_transfer_executed(
+            store, persister, wallet_id, id, &pending, &notes, confirmed, tip,
+        )
+        .await;
+    } else if let Err(error) =
+        finalize_pending(store, persister, wallet_id, id, &notes, confirmed).await
+    {
         warn!(operation, account, %error, "Broadcast succeeded; next sync will reconcile local spent state");
     }
     info!(

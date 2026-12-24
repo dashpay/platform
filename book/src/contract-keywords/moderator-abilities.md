@@ -34,7 +34,7 @@ The top-level properties of the type that only the contract's moderators write. 
 | **Value** | array of top-level property names, at least one, none twice |
 | **Default** | absent: nobody but a document's owner writes its properties |
 | **Since** | protocol version 14 |
-| **On update** | Fixed (`DocumentTypeUpdateError`, 40212) |
+| **On update** | Fixed (`DocumentTypeUpdateError`, 40212). Declaring `changeFields` permanently rules out adding [required members of existing objects](required-since.md#members-of-an-object) from protocol version 15 and required top-level properties from protocol version 16 (10276). |
 | **Errors** | `DocumentFieldNotChangeableByModeratorsError` (41123), `DocumentModeratorFieldNotWritableError` (41124), `InvalidContractModerationDocumentFieldsError` (10905), `IdentityNotContractModeratorError` (41101), `ContractModerationAbilityNotGrantedError` (41201), `ModerationReasonNotListedError` (41203) |
 
 ### Example

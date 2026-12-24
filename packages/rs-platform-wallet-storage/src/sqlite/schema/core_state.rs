@@ -888,6 +888,11 @@ fn upsert_sync_state(
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => a.or(b),
     };
+    // A rewind is the one exception: a wallet resync and the DashPay backfill
+    // lower the cursor so the scanner re-walks a range. The backfill's record,
+    // committed in this same transaction, vouches for the lowered value:
+    // keeping the max would leave the record beside a cursor that never came
+    // down, so the next launch would skip the re-walk.
     let sy = match (current.1, synced) {
         (_, Some(rewound)) if synced_is_rewind => Some(rewound),
         (Some(a), Some(b)) => Some(a.max(b)),

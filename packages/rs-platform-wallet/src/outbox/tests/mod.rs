@@ -14,8 +14,9 @@ use super::record::{
 };
 use super::store::{InsertOutcome, OutboxStore, OutboxStoreError};
 use super::store_contract::{
-    attempt, dispatched, gate, inserted, operation, probe, stored, storing_probe, transition,
-    OTHER_WALLET, WALLET,
+    asset_lock_attempt, asset_lock_transition, attempt, dispatched, dispatched_on_asset_lock,
+    further_probe, gate, inserted, operation, out_point_gate, probe, stored, storing_probe,
+    transition, OTHER_WALLET, WALLET,
 };
 use super::view::PendingOperationStoreStatus;
 use crate::wallet::platform_wallet::WalletId;
@@ -26,7 +27,11 @@ struct ScriptedStore {
     inner: Arc<dyn OutboxStore>,
     calls: Mutex<Vec<&'static str>>,
     failing: Mutex<Option<&'static str>>,
+    after_record_attempt: Mutex<Option<StoreHook>>,
 }
+
+/// What a test has a store do right after a call it took.
+type StoreHook = Box<dyn Fn(&dyn OutboxStore) + Send + Sync>;
 
 impl ScriptedStore {
     fn over(inner: Arc<dyn OutboxStore>) -> Arc<Self> {
@@ -34,12 +39,19 @@ impl ScriptedStore {
             inner,
             calls: Mutex::default(),
             failing: Mutex::default(),
+            after_record_attempt: Mutex::default(),
         })
     }
 
     /// Fail every later call of `method`, until told otherwise.
     fn fail(&self, method: &'static str) {
         *self.failing.lock().expect("failing") = Some(method);
+    }
+
+    /// Run `hook` on the store right after each attempt it records, as
+    /// another caller's change landing at that moment.
+    fn after_record_attempt(&self, hook: impl Fn(&dyn OutboxStore) + Send + Sync + 'static) {
+        *self.after_record_attempt.lock().expect("hook") = Some(Box::new(hook));
     }
 
     /// Fail nothing from here on.
@@ -88,7 +100,11 @@ impl OutboxStore for ScriptedStore {
 
     fn record_attempt(&self, id: OperationId, attempt: Attempt) -> Result<(), OutboxStoreError> {
         self.call("record_attempt")?;
-        self.inner.record_attempt(id, attempt)
+        self.inner.record_attempt(id, attempt)?;
+        if let Some(hook) = self.after_record_attempt.lock().expect("hook").as_ref() {
+            hook(&*self.inner);
+        }
+        Ok(())
     }
 
     fn claim_dispatch(&self, id: OperationId, at: u64) -> Result<(), OutboxStoreError> {
