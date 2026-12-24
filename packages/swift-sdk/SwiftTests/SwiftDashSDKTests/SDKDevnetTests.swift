@@ -24,6 +24,22 @@ final class SDKDevnetTests: XCTestCase {
         }
     }
 
+    /// Rust reads a C string up to its first NUL, so it would take the part
+    /// before it for the whole value.
+    func testShouldRefuseANameOrQuorumURLWithANulCharacter() {
+        let attempts: [() throws -> Void] = [
+            { _ = try SDK.devnetQuorumBaseURL(name: "mezcal\u{0}other") },
+            { _ = try SDK(network: .regtest, quorumURL: "http://127.0.0.1:1\u{0}/other") },
+        ]
+        for attempt in attempts {
+            XCTAssertThrowsError(try attempt()) { error in
+                guard case SDKError.invalidParameter = error else {
+                    return XCTFail("refused with \(error)")
+                }
+            }
+        }
+    }
+
     func testShouldUseTheExplicitQuorumURLInsteadOfTheUserDefaultsKey() {
         withQuorumURLInDefaults("http://127.0.0.1:1/defaults") {
             assertQuorumURLReachingRust(

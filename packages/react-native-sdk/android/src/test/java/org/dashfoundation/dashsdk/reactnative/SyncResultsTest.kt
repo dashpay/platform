@@ -207,12 +207,26 @@ class SyncResultsTest {
         fun start(peers: List<String>, restrict: Boolean) = SpvStart("/data/spv", peers, restrict, null, null)
         val unexpected: () -> List<String>? = { throw AssertionError("must not look peers up") }
 
-        assertEquals(listOf("192.0.2.1:20001"), start(emptyList(), false).devnetPeers { listOf("192.0.2.1:20001") })
-        assertEquals(listOf("192.0.2.9:20001"), start(listOf("192.0.2.9:20001"), true).devnetPeers(unexpected))
-        assertEquals(emptyList<String>(), start(emptyList(), true).devnetPeers(unexpected))
+        assertEquals(listOf("192.0.2.1:20001"), start(emptyList(), false).devnetPeers({ 0 }) { listOf("192.0.2.1:20001") })
+        assertEquals(listOf("192.0.2.9:20001"), start(listOf("192.0.2.9:20001"), true).devnetPeers({ 0 }, unexpected))
+        assertEquals(emptyList<String>(), start(emptyList(), true).devnetPeers({ 0 }, unexpected))
         for (found in listOf(null, emptyList<String>())) {
-            assertRefused("the devnet's quorum service lists no active masternode to connect SPV to") { start(emptyList(), false).devnetPeers { found } }
+            assertRefused("the devnet's quorum service lists no active masternode to connect SPV to") { start(emptyList(), false).devnetPeers({ 0 }) { found } }
         }
+    }
+
+    @Test
+    fun `should not start SPV on a devnet when it was stopped during the peer lookup`() {
+        var stops = 3
+        val start = SpvStart("/data/spv", emptyList(), false, null, null)
+        assertRefused("SPV was stopped while the devnet's peers were looked up") {
+            start.devnetPeers({ stops }) {
+                stops += 1
+                listOf("192.0.2.1:20001")
+            }
+        }
+        // A stop before the start does not count.
+        assertEquals(listOf("192.0.2.1:20001"), start.devnetPeers({ stops }) { listOf("192.0.2.1:20001") })
     }
 
     @Test

@@ -355,9 +355,12 @@ await startSpv(manager, {
   `https://quorums.<name>.networks.dash.org`, and takes the quorum keys and
   the DAPI nodes from there. `devnet.quorumUrl` names another service. The
   SDK checks the name in either case.
-- `startSpv` announces the devnet's name to its peers. With `peers` empty it
-  connects to the active masternodes the quorum service lists, since a devnet
-  has no seeds; it rejects with a `bridge` error when none are listed.
+- `startSpv` announces the devnet's name to its peers. With `peers` empty and
+  `restrictToConfiguredPeers: false` it connects to the active masternodes the
+  quorum service lists, since a devnet has no seeds; it rejects with a
+  `bridge` error when none are listed, or when `stopSpv` is called during the
+  lookup. With `peers` empty and `restrictToConfiguredPeers: true` nothing is
+  looked up and SPV starts offline.
 - `network: 'devnet'` without `devnet`, or `devnet` with another network, is
   refused with a `bridge` error.
 - The calls that take a network for an address format

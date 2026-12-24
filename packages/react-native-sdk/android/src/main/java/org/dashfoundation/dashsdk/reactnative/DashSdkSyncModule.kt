@@ -57,7 +57,9 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
         } else {
             // The lookup blocks on HTTP.
             withContext(Dispatchers.IO) {
-                start.devnetPeers { Sdk.discoverActiveMasternodes(devnet.quorumUrl)?.map { it.spvPeer } }
+                start.devnetPeers(entry.spvStops::get) {
+                    Sdk.discoverActiveMasternodes(devnet.quorumUrl)?.map { it.spvPeer }
+                }
             }
         }
         // Only what the host passed is passed: an omitted start height keeps
@@ -85,7 +87,9 @@ class DashSdkSyncModule(reactContext: ReactApplicationContext) : NativeDashSdkSy
 
     /** `PlatformWalletManager.stopSpv()`. */
     override fun stopSpv(managerId: String?, promise: Promise) = calls.run(promise) {
-        syncManager(managerId).stopSpv()
+        val entry = syncEntry(managerId)
+        entry.spvStops.incrementAndGet()
+        entry.manager.stopSpv()
         null
     }
 

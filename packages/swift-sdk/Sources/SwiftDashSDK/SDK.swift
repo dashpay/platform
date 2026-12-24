@@ -247,6 +247,10 @@ public final class SDK: @unchecked Sendable {
   ///   an empty one, one with characters other than letters, digits and
   ///   hyphens, or a reserved network name such as `mainnet`.
   public static func devnetQuorumBaseURL(name: String) throws -> String {
+    // Rust would read only the part before a NUL, as another devnet's name.
+    guard !name.utf8.contains(0) else {
+      throw SDKError.invalidParameter("Devnet name must not contain a NUL character")
+    }
     let result = name.withCString { dash_sdk_devnet_quorum_base_url($0) }
 
     if result.error != nil {
@@ -371,6 +375,10 @@ public final class SDK: @unchecked Sendable {
     let overrideQuorumURL: String? = useOverrideAddresses
         ? quorumURL ?? Self.platformQuorumURL
         : nil
+    // Rust would read only the part before a NUL, as another URL.
+    if let overrideQuorumURL, overrideQuorumURL.utf8.contains(0) {
+      throw SDKError.invalidParameter("Quorum URL must not contain a NUL character")
+    }
 
     // Resolve the DAPI address list. Two paths:
     //

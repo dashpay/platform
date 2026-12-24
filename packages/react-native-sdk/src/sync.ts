@@ -61,7 +61,8 @@ export interface StartSpvConfig {
   /**
    * `host:port` peers to connect to. Empty: the network's own seeds. A devnet
    * has none, so there the active masternodes its quorum service lists are
-   * used, and the call rejects with a `bridge` error when it lists none.
+   * used, and the call rejects with a `bridge` error when it lists none, or
+   * when {@link stopSpv} is called while they are looked up.
    */
   peers: string[];
   /**

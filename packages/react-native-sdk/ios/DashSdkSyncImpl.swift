@@ -63,7 +63,7 @@ public final class DashSdkSyncImpl: NSObject, Sendable {
         DashSdkCalls.run(resolve, reject) {
             let entry = try self.entry(input.manager)
             let peers = try await Self.peers(
-                input.peers, restricted: input.restrict, devnet: entry.devnet)
+                input.peers, restricted: input.restrict, entry: entry)
             // `userAgent` omitted is the initializer's own `nil`; an omitted
             // `startFromHeight` keeps the initializer's value.
             var config = PlatformSpvStartConfig(
@@ -85,14 +85,24 @@ public final class DashSdkSyncImpl: NSObject, Sendable {
     /// when none are given there, they are the active masternodes of its
     /// quorum service (`SDK.discoverActiveMasternodes(quorumBase:)`).
     /// Restricted to no peers, SPV starts offline, as on every network.
+    ///
+    /// The SDK does not know of the start during the lookup, so a `stopSpv`
+    /// then finds nothing to stop. The start is refused after one instead of
+    /// bringing SPV up after the stop.
+    @MainActor
     private static func peers(
-        _ given: [String], restricted: Bool, devnet: DashSdkOpenDevnet?
+        _ given: [String], restricted: Bool, entry: DashSdkManagerEntry
     ) async throws -> [String] {
-        guard let devnet, given.isEmpty, !restricted else { return given }
+        guard let devnet = entry.devnet, given.isEmpty, !restricted else { return given }
+        let stopsBefore = entry.spvStops
         // The lookup blocks its thread on HTTP.
         let active = await Task.detached(priority: .userInitiated) {
             SDK.discoverActiveMasternodes(quorumBase: devnet.quorumURL)
         }.value
+        guard entry.spvStops == stopsBefore else {
+            throw DashSdkBridgeError(
+                "SPV was stopped while the devnet's peers were looked up; it was not started")
+        }
         guard let active, !active.isEmpty else {
             throw DashSdkBridgeError(
                 "the devnet's quorum service lists no active masternode to connect SPV to")
@@ -105,7 +115,9 @@ public final class DashSdkSyncImpl: NSObject, Sendable {
         guard let manager = managerOnly(managerId, reject) else { return }
         DashSdkCalls.run(resolve, reject) {
             // The async overload: the native stop runs off the main thread.
-            try await self.entry(manager).manager.stopSpv()
+            let entry = try self.entry(manager)
+            entry.spvStops += 1
+            try await entry.manager.stopSpv()
             return nil
         }
     }

@@ -27,10 +27,19 @@ internal data class SpvStart(
      * The peers to start with on a devnet, which has no seeds of its own: the
      * ones given, else the active masternodes [discover] lists. Restricted to
      * no peers, SPV starts offline, as on every network.
+     *
+     * The SDK does not know of the start during the lookup, so a `stopSpv`
+     * then finds nothing to stop. When [stops] shows one, the start is
+     * refused instead of bringing SPV up after the stop.
      */
-    fun devnetPeers(discover: () -> List<String>?): List<String> {
+    fun devnetPeers(stops: () -> Int, discover: () -> List<String>?): List<String> {
         if (peers.isNotEmpty() || restrictToConfiguredPeers) return peers
-        return discover()?.takeIf { it.isNotEmpty() }
+        val stopsBefore = stops()
+        val found = discover()
+        if (stops() != stopsBefore) {
+            throw BridgeException("SPV was stopped while the devnet's peers were looked up; it was not started")
+        }
+        return found?.takeIf { it.isNotEmpty() }
             ?: throw BridgeException("the devnet's quorum service lists no active masternode to connect SPV to")
     }
 

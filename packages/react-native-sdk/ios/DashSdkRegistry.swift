@@ -22,6 +22,9 @@ final class DashSdkManagerEntry {
     let manager: PlatformWalletManager
     let modelContainer: ModelContainer
     var subscriptions: [AnyCancellable] = []
+    /// How often `stopSpv` was called: a start still looking its peers up
+    /// then gives up (`DashSdkSyncImpl.peers`).
+    var spvStops = 0
 
     /// What runs when the manager's close begins; `nil` once it has begun.
     private var closeHooks: [@MainActor () -> Void]? = []
