@@ -15,14 +15,20 @@ use crate::{
     PaymentDelivery,
 };
 use dash_sdk::{
-    platform::transition::broadcast_request::BroadcastRequestForStateTransition,
-    query_types::AddressInfo, SdkBuilder,
+    dapi_grpc::platform::v0::ResponseMetadata,
+    platform::transition::{
+        batch::VerifiedTransactionReceipt, broadcast::StateBeforeBlockVerification,
+        broadcast_request::BroadcastRequestForStateTransition,
+    },
+    query_types::AddressInfo,
+    SdkBuilder,
 };
 use dpp::{
     consensus::{basic::BasicError, ConsensusError},
     identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof,
     prelude::AssetLockProof,
     state_transition::address_funding_from_asset_lock_transition::methods::AddressFundingFromAssetLockTransitionMethodsV0,
+    state_transition::proof_result::StateTransitionProofGuarantee,
     version::LATEST_PLATFORM_VERSION,
 };
 use key_wallet::{
@@ -1307,7 +1313,11 @@ async fn should_not_claim_nothing_was_sent_when_a_resumed_lock_is_refused_for_it
 
 #[tokio::test]
 async fn should_refuse_a_consumed_lock_from_the_shielded_remainder_entry_point() {
-    for status in [AssetLockStatus::Consumed, AssetLockStatus::DrainCompleted] {
+    for status in [
+        AssetLockStatus::Consumed,
+        AssetLockStatus::DrainCompleted,
+        AssetLockStatus::Refunded,
+    ] {
         let fixture = tracked_lock_fixture(
             AssetLockFundingType::AssetLockShieldedAddressTopUp,
             status.clone(),
@@ -2480,25 +2490,126 @@ async fn should_refuse_a_refund_for_other_recipients_than_the_lock_recorded() {
     assert!(reached_resume(fixture.refund(&fixture.recorded()).await));
 }
 
-/// A refund goes to a post-quantum address the wallet already derived: without one it is refused
-/// with the lock held, so the host hands the wallet its seed and calls again.
+/// A refund goes to a post-quantum address the wallet already derived. Without one it is refused
+/// with the lock held: as an address to derive where the backend can store it, so the host hands
+/// the wallet its seed, and as unsupported storage where the seed would not help.
 #[tokio::test]
 async fn should_refuse_a_refund_without_an_own_post_quantum_address() {
+    let underived = recorded_lock_fixture_on(refundable_capabilities(), true).await;
+    *underived.wallet.platform().p2pqkh_book_mut() = Default::default();
+    let cannot_store = recorded_lock_fixture().await;
+
+    for (fixture, stores_them) in [(underived, true), (cannot_store, false)] {
+        fixture.upgrade_network();
+        let refused = fixture.refund(&fixture.recorded()).await.unwrap_err();
+        match refused.dispatched_source() {
+            PlatformWalletError::AddressNotFound(_) => assert!(stores_them, "{refused:?}"),
+            PlatformWalletError::P2pqkhAddressStorageUnsupported => {
+                assert!(!stores_them, "{refused:?}")
+            }
+            _ => panic!("{refused:?}"),
+        }
+        assert_eq!(
+            refused.payment_delivery(),
+            PaymentDelivery::LockHeld(fixture.out_point)
+        );
+        fixture.assert_untouched().await;
+    }
+}
+
+/// What a wait for an address funding of `address` returned: the proved balance, and the receipt
+/// of the transition's inclusion when the node sent one.
+fn waited_for(
+    address: PlatformAddress,
+    receipt_code: Option<u32>,
+) -> TypedWaitResult<AddressInfos> {
+    TypedWaitResult {
+        value: AddressInfos::from_iter([(address, Some(info(address)))]),
+        guarantee: StateTransitionProofGuarantee::AffectedState,
+        owner_balance: None,
+        metadata: ResponseMetadata {
+            height: 42,
+            ..Default::default()
+        },
+        receipt: receipt_code.map(|code| VerifiedTransactionReceipt {
+            block_height: 42,
+            code,
+            gas_used: 0,
+        }),
+        state_before_block: StateBeforeBlockVerification::NotInResponse,
+    }
+}
+
+/// The proof of an address funding shows a balance, which someone else's payment to the same
+/// address could have made. A refund gives its lock up only when a verified receipt shows that it
+/// executed, and the row then says the recorded recipients were not paid; without one, or with
+/// the receipt of a paid refusal, the lock is kept and the call is maybe sent.
+#[tokio::test]
+async fn should_give_up_a_refunded_lock_only_when_the_refund_is_proved_to_have_executed() {
+    for (receipt_code, executed) in [(None, false), (Some(10_501), false), (Some(0), true)] {
+        let fixture = recorded_lock_fixture_on(refundable_capabilities(), true).await;
+        fixture.upgrade_network();
+        let platform = fixture.wallet.platform();
+        let own = platform
+            .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+            .await
+            .unwrap();
+        let recorded = fixture.recorded();
+
+        let settled = platform
+            .settle_address_funding(
+                RecipientOwnership::RefundOf(&recorded),
+                Some(fixture.out_point),
+                &BTreeMap::from([(own, None)]),
+                waited_for(own, receipt_code),
+            )
+            .await;
+
+        let row = {
+            let wm = fixture.wallet.wallet_manager().read().await;
+            wm.info(&fixture.wallet.wallet_id()).tracked_asset_locks[&fixture.out_point].clone()
+        };
+        if executed {
+            settled.expect("the refund executed");
+            assert_eq!(row.status, AssetLockStatus::Refunded);
+            assert_eq!(row.platform_address_recipients, Some(recorded));
+        } else {
+            let error = settled.unwrap_err();
+            assert_matches!(
+                error.dispatched_source(),
+                PlatformWalletError::Sdk(dash_sdk::Error::ExecutionNotProved(_)),
+                "{receipt_code:?}: {error:?}"
+            );
+            assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+            fixture.assert_untouched().await;
+        }
+    }
+}
+
+/// A payment that went through ends as `Consumed`, never as `Refunded`, and as before it does not
+/// need a receipt.
+#[tokio::test]
+async fn should_record_a_paid_external_funding_as_consumed() {
     let fixture = recorded_lock_fixture().await;
-    fixture.upgrade_network();
+    let payee = p2pkh(EXTERNAL_PAYEE);
 
-    let refused = fixture.refund(&fixture.recorded()).await.unwrap_err();
+    fixture
+        .wallet
+        .platform()
+        .settle_address_funding(
+            RecipientOwnership::ExternalExplicitOutputs,
+            Some(fixture.out_point),
+            &BTreeMap::from([(payee, Some(1_000))]),
+            waited_for(payee, None),
+        )
+        .await
+        .unwrap();
 
-    assert_matches!(
-        refused.dispatched_source(),
-        PlatformWalletError::AddressNotFound(_),
-        "{refused:?}"
-    );
+    let wm = fixture.wallet.wallet_manager().read().await;
     assert_eq!(
-        refused.payment_delivery(),
-        PaymentDelivery::LockHeld(fixture.out_point)
+        wm.info(&fixture.wallet.wallet_id()).tracked_asset_locks[&fixture.out_point].status,
+        AssetLockStatus::Consumed
     );
-    fixture.assert_untouched().await;
 }
 
 /// A refund takes only an unconsumed external funding that recorded its recipients, on a backend
@@ -2543,14 +2654,16 @@ async fn should_refuse_to_refund_a_lock_the_resume_refuses() {
     fixture
         .edit_row(|row| {
             row.funding_type = AssetLockFundingType::AssetLockAddressTopUp;
-            row.status = AssetLockStatus::Consumed;
         })
         .await;
-    assert_matches!(
-        fixture.refund(&recorded).await,
-        Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point))
-            if out_point == fixture.out_point
-    );
+    for used in [AssetLockStatus::Consumed, AssetLockStatus::Refunded] {
+        fixture.edit_row(|row| row.status = used).await;
+        assert_matches!(
+            fixture.refund(&recorded).await,
+            Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point))
+                if out_point == fixture.out_point
+        );
+    }
 
     let no_row_writer = recorded_lock_fixture_on(
         C::from_bits_retain(refundable_capabilities().bits() & !C::TRACKED_ASSET_LOCKS.bits()),

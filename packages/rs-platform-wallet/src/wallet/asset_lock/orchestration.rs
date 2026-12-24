@@ -12,6 +12,8 @@ use crate::changeset::{AssetLockRecipient, PlatformAddressRecipients};
 use dashcore::OutPoint;
 use dpp::address_funds::{validate_credited_address_types, PlatformAddress};
 use dpp::consensus::basic::state_transition::StateTransitionNotActiveError;
+use dpp::consensus::basic::BasicError;
+use dpp::consensus::ConsensusError;
 use dpp::prelude::{AssetLockProof, Identifier};
 use dpp::state_transition::StateTransitionType;
 use dpp::validation::SimpleConsensusValidationResult;
@@ -383,6 +385,21 @@ pub(crate) fn refuse_deprecated_addresses(
         credited.iter().copied(),
         platform_version,
     ))
+}
+
+/// Whether `platform_version` no longer credits the type of one of `credited`. A version whose
+/// rule this build does not know answers neither: it is the error DPP reports.
+pub(crate) fn credits_a_deprecated_address(
+    credited: &[&PlatformAddress],
+    platform_version: &PlatformVersion,
+) -> WalletResult<bool> {
+    let result = validate_credited_address_types(credited.iter().copied(), platform_version);
+    if let Some(ConsensusError::BasicError(BasicError::DeprecatedPlatformAddressTypeError(_))) =
+        result.errors.first()
+    {
+        return Ok(true);
+    }
+    refuse_unless_valid(result).map(|()| false)
 }
 
 pub(crate) async fn refuse_uncreditable_addresses<Fut>(

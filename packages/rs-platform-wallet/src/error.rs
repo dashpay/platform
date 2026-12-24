@@ -645,8 +645,8 @@ pub enum PlatformWalletError {
     /// The FFI reports it with the same code as
     /// [`Self::AssetLockRecipientMismatch`].
     #[error(
-        "Asset lock {out_point} was built to pay recorded Platform addresses and cannot be \
-         resumed to pay anything else"
+        "Asset lock {out_point} was built to pay recorded Platform addresses: this request names \
+         other recipients, or asks for a refund while Platform can still credit them"
     )]
     AssetLockPlatformAddressRecipientMismatch {
         out_point: dashcore::OutPoint,

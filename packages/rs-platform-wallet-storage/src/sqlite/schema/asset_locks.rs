@@ -328,13 +328,11 @@ pub fn apply(
                         .transpose()?,
                 ])?;
             }
-            // Both terminal variants project to SQL `consumed`, but the blob
-            // retains stronger proof-gated completion and must never regress.
+            // Every terminal variant projects to SQL `consumed`, but the blob
+            // retains the stronger completion receipts, which must never regress.
             if let Some(stored) = &existing {
                 let old: AssetLockEntryWire = blob::decode(&stored.lifecycle_blob)?;
-                if old.status == AssetLockStatus::DrainCompleted
-                    && entry.status != AssetLockStatus::DrainCompleted
-                {
+                if old.status.is_completion_receipt() && entry.status != old.status {
                     continue;
                 }
             }
@@ -431,7 +429,9 @@ fn status_str(s: &AssetLockStatus) -> &'static str {
         AssetLockStatus::Broadcast => "broadcast",
         AssetLockStatus::InstantSendLocked => "is_locked",
         AssetLockStatus::ChainLocked => "chain_locked",
-        AssetLockStatus::Consumed | AssetLockStatus::DrainCompleted => "consumed",
+        AssetLockStatus::Consumed | AssetLockStatus::DrainCompleted | AssetLockStatus::Refunded => {
+            "consumed"
+        }
         AssetLockStatus::RecoveredFromChain => "recovered_from_chain",
     }
 }
@@ -544,7 +544,7 @@ fn decode_row(
         // `load_unconsumed` pre-filters typed `consumed` rows, so the blob can
         // only withdraw a lock there. Sticky consumption also keeps the
         // unfiltered test/inspection reader conservative.
-        if consumed && entry.status != AssetLockStatus::DrainCompleted {
+        if consumed && !entry.status.is_completion_receipt() {
             entry.status = AssetLockStatus::Consumed;
         }
     }
@@ -861,42 +861,37 @@ mod tests {
     }
 
     #[test]
-    fn should_preserve_proven_drain_completion_over_stale_consumed_snapshot() {
-        let mut conn = migrated_conn();
-        let wallet = [0xAA; 32];
-        conn.execute(
-            "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
-            params![&wallet[..]],
-        )
-        .unwrap();
-        let mut entry =
-            entry_with_proof(sample_outpoint(90), AssetLockStatus::DrainCompleted, None);
-        entry.operation_id = Some([9; 16]);
-        assert_eq!(
-            roundtrip_through_db(&entry).status,
-            AssetLockStatus::DrainCompleted
-        );
-        for status in [
-            AssetLockStatus::DrainCompleted,
-            AssetLockStatus::Consumed,
-            AssetLockStatus::Built,
-        ] {
-            entry.status = status;
-            let mut cs = AssetLockChangeSet::default();
-            cs.asset_locks.insert(entry.out_point, entry.clone());
-            let tx = conn.transaction().unwrap();
-            apply(&tx, &wallet, &cs).unwrap();
-            tx.commit().unwrap();
-        }
-        let restored = load_state(&conn, &wallet, &LoadCtx::strict()).unwrap();
-        assert_eq!(
-            restored[&0][&entry.out_point].status,
-            AssetLockStatus::DrainCompleted
-        );
-        let projection: String = conn
-            .query_row("SELECT status FROM asset_locks", [], |row| row.get(0))
+    fn should_preserve_a_completion_receipt_over_a_stale_consumed_snapshot() {
+        for receipt in [AssetLockStatus::DrainCompleted, AssetLockStatus::Refunded] {
+            let mut conn = migrated_conn();
+            let wallet = [0xAA; 32];
+            conn.execute(
+                "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
+                params![&wallet[..]],
+            )
             .unwrap();
-        assert_eq!(projection, "consumed");
+            let mut entry = entry_with_proof(sample_outpoint(90), receipt.clone(), None);
+            entry.operation_id = Some([9; 16]);
+            assert_eq!(roundtrip_through_db(&entry).status, receipt.clone());
+            for status in [
+                receipt.clone(),
+                AssetLockStatus::Consumed,
+                AssetLockStatus::Built,
+            ] {
+                entry.status = status;
+                let mut cs = AssetLockChangeSet::default();
+                cs.asset_locks.insert(entry.out_point, entry.clone());
+                let tx = conn.transaction().unwrap();
+                apply(&tx, &wallet, &cs).unwrap();
+                tx.commit().unwrap();
+            }
+            let restored = load_state(&conn, &wallet, &LoadCtx::strict()).unwrap();
+            assert_eq!(restored[&0][&entry.out_point].status, receipt.clone());
+            let projection: String = conn
+                .query_row("SELECT status FROM asset_locks", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(projection, "consumed");
+        }
     }
 
     /// Repro for #4133: a `proof: Some(AssetLockProof::Chain(..))` row must
@@ -1103,6 +1098,7 @@ mod tests {
             AssetLockStatus::Consumed,
             AssetLockStatus::RecoveredFromChain,
             AssetLockStatus::DrainCompleted,
+            AssetLockStatus::Refunded,
         ];
         for v in &variants {
             match v {
@@ -1112,7 +1108,8 @@ mod tests {
                 | AssetLockStatus::ChainLocked
                 | AssetLockStatus::Consumed
                 | AssetLockStatus::RecoveredFromChain
-                | AssetLockStatus::DrainCompleted => {}
+                | AssetLockStatus::DrainCompleted
+                | AssetLockStatus::Refunded => {}
             }
         }
         variants

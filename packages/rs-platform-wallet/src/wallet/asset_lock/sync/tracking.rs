@@ -52,6 +52,15 @@ impl Drop for ResumeDispatchClaim<'_> {
     }
 }
 
+/// What Platform used a lock for, as [`AssetLockManager::consume_asset_lock_as`] records it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AssetLockUse {
+    /// The operation the lock was built for.
+    Funded,
+    /// The refund of an external Platform-address funding: its recorded recipients got nothing.
+    Refunded,
+}
+
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     pub(crate) fn claim_resume_dispatch(&self, out_point: OutPoint) -> ResumeDispatchClaim<'_> {
         *self
@@ -306,6 +315,16 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
     ) -> WalletResult<AssetLockChangeSet> {
+        self.consume_asset_lock_as(out_point, AssetLockUse::Funded)
+            .await
+    }
+
+    /// [`Self::consume_asset_lock`], recording what Platform used the lock for.
+    pub(crate) async fn consume_asset_lock_as(
+        &self,
+        out_point: &OutPoint,
+        used_for: AssetLockUse,
+    ) -> WalletResult<AssetLockChangeSet> {
         let cs = {
             let mut info = self.core.write_info().await?;
             let mut cs = AssetLockChangeSet::default();
@@ -316,7 +335,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     ));
                 }
                 Some(entry) if !entry.status.is_consumed() => {
-                    entry.status = AssetLockStatus::Consumed;
+                    entry.status = match used_for {
+                        AssetLockUse::Funded => AssetLockStatus::Consumed,
+                        AssetLockUse::Refunded => AssetLockStatus::Refunded,
+                    };
                     entry.proof = None; // one-shot — never relevant after consumption
                     cs.asset_locks.insert(*out_point, (&*entry).into());
                     self.operations
@@ -463,12 +485,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             );
             return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
         }
-        if new_status == AssetLockStatus::DrainCompleted
+        if new_status.is_completion_receipt()
             || (entry.operation_id.is_some() && new_status == AssetLockStatus::Consumed)
         {
             return Err(PlatformWalletError::Persistence(
-                "wallet drains require authenticated completion through drain reconciliation"
-                    .into(),
+                "wallet drains and refunds require their own authenticated completion".into(),
             ));
         }
         if !expected(&entry.status) {
@@ -514,12 +535,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         if entry.status.is_consumed() {
             return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
         }
-        if new_status == AssetLockStatus::DrainCompleted
+        if new_status.is_completion_receipt()
             || (entry.operation_id.is_some() && new_status == AssetLockStatus::Consumed)
         {
             return Err(PlatformWalletError::Persistence(
-                "wallet drains require authenticated completion through drain reconciliation"
-                    .into(),
+                "wallet drains and refunds require their own authenticated completion".into(),
             ));
         }
         if !expected(&entry.status) {

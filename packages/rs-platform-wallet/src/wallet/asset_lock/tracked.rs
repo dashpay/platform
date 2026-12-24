@@ -24,8 +24,8 @@ use dpp::prelude::Identifier;
 ///
 /// The authoritative SQLite `lifecycle_blob` stores this enum; never reorder existing variants. The
 /// `asset_locks.status` TEXT column is a query projection (see `migrations/V001__initial.rs`).
-/// `DrainCompleted` projects to `consumed` while its distinct appended blob discriminant retains
-/// the proof receipt. Changes MUST update `sqlite::schema::asset_locks::status_str` and its parity
+/// `DrainCompleted` and `Refunded` project to `consumed` while their distinct appended blob
+/// discriminants retain the receipt. Changes MUST update `sqlite::schema::asset_locks::status_str` and its parity
 /// test; a new SQL label also requires `ASSET_LOCK_STATUS_LABELS` and a migration. Verified by the
 /// `asset_lock_status_labels_match_enum` unit test in that same module.
 #[derive(Debug, Clone, PartialEq)]
@@ -82,13 +82,25 @@ pub enum AssetLockStatus {
     /// `complete_wallet_drain`; terminal and never regressed. Unlike generic `Consumed`, this is a
     /// durable drain-completion receipt.
     DrainCompleted,
+    /// An external Platform-address funding whose recorded recipients were **not** paid: the
+    /// network could no longer credit them, and Platform credited the whole lock back to this
+    /// wallet. Written only by a refund a verified receipt shows executed; terminal and never
+    /// regressed. Unlike generic `Consumed`, it says that the recipients the row records got
+    /// nothing.
+    Refunded,
 }
 
 impl AssetLockStatus {
     /// Terminal for generic asset-lock lifecycle and coin-selection purposes.
     /// Drain success requires `DrainCompleted`, not generic `Consumed`.
     pub fn is_consumed(&self) -> bool {
-        matches!(self, Self::Consumed | Self::DrainCompleted)
+        matches!(self, Self::Consumed | Self::DrainCompleted | Self::Refunded)
+    }
+
+    /// Whether this terminal status also says how the lock was used. No later snapshot replaces
+    /// it, a generic `Consumed` included.
+    pub fn is_completion_receipt(&self) -> bool {
+        matches!(self, Self::DrainCompleted | Self::Refunded)
     }
 
     /// Whether a resume can still take the lock on: it has no evidence of a

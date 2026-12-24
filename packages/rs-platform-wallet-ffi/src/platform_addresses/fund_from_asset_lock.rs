@@ -764,9 +764,14 @@ pub unsafe extern "C" fn platform_address_wallet_resume_fund_from_asset_lock_to_
 ///
 /// Asks the network for its protocol version, so it blocks: call it off the
 /// main thread. Nothing is submitted. Wraps
-/// `PlatformAddressWallet::unpayable_external_funding_recipients`, and is
-/// refused for the locks the recorded-recipients resume is refused for, with
-/// the same codes.
+/// `PlatformAddressWallet::unpayable_external_funding_recipients`.
+///
+/// A lock that is not tracked, of another funding type, consumed, or
+/// recording no recipients is refused with the codes the recorded-recipients
+/// resume gives it. The answer covers the payment only: it does not say that
+/// a refund or a resume would go through. Those also need the wallet to hold
+/// the recorded remainder address, a host that writes the lock's row and, for
+/// a refund, an unused post-quantum address.
 ///
 /// # Safety
 /// - `out_point` must be non-null, properly aligned, and point to one fully
@@ -826,13 +831,17 @@ pub unsafe extern "C" fn platform_address_wallet_external_funding_is_unpayable(
 /// `ErrorAssetLockRecipientMismatch` (61); with `ErrorUnknown` (99) when the
 /// wallet holds no unused post-quantum address in the account of the recorded
 /// remainder (hand it its seed with
-/// `platform_address_wallet_derive_p2pqkh_addresses` and call again); and for
-/// the locks and hosts the recorded-recipients resume is refused for, with
-/// the same codes. `ErrorAssetLockAlreadyConsumed` (24) after the submission
-/// says that Platform reports the lock as used, as when the payees were paid
-/// after all: nothing was credited twice. The refunded lock keeps its recorded
-/// recipients and becomes consumed, as a paid one does, so a host that shows
-/// whether the payees were paid keeps the outcome of this call.
+/// `platform_address_wallet_derive_p2pqkh_addresses` and call again); with
+/// `ErrorP2pqkhAddressStorageUnsupported` (107) when the host stores no such
+/// addresses; and for the locks and hosts the recorded-recipients resume is
+/// refused for, with the same codes. `ErrorAssetLockAlreadyConsumed` (24)
+/// after the submission says that Platform reports the lock as used, as when
+/// the payees were paid after all: nothing was credited twice.
+///
+/// The refunded lock keeps its recorded recipients and gets status 7
+/// (`Refunded`), which a paid one never has. A submission nothing shows
+/// executed fails with `payment_delivery` `MaybeSent` and leaves the lock as
+/// it was: call again, which either refunds it or reports it as used.
 ///
 /// `out_changeset` lists only P2PKH addresses, so it is empty after a
 /// success: read the new balance with
@@ -1648,6 +1657,37 @@ mod tests {
         let refused = tokio::runtime::Runtime::new()
             .expect("runtime")
             .block_on(async { call_all(false) });
+        // The check that offers a refund submits nothing, so its caught panic
+        // is an unclassified wallet error, not an unconfirmed broadcast.
+        let check = |panic: bool| {
+            let mut unpayable = true;
+            PANIC_ON_NEXT_USE.with(|flag| flag.set(panic));
+            let result = unsafe {
+                platform_address_wallet_external_funding_is_unpayable(
+                    handle,
+                    &out_point,
+                    &mut unpayable,
+                )
+            };
+            (result, unpayable)
+        };
+        let checked = [
+            check(true),
+            tokio::runtime::Runtime::new()
+                .expect("runtime")
+                .block_on(async { check(false) }),
+        ];
+        for (result, unpayable) in checked {
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            );
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::Unknown
+            );
+            assert!(!unpayable);
+        }
         PLATFORM_ADDRESS_WALLET_STORAGE.remove(handle);
         assert!(changeset.updated.is_null());
         assert_eq!(results.len(), 10);

@@ -58,7 +58,10 @@ pub struct AssetLockEntryFFI {
     pub amount_duffs: u64,
     /// Discriminant of [`AssetLockStatus`]:
     /// 0 = Built, 1 = Broadcast, 2 = InstantSendLocked, 3 = ChainLocked,
-    /// 4 = Consumed, 5 = RecoveredFromChain, 6 = DrainCompleted (proven owned output).
+    /// 4 = Consumed, 5 = RecoveredFromChain, 6 = DrainCompleted (proven owned output),
+    /// 7 = Refunded (the recorded Platform-address recipients were not paid and the
+    /// value went back to this wallet). 4, 6 and 7 are terminal; a host store keeps a
+    /// 6 or a 7 over any later status, 4 included.
     pub status: u8,
     /// Opaque Rust-owned recovery data. A wallet drain can carry its
     /// confirmed minimum here before a proof exists. Null and zero length
@@ -206,6 +209,7 @@ fn status_to_u8(status: &AssetLockStatus) -> u8 {
         AssetLockStatus::Consumed => 4,
         AssetLockStatus::RecoveredFromChain => 5,
         AssetLockStatus::DrainCompleted => 6,
+        AssetLockStatus::Refunded => 7,
     }
 }
 

@@ -459,7 +459,7 @@ impl PlatformAddressWallet {
         left_out
     }
 
-    fn require_p2pqkh_address_storage(&self) -> WalletResult<()> {
+    pub(crate) fn require_p2pqkh_address_storage(&self) -> WalletResult<()> {
         if self.persister.persists_p2pqkh_addresses() {
             return Ok(());
         }
