@@ -673,15 +673,16 @@ pub(crate) async fn identity_from_create_wait(
 }
 
 /// What a wait for an address-funded identity create stands for, once the create was sent:
-/// the identity, the input addresses as the proof shows them, and the height of the proof's
-/// block, which pins those absolutes (`AddressFunds::as_of_height`).
+/// the identity, the input addresses and the change output's, if it has one, as the proof shows
+/// them, and the height of the proof's block, which pins those absolutes
+/// (`AddressFunds::as_of_height`).
 ///
 /// From protocol version 16 the proof holds the keys the create names, made whole by
 /// [`identity_from_created_keys`] with what the wait proved of the create; the whole identity a
 /// producer before protocol version 16 proves stands for the create only when the wait proved
 /// it executed, and is otherwise unconfirmed, as a strict wait after a send is. The proved
-/// identity must be the one `expected_identity_id` names, and the proved addresses those the
-/// create spends.
+/// identity must be the one `expected_identity_id` names, and the proved addresses exactly
+/// `expected_addresses`: those the create spends and its change output's.
 async fn address_funded_identity_from_wait(
     sdk: &Sdk,
     wait: StateTransitionWaitResult,
@@ -827,8 +828,12 @@ async fn put_identity_with_address_funding<
     input_signer: &AS,
     settings: Option<PutSettings>,
 ) -> Result<TypedWaitResult<(Identity, AddressInfos)>, Error> {
-    let expected_addresses: BTreeSet<PlatformAddress> =
-        inputs.keys().copied().collect::<BTreeSet<_>>();
+    // The proof of the create shows every address it touches: the inputs and the change output
+    let expected_addresses: BTreeSet<PlatformAddress> = inputs
+        .keys()
+        .copied()
+        .chain(output.map(|(address, _)| address))
+        .collect();
 
     let fee_strategy: AddressFundsFeeStrategy =
         vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
@@ -1664,14 +1669,35 @@ mod wait_result_tests {
         BTreeMap::from([(input(), (1, 10_000_000_000))])
     }
 
-    /// An SDK that answers the address-funded create of `identity` as a node that executed it
-    /// does.
-    async fn answered_address_funded_create(identity: &Identity, made: Made) -> Sdk {
+    /// The change output of a create that has one. From protocol version 16 a new output is a
+    /// post-quantum address.
+    fn change() -> (PlatformAddress, Credits) {
+        (PlatformAddress::P2pqkh([0x42; 32]), 1_000_000_000)
+    }
+
+    /// The addresses the proof of a create with the change output `output` shows, with their
+    /// nonces and balances: the input's and the change output's.
+    fn proved_addresses(
+        output: Option<(PlatformAddress, Credits)>,
+    ) -> BTreeMap<PlatformAddress, Option<(AddressNonce, Credits)>> {
+        let mut proved = BTreeMap::from([(input(), Some((1, 4_000_000_000)))]);
+        proved.extend(output.map(|(address, credits)| (address, Some((0, credits)))));
+        proved
+    }
+
+    /// An SDK that answers the address-funded create of `identity` with the change output
+    /// `output` as a node that executed it does, with a proof that shows `proved`.
+    async fn answered_address_funded_create(
+        identity: &Identity,
+        made: Made,
+        output: Option<(PlatformAddress, Credits)>,
+        proved: BTreeMap<PlatformAddress, Option<(AddressNonce, Credits)>>,
+    ) -> Sdk {
         let mut sdk = sdk();
         let transition = IdentityCreateFromAddressesTransition::try_from_inputs_with_signer(
             identity,
             inputs(),
-            None,
+            output,
             vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
             &CountingSigner::default(),
             &FixedAddressWitnesses,
@@ -1682,50 +1708,104 @@ mod wait_result_tests {
         .expect("the create is signed");
         let result = StateTransitionProofResult::VerifiedCreatedIdentityWithAddressInfos(
             created_keys(identity, made),
-            BTreeMap::from([(input(), Some((1, 4_000_000_000)))]),
+            proved,
         );
         answer(&mut sdk, &transition, identity, result, made).await;
         sdk
     }
 
-    /// The address-funded create's twin returns the identity and the proved input address the
-    /// plain method returns, built from the proved keys or read whole, beside the evidence of
-    /// the create's own wait; the height the plain method returns is that wait's block.
+    /// The address-funded create's twin returns the identity and the proved addresses the plain
+    /// method returns, built from the proved keys or read whole, beside the evidence of the
+    /// create's own wait; the height the plain method returns is that wait's block. The proved
+    /// addresses are the input's and, when the create has a change output, that output's.
     #[tokio::test]
     async fn should_return_the_identity_of_an_address_funded_create_with_its_waits_evidence() {
-        for made in [Made::FromKeys, Made::ReadWhole] {
+        for (made, output) in [
+            (Made::FromKeys, None),
+            (Made::ReadWhole, None),
+            (Made::FromKeys, Some(change())),
+            (Made::ReadWhole, Some(change())),
+        ] {
+            let case = format!("{made:?}, change output {output:?}");
             let identity =
                 identity(identity_id_from_input_addresses(&inputs()).expect("an identity id"));
+            let proved = proved_addresses(output);
             let waited = identity
                 .put_with_address_funding_with_wait_result(
-                    &answered_address_funded_create(&identity, made).await,
+                    &answered_address_funded_create(&identity, made, output, proved.clone()).await,
                     inputs(),
-                    None,
+                    output,
                     &CountingSigner::default(),
                     &FixedAddressWitnesses,
                     PutFixture::settings(),
                 )
                 .await
-                .unwrap_or_else(|error| panic!("{made:?}: {error:?}"));
+                .unwrap_or_else(|error| panic!("{case}: {error:?}"));
             let (plain, plain_infos, height) = identity
                 .put_with_address_funding(
-                    &answered_address_funded_create(&identity, made).await,
+                    &answered_address_funded_create(&identity, made, output, proved.clone()).await,
                     inputs(),
-                    None,
+                    output,
                     &CountingSigner::default(),
                     &FixedAddressWitnesses,
                     PutFixture::settings(),
                 )
                 .await
-                .unwrap_or_else(|error| panic!("{made:?}: {error:?}"));
+                .unwrap_or_else(|error| panic!("{case}: {error:?}"));
 
-            assert_eq!(waited.value.0, plain, "{made:?}");
-            assert_eq!(waited.value.0, expected(&identity, made), "{made:?}");
-            assert_eq!(waited.value.1, plain_infos, "{made:?}");
-            assert_eq!(waited.value.1.len(), 1, "{made:?}");
-            assert_eq!(waited.metadata.height, height, "{made:?}");
+            assert_eq!(waited.value.0, plain, "{case}");
+            assert_eq!(waited.value.0, expected(&identity, made), "{case}");
+            assert_eq!(waited.value.1, plain_infos, "{case}");
+            let returned: BTreeMap<_, _> = plain_infos
+                .iter()
+                .map(|(address, info)| {
+                    let funds = info.as_ref().map(|info| (info.nonce, info.balance));
+                    (*address, funds)
+                })
+                .collect();
+            assert_eq!(returned, proved, "{case}");
+            assert_eq!(waited.metadata.height, height, "{case}");
             assert_answered_wait(&waited, Some(no_identity_before(identity.id())));
             assert_no_identity_before(&waited, identity.id());
+        }
+    }
+
+    /// The proved addresses must be exactly those the create names: a proof without the change
+    /// output's address, or with an address the create does not name, is refused.
+    #[tokio::test]
+    async fn should_refuse_a_create_whose_proof_shows_other_addresses_than_it_names() {
+        for (case, output, proved) in [
+            (
+                "the change output is missing",
+                Some(change()),
+                proved_addresses(None),
+            ),
+            (
+                "an address the create does not name",
+                None,
+                proved_addresses(Some(change())),
+            ),
+        ] {
+            let identity =
+                identity(identity_id_from_input_addresses(&inputs()).expect("an identity id"));
+            let error = identity
+                .put_with_address_funding(
+                    &answered_address_funded_create(&identity, Made::FromKeys, output, proved)
+                        .await,
+                    inputs(),
+                    output,
+                    &CountingSigner::default(),
+                    &FixedAddressWitnesses,
+                    PutFixture::settings(),
+                )
+                .await
+                .expect_err(case);
+            assert!(
+                error
+                    .to_string()
+                    .contains("proof returned different number of addresses"),
+                "{case}: {error:?}"
+            );
         }
     }
 }
