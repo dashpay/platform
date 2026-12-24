@@ -396,7 +396,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
         var known: Set<Int> = [29, 31, 83, 89, 90, 91, 92, 93, 94, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107]
-        known.formUnion(109...119)
+        known.formUnion(109...127)
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
@@ -404,7 +404,7 @@ final class ErrorHandlingTests: XCTestCase {
         known.formUnion(68...81)
         known.formUnion(85...88)
         known.formUnion(95...97)
-        for raw in 1...127 {
+        for raw in 1...135 {
             let code = PlatformWalletFFIResultCode(rawValue: numericCast(raw))
             let expectedCode: Int32 = known.contains(raw) ? Int32(raw) : 99
             XCTAssertEqual(PlatformWalletResultCode(ffi: code).rawValue, expectedCode, "code \(raw)")
@@ -1110,6 +1110,41 @@ final class ErrorHandlingTests: XCTestCase {
         }
         XCTAssertEqual(message, detail)
         XCTAssertEqual(error.resultCode, .errorIdentityKeysUpdateRefused)
+    }
+
+    /// Each key exchange refusal a host acts on differently has its own code
+    /// and typed case (120 to 127), with Rust's message, and maps back to its
+    /// code.
+    func testShouldReportTheKeyExchangeRefusalsByTheirOwnCodes() {
+        let cases: [(PlatformWalletFFIResultCode, PlatformWalletResultCode, Int32)] = [
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_NO_SHIELDED_FUNDS, .errorKeyExchangeNoShieldedFunds, 120),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_SHIELDED_BALANCE_NOT_KNOWN, .errorKeyExchangeShieldedBalanceNotKnown, 121),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_SIGNING_KEY_MISSING, .errorKeyExchangeSigningKeyMissing, 122),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_RECIPIENT_UNAVAILABLE, .errorKeyExchangeRecipientUnavailable, 123),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_PENDING, .errorKeyExchangePending, 124),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_ALREADY_ESTABLISHED, .errorKeyExchangeAlreadyEstablished, 125),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_READ_NOT_SETTLED, .errorKeyExchangeReadNotSettled, 126),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_SIGNING_TURNED_OFF, .errorKeyExchangeSigningTurnedOff, 127),
+        ]
+        for (ffi, expected, raw) in cases {
+            let code = PlatformWalletResultCode(ffi: ffi)
+            XCTAssertEqual(code, expected)
+            XCTAssertEqual(code.rawValue, raw)
+            let detail = "key exchange refusal \(raw)"
+            let error = PlatformWalletError(code: code, message: detail)
+            XCTAssertEqual(error.resultCode, expected)
+            switch (error, expected) {
+            case (.keyExchangeNoShieldedFunds(let message, _), .errorKeyExchangeNoShieldedFunds): XCTAssertEqual(message, detail)
+            case (.keyExchangeShieldedBalanceNotKnown(let message, _), .errorKeyExchangeShieldedBalanceNotKnown): XCTAssertEqual(message, detail)
+            case (.keyExchangeSigningKeyMissing(let message, _), .errorKeyExchangeSigningKeyMissing): XCTAssertEqual(message, detail)
+            case (.keyExchangeRecipientUnavailable(let message, _), .errorKeyExchangeRecipientUnavailable): XCTAssertEqual(message, detail)
+            case (.keyExchangePending(let message, _), .errorKeyExchangePending): XCTAssertEqual(message, detail)
+            case (.keyExchangeAlreadyEstablished(let message, _), .errorKeyExchangeAlreadyEstablished): XCTAssertEqual(message, detail)
+            case (.keyExchangeReadNotSettled(let message, _), .errorKeyExchangeReadNotSettled): XCTAssertEqual(message, detail)
+            case (.keyExchangeSigningTurnedOff(let message, _), .errorKeyExchangeSigningTurnedOff): XCTAssertEqual(message, detail)
+            default: XCTFail("lost the typed key exchange error of code \(raw)")
+            }
+        }
     }
 
     /// A public contact request whose outcome is unconfirmed holds the pair by

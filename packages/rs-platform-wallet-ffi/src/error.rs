@@ -1321,6 +1321,100 @@ pub enum PlatformWalletFFIResultCode {
     /// Message: text naming the key and the reason. It is not a stable
     /// format. Swift mirror: `PlatformWalletError.identityKeysUpdateRefused`.
     ErrorIdentityKeysUpdateRefused = 119,
+
+    /// Maps `PlatformWalletError::KeyExchangeNoShieldedFunds`: the shielded
+    /// account that would pay for a key exchange has no spendable notes, as
+    /// of a note scan completed in this process. Refused before anything was
+    /// sealed, signed or sent. Not retryable as it is: the host waits for
+    /// pending spends to settle or shields funds into the account.
+    ///
+    /// Message: text naming the account. It is not a stable format. Swift
+    /// mirror: `PlatformWalletError.keyExchangeNoShieldedFunds`.
+    ErrorKeyExchangeNoShieldedFunds = 120,
+
+    /// Maps `PlatformWalletError::KeyExchangeShieldedBalanceNotKnown`: the
+    /// account that would pay for a key exchange shows no notes, and no
+    /// shielded scan has completed since the process started, so the wallet
+    /// cannot say it is empty. Refused before anything was sealed, signed or
+    /// sent. Retryable once the host has run the shielded sync; the same
+    /// account then gives `ErrorKeyExchangeNoShieldedFunds` (120) when it is
+    /// empty.
+    ///
+    /// Message: text naming the account. It is not a stable format. Swift
+    /// mirror: `PlatformWalletError.keyExchangeShieldedBalanceNotKnown`.
+    ErrorKeyExchangeShieldedBalanceNotKnown = 121,
+
+    /// Maps `PlatformWalletError::KeyExchangeSigningKeyMissing`: the wallet's
+    /// identity that would write a key exchange holds no key that signs one.
+    /// Refused before anything was sealed or sent. Not retryable as it is:
+    /// the host adds the keys with an identity update first
+    /// (`platform_wallet_key_exchange_keys`). An identity that holds such a
+    /// key the wallet's seed does not derive
+    /// (`KeyExchangeSigningKeyNotHeld`) is not this code: adding a key does
+    /// not lift it. Signing from the wallet that holds the key does, or
+    /// disabling that key with an identity update. It keeps `ErrorUnknown`.
+    ///
+    /// Message: text naming the identity. It is not a stable format. Swift
+    /// mirror: `PlatformWalletError.keyExchangeSigningKeyMissing`.
+    ErrorKeyExchangeSigningKeyMissing = 122,
+
+    /// Maps `PlatformWalletError::KeyExchangeRecipientKeyMissing` and
+    /// `KeyExchangeRecipientNotFound`: the recipient is proved to hold no key
+    /// a key exchange can be written to, or proved not to exist. Refused
+    /// before anything was sealed or sent. Not retryable: nobody can write
+    /// an exchange to that identity until it adds such a key.
+    ///
+    /// Message: text naming the recipient and which of the two it is. It is
+    /// not a stable format. Swift mirror:
+    /// `PlatformWalletError.keyExchangeRecipientUnavailable`.
+    ErrorKeyExchangeRecipientUnavailable = 123,
+
+    /// Maps `PlatformWalletError::KeyExchangePending`: an earlier key
+    /// exchange between the same two identities was paid for and its payment
+    /// is unconfirmed, so it may still be appended. Nothing was sealed or
+    /// sent by this call. Not retryable until that payment settles, which
+    /// the wallet's shielded sync does; a key exchange sync then reads the
+    /// exchange, if it was appended. A host shows the pair as pending.
+    ///
+    /// Message: text naming the recipient. It is not a stable format. Swift
+    /// mirror: `PlatformWalletError.keyExchangePending`.
+    ErrorKeyExchangePending = 124,
+
+    /// Maps `PlatformWalletError::KeyExchangeAlreadyEstablished`: the wallet
+    /// already keeps a key exchange with the counterparty that still takes
+    /// new documents. Refused before anything was sealed or sent. Not
+    /// retryable: the host uses the exchange it has
+    /// (`platform_wallet_get_key_exchanges` lists it).
+    ///
+    /// Message: text naming the counterparty. It is not a stable format.
+    /// Swift mirror: `PlatformWalletError.keyExchangeAlreadyEstablished`.
+    ErrorKeyExchangeAlreadyEstablished = 125,
+
+    /// A key exchange was not written because what the wallet read to decide
+    /// it was not settled: its reading of the buckets is not at their end
+    /// (`KeyExchangeScanBehind`), an identity or the ECDSA P-384 switch was
+    /// proved at too old a block (`KeyExchangeProofStale`,
+    /// `KeyExchangeSigningCutOffStale`), the recipient's key expired while
+    /// the entry was signed (`KeyExchangeKeyNoLongerInForce`), or the read of
+    /// the recipient's keys found none and does not prove there is none
+    /// (`KeyExchangeRecipientKeysUnsettled`). Never a verdict on either
+    /// identity. Refused before anything was paid or sent. `retryable` says
+    /// whether the same call may be run again: it is true for all but a
+    /// recipient with more keys than the wallet reads.
+    ///
+    /// Message: text naming what was not settled. It is not a stable format.
+    /// Swift mirror: `PlatformWalletError.keyExchangeReadNotSettled`.
+    ErrorKeyExchangeReadNotSettled = 126,
+
+    /// Maps `PlatformWalletError::KeyExchangeSigningTurnedOff`: the network
+    /// turned ECDSA P-384 off, and every reader refuses a key exchange
+    /// appended from then on. Refused before anything was sealed or sent.
+    /// Not retryable: off is latched, and no exchange can be written in this
+    /// entry format.
+    ///
+    /// Message: text naming the time it was turned off. It is not a stable
+    /// format. Swift mirror: `PlatformWalletError.keyExchangeSigningTurnedOff`.
+    ErrorKeyExchangeSigningTurnedOff = 127,
 }
 
 /// Whether a failed payment may have left the wallet, carried on every
@@ -2605,29 +2699,54 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::ShieldedNotBound
             | PlatformWalletError::ShieldedTooManyNotes { .. }
             | PlatformWalletError::ShieldedProtocolVersionMismatch { .. }
-            // Key exchanges (`platform_wallet_manager_send_key_exchange`): the
-            // class (`NotSent`, retryable or not) and the message carry the
-            // refusal; none has a code of its own yet.
-            | PlatformWalletError::KeyExchangeNoShieldedFunds { .. }
-            | PlatformWalletError::KeyExchangeSigningKeyMissing { .. }
-            | PlatformWalletError::KeyExchangeRecipientKeyMissing { .. }
-            | PlatformWalletError::KeyExchangeRecipientNotFound { .. }
-            | PlatformWalletError::KeyExchangeRecipientKeysUnsettled { .. }
-            | PlatformWalletError::KeyExchangeProofStale { .. }
-            | PlatformWalletError::KeyExchangeSameIdentity
-            | PlatformWalletError::KeyExchangePending { .. }
-            | PlatformWalletError::KeyExchangeAlreadyEstablished { .. }
-            | PlatformWalletError::KeyExchangeScanBehind { .. }
+            // Key exchange refusals no host is given a way to lift, or that
+            // no export raises: a signing key registered from another
+            // source, a failure to seal, and a kept secret that does not
+            // reopen (only `IdentityWallet::key_exchange_secret` and the
+            // version 2 contact request sync raise those). The class and
+            // the message carry them.
             | PlatformWalletError::KeyExchangeSigningKeyNotHeld { .. }
-            | PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { .. }
-            | PlatformWalletError::KeyExchangeKeyNoLongerInForce { .. }
-            | PlatformWalletError::KeyExchangeSigningTurnedOff { .. }
-            | PlatformWalletError::KeyExchangeSigningCutOffStale { .. }
             | PlatformWalletError::KeyExchangeNotSealed(..)
             | PlatformWalletError::KeyExchangeSecretNotReopened { .. }
             | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. }
             | PlatformWalletError::KeyExchangeNotKept { .. } => {
                 PlatformWalletFFIResultCode::ErrorUnknown
+            }
+            // Key exchanges (`platform_wallet_manager_send_key_exchange`):
+            // one code for each thing a host does differently about a
+            // refusal. Every one was refused before anything was paid.
+            PlatformWalletError::KeyExchangeNoShieldedFunds { .. } => {
+                PlatformWalletFFIResultCode::ErrorKeyExchangeNoShieldedFunds
+            }
+            PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { .. } => {
+                PlatformWalletFFIResultCode::ErrorKeyExchangeShieldedBalanceNotKnown
+            }
+            PlatformWalletError::KeyExchangeSigningKeyMissing { .. } => {
+                PlatformWalletFFIResultCode::ErrorKeyExchangeSigningKeyMissing
+            }
+            PlatformWalletError::KeyExchangeRecipientKeyMissing { .. }
+            | PlatformWalletError::KeyExchangeRecipientNotFound { .. } => {
+                PlatformWalletFFIResultCode::ErrorKeyExchangeRecipientUnavailable
+            }
+            PlatformWalletError::KeyExchangePending { .. } => {
+                PlatformWalletFFIResultCode::ErrorKeyExchangePending
+            }
+            PlatformWalletError::KeyExchangeAlreadyEstablished { .. } => {
+                PlatformWalletFFIResultCode::ErrorKeyExchangeAlreadyEstablished
+            }
+            PlatformWalletError::KeyExchangeScanBehind { .. }
+            | PlatformWalletError::KeyExchangeProofStale { .. }
+            | PlatformWalletError::KeyExchangeSigningCutOffStale { .. }
+            | PlatformWalletError::KeyExchangeKeyNoLongerInForce { .. }
+            | PlatformWalletError::KeyExchangeRecipientKeysUnsettled { .. } => {
+                PlatformWalletFFIResultCode::ErrorKeyExchangeReadNotSettled
+            }
+            PlatformWalletError::KeyExchangeSigningTurnedOff { .. } => {
+                PlatformWalletFFIResultCode::ErrorKeyExchangeSigningTurnedOff
+            }
+            // An exchange from an identity to itself: the host's argument.
+            PlatformWalletError::KeyExchangeSameIdentity => {
+                PlatformWalletFFIResultCode::ErrorInvalidParameter
             }
             // Never reach this match: the two payment-class wrappers are
             // unwrapped at the top of this function, and `error_json_detail`
@@ -5729,6 +5848,153 @@ mod private_contact_request_error_tests {
             PlatformWalletFFIResultCode::ErrorShieldedBalanceBusy
         );
         unsafe { platform_wallet_ffi_result_free(&mut result) };
+    }
+
+    /// Each key exchange refusal a host acts on differently crosses with its own code, pinned
+    /// as the hosts mirror the numbers, with the wallet's message, not sent, and retryable as
+    /// the wallet classed it. The refusals a host cannot lift keep the catch-all.
+    #[test]
+    fn should_report_the_key_exchange_refusals_by_what_a_host_does_about_them() {
+        use PlatformWalletFFIResultCode as Code;
+        let id = dpp::prelude::Identifier::from([7; 32]);
+        let cases: Vec<(PlatformWalletError, Code, u32, bool)> = vec![
+            (
+                PlatformWalletError::KeyExchangeNoShieldedFunds { account: 0 },
+                Code::ErrorKeyExchangeNoShieldedFunds,
+                120,
+                false,
+            ),
+            (
+                PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { account: 0 },
+                Code::ErrorKeyExchangeShieldedBalanceNotKnown,
+                121,
+                true,
+            ),
+            (
+                PlatformWalletError::KeyExchangeSigningKeyMissing { identity: id },
+                Code::ErrorKeyExchangeSigningKeyMissing,
+                122,
+                false,
+            ),
+            (
+                PlatformWalletError::KeyExchangeRecipientKeyMissing { recipient: id },
+                Code::ErrorKeyExchangeRecipientUnavailable,
+                123,
+                false,
+            ),
+            (
+                PlatformWalletError::KeyExchangeRecipientNotFound { recipient: id },
+                Code::ErrorKeyExchangeRecipientUnavailable,
+                123,
+                false,
+            ),
+            (
+                PlatformWalletError::KeyExchangePending { recipient: id },
+                Code::ErrorKeyExchangePending,
+                124,
+                false,
+            ),
+            (
+                PlatformWalletError::KeyExchangeAlreadyEstablished { counterparty: id },
+                Code::ErrorKeyExchangeAlreadyEstablished,
+                125,
+                false,
+            ),
+            (
+                PlatformWalletError::KeyExchangeScanBehind { entries_left: 3 },
+                Code::ErrorKeyExchangeReadNotSettled,
+                126,
+                true,
+            ),
+            (
+                PlatformWalletError::KeyExchangeProofStale {
+                    identity: id,
+                    proved_at_height: 9,
+                },
+                Code::ErrorKeyExchangeReadNotSettled,
+                126,
+                true,
+            ),
+            (
+                PlatformWalletError::KeyExchangeSigningCutOffStale {
+                    proved_at_height: 9,
+                    needed_height: 10,
+                },
+                Code::ErrorKeyExchangeReadNotSettled,
+                126,
+                true,
+            ),
+            (
+                PlatformWalletError::KeyExchangeKeyNoLongerInForce {
+                    identity: id,
+                    key_id: 6,
+                },
+                Code::ErrorKeyExchangeReadNotSettled,
+                126,
+                true,
+            ),
+            (
+                PlatformWalletError::KeyExchangeRecipientKeysUnsettled {
+                    recipient: id,
+                    keys_read: 4,
+                    more_keys: false,
+                },
+                Code::ErrorKeyExchangeReadNotSettled,
+                126,
+                true,
+            ),
+            (
+                PlatformWalletError::KeyExchangeRecipientKeysUnsettled {
+                    recipient: id,
+                    keys_read: 4,
+                    more_keys: true,
+                },
+                Code::ErrorKeyExchangeReadNotSettled,
+                126,
+                false,
+            ),
+            (
+                PlatformWalletError::KeyExchangeSigningTurnedOff { off_since_ms: 5 },
+                Code::ErrorKeyExchangeSigningTurnedOff,
+                127,
+                false,
+            ),
+            (
+                PlatformWalletError::KeyExchangeSameIdentity,
+                Code::ErrorInvalidParameter,
+                2,
+                false,
+            ),
+            (
+                PlatformWalletError::KeyExchangeSigningKeyNotHeld { identity: id },
+                Code::ErrorUnknown,
+                99,
+                false,
+            ),
+            (
+                PlatformWalletError::KeyExchangeNotSealed("no".into()),
+                Code::ErrorUnknown,
+                99,
+                false,
+            ),
+        ];
+        for (error, code, number, retryable) in cases {
+            let display = error.to_string();
+            let mut result = PlatformWalletFFIResult::from(error);
+            assert_eq!(result.code, code, "{display}");
+            assert_eq!(result.code as u32, number, "{display}");
+            assert_eq!(
+                unsafe { std::ffi::CStr::from_ptr(result.message) }.to_string_lossy(),
+                display
+            );
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent,
+                "{display}"
+            );
+            assert_eq!(result.retryable, retryable, "{display}");
+            unsafe { platform_wallet_ffi_result_free(&mut result) };
+        }
     }
 
     /// A note no checkpoint covers yet is refused before the proof and the
