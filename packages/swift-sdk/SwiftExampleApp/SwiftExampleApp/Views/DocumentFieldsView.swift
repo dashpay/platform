@@ -307,9 +307,10 @@ struct DocumentFieldsView: View {
             for (key, value) in textFields {
                 if !value.isEmpty {
                     if let property = propertiesList.first(where: { $0.name == key }) {
-                        let isIdentifier = (property.type == "array" && property.byteArray &&
-                                         property.minItems == 32 && property.maxItems == 32) ||
-                                         property.contentMediaType?.contains("identifier") ?? false
+                        // As `fieldView` decides which input to show. A plain
+                        // 32-byte array is entered as hex, and hex without a
+                        // 0 digit would also decode as base58.
+                        let isIdentifier = property.contentMediaType?.contains("identifier") ?? false
 
                         if isIdentifier {
                             // Convert base58 string to Data for identifier fields
