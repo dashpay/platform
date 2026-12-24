@@ -170,6 +170,73 @@ async fn should_refuse_a_voucher_this_wallet_claimed_before_signing() {
 }
 
 #[tokio::test]
+async fn should_keep_a_consumed_voucher_maybe_sent_without_a_proved_claim() {
+    for claim in [Claim::Unclaimed, Claim::LookupFailed] {
+        let top_up = TopUp::new(AssetLockFundingType::IdentityInvitation, claim).await;
+        top_up
+            .wallet
+            .asset_locks()
+            .consume_asset_lock(&top_up.out_point)
+            .await
+            .unwrap();
+
+        let error = top_up.attempt(true).await;
+        assert_eq!(top_up.signer.signatures.load(Ordering::Relaxed), 0);
+        assert_matches!(error, PlatformWalletError::AssetLockAlreadyConsumed(point)
+            if point == top_up.out_point);
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+        assert!(!error.is_retryable());
+    }
+}
+
+#[tokio::test]
+async fn should_keep_a_proved_claim_when_recording_consumption_fails() {
+    let top_up = TopUp::new(AssetLockFundingType::IdentityInvitation, Claim::ThisWallet).await;
+    // A drain marker makes the ordinary consumption write refuse the row.
+    top_up
+        .wallet
+        .wallet_manager()
+        .write()
+        .await
+        .info_mut(&top_up.wallet.wallet_id())
+        .tracked_asset_locks
+        .get_mut(&top_up.out_point)
+        .unwrap()
+        .operation_id = Some([7; 16]);
+
+    let error = top_up.attempt(true).await;
+    assert_eq!(top_up.signer.signatures.load(Ordering::Relaxed), 0);
+    assert_matches!(error.dispatched_source(),
+        PlatformWalletError::InvitationClaimedByThisWallet { identity_id }
+        if *identity_id == top_up.prospective_id);
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    let wm = top_up.wallet.wallet_manager().read().await;
+    let lock = &wm.info(&top_up.wallet.wallet_id()).tracked_asset_locks[&top_up.out_point];
+    assert_eq!(lock.status, AssetLockStatus::ChainLocked);
+}
+
+#[tokio::test]
+async fn should_require_the_managed_identity_to_belong_to_this_wallet() {
+    let top_up = TopUp::new(AssetLockFundingType::IdentityInvitation, Claim::ThisWallet).await;
+    top_up
+        .wallet
+        .wallet_manager()
+        .write()
+        .await
+        .info_mut(&top_up.wallet.wallet_id())
+        .identity_manager
+        .managed_identity_mut(&top_up.prospective_id)
+        .unwrap()
+        .wallet_id = None;
+
+    assert_matches!(
+        top_up.assert_claimed().await.dispatched_source(),
+        PlatformWalletError::InvitationAlreadyClaimed { identity_id }
+            if *identity_id == top_up.prospective_id
+    );
+}
+
+#[tokio::test]
 async fn should_sign_and_submit_an_unclaimed_voucher() {
     let top_up = TopUp::new(AssetLockFundingType::IdentityInvitation, Claim::Unclaimed).await;
     let error = top_up.attempt(true).await;

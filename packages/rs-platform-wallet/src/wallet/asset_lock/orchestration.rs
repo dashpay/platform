@@ -943,17 +943,20 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             Ok(Some(_)) => {}
         }
 
-        self.consume_asset_lock(&out_point).await?;
-        let info = self.core.read_info().await?;
-        if info
-            .identity_manager
-            .wallet_identity(&self.core.wallet_id, &identity_id)
-            .is_some()
-        {
-            Err(PlatformWalletError::InvitationClaimedByThisWallet { identity_id })
+        // Removal or replacement of the wallet leaves ownership unknown,
+        // but cannot undo the proved registration.
+        let refusal = if self.core.read_info().await.is_ok_and(|info| {
+            info.identity_manager
+                .holds_invitation_identity(&self.core.wallet_id, &identity_id)
+        }) {
+            PlatformWalletError::InvitationClaimedByThisWallet { identity_id }
         } else {
-            Err(PlatformWalletError::InvitationAlreadyClaimed { identity_id })
+            PlatformWalletError::InvitationAlreadyClaimed { identity_id }
+        };
+        if let Err(error) = self.consume_asset_lock(&out_point).await {
+            tracing::warn!(%out_point, %error, "Failed to record a claimed invitation as consumed");
         }
+        Err(refusal)
     }
 
     /// Resolves `funding` under `authority` over a tracked lock of another
@@ -1105,10 +1108,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     consume_invitation_voucher,
                 );
                 if invitation_reclaim && funding_type == AssetLockFundingType::IdentityTopUp {
-                    // Even a consumed row alone cannot tell a claim from an earlier top-up.
-                    Box::pin(self.preflight_invitation_top_up(out_point))
-                        .await
-                        .map_err(PlatformWalletError::before_dispatch)?;
+                    // Only a proved registration rules out an earlier top-up
+                    // whose acknowledgement was lost.
+                    match Box::pin(self.preflight_invitation_top_up(out_point)).await {
+                        Err(
+                            PlatformWalletError::IdentityLookupFailed { .. }
+                            | PlatformWalletError::InvitationNotReady(_),
+                        ) if status.is_consumed() => {}
+                        result => result.map_err(PlatformWalletError::before_dispatch)?,
+                    }
                 }
                 if status.is_consumed() {
                     return Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point));
