@@ -496,9 +496,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 
     /// Record the proof a flow obtained for the lock it has driven since it read the row at
-    /// `seen`, and queue the row for persistence. The row's status follows
+    /// `seen`, and store the row. The row's status follows
     /// [`AssetLockStatus::after_proof_in_flow`]; a row that moved on meanwhile is left as it is
-    /// and nothing is queued. A consumed row is the error it always was.
+    /// and nothing is stored. A consumed row is the error it always was.
     pub(crate) async fn record_flow_proof(
         &self,
         out_point: &OutPoint,

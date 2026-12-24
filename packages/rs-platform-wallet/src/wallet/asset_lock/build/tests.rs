@@ -2571,7 +2571,7 @@ async fn should_refuse_to_assign_a_recipient_on_a_wallet_since_replaced() {
 
 /// A lock recording its recipient was stored durably before the
 /// broadcast, so a definite rejection removes its row durably too: a
-/// removal left queued could be lost, and the `Built` row would come back
+/// best-effort removal could be lost, and the `Built` row would come back
 /// after a restart, resumable to the same recipient while its inputs fund
 /// the user's next attempt. A refused removal is
 /// reported, not swallowed.
@@ -3382,9 +3382,10 @@ async fn should_release_a_rejected_lock_funding_index_only_under_the_build_persi
 
 /// A lock Core rejects before sending, whose row is then durably gone (one
 /// that funds an identity), hands its funding index back, in memory and in
-/// the backend. Other types' removal is only queued, so they keep the index
+/// the backend. Other types' removal is best effort, so they keep the index
 /// used (see `should_keep_a_best_effort_removal_for_a_lock_funding_no_identity`):
-/// however many are rejected, the next lock that goes out signs with the first funding address, so rejections cannot use up the
+/// however many are rejected, the next lock that goes out signs with the first
+/// funding address, so rejections cannot use up the
 /// pool, nor push a restarted wallet's next lock past the addresses a
 /// restore from the seed scans.
 #[tokio::test]

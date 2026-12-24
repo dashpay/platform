@@ -2680,6 +2680,7 @@ async fn should_store_a_refund_refused_for_now_with_the_next_write() {
     fixture.persister.refuse_stores(None);
     fixture.wallet.persister().settle().unwrap();
     assert_eq!(fixture.committed_status(), Some(AssetLockStatus::Refunded));
+    fixture.refund(&fixture.recorded()).await.unwrap();
 }
 
 /// The balance a refund credited can be read from Platform again and its receipt cannot, so the
