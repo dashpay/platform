@@ -30,13 +30,20 @@ it streams so far.
     (an address it names as an output or change output; it is credited what execution leaves
     for it, which can be nothing: a shield from an asset lock names where its surplus goes and
     may leave none)
-  - `identities`: up to 64 identity ids (32 bytes each) and a `role`, which must be
-    `RECIPIENT` (other roles are refused). The recipient filter matches exactly these
-    transitions: `IdentityCreditTransfer` (to `recipient_id`), `IdentityTopUp`,
-    `IdentityTopUpFromAddresses`, `IdentityTopUpFromShieldedPool` (to their `identity_id`).
-    Any other change to an identity's balance (for example moderator-pot payouts, storage
-    refunds, sale proceeds paid to a seller or contract owner, an identity's starting
-    balance) is not reported.
+  - `identities`: up to 64 identity ids (32 bytes each) and a `role`, which matches exactly
+    these transitions:
+    - `SENDER`, the identity that signed the transition: `Batch`, `DataContractCreate`,
+      `DataContractUpdate`, `ContractUserModeration`, `ContractFeeClaim`,
+      `IdentityCreditWithdrawal`, `IdentityUpdate`, `IdentityKeyLimitsUpdate`,
+      `IdentityCreditTransfer`, `IdentityCreditTransferToAddresses`, `ShieldFromIdentity` and
+      `MasternodeVote` (the voter identity)
+    - `RECIPIENT`, the identity the transition credits: `IdentityCreditTransfer` (its
+      `recipient_id`), `IdentityTopUp`, `IdentityTopUpFromAddresses` and
+      `IdentityTopUpFromShieldedPool` (their `identity_id`)
+    - `ANY` (default), either side
+
+    [What matching can and cannot see](#what-matching-can-and-cannot-see) says what happens to
+    an identity without a match.
 - `fromBlockHeight`: first height to scan (inclusive); unset to start after the current tip.
   At most 50,000 blocks behind or 1,000 ahead of the node's tip. A node asked for a height
   above the block after its tip scans from that block: a checkpoint says every height up to it
@@ -102,8 +109,19 @@ Filters are evaluated against what a transition itself names, so:
   known, so a query's result set cannot be maintained from transitions alone: track the ids of
   matching documents and subscribe to them by `$id`;
 - shielded senders and recipients are not public;
-- the identity recipient filter matches exactly the transitions listed above; any other change
-  to an identity's balance is not reported. A credit transfer carries its exact amount. An
+- an identity filter matches exactly the transitions listed above. These go unreported:
+  - the creation of an identity, and its starting balance;
+  - who paid for a top-up: the key of an asset lock, the keys of addresses or a spend of the
+    shielded pool authorizes it, not an identity;
+  - a change of an identity's balance that the transition does not name as a credit:
+    moderator-pot payouts, storage refunds, sale proceeds paid to a seller or contract owner,
+    and what a gas sponsor (the contract owner who pays the gas of someone else's batch) pays;
+  - an identity that a transition signed by another names without crediting it, such as the
+    recipient of a document or of tokens;
+  - a transition of the identity that failed, though it can cost it a fee (below).
+
+  A client that must know the balance reads it with a proved query;
+- of what a match on the recipient side credits, a credit transfer carries the exact amount. An
   address-funded top-up credits the sum of its input amounts minus its optional output amount.
   A shielded-pool top-up credits `top_up_amount` minus the fee set by its action count and the
   block's protocol version (`dpp::shielded::compute_shielded_identity_top_up_fee`, with the
@@ -115,9 +133,10 @@ Filters are evaluated against what a transition itself names, so:
   its fee nor what is left of the lock;
 - a transition that failed is never delivered, even one that was charged for. Such a transition
   can still change the balance of an address it names: the fee taken from an address input, or
-  the address credited when an identity cannot be created from the shielded pool. A wallet
-  learns of those from `getRecentAddressBalanceChanges` or a proved balance read, not from this
-  stream;
+  the address credited when an identity cannot be created from the shielded pool. It can also
+  take a fee from the identity that signed it, and raise that identity's nonce. A wallet
+  learns of those from `getRecentAddressBalanceChanges` (addresses) or a proved read of the
+  balance, not from this stream;
 - a filter is bound to the contract version current at subscribe time, which later updates
   cannot invalidate from protocol 14 on (on earlier protocol versions an update that widens an
   integer field may need a resubscribe).
