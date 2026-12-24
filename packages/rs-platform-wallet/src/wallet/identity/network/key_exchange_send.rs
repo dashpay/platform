@@ -20,10 +20,10 @@
 //!    handing the entry to the payment step.
 //!
 //! The sender recovery secret and the private keys stay in the signer
-//! ([`KeyExchangeWriterCryptoProvider`]). The exchange's secret is in the wallet only while the
-//! entry is sealed, and is wiped when that ends: the wallet keeps nothing of an exchange it
-//! wrote. The exchange enters the exchange book the way every exchange does, read back from its
-//! bucket and checked against both identities as the network proves them at its block
+//! ([`KeyExchangeWriterCryptoProvider`]). The wallet wipes the sealed and recovered copies of
+//! the exchange secret before it reads the signing key again. The exchange enters the book
+//! the way every exchange does, read back from its bucket and checked against both
+//! identities as the network proves them at its block
 //! ([`IdentityWallet::key_exchange_send_outcome`]). That read is also what proves it appended:
 //! the payment's own result proves only that its notes were spent.
 //!
@@ -110,7 +110,7 @@ use {
     dpp::prelude::{Identifier, TimestampMillis},
     platform_encryption::{key_exchange_column, KEY_EXCHANGE_BUCKETS},
     std::collections::BTreeSet,
-    zeroize::Zeroizing,
+    zeroize::{Zeroize, Zeroizing},
 };
 
 /// How far from the device clock, in either direction, the block time of a proved read may be
@@ -340,8 +340,7 @@ impl KeyExchangeWriteSource for dash_sdk::Sdk {
     }
 }
 
-/// A sealed exchange, ready to be paid for: the entry to append, and what it names. Its secret
-/// was wiped when the seal ended.
+/// A sealed exchange ready for payment carries only the entry and what it names.
 #[cfg(feature = "shielded")]
 pub(crate) struct KeyExchangeToSend {
     /// The entry, 1,371 bytes, to append to [`KeyExchangeSent::bucket`].
@@ -1031,21 +1030,24 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 KeyExchangeSignature::Signature(signature) => signature,
                 KeyExchangeSignature::KeyNotHeld => continue,
             };
-            let sealed = prepared.seal(&signature).map_err(not_sealed)?;
-            // The signer must open what it sealed: an entry whose recovery block does not give
-            // its secret back is one the seed alone would never read again
-            let recovered = crypto
-                .open_key_exchange_recovery(identity_index, &sealed.entry)
-                .await
-                .map_err(PlatformWalletError::before_dispatch)?;
-            if recovered.as_deref() != Some(&*sealed.shared_secret) {
-                return Err(PlatformWalletError::KeyExchangeNotSealed(
-                    "the signer does not open the recovery block it sealed".to_string(),
-                ));
-            }
-            // Wipe both copies of the secret before waiting on the network.
-            drop(recovered);
-            drop(sealed.shared_secret);
+            let (entry, bucket, exchange_id) = {
+                let mut sealed = prepared.seal(&signature).map_err(not_sealed)?;
+                // The seed alone must be able to recover the secret from the sealed entry.
+                let mut recovered = crypto
+                    .open_key_exchange_recovery(identity_index, &sealed.entry)
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?;
+                if recovered.as_deref() != Some(&*sealed.shared_secret) {
+                    return Err(PlatformWalletError::KeyExchangeNotSealed(
+                        "the signer does not open the recovery block it sealed".to_string(),
+                    ));
+                }
+                // Wipe these two inline arrays in place before the network read. A call
+                // to `drop(x)` can wipe a moved copy and leave the original in the future.
+                recovered.zeroize();
+                sealed.shared_secret.zeroize();
+                (sealed.entry, sealed.bucket, sealed.exchange_id)
+            };
 
             // Another device may have disabled the key while the signer was waiting.
             // Prove the key that actually signed, even if the signer passed over earlier keys.
@@ -1090,12 +1092,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             }
             return Ok(KeyExchangeToSend {
                 sent: KeyExchangeSent {
-                    exchange_id: sealed.exchange_id,
-                    bucket: sealed.bucket,
+                    exchange_id,
+                    bucket,
                     initiator_key_id: signing_key_id,
                     recipient_key_id,
                 },
-                entry: sealed.entry,
+                entry,
             });
         }
         Err(PlatformWalletError::KeyExchangeSigningKeyNotHeld {

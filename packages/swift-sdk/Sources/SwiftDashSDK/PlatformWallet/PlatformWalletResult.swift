@@ -361,7 +361,7 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     case errorNetworkProtocolVersionUnsupported = 81
     /// Platform could not be asked for an identity the operation names (the
     /// lookup failed, which is not Platform's answer that it does not exist,
-    /// 7). Nothing was signed, reserved or broadcast: retry as it is.
+    /// 7). Nothing was reserved or broadcast. The operation can be retried.
     case errorIdentityLookupFailed = 80
     /// The balance history could not read a page of Platform's address
     /// balance changes at a height consistent with the pages it had already
@@ -1344,7 +1344,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// result's `retryable` says whether to call again. Code 126; the message is Rust's.
     case keyExchangeReadNotSettled(String, payment: PlatformPaymentClass? = nil)
     /// The network turned ECDSA P-384 off, and no reader accepts a key
-    /// exchange appended after that. Refused before anything was signed or
+    /// exchange appended after that. Refused before anything was paid or
     /// sent. Not retryable. Code 127; the message is Rust's.
     case keyExchangeSigningTurnedOff(String, payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
