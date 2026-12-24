@@ -413,6 +413,112 @@ class MasternodeVotingKeyChecksTest {
         assertEquals(addressB, rules.usedWith.single().second)
     }
 
+    private val hash = ByteArray(32) { it.toByte() }
+    private val valid = MasternodeVotingKeyCheck.Valid
+    private val refusal = MasternodeVotingKeyCheck.Invalid("rotated")
+    private val unknown = MasternodeVotingKeyCheck.Undetermined("offline")
+    private val allow = MasternodeRecordedVotingKeyUse(canVote = true, checkBeforeUse = false)
+    private val deny = MasternodeRecordedVotingKeyUse(canVote = false, checkBeforeUse = false)
+    private val verify = MasternodeRecordedVotingKeyUse(canVote = true, checkBeforeUse = true)
+
+    @Test
+    fun shouldSignValidWithoutChecking() = exercise("valid", allow, votes = 1)
+
+    @Test
+    fun shouldRefuseInvalidWithoutChecking() = exercise("invalid", deny, votes = 0)
+
+    @Test
+    fun shouldCheckAndSaveBeforeSigning() = exercise(null, verify, valid, allow, votes = 1)
+
+    @Test
+    fun shouldRecheckUndeterminedAndSaveRefusal() = exercise("undetermined", verify, refusal, deny, votes = 0)
+
+    @Test
+    fun shouldCheckStaleRecordOnceAndAllowUndetermined() =
+        exercise("invalid", verify, unknown, verify, votes = 1, previousAddress = addressB)
+
+    @Test
+    fun shouldStopWhenCheckThrows() = exercise(null, verify, votes = 0)
+
+    @Test
+    fun shouldDropAnswerWhenKeyChanges() = exercise(null, verify, valid, votes = 0, duringCheck = {
+        db.identityDao().replaceVotingPrivateKeyIdentifier(identityId, testnet, identifierA, identifierB, 0L)
+    })
+
+    @Test
+    fun shouldKeepConcurrentRefusal() = exercise(null, verify, valid, votes = 0, duringCheck = {
+        db.identityDao().recordVotingKeyCheck(identityId, testnet, identifierA, "invalid", "rotated", addressA.bytes)
+    }, concurrentRecord = refusal)
+
+    @Test
+    fun shouldStopIfRecordCannotBeSaved() = exercise(null, verify, valid, votes = 0, duringCheck = {
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER refuse BEFORE UPDATE ON identities BEGIN SELECT RAISE(ABORT, 'save failed'); END",
+        )
+    }, saveFails = true)
+
+    @Test
+    fun shouldNotSignWhenTheRecordWriteAffectedNoRow() = exercise(null, verify, valid, votes = 0, duringCheck = {
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER ignore_update BEFORE UPDATE ON identities BEGIN SELECT RAISE(IGNORE); END",
+        )
+    }, saveFails = true)
+
+    @Test
+    fun shouldDropAnAnswerWhenTheMasternodeChanges() = exercise(null, verify, valid, votes = 0, duringCheck = {
+        db.identityDao().upsert(row(identifierA).copy(masternodeProTxHash = hash.reversedArray()))
+    })
+
+    private fun exercise(
+        raw: String?,
+        initial: MasternodeRecordedVotingKeyUse,
+        answer: MasternodeVotingKeyCheck? = null,
+        after: MasternodeRecordedVotingKeyUse? = null,
+        votes: Int,
+        previousAddress: MasternodeVotingKeyAddress = addressA,
+        duringCheck: (suspend () -> Unit)? = null,
+        concurrentRecord: MasternodeVotingKeyCheck? = null,
+        saveFails: Boolean = false,
+    ) = runBlocking<Unit> {
+        val before = row(identifierA).copy(
+            masternodeProTxHash = hash, votingKeyCheckRaw = raw, votingKeyCheckAddress = raw?.let { previousAddress.bytes },
+        )
+        db.identityDao().upsert(before)
+        val record = answer?.let { MasternodeRecordedVotingKey(it, addressA) }
+        val rules = RecordingRules(MasternodeVotingKeyCheckOutcome(true, record), listOfNotNull(initial, after))
+        var checks = 0
+        var signed = 0
+        val result = runCatching {
+            withCheckedVotingKey(db, identityId, testnet, identifierA, rules, checkKey = { proTxHash, address ->
+                assertArrayEquals(hash, proTxHash)
+                assertEquals(addressA, address)
+                checks++
+                duringCheck?.invoke()
+                answer ?: error("check failed")
+            }) { proTxHash, address ->
+                assertArrayEquals(hash, proTxHash)
+                assertEquals(addressA, address)
+                signed++
+                assertEquals(record ?: before.recordedVotingKey, db.identityDao().getByIdentityId(identityId)!!.recordedVotingKey)
+            }
+        }
+        assertEquals(votes, signed)
+        assertEquals(if (initial.checkBeforeUse) 1 else 0, checks)
+        assertEquals(before.recordedVotingKey to addressA, rules.usedWith.first())
+        if (after != null) assertEquals(record to addressA, rules.usedWith.last())
+        when {
+            votes == 1 -> result.getOrThrow()
+            saveFails -> {
+                assertTrue(result.exceptionOrNull() is MasternodeVotingKeyRefusedException)
+                assertTrue(result.exceptionOrNull()!!.message.orEmpty().contains("could not be saved"))
+            }
+            initial == verify && answer == null -> assertEquals("check failed", result.exceptionOrNull()?.message)
+            else -> assertTrue(result.exceptionOrNull() is MasternodeVotingKeyRefusedException)
+        }
+        val expected = if (duringCheck != null) concurrentRecord else answer ?: before.votingKeyCheck
+        assertEquals(expected, db.identityDao().getByIdentityId(identityId)!!.votingKeyCheck)
+    }
+
     private fun row(identifier: String?, network: Int = testnet) = IdentityEntity(
         identityId = identityId,
         identityType = "Masternode",
@@ -421,7 +527,10 @@ class MasternodeVotingKeyChecksTest {
     )
 
     /** Records what it was asked and returns [answer]; never decides anything itself. */
-    private class RecordingRules(val answer: MasternodeVotingKeyCheckOutcome) : MasternodeVotingKeyRules {
+    private class RecordingRules(
+        val answer: MasternodeVotingKeyCheckOutcome,
+        val uses: List<MasternodeRecordedVotingKeyUse> = emptyList(),
+    ) : MasternodeVotingKeyRules {
         val asked = mutableListOf<Triple<MasternodeVotingKeyCheck, MasternodeVotingKeyAddress, MasternodeVotingKeySlot>>()
         val usedWith = mutableListOf<Pair<MasternodeRecordedVotingKey?, MasternodeVotingKeyAddress?>>()
 
@@ -439,7 +548,7 @@ class MasternodeVotingKeyChecksTest {
             storedVotingAddress: MasternodeVotingKeyAddress?,
         ): MasternodeRecordedVotingKeyUse {
             usedWith += recorded to storedVotingAddress
-            return MasternodeRecordedVotingKeyUse(canVote = true, checkBeforeUse = true)
+            return uses.getOrNull(usedWith.lastIndex) ?: MasternodeRecordedVotingKeyUse(true, true)
         }
 
         override fun siblingRecord(

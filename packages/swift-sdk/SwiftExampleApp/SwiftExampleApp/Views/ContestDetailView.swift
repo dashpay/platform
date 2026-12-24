@@ -556,7 +556,7 @@ struct ContestDetailView: View {
             try await call.run(
                 as: voter,
                 modelContainer: modelContext.container,
-                network: appState.currentNetwork
+                sdk: sdk
             )
             voteResultMessage = "Vote accepted by Platform."
             voteResultIsError = false

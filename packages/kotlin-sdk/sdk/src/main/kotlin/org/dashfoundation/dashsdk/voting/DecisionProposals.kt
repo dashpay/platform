@@ -240,14 +240,14 @@ class DecisionProposals internal constructor(private val sdk: Sdk) {
         proTxHash: ByteArray,
         voter: MasternodeVotingSigner,
         wantWaitResult: Boolean,
-    ): String? = voter.withSignerHandle { signerHandle ->
+    ): String? = voter.withSignerHandle(sdk.network, proTxHash) { signerHandle, checkedHash ->
         sdk.queryGate.op {
             mapNativeErrors {
                 DecisionProposalsNative.castVoteWithSigner(
                     sdk.handle,
                     proposalId,
                     choice.discriminant,
-                    proTxHash,
+                    checkedHash,
                     voter.votingAddress,
                     signerHandle,
                     wantWaitResult,

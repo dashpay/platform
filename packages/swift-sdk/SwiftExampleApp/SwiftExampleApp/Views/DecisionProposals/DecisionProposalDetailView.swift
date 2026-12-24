@@ -530,7 +530,7 @@ private struct DecisionProposalVoteSheet: View {
             try await call.run(
                 as: voter,
                 modelContainer: modelContext.container,
-                network: appState.currentNetwork
+                sdk: sdk
             )
             onVoted("Vote \"\(choice.rawValue)\" accepted by Platform.")
             dismiss()

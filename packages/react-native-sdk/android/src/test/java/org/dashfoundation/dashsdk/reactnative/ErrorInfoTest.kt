@@ -12,6 +12,7 @@ import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.security.DeviceLockState
 import org.dashfoundation.dashsdk.security.KeySecurityPolicyUnavailableException
 import org.dashfoundation.dashsdk.security.KeystoreDeviceLockedException
+import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyRefusedException
 import org.dashfoundation.dashsdk.wallet.WalletCreateRollbackException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,6 +21,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ErrorInfoTest {
+    @Test
+    fun shouldReportAStoredVotingKeyRefusalLikeTheKeychainSigner() {
+        val refusal = MasternodeVotingKeyRefusedException("Reload the voting key.")
+        assertEquals(
+            ErrorInfo("keystore", null, null, null, null, false, "Reload the voting key."),
+            ErrorInfo.of(refusal),
+        )
+    }
+
 
     /**
      * A wallet code crosses as Rust numbers it, with Rust's delivery class

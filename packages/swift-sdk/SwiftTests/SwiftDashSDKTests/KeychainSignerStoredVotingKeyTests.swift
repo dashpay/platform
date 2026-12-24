@@ -5,6 +5,39 @@ import XCTest
 
 @MainActor
 final class KeychainSignerStoredVotingKeyTests: XCTestCase {
+    private func storeValidKey(
+        _ privateKey: Data, identityId: Data, keychain: KeychainManager, container: ModelContainer
+    ) throws {
+        let identifier = try XCTUnwrap(keychain.storeSpecialKey(privateKey, identityId: identityId, keyType: .voting))
+        let row = PersistentIdentity(
+            identityId: identityId, identityType: .masternode, votingPrivateKeyIdentifier: identifier, network: .testnet
+        )
+        row.masternodeProTxHash = Data(repeating: 0x55, count: 32)
+        row.recordedVotingKey = .init(check: .valid, votingAddress: try SDK.masternodeVotingAddress(privateKey: privateKey))
+        container.mainContext.insert(row)
+        try container.mainContext.save()
+        addTeardownBlock { @MainActor in
+            _ = keychain.deleteSpecialKey(identityId: identityId, keyType: .voting)
+        }
+    }
+
+    func testShouldRequireSDKForAnUncheckedKey() async throws {
+        let container = try DashModelContainer.createInMemory()
+        let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+        let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
+        let id = Data(repeating: 0x25, count: 32)
+        try storeValidKey(Data(repeating: 0x14, count: 32), identityId: id, keychain: keychain, container: container)
+        let row = try XCTUnwrap(PersistentIdentity.fetch(in: container.mainContext, identityId: id))
+        row.recordedVotingKey = nil
+        try container.mainContext.save()
+        do {
+            try await signer.withStoredMasternodeVotingKey(identityId: id) { _ in XCTFail("unchecked key") }
+            XCTFail("expected a check to be required")
+        } catch KeychainSigner.Error.invalidVotingKey(let message) {
+            XCTAssertTrue(message.contains("SDK"))
+        }
+    }
+
     func testStoredVotingKeyIsSignableUnderItsAddressWithinScopeOnly() async throws {
         let container = try DashModelContainer.createInMemory()
         let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
@@ -12,10 +45,7 @@ final class KeychainSignerStoredVotingKeyTests: XCTestCase {
 
         let identityId = Data(repeating: 0x21, count: 32)
         let privateKey = Data(repeating: 0x14, count: 32)
-        XCTAssertNotNil(keychain.storeSpecialKey(privateKey, identityId: identityId, keyType: .voting))
-        addTeardownBlock { @MainActor in
-            _ = keychain.deleteSpecialKey(identityId: identityId, keyType: .voting)
-        }
+        try storeValidKey(privateKey, identityId: identityId, keychain: keychain, container: container)
 
         let publicKey = try Secp256k1Primitives.compressedPublicKey(privateKey: privateKey)
         let expectedAddress = try XCTUnwrap(
@@ -57,10 +87,7 @@ final class KeychainSignerStoredVotingKeyTests: XCTestCase {
 
         let identityId = Data(repeating: 0x23, count: 32)
         let privateKey = Data(repeating: 0x15, count: 32)
-        XCTAssertNotNil(keychain.storeSpecialKey(privateKey, identityId: identityId, keyType: .voting))
-        addTeardownBlock { @MainActor in
-            _ = keychain.deleteSpecialKey(identityId: identityId, keyType: .voting)
-        }
+        try storeValidKey(privateKey, identityId: identityId, keychain: keychain, container: container)
 
         let address = try await signer.storedMasternodeVotingAddress(identityId: identityId)
         let signingAddress = try await signer.withStoredMasternodeVotingKey(identityId: identityId) { $0 }

@@ -10,6 +10,7 @@ import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.security.KeySecurityPolicyUnavailableException
 import org.dashfoundation.dashsdk.security.KeystoreDeviceLockedException
+import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyRefusedException
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
 import org.dashfoundation.dashsdk.wallet.WalletCreateRollbackException
 
@@ -87,6 +88,7 @@ internal data class ErrorInfo(
             is DashSDKException -> ofSdkError(DashSdkError.fromNative(error))
             is GeneralSecurityException,
             is KeySecurityPolicyUnavailableException,
+            is MasternodeVotingKeyRefusedException,
             -> plain("keystore", error)
             is WalletCreateRollbackException -> {
                 val failure = error.cause

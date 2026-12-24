@@ -202,8 +202,7 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         /// whether a voting key is stored is unknown.
         case votingKeyUnreadable(status: Int32)
         /// ``KeychainSigner/withStoredMasternodeVotingKey(identityId:isolation:perform:)``:
-        /// the stored voting key is not a usable secp256k1 secret key, so
-        /// no voting address could be formed from it.
+        /// the stored voting key is unusable or has not been cleared to vote.
         case invalidVotingKey(message: String)
         /// The key's type is one Rust does not sign with a stored private key
         /// (`dash_sdk_identity_private_key_signs_key_type`): a BLS key, an
@@ -1727,6 +1726,10 @@ extension KeychainSigner {
     /// identity signable for the duration of `body`, and hands `body` the
     /// masternode's 20-byte voting address.
     ///
+    /// This form requires a recorded key that Rust allows without a check.
+    /// For keys requiring a Platform check use
+    /// ``withStoredMasternodeVotingKey(identityId:proTxHash:sdk:isolation:perform:)``.
+    ///
     /// A masternode vote is signed with the voting key Rust builds from the
     /// voting address (`ECDSA_HASH160`, data = the address), so the sign
     /// trampoline is asked for exactly those 20 bytes. This reads the private
@@ -1750,25 +1753,110 @@ extension KeychainSigner {
     ///   key is stored for `identityId`, ``Error/votingKeyUnreadable(status:)``
     ///   when the Keychain could not be read (for example while the device
     ///   is locked), ``Error/invalidVotingKey(message:)`` when the stored
-    ///   bytes are not a secret key, and whatever `body` throws.
+    ///   key cannot vote without a check, and whatever `body` throws.
     public func withStoredMasternodeVotingKey<T: Sendable>(
         identityId: Data,
         isolation: isolated (any Actor)? = #isolation,
         perform body: (_ votingAddress: Data) async throws -> T
     ) async throws -> T {
-        // Read the key and build the registry entry on a worker:
-        // `SecItemCopyMatching` is synchronous and the caller is often the
-        // main actor. Only the voting address and the entry come back, so
-        // no copy of the read buffer stays in this frame through the vote.
-        // The read keeps its status: `retrieveSpecialKey` returns `nil` for
-        // a locked Keychain too, which would read as a key never stored.
-        let prepared = await Task.detached { [self] () -> Result<(Data, [AdditionalSigningKeyEntry]), Swift.Error> in
-            Result { try self.prepareStoredVotingKey(identityId: identityId) }
-        }.value
-        let (votingAddress, entries) = try prepared.get()
-        return try await withAdditionalSigningKeys(entries, isolation: isolation) {
-            try await body(votingAddress)
+        try await withStoredMasternodeVotingKey(
+            identityId: identityId, proTxHash: nil, check: nil, isolation: isolation, perform: body
+        )
+    }
+
+    /// Checks the key against Platform when Rust requires it, then makes only
+    /// that key signable for the vote. Pass the vote's wire-order pro_tx_hash.
+    /// A refused key or a check that could not be saved never enters the scope.
+    public func withStoredMasternodeVotingKey<T: Sendable>(
+        identityId: Data,
+        proTxHash: Data,
+        sdk: SDK,
+        isolation: isolated (any Actor)? = #isolation,
+        perform body: (_ votingAddress: Data) async throws -> T
+    ) async throws -> T {
+        guard sdk.network == network else {
+            throw Error.invalidVotingKey(message: "The SDK and voting key belong to different networks.")
         }
+        return try await withStoredMasternodeVotingKey(
+            identityId: identityId, proTxHash: proTxHash,
+            check: { try await sdk.checkMasternodeVotingKey(proTxHash: $0, votingAddress: $1) },
+            isolation: isolation, perform: body
+        )
+    }
+
+    func withStoredMasternodeVotingKey<T: Sendable>(
+        identityId: Data,
+        proTxHash: Data?,
+        check: (@MainActor @Sendable (Data, Data) async throws -> MasternodeVotingKeyCheck)?,
+        isolation: isolated (any Actor)? = #isolation,
+        perform body: (_ votingAddress: Data) async throws -> T
+    ) async throws -> T {
+        let (address, entries) = try await checkedVotingKey(identityId: identityId, proTxHash: proTxHash, check: check)
+        try Task.checkCancellation()
+        return try await withAdditionalSigningKeys(entries, isolation: isolation) {
+            try await body(address)
+        }
+    }
+
+    @MainActor
+    private func checkedVotingKey(
+        identityId: Data,
+        proTxHash: Data?,
+        check: (@MainActor @Sendable (Data, Data) async throws -> MasternodeVotingKeyCheck)?
+    ) async throws -> (Data, [AdditionalSigningKeyEntry]) {
+        let changed = Error.invalidVotingKey(message: "The masternode or its voting key changed. Load it again.")
+        let refused = Error.invalidVotingKey(message: "This key cannot vote for this masternode. Load it again with its voting key.")
+        let data = try await storedMasternodeVotingAddress(identityId: identityId)
+        let context = ModelContext(modelContainer)
+        guard let address = MasternodeVotingKeyAddress(data),
+              let row = PersistentIdentity.fetch(in: context, identityId: identityId),
+              row.network == network, let identifier = row.votingPrivateKeyIdentifier,
+              let hash = row.masternodeProTxHash, hash.count == 32,
+              proTxHash == nil || proTxHash == hash else { throw changed }
+        let recorded = row.recordedVotingKey
+        let use = MasternodeRecordedVotingKeyUse(recorded: recorded, storedVotingAddress: address)
+        guard use.canVote else { throw refused }
+
+        let answer: MasternodeVotingKeyCheck?
+        let prepared: (Data, [AdditionalSigningKeyEntry])
+        if use.checkBeforeUse {
+            guard let check else {
+                throw Error.invalidVotingKey(message: "This key needs a Platform check. Pass the SDK and proTxHash to vote.")
+            }
+            answer = try await check(hash, data)
+            try Task.checkCancellation()
+            // Keychain replacements keep the same identifier. Read the actual
+            // key without suspending between this comparison and the save.
+            prepared = try prepareStoredVotingKey(identityId: identityId)
+        } else {
+            answer = nil
+            prepared = try await Task.detached { [self] in
+                try prepareStoredVotingKey(identityId: identityId)
+            }.value
+        }
+
+        // A new context sees any committed refusal or replacement made
+        // during the check. Its save cannot commit unrelated caller edits.
+        let writer = ModelContext(modelContainer)
+        guard prepared.0 == data,
+              let current = PersistentIdentity.fetch(in: writer, identityId: identityId),
+              current.network == network, current.votingPrivateKeyIdentifier == identifier,
+              current.masternodeProTxHash == hash, current.recordedVotingKey == recorded else { throw changed }
+        if let answer {
+            let outcome = answer.outcome(votingAddress: address, slot: .sameKey(recorded: recorded))
+            if let record = outcome.record {
+                current.recordedVotingKey = record
+                do {
+                    try writer.save()
+                } catch {
+                    throw Error.invalidVotingKey(message: "The voting key check could not be saved: \(error.localizedDescription)")
+                }
+            }
+            guard MasternodeRecordedVotingKeyUse(
+                recorded: current.recordedVotingKey, storedVotingAddress: address
+            ).canVote else { throw refused }
+        }
+        return prepared
     }
 
     /// The voting address of the voting key stored for a loaded masternode
