@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::error::Error;
 use crate::platform_types::event_execution_result::EstimatedFeeResult;
 use dpp::fee::fee_result::FeeResult;
+use drive::drive::document::draw_random_document_properties::RandomDocumentRequest;
 
 /// The reason the state transition was not executed
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -67,6 +68,9 @@ pub struct StateTransitionsProcessingResult {
     /// The token shielded pools the block's applied transitions touched, so the block end can
     /// record each pool's new anchor (and prune its old ones) without scanning every pool.
     pub(crate) token_shielded_pools_touched: BTreeSet<[u8; 32]>,
+    /// What the block's applied transitions ask its random beacon for (protocol version 17),
+    /// in the order they were executed, handed to the block execution context.
+    pub(crate) random_requests: Vec<RandomDocumentRequest>,
     invalid_paid_count: usize,
     invalid_unpaid_count: usize,
     valid_count: usize,
@@ -125,6 +129,17 @@ impl StateTransitionsProcessingResult {
     /// The token shielded pools the block's applied state transitions touched.
     pub fn token_shielded_pools_touched(&self) -> &BTreeSet<[u8; 32]> {
         &self.token_shielded_pools_touched
+    }
+
+    /// Records what an applied state transition asks the block's random beacon for, after
+    /// the requests of the transitions applied before it.
+    pub fn add_random_requests(&mut self, random_requests: Vec<RandomDocumentRequest>) {
+        self.random_requests.extend(random_requests);
+    }
+
+    /// What the block's applied state transitions ask its random beacon for.
+    pub fn random_requests(&self) -> &[RandomDocumentRequest] {
+        &self.random_requests
     }
 
     /// Add a new execution result

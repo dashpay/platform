@@ -6,7 +6,9 @@ use dpp::block::block_info::BlockInfo;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::fee::Credits;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
-use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::document_transition::{
+    DocumentTransition, DocumentTransitionV0Methods,
+};
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
@@ -17,6 +19,7 @@ use dpp::state_transition::token_unshield_with_shielded_fee_transition::accessor
 use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::methods::v0::TokenPaymentInfoMethodsV0;
 use dpp::tokens::token_payment_info::v1::v1_accessors::TokenPaymentInfoAccessorsV1;
+use drive::drive::document::draw_random_document_properties::RandomDocumentRequest;
 
 use crate::execution::types::state_transition_container::v0::{
     DecodedStateTransition, InvalidStateTransition, InvalidWithProtocolErrorStateTransition,
@@ -155,6 +158,18 @@ where
         // daily withdrawal limit adds to its daily maximum.
         let mut block_credit_mints: Credits = 0;
 
+        // Whether the block collects what its transitions ask its random beacon for: only from
+        // protocol version 17, whose `apply_random_beacon` draws the values. Every protocol
+        // version selects this generation, and the collection is inert before 17: the step is
+        // `None` in every earlier table, and what is collected lives only on the in-memory
+        // processing result, which is neither serialized nor hashed.
+        let collect_random_requests = platform_version
+            .drive_abci
+            .methods
+            .block_end
+            .apply_random_beacon
+            .is_some();
+
         for decoded_state_transition in state_transition_container.into_iter() {
             // If we propose state transitions, we need to check if we have a time limit for processing
             // set and if we have exceeded it.
@@ -213,6 +228,17 @@ where
                         // in-memory processing result, which is neither serialized nor hashed.
                         let token_shielded_pools_touched =
                             token_shielded_pools_touched(&state_transition);
+
+                        // Remembered before the transition is consumed too: what an applied
+                        // transition asks the block's random beacon for (see
+                        // `collect_random_requests` above). Nothing caps how many a block
+                        // collects yet: the draw's cost is bounded, like the block's execution,
+                        // by the block's size and the proposer's processing time limit.
+                        let random_requests = if collect_random_requests {
+                            random_requests_of(&state_transition)
+                        } else {
+                            vec![]
+                        };
 
                         // Validate state transition and produce an execution event
                         let execution_result = process_state_transition(
@@ -307,6 +333,8 @@ where
                         ) {
                             processing_result
                                 .add_token_shielded_pools_touched(token_shielded_pools_touched);
+                            // Likewise only a successful execution creates a document
+                            processing_result.add_random_requests(random_requests);
                         }
 
                         // Store metrics
@@ -436,5 +464,107 @@ fn token_shielded_pools_touched(state_transition: &StateTransition) -> Vec<[u8; 
         StateTransition::TokenUnshieldWithShieldedFee(st) => vec![st.token_id().to_buffer()],
         StateTransition::TokenPurchaseFromShieldedPool(st) => vec![st.token_id().to_buffer()],
         _ => vec![],
+    }
+}
+
+/// The documents a state transition creates, in the order of its transitions, whose `sys.random`
+/// properties the draw fills (protocol version 17); it leaves alone a document whose type
+/// declares none.
+fn random_requests_of(state_transition: &StateTransition) -> Vec<RandomDocumentRequest> {
+    let StateTransition::Batch(batch) = state_transition else {
+        return vec![];
+    };
+    batch
+        .transitions_iter()
+        .filter_map(|transition| match transition {
+            BatchedTransitionRef::Document(document_transition @ DocumentTransition::Create(_)) => {
+                let base = document_transition.base();
+                Some(RandomDocumentRequest {
+                    contract_id: base.data_contract_id(),
+                    document_type_name: base.document_type_name().clone(),
+                    document_id: base.id(),
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dpp::identifier::Identifier;
+    use dpp::platform_value::BinaryData;
+    use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransition;
+    use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
+    use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
+    use dpp::state_transition::batch_transition::document_create_transition::{
+        DocumentCreateTransition, DocumentCreateTransitionV0,
+    };
+    use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
+    use dpp::state_transition::batch_transition::token_transfer_transition::TokenTransferTransitionV0;
+    use dpp::state_transition::batch_transition::{
+        BatchTransition, BatchTransitionV1, TokenTransferTransition,
+    };
+    use std::collections::BTreeMap;
+
+    const CONTRACT: [u8; 32] = [4; 32];
+
+    fn transfer() -> BatchedTransition {
+        let transfer: TokenTransferTransition = TokenTransferTransitionV0 {
+            base: TokenBaseTransitionV0 {
+                identity_contract_nonce: 5,
+                token_contract_position: 0,
+                data_contract_id: Identifier::from(CONTRACT),
+                token_id: Identifier::from([2; 32]),
+                using_group_info: None,
+            }
+            .into(),
+            amount: 900,
+            recipient_id: Identifier::from([3; 32]),
+            public_note: None,
+            shared_encrypted_note: None,
+            private_encrypted_note: None,
+        }
+        .into();
+        BatchedTransition::Token(TokenTransition::Transfer(transfer))
+    }
+
+    fn create(document_id: [u8; 32]) -> BatchedTransition {
+        let create: DocumentCreateTransition = DocumentCreateTransitionV0 {
+            base: DocumentBaseTransitionV0 {
+                id: Identifier::from(document_id),
+                identity_contract_nonce: 7,
+                document_type_name: "card".to_string(),
+                data_contract_id: Identifier::from(CONTRACT),
+            }
+            .into(),
+            entropy: [0; 32],
+            data: BTreeMap::new(),
+            prefunded_voting_balance: None,
+        }
+        .into();
+        BatchedTransition::Document(DocumentTransition::Create(create))
+    }
+
+    #[test]
+    fn should_collect_every_created_document_in_order() {
+        let batch = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+            owner_id: Identifier::from([1; 32]),
+            transitions: vec![create([8; 32]), transfer(), create([9; 32])],
+            user_fee_increase: 0,
+            signature_public_key_id: 0,
+            signature: BinaryData::default(),
+        }));
+
+        let card = |document_id: [u8; 32]| RandomDocumentRequest {
+            contract_id: Identifier::from(CONTRACT),
+            document_type_name: "card".to_string(),
+            document_id: Identifier::from(document_id),
+        };
+        assert_eq!(
+            random_requests_of(&batch),
+            vec![card([8; 32]), card([9; 32])]
+        );
     }
 }
