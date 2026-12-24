@@ -997,15 +997,21 @@ extension PlatformWalletManager {
         return present ? isOwn : nil
     }
 
-    /// Build the Halo 2 proving key on a background thread so the
+    /// Build the Halo 2 proving key in the background so the
     /// first shielded send doesn't pay the ~30 s build cost
-    /// inline. Idempotent and safe to call from any thread; later
+    /// inline, and return once it is built. Safe to call from any
+    /// thread; a call made during the build waits for it, and later
     /// calls return immediately. Independent of any wallet — the
     /// cache is process-global on the Rust side.
     public static func warmUpShieldedProver() async {
-        await Task.detached(priority: .background) {
-            platform_wallet_shielded_warm_up_prover()
-        }.value
+        // The C call blocks for the whole build, so it parks a GCD
+        // thread and not one of Swift's cooperative pool.
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                platform_wallet_shielded_warm_up_prover()
+                continuation.resume()
+            }
+        }
     }
 
     /// Whether the Halo 2 proving key has been built yet. Useful
