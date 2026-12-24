@@ -17,8 +17,9 @@ impl Drive {
     /// the documents in the Keyword Search contract for the contract description.
     ///
     /// v1 (protocol version 16) is v0 for a contract with a description. For one without it
-    /// deletes the `shortDescription` document of an earlier one, if the search contract holds
-    /// it.
+    /// deletes the documents of an earlier one, those the search contract holds: the
+    /// `shortDescription`, and the `fullDescription`, which only a registration writes. A
+    /// contract that gets a description again has a `shortDescription` alone.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn update_contract_description_operations_v1(
         &self,
@@ -46,40 +47,43 @@ impl Drive {
             .cache
             .system_data_contracts
             .load_keyword_search(platform_version)?;
-        let document_type = contract.document_type_for_name("shortDescription")?;
-
-        let mut query = DriveDocumentQuery::all_items_query(&contract, document_type, None);
-        query.internal_clauses.equal_clauses.insert(
-            "contractId".to_string(),
-            WhereClause {
-                field: "contractId".to_string(),
-                operator: WhereOperator::Equal,
-                value: Value::Identifier(contract_id.to_buffer()),
-            },
-        );
-
-        // todo: deal with cost of this operation
-        let query_outcome = self.query_documents(
-            query,
-            Some(&block_info.epoch),
-            false,
-            transaction,
-            Some(platform_version.protocol_version),
-        )?;
 
         let mut operations: Vec<LowLevelDriveOperation> = vec![];
-        for document in query_outcome.documents_owned() {
-            operations.extend(self.force_delete_document_for_contract_operations(
-                document.id(),
-                &contract,
-                document_type,
-                block_info,
-                None,
-                None,
-                estimated_costs_only_with_layer_info,
+        for document_type_name in ["shortDescription", "fullDescription"] {
+            let document_type = contract.document_type_for_name(document_type_name)?;
+
+            let mut query = DriveDocumentQuery::all_items_query(&contract, document_type, None);
+            query.internal_clauses.equal_clauses.insert(
+                "contractId".to_string(),
+                WhereClause {
+                    field: "contractId".to_string(),
+                    operator: WhereOperator::Equal,
+                    value: Value::Identifier(contract_id.to_buffer()),
+                },
+            );
+
+            // todo: deal with cost of this operation
+            let query_outcome = self.query_documents(
+                query,
+                Some(&block_info.epoch),
+                false,
                 transaction,
-                platform_version,
-            )?);
+                Some(platform_version.protocol_version),
+            )?;
+
+            for document in query_outcome.documents_owned() {
+                operations.extend(self.force_delete_document_for_contract_operations(
+                    document.id(),
+                    &contract,
+                    document_type,
+                    block_info,
+                    None,
+                    None,
+                    estimated_costs_only_with_layer_info,
+                    transaction,
+                    platform_version,
+                )?);
+            }
         }
 
         Ok(operations)

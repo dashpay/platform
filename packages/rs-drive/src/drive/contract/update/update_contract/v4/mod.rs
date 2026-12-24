@@ -17,7 +17,7 @@ impl Drive {
     /// contract that lists keywords, and of one with a description, and leaves them otherwise,
     /// so a contract kept being found by what an update had removed from it. Here an update
     /// that lists no keywords deletes the contract's keyword entries, and one without a
-    /// description deletes its `shortDescription` entry.
+    /// description deletes its `shortDescription` and `fullDescription` entries.
     ///
     /// What the search contract holds decides, not what `original_contract` listed: entries an
     /// update left behind before protocol version 16 are deleted by the next update of their
@@ -121,6 +121,11 @@ mod tests {
 
     const NOTHING: Listing = (&[], None);
 
+    /// The document types an update writes the entries of, and the one only a registration does.
+    const LISTED: &[&str] = &["contractKeywords", "shortDescription"];
+    const FULL_DESCRIPTION: &[&str] = &["fullDescription"];
+    const ALL: &[&str] = &["contractKeywords", "shortDescription", "fullDescription"];
+
     /// The tables of the latest protocol version with generation 3, to compare with.
     fn latest_with_generation_3() -> PlatformVersion {
         let mut platform_version = PlatformVersion::latest().clone();
@@ -202,12 +207,16 @@ mod tests {
         );
     }
 
-    /// The path and key of every element under the keyword and description entries of the
-    /// search contract, the empty trees among them.
-    fn search_entries(drive: &Drive, platform_version: &PlatformVersion) -> Vec<Vec<Vec<u8>>> {
+    /// The path and key of every element under the entries of `document_types` in the search
+    /// contract, the empty trees among them.
+    fn search_entries(
+        drive: &Drive,
+        document_types: &[&str],
+        platform_version: &PlatformVersion,
+    ) -> Vec<Vec<Vec<u8>>> {
         let search = SystemDataContract::KeywordSearch.id();
-        let mut paths: Vec<Vec<Vec<u8>>> = ["contractKeywords", "shortDescription"]
-            .into_iter()
+        let mut paths: Vec<Vec<Vec<u8>>> = document_types
+            .iter()
             .map(|document_type| {
                 vec![
                     vec![crate::drive::RootTree::DataContractDocuments as u8],
@@ -245,16 +254,18 @@ mod tests {
         entries
     }
 
-    /// What the search contract holds when `contracts` are registered as they are.
+    /// What the search contract holds of `document_types` when `contracts` are registered as
+    /// they are.
     fn entries_of_registered(
         contracts: &[&DataContract],
+        document_types: &[&str],
         platform_version: &PlatformVersion,
     ) -> Vec<Vec<Vec<u8>>> {
         let drive = drive_with_search_contract(platform_version);
         for contract in contracts {
             apply(&drive, contract, true, platform_version);
         }
-        search_entries(&drive, platform_version)
+        search_entries(&drive, document_types, platform_version)
     }
 
     fn assert_grovedb_is_sound(drive: &Drive, platform_version: &PlatformVersion) {
@@ -268,6 +279,7 @@ mod tests {
     /// An update leaves in the search contract what a registration of the updated contract
     /// writes there, down to the trees: nothing of what it no longer lists, no empty group,
     /// and the entries of another contract with the same keyword and description untouched.
+    /// The full description goes with the description, and does not come back with it.
     #[test]
     fn should_delete_the_search_entries_an_update_no_longer_lists() {
         let platform_version = PlatformVersion::latest();
@@ -294,6 +306,7 @@ mod tests {
                 }
                 let mut updated = contract(8, before, platform_version);
                 apply(&drive, &updated, true, platform_version);
+                let mut has_full_description = before.1.is_some();
 
                 // Back again after it, for what was deleted to be written once more, and
                 // deleted once more
@@ -304,9 +317,18 @@ mod tests {
                     let mut contracts = neighbors.to_vec();
                     contracts.push(&registered);
                     assert_eq!(
-                        search_entries(&drive, platform_version),
-                        entries_of_registered(&contracts, platform_version),
+                        search_entries(&drive, LISTED, platform_version),
+                        entries_of_registered(&contracts, LISTED, platform_version),
                         "{before:?} updated to {listing:?}"
+                    );
+                    has_full_description &= listing.1.is_some();
+                    if !has_full_description {
+                        contracts.pop();
+                    }
+                    assert_eq!(
+                        search_entries(&drive, FULL_DESCRIPTION, platform_version),
+                        entries_of_registered(&contracts, FULL_DESCRIPTION, platform_version),
+                        "the full description, {before:?} updated to {listing:?}"
                     );
                     assert_grovedb_is_sound(&drive, platform_version);
                 }
@@ -328,13 +350,13 @@ mod tests {
             let mut cleared_neighbor = contract(9, listing, before);
             apply(&drive, &cleared, true, before);
             apply(&drive, &cleared_neighbor, true, before);
-            let registered = search_entries(&drive, before);
+            let registered = search_entries(&drive, ALL, before);
 
             for contract in [&mut cleared, &mut cleared_neighbor] {
                 update(&drive, contract, NOTHING, before);
             }
             assert_eq!(
-                search_entries(&drive, before),
+                search_entries(&drive, ALL, before),
                 registered,
                 "protocol version {protocol_version} leaves every entry"
             );
@@ -342,8 +364,8 @@ mod tests {
             update(&drive, &mut cleared, NOTHING, latest);
 
             assert_eq!(
-                search_entries(&drive, latest),
-                entries_of_registered(&[&contract(9, listing, latest)], latest),
+                search_entries(&drive, ALL, latest),
+                entries_of_registered(&[&contract(9, listing, latest)], ALL, latest),
                 "the entries of the contract updated at the latest version are gone"
             );
             assert_grovedb_is_sound(&drive, latest);

@@ -4740,14 +4740,14 @@ mod tests {
         }
 
         /// Convenience for building and applying an **update** transition that
-        /// only changes the `description` string.
+        /// only changes the `description` string, or removes it.
         async fn apply_description_update(
             platform: &mut TempPlatform<MockCoreRPCLike>,
             contract_id: Identifier,
             identity: &Identity,
             signer: &SimpleSigner,
             key: &IdentityPublicKey,
-            new_description: &str,
+            new_description: Option<&str>,
             platform_version: &PlatformVersion,
         ) -> Result<(), Vec<StateTransitionExecutionResult>> {
             // fetch existing contract
@@ -4760,7 +4760,9 @@ mod tests {
 
             let mut val = fetched.contract.to_value(platform_version).unwrap();
 
-            val["description"] = Value::Text(new_description.to_string());
+            val["description"] = new_description
+                .map(|description| Value::Text(description.to_string()))
+                .unwrap_or(Value::Null);
 
             let mut updated_contract =
                 DataContract::from_value(val, true, platform_version).unwrap();
@@ -4900,7 +4902,7 @@ mod tests {
                         &identity,
                         &signer,
                         &key,
-                        &$description,
+                        Some(&$description),
                         &platform_version,
                     )
                     .await
@@ -4968,7 +4970,7 @@ mod tests {
                 &identity,
                 &signer,
                 &key,
-                "newA",
+                Some("newA"),
                 platform_version,
             )
             .await
@@ -4991,6 +4993,72 @@ mod tests {
             assert_eq!(docs_after, "newA".to_string());
             // old docs gone
             assert!(!docs_after.contains(&"old1".to_string()));
+        }
+
+        /// A registration writes the description twice. An update without one deletes both from
+        /// protocol version 16, and leaves both before it.
+        #[tokio::test]
+        async fn should_delete_both_descriptions_from_version_16() {
+            for (protocol_version, left) in [(14, 1), (15, 1), (16, 0)] {
+                let platform_version =
+                    PlatformVersion::get(protocol_version).expect("a known version");
+                let mut platform = TestPlatformBuilder::new()
+                    .with_initial_protocol_version(protocol_version)
+                    .build_with_mock_rpc()
+                    .set_genesis_state();
+                let (identity, signer, key) =
+                    setup_identity(&mut platform, 958, dash_to_credits!(1.0));
+                let search =
+                    load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
+                        .expect("load the search contract");
+                let entries = |platform: &TempPlatform<MockCoreRPCLike>| {
+                    ["shortDescription", "fullDescription"].map(|name| {
+                        let document_type = search
+                            .document_type_for_name(name)
+                            .expect("the document type");
+                        platform
+                            .drive
+                            .query_documents(
+                                DriveDocumentQuery::all_items_query(&search, document_type, None),
+                                None,
+                                false,
+                                None,
+                                Some(protocol_version),
+                            )
+                            .expect("the entries are read")
+                            .documents_owned()
+                            .len()
+                    })
+                };
+                let (cid, _) = create_contract_with_description(
+                    &mut platform,
+                    &identity,
+                    &signer,
+                    &key,
+                    "a description",
+                    platform_version,
+                )
+                .await;
+                assert_eq!(entries(&platform), [1, 1]);
+
+                apply_description_update(
+                    &mut platform,
+                    cid,
+                    &identity,
+                    &signer,
+                    &key,
+                    None,
+                    platform_version,
+                )
+                .await
+                .expect("the update removes the description");
+
+                assert_eq!(
+                    entries(&platform),
+                    [left, left],
+                    "protocol version {protocol_version}"
+                );
+            }
         }
     }
 

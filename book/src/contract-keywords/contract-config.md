@@ -91,7 +91,7 @@ The keyword search system contract indexes each contract by its keywords and des
 
 An update that lists keywords sets the whole list: keywords it leaves out are removed from the search index. Before protocol version 16 the only keyword of a contract cannot be replaced in one update: add one of the new keywords beside the old one, then set the whole new list in a second update. From protocol version 16 one update does it.
 
-From protocol version 16 an update that lists no keywords removes the contract's keywords from the search index, and one without a description removes its short description. This also removes what an earlier update left there. Before protocol version 16 both stay in the search index. The full description, a separate entry written when the contract is registered, is not changed by an update.
+From protocol version 16 an update that lists no keywords removes the contract's keywords from the search index, and one without a description removes its description. This also removes what an earlier update left there. Before protocol version 16 both stay in the search index. The search contract holds a description twice, as `shortDescription` and `fullDescription`. Both are written when the contract is registered and removed together. An update that changes or adds a description writes the `shortDescription` alone.
 
 ## `config`
 

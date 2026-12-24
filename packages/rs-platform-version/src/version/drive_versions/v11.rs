@@ -145,7 +145,7 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
             },
             update: DriveContractUpdateMethodVersions {
                 update_contract: 4, // changed in v11: an update deletes the search entries of what the contract no longer lists (protocol v16 note 51)
-                update_description: 1, // changed in v11: a contract without a description has its description entry deleted (protocol v16 note 51)
+                update_description: 1, // changed in v11: a contract without a description has its description entries deleted (protocol v16 note 51)
                 update_keywords: 1, // changed in v11: a contract's only search keyword can be replaced, and clearing them all leaves no empty group (protocol v16 note 51)
             },
             ..DRIVE_VERSION_V10.methods.contract

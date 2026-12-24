@@ -1211,7 +1211,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       (`ValueError`, 10103).
 ///
 /// 51. **A contract update sets the contract's search entries**. The keyword search contract
-///     holds a document for each keyword of a contract, and one for its description
+///     holds a document for each keyword of a contract, and two for its description
 ///     (`DRIVE_VERSION_V11`).
 ///     - An update may replace the single keyword of a contract by one or more others. All
 ///       keyword documents of a contract are referenced from one index group, which the delete
@@ -1220,13 +1220,14 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       replacement. `update_keywords` 1 builds the deletes knowing those inserts, and the
 ///       group stays, holding the new keywords.
 ///     - An update that lists no keywords deletes the contract's keyword documents, and one
-///       without a description deletes its `shortDescription` document (`update_contract` 4,
-///       `update_description` 1). Earlier versions leave them, and the contract stays in
-///       search under what it no longer lists. What the search contract holds decides, not the
-///       previous version of the contract: documents left before this version go with the next
-///       update of their contract that does not list them, a token configuration update
-///       included. No other contract is migrated. The `fullDescription` document, written when
-///       a contract is registered, is not changed by an update, as before.
+///       without a description deletes its `shortDescription` and `fullDescription` documents
+///       (`update_contract` 4, `update_description` 1). Earlier versions leave them, and the
+///       contract stays in search under what it no longer lists. What the search contract
+///       holds decides, not the previous version of the contract: documents left before this
+///       version go with the next update of their contract that does not list them, a token
+///       configuration update included. No other contract is migrated. The `fullDescription`
+///       is written when a contract is registered, and by no update: a contract that gets a
+///       description again has a `shortDescription` alone.
 ///     - The estimate of an update prices these deletes. Every other update writes the same
 ///       state for the same fee as before.
 ///
