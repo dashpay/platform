@@ -13,7 +13,7 @@ use super::*;
 use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
 use crate::execution::validation::state_transition::authorization::split_authorization_tests::check_tx::{check, unpaid};
 use crate::error::{execution::ExecutionError, Error};
-use crate::execution::platform_events::state_transition_processing::test_fault_injection::with_batch_item_processing_overrun;
+use crate::execution::platform_events::state_transition_processing::process_batch::v0::tests::with_batch_item_processing_overrun;
 use crate::execution::types::batch_phase::BatchPhase;
 use crate::execution::validation::state_transition::authorization::batch_shielded_bundle_tests::{BUNDLE_CHECKS, PUBLIC_INPUT_MEMBER};
 use crate::execution::validation::state_transition::authorization::{

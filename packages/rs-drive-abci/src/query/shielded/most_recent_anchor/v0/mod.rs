@@ -11,9 +11,6 @@ use dapi_grpc::platform::v0::get_most_recent_shielded_anchor_response::{
 use dpp::check_validation_result_with_data;
 use dpp::validation::ValidationResult;
 use dpp::version::PlatformVersion;
-use drive::error::drive::DriveError;
-use drive::grovedb::query_result_type::QueryResultType;
-use drive::grovedb::Element;
 use drive::util::grove_operations::GroveDBToUse;
 
 impl<C> Platform<C> {
@@ -43,15 +40,13 @@ impl<C> Platform<C> {
             Err(error) => return Ok(QueryValidationResult::new_with_error(error)),
         };
 
-        let path_query = pool.latest_recorded_anchor_path_query();
-
         let response = if prove {
-            let proof = check_validation_result_with_data!(self.drive.grove_get_proved_path_query(
-                &path_query,
-                None,
-                &mut vec![],
-                &platform_version.drive,
-            ));
+            let proof = check_validation_result_with_data!(self
+                .drive
+                .prove_latest_recorded_shielded_pool_anchor(
+                    pool.anchors_by_height_path_vec(),
+                    platform_version,
+                ));
 
             let (grovedb_used, proof) = self.response_proof(
                 platform_state,
@@ -75,15 +70,12 @@ impl<C> Platform<C> {
                 pool.validate_pool_exists(&self.drive, platform_version)?
             );
 
-            let (results, _) = self.drive.grove_get_raw_path_query(
-                &path_query,
+            let anchor = self.drive.read_latest_recorded_shielded_pool_anchor(
+                pool.anchors_by_height_path_vec(),
                 None,
-                QueryResultType::QueryKeyElementPairResultType,
-                &mut vec![],
-                &platform_version.drive,
+                platform_version,
             )?;
 
-            let entries = results.to_key_elements();
             // EMPTY-INDEX CONVENTION (see also
             // `Drive::verify_most_recent_shielded_anchor_v0`):
             //
@@ -104,26 +96,9 @@ impl<C> Platform<C> {
             //
             // If a future protocol revision extends the response
             // with an explicit absent variant, drop the
-            // `vec![0u8; 32]` sentinel here in lock-step with both
+            // all-zero sentinel here in lock-step with both
             // the verifier and the SDK decoder.
-            // Split the three states explicitly. A non-`Item`
-            // element under `SHIELDED_ANCHORS_BY_HEIGHT_KEY` is a
-            // state-corruption signal — the prove-mode verifier
-            // (`verify_most_recent_shielded_anchor_v0`) and the
-            // raw-read helper
-            // (`Drive::read_latest_recorded_shielded_anchor_v0`)
-            // both surface this as `CorruptedProof` /
-            // `CorruptedElementType`, so the non-prove path must
-            // not silently fold it into the empty-index sentinel.
-            let anchor_bytes = match entries.into_iter().next() {
-                Some((_height_key, Element::Item(bytes, _))) => bytes,
-                Some(_) => {
-                    return Err(Error::Drive(drive::error::Error::Drive(
-                        DriveError::CorruptedElementType("anchors-by-height entry is not an Item"),
-                    )));
-                }
-                None => vec![0u8; 32],
-            };
+            let anchor_bytes = anchor.unwrap_or_default().to_vec();
 
             GetMostRecentShieldedAnchorResponseV0 {
                 result: Some(get_most_recent_shielded_anchor_response_v0::Result::Anchor(

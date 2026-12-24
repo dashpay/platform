@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -70,6 +71,9 @@ impl DashPaySyncSummary {
 pub struct DashPaySyncManager {
     wallets: Arc<ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>>,
     sync: SyncLoop,
+    /// The first block of the profile changes a working stream delivers, as
+    /// the state transition watch last said. `0`: no stream delivers them.
+    contact_profiles_streamed_from: AtomicU64,
 }
 
 impl DashPaySyncManager {
@@ -84,7 +88,24 @@ impl DashPaySyncManager {
                 registry,
                 DEFAULT_SYNC_INTERVAL_SECS,
             ),
+            contact_profiles_streamed_from: AtomicU64::new(0),
         }
+    }
+
+    /// The state transition watch's word that a working stream delivers every
+    /// create, replace and delete of a DashPay profile from the block `from`
+    /// on, or with `None` that no stream does. It sets the refresh window of
+    /// the contact-profile sweep; see
+    /// [`sync_contact_profiles`](crate::wallet::identity::network::DashPayView::sync_contact_profiles).
+    pub(crate) fn set_contact_profiles_streamed_from(&self, from: Option<u64>) {
+        self.contact_profiles_streamed_from
+            .store(from.unwrap_or(0), Ordering::Release);
+    }
+
+    /// The block a working stream delivers profile changes from, if one does.
+    pub(crate) fn contact_profiles_streamed_from(&self) -> Option<u64> {
+        let from = self.contact_profiles_streamed_from.load(Ordering::Acquire);
+        (from != 0).then_some(from)
     }
 
     sync_controls!();
@@ -122,10 +143,11 @@ impl DashPaySyncManager {
         };
 
         let mut summary = DashPaySyncSummary::default();
+        let profiles_streamed_from = self.contact_profiles_streamed_from();
         for (&wallet_id, wallet) in self.wallets.load_full().iter() {
             // Log-and-continue per wallet: one wallet's failure must not
             // abort DashPay sync for the others.
-            let outcome = match Self::sync_wallet_dashpay(wallet).await {
+            let outcome = match Self::sync_wallet_dashpay(wallet, profiles_streamed_from).await {
                 Ok(()) => WalletDashPaySyncOutcome::Ok,
                 Err(e) => {
                     tracing::warn!(
@@ -146,7 +168,38 @@ impl DashPaySyncManager {
         summary
     }
 
-    async fn sync_wallet_dashpay(wallet: &PlatformWallet) -> WalletResult<()> {
+    /// Run only the contact-profile sweep, for every registered wallet: the
+    /// pass a stream match of a contact's profile asks for. Returns how many
+    /// cached contact profiles changed, `0` too when another pass holds the
+    /// slot; that pass, or the next one, reads what is due.
+    pub(crate) async fn sync_contact_profiles_now(&self) -> u32 {
+        let Admission::Admitted(_permit) = self.sync.admit_sweep() else {
+            return 0;
+        };
+        let profiles_streamed_from = self.contact_profiles_streamed_from();
+        let mut changed = 0u32;
+        for (&wallet_id, wallet) in self.wallets.load_full().iter() {
+            match wallet
+                .identity()
+                .dashpay()
+                .sync_contact_profiles_streamed_from(profiles_streamed_from)
+                .await
+            {
+                Ok(written) => changed = changed.saturating_add(written),
+                Err(e) => tracing::warn!(
+                    wallet_id = %hex::encode(wallet_id),
+                    error = %e,
+                    "DashPay contact-profile sync failed"
+                ),
+            }
+        }
+        changed
+    }
+
+    async fn sync_wallet_dashpay(
+        wallet: &PlatformWallet,
+        profiles_streamed_from: Option<u64>,
+    ) -> WalletResult<()> {
         let dashpay = wallet.identity().dashpay();
         let wallet_id = wallet.wallet_id();
 
@@ -168,7 +221,10 @@ impl DashPaySyncManager {
             );
         }
 
-        if let Err(e) = dashpay.sync_contact_profiles().await {
+        if let Err(e) = dashpay
+            .sync_contact_profiles_streamed_from(profiles_streamed_from)
+            .await
+        {
             tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
                 error = %e,
@@ -239,6 +295,10 @@ impl SyncCoordinator for DashPaySyncManager {
 
     async fn background_pass(&self) {
         self.sync_now().await;
+    }
+
+    async fn due_pass(&self) {
+        self.sync_contact_profiles_now().await;
     }
 }
 

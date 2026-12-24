@@ -54,10 +54,10 @@ impl StateTransitionFilter {
                     role: role_to_proto(*role) as i32,
                 })
             }
-            StateTransitionFilter::IdentityRecipients(identity_ids) => {
+            StateTransitionFilter::Identities { identity_ids, role } => {
                 state_transition_filter::Filter::Identities(proto::IdentityFilter {
                     identity_ids: identity_ids.iter().map(Identifier::to_vec).collect(),
-                    role: proto::Role::Recipient as i32,
+                    role: role_to_proto(*role) as i32,
                 })
             }
         };
@@ -93,7 +93,14 @@ impl StateTransitionFilter {
                 }
             }
             state_transition_filter::Filter::Identities(filter) => {
-                identity_recipients_from_proto(filter).map_err(invalid)?
+                StateTransitionFilter::Identities {
+                    identity_ids: filter
+                        .identity_ids
+                        .iter()
+                        .map(|bytes| identifier(bytes).map_err(invalid))
+                        .collect::<Result<_, _>>()?,
+                    role: role_from_proto(filter.role).map_err(invalid)?,
+                }
             }
         })
     }
@@ -258,33 +265,6 @@ fn refuse_window_selection(operator: i32) -> Result<(), String> {
 fn identifier(bytes: &[u8]) -> Result<Identifier, String> {
     Identifier::from_bytes(bytes)
         .map_err(|_| format!("expected a 32-byte identifier, got {} bytes", bytes.len()))
-}
-
-/// An identity filter serves the recipient side only; the others are refused rather than read
-/// as it, so they can be given a meaning later.
-fn identity_recipients_from_proto(
-    filter: proto::IdentityFilter,
-) -> Result<StateTransitionFilter, String> {
-    match role_from_proto(filter.role)? {
-        Role::Recipient => {}
-        Role::Any => {
-            return Err(
-                "an identity filter takes the role RECIPIENT only, got ANY (the default when \
-                 the role is left unset)"
-                    .to_string(),
-            )
-        }
-        Role::Sender => {
-            return Err("an identity filter takes the role RECIPIENT only, got SENDER".to_string())
-        }
-    }
-    Ok(StateTransitionFilter::IdentityRecipients(
-        filter
-            .identity_ids
-            .iter()
-            .map(|bytes| identifier(bytes))
-            .collect::<Result<_, _>>()?,
-    ))
 }
 
 fn role_to_proto(role: Role) -> proto::Role {

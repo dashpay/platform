@@ -60,6 +60,7 @@ pub struct RecordingPersister {
     offers_one_step: bool,
     reissuable: bool,
     capabilities: PersistenceCapabilities,
+    read_only: bool,
     start_state: Option<StartStateFactory>,
     buffer: Mutex<Buffer>,
     dropped: Mutex<BTreeMap<WalletId, u64>>,
@@ -91,6 +92,7 @@ impl RecordingPersister {
             offers_one_step: false,
             reissuable: false,
             capabilities: PersistenceCapabilities::NONE,
+            read_only: false,
             start_state: None,
             buffer: Mutex::default(),
             dropped: Mutex::default(),
@@ -128,6 +130,13 @@ impl RecordingPersister {
     /// Attest `capabilities`.
     pub fn attesting(mut self, capabilities: PersistenceCapabilities) -> Self {
         self.capabilities = capabilities;
+        self
+    }
+
+    /// Say that writes are refused, as a backend opened to recover a damaged database does. The
+    /// persister still records what it is handed, so a test sees a write that was tried anyway.
+    pub fn read_only(mut self) -> Self {
+        self.read_only = true;
         self
     }
 
@@ -282,6 +291,10 @@ impl PlatformWalletPersistence for RecordingPersister {
 
     fn store_transient_is_reissuable(&self) -> bool {
         self.reissuable
+    }
+
+    fn refuses_writes(&self) -> bool {
+        self.read_only
     }
 
     fn store(

@@ -537,11 +537,16 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
             let in_memory = {
                 let info = self.core.read_info().await?;
-                if let Some(AssetLockProof::Chain(proof)) = info
-                    .tracked_asset_locks
-                    .get(out_point)
-                    .and_then(|lock| lock.proof.as_ref())
-                {
+                // A lock whose funding transaction Core sync swept (a competing spend confirmed)
+                // is dropped, and its transaction can never be ChainLocked. Without this check a
+                // wait with no deadline would go on for good.
+                let lock = info.tracked_asset_locks.get(out_point).ok_or_else(|| {
+                    PlatformWalletError::AssetLockProofWait(format!(
+                        "asset lock {out_point} is no longer tracked: its ChainLock is not \
+                         waited for"
+                    ))
+                })?;
+                if let Some(AssetLockProof::Chain(proof)) = &lock.proof {
                     return Ok(proof.core_chain_locked_height);
                 }
                 funding_tx_record(&info.core_wallet.accounts, account_index, &out_point.txid)

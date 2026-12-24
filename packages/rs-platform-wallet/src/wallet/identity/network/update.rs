@@ -35,10 +35,22 @@ use crate::wallet::identity::crypto::takes_a_derivation_breadcrumb;
 
 impl IdentityWallet {
     /// Update an identity using an externally-supplied signer.
+    ///
+    /// `external_key_ids` names the added keys that are not the key the wallet derives at the
+    /// identity's index and the key's id: a key generated or received outside the wallet, such as
+    /// a browser's login key, or one derived at another path, such as a DashConnect session key.
+    /// They are stored without derivation coordinates. Every other added key on DIP-9's ECDSA
+    /// identity path is stored with the coordinates of that slot.
+    ///
+    /// The caller has to say it, because the wallet cannot tell: the path is hardened, so
+    /// checking a key against its slot needs the seed, which this call does not take. An id that
+    /// names no added key is refused as [`PlatformWalletError::InvalidParameter`] before anything
+    /// is read from the network or signed.
     pub async fn update_identity_with_external_signer<S>(
         &self,
         identity_id: &Identifier,
         add_public_keys: Vec<IdentityPublicKey>,
+        external_key_ids: &[KeyID],
         disable_public_keys: Vec<u32>,
         signer: &S,
         settings: Option<PutSettings>,
@@ -50,6 +62,8 @@ impl IdentityWallet {
         use dpp::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
         use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
         use dpp::state_transition::proof_result::StateTransitionProofResult;
+
+        refuse_external_ids_not_added(&add_public_keys, external_key_ids)?;
 
         self.refresh_identity(identity_id).await?;
 
@@ -172,6 +186,7 @@ impl IdentityWallet {
             identity_index,
             transition_revision,
             added_keys_for_local_apply,
+            external_key_ids,
             disabled_ids_for_local_apply,
         )
         .await
@@ -183,6 +198,7 @@ impl IdentityWallet {
         identity_index: Option<u32>,
         transition_revision: u64,
         added_keys: Vec<IdentityPublicKey>,
+        external_key_ids: &[KeyID],
         disabled_ids: Vec<u32>,
     ) -> WalletResult<()> {
         let mut info = self.core.ledger().write().await.map_err(|_| {
@@ -193,15 +209,21 @@ impl IdentityWallet {
         let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) else {
             return Ok(());
         };
+        let breadcrumb_of = |key: &IdentityPublicKey| {
+            identity_index
+                .filter(|_| {
+                    takes_a_derivation_breadcrumb(key.key_type())
+                        && !external_key_ids.contains(&key.id())
+                })
+                .map(|idx| (self.core.wallet_id, idx, key.id()))
+        };
 
         if managed.identity.revision() >= transition_revision {
             let added_ids: Vec<u32> = added_keys.iter().map(|key| key.id()).collect();
             let mut keys: Vec<KeyWithBreadcrumb> = added_keys
                 .into_iter()
                 .map(|key| KeyWithBreadcrumb {
-                    breadcrumb: identity_index
-                        .filter(|_| takes_a_derivation_breadcrumb(key.key_type()))
-                        .map(|idx| (self.core.wallet_id, idx, key.id())),
+                    breadcrumb: breadcrumb_of(&key),
                     key: managed
                         .identity
                         .public_keys()
@@ -233,9 +255,7 @@ impl IdentityWallet {
         let mut keys: Vec<KeyWithBreadcrumb> = added_keys
             .into_iter()
             .map(|key| KeyWithBreadcrumb {
-                breadcrumb: identity_index
-                    .filter(|_| takes_a_derivation_breadcrumb(key.key_type()))
-                    .map(|idx| (self.core.wallet_id, idx, key.id())),
+                breadcrumb: breadcrumb_of(&key),
                 key,
             })
             .collect();
@@ -345,6 +365,23 @@ impl IdentityWallet {
             .await?;
 
         Ok(result)
+    }
+}
+
+/// Refuses an update whose external key ids name a key it does not add: the caller mistook an
+/// id, and the key it meant would be stored as one the wallet derives.
+fn refuse_external_ids_not_added(
+    add_public_keys: &[IdentityPublicKey],
+    external_key_ids: &[KeyID],
+) -> WalletResult<()> {
+    match external_key_ids
+        .iter()
+        .find(|id| !add_public_keys.iter().any(|key| key.id() == **id))
+    {
+        Some(id) => Err(PlatformWalletError::InvalidParameter(format!(
+            "external key id {id} names no key this update adds"
+        ))),
+        None => Ok(()),
     }
 }
 

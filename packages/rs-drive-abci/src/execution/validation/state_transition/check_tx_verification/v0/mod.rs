@@ -54,7 +54,7 @@ use crate::execution::validation::state_transition::processor::state::StateTrans
 use crate::execution::validation::state_transition::ValidationMode;
 use crate::execution::validation::state_transition::processor::traits::address_balances_and_nonces::StateTransitionAddressBalancesAndNoncesValidation;
 use crate::execution::validation::state_transition::batch::BatchTransitionCheckTxStateValidatingTransformer;
-use crate::execution::validation::state_transition::identity_update::added_key_proofs_of_possession::v0::IdentityUpdateAddedKeyProofsOfPossessionValidationV0;
+use crate::execution::validation::state_transition::identity_update::added_key_proofs_of_possession::IdentityUpdateAddedKeyProofsOfPossessionValidation;
 use crate::execution::validation::state_transition::common::validate_identity_public_key_ids_exist_in_state::validate_identity_public_key_ids_exist_in_state;
 use dpp::state_transition::identity_create_from_addresses_transition::accessors::IdentityCreateFromAddressesTransitionAccessorsV0;
 use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
@@ -537,10 +537,11 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                     ));
                 }
 
-                let result = identity_update.validate_added_key_proofs_of_possession_v0(
+                let result = identity_update.validate_added_key_proofs_of_possession(
                     &state_transition.signable_bytes()?,
                     &mut state_transition_execution_context,
-                );
+                    platform_version,
+                )?;
 
                 if !result.is_valid() {
                     return Ok(ConsensusValidationResult::new_with_errors(result.errors));

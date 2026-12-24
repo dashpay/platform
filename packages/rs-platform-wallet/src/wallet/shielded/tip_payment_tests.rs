@@ -5,8 +5,18 @@
 use crate::test_support::prelude::*;
 use std::path::PathBuf;
 
+use dash_sdk::{
+    drive::query::{OrderClause, WhereClause, WhereOperator},
+    error::ContextProviderError,
+    platform::{ContextProvider, DocumentQuery},
+    query_types::Documents,
+};
 use dpp::{
     address_funds::OrchardAddress,
+    data_contract::{accessors::v0::DataContractV0Getters, DataContract, TokenConfiguration},
+    data_contracts::SystemDataContract,
+    document::{Document, DocumentV0},
+    platform_value::Value,
     serialization::{PlatformDeserializableTrusted, PlatformSerializable},
     shielded::{
         builder::{build_shielded_transfer_transition, SpendableNote},
@@ -20,6 +30,7 @@ use dpp::{
         unshield_transition::{v0::UnshieldTransitionV0, UnshieldTransition},
         StateTransition,
     },
+    system_data_contracts::load_system_data_contract,
     version::feature_initial_protocol_versions::SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
 };
 use grovedb_commitment_tree::{
@@ -806,13 +817,43 @@ fn should_refuse_a_recipient_whose_address_alone_changed_as_not_sent() {
     };
     let refused = ensure_recipient_unchanged(&moved_address, &reviewed)
         .expect_err("a changed address is a changed recipient");
-    assert_matches!(refused, PlatformWalletError::InvalidIdentityData(_));
-    let refused = refused.before_dispatch();
+    assert_matches!(refused, PlatformWalletError::ShieldedTipRecipientChanged);
     assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
-    assert_matches!(
-        refused.dispatched_source(),
-        PlatformWalletError::InvalidIdentityData(_)
-    );
+    assert!(!refused.is_retryable(), "the user reviews the tip again");
+}
+
+/// A name the user typed carries no expected identity, so a name that changed
+/// owners between the review and the send is a changed recipient, also when
+/// the new owner publishes the address the old one did. From a contact the
+/// same move is a mismatch.
+#[tokio::test]
+async fn should_refuse_a_typed_name_that_changed_owners_since_the_review() {
+    let (reviewed_owner, new_owner) = (identifier(1), identifier(2));
+    let address = keys_of(2, 0).default_address.to_raw_address_bytes();
+    let other_address = keys_of(3, 0).default_address.to_raw_address_bytes();
+    let reviewed = ShieldedTipRecipient {
+        identity_id: reviewed_owner,
+        address,
+    };
+    for published in [address, other_address] {
+        let resolve = |expected| {
+            resolve_recipient(
+                "alice",
+                expected,
+                || async { Ok(Some(new_owner)) },
+                move |_| async move { Ok(Some(published)) },
+            )
+        };
+        let current = resolve(None).await.expect("a typed name expects nobody");
+        assert_matches!(
+            ensure_recipient_unchanged(&current, &reviewed),
+            Err(PlatformWalletError::ShieldedTipRecipientChanged)
+        );
+        assert_matches!(
+            resolve(Some(&reviewed_owner)).await,
+            Err(PlatformWalletError::ShieldedTipRecipientMismatch { .. })
+        );
+    }
 }
 
 #[tokio::test]
@@ -860,23 +901,317 @@ async fn should_report_a_moved_name_before_reading_its_new_owners_profile() {
             }
         );
     }
-    for result in [
-        resolve_recipient(
+}
+
+/// A name nobody holds and an identity with no valid published address are
+/// told apart, whether or not the tip starts from a contact, and neither is
+/// confused with a lookup that failed.
+#[tokio::test]
+async fn should_type_a_missing_name_and_a_missing_address_apart_from_a_failed_lookup() {
+    let owner = identifier(1);
+    let failed = || PlatformWalletError::Sdk(dash_sdk::Error::Generic("no answer".into()));
+    for expected in [None, Some(&owner)] {
+        let missing_name = resolve_recipient(
             "alice",
-            None,
-            || async { Ok(Some(new_owner)) },
-            |_| async { Ok(None) },
-        )
-        .await,
-        resolve_recipient(
-            "alice",
-            Some(&contact),
+            expected,
             || async { Ok(None) },
+            |_| async { panic!("the profile of a name nobody holds was read") },
+        )
+        .await
+        .expect_err("nobody holds the name");
+        assert_matches!(
+            &missing_name,
+            PlatformWalletError::ShieldedTipNameNotFound { username } if username == "alice"
+        );
+        let missing_address = resolve_recipient(
+            "alice",
+            expected,
+            || async { Ok(Some(owner)) },
             |_| async { Ok(None) },
         )
-        .await,
+        .await
+        .expect_err("no valid address is published");
+        assert_matches!(
+            &missing_address,
+            PlatformWalletError::ShieldedTipNoShieldedAddress { username } if username == "alice"
+        );
+        for refused in [missing_name, missing_address] {
+            assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+            assert!(!refused.is_retryable(), "{refused:?}");
+            assert!(
+                refused.to_string().contains("this tip was not sent"),
+                "{refused}"
+            );
+        }
+
+        let name_lookup_failed = resolve_recipient(
+            "alice",
+            expected,
+            || async { Err(failed()) },
+            |_| async { Ok(None) },
+        )
+        .await;
+        let profile_lookup_failed = resolve_recipient(
+            "alice",
+            expected,
+            || async { Ok(Some(owner)) },
+            |_| async { Err(failed()) },
+        )
+        .await;
+        for result in [name_lookup_failed, profile_lookup_failed] {
+            assert_matches!(result, Err(PlatformWalletError::Sdk(_)));
+        }
+    }
+}
+
+/// Serves the DPNS contract, as a host's context provider does.
+struct DpnsContractProvider(Arc<DataContract>);
+
+impl ContextProvider for DpnsContractProvider {
+    fn get_data_contract(
+        &self,
+        id: &Identifier,
+        _platform_version: &PlatformVersion,
+    ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+        Ok((*id == self.0.id()).then(|| Arc::clone(&self.0)))
+    }
+
+    fn get_token_configuration(
+        &self,
+        _token_id: &Identifier,
+    ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+        Ok(None)
+    }
+
+    fn get_quorum_public_key(
+        &self,
+        _quorum_type: u32,
+        _quorum_hash: [u8; 32],
+        _core_chain_locked_height: u32,
+    ) -> Result<[u8; 48], ContextProviderError> {
+        Err(ContextProviderError::Config("no quorum keys here".into()))
+    }
+
+    fn get_platform_activation_height(&self) -> Result<u32, ContextProviderError> {
+        Ok(1)
+    }
+}
+
+/// What the network answers about a name a tip is sent to.
+enum TipName<'a> {
+    /// Nobody holds the name.
+    Missing,
+    /// The identity holds the name and has no profile.
+    NoProfile(Identifier),
+    /// The identity holds the name, and its profile publishes these bytes as
+    /// its shielded address.
+    Publishes(Identifier, &'a [u8]),
+}
+
+/// Have the wallet's mock SDK answer the lookups of a tip to each name.
+async fn answer_tip_names(wallet: &PlatformWallet, names: &[(&str, TipName<'_>)]) {
+    let mut sdk = wallet.sdk().clone();
+    let dpns = Arc::new(
+        load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest())
+            .expect("the DPNS contract"),
+    );
+    let dashpay = Arc::new(
+        load_system_data_contract(SystemDataContract::Dashpay, PlatformVersion::latest())
+            .expect("the DashPay contract"),
+    );
+    sdk.set_context_provider(DpnsContractProvider(Arc::clone(&dpns)))
+        .expect("a context provider");
+    let answer = |owner: Identifier, properties: BTreeMap<String, Value>| {
+        let document = Document::V0(DocumentV0 {
+            id: owner,
+            owner_id: owner,
+            properties,
+            revision: Some(1),
+            ..Default::default()
+        });
+        Documents::from_iter([(owner, Some(document))])
+    };
+    let equal = |field: &str, value: &str| WhereClause {
+        field: field.into(),
+        operator: WhereOperator::Equal,
+        value: Value::Text(value.into()),
+    };
+    for (name, state) in names {
+        let (holder, published) = match state {
+            TipName::Missing => (None, None),
+            TipName::NoProfile(holder) => (Some(*holder), None),
+            TipName::Publishes(holder, address) => (Some(*holder), Some(*address)),
+        };
+        let query = DocumentQuery::new(Arc::clone(&dpns), "domain")
+            .expect("a domain query")
+            .with_where(equal("normalizedParentDomainName", "dash"))
+            .with_where(equal("normalizedLabel", &tip_recipient_label(name)))
+            .with_limit(1);
+        let held = holder.map_or_else(Documents::new, |holder| {
+            let identity = (
+                Value::Text("identity".into()),
+                Value::Identifier(holder.to_buffer()),
+            );
+            answer(
+                holder,
+                BTreeMap::from([("records".to_string(), Value::Map(vec![identity]))]),
+            )
+        });
+        sdk.mock()
+            .expect_fetch_many::<Identifier, Document, _, Documents>(query, Some(held))
+            .await
+            .expect("mock the name");
+        let Some(holder) = holder else { continue };
+        let query = DocumentQuery::new(Arc::clone(&dashpay), "profile")
+            .expect("a profile query")
+            .with_where(WhereClause {
+                field: "$ownerId".into(),
+                operator: WhereOperator::In,
+                value: Value::Array(vec![Value::Identifier(holder.to_buffer())]),
+            })
+            .with_order_by(OrderClause {
+                field: "$ownerId".into(),
+                ascending: true,
+            })
+            .with_limit(100);
+        let profile = published.map_or_else(Documents::new, |address| {
+            answer(
+                holder,
+                BTreeMap::from([(
+                    "shieldedAddress".to_string(),
+                    Value::Bytes(address.to_vec()),
+                )]),
+            )
+        });
+        sdk.mock()
+            .expect_fetch_many::<Identifier, Document, _, Documents>(query, Some(profile))
+            .await
+            .expect("mock the profile");
+    }
+}
+
+/// The review and both sends, from the lookup of the name on: a name nobody
+/// holds, an identity with no profile, one whose profile publishes no valid
+/// address, and (for the sends) a recipient that is not the reviewed one,
+/// each refused by its own type, with nothing sent and nothing on file.
+#[tokio::test]
+async fn should_type_the_refusals_of_a_missing_or_changed_recipient_at_review_and_send() {
+    let (wallet, seed, _id, coordinator) = tip_race_fixture("tip_typed_refusals").await;
+    let address = keys_of(3, 0).default_address.to_raw_address_bytes();
+    let other_address = keys_of(4, 0).default_address.to_raw_address_bytes();
+    let alice = recipient(2, address);
+    answer_tip_names(
+        &wallet,
+        &[
+            ("alice", TipName::Publishes(alice.identity_id, &address)),
+            ("nobody", TipName::Missing),
+            ("silent", TipName::NoProfile(identifier(3))),
+            ("garbled", TipName::Publishes(identifier(4), &[0xFF; 43])),
+        ],
+    )
+    .await;
+    let review = |name: &'static str| wallet.review_shielded_tip(&coordinator, PAYER, name, None);
+    let send = async |name: &str, reviewed: &ShieldedTipRecipient, contact: Option<Identifier>| {
+        let prover = CachedOrchardProver::new();
+        let admission = || wallet.admit_shielded_tip().expect("no other tip is sent");
+        let without_plan = wallet
+            .send_shielded_tip(
+                admission(),
+                &coordinator,
+                &seed[..],
+                PAYER,
+                name,
+                reviewed,
+                contact.as_ref(),
+                1_000,
+                [0; 36],
+                &prover,
+            )
+            .await
+            .expect_err("refused");
+        let with_plan = wallet
+            .send_shielded_tip_with_plan(
+                admission(),
+                &coordinator,
+                &seed[..],
+                PAYER,
+                name,
+                reviewed,
+                contact.as_ref(),
+                1_000,
+                [0; 36],
+                &prover,
+                &[0xEE; 32],
+            )
+            .await
+            .expect_err("refused");
+        for error in [&without_plan, &with_plan] {
+            assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+            assert!(!error.is_retryable(), "{error:?}");
+        }
+        let label = tip_recipient_label(name);
+        assert_eq!(on_file(&coordinator, &wallet, PAYER, &label).await, None);
+        assert_eq!(
+            staged_on_file(&coordinator, &wallet, PAYER, &label).await,
+            vec![]
+        );
+        [without_plan, with_plan]
+    };
+
+    // The lookups answer: the name reviews, and a send to the reviewed
+    // recipient gets past them, to the notes of an account that holds none.
+    let reviewed = review("alice").await.expect("alice is reviewed");
+    assert_eq!(reviewed.recipient, alice);
+    assert_eq!(reviewed.change, ShieldedTipRecipientChange::New);
+    let [without_plan, with_plan] = send("alice", &alice, None).await;
+    assert_matches!(without_plan, PlatformWalletError::ShieldedNoUnspentNotes);
+    assert_matches!(with_plan, PlatformWalletError::ShieldedPlanChanged { .. });
+
+    assert_matches!(
+        review("nobody").await,
+        Err(PlatformWalletError::ShieldedTipNameNotFound { .. })
+    );
+    for error in send("nobody", &alice, None).await {
+        assert_matches!(error, PlatformWalletError::ShieldedTipNameNotFound { .. });
+    }
+    for name in ["silent", "garbled"] {
+        assert_matches!(
+            review(name).await,
+            Err(PlatformWalletError::ShieldedTipNoShieldedAddress { .. })
+        );
+        for error in send(name, &alice, None).await {
+            assert_matches!(
+                error,
+                PlatformWalletError::ShieldedTipNoShieldedAddress { .. }
+            );
+        }
+    }
+
+    // Reviewed before the name moved, before its profile changed, and both.
+    for reviewed in [
+        recipient(5, address),
+        recipient(2, other_address),
+        recipient(5, other_address),
     ] {
-        assert_matches!(result, Err(PlatformWalletError::InvalidIdentityData(_)));
+        for error in send("alice", &reviewed, None).await {
+            assert_matches!(error, PlatformWalletError::ShieldedTipRecipientChanged);
+        }
+    }
+    // From a contact the moved name is a mismatch; a changed address is not.
+    for error in send("alice", &recipient(5, address), Some(identifier(5))).await {
+        assert_matches!(
+            error,
+            PlatformWalletError::ShieldedTipRecipientMismatch { .. }
+        );
+    }
+    for error in send(
+        "alice",
+        &recipient(2, other_address),
+        Some(alice.identity_id),
+    )
+    .await
+    {
+        assert_matches!(error, PlatformWalletError::ShieldedTipRecipientChanged);
     }
 }
 
