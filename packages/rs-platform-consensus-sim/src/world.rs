@@ -18,8 +18,8 @@ use platform_consensus::proto::types as pb;
 use platform_consensus::proto::types::VoteExtensionType;
 use platform_consensus::proto::version::Consensus;
 use platform_consensus::{
-    digest, is_envelope, quorum_params, Block, BlockId, ChainState, Changes, Commit,
-    ConsensusError, ConsensusParams, PartSet, QuorumKey, SignItem, SignatureScheme, Time,
+    digest, is_envelope, quorum_params, Block, BlockId, Bls, ChainState, Changes, Commit,
+    ConsensusError, ConsensusParams, Outcome, PartSet, QuorumKey, SignItem, SignatureScheme, Time,
     Validator, ValidatorSet, Vote, VoteType, MILLISECOND, SECOND, VALIDATOR_POWER,
 };
 use prost::Message;
@@ -124,6 +124,7 @@ pub struct World {
     pub quorum_type: u8,
     size: usize,
     pretends: bool,
+    edges: bool,
     quorums: BTreeMap<[u8; 32], Arc<Quorum>>,
 }
 
@@ -145,6 +146,7 @@ impl World {
             quorum_type,
             size,
             pretends: false,
+            edges: false,
             quorums: BTreeMap::new(),
         }
     }
@@ -155,6 +157,20 @@ impl World {
             pretends: true,
             ..self
         }
+    }
+
+    /// The same world for runs at the edges, where the application's `params…` also ask for what
+    /// is rare, or what no chain can take.
+    pub fn at_edges(self) -> Self {
+        Self {
+            edges: true,
+            ..self
+        }
+    }
+
+    /// Whether the runs are at the edges.
+    pub fn is_at_edges(&self) -> bool {
+        self.edges
     }
 
     /// The proTxHash of a masternode.
@@ -405,7 +421,10 @@ impl App {
                 executed.validators = Some(update(&world.quorum(number)?.set, false));
             }
             if let Some(number) = number(transaction, b"params") {
-                executed.params = Some(params_update(number));
+                executed.params = Some(match world.edges {
+                    true => edge_params_update(number),
+                    false => params_update(number),
+                });
             }
         }
         let content: Vec<_> = content.iter().map(Vec::as_slice).collect();
@@ -508,6 +527,17 @@ impl App {
         })
     }
 
+    /// Whether a chain can take what a block changes.
+    pub fn fits(&self, world: &mut World, chain: &ChainState, block: &Block) -> bool {
+        self.answer(
+            world,
+            block.height(),
+            &block.transactions,
+            ProposalStatus::Accept,
+        )
+        .is_ok_and(|response| chain.outcome(&Bls, Changes::from(&response)).is_ok())
+    }
+
     /// The extensions of the precommits for a block in a round.
     pub fn extensions(
         &self,
@@ -605,7 +635,17 @@ impl App {
     ) -> Result<(Arc<Block>, Arc<PartSet>), ConsensusError> {
         let height = chain.next_height();
         let response = self.answer(world, height, &transactions, ProposalStatus::Accept)?;
-        let outcome = chain.outcome(bls, Changes::from(&response))?;
+        let outcome = match chain.outcome(bls, Changes::from(&response)) {
+            Ok(outcome) => outcome,
+            // A block whose changes no chain can take is still one that somebody can propose.
+            Err(_) if world.edges => Outcome {
+                app_hash: response.app_hash.clone(),
+                results_hash: digest::results_hash(&response.tx_results),
+                params: chain.params.clone(),
+                validators: chain.validators.clone(),
+            },
+            Err(error) => return Err(error),
+        };
         let last_commit_hash = digest::commit_hash(&last_commit.threshold_block_signature);
         let witnesses = witness_parts(&transactions).filter(|_| chain.params.commits_to_all());
         let block = pb::Block {
@@ -713,6 +753,225 @@ fn params_update(number: u64) -> pb::ConsensusParams {
         if number % 4 == 3 {
             timeout.propose = None;
         }
+    }
+    params
+}
+
+/// How many updates [`edge_params_update`] tells apart.
+pub const EDGE_UPDATES: usize = 20 * 720;
+
+fn nanos(nanos: i64) -> Option<prost_types::Duration> {
+    Some(prost_types::Duration {
+        seconds: nanos / SECOND,
+        nanos: (nanos % SECOND) as i32,
+    })
+}
+
+fn version(consensus_version: i32) -> Option<pb::VersionParams> {
+    Some(pb::VersionParams { consensus_version })
+}
+
+/// An update at or beyond the edge of what is valid. The number names one of twenty kinds, and
+/// the rest of it a variant.
+fn edge_params_update(number: u64) -> pb::ConsensusParams {
+    let (kind, variant) = (number % 20, (number / 20) as usize);
+    let pick = |values: &[i64]| values[variant % values.len()];
+    let later = |count: usize, values: &[Option<prost_types::Duration>]| {
+        values[(variant / count) % values.len()]
+    };
+    let mut params = pb::ConsensusParams::default();
+    let complete = genesis_params(3).to_proto();
+    let (ms, s) = (MILLISECOND, SECOND);
+    match kind {
+        // Nothing at all.
+        0 => {}
+        // Only the version: from one before the first to one after the last.
+        1 => params.version = version((variant % 6) as i32 - 1),
+        2 => params.version = version(1),
+        // To version 2, with one of the proposer's timeouts, both or none.
+        3 => {
+            let (heartbeat, silence, propose) = [
+                (None, None, None),
+                (nanos(2 * s), None, None),
+                (None, nanos(9 * s), None),
+                (nanos(300 * ms), nanos(700 * ms), nanos(s)),
+            ][variant % 4];
+            params.version = version(2);
+            params.timeout = Some(pb::TimeoutParams {
+                proposer_heartbeat: heartbeat,
+                proposer_silence: silence,
+                propose,
+                ..Default::default()
+            })
+            .filter(|timeout| *timeout != pb::TimeoutParams::default());
+        }
+        // To version 3 with every parameter, and other clocks, thresholds or sizes.
+        4 => {
+            params = complete;
+            params.synchrony = Some(pb::SynchronyParams {
+                message_delay: nanos(pick(&[1, ms, 300 * ms, 2 * s])),
+                precision: later(4, &[nanos(1), nanos(ms), nanos(505 * ms)]),
+            });
+        }
+        5 => {
+            params = complete;
+            params.validator = Some(pb::ValidatorParams {
+                pub_key_types: vec!["bls12381".to_string()],
+                voting_power_threshold: Some([100, 200, 300, 400, 700][variant % 5]),
+            });
+            params.block = params.block.take().map(|block| pb::BlockParams {
+                max_bytes: [2_097_152, 300_000][(variant / 5) % 2],
+                ..block
+            });
+        }
+        // To version 3 with one thing left out or zero.
+        6 => {
+            params = complete;
+            let timeout = params.timeout.unwrap_or_default();
+            let block = params.block.unwrap_or_default();
+            match variant % 12 {
+                0 => params.abci = None,
+                1 => params.synchrony = None,
+                2 => params.evidence = None,
+                3 => params.block = None,
+                4 => params.validator = None,
+                5 => {
+                    params.synchrony = Some(pb::SynchronyParams {
+                        message_delay: nanos(32 * s),
+                        precision: None,
+                    })
+                }
+                6 => {
+                    params.timeout = Some(pb::TimeoutParams {
+                        proposer_heartbeat: None,
+                        ..timeout
+                    })
+                }
+                7 => {
+                    params.timeout = Some(pb::TimeoutParams {
+                        proposer_silence: nanos(0),
+                        ..timeout
+                    })
+                }
+                8 => {
+                    params.timeout = Some(pb::TimeoutParams {
+                        vote_delta: None,
+                        ..timeout
+                    })
+                }
+                9 => {
+                    params.block = Some(pb::BlockParams {
+                        witness_retention: 0,
+                        ..block
+                    })
+                }
+                10 => {
+                    params.block = Some(pb::BlockParams {
+                        max_witness_bytes: 0,
+                        ..block
+                    })
+                }
+                _ => {
+                    params.evidence = Some(pb::EvidenceParams {
+                        max_age_duration: None,
+                        ..params.evidence.unwrap_or_default()
+                    })
+                }
+            }
+        }
+        7 => {
+            params.synchrony = Some(pb::SynchronyParams {
+                message_delay: nanos(pick(&[1, ms, 50 * ms, s, 0])),
+                precision: later(5, &[None, nanos(1), nanos(ms), nanos(0)]),
+            })
+        }
+        8 => {
+            params.synchrony = Some(pb::SynchronyParams {
+                message_delay: None,
+                precision: nanos(pick(&[1, ms, 0, 2 * s, -1])),
+            })
+        }
+        9 => {
+            params.timeout = Some(pb::TimeoutParams {
+                propose: nanos(pick(&[ms, 1, 0, 40 * s])),
+                propose_delta: later(4, &[None, nanos(1), nanos(i64::MAX / 8), nanos(0)]),
+                ..Default::default()
+            })
+        }
+        10 => {
+            params.timeout = Some(pb::TimeoutParams {
+                vote: nanos(pick(&[ms, 1, 0, 40 * s])),
+                vote_delta: later(4, &[None, nanos(1), nanos(i64::MAX / 8), nanos(0)]),
+                ..Default::default()
+            })
+        }
+        // One of the proposer's timeouts, which sets or keeps the other by the version.
+        11 => {
+            params.timeout = Some(pb::TimeoutParams {
+                proposer_heartbeat: nanos(pick(&[0, 100 * ms, 2 * s, 10 * s, i64::MAX / 3])),
+                ..Default::default()
+            })
+        }
+        12 => {
+            params.timeout = Some(pb::TimeoutParams {
+                proposer_silence: nanos(pick(&[0, 100 * ms, 4, 5, 3 * s, 20 * s])),
+                propose_delta: later(6, &[None, nanos(s), nanos(250 * ms)]),
+                ..Default::default()
+            })
+        }
+        13 => {
+            let (heartbeat, silence) = [
+                (s, s),
+                (2 * s, 3 * s),
+                (500 * ms, 600 * ms),
+                (s, s + 1),
+                (-1, s),
+            ][variant % 5];
+            params.timeout = Some(pb::TimeoutParams {
+                proposer_heartbeat: nanos(heartbeat),
+                proposer_silence: nanos(silence),
+                ..Default::default()
+            })
+        }
+        14 => {
+            let (max_witness_bytes, witness_retention) =
+                [(0, 0), (1 << 20, 20), (1 << 20, 0), (0, 5), (200_000, 1)][(variant / 6) % 5];
+            params.block = Some(pb::BlockParams {
+                max_bytes: pick(&[1000, 70_000, 2_097_152, 0, 104_857_600, 104_857_601]),
+                max_gas: [-1, 57_631_392_000, -2, 10][(variant / 30) % 4],
+                max_witness_bytes,
+                witness_retention,
+            })
+        }
+        15 => {
+            params.evidence = Some(pb::EvidenceParams {
+                max_bytes: pick(&[0, 1000, 512_000, 2_097_153, -1]),
+                max_age_num_blocks: [100_000, 1, 0][(variant / 5) % 3],
+                max_age_duration: later(15, &[nanos(172_800 * s), nanos(1), nanos(0), None]),
+            })
+        }
+        16 => {
+            let thresholds = [0, 100, 200, 300, 700, 1100, u64::MAX];
+            params.validator = Some(pb::ValidatorParams {
+                pub_key_types: vec!["bls12381".to_string()],
+                voting_power_threshold: thresholds.get(variant % 8).copied(),
+            })
+        }
+        17 => {
+            params.validator = Some(pb::ValidatorParams {
+                pub_key_types: [vec![], vec!["rsa".to_string()], vec!["ed25519".to_string()]]
+                    [variant % 3]
+                    .clone(),
+                voting_power_threshold: [None, Some(0)][(variant / 3) % 2],
+            })
+        }
+        18 => {
+            params.abci = Some(pb::AbciParams {
+                recheck_tx: variant.is_multiple_of(2),
+            })
+        }
+        // What the ordinary runs ask for.
+        _ => params = params_update(variant as u64),
     }
     params
 }

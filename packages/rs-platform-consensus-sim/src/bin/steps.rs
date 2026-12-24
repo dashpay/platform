@@ -22,6 +22,10 @@ struct Arguments {
     /// The inputs of a run.
     #[arg(long, default_value_t = 400)]
     steps: usize,
+    /// Make up runs at the edges: parameters, times and rounds that chains seldom have, and
+    /// updates that no chain can take.
+    #[arg(long)]
+    edges: bool,
     /// Also damage each run's messages, and compare which of them each side can read.
     #[arg(long)]
     decode: bool,
@@ -43,7 +47,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut halts = BTreeMap::new();
     let mut outputs = BTreeMap::new();
     for seed in arguments.seed..arguments.seed + arguments.runs {
-        let (tally, difference) = compare(&mut go, seed, arguments.steps)?;
+        let (tally, difference) = compare(&mut go, seed, arguments.steps, arguments.edges)?;
         if arguments.decode {
             let (refused, differences) = compare_decoding(&mut go, seed, &tally.messages)?;
             messages.0 += tally.messages.len();

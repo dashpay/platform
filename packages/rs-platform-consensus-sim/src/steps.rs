@@ -48,13 +48,15 @@ pub struct Tally {
     pub halted: Option<[String; 2]>,
 }
 
-/// Runs a scenario on both sides until they differ, both halt, or it is over.
+/// Runs a scenario on both sides until they differ, both halt, or it is over. With `edges` it is
+/// one of those that [`Scenario::new`] makes up for the edges.
 pub fn compare(
     tenderdash: &mut dyn Reference,
     seed: u64,
     steps: usize,
+    edges: bool,
 ) -> Result<(Tally, Option<Difference>), Box<dyn std::error::Error>> {
-    let mut scenario = Scenario::new(seed)?;
+    let mut scenario = Scenario::new(seed, edges)?;
     let mut machine = Machine::new(
         scenario.config.clone(),
         scenario.validator,
