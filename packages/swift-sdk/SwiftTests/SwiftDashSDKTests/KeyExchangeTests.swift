@@ -257,6 +257,50 @@ final class KeyExchangeTests: XCTestCase {
         XCTAssertFalse(notYet.proved)
     }
 
+    func testShouldTakeEveryCountOfAContactRequestReport() {
+        let result = KeyExchangeContactRequestsResult(
+            ffi: PrivateContactRequestV2SyncReportFFI(
+                entries_read: 1, requests_opened: 2, requests_rejected: 3,
+                entries_not_yet: 4, entries_not_served: 5, buckets_read_count: 6,
+                identities_waiting_count: 7, unpersisted_identity_count: 8,
+                identities_replaced_count: 9, wrapping_key_unavailable: true),
+            requests: [])
+
+        XCTAssertEqual(
+            [result.entriesRead, result.requestsOpened, result.requestsRejected,
+             result.entriesNotYet, result.entriesNotServed],
+            [1, 2, 3, 4, 5])
+        XCTAssertEqual(
+            [result.bucketsReadCount, result.identitiesWaitingCount,
+             result.unpersistedIdentityCount, result.identitiesReplacedCount],
+            [6, 7, 8, 9])
+        XCTAssertTrue(result.wrappingKeyUnavailable)
+    }
+
+    /// Rust makes the requests: one with no encrypted key and no Core height
+    /// is one through a key exchange.
+    func testShouldTellARequestThroughAKeyExchange() throws {
+        let sender = Data(repeating: 0xC7, count: 32)
+        for (encryptedKey, coreHeight, expected) in [
+            (Data(), UInt32(0), true),
+            (Data(repeating: 1, count: 96), 0, false),
+            (Data(repeating: 1, count: 96), 900, false),
+        ] {
+            var handle: Handle = NULL_HANDLE
+            // A pointer even for no bytes: Rust refuses a null one
+            var key = [UInt8](encryptedKey) + [0]
+            try sender.withFFIBytes { senderPtr in
+                try walletId.withFFIBytes { recipientPtr in
+                    try contact_request_create(
+                        senderPtr, recipientPtr, 0, 0, 7, &key, UInt(encryptedKey.count),
+                        coreHeight, 1_800_000_000_000, &handle
+                    ).check()
+                }
+            }
+            XCTAssertEqual(try ContactRequest(handle: handle).cameThroughKeyExchange(), expected)
+        }
+    }
+
     // MARK: - Calls Rust refuses without a wallet
 
     func testShouldReportAWalletHandleRustDoesNotKnow() {
@@ -321,7 +365,27 @@ final class KeyExchangeTests: XCTestCase {
     /// after, and is refused before it reaches Rust once a shutdown began.
     @MainActor
     func testShouldHoldTheManagersAdmissionForASync() async {
-        let manager = makeManager(handle: 0x7FFF_FD42)
+        await assertHoldsTheManagersAdmission(handle: 0x7FFF_FD42, "syncKeyExchanges") {
+            _ = try await $0.syncKeyExchanges(secretStore: $1)
+        }
+    }
+
+    @MainActor
+    func testShouldHoldTheManagersAdmissionForAReadOfContactRequests() async {
+        await assertHoldsTheManagersAdmission(
+            handle: 0x7FFF_FD43, "syncKeyExchangeContactRequests"
+        ) {
+            _ = try await $0.syncKeyExchangeContactRequests(secretStore: $1)
+        }
+    }
+
+    @MainActor
+    private func assertHoldsTheManagersAdmission(
+        handle: Handle,
+        _ operation: String,
+        _ call: (ManagedPlatformWallet, KeyExchangeSecretStore) async throws -> Void
+    ) async {
+        let manager = makeManager(handle: handle)
         let admitted = Recorded<String>()
         manager.nativeOpAdmissionObserver = { admitted.values.append($0) }
         let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId, manager: manager)
@@ -329,27 +393,27 @@ final class KeyExchangeTests: XCTestCase {
         let store = KeyExchangeSecretStore(storage: storage)
 
         do {
-            _ = try await wallet.syncKeyExchanges(secretStore: store)
+            try await call(wallet, store)
             XCTFail("Rust knows no such wallet handle")
         } catch {
             guard case PlatformWalletError.notFound = error else {
                 return XCTFail("expected Rust's unknown handle, got \(error)")
             }
         }
-        XCTAssertEqual(admitted.values, ["syncKeyExchanges"])
+        XCTAssertEqual(admitted.values, [operation])
         XCTAssertNoThrow(
             try manager.ensureSyncNativeOpAllowed("deleteWallet"), "the admission was not given back")
 
         await manager.shutdown()
         do {
-            _ = try await wallet.syncKeyExchanges(secretStore: store)
+            try await call(wallet, store)
             XCTFail("a sync ran after shutdown")
         } catch {
             guard case PlatformWalletError.invalidHandle = error else {
                 return XCTFail("expected the shutdown refusal, got \(error)")
             }
         }
-        XCTAssertEqual(admitted.values, ["syncKeyExchanges"], "a sync was admitted after shutdown")
+        XCTAssertEqual(admitted.values, [operation], "a sync was admitted after shutdown")
         XCTAssertEqual(storage.readWalletIds, [], "the store was asked for a key")
     }
 }
