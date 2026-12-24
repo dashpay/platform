@@ -59,11 +59,12 @@ use crate::events::{PlatformEventHandler, PlatformEventManager};
 use crate::manager::dashpay_sync::DashPaySyncManager;
 use crate::manager::dpns_sync::DpnsSyncManager;
 use crate::manager::identity_sync::IdentitySyncManager;
+use crate::manager::identity_sync::TokenReadsOnDemand;
 use crate::manager::pending_operations::PendingOperationsManager;
 use crate::manager::platform_address_sync::PlatformAddressSyncManager;
 #[cfg(feature = "shielded")]
 use crate::manager::shielded_sync::ShieldedSyncManager;
-use crate::manager::state_transition_watch::StateTransitionWatch;
+use crate::manager::state_transition_watch::{StateTransitionWatch, Woken};
 use crate::manager::txo_reconcile::TxoReconcileSchedule;
 use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
 use crate::outbox::view::PendingOperationInfo;
@@ -441,13 +442,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Arc::clone(&wallets),
             Arc::clone(&registry),
         ));
-        let state_transition_watch = StateTransitionWatch::new(
-            Arc::clone(&sdk),
-            Arc::clone(&wallets),
-            Arc::clone(&platform_address_sync),
-            Arc::clone(&dashpay_sync),
-            Arc::clone(&registry),
-        );
         let dpns_sync = Arc::new(DpnsSyncManager::new(
             Arc::clone(&wallets),
             Arc::clone(&registry),
@@ -474,6 +468,19 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Arc::clone(&shielded_coordinator),
             Arc::clone(&registry),
         ));
+        let state_transition_watch = StateTransitionWatch::new(
+            Arc::clone(&sdk),
+            Arc::clone(&wallets),
+            Woken {
+                address_sync: Arc::clone(&platform_address_sync),
+                dashpay_sync: Arc::clone(&dashpay_sync),
+                token_sync: Arc::clone(&identity_sync) as Arc<dyn TokenReadsOnDemand>,
+                dpns_sync: Arc::clone(&dpns_sync),
+                #[cfg(feature = "shielded")]
+                shielded_sync: Arc::clone(&shielded_sync),
+            },
+            Arc::clone(&registry),
+        );
         Self {
             sdk,
             wallet_manager,

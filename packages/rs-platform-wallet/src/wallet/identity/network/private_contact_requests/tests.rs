@@ -7287,6 +7287,7 @@ impl ExpiryFixture {
     ) {
         self.coordinator
             .discharge_expired_private_payments(
+                &self.coordinator.epoch_watch(),
                 journal,
                 PrunedAnchorEvidence {
                     recorded,
@@ -7955,6 +7956,7 @@ async fn should_discharge_a_reopened_heightless_journal_record_only_once_the_poo
         };
         reopened
             .discharge_expired_private_payments(
+                &reopened.epoch_watch(),
                 &journal,
                 PrunedAnchorEvidence {
                     recorded: &recorded,

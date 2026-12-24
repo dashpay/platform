@@ -199,17 +199,17 @@ async fn should_keep_a_pass_sighting_until_its_notes_get_rows() {
 
     // A pass whose derivation did not run keeps its sighting for the next.
     assert_eq!(
-        coordinator.record_sightings(&pass(5, 1), &scanned, &coordinator.watch_store_epoch())[&sub],
+        coordinator.record_sightings(&pass(5, 1), &scanned, &coordinator.epoch_watch())[&sub],
         vec![seen(5, 1)]
     );
     assert_eq!(
-        coordinator.record_sightings(&pass(7, 2), &scanned, &coordinator.watch_store_epoch())[&sub],
+        coordinator.record_sightings(&pass(7, 2), &scanned, &coordinator.epoch_watch())[&sub],
         vec![seen(5, 1), seen(7, 2)]
     );
     // A pass that starts where the last sighting did is the first to see
     // what lies past it.
     assert_eq!(
-        coordinator.record_sightings(&pass(7, 3), &scanned, &coordinator.watch_store_epoch())[&sub],
+        coordinator.record_sightings(&pass(7, 3), &scanned, &coordinator.epoch_watch())[&sub],
         vec![seen(5, 1), seen(7, 3)]
     );
     // A pass that found nothing of the subwallet adds no sighting.
@@ -219,7 +219,7 @@ async fn should_keep_a_pass_sighting_until_its_notes_get_rows() {
         ..Default::default()
     };
     assert_eq!(
-        coordinator.record_sightings(&idle, &scanned, &coordinator.watch_store_epoch())[&sub],
+        coordinator.record_sightings(&idle, &scanned, &coordinator.epoch_watch())[&sub],
         vec![seen(5, 1), seen(7, 3)]
     );
     // A pass the subwallet is not part of keeps its sightings.
@@ -227,50 +227,36 @@ async fn should_keep_a_pass_sighting_until_its_notes_get_rows() {
         coordinator.record_sightings(
             &MultiSyncNotesResult::default(),
             &scanned,
-            &coordinator.watch_store_epoch()
+            &coordinator.epoch_watch()
         )[&sub],
         vec![seen(5, 1), seen(7, 3)]
     );
     // A first scan (no completed scan before, e.g. after Clear) stays
     // undated.
     assert!(!coordinator
-        .record_sightings(
-            &pass(0, 4),
-            &BTreeSet::new(),
-            &coordinator.watch_store_epoch()
-        )
+        .record_sightings(&pass(0, 4), &BTreeSet::new(), &coordinator.epoch_watch())
         .contains_key(&sub));
     // A completed scan of an empty pool leaves the watermark at 0: what
     // the next pass finds is seen then.
     assert_eq!(
-        coordinator.record_sightings(&pass(0, 5), &scanned, &coordinator.watch_store_epoch())[&sub],
+        coordinator.record_sightings(&pass(0, 5), &scanned, &coordinator.epoch_watch())[&sub],
         vec![seen(0, 5)]
     );
-    coordinator.record_sightings(
-        &pass(0, 6),
-        &BTreeSet::new(),
-        &coordinator.watch_store_epoch(),
-    );
+    coordinator.record_sightings(&pass(0, 6), &BTreeSet::new(), &coordinator.epoch_watch());
     // Nor does an idle pass give a subwallet without sightings an entry.
     assert!(!coordinator
-        .record_sightings(&idle, &scanned, &coordinator.watch_store_epoch())
+        .record_sightings(&idle, &scanned, &coordinator.epoch_watch())
         .contains_key(&sub));
 
     // While derivation keeps leaving entries unsaved the list stays
     // bounded: past the cap, the newest notes share the last sighting.
     for from in 1..=MAX_UNDATED_SIGHTINGS as u64 {
-        coordinator.record_sightings(
-            &pass(from, from),
-            &scanned,
-            &coordinator.watch_store_epoch(),
-        );
+        coordinator.record_sightings(&pass(from, from), &scanned, &coordinator.epoch_watch());
     }
-    let capped = coordinator.record_sightings(
-        &pass(1_000, 1_000),
-        &scanned,
-        &coordinator.watch_store_epoch(),
-    )[&sub]
-        .clone();
+    let capped =
+        coordinator.record_sightings(&pass(1_000, 1_000), &scanned, &coordinator.epoch_watch())
+            [&sub]
+            .clone();
     assert_eq!(capped.len(), MAX_UNDATED_SIGHTINGS);
     assert_eq!(
         capped.last(),
@@ -293,16 +279,12 @@ async fn should_forget_the_sightings_of_a_purged_store() {
         committed_at_ms: 1,
         ..Default::default()
     };
-    coordinator.record_sightings(
-        &pass,
-        &[sub, other].into(),
-        &coordinator.watch_store_epoch(),
-    );
+    coordinator.record_sightings(&pass, &[sub, other].into(), &coordinator.epoch_watch());
     let held = || {
         coordinator.record_sightings(
             &MultiSyncNotesResult::default(),
             &BTreeSet::new(),
-            &coordinator.watch_store_epoch(),
+            &coordinator.epoch_watch(),
         )
     };
 
@@ -328,7 +310,7 @@ async fn should_keep_the_sightings_of_a_wallet_whose_unregister_purge_fails() {
         committed_at_ms: 1,
         ..Default::default()
     };
-    coordinator.record_sightings(&pass, &[sub].into(), &coordinator.watch_store_epoch());
+    coordinator.record_sightings(&pass, &[sub].into(), &coordinator.epoch_watch());
 
     // The purge fails, so the store state the sightings date stays, and
     // they stay with it.
@@ -342,7 +324,7 @@ async fn should_keep_the_sightings_of_a_wallet_whose_unregister_purge_fails() {
         .record_sightings(
             &MultiSyncNotesResult::default(),
             &BTreeSet::new(),
-            &coordinator.watch_store_epoch()
+            &coordinator.epoch_watch()
         )
         .contains_key(&sub));
 }
@@ -379,13 +361,13 @@ async fn should_record_the_sightings_of_a_pass_in_flight_when_the_unregister_pur
     coordinator.record_sightings(
         &sighting_pass(&[sub], 5),
         &[sub].into(),
-        &coordinator.watch_store_epoch(),
+        &coordinator.epoch_watch(),
     );
 
     // A pass took its epoch, then an unregister whose purge fails: the
     // store state stays, so the pass records its sighting and keeps the
     // earlier one.
-    let epoch = coordinator.watch_store_epoch();
+    let epoch = coordinator.epoch_watch();
     let db = break_the_purge(&path);
     coordinator.unregister_wallet(WALLET).await;
     repair_the_purge(&db);
@@ -426,7 +408,7 @@ async fn should_forget_the_sightings_of_an_account_dropped_during_the_pass_only_
 
     // Dropped with a failed purge: its state stays, and so do its sightings.
     register(vec![(0, keys.clone()), (1, second_keys.clone())]).await;
-    let epoch = coordinator.watch_store_epoch();
+    let epoch = coordinator.epoch_watch();
     let db = break_the_purge(&path);
     register(vec![(0, keys.clone())]).await;
     repair_the_purge(&db);
@@ -434,7 +416,7 @@ async fn should_forget_the_sightings_of_an_account_dropped_during_the_pass_only_
 
     // Dropped with a working purge: gone, and not put back by the pass.
     register(vec![(0, keys.clone()), (1, second_keys)]).await;
-    let epoch = coordinator.watch_store_epoch();
+    let epoch = coordinator.epoch_watch();
     register(vec![(0, keys.clone())]).await;
     assert!(!held(&epoch).contains_key(&second));
 }
@@ -456,7 +438,7 @@ async fn should_not_put_back_the_sightings_of_a_dropped_account_its_wallet_s_unr
         )
         .await
         .expect("register");
-    let epoch = coordinator.watch_store_epoch();
+    let epoch = coordinator.epoch_watch();
     // Account 1 dropped with a failed purge: its state stays, unregistered.
     let db = break_the_purge(&path);
     coordinator
@@ -488,7 +470,7 @@ async fn should_forget_the_sightings_of_a_re_keyed_account() {
         committed_at_ms: 1,
         ..Default::default()
     };
-    coordinator.record_sightings(&pass, &[sub].into(), &coordinator.watch_store_epoch());
+    coordinator.record_sightings(&pass, &[sub].into(), &coordinator.epoch_watch());
 
     // Account 0 re-bound under another key: its store state is the old
     // key's and is purged, and so are its sightings.
@@ -505,7 +487,7 @@ async fn should_forget_the_sightings_of_a_re_keyed_account() {
         .record_sightings(
             &MultiSyncNotesResult::default(),
             &BTreeSet::new(),
-            &coordinator.watch_store_epoch()
+            &coordinator.epoch_watch()
         )
         .contains_key(&sub));
 }
@@ -530,7 +512,7 @@ async fn should_not_record_the_sightings_of_a_subwallet_purged_during_the_pass()
     };
     // The pass took the store generations before an unregister purged
     // the wallet: it records nothing for it afterwards.
-    let epoch = coordinator.watch_store_epoch();
+    let epoch = coordinator.epoch_watch();
     coordinator.unregister_wallet(WALLET).await;
     assert!(!coordinator
         .record_sightings(&pass, &[sub].into(), &epoch)

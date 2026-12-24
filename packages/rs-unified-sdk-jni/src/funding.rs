@@ -2197,6 +2197,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 /// tip starts from a contact: a name that now resolves to another identity is
 /// refused with the recipient-mismatch code (86). JVM null when the user
 /// typed the name; a non-null array of the wrong length throws code 1.
+///
+/// A name that does not exist is refused with code 95, and one with no valid
+/// published shielded address with code 96.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_reviewShieldedTip(
     mut env: JNIEnv,
@@ -2281,8 +2284,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_reviewS
 ///
 /// Errors are thrown as the other note-spending exports throw them: the
 /// spend-unconfirmed code (18) means the tip may have left the wallet and
-/// must never be sent again, and the tip-pending code (85) and the
-/// recipient-mismatch code (86) mean it was refused and nothing was sent.
+/// must never be sent again. The tip-pending code (85), the
+/// recipient-mismatch code (86), and the codes for a name that does not exist
+/// (95), no valid published shielded address (96) and a recipient that differs
+/// from the reviewed one (97) mean it was refused and nothing was sent.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_sendShieldedTip(

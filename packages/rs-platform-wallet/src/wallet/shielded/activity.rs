@@ -22,6 +22,11 @@ pub enum ShieldedDirection {
 }
 
 /// Confirmation status of a recorded activity entry.
+///
+/// Statuses are only ever appended, as kinds are ([`ShieldedActivityKind`]). A build that
+/// predates a status loads a row of it from the FFI's numeric tag as [`Self::Unknown`], never as
+/// `Pending`, so nothing fails it; the next time that build re-emits the row (a status or kind
+/// change) the host stores the tag of the status the build gave it over the original one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ShieldedActivityStatus {
@@ -32,8 +37,10 @@ pub enum ShieldedActivityStatus {
     Confirmed,
     /// The operation definitively failed (broadcast rejected on merits).
     Failed,
-    /// The user stopped automatic recovery without proof of success or failure.
-    /// A later scan may still confirm the original payment.
+    /// The user stopped automatic recovery without proof of success or failure, or the row holds a
+    /// status this build does not know. A later scan that sees the payment's outputs still confirms
+    /// it, unless the row has a height: only a row seen on chain has one, and its status then came
+    /// from a build that knew more.
     Unknown,
 }
 

@@ -49,7 +49,7 @@ use dpp::state_transition::identity_update_transition::accessors::IdentityUpdate
 use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::split_form::RawStateTransition;
-use dpp::state_transition::StateTransition;
+use dpp::state_transition::{StateTransition, StateTransitionSigningOptions};
 use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
 use dpp::voting::vote_polls::VotePoll;
@@ -334,7 +334,16 @@ impl IdentityWallet {
             contracts.insert(id, fetch_contract(sdk, id).await?);
         }
         let stopped = sdk.stopped_key_types();
-        let key = choose_key(&transition, &identity, &held, &contracts, &stopped, signer)?.clone();
+        let key = choose_key(
+            &transition,
+            &identity,
+            &held,
+            &contracts,
+            &stopped,
+            signer,
+            platform_version,
+        )?
+        .clone();
         Ok(CheckedTransition {
             transition,
             owner_id,
@@ -577,8 +586,8 @@ fn document_type_level(
 }
 
 /// The key that signs `transition`: enabled, held by `signer`, without contract bounds, budget
-/// or expiry, of the purpose and level Platform requires. The least privileged level first,
-/// then the lowest id, and a key of a type an emergency switch stops only when no other key is
+/// or expiry, of the purpose and level Platform requires, for a token cost a document of the
+/// batch pays too. The least privileged level first, then the lowest id, and a key of a type an emergency switch stops only when no other key is
 /// left: Platform refuses its signatures. A key `held` already shows disabled is skipped, as the node that
 /// answered with `identity` may be behind.
 fn choose_key<'a, S>(
@@ -588,6 +597,7 @@ fn choose_key<'a, S>(
     contracts: &BTreeMap<Identifier, Arc<DataContract>>,
     stopped: &StoppedKeyTypes,
     signer: &S,
+    platform_version: &PlatformVersion,
 ) -> Result<&'a IdentityPublicKey, AppTransitionError>
 where
     S: Signer<IdentityPublicKey>,
@@ -611,6 +621,22 @@ where
                 .as_ref()
                 .is_none_or(|levels| levels.contains(&level))
     };
+    let pays_token_costs = |key: &IdentityPublicKey| match transition {
+        StateTransition::Batch(batch) => batch
+            .verify_token_payment_signing_key(
+                key,
+                |contract_id, name| {
+                    contracts
+                        .get(&contract_id)?
+                        .document_type_for_name(name)
+                        .ok()
+                },
+                StateTransitionSigningOptions::default(),
+                platform_version,
+            )
+            .is_ok(),
+        _ => true,
+    };
     let withdrawal_script = match transition {
         StateTransition::IdentityCreditWithdrawal(withdrawal) => withdrawal.output_script(),
         _ => None,
@@ -632,6 +658,7 @@ where
                 && PLATFORM_SIGNING_KEY_TYPES.contains(&key.key_type())
                 && purposes.contains(&key.purpose())
                 && level_allowed(key)
+                && pays_token_costs(key)
                 && validate_withdrawal_output_script(key, withdrawal_script.as_ref()).is_ok()
                 && signer.can_sign_with(key)
         })

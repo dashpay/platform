@@ -145,7 +145,10 @@ where
     #[cfg(debug_assertions)]
     phases.end_phase_if(executed_again, "execute_block_again");
 
-    let transaction_guard = app.transaction().read().unwrap();
+    let transaction_guard = app
+        .transaction()
+        .read()
+        .expect("poisoned only after a panic, which stops the node");
     let transaction =
         transaction_guard
             .as_ref()
@@ -157,7 +160,7 @@ where
     let block_execution_context = app
         .block_execution_context()
         .write()
-        .unwrap()
+        .expect("poisoned only after a panic, which stops the node")
         .take()
         .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
             "block execution context must be set in block begin handler for finalize block",
@@ -206,15 +209,13 @@ where
 
     //FIXME: tell tenderdash about the problem instead
     // This can not go to production!
-    if !block_finalization_outcome.validation_result.is_valid() {
-        return Err(Error::Abci(
-            block_finalization_outcome
-                .validation_result
-                .errors
-                .into_iter()
-                .next()
-                .unwrap(),
-        ));
+    if let Some(error) = block_finalization_outcome
+        .validation_result
+        .errors
+        .into_iter()
+        .next()
+    {
+        return Err(Error::Abci(error));
     }
 
     let result = app.commit_transaction(platform_version);

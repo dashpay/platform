@@ -135,6 +135,7 @@ fn test_document_base_v0() -> DocumentBaseTransitionActionV0 {
         contract_gas_fees_paid_by: GasFeesPaidBy::default(),
         declared_action_fee: None,
         shielded_token_payment: None,
+        external_token_payment: None,
     }
 }
 
@@ -2965,6 +2966,7 @@ fn stamp_test_create_action(protocol_version: u32) -> DocumentCreateTransitionAc
         contract_gas_fees_paid_by: GasFeesPaidBy::default(),
         declared_action_fee: None,
         shielded_token_payment: None,
+        external_token_payment: None,
     });
     DocumentCreateTransitionAction::V0(DocumentCreateTransitionActionV0 {
         base,
@@ -2993,6 +2995,7 @@ fn stamp_test_replace_action(protocol_version: u32) -> DocumentReplaceTransition
         contract_gas_fees_paid_by: GasFeesPaidBy::default(),
         declared_action_fee: None,
         shielded_token_payment: None,
+        external_token_payment: None,
     });
     DocumentReplaceTransitionAction::V0(DocumentReplaceTransitionActionV0 {
         base,

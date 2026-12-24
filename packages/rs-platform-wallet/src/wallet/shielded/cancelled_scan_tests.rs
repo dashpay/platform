@@ -32,11 +32,15 @@ pub(super) const WALLET: [u8; 32] = [7; 32];
 const FIRST_VALUE: u64 = 100;
 const SECOND_VALUE: u64 = 200;
 
+/// The part of a refused changeset a host wrote before it refused it.
+pub(super) type PartlyWritten = fn(ShieldedChangeSet) -> ShieldedChangeSet;
+
 /// A host persister that keeps every shielded changeset it was handed,
 /// and can hand them back as the start state a cold bind would restore.
 #[derive(Default)]
 pub(super) struct RecordingPersistence {
     changesets: Mutex<Vec<ShieldedChangeSet>>,
+    refusal: Mutex<Option<PartlyWritten>>,
 }
 
 impl PlatformWalletPersistence for RecordingPersistence {
@@ -45,16 +49,30 @@ impl PlatformWalletPersistence for RecordingPersistence {
         _wallet_id: WalletId,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
+        let refusal = *self.refusal.lock().unwrap();
         if let Some(shielded) = changeset.shielded {
-            self.changesets.lock().unwrap().push(shielded);
+            let written = match refusal {
+                Some(written) => written(shielded),
+                None => shielded,
+            };
+            self.changesets.lock().unwrap().push(written);
         }
-        Ok(())
+        match refusal {
+            Some(_) => Err(PersistenceError::backend("the store was refused")),
+            None => Ok(()),
+        }
     }
 
     noop_persistence!(flush, load);
 }
 
 impl RecordingPersistence {
+    /// Refuse every store from now on, keeping what `written` leaves of it, or take them again
+    /// when given `None`.
+    pub(super) fn refuse(&self, written: Option<PartlyWritten>) {
+        *self.refusal.lock().unwrap() = written;
+    }
+
     fn recorded(&self) -> Vec<ShieldedChangeSet> {
         self.changesets.lock().unwrap().clone()
     }
@@ -133,16 +151,25 @@ fn note_parts_to(
     value: u64,
 ) -> (ShieldedEncryptedNote, Note) {
     let mut rng = OsRng;
-    let (nf, rho) = loop {
+    let nullifier = loop {
         let mut b = [0u8; 32];
         rng.fill_bytes(&mut b);
-        if let (Some(nf), Some(rho)) = (
-            Nullifier::from_bytes(&b).into_option(),
-            Rho::from_bytes(&b).into_option(),
-        ) {
-            break (nf, rho);
+        if Nullifier::from_bytes(&b).into_option().is_some() {
+            break b;
         }
     };
+    note_parts_spending(nullifier, recipient, value)
+}
+
+/// The action that spends the note with `nullifier` and pays `value` to `recipient`.
+pub(super) fn note_parts_spending(
+    nullifier: [u8; 32],
+    recipient: grovedb_commitment_tree::PaymentAddress,
+    value: u64,
+) -> (ShieldedEncryptedNote, Note) {
+    let mut rng = OsRng;
+    let nf = Nullifier::from_bytes(&nullifier).into_option().unwrap();
+    let rho = Rho::from_bytes(&nullifier).into_option().unwrap();
     let rseed = loop {
         let mut b = [0u8; 32];
         rng.fill_bytes(&mut b);

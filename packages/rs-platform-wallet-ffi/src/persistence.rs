@@ -6263,6 +6263,12 @@ fn activity_status_tag(s: &ShieldedActivityStatus) -> u8 {
 }
 
 /// Decode the persisted status byte without treating an abandoned payment as failed.
+///
+/// A byte this build does not know (a status a later build wrote) loads as `Unknown`, never as
+/// `Pending`: the sync pass fails a Pending note spend nothing resolves, and must not overwrite a
+/// status it cannot read. A scan that sees the outputs of a live row with no height still confirms
+/// it, as it does every row this build itself marks `Unknown`. A row with a height was seen on
+/// chain already, and keeps its status.
 #[cfg(feature = "shielded")]
 fn activity_status_from_tag(tag: u8) -> ShieldedActivityStatus {
     match tag {
@@ -6273,9 +6279,10 @@ fn activity_status_from_tag(tag: u8) -> ShieldedActivityStatus {
         other => {
             tracing::warn!(
                 status = other,
-                "unknown shielded-activity status byte on load; folding to Pending so a scan can re-confirm it"
+                "unknown shielded-activity status byte on load; folding to Unknown so nothing \
+                 fails it"
             );
-            ShieldedActivityStatus::Pending
+            ShieldedActivityStatus::Unknown
         }
     }
 }
@@ -6295,6 +6302,16 @@ mod activity_status_tests {
         ] {
             assert_eq!(activity_status_tag(&status), tag);
             assert_eq!(activity_status_from_tag(tag), status);
+        }
+    }
+
+    #[test]
+    fn should_load_a_status_byte_this_build_does_not_know_as_unknown_not_pending() {
+        for tag in [4, 9, u8::MAX] {
+            assert_eq!(
+                activity_status_from_tag(tag),
+                ShieldedActivityStatus::Unknown
+            );
         }
     }
 }
@@ -8688,14 +8705,12 @@ unsafe fn apply_payment_rows(rows: &[PaymentRestoreEntryFFI], managed: &mut Mana
 /// Rebuild the per-identity cached **contact** profiles
 /// (`contact_profiles`) from the persisted SwiftData rows at load.
 ///
-/// Without this the contact-profile cache starts empty on every
-/// relaunch, so the requests/contacts UI shows raw identity ids until
-/// the next profile sweep re-fetches every contact — a visible
-/// cold-start flicker plus write amplification. Direct map inserts, NO
-/// persister round — the rows ARE the persisted state. Only **present**
-/// profiles are persisted, so every restored entry rebuilds as
-/// `ContactProfileEntry { profile: Some(..), checked_at_ms }`; the
-/// confirmed-absent negative cache rebuilds on the next sweep.
+/// So the requests/contacts UI shows names and avatars before the first
+/// profile sweep instead of raw identity ids. NO persister round — the rows
+/// ARE the persisted state. Only **present** profiles are restored, so every
+/// restored entry rebuilds as
+/// `ContactProfileEntry { profile: Some(..), checked_at_ms }`. When a
+/// contact is refetched is decided by `sync_contact_profiles`.
 ///
 /// # Safety
 ///
@@ -8763,7 +8778,7 @@ unsafe fn apply_contact_profile_rows(
     managed: &mut ManagedIdentity,
 ) {
     for row in rows {
-        managed.dashpay_contact_profiles_mut().insert(
+        managed.restore_dashpay_contact_profile(
             Identifier::from(row.contact_id),
             ContactProfileEntry {
                 profile: Some(profile_from_restore_row(row)),
@@ -17256,10 +17271,7 @@ mod tests {
     /// The fold must rebuild `contact_profiles` (keyed by the contact's
     /// identity id) from the persisted rows, decoding the c-strings and
     /// the `_present`-gated avatar hash / fingerprint, and re-validating
-    /// the public avatar URL. Without this restore step there is no
-    /// contact-profile restore at all, so the cache starts empty on
-    /// relaunch and the requests/contacts UI shows raw ids until the next
-    /// sweep re-fetches every contact.
+    /// the public avatar URL, so the UI has names before the first sweep.
     #[test]
     fn restore_contact_profiles_fold_rebuilds_cache() {
         use crate::wallet_restore_types::ContactProfileRestoreEntryFFI;
