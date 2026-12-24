@@ -30,6 +30,23 @@ KEYRING = 'etc/apt/keyrings/dashmate-archive-keyring.gpg'
 PREFERENCES = 'etc/apt/preferences.d/dashmate.pref'
 SYSTEMD = 'usr/lib/systemd/system'
 UNITS = ['dashmate-auto-update@.timer', 'dashmate-auto-update@.service']
+APT_HOOK = 'usr/lib/dashmate/apt-hook'
+APT_HOOK_CONFIG = 'etc/apt/apt.conf.d/90dashmate-verify'
+LINTIAN_OVERRIDES = 'usr/share/lintian/overrides/dashmate'
+
+# The registration apt reads: one absolute command, so apt keys the protocol version by the
+# hook's own path rather than by a command other packages' hooks could share.
+APT_HOOK_CONFIG_CONTENT = '''DPkg::Pre-Install-Pkgs { "/usr/lib/dashmate/apt-hook"; };
+DPkg::Tools::Options::/usr/lib/dashmate/apt-hook::Version "3";
+'''
+
+# The pack script reads only how many signers the package enrolls and the threshold.
+POPULATED_POLICY = '''export const RELEASE_SIGNERS = Object.freeze([{ id: 'one' }, { id: 'two' }]);
+export const RELEASE_POLICY = Object.freeze({ threshold: 2 });
+'''
+UNPOPULATED_POLICY = '''export const RELEASE_SIGNERS = Object.freeze([]);
+export const RELEASE_POLICY = Object.freeze({ threshold: 2 });
+'''
 
 # The keyring infra handed over for the repository: its digest, its primary key and its two
 # signing subkeys, the online one and the standby. A renewed or replaced keyring has to come
@@ -122,18 +139,26 @@ def control_member(deb, name):
         return archive.extractfile(member).read().decode(), member.mode
 
 
-def added_entries(keyring):
-    """The entries the repack adds to oclif's payload: the three files and the directories
-    holding them that oclif's payload has no entry for, all root owned."""
+def added_entries(keyring, registered=True):
+    """The entries the repack adds to oclif's payload: the repository files, the units, the apt
+    hook and, when registered, its registration, and the directories holding them that oclif's
+    payload has no entry for, all root owned."""
     root = (0, 0, 'root', 'root')
+    deb = ROOT / 'packages/dashmate/deb'
     directories = ['./etc', './etc/apt', './etc/apt/keyrings', './etc/apt/preferences.d',
                    './etc/apt/sources.list.d', './usr/lib/dashmate/release-keys', './usr/lib/systemd', f'./{SYSTEMD}']
-    units = [(f'./{SYSTEMD}/{name}', tarfile.REGTYPE, 0o644, *root,
-              (ROOT / 'packages/dashmate/deb' / name).stat().st_size, '') for name in UNITS]
+    units = [(f'./{SYSTEMD}/{name}', tarfile.REGTYPE, 0o644, *root, (deb / name).stat().st_size, '') for name in UNITS]
+    hook = [(f'./{APT_HOOK}', tarfile.REGTYPE, 0o755, *root, (deb / 'apt-hook').stat().st_size, '')]
+    if registered:
+        directories += ['./etc/apt/apt.conf.d', './usr/share', './usr/share/lintian', './usr/share/lintian/overrides']
+        hook += [(f'./{APT_HOOK_CONFIG}', tarfile.REGTYPE, 0o644, *root, len(APT_HOOK_CONFIG_CONTENT.encode()), ''),
+                 (f'./{LINTIAN_OVERRIDES}', tarfile.REGTYPE, 0o644, *root,
+                  (deb / 'lintian-overrides').stat().st_size, '')]
     return ([(d, tarfile.DIRTYPE, 0o755, *root, 0, '') for d in directories]
             + [(f'./{SOURCES}', tarfile.REGTYPE, 0o644, *root, len(STANZA.encode()), ''),
                (f'./{KEYRING}', tarfile.REGTYPE, 0o644, *root, len(keyring), ''),
-               (f'./{PREFERENCES}', tarfile.REGTYPE, 0o644, *root, len(PREFERENCES_CONTENT.encode()), '')] + units)
+               (f'./{PREFERENCES}', tarfile.REGTYPE, 0o644, *root, len(PREFERENCES_CONTENT.encode()), '')]
+            + units + hook)
 
 
 def four_byte_length_header(keyring):
@@ -197,9 +222,15 @@ class RewriteDebVersionsTests(unittest.TestCase):
         shutil.copytree(ROOT / 'packages/dashmate/scripts', dashmate / 'scripts')
         shutil.copy(ROOT / 'packages/dashmate/deb/dashmate.sources', dashmate / 'deb/dashmate.sources')
         shutil.copy(ROOT / 'packages/dashmate/deb/dashmate.pref', dashmate / 'deb/dashmate.pref')
-        for file in [*UNITS, 'postinst', 'prerm', 'postrm']:
+        for file in [*UNITS, 'postinst', 'prerm', 'postrm', 'apt-hook', '90dashmate-verify', 'lintian-overrides']:
             shutil.copy(ROOT / 'packages/dashmate/deb' / file, dashmate / 'deb' / file)
         self.use_keyring(self.keyring)
+        self.use_policy(POPULATED_POLICY)
+
+    def use_policy(self, contents):
+        policy = self.root / 'packages/dashmate/src/update/release/policy.js'
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        policy.write_text(contents)
 
     def use_keyring(self, contents):
         path = self.root / 'packages/dashmate/deb/dashmate-archive-keyring.gpg'
@@ -237,12 +268,13 @@ class RewriteDebVersionsTests(unittest.TestCase):
         self.assertEqual(built.returncode, 0, built.stderr)
         return deb
 
-    def rewrite(self, semver, revision='1'):
+    def rewrite(self, semver, revision='1', allow_unpopulated=False):
         (self.package / 'package.json').write_text(f'{{"version": "{semver}"}}\n')
         return subprocess.run(
             ['bash', '-c', f'set -e\n{rewrite_function()}\nrewrite_deb_versions dist/deb'],
             cwd=self.package, capture_output=True, text=True,
-            env=dict(os.environ, ROOT_PATH=str(self.root), DASHMATE_DEB_REVISION=revision, DASHMATE_DEB_EPOCH=''))
+            env=dict(os.environ, ROOT_PATH=str(self.root), DASHMATE_DEB_REVISION=revision, DASHMATE_DEB_EPOCH='',
+                     ALLOW_UNPOPULATED_SIGNERS='true' if allow_unpopulated else 'false'))
 
     def test_should_give_each_deb_the_debian_version_of_its_tag_and_keep_oclifs_payload(self):
         originals = {arch: self.build_oclif_deb('4.1.0.61be67f7bf-1', arch) for arch in ['amd64', 'arm64']}
@@ -537,7 +569,8 @@ class RewriteDebVersionsTests(unittest.TestCase):
                                                ('../../usr/lib/dashmate/keyrings', 'etc/apt/keyrings'),
                                                'has etc/apt/keyrings as a symlink'),
         }
-        for path in ['DEBIAN/postinst', 'DEBIAN/prerm', 'DEBIAN/postrm', *(f'{SYSTEMD}/{unit}' for unit in UNITS)]:
+        for path in ['DEBIAN/postinst', 'DEBIAN/prerm', 'DEBIAN/postrm', *(f'{SYSTEMD}/{unit}' for unit in UNITS),
+                     APT_HOOK, APT_HOOK_CONFIG, LINTIAN_OVERRIDES]:
             cases[path] = ({path: 'oclif-generated file\n'}, None, f'already has {path}')
         for case, (extra, link, reason) in cases.items():
             with self.subTest(case):
@@ -552,6 +585,91 @@ class RewriteDebVersionsTests(unittest.TestCase):
                 self.assertIn(reason, result.stdout)
                 self.assertEqual(sorted(p.name for p in self.dist.iterdir()), [deb.name])
                 self.assertEqual(deb.read_bytes(), contents)
+
+    def test_should_register_the_apt_hook_outside_conffiles_in_a_package_with_enrolled_signers(self):
+        self.build_oclif_deb('5.2.0.0f38a693a4-1', 'amd64')
+
+        result = self.rewrite('5.2.0')
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        deb = self.dist / 'dashmate_5.2.0-1_amd64.deb'
+        self.assertEqual(payload_file(deb, APT_HOOK_CONFIG).decode(), APT_HOOK_CONFIG_CONTENT)
+        self.assertEqual(payload_file(deb, APT_HOOK), (ROOT / 'packages/dashmate/deb/apt-hook').read_bytes())
+        self.assertIn('file-in-etc-not-marked-as-conffile [etc/apt/apt.conf.d/90dashmate-verify]',
+                      payload_file(deb, LINTIAN_OVERRIDES).decode())
+        # a conffile would outlive the hook program on `apt remove` and break every apt run
+        conffiles, _ = control_member(deb, 'conffiles')
+        self.assertNotIn(f'/{APT_HOOK_CONFIG}', conffiles.splitlines())
+        self.assertEqual(conffiles, ''.join(f'{path}\n' for path in CONFFILES))
+
+    def test_should_ship_the_hook_program_without_its_registration_when_signers_are_unpopulated(self):
+        # an unregistered hook cannot refuse anything, so a test build cannot block apt on a host
+        self.use_policy(UNPOPULATED_POLICY)
+        original = self.build_oclif_deb('5.2.0.0f38a693a4-1', 'amd64')
+        files = payload(original)
+
+        result = self.rewrite('5.2.0-dev.1', allow_unpopulated=True)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('without the apt hook registration', result.stdout)
+        deb = self.dist / 'dashmate_5.2.0.dev.1-1_amd64.deb'
+        self.assertEqual(payload(deb), sorted(files + added_entries(self.keyring, registered=False)))
+        self.assertNotIn(f'./{APT_HOOK_CONFIG}', [entry[0] for entry in payload(deb)])
+
+    def test_should_not_register_the_hook_in_a_build_that_allows_unpopulated_signers(self):
+        # the flag marks a test build even when the policy it packs has signers
+        self.build_oclif_deb('5.2.0.0f38a693a4-1', 'amd64')
+
+        result = self.rewrite('5.2.0', allow_unpopulated=True)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        entries = [entry[0] for entry in payload(self.dist / 'dashmate_5.2.0-1_amd64.deb')]
+        self.assertIn(f'./{APT_HOOK}', entries)
+        self.assertNotIn(f'./{APT_HOOK_CONFIG}', entries)
+
+    def test_should_refuse_a_package_without_enrolled_signers_unless_allowed(self):
+        self.use_policy(UNPOPULATED_POLICY)
+        deb = self.build_oclif_deb('5.2.0.0f38a693a4-1', 'amd64')
+        contents = deb.read_bytes()
+
+        result = self.rewrite('5.2.0')
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('fewer release signers than its threshold', result.stdout)
+        self.assertEqual(sorted(p.name for p in self.dist.iterdir()), [deb.name])
+        self.assertEqual(deb.read_bytes(), contents)
+
+    @unittest.skipUnless(shutil.which('dpkg'), 'needs dpkg')
+    def test_should_replace_the_hook_registration_on_upgrade_and_remove_it_with_the_package(self):
+        first = self.repack_into('5.2.0', 'first.deb')
+        second = self.repack_into('5.2.1', 'second.deb')
+        host = self.scratch_host()
+        config = host / APT_HOOK_CONFIG
+
+        self.assertEqual(self.dpkg(host, '-i', str(first)).returncode, 0)
+        self.assertEqual(config.read_text(), APT_HOOK_CONFIG_CONTENT)
+        # an edited copy is replaced without a question: dpkg has no terminal to ask on
+        config.write_text('// disabled\n')
+        result = self.dpkg(host, '-i', str(second))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(config.read_text(), APT_HOOK_CONFIG_CONTENT)
+        self.assertEqual(self.package_state(host), 'ii 5.2.1-1')
+
+        # removing the package removes the registration with the program it names
+        result = self.dpkg(host, '-r', 'dashmate')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(config.exists())
+        self.assertFalse((host / APT_HOOK).exists())
+        self.assertEqual(self.package_state(host), 'rc 5.2.1-1')
+        result = self.dpkg(host, '-P', 'dashmate')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(config.exists())
+
+        # an earlier deletion by the operator is restored by the next install
+        self.assertEqual(self.dpkg(host, '-i', str(first)).returncode, 0)
+        config.unlink()
+        self.assertEqual(self.dpkg(host, '-i', str(second)).returncode, 0)
+        self.assertEqual(config.read_text(), APT_HOOK_CONFIG_CONTENT)
 
     def test_should_refuse_to_run_without_debs(self):
         self.assertNotEqual(self.rewrite('4.1.0').returncode, 0)
