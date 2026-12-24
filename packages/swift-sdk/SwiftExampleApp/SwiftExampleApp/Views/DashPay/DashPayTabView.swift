@@ -1019,6 +1019,9 @@ private struct AddViaQRSheet: View {
                     errorMessage = "No wallet loaded for this identity."
                     return
                 }
+                // Rust says whether the network still takes this request, before
+                // anything is signed.
+                try await ContactRequestGate.require(wallet)
                 let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
                 _ = try await wallet.sendContactRequestFromQR(
                     senderIdentityId: identity.identityId,
@@ -1028,7 +1031,8 @@ private struct AddViaQRSheet: View {
                 kickDashPaySync(walletManager)
                 dismiss()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = (error as? ContactRequestGate.Refusal)?.localizedDescription
+                    ?? PlatformRefusalText.describe(error)
             }
         }
     }

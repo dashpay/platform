@@ -364,6 +364,9 @@ struct ClaimInvitationSheet: View {
                 return
             }
             do {
+                // Rust says whether the network still takes this request, before
+                // the inviter is looked up or anything is signed.
+                try await ContactRequestGate.require(wallet)
                 // The legacy link carries only the inviter's username, not their
                 // identity id — resolve it via DPNS before sending the request
                 // (mirrors Android's identityRepository.getUser(invite.user)).
@@ -390,6 +393,8 @@ struct ClaimInvitationSheet: View {
                     kickDashPaySync(walletManager)
                     errorMessage = "Identity claimed. "
                         + ContactRequestSubmissionOutcome.publicRequestUnconfirmedMessage
+                case .failed(let message):
+                    errorMessage = "Identity claimed, but the contact request was not sent: \(message)"
                 default:
                     errorMessage = "Identity claimed, but the contact request failed: \(error.localizedDescription)"
                 }

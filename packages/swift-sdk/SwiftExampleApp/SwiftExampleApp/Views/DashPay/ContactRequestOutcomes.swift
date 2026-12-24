@@ -125,6 +125,10 @@ enum ContactRequestSubmissionOutcome: Equatable {
     /// not retryable) or unconfirmed (a public request, classed maybe sent),
     /// instead of showing a generic failure or "may have gone through".
     static func of(_ error: Error) -> ContactRequestSubmissionOutcome {
+        if let refusal = error as? ContactRequestGate.Refusal {
+            // The gate stopped the action before anything was signed.
+            return .failed(refusal.localizedDescription)
+        }
         if let walletError = error as? PlatformWalletError {
             switch walletError {
             case .privateContactRequestPending:
@@ -149,11 +153,15 @@ enum ContactRequestSubmissionOutcome: Equatable {
                 return .failed(recoveryUnsupportedMessage)
             case .sdkPinnedBelowProtocolVersion:
                 return .failed(sdkPinnedMessage)
+            case .documentTypeClosedToNewDocuments:
+                // The wallet's own check, made with the DashPay contract it
+                // proved, refused before signing: the same notice as the gate.
+                return .failed(ContactRequestGate.closedNotice)
             default:
                 break
             }
         }
-        return .failed(error.localizedDescription)
+        return .failed(PlatformRefusalText.describe(error))
     }
 }
 
