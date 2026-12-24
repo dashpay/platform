@@ -1,3 +1,5 @@
+use crate::version::drive_abci_versions::drive_abci_method_versions::v13::DRIVE_ABCI_METHOD_VERSIONS_V13;
+use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v12::DRIVE_VERSION_V12;
 use crate::version::protocol_version::PlatformVersion;
 use crate::version::v16::PLATFORM_V16;
@@ -73,8 +75,16 @@ pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;
 ///    `TEST_PLATFORM_V9` selects it. A test holds every table of protocol version 16 and earlier to
 ///    `None`, and every table admitting them to a Drive version with the escrow and the
 ///    settlement.
+/// 3. A block collects what its applied transitions ask its random beacon for, and
+///    `Platform::apply_random_beacon` draws it: `block_end.apply_random_beacon` 0 in
+///    `DRIVE_ABCI_METHOD_VERSIONS_V13`. Nothing hands a block its beacon yet, so nothing calls
+///    the step, and notes 1 and 2 keep every random request inactive.
 pub const PLATFORM_V17: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_17,
     drive: DRIVE_VERSION_V12, // changed: draw_random_document_properties Some(0) draws the sys.random properties of a block's documents and prices what their create prepays, which nothing calls while the function is inactive (note 1)
+    drive_abci: DriveAbciVersion {
+        methods: DRIVE_ABCI_METHOD_VERSIONS_V13, // changed: block_end.apply_random_beacon 0 draws what a block collected for its random beacon, which nothing calls yet (note 3)
+        ..PLATFORM_V16.drive_abci
+    },
     ..PLATFORM_V16
 };
