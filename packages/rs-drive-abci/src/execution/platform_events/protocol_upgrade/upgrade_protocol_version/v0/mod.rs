@@ -5,7 +5,7 @@ use crate::platform_types::epoch_info::EpochInfo;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
-use chrono::{TimeZone, Utc};
+use chrono::{Datelike, TimeZone, Utc};
 use dpp::block::block_info::BlockInfo;
 use dpp::dashcore::Network::Testnet;
 use dpp::version::PlatformVersion;
@@ -145,22 +145,20 @@ impl<C> Platform<C> {
                 platform_version,
             )?;
 
-            let next_epoch_activation_datetime_ms = genesis_time_ms
-                + (epoch_info.current_epoch_index() as u64
-                    * self.config.execution.epoch_time_length_s
-                    * 1000);
-
-            let next_epoch_activation_datetime = Utc
-                .timestamp_millis_opt(next_epoch_activation_datetime_ms as i64)
-                .single()
-                .expect("next_epoch_activation_date must always be in the range");
+            // Only this warning reads the time, so it saturates and is printed as a number
+            // when it is not a date: a log line must not fail a block.
+            let next_epoch_activation_datetime_ms = genesis_time_ms.saturating_add(
+                u64::from(epoch_info.current_epoch_index())
+                    .saturating_mul(self.config.execution.epoch_time_length_s)
+                    .saturating_mul(1000),
+            );
 
             tracing::warn!(
                 next_epoch_protocol_version,
                 latest_supported_protocol_version,
                 "The node doesn't support new protocol version {} that will be activated starting from {}. Please update your software, otherwise the node won't be able to participate in the network. https://docs.dash.org/platform-protocol-upgrade",
                 next_epoch_protocol_version,
-                next_epoch_activation_datetime.to_rfc2822(),
+                format_activation_time(next_epoch_activation_datetime_ms),
             );
         }
 
@@ -168,9 +166,21 @@ impl<C> Platform<C> {
     }
 }
 
+/// The RFC 2822 date of `time_ms`, or the number itself when there is none: RFC 2822 has no year
+/// above 9999.
+fn format_activation_time(time_ms: u64) -> String {
+    i64::try_from(time_ms)
+        .ok()
+        .and_then(|time_ms| Utc.timestamp_millis_opt(time_ms).single())
+        .filter(|datetime| datetime.year() <= 9999)
+        .map(|datetime| datetime.to_rfc2822())
+        .unwrap_or_else(|| format!("{time_ms} ms after the Unix epoch"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::PlatformConfig;
     use crate::platform_types::epoch_info::v0::EpochInfoV0;
     use crate::platform_types::epoch_info::EpochInfo;
     use crate::platform_types::platform_state::PlatformStateV0Methods;
@@ -214,6 +224,68 @@ mod tests {
         );
 
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn should_format_an_activation_time_that_is_not_a_date_as_a_number() {
+        assert_eq!(
+            format_activation_time(1_735_689_600_000),
+            "Wed, 1 Jan 2025 00:00:00 +0000"
+        );
+        // The last millisecond of the year 9999 and the first one after it.
+        assert_eq!(
+            format_activation_time(253_402_300_799_999),
+            "Fri, 31 Dec 9999 23:59:59 +0000"
+        );
+        assert_eq!(
+            format_activation_time(253_402_300_800_000),
+            "253402300800000 ms after the Unix epoch"
+        );
+        assert_eq!(
+            format_activation_time(u64::MAX),
+            "18446744073709551615 ms after the Unix epoch"
+        );
+    }
+
+    #[test]
+    fn should_not_fail_on_an_unsupported_next_version_whose_activation_time_is_not_a_date() {
+        let platform_version = PlatformVersion::latest();
+        let mut config = PlatformConfig::default();
+        config.execution.epoch_time_length_s = u64::MAX;
+        let platform = TestPlatformBuilder::new()
+            .with_config(config)
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        platform.drive.set_genesis_time(1_000_000);
+
+        let transaction = platform.drive.grove.start_transaction();
+
+        let epoch_info = EpochInfo::V0(EpochInfoV0 {
+            current_epoch_index: 5,
+            previous_epoch_index: None,
+            is_epoch_change: false,
+        });
+        let block_info = BlockInfo {
+            time_ms: 1_000_000,
+            height: 2,
+            core_height: 100,
+            epoch: Epoch::new(5).expect("expected epoch"),
+        };
+
+        let last_committed_state = platform.state.load();
+        let mut block_platform_state = last_committed_state.as_ref().clone();
+        block_platform_state.set_next_epoch_protocol_version(platform_version.protocol_version + 1);
+
+        platform
+            .upgrade_protocol_version_on_epoch_change_v0(
+                &block_info,
+                &epoch_info,
+                &last_committed_state,
+                &mut block_platform_state,
+                &transaction,
+                platform_version,
+            )
+            .expect("a warning must not fail the block");
     }
 
     #[test]

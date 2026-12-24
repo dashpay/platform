@@ -240,9 +240,9 @@ export const cases = [
   // Keys
   forward(
     'updateIdentity',
-    [M, W, I, { addPublicKeys: [boundKey], disablePublicKeyIds: [1] }],
+    [M, W, I, { addPublicKeys: [boundKey], externalKeyIds: [boundKey.keyId], disablePublicKeyIds: [1] }],
     'updateIdentity',
-    [M, W, I, { addPublicKeys: [boundKey], disablePublicKeyIds: [1] }],
+    [M, W, I, { addPublicKeys: [boundKey], externalKeyIds: [boundKey.keyId], disablePublicKeyIds: [1] }],
     undefined,
   ),
   forward(

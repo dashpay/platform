@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.wallet.ShieldedIdentityBalance
 import org.dashfoundation.dashsdk.wallet.ShieldedTipRecipient
 import org.dashfoundation.dashsdk.wallet.ShieldedTipRecipientChange
@@ -25,6 +26,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 import org.dashfoundation.example.testing.spendUnconfirmed
 import org.dashfoundation.example.testing.broadcastUnconfirmed
+import org.dashfoundation.example.testing.nativeWalletError
 
 /**
  * How KotlinExampleApp reports a shielded tip to a DashPay username, and
@@ -93,11 +95,24 @@ class ShieldedTipPresentationTest {
     }
 
     @Test
+    fun `should show the wallet's own message for a missing name, a missing address and a changed recipient`() {
+        for (code in listOf(95, 96, 97)) {
+            val refused = nativeWalletError(code, "the wallet's reason", PaymentDelivery.NOT_SENT)
+            assertEquals(
+                "code $code",
+                ShieldedPaymentOutcome.Failed("the wallet's reason"),
+                ShieldedTipMessages.outcome(refused),
+            )
+            assertEquals("code $code", "the wallet's reason", ShieldedTipMessages.reviewError(refused))
+        }
+    }
+
+    @Test
     fun `should show the wallet's own message for any other refusal`() {
         assertEquals(
-            ShieldedPaymentOutcome.Failed("recipient changed since the review"),
+            ShieldedPaymentOutcome.Failed("shielded accounts are not bound"),
             ShieldedTipMessages.outcome(
-                DashSdkError.PlatformWallet.WalletOperation("recipient changed since the review"),
+                DashSdkError.PlatformWallet.WalletOperation("shielded accounts are not bound"),
             ),
         )
         assertNull(ShieldedTipMessages.refusal(DashSdkError.PlatformWallet.WalletOperation("x")))

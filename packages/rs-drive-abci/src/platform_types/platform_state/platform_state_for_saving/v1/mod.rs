@@ -119,9 +119,12 @@ impl TryFrom<PlatformState> for PlatformStateForSavingV1 {
     }
 }
 
-impl From<PlatformStateForSavingV1> for PlatformState {
-    fn from(value: PlatformStateForSavingV1) -> Self {
-        PlatformState {
+impl TryFrom<PlatformStateForSavingV1> for PlatformState {
+    type Error = Error;
+
+    /// Fails when the record names a fee version this build does not have.
+    fn try_from(value: PlatformStateForSavingV1) -> Result<Self, Self::Error> {
+        Ok(PlatformState {
             genesis_block_info: value.genesis_block_info,
             last_committed_block_info: value.last_committed_block_info,
             current_protocol_version_in_consensus: value.current_protocol_version_in_consensus,
@@ -153,19 +156,15 @@ impl From<PlatformStateForSavingV1> for PlatformState {
                 .previous_fee_versions
                 .into_iter()
                 .map(|(epoch_index, fee_version_number)| {
-                    (
-                        epoch_index,
-                        FeeVersion::get(fee_version_number)
-                            .expect("expected fee version number to exist"),
-                    )
+                    Ok((epoch_index, FeeVersion::get(fee_version_number)?))
                 })
-                .collect(),
+                .collect::<Result<_, Error>>()?,
             // a state read back from disk has not been written in full since
             heavy_fields_dirty: true,
             // this record carried the collections itself, so no entries back it on disk
             masternode_changes: EntryChanges::all(),
             validator_set_changes: EntryChanges::all(),
             emergency_switch_statuses: Default::default(),
-        }
+        })
     }
 }

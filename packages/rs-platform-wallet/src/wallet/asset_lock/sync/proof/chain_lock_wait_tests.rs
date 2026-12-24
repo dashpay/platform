@@ -43,6 +43,7 @@ use crate::{
         sync::{
             locate::{HeaderLookup, Located, MinedHeightLocator},
             proof::tests::FakeRecordStore,
+            reconstruction::remove_tracked_asset_locks_for_swept,
         },
         tracked::{AssetLockStatus, TrackedAssetLock},
     },
@@ -794,6 +795,43 @@ async fn should_end_funded_proof_waits_when_the_registration_is_replaced() {
         AssetLockStatus::Broadcast
     );
     assert!(info.tracked_asset_locks[&out_point].proof.is_none());
+}
+
+/// Core sync drops a lock whose funding transaction lost an input to a confirmed spend. That
+/// transaction never gets a ChainLock, so the wait after an InstantSend timeout, which has no
+/// deadline, ends with an error that does not say the payment was not sent.
+#[tokio::test(start_paused = true)]
+async fn should_end_the_unbounded_chain_lock_wait_when_the_lock_is_swept() {
+    let ctx = ok_ctx(
+        TransactionContext::Mempool,
+        AssetLockStatus::Broadcast,
+        None,
+        None,
+    )
+    .await;
+    let mut wait = Box::pin(
+        ctx.manager
+            .resolve_chain_proof_after_is_timeout(&ctx.out_point, None),
+    );
+    assert!(futures::poll!(wait.as_mut()).is_pending());
+
+    let swept = remove_tracked_asset_locks_for_swept(
+        &ctx.wallet_manager,
+        &ctx.wallet_id,
+        &[ctx.out_point.txid],
+    )
+    .await;
+    assert!(swept.removed.contains(&ctx.out_point));
+
+    let error = tokio::time::timeout(Duration::from_secs(600), wait)
+        .await
+        .expect("a wait for a lock that is gone ends")
+        .unwrap_err();
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::AssetLockProofWait(message) if message.contains("no longer tracked")
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
 }
 
 #[tokio::test(start_paused = true)]

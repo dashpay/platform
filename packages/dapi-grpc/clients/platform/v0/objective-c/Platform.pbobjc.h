@@ -1041,17 +1041,20 @@ typedef GPB_ENUM(SubscribeToEventsRequest_Role) {
    * of the field.
    **/
   SubscribeToEventsRequest_Role_GPBUnrecognizedEnumeratorValue = kGPBUnrecognizedEnumeratorValue,
-  /** Either side. Addresses only. */
+  /** Either side. */
   SubscribeToEventsRequest_Role_Any = 0,
 
-  /** An address input the transition spends from. Addresses only. */
+  /**
+   * An address input the transition spends from, or the identity that signed
+   * the transition.
+   **/
   SubscribeToEventsRequest_Role_Sender = 1,
 
   /**
    * An address the transition names as an output or change output. It is
    * credited what execution leaves for it, which can be nothing: a shield
    * from an asset lock names where its surplus goes and may leave none.
-   * An identity: see `IdentityFilter`.
+   * Or the identity a credit transfer or a top-up credits.
    **/
   SubscribeToEventsRequest_Role_Recipient = 2,
 };
@@ -17566,8 +17569,8 @@ typedef GPB_ENUM(SubscribeToEventsRequest_IdentityFilter_FieldNumber) {
 };
 
 /**
- * Transitions that credit one of these identities: exactly the closed list
- * on `role` below.
+ * Transitions one of these identities is on the `role` side of: exactly the
+ * two closed lists on `role` below.
  **/
 GPB_FINAL @interface SubscribeToEventsRequest_IdentityFilter : GPBMessage
 
@@ -17577,13 +17580,24 @@ GPB_FINAL @interface SubscribeToEventsRequest_IdentityFilter : GPBMessage
 @property(nonatomic, readonly) NSUInteger identityIdsArray_Count;
 
 /**
- * Only RECIPIENT is served; other roles are refused.
- * The recipient filter matches exactly these transitions:
- * IdentityCreditTransfer (to recipient_id), IdentityTopUp,
- * IdentityTopUpFromAddresses, IdentityTopUpFromShieldedPool (to their
- * identity_id). Any other change to an identity's balance (for example
- * moderator-pot payouts, storage refunds, sale proceeds paid to a seller or
- * contract owner, an identity's starting balance) is not reported.
+ * SENDER matches the identity that signed the transition: Batch,
+ * DataContractCreate, DataContractUpdate, ContractUserModeration,
+ * ContractFeeClaim, IdentityCreditWithdrawal, IdentityUpdate,
+ * IdentityKeyLimitsUpdate, IdentityCreditTransfer,
+ * IdentityCreditTransferToAddresses, ShieldFromIdentity, MasternodeVote
+ * (the voter identity).
+ * RECIPIENT matches the identity the transition credits:
+ * IdentityCreditTransfer (its recipient_id), IdentityTopUp,
+ * IdentityTopUpFromAddresses, IdentityTopUpFromShieldedPool (their
+ * identity_id).
+ * Nothing else is reported: not the creation of an identity nor its
+ * starting balance, not who paid for a top-up, not a change of a balance
+ * the transition does not name as a credit (for example moderator-pot
+ * payouts, storage refunds, sale proceeds paid to a seller or contract
+ * owner, what a gas sponsor pays), and not an identity a transition signed
+ * by another names without crediting it (for example the recipient of a
+ * document or of tokens). A transition that failed is never delivered,
+ * though it can cost its signer a fee.
  **/
 @property(nonatomic, readwrite) SubscribeToEventsRequest_Role role;
 

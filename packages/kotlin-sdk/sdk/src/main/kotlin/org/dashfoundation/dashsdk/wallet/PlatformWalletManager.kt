@@ -806,7 +806,9 @@ class PlatformWalletManager(
      * is recorded about a held key. This manager's own signer ([signerHandle]) never holds
      * [keys], so they cannot change what a concurrent wallet operation signs with. Pass the
      * handle [block] gets wherever the operation takes a signer handle, for example
-     * `identityUpdates.update(walletHandle, identityId, addKeys, disableKeyIds, signerHandle)`.
+     * `identityUpdates.update(walletHandle, identityId, addKeys, disableKeyIds, signerHandle,
+     * externalKeyIds)`, naming in `externalKeyIds` the ids of the added keys the wallet does not
+     * derive.
      * When [block] returns or throws, the held keys are zeroed and the signer is freed, so
      * [block] must not start a signing operation that outlives it.
      *
@@ -3252,11 +3254,13 @@ class PlatformWalletManager(
      *
      * Throws [DashSdkError.PlatformWallet.ShieldedRecoveryCorrupted] or
      * [DashSdkError.PlatformWallet.ShieldedRecoveryKeysRequired] when the
-     * wallet cannot tell whom a saved shielded spend pays, and
-     * [DashSdkError.PlatformWallet.WalletOperation] for every other failure
-     * (a name that does not exist, a profile that publishes no valid
-     * shielded address, an unbound wallet), with the wallet's reason in the
-     * message.
+     * wallet cannot tell whom a saved shielded spend pays,
+     * [DashSdkError.PlatformWallet.ShieldedTipNameNotFound] for a name that
+     * does not exist, [DashSdkError.PlatformWallet.ShieldedTipNoShieldedAddress]
+     * for an identity with no profile, or whose profile publishes no valid
+     * shielded address, and [DashSdkError.PlatformWallet.WalletOperation] for
+     * every other failure (an unbound wallet among them), with the wallet's
+     * reason in the message.
      */
     suspend fun reviewShieldedTip(
         walletId: ByteArray,
@@ -3313,9 +3317,15 @@ class PlatformWalletManager(
      * - [DashSdkError.PlatformWallet.ShieldedTipRecipientMismatch]:
      *   [contactIdentityId] was given and the reviewed recipient is another
      *   identity. Nothing was sent.
-     * - any other error: this call sent nothing (for example
-     *   [DashSdkError.PlatformWallet.WalletOperation] for a recipient that
-     *   changed since the review).
+     * - [DashSdkError.PlatformWallet.ShieldedTipNameNotFound] /
+     *   [DashSdkError.PlatformWallet.ShieldedTipNoShieldedAddress]: the name
+     *   does not exist, or no valid shielded address is published for it, as
+     *   for the review. Nothing was sent.
+     * - [DashSdkError.PlatformWallet.ShieldedTipRecipientChanged]: the name
+     *   now resolves to another recipient than the reviewed one: another
+     *   identity, another shielded address, or both. Nothing was sent;
+     *   review and confirm again.
+     * - any other error: this call sent nothing.
      *
      * A caller cancelled while the native call runs still gets its outcome
      * when the call completes ([opReturningCompletedResult]): native code

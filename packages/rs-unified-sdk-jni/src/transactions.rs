@@ -144,6 +144,37 @@ fn read_cstring(env: &mut JNIEnv, s: &JString, field: &str) -> Option<CString> {
 
 // ── Identity update (add / disable keys) ──────────────────────────────
 
+/// The key ids of the JVM `int[]` argument `field`; null is no ids. An array
+/// that cannot be read, or a negative id, throws and returns `None` rather
+/// than dropping ids the caller passed. jni 0.21 has no `convert_int_array`,
+/// so the length is read first, then the region into an owned buffer.
+fn read_key_ids(env: &mut JNIEnv, ids: &jni::objects::JIntArray, field: &str) -> Option<Vec<u32>> {
+    if ids.is_null() {
+        return Some(Vec::new());
+    }
+    let ints = env.get_array_length(ids).and_then(|len| {
+        let mut ints = vec![0i32; len.max(0) as usize];
+        env.get_int_array_region(ids, 0, &mut ints)?;
+        Ok(ints)
+    });
+    let Ok(ints) = ints else {
+        let _ = env.exception_clear();
+        throw_sdk_exception(env, 1, &format!("{field} int[] could not be read"));
+        return None;
+    };
+    let ids = key_ids_from_ints(&ints);
+    if ids.is_none() {
+        throw_sdk_exception(env, 1, &format!("{field} must be non-negative"));
+    }
+    ids
+}
+
+/// `ints` as key ids, or `None` when one is negative: a sign-losing cast
+/// would make it another, huge key id.
+fn key_ids_from_ints(ints: &[jint]) -> Option<Vec<u32>> {
+    ints.iter().map(|&id| u32::try_from(id).ok()).collect()
+}
+
 /// Add public keys and/or disable existing key ids on an identity, signing
 /// the resulting `IdentityUpdateTransition` via the external `signerHandle`
 /// (the identity's MASTER auth key) — the exact call
@@ -180,9 +211,12 @@ fn read_cstring(env: &mut JNIEnv, s: &JString, field: &str) -> Option<CString> {
 ///
 /// `disablePublicKeyIds` is a JVM `int[]` of key ids to disable (may be
 /// empty). At least one of add / disable must be non-empty for the FFI to
-/// build a transition. Returns nothing on success (throws on error) — Room
-/// learns of the change through the persistence changeset.
+/// build a transition. `externalKeyIds` is a JVM `int[]` (may be empty) of
+/// the added keys the wallet does not derive at their slot, which are stored
+/// without derivation coordinates. Returns nothing on success (throws on
+/// error); Room learns of the change through the persistence changeset.
 #[no_mangle]
+#[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_updateIdentity(
     mut env: JNIEnv,
     _class: JClass,
@@ -191,6 +225,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_up
     add_pubkeys_blob: JByteArray,
     disable_public_key_ids: jni::objects::JIntArray,
     signer_handle: jlong,
+    external_key_ids: jni::objects::JIntArray,
 ) {
     guard(&mut env, (), |env| {
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
@@ -204,37 +239,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_up
             return;
         };
 
-        // Read the disable ids (a JVM int[] → Vec<u32>). A null int[] is a
-        // legitimate "no disables"; jni 0.21 has no `convert_int_array`, so
-        // read the length then the region into an owned buffer.
-        let disable_ids: Vec<u32> = if disable_public_key_ids.is_null() {
-            Vec::new()
-        } else {
-            match env.get_array_length(&disable_public_key_ids) {
-                Ok(len) if len > 0 => {
-                    let mut buf = vec![0i32; len as usize];
-                    if env
-                        .get_int_array_region(&disable_public_key_ids, 0, &mut buf)
-                        .is_err()
-                    {
-                        let _ = env.exception_clear();
-                        Vec::new()
-                    } else {
-                        // Reject negative entries before the sign-losing
-                        // cast — a negative int would otherwise bit-cast
-                        // to a bogus huge u32 key id.
-                        if buf.iter().any(|&i| i < 0) {
-                            throw_sdk_exception(env, 1, "keyIds must be non-negative");
-                            return;
-                        }
-                        buf.into_iter().map(|i| i as u32).collect()
-                    }
-                }
-                _ => {
-                    let _ = env.exception_clear();
-                    Vec::new()
-                }
-            }
+        let Some(disable_ids) = read_key_ids(env, &disable_public_key_ids, "disablePublicKeyIds")
+        else {
+            return;
+        };
+        let Some(external_ids) = read_key_ids(env, &external_key_ids, "externalKeyIds") else {
+            return;
         };
 
         if decoded.is_empty() && disable_ids.is_empty() {
@@ -259,6 +269,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_up
                     ffi_rows.as_ptr()
                 },
                 ffi_rows.len(),
+                if external_ids.is_empty() {
+                    ptr::null()
+                } else {
+                    external_ids.as_ptr()
+                },
+                external_ids.len(),
                 if disable_ids.is_empty() {
                     ptr::null()
                 } else {
@@ -268,8 +284,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_up
                 signer_handle as *mut SignerHandle,
             )
         };
-        // `decoded` / `ffi_rows` / `disable_ids` own the buffers the pointers
-        // reference; they stay in scope through the FFI call above.
+        // `decoded` / `ffi_rows` / `external_ids` / `disable_ids` own the
+        // buffers the pointers reference; they stay in scope through the FFI
+        // call above.
         take_pwffi_error(env, result);
     })
 }
@@ -1198,6 +1215,23 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_ca
 }
 
 #[cfg(test)]
+mod key_id_tests {
+    use super::key_ids_from_ints;
+
+    #[test]
+    fn should_refuse_a_negative_key_id_rather_than_cast_it() {
+        assert_eq!(key_ids_from_ints(&[]), Some(vec![]));
+        assert_eq!(
+            key_ids_from_ints(&[0, 7, i32::MAX]),
+            Some(vec![0, 7, i32::MAX as u32])
+        );
+        for ints in [&[-1][..], &[3, i32::MIN], &[0, -7, 2]] {
+            assert_eq!(key_ids_from_ints(ints), None, "{ints:?}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod signer_vote_signature_tests {
     use crate::decision_proposals::tests::kotlin_signature_in;
 
@@ -1232,6 +1266,27 @@ mod signer_vote_signature_tests {
                 .map(String::from)
                 .to_vec(),
                 "String?".to_string()
+            )
+        );
+    }
+
+    /// Two of the identity update's arguments are `int[]`s of key ids.
+    #[test]
+    fn should_declare_the_identity_update_as_the_export_takes_it() {
+        assert_eq!(
+            kotlin_signature_in(TRANSACTIONS_NATIVE_KT, "updateIdentity"),
+            (
+                [
+                    "Long",      // wallet_handle
+                    "ByteArray", // identity_id
+                    "ByteArray", // add_pubkeys_blob
+                    "IntArray",  // disable_public_key_ids
+                    "Long",      // signer_handle
+                    "IntArray",  // external_key_ids
+                ]
+                .map(String::from)
+                .to_vec(),
+                "Unit".to_string()
             )
         );
     }

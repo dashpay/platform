@@ -797,6 +797,11 @@ impl WalletPersister {
         self.inner.persistence_capabilities()
     }
 
+    /// See [`PlatformWalletPersistence::refuses_writes`].
+    pub(crate) fn refuses_writes(&self) -> bool {
+        self.inner.refuses_writes()
+    }
+
     pub(crate) fn persists_p2pqkh_addresses(&self) -> bool {
         self.persistence_capabilities()
             .contains(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES)

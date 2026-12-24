@@ -123,14 +123,92 @@ impl ManagedIdentity {
         &mut self.dashpay.sent_payment_reconcile_swept_table
     }
 
-    /// Mutable access to the cached contact profiles.
-    pub fn dashpay_contact_profiles_mut(
+    /// Restore one cached contact profile from persistence, together with
+    /// its proof height: an entry that changes the cached profile drops the
+    /// height of the one it replaces (its own height is not known, so a later
+    /// sweep takes the next answer for that contact); an entry that carries
+    /// the cached profile unchanged keeps it, so a lagging node still cannot
+    /// revert it, and keeps the later of the two check times, so a replay
+    /// never makes the contact due before its refresh window ends.
+    ///
+    /// Replay/restore surface: bypasses persistence on purpose (the entry is
+    /// already durable). The live writer is the profile sync sweep, which
+    /// persists a snapshot after writing.
+    pub fn restore_dashpay_contact_profile(
         &mut self,
-    ) -> &mut std::collections::BTreeMap<
-        dpp::prelude::Identifier,
-        crate::wallet::identity::ContactProfileEntry,
-    > {
-        &mut self.dashpay.contact_profiles
+        contact_id: dpp::prelude::Identifier,
+        mut entry: crate::wallet::identity::ContactProfileEntry,
+    ) {
+        let dashpay = &mut self.dashpay;
+        match dashpay.contact_profiles.get(&contact_id) {
+            Some(cached) if cached.profile == entry.profile => {
+                entry.checked_at_ms = entry.checked_at_ms.max(cached.checked_at_ms);
+            }
+            _ => {
+                dashpay.contact_profile_heights.remove(&contact_id);
+            }
+        }
+        dashpay.contact_profiles.insert(contact_id, entry);
+    }
+
+    /// Mutable access to the contact-profile sweep's in-memory state: the
+    /// cached profiles, the proof height of each, and whether a change still
+    /// awaits a durable store.
+    pub(crate) fn dashpay_contact_profile_sync_mut(
+        &mut self,
+    ) -> (
+        &mut std::collections::BTreeMap<
+            dpp::prelude::Identifier,
+            crate::wallet::identity::ContactProfileEntry,
+        >,
+        &mut std::collections::BTreeMap<dpp::prelude::Identifier, u64>,
+        &mut bool,
+    ) {
+        let dashpay = &mut self.dashpay;
+        (
+            &mut dashpay.contact_profiles,
+            &mut dashpay.contact_profile_heights,
+            &mut dashpay.contact_profiles_unsettled,
+        )
+    }
+
+    /// Record a state transition stream's word that `contact_id`'s profile
+    /// changed in the block at `height`, when
+    /// [`DashPayState::owes_contact_profile_read`] says a read is owed for
+    /// it; see [`DashPayState::contact_profile_changes`]. Of two changes, the
+    /// later one is kept. Returns whether a read is owed.
+    pub(crate) fn note_dashpay_contact_profile_change(
+        &mut self,
+        contact_id: dpp::prelude::Identifier,
+        height: u64,
+    ) -> bool {
+        if !self.dashpay.owes_contact_profile_read(&contact_id, height) {
+            return false;
+        }
+        let changed_at = self
+            .dashpay
+            .contact_profile_changes
+            .entry(contact_id)
+            .or_insert(height);
+        *changed_at = (*changed_at).max(height);
+        true
+    }
+
+    /// A profile read of `contact_id` was proved at `height`: it has seen
+    /// every change a stream reported at or below that height. A change
+    /// reported above it stays, and the contact stays due.
+    pub(crate) fn settle_dashpay_contact_profile_change(
+        &mut self,
+        contact_id: &dpp::prelude::Identifier,
+        height: u64,
+    ) {
+        let changes = &mut self.dashpay.contact_profile_changes;
+        if changes
+            .get(contact_id)
+            .is_some_and(|changed_at| height >= *changed_at)
+        {
+            changes.remove(contact_id);
+        }
     }
 
     /// Mutable access to the per-session contact-rescan guard set.
