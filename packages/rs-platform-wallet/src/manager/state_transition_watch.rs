@@ -177,7 +177,8 @@ impl Watched {
     }
 
     /// Everything an identity the wallets own signs, and every credit transfer and top-up to
-    /// it. The contact request filters already name the same identities in the same request.
+    /// it. The contact request filters name these identities too, when they fit the request,
+    /// together with the ones the wallets only observe.
     fn own_identity_filters(&self) -> Filters {
         let ids: Vec<Identifier> = self.own_identities.iter().copied().collect();
         ids.chunks(MAX_IDENTITIES_PER_FILTER)

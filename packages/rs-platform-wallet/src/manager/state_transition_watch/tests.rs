@@ -1168,24 +1168,28 @@ fn should_watch_what_the_wallets_own_identities_sign_and_are_credited() {
     assert_eq!(sizes, [64, 64, 2]);
 }
 
-/// Contact requests and profiles leave room for the filters of 896 own identities: a wallet
-/// with more is not told what they do, and reads them when the app asks, as without a stream.
+/// Contact requests and profiles leave room for the filters of 896 own identities, and of fewer
+/// when enough others are observed to need a second contact request filter. Own identities that
+/// do not all fit are not watched, and are read when the app asks, as without a stream.
 /// Addresses come last and take none of that room.
 #[test]
-fn should_have_room_for_896_own_identities_beside_everything_else() {
-    let watching = |count| {
+fn should_watch_own_identities_only_when_they_all_fit_beside_contact_requests_and_profiles() {
+    let watching = |own, observed| {
         kinds(
             &Watched {
-                identities: many_identities(count),
-                own_identities: many_identities(count),
+                identities: many_identities(own + observed),
+                own_identities: many_identities(own),
                 addresses: addresses(1),
                 contact_profiles: true,
             }
             .filters(),
         )
     };
-    assert!(watching(896).contains(&Covered::OwnIdentities));
-    assert!(!watching(897).contains(&Covered::OwnIdentities));
+    assert!(watching(896, 0).contains(&Covered::OwnIdentities));
+    assert!(!watching(897, 0).contains(&Covered::OwnIdentities));
+    assert!(watching(896, 304).contains(&Covered::OwnIdentities));
+    assert!(!watching(896, 305).contains(&Covered::OwnIdentities));
+    assert!(watching(832, 305).contains(&Covered::OwnIdentities));
 }
 
 /// What each kind of transition asks to be read: always the balance of the identity it

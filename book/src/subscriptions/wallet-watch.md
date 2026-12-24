@@ -105,8 +105,10 @@ match says what may have changed, and only that is read:
 | A credit transfer to Platform addresses | And a pass of the Platform address sync |
 | A shield from the identity, or a batch that uses a token's shielded pool | And a pass of the shielded sync |
 
-One subscription has room for 896 own identities. Wallets that own more are not told what any
-of them do, and read their balances and keys when the app asks, as without a stream.
+A subscription has a limited size, so very many identities do not fit. It has room for 896 own
+identities when the wallets observe no others, and for fewer when they observe hundreds more.
+When the own identities do not all fit, the wallet is not told what any of them do, and reads
+their balances and keys when the app asks, as without a stream.
 
 A read proved below the block of the match has not seen what the match reported, so it stays
 owed until a read is proved at that block or above. Several matches of one identity before a
@@ -194,7 +196,9 @@ Each node the watch streams from sees all of its filters in one request:
 - **Contact requests and own identities:** the identities of every loaded wallet, together.
   The filter on what they sign and receive names only the identities the wallets own, and the
   contact request filter in the same request names the ones they merely observe as well. So a
-  node can tell the two apart. It learns no identity it was not told of already.
+  node can tell the two apart. Nothing else is new to it, except when the wallets observe so
+  many identities that the contact request filter does not fit and is left out: the node is
+  then told of the own identities by this filter alone.
 - **Profiles:** only that the wallet has at least one contact. The filter is the same for
   every wallet and names no contact. The read that follows a match names the one contact whose
   profile changed, to the node that serves the read; the hourly read names every contact of an
