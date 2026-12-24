@@ -443,7 +443,8 @@ pub(crate) struct TestSource {
     /// How many times the signing cut-off was read.
     pub(crate) cut_off_reads: AtomicUsize,
     page_size: usize,
-    failing_page: Mutex<Option<(u8, u64)>>,
+    /// A bucket and a position whose page fails, as a node that does not answer fails it.
+    pub(crate) failing_page: Mutex<Option<(u8, u64)>>,
     pages_read: Mutex<Vec<(u8, u64)>>,
     /// Per bucket, how many of its entries the node serving pages holds: a node behind the one
     /// that counted serves the rest as empty pages.

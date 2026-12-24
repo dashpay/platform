@@ -288,6 +288,19 @@ impl Fixture {
             .await
     }
 
+    /// Refuses the first store after the page of the exchange's bucket from `position` is read:
+    /// past those of the key exchange sync each read begins with.
+    pub(crate) fn refuse_the_store_after_page(
+        &self,
+        requests: &TestRequestSource,
+        position: u64,
+        kind: PersistenceErrorKind,
+    ) {
+        let persister = Arc::clone(&self.persister);
+        let refuse = Box::new(move || persister.fail_next_store(kind));
+        *requests.on_page.lock().unwrap() = Some(((self.bucket(), position), refuse));
+    }
+
     /// The bucket of DashPay's store the exchange's requests go to.
     pub(crate) fn bucket(&self) -> u16 {
         u16::from(self.exchange.bucket)
@@ -407,17 +420,74 @@ async fn should_open_requests_both_ways_under_a_kept_exchange() {
     assert!(requests.pages_read().contains(&(bucket, 4)));
 }
 
-/// An identity judges nothing before a key exchange sync read every entry it counted in its
-/// buckets: it reads no page, and is named as waiting. Once one has, it reads, while an
-/// identity the wallet gained since still waits.
+/// A read takes a new exchange and the request under it in one call: nothing has to sync the
+/// key exchanges before it.
+#[tokio::test]
+async fn should_read_the_key_exchanges_before_the_requests() {
+    let mut fixture = Fixture::new(REQUESTED_AT - 1).await;
+    let exchange = fixture.xavier.write_to(&fixture.alice, 5, 2);
+    fixture.source.append_exchange(&exchange);
+    *fixture.source.counts_proved_at.lock().unwrap() = REQUESTED_AT;
+    let mut requests = TestRequestSource::new();
+    requests.append_at(
+        u16::from(exchange.bucket),
+        REQUESTED_AT,
+        seal(&exchange, &fixture.xavier.id, 0, &request(1)),
+    );
+
+    let report = fixture.read(&requests).await.expect("read");
+
+    assert_eq!((report.requests_opened, report.entries_not_yet), (1, 0));
+    let book = fixture.book().await;
+    assert_eq!(book.exchanges_read_to(), Some(REQUESTED_AT));
+    assert_eq!(
+        book.private_contact_requests_v2()
+            .values()
+            .map(|kept| kept.exchange_id)
+            .collect::<Vec<_>>(),
+        vec![exchange.exchange_id]
+    );
+}
+
+/// A key exchange sync that fails is reported, and the requests under the exchanges kept before
+/// it are read all the same.
+#[tokio::test]
+async fn should_read_the_requests_of_kept_exchanges_when_the_key_exchange_sync_fails() {
+    let mut fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let bucket = fixture.exchange.bucket;
+    fixture.source.append_noise(bucket);
+    *fixture.source.failing_page.lock().unwrap() = Some((bucket, 1));
+    let mut requests = TestRequestSource::new();
+    requests.append_at(
+        fixture.bucket(),
+        REQUESTED_AT,
+        seal(&fixture.exchange, &fixture.xavier.id, 0, &request(1)),
+    );
+
+    let error = fixture
+        .read(&requests)
+        .await
+        .expect_err("the exchanges' page fails");
+
+    assert!(matches!(error, PlatformWalletError::Sdk(_)), "{error}");
+    let book = fixture.book().await;
+    assert_eq!(book.private_contact_requests_v2().len(), 1);
+    assert_eq!(fixture.next_position().await, 1);
+}
+
+/// An identity judges nothing until every exchange it counted in its buckets is read once: with
+/// one left for later, here because the host's secure store is locked, it reads no page, is
+/// named as waiting, and the report says why. Unlocked, the next read reads both.
 #[tokio::test]
 async fn should_read_for_an_identity_only_once_its_exchanges_are_read() {
     let alice = Party::new(0xAA, &[(5, 0x45)]);
-    let bob = Party::new(0xB5, &[(5, 0x47)]);
+    let xavier = Party::new(0xC4, &[(5, 0x48)]);
     let (wallet, _persister) = wallet_of(&[&alice]).await;
-    let crypto = TestCrypto::of(&[&alice, &bob]);
-    let source = TestSource::new(&[&alice, &bob]);
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    source.append_exchange(&xavier.write_to(&alice, 5, 1));
     let requests = TestRequestSource::new();
+    crypto.store().locked = true;
 
     let report = wallet
         .identity()
@@ -425,13 +495,31 @@ async fn should_read_for_an_identity_only_once_its_exchanges_are_read() {
         .await
         .expect("read");
     assert_eq!(report.identities_waiting_for_exchanges, vec![alice.id]);
+    assert!(report.wrapping_key_unavailable);
     assert!(requests.pages_read().is_empty());
 
-    wallet
+    crypto.store().locked = false;
+    let report = wallet
         .identity()
-        .sync_key_exchanges_from(&source, &crypto)
+        .sync_private_contact_requests_v2_from(&requests, &source, &crypto)
         .await
-        .expect("synced");
+        .expect("read");
+    assert!(report.identities_waiting_for_exchanges.is_empty());
+    assert!(!report.wrapping_key_unavailable);
+    assert_eq!(report.buckets_read.len(), 31);
+}
+
+/// An identity whose exchanges are not read yet holds back only itself: another of the wallet's
+/// identities, whose exchanges are, reads its buckets meanwhile.
+#[tokio::test]
+async fn should_read_for_an_identity_while_another_waits_for_its_exchanges() {
+    let alice = Party::new(0xAA, &[(5, 0x45)]);
+    let bob = Party::new(0xB5, &[(5, 0x47)]);
+    let xavier = Party::new(0xC4, &[(5, 0x48)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice, &bob]);
+    let mut source = TestSource::new(&[&alice, &bob, &xavier]);
+    let requests = TestRequestSource::new();
     {
         let mut wm = wallet.identity().core.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
@@ -444,17 +532,32 @@ async fn should_read_for_an_identity_only_once_its_exchanges_are_read() {
             )
             .unwrap();
     }
+    // Bob's exchange cannot be wrapped now; nothing was written to Alice
+    source.append_exchange(&xavier.write_to(&bob, 5, 1));
+    crypto.store().locked = true;
+
     let report = wallet
         .identity()
         .sync_private_contact_requests_v2_from(&requests, &source, &crypto)
         .await
         .expect("read");
+
     assert_eq!(report.identities_waiting_for_exchanges, vec![bob.id]);
-    assert_eq!(report.buckets_read.len(), 31, "Alice's buckets only");
+    assert_eq!(
+        report.buckets_read,
+        private_contact_request_v2_buckets_to_read(
+            &dashpay_contract().unwrap(),
+            identity_buckets(alice.row(), alice.column()),
+        )
+        .unwrap()
+        .into_iter()
+        .collect::<Vec<_>>(),
+        "Alice's buckets only"
+    );
 }
 
 /// A request appended above the height the identity's exchanges are read to is not judged:
-/// its bucket's cursor stops at it. Once a key exchange sync reads further, it opens.
+/// its bucket's cursor stops at it. Once a later read reads them further, it opens.
 #[tokio::test]
 async fn should_leave_a_request_above_the_height_the_exchanges_are_read_to_for_later() {
     let fixture = Fixture::new(REQUESTED_AT - 1).await;
@@ -477,9 +580,8 @@ async fn should_leave_a_request_above_the_height_the_exchanges_are_read_to_for_l
         .is_empty());
 
     *fixture.source.counts_proved_at.lock().unwrap() = REQUESTED_AT;
-    fixture.sync_exchanges().await;
-    assert_eq!(fixture.book().await.exchanges_read_to(), Some(REQUESTED_AT));
     let report = fixture.read(&requests).await.expect("read");
+    assert_eq!(fixture.book().await.exchanges_read_to(), Some(REQUESTED_AT));
     assert_eq!((report.requests_opened, report.entries_not_yet), (1, 0));
     assert_eq!(fixture.next_position().await, 1);
 }
@@ -590,10 +692,9 @@ async fn should_move_no_cursor_for_a_page_the_persister_did_not_take() {
         seal(&fixture.exchange, &fixture.xavier.id, 0, &request(1)),
     );
 
-    fixture
-        .persister
-        .fail_next_store(PersistenceErrorKind::Fatal);
+    fixture.refuse_the_store_after_page(&requests, 0, PersistenceErrorKind::Fatal);
     assert!(fixture.read(&requests).await.is_err());
+    assert_eq!(requests.pages_read().last(), Some(&(bucket, 0)));
     assert_eq!(fixture.next_position().await, 0);
     assert!(fixture
         .book()

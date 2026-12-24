@@ -65,7 +65,8 @@ struct ContactRequestsView: View {
     /// last read restored (`PrivatePaymentsRecovery.recheckDelay`).
     @State private var readinessRechecks = 0
 
-    /// What the last private-store refresh has to tell the user, if anything.
+    /// What the last refresh of the requests that come privately has to tell
+    /// the user, if anything.
     @State private var privateRefreshNotice: String?
 
     init(identity: PersistentIdentity, optimisticSentIds: Binding<Set<Data>>) {
@@ -208,7 +209,11 @@ struct ContactRequestsView: View {
             // first, so the reload below reads what it decided.
             await attachOrStartSync(walletManager)
             if let wallet = try? requireWallet() {
-                privateRefreshNotice = await syncPrivateContactRequests(wallet)
+                let notices = [
+                    await syncPrivateContactRequests(wallet),
+                    await syncKeyExchangeContactRequests(wallet),
+                ].compactMap { $0 }
+                privateRefreshNotice = notices.isEmpty ? nil : notices.joined(separator: "\n")
             }
             reloadPendingReplies()
         }
@@ -246,7 +251,7 @@ struct ContactRequestsView: View {
         }
     }
 
-    /// The last private-store refresh's notice, when it has one.
+    /// The last refresh's notice, when it has one.
     @ViewBuilder
     private var privateRefreshNoticeSection: some View {
         if let privateRefreshNotice {

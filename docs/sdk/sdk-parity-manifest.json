@@ -10542,15 +10542,15 @@
       "hosts": {
         "swift": {
           "sdk": "partial",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "required",
-          "reason": "KeyExchangeContactRequests.swift wraps the read (counted as a native manager operation) and ContactRequest.cameThroughKeyExchange() the accessor; KeyExchangeTests cover the marshalling, the accessor and the admission. No test reads a request: that needs a protocol version 16 network. The contact rows such a request becomes are stored and restored by the existing contact callbacks. The example app calls neither yet."
+          "reason": "KeyExchangeContactRequests.swift wraps the read (counted as a native manager operation; Rust reads the key exchanges first) and ContactRequest.cameThroughKeyExchange() the accessor; KeyExchangeTests cover the marshalling, the accessor and the admission. No test reads a request: that needs a protocol version 16 network. The contact rows such a request becomes are stored and restored by the existing contact callbacks. The example app reads them when the Requests screen is pulled to refresh, and lists what the wallet tracked; KeyExchangeContactRequestsTests cover what it says of a read. Accepting one is refused before anything is signed: the wallet cannot send such a request yet."
         },
         "kotlin": {
           "sdk": "unsupported",
           "example_app": "unsupported",
           "restart": "required",
-          "reason": "No JNI wrapper calls the two exports yet, and none calls the key exchange sync they need first. The contact rows such a request becomes are stored and restored by the existing contact callbacks."
+          "reason": "No JNI wrapper calls the two exports yet, and no Android Keystore store answers the wrapping-key callbacks they take. The contact rows such a request becomes are stored and restored by the existing contact callbacks."
         }
       },
       "verification": [
@@ -10558,7 +10558,7 @@
           "host": "shared",
           "kind": "unit",
           "file": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests/tests.rs",
-          "id": "should_say_that_an_identity_waits_for_its_exchanges",
+          "id": "should_read_the_key_exchanges_first_and_leave_the_outputs_empty_when_that_fails",
           "command": "cargo test -p platform-wallet-ffi --features shielded --lib key_exchange_contact_requests",
           "covers_restart": false
         },
