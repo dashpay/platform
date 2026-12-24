@@ -15,8 +15,10 @@ use dpp::check_validation_result_with_data;
 use dpp::validation::ValidationResult;
 use dpp::version::PlatformVersion;
 use crate::query::shielded::ShieldedPoolSelector;
-use drive::drive::shielded::paths::{SHIELDED_NOTES_CHUNK_POWER, SHIELDED_NOTES_KEY};
-use drive::grovedb::{PathQuery, Query, QueryItem, SizedQuery, SubqueryBranch};
+use drive::drive::shielded::paths::{
+    shielded_encrypted_notes_page_limit, shielded_pool_encrypted_notes_path_query,
+    SHIELDED_NOTES_CHUNK_POWER, SHIELDED_NOTES_KEY,
+};
 use drive::util::grove_operations::GroveDBToUse;
 
 impl<C> Platform<C> {
@@ -71,41 +73,18 @@ impl<C> Platform<C> {
             ));
         }
 
-        let effective = if count == 0 || count > max_notes {
-            max_notes
-        } else {
-            count
-        };
-        let limit = effective.min(u16::MAX as u32) as u16;
+        let limit = shielded_encrypted_notes_page_limit(count, max_notes);
 
         let response = if prove {
             // V1 proof: PathQuery with subquery targeting positions in the CommitmentTree
-            let end_index = start_index + limit as u64 - 1;
-            let mut inner_query = Query::new();
-            inner_query.insert_range_inclusive(
-                start_index.to_be_bytes().to_vec()..=end_index.to_be_bytes().to_vec(),
+            // `limit >= 1`, as the page maximum is at least one chunk. Only a page that runs past
+            // the last position saturates. A release build used to wrap its end below its start,
+            // and the proof is the same: neither range holds a position the pool has reached.
+            let end_index = start_index.saturating_add(u64::from(limit) - 1);
+            let path_query = shielded_pool_encrypted_notes_path_query(
+                pool.pool_path_vec(),
+                start_index..=end_index,
             );
-
-            let path_query = PathQuery {
-                path: pool.pool_path_vec(),
-                query: SizedQuery {
-                    query: Query {
-                        read_mode: None,
-                        limit: None,
-                        offset: None,
-                        items: vec![QueryItem::Key(vec![SHIELDED_NOTES_KEY])],
-                        default_subquery_branch: SubqueryBranch {
-                            subquery_path: None,
-                            subquery: Some(inner_query.into()),
-                        },
-                        left_to_right: true,
-                        conditional_subquery_branches: None,
-                        add_parent_tree_on_subquery: false,
-                    },
-                    limit: None,
-                    offset: None,
-                },
-            };
 
             let proof =
                 check_validation_result_with_data!(self.drive.grove_get_proved_path_query_v1(

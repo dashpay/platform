@@ -13,6 +13,7 @@ use dapi_grpc::platform::v0::get_shielded_anchors_response::{
 use dpp::check_validation_result_with_data;
 use dpp::validation::ValidationResult;
 use dpp::version::PlatformVersion;
+use drive::drive::shielded::paths::shielded_pool_anchors_path_query;
 use drive::grovedb::query_result_type::QueryResultType;
 use drive::grovedb::{PathQuery, Query, SizedQuery};
 use drive::util::grove_operations::GroveDBToUse;
@@ -103,16 +104,9 @@ impl<C> Platform<C> {
             ));
         }
 
-        let path_query = PathQuery {
-            path: pool.anchors_path_vec(),
-            query: SizedQuery {
-                query: Query::new_range_full(),
-                limit: None,
-                offset: None,
-            },
-        };
-
         let response = if prove {
+            let path_query = shielded_pool_anchors_path_query(pool.anchors_path_vec());
+
             let proof = check_validation_result_with_data!(self.drive.grove_get_proved_path_query(
                 &path_query,
                 None,

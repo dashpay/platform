@@ -7,9 +7,11 @@ use crate::drive::contract::moderation::types::{
     ContractDocumentRemovalsQuery, ContractDocumentRemovalsSelection,
 };
 use crate::drive::identity::key::fetch::IdentityKeysRequest;
-use crate::drive::shielded::paths::shielded_credit_pool_nullifiers_path_vec;
-use crate::drive::shielded::paths::token_shielded_pool_nullifiers_path_query;
-use crate::drive::shielded::paths::token_shielded_pool_state_path_query;
+use crate::drive::shielded::paths::{
+    shielded_credit_pool_nullifiers_path_vec, shielded_pool_nullifiers_path_query,
+    shielded_pool_state_path_query, token_shielded_pool_nullifiers_path_vec,
+    token_shielded_pool_path_vec,
+};
 use crate::drive::votes::emergency_switch::paths::emergency_switch_flip_path_query;
 use crate::drive::{Drive, RootTree};
 use crate::error::drive::DriveError;
@@ -538,30 +540,20 @@ impl Drive {
                 Drive::balances_for_clear_addresses_query(addresses_to_check)
             }
             StateTransition::ShieldedTransfer(st) => {
-                let nullifier_keys: Vec<Vec<u8>> = st.nullifiers();
-                let count = nullifier_keys.len() as u16;
-
-                let mut query = grovedb::Query::new();
-                query.insert_keys(nullifier_keys);
-
-                PathQuery::new(
+                let nullifiers: Vec<Vec<u8>> = st.nullifiers();
+                shielded_pool_nullifiers_path_query(
                     shielded_credit_pool_nullifiers_path_vec(),
-                    grovedb::SizedQuery::new(query, Some(count), None),
-                )
+                    &nullifiers,
+                )?
             }
             // The bundle's spent nullifiers, as a shielded transfer's. The entries are found by
             // scanning the store: the sender knows them.
             StateTransition::PrivateDocumentCreateFromShieldedPool(st) => {
-                let nullifier_keys: Vec<Vec<u8>> = st.nullifiers();
-                let count = nullifier_keys.len() as u16;
-
-                let mut query = grovedb::Query::new();
-                query.insert_keys(nullifier_keys);
-
-                PathQuery::new(
+                let nullifiers: Vec<Vec<u8>> = st.nullifiers();
+                shielded_pool_nullifiers_path_query(
                     shielded_credit_pool_nullifiers_path_vec(),
-                    grovedb::SizedQuery::new(query, Some(count), None),
-                )
+                    &nullifiers,
+                )?
             }
             StateTransition::Shield(st) => {
                 Drive::balances_for_clear_addresses_query(st.inputs().keys())
@@ -715,7 +707,10 @@ impl Drive {
             // `decode_untrusted_in_version` refuses a transition outside its range.
             StateTransition::TokenShieldedTransferWithShieldedFee(st) => {
                 let nullifiers: Vec<[u8; 32]> = st.token_nullifiers();
-                token_shielded_pool_nullifiers_path_query(st.token_id().to_buffer(), &nullifiers)
+                shielded_pool_nullifiers_path_query(
+                    token_shielded_pool_nullifiers_path_vec(st.token_id().to_buffer()),
+                    &nullifiers,
+                )?
             }
             // The recipient's token balance after the unshield.
             StateTransition::TokenUnshieldWithShieldedFee(st) => {
@@ -725,9 +720,9 @@ impl Drive {
                 )
             }
             // The token pool's total balance after the notes were minted into it.
-            StateTransition::TokenPurchaseFromShieldedPool(st) => {
-                token_shielded_pool_state_path_query(st.token_id().to_buffer())
-            }
+            StateTransition::TokenPurchaseFromShieldedPool(st) => shielded_pool_state_path_query(
+                token_shielded_pool_path_vec(st.token_id().to_buffer()),
+            ),
             StateTransition::IdentityTopUpFromShieldedPool(st) => {
                 // Spent nullifiers AND the credited identity in one STRICT merged proof,
                 // exactly the IdentityCreateFromShieldedPool shape.

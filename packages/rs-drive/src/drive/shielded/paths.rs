@@ -1,6 +1,9 @@
 use crate::drive::tokens::paths::TOKEN_SHIELDED_POOLS_KEY;
 use crate::drive::RootTree;
-use grovedb::{PathQuery, Query, SizedQuery};
+use crate::error::drive::DriveError;
+use crate::error::Error;
+use grovedb::{PathQuery, Query, QueryItem, SizedQuery, SubqueryBranch};
+use std::ops::RangeInclusive;
 
 /// The subtree key for the shielded credit pool under ShieldedBalances
 pub const MAIN_SHIELDED_CREDIT_POOL_KEY: &[u8; 1] = b"M";
@@ -311,31 +314,6 @@ pub fn token_shielded_pool_latest_recorded_anchor_path_query(token_id: [u8; 32])
     }
 }
 
-/// The `PathQuery` proving the spent status of `nullifiers` in a token pool: one key per
-/// nullifier under the pool's nullifiers tree, limited to the number asked. Shared by the
-/// state transition proof (`TokenShieldedTransfer`) and `Drive::verify_token_shielded_pool_nullifiers`
-/// so prover and verifier agree byte-for-byte.
-pub fn token_shielded_pool_nullifiers_path_query(
-    token_id: [u8; 32],
-    nullifiers: &[[u8; 32]],
-) -> PathQuery {
-    let mut query = Query::new();
-    query.insert_keys(
-        nullifiers
-            .iter()
-            .map(|nullifier| nullifier.to_vec())
-            .collect(),
-    );
-    PathQuery {
-        path: token_shielded_pool_nullifiers_path_vec(token_id),
-        query: SizedQuery {
-            query,
-            limit: Some(nullifiers.len().min(u16::MAX as usize) as u16),
-            offset: None,
-        },
-    }
-}
-
 /// Resolves the nullifiers path based on pool type.
 ///
 /// Pool types:
@@ -347,10 +325,7 @@ pub fn token_shielded_pool_nullifiers_path_query(
 pub fn nullifiers_path_for_pool(
     pool_type: u32,
     pool_identifier: Option<&[u8]>,
-) -> Result<Vec<Vec<u8>>, crate::error::Error> {
-    use crate::error::drive::DriveError;
-    use crate::error::Error;
-
+) -> Result<Vec<Vec<u8>>, Error> {
     match pool_type {
         0 => Ok(shielded_credit_pool_nullifiers_path_vec()),
         1 => Err(Error::Drive(DriveError::NotSupported(
@@ -377,10 +352,66 @@ pub fn nullifiers_path_for_pool(
     }
 }
 
-/// The proof query for a token pool's total balance: the `TOTAL_BALANCE` item of the pool.
-pub fn token_shielded_pool_state_path_query(token_id: [u8; 32]) -> PathQuery {
+// ---------------------------------------------------------------------------
+// Proof queries of a shielded pool
+//
+// A proof verifies only when the client rebuilds the path query the node proved, so each query is
+// built here once, for the query handlers and state transition proofs of the node and for the
+// verifiers of the client. A builder takes the path of the pool, or of one of its trees, so the
+// credit pool and every token pool share it.
+//
+// Released clients carry these queries as they stand. A round trip test cannot see a change here,
+// since both of its sides change together: `should_keep_the_queries_released_clients_verify` does.
+// ---------------------------------------------------------------------------
+
+/// The spent status of `nullifiers` in the nullifiers tree at `nullifiers_path`: one key for each,
+/// limited to the number asked.
+///
+/// GroveDB verifies an absence proof only under a limit. This one never cuts the proof short: a
+/// result uses one of it up, and there are no more results than keys.
+pub fn shielded_pool_nullifiers_path_query<N: AsRef<[u8]>>(
+    nullifiers_path: Vec<Vec<u8>>,
+    nullifiers: &[N],
+) -> Result<PathQuery, Error> {
+    let limit = u16::try_from(nullifiers.len()).map_err(|_| {
+        Error::Drive(DriveError::CorruptedDriveState(
+            "nullifier count exceeds u16::MAX".to_string(),
+        ))
+    })?;
+    let mut query = Query::new();
+    query.insert_keys(
+        nullifiers
+            .iter()
+            .map(|nullifier| nullifier.as_ref().to_vec())
+            .collect(),
+    );
+    Ok(PathQuery {
+        path: nullifiers_path,
+        query: SizedQuery {
+            query,
+            limit: Some(limit),
+            offset: None,
+        },
+    })
+}
+
+/// The number of notes of the pool at `pool_path`: its notes `CommitmentTree` element, with no
+/// subquery into it. The element's bytes, the count among them, are hashed into the root.
+pub fn shielded_pool_notes_count_path_query(pool_path: Vec<Vec<u8>>) -> PathQuery {
     PathQuery {
-        path: token_shielded_pool_path_vec(token_id),
+        path: pool_path,
+        query: SizedQuery {
+            query: Query::new_single_key(vec![SHIELDED_NOTES_KEY]),
+            limit: Some(1),
+            offset: None,
+        },
+    }
+}
+
+/// The total balance of the pool at `pool_path`.
+pub fn shielded_pool_state_path_query(pool_path: Vec<Vec<u8>>) -> PathQuery {
+    PathQuery {
+        path: pool_path,
         query: SizedQuery {
             query: Query::new_single_key(vec![SHIELDED_TOTAL_BALANCE_KEY]),
             limit: Some(1),
@@ -389,11 +420,164 @@ pub fn token_shielded_pool_state_path_query(token_id: [u8; 32]) -> PathQuery {
     }
 }
 
+/// Every anchor in the anchors tree at `anchors_path`.
+pub fn shielded_pool_anchors_path_query(anchors_path: Vec<Vec<u8>>) -> PathQuery {
+    PathQuery {
+        path: anchors_path,
+        query: SizedQuery {
+            query: Query::new_range_full(),
+            limit: None,
+            offset: None,
+        },
+    }
+}
+
+/// The number of positions a request for `count` encrypted notes covers when one request may cover
+/// `max_notes`: the maximum for a `count` of 0 or above it.
+pub fn shielded_encrypted_notes_page_limit(count: u32, max_notes: u32) -> u16 {
+    let effective = if count == 0 || count > max_notes {
+        max_notes
+    } else {
+        count
+    };
+    effective.min(u16::MAX as u32) as u16
+}
+
+/// The encrypted notes at `positions` of the notes tree of the pool at `pool_path`. The query
+/// descends through the notes `CommitmentTree` element, so its proof also carries the pool's
+/// number of notes.
+pub fn shielded_pool_encrypted_notes_path_query(
+    pool_path: Vec<Vec<u8>>,
+    positions: RangeInclusive<u64>,
+) -> PathQuery {
+    let mut positions_query = Query::new();
+    positions_query.insert_range_inclusive(
+        positions.start().to_be_bytes().to_vec()..=positions.end().to_be_bytes().to_vec(),
+    );
+    PathQuery {
+        path: pool_path,
+        query: SizedQuery {
+            query: Query {
+                read_mode: None,
+                limit: None,
+                offset: None,
+                items: vec![QueryItem::Key(vec![SHIELDED_NOTES_KEY])],
+                default_subquery_branch: SubqueryBranch {
+                    subquery_path: None,
+                    subquery: Some(positions_query.into()),
+                },
+                left_to_right: true,
+                conditional_subquery_branches: None,
+                add_parent_tree_on_subquery: false,
+            },
+            limit: None,
+            offset: None,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::drive::DriveError;
-    use crate::error::Error;
+
+    /// The queries as the clients of v4.0.0 to v5.1.2 build them, written out by hand. A client
+    /// that is already installed keeps rebuilding these, so a query that has to change needs a new
+    /// version of its request.
+    #[test]
+    fn should_keep_the_queries_released_clients_verify() {
+        let sized = |query, limit| SizedQuery {
+            query,
+            limit,
+            offset: None,
+        };
+        let token_id = [7u8; 32];
+
+        for pool_path in [
+            vec![vec![52], b"M".to_vec()],
+            vec![vec![16], vec![224], token_id.to_vec()],
+        ] {
+            let tree_path = |key: u8| {
+                let mut path = pool_path.clone();
+                path.push(vec![key]);
+                path
+            };
+
+            let (low, high) = (vec![1u8; 32], vec![2u8; 32]);
+            let mut nullifiers_query = Query::new();
+            nullifiers_query.items =
+                vec![QueryItem::Key(low.clone()), QueryItem::Key(high.clone())];
+            assert_eq!(
+                // Keys are sorted and asked once, and the limit counts what the request named.
+                shielded_pool_nullifiers_path_query(tree_path(64), &[high.clone(), low, high])
+                    .expect("expected the nullifiers query"),
+                PathQuery {
+                    path: tree_path(64),
+                    query: sized(nullifiers_query, Some(3)),
+                }
+            );
+
+            assert_eq!(
+                shielded_pool_notes_count_path_query(pool_path.clone()),
+                PathQuery {
+                    path: pool_path.clone(),
+                    query: sized(Query::new_single_key(vec![128]), Some(1)),
+                }
+            );
+
+            assert_eq!(
+                shielded_pool_state_path_query(pool_path.clone()),
+                PathQuery {
+                    path: pool_path.clone(),
+                    query: sized(Query::new_single_key(vec![32]), Some(1)),
+                }
+            );
+
+            assert_eq!(
+                shielded_pool_anchors_path_query(tree_path(192)),
+                PathQuery {
+                    path: tree_path(192),
+                    query: sized(Query::new_range_full(), None),
+                }
+            );
+
+            let mut positions_query = Query::new();
+            positions_query.items = vec![QueryItem::RangeInclusive(
+                vec![0, 0, 0, 0, 0, 0, 8, 0]..=vec![0, 0, 0, 0, 0, 0, 15, 255],
+            )];
+            let mut notes_query = Query::new_single_key(vec![128]);
+            notes_query.set_subquery(positions_query);
+            assert_eq!(
+                shielded_pool_encrypted_notes_path_query(pool_path.clone(), 2048..=4095),
+                PathQuery {
+                    path: pool_path.clone(),
+                    query: sized(notes_query, None),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn should_refuse_more_nullifiers_than_a_limit_counts() {
+        let error = shielded_pool_nullifiers_path_query(
+            shielded_credit_pool_nullifiers_path_vec(),
+            &vec![[0u8; 32]; usize::from(u16::MAX) + 1],
+        )
+        .expect_err("the limit cannot count this many");
+        assert!(matches!(
+            error,
+            Error::Drive(DriveError::CorruptedDriveState(message))
+                if message == "nullifier count exceeds u16::MAX"
+        ));
+    }
+
+    #[test]
+    fn should_cover_the_maximum_for_a_page_of_zero_or_too_many_notes() {
+        assert_eq!(shielded_encrypted_notes_page_limit(0, 2048), 2048);
+        assert_eq!(shielded_encrypted_notes_page_limit(1, 2048), 1);
+        assert_eq!(shielded_encrypted_notes_page_limit(2048, 2048), 2048);
+        assert_eq!(shielded_encrypted_notes_page_limit(2049, 2048), 2048);
+        assert_eq!(shielded_encrypted_notes_page_limit(0, 70_000), u16::MAX);
+    }
 
     #[test]
     fn pool_type_0_returns_credit_pool_nullifiers_path() {

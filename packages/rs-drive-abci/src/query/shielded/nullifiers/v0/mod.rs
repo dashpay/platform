@@ -15,8 +15,8 @@ use dpp::check_validation_result_with_data;
 use dpp::validation::ValidationResult;
 use dpp::version::PlatformVersion;
 use crate::query::shielded::ShieldedPoolSelector;
+use drive::drive::shielded::paths::shielded_pool_nullifiers_path_query;
 use drive::error::query::QuerySyntaxError;
-use drive::grovedb::{PathQuery, Query, SizedQuery};
 use drive::util::grove_operations::{DirectQueryType, GroveDBToUse};
 
 impl<C> Platform<C> {
@@ -74,18 +74,12 @@ impl<C> Platform<C> {
         }
 
         let response = if prove {
-            let path_query = PathQuery {
-                path: pool.nullifiers_path_vec(),
-                query: SizedQuery {
-                    query: {
-                        let mut q = Query::new();
-                        q.insert_keys(nullifiers.clone());
-                        q
-                    },
-                    limit: None,
-                    offset: None,
-                },
-            };
+            // This generation used to leave the limit out, which no answer shows: the limit is
+            // the number of nullifiers asked, and GroveDB spends it on results, so a proof ends
+            // before it does or on the last nullifier. `should_prove_nullifiers_as_without_a_limit`
+            // compares the bytes at every protocol version.
+            let path_query =
+                shielded_pool_nullifiers_path_query(pool.nullifiers_path_vec(), &nullifiers)?;
 
             let proof = check_validation_result_with_data!(self.drive.grove_get_proved_path_query(
                 &path_query,
