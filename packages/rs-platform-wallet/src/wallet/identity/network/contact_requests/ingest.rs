@@ -115,15 +115,22 @@ pub(in super::super) fn ingest_received_requests(
         // DIFFERENT reference from a known sender is a rotation request
         // (receive side) and must get through.
         let tracked = managed.dashpay().incoming_request(&sender_id);
-        let tracked_reference = tracked.map(|r| r.account_reference);
-        if tracked_reference == Some(contact_request.account_reference) {
+        // A request through a key exchange has no such rule on chain: its sender
+        // may repeat a reference, so only the very same request is a re-ingest.
+        if tracked.is_some_and(|tracked| {
+            if contact_request.came_through_key_exchange() {
+                *tracked == contact_request
+            } else {
+                tracked.account_reference == contact_request.account_reference
+            }
+        }) {
             continue;
         }
         if tracked.is_some_and(|tracked| predates(&contact_request, tracked)) {
             continue;
         }
 
-        if tracked_reference.is_some() {
+        if tracked.is_some() {
             match managed.apply_rotated_incoming_request(contact_request.clone(), persister) {
                 Ok(true) => rotated_contacts.push(sender_id),
                 Ok(false) => {}

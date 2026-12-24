@@ -1528,6 +1528,13 @@ pub(super) fn tear_down_stale_external_accounts(
     }
 }
 
+/// A contact's account label as the wallet keeps it: trimmed, and `None` when nothing is left or
+/// it holds a control character.
+pub(super) fn printable_account_label(label: &str) -> Option<String> {
+    let trimmed = label.trim();
+    (!trimmed.is_empty() && !trimmed.chars().any(char::is_control)).then(|| trimmed.to_string())
+}
+
 /// Whether a registered outbound `DashpayExternalAccount` for `contact` must be torn down + rebuilt
 /// because it was NOT built from the contact's current `incoming_request.account_reference`.
 pub(super) fn external_account_needs_rebuild(
@@ -2157,8 +2164,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .accounts
                 .dashpay_external_accounts
                 .contains_key(&key);
-            // A broken outbound channel must not prevent receiving recovery.
-            let external = if has_external || contact.payment_channel_broken {
+            // A broken outbound channel must not prevent receiving recovery. A
+            // request through a key exchange gives no key to build one from.
+            let external = if has_external
+                || contact.payment_channel_broken
+                || contact.incoming_request.came_through_key_exchange()
+            {
                 None
             } else {
                 let incoming = &contact.incoming_request;
@@ -3214,14 +3225,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         };
 
         let decrypted = match platform_encryption::decrypt_account_label(shared_key, &ciphertext) {
-            Ok(s) => {
-                let trimmed = s.trim();
-                if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
-                    None
-                } else {
-                    Some(trimmed.to_string())
-                }
-            }
+            Ok(s) => printable_account_label(&s),
             Err(e) => {
                 tracing::debug!(
                     owner = %identity_id, contact = %contact_id, error = %e,
@@ -3363,7 +3367,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         })
     }
 
-    async fn is_own_shielded_address(&self, address: &[u8; 43]) -> bool {
+    pub(super) async fn is_own_shielded_address(&self, address: &[u8; 43]) -> bool {
         #[cfg(feature = "shielded")]
         {
             self.operations
@@ -3598,24 +3602,27 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
         }
 
-        if let Err(e) = self
-            .accept_register_external_validated(
-                &our_identity_id,
-                &sender_id,
-                &contact_encrypted_xpub,
-                our_decryption_key_index,
-                contact_encryption_key_index,
-                crypto,
-            )
-            .await
-        {
-            tracing::warn!(
-                our_identity = %our_identity_id,
-                contact = %sender_id,
-                error = %e,
-                "Failed to register external contact account after accept (external signer) — \
-                 re-run sync to retry"
-            );
+        // A request through a key exchange gives no key to build a Core account from
+        if !request.came_through_key_exchange() {
+            if let Err(e) = self
+                .accept_register_external_validated(
+                    &our_identity_id,
+                    &sender_id,
+                    &contact_encrypted_xpub,
+                    our_decryption_key_index,
+                    contact_encryption_key_index,
+                    crypto,
+                )
+                .await
+            {
+                tracing::warn!(
+                    our_identity = %our_identity_id,
+                    contact = %sender_id,
+                    error = %e,
+                    "Failed to register external contact account after accept (external signer) — \
+                     re-run sync to retry"
+                );
+            }
         }
 
         let info = self.core.ledger().read().await?;

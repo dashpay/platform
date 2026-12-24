@@ -440,7 +440,7 @@ pub(super) fn store_private_payment_marker(
     }
 }
 
-fn shielded_address_changeset(
+pub(super) fn shielded_address_changeset(
     managed: &ManagedIdentity,
     owner: Identifier,
     addresses: &[(ContactRequest, Option<[u8; 43]>)],

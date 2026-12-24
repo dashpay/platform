@@ -23,6 +23,7 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::{DurableCursor, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
 use crate::wallet::core::funds_awaiting_finality;
+use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
 use crate::wallet::ledger::{WalletLedger, WalletWrite};
 use crate::wallet::persister::NotDurable;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
@@ -1014,6 +1015,20 @@ pub(super) fn contact_external_account<'w>(
         .before_dispatch()
     };
     let (wallet, info) = state.wallet_and_info_mut();
+    // An account built from a request this one replaced may still be on file after a restart,
+    // until the next sync drops it: the contact no longer asks to be paid there
+    if info
+        .identity_manager
+        .managed_identity(from_identity_id)
+        .and_then(|managed| managed.dashpay().incoming_request(to_contact_id))
+        .is_some_and(ContactRequest::came_through_key_exchange)
+    {
+        return Err(PlatformWalletError::InvalidIdentityData(format!(
+            "Contact {to_contact_id} cannot be paid on the Core chain: their latest contact \
+             request came through a key exchange and gives no Core address that can be paid yet"
+        ))
+        .before_dispatch());
+    }
     let contact_xpub = wallet
         .accounts
         .dashpay_external_accounts

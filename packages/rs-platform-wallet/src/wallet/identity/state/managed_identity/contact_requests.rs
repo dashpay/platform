@@ -43,8 +43,17 @@ pub(crate) fn predates(candidate: &ContactRequest, tracked: &ContactRequest) -> 
     freshness(candidate) < freshness(tracked)
 }
 
-pub(crate) fn freshness(request: &ContactRequest) -> (u32, u64, u32) {
+/// What orders two requests of one sender to one recipient, the newer one greater. A request
+/// through a key exchange is newer than one of DashPay's older types, whatever version its
+/// account reference carries: the protocol version that brings it closes those types. Two of
+/// them are ordered by their blocks' times alone, which the chain sets; the wallet orders those
+/// of one block by their entries (`key_exchange_contacts`).
+pub(crate) fn freshness(request: &ContactRequest) -> (bool, u32, u64, u32) {
+    if request.came_through_key_exchange() {
+        return (true, 0, request.created_at, 0);
+    }
     (
+        false,
         account_reference_version(request.account_reference),
         request.created_at,
         request.account_reference,
