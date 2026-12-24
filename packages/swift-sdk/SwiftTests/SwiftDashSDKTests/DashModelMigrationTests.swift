@@ -368,6 +368,8 @@ final class DashModelMigrationTests: XCTestCase {
             throw StoreUnreadable()
         }
         defer { sqlite3_close(database) }
+        // The container that wrote the store may still be closing it.
+        sqlite3_busy_timeout(database, 10_000)
         var statement: OpaquePointer?
         let query = "SELECT tbl_name, name, sql FROM sqlite_master WHERE type = 'index'"
         XCTAssertEqual(sqlite3_prepare_v2(database, query, -1, &statement, nil), SQLITE_OK)
@@ -770,8 +772,9 @@ final class DashModelMigrationTests: XCTestCase {
             context.insert(type)
             context.insert(index)
             try context.save()
-            // Snapshot committed rows before releasing the writer: its teardown
-            // can checkpoint the WAL and contend with the backup's source read lock.
+            // Read the store before releasing its container, here and below: the
+            // container's teardown checkpoints the WAL under an exclusive lock, and
+            // `DashLegacyStoreSQLite` fails at once on a locked store.
             try withExtendedLifetime((container, context)) {
                 try DashLegacyStoreSQLite.copy(from: url, to: before)
             }
@@ -795,8 +798,10 @@ final class DashModelMigrationTests: XCTestCase {
             try context.save()
             index.name = "retained"
             try context.save()
+            try withExtendedLifetime((container, context)) {
+                try DashLegacyStoreSQLite.validatePreservation(from: before, to: url)
+            }
         }
-        try DashLegacyStoreSQLite.validatePreservation(from: before, to: url)
     }
 
     /// Local diagnostic only. The input never enters test resources, attachments
@@ -814,8 +819,12 @@ final class DashModelMigrationTests: XCTestCase {
         let migrated = directory.appendingPathComponent("migrated.store")
         try DashLegacyStoreSQLite.copy(from: source, to: before)
         try DashLegacyStoreSQLite.copy(from: before, to: migrated)
-        try autoreleasepool { _ = try DashModelContainer.create(url: migrated) }
-        try DashLegacyStoreSQLite.validatePreservation(from: before, to: migrated)
+        try autoreleasepool {
+            let container = try DashModelContainer.create(url: migrated)
+            try withExtendedLifetime(container) {
+                try DashLegacyStoreSQLite.validatePreservation(from: before, to: migrated)
+            }
+        }
         let walletId: Data = try autoreleasepool {
             let container = try DashModelContainer.create(url: migrated)
             let context = container.mainContext
@@ -837,6 +846,7 @@ final class DashModelMigrationTests: XCTestCase {
     func testHistoricalV2AddsDefaultsAndPreservesDocumentRelationships() throws {
         let (directory, url) = try copyFixture(Self.fixtures[1])
         defer { try? FileManager.default.removeItem(at: directory) }
+        let before = directory.appendingPathComponent("before.store")
         try autoreleasepool {
             let schema = Schema(versionedSchema: DashSchemaV2.self)
             let container = try ModelContainer(for: schema, configurations: [
@@ -850,9 +860,11 @@ final class DashModelMigrationTests: XCTestCase {
             container.mainContext.insert(type)
             container.mainContext.insert(index)
             try container.mainContext.save()
+            // Before the container is released, as in the V1 test above.
+            try withExtendedLifetime(container) {
+                try DashLegacyStoreSQLite.copy(from: url, to: before)
+            }
         }
-        let before = directory.appendingPathComponent("before.store")
-        try DashLegacyStoreSQLite.copy(from: url, to: before)
         try autoreleasepool {
             let container = try DashModelContainer.create(url: url)
             let context = container.mainContext
@@ -870,8 +882,10 @@ final class DashModelMigrationTests: XCTestCase {
             XCTAssertEqual(index.documentType?.persistentModelID, type.persistentModelID)
             XCTAssertEqual(type.indices?.count, 1)
             XCTAssertEqual(index.properties, ["name"])
+            try withExtendedLifetime((container, context)) {
+                try DashLegacyStoreSQLite.validatePreservation(from: before, to: url)
+            }
         }
-        try DashLegacyStoreSQLite.validatePreservation(from: before, to: url)
         try autoreleasepool {
             let container = try DashModelContainer.create(url: url)
             let index = try XCTUnwrap(container.mainContext.fetch(FetchDescriptor<PersistentIndex>()).first)
