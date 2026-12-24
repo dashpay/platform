@@ -106,8 +106,9 @@ pub struct CompositeSubQuery {
     /// (turning a limited lookup around would change the rows it returns).
     /// That direction is the one the page's outermost index level is walked
     /// in: ascending for a page with equality clauses only, whatever the
-    /// page's own ordering is, and the ordering of the `in` or range clause
-    /// for a page that has one.
+    /// page's own ordering is (unless the type is indexOnly and ordered by
+    /// the index's terminal, which it then follows), and the ordering of the
+    /// `in` or range clause for a page that has one.
     pub order_by_clauses: Vec<OrderClause>,
     /// Required for a documents lookup on a non-unique index: it caps the
     /// rows the lookup returns in total, in walk order, like an ordinary

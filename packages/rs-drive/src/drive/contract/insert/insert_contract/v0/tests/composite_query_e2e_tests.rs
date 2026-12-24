@@ -1551,6 +1551,60 @@ fn should_walk_a_page_with_only_equalities_ascending_whatever_its_order_by() {
     }
 }
 
+/// The exception to the rule above: the page of an indexOnly type whose equalities fix the
+/// index's prefix is rooted at the terminal level, so it follows the terminal's ordering.
+#[test]
+fn should_walk_an_index_only_page_with_only_equalities_as_its_terminal_is_ordered() {
+    let (drive, feed, dashpay) = setup();
+    seed_feed(&drive, &feed, &dashpay);
+    let pv = platform_version();
+    for (ascending, liked, reposted) in [
+        (true, vec![POST_A, POST_B], POST_A),
+        (false, vec![POST_B, POST_A], POST_B),
+    ] {
+        // The posts owner 1 likes, in the order of their ids, with one repost of them.
+        let mut page = page_by_hashtag(&feed, "dash", Some(10));
+        page.document_type = feed.document_type_for_name("like").expect("like");
+        page.internal_clauses = InternalClauses::extract_from_clauses(
+            vec![WhereClause {
+                field: "$ownerId".into(),
+                operator: WhereOperator::Equal,
+                value: Value::Identifier(OWNER_1),
+            }],
+            pv,
+        )
+        .expect("likes of an owner");
+        page.order_by.insert(
+            "postId".into(),
+            OrderClause {
+                field: "postId".into(),
+                ascending,
+            },
+        );
+        let query = page.with_sub_queries(vec![bound(
+            &feed,
+            "repost",
+            SubQueryKind::Documents,
+            BindingSource::Page,
+            "postId",
+            "postId",
+            Some(1),
+        )]);
+        let (proof, _) = drive
+            .query_composite_documents_with_proof(&query, pv)
+            .expect("proves");
+        let (_, result) = query
+            .verify_composite_documents_proof(&proof, pv)
+            .expect("verifies");
+        let page = SubQueryResult::Documents(result.page_documents);
+        assert_eq!(post_ids_of(&page, "postId"), liked);
+        assert_eq!(
+            post_ids_of(&result.sub_results[0], "postId"),
+            vec![reposted]
+        );
+    }
+}
+
 /// A minimal request never conflicts with the page's direction: a
 /// documents sub-query the caller left unordered on its bound field walks
 /// the page's way, so a descending page with default lookups merges and

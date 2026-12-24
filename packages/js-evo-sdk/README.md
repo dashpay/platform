@@ -1030,14 +1030,15 @@ Every documents sub-query walks in the page's direction. Leave a lookup's `order
 | The page's `where` | Direction |
 |---|---|
 | equality clauses only | ascending, whatever the page's `orderBy` |
-| an `in` or range clause | as that clause's field is ordered |
+| equality clauses only, on an `indexOnly` type ordered by the index's terminal property | as the terminal is ordered |
+| an `in` or range clause | as that clause's field is ordered (with several, the first in the index) |
 | nothing | as the first `orderBy` field is ordered |
 
 So the first page above counts as ascending and its next page, which adds `['$createdAt', '<', cursor]`, as descending. For sub-queries that must work the same on every page, give the first page a range clause too, for example `['$createdAt', '>', 0]`. That matters for:
 
 - a lookup with an `orderBy`: `['postId', 'asc']` is accepted on the first page above and refused on the next;
 - a lookup with a `limit` and no `orderBy`: when more documents match than the limit allows, it keeps those with the lowest bound values on the first page and those with the highest on the next;
-- a sibling: its own outermost index level follows the same table, so one with equality clauses only is refused on the next page unless it gets a range clause on its ordering property.
+- a sibling: its own outermost index level follows the same table, so one with equality clauses only is refused on the next page unless it gets a range clause on the property it is ordered by.
 
 ## Giving up a DPNS name
 

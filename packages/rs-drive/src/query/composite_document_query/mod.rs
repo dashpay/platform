@@ -219,8 +219,9 @@ pub struct DriveSubQuery<'a> {
     /// explicit ordering that disagrees is refused, because changing it
     /// for the proof would change the rows its limit selects. That
     /// direction is ascending for a page with equality clauses only,
-    /// whatever the page's own ordering is, and the ordering of the `in`
-    /// or range clause for a page that has one.
+    /// whatever the page's own ordering is (unless the type is indexOnly
+    /// and ordered by the index's terminal, which it then follows), and the
+    /// ordering of the `in` or range clause for a page that has one.
     pub order_by: Vec<OrderClause>,
     /// Required for a documents lookup on a non-unique index: it caps the
     /// rows the lookup returns in total, in walk order, exactly as the
@@ -1335,7 +1336,9 @@ impl<'a> DriveDocumentQuery<'a> {
     /// - with an `in` or a range clause, that clause's level (the first of
     ///   them in the index), walked as the field is ordered;
     /// - with equality clauses only, the last equality's level, walked
-    ///   ascending. The ordering of a later index property applies below it;
+    ///   ascending. The ordering of a later index property applies below it.
+    ///   An indexOnly type ordered by the index's terminal is the exception:
+    ///   its root is the terminal level, walked as ordered;
     /// - with no clause, the index's first property, walked as ordered.
     ///
     /// So a feed page `hashtag == x` ordered by `$createdAt` descending
@@ -1376,20 +1379,22 @@ impl<'a> DriveDocumentQuery<'a> {
             && path_query.query.query.left_to_right != direction
         {
             let direction = if direction { "ascending" } else { "descending" };
-            let page_rule = "the direction the page's outermost index level is walked in \
-                 (ascending when the page has equality clauses only, whatever its orderBy; \
-                 otherwise as its `in` or range field, or without clauses its first orderBy \
-                 field, is ordered)";
+            let page_rule = "the direction the page's outermost index level is walked in (as \
+                 its first `in` or range field in the index is ordered, or without clauses its \
+                 first orderBy field; with equality clauses only ascending, whatever its \
+                 orderBy, unless the type is indexOnly and ordered by the index's terminal)";
             return Err(unsupported(if sub_query.binding.is_none() {
                 format!(
                     "a sibling sub-query's outermost index level must be {direction}, \
-                     {page_rule}; order the sibling {direction} by its index property, with a \
-                     range clause on that property when it has equality clauses"
+                     {page_rule}; the sibling's own level follows the same rule: order its \
+                     first `in` or range field {direction}, and with equality clauses only add \
+                     a range clause on the index property after them"
                 )
             } else {
                 format!(
                     "a documents sub-query's outer ordering must be {direction}, {page_rule}; \
-                     leave the bound field unordered to follow it"
+                     order the sub-query's first `in` or range field in the index {direction} \
+                     (the bound field, left unordered, follows the page)"
                 )
             }));
         }
