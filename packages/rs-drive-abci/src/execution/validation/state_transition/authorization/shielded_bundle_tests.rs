@@ -57,6 +57,7 @@ use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use dpp::withdrawal::Pooling;
 use platform_version::version::mocks::v7_test::TEST_PLATFORM_V7;
+use platform_version::version::mocks::v9_test::TEST_PLATFORM_V9;
 use std::collections::BTreeMap;
 
 /// An action whose every field is `seed`-derived and not zero, its spend authorization signature
@@ -565,7 +566,7 @@ fn should_authorize_a_bundle_only_with_its_own_witness() {
     for transition in [shield.clone(), corrupted(|v0| v0.proof[100] ^= 0x01)] {
         let generation_2 = validate_shielded_proof(
             ShieldedProofToCheck::LegacyForm(&transition),
-            platform_version,
+            &TEST_PLATFORM_V9,
         )
         .expect("expected the check to run");
         let generation_3 = validate_shielded_proof(
