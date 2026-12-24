@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { fail } from './cli.mjs';
-import { getSession } from './scan.mjs';
+import { getSession, readBackSession } from './scan.mjs';
 import { leaseState } from './session-scope.mjs';
 
 export function requireOwned(s, auth) {
@@ -39,7 +39,7 @@ export async function replace(ctx, auth, stored, changes) {
       if (Number(e.code) === 10422) fail(4, 'Lease lost (10422).');
       failed = true;
     }
-    const result = await getSession(ctx, id).catch(uncertain);
+    const result = await (failed ? getSession(ctx, id) : readBackSession(ctx, id, next)).catch(uncertain);
     const { session, now } = result;
     if (session?.ownerId !== ownerId) uncertain();
     if (session.revision === next && isDeepStrictEqual(fields(session), properties)) return result;

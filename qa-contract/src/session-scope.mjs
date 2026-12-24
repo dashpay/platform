@@ -82,7 +82,7 @@ export function remaining(catalog, scope, runs, sessions, now, include = []) {
   return available(catalog, scope, latest, include, overlaps(catalog, scope, sessions, now).conflicts);
 }
 
-export function sessionResults(catalog, s, runs) {
+export function sessionResults(catalog, s, runs, include = []) {
   const ids = new Set(scopeIds(catalog, s));
   const latest = new Map();
   const progress = { planned: s.plannedCount, done: 0, pass: 0, fail: 0, blocked: 0, skipped: 0, outOfScope: 0 };
@@ -93,7 +93,7 @@ export function sessionResults(catalog, s, runs) {
   }
   progress.done = latest.size;
   for (const run of latest.values()) progress[run.result]++;
-  return { progress, missing: [...ids].filter((id) => !latest.has(id)), available: available(catalog, s, latest, []) };
+  return { progress, missing: [...ids].filter((id) => !latest.has(id)), available: available(catalog, s, latest, include) };
 }
 
 export function describe(s, now) {

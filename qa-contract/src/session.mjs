@@ -3,7 +3,7 @@ import { appCode, tierCode, categoryCode } from './codes.mjs';
 import { check, checkLengths, command, context, fail, options, runCli } from './cli.mjs';
 import { create, parseAttempt, recover, unknown } from './create-attempt.mjs';
 import { replace, requireLive, requireOwned } from './lease.mjs';
-import { catalogFor, getSession, liveScan, ownerScan, scanAll } from './scan.mjs';
+import { catalogFor, getSession, liveScan, ownerScan, readBackSession, scanAll } from './scan.mjs';
 import {
   compareCreated, describe, encodeIds, expiresAt, held, leaseState, overlaps, remaining, scopeIds, sessionResults,
 } from './session-scope.mjs';
@@ -45,10 +45,10 @@ function report(items, now) {
   return items.map(({ session: s, testIds }) => ({ session: describe(s, now), testIds }));
 }
 
-async function results(ctx, s) {
+async function results(ctx, s, include) {
   const catalog = await catalogFor(ctx, s);
   const runs = await ownerScan(ctx, 'testRun', s.ownerId, s.createdAt);
-  return sessionResults(catalog, s, runs.rows);
+  return sessionResults(catalog, s, runs.rows, include);
 }
 
 async function unclaimed(ctx, filter, catalog, include = []) {
@@ -143,7 +143,7 @@ async function start(ctx, v) {
     const { doc, attempt } = confirmed;
     const undecided = () => unknown(attempt, { exists: true, id: doc.id, claim: 'undecided' });
     if (!held(doc, confirmed.now)) fail(4, 'Session ended.');
-    const proof = await getSession(ctx, doc.id).catch(undecided);
+    const proof = await readBackSession(ctx, doc.id).catch(undecided);
     if (!proof.session || !fresh(proof.now) || proof.session.updatedAt == null) undecided();
     requireLive(proof.session, proof.now);
     return { session: describe(proof.session, proof.now), warnings: alerts };
@@ -168,12 +168,12 @@ async function list(ctx, v) {
   return { now, sessions: sessions.map((s) => describe(s, now)) };
 }
 
-async function existing(ctx, name, v) {
+async function existing(ctx, name, v, include) {
   check(v.session, 'Provide --session.');
   const { session: s, now } = await getSession(ctx, v.session);
   if (!s) fail(4, 'Session not found.');
   if (name === 'show') return { session: describe(s, now), progress: (await results(ctx, s)).progress };
-  if (name === 'remaining') return (await results(ctx, s)).available;
+  if (name === 'remaining') return (await results(ctx, s, include)).available;
 
   const auth = await ctx.auth();
   requireOwned(s, auth);
@@ -218,10 +218,11 @@ export function session([name, ...args], injected) {
     }
     if (name === 'list') return list(ctx, v);
     if (name === 'start') return start(ctx, v);
-    if (name === 'remaining' && !v.session) {
-      const filter = scope(v, ctx.network);
+    if (name === 'remaining') {
       const include = v.include?.split(',') ?? [];
       check(include.every((item) => ['pass', 'fail', 'blocked', 'skipped'].includes(item)), 'Invalid --include.');
+      if (v.session) return existing(ctx, name, v, include);
+      const filter = scope(v, ctx.network);
       return unclaimed(ctx, filter, await catalogFor(ctx, filter), include);
     }
     return existing(ctx, name, v);

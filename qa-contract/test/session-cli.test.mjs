@@ -60,7 +60,7 @@ function setup() {
       identities, documents, protocol: { versionUpgradeState: () => ({ currentProtocolVersion: 15 }) },
     },
     network: 'testnet', cfg: { contractId, ownerId, schemaSha: schemaSha() },
-    auth: () => ({ ownerId }), timeout: 0, log: (s) => logs.push(s),
+    auth: () => ({ ownerId }), timeout: 0, readBackDelay: 0, log: (s) => logs.push(s),
   };
   const exec = async (cmd) => {
     const args = cmd.split(' ');
@@ -122,6 +122,52 @@ for (const change of ['renewal', 'deleted cursor']) {
   });
 }
 
+test('should restart a catalog scan when a tier edit moves a test before the cursor', async () => {
+  const { db, documents, exec, page, pages } = setup();
+  db.testCase = Array.from({ length: 101 }, (_, i) => row(i, { app: 0, testId: String(i), tier: 1 }));
+  let height = metadata.height;
+  documents.queryWithProof = (q) => {
+    if (q.startAfter && height === metadata.height) {
+      const moved = db.testCase.pop();
+      moved.properties.tier = 0;
+      db.testCase.unshift(moved);
+      height++;
+    }
+    return { ...page(q), metadata: { ...metadata, height } };
+  };
+  const { body } = await exec('remaining --session ' + mine);
+  assert.equal(body.remaining.length, 101);
+  assert.ok(body.remaining.includes('100'));
+  assert.deepEqual(pages.filter((q) => q.documentTypeName === 'testCase').map((q) => q.startAfter),
+    [undefined, id(99), undefined, id(98)]);
+});
+
+test('should retain live leases when the local clock is ten hours ahead of the latest block', async (t) => {
+  const { db, documents, exec, page, pages } = setup();
+  const hour = 3600000;
+  t.mock.timers.enable({ apis: ['Date'], now: now + 10 * hour });
+  documents.queryWithProof = (q) => {
+    const result = page(q);
+    if (db.testSession[0].updatedAt <= q.where[1][2]) result.data.clear();
+    return result;
+  };
+  const { body } = await exec('list');
+  assert.deepEqual(pages.map((q) => q.where[1]), [
+    ['$updatedAt', '>', now + hour], ['$updatedAt', '>', now - 9 * hour],
+  ]);
+  assert.deepEqual(body.sessions.map((s) => s.id), [mine]);
+});
+
+test('should include only the requested latest outcomes in session-scoped remaining tests', async () => {
+  const { db, exec } = setup();
+  const cmd = 'remaining --session ' + mine;
+  const failed = { ...base, sessionId: mine, testId: 'A', result: 'fail' };
+  db.testRun = [row(1, failed), row(2, { ...failed, testId: 'B' }), row(3, { ...failed, testId: 'B', result: 'pass' })];
+  assert.deepEqual((await exec(cmd)).body.remaining, []);
+  assert.deepEqual((await exec(cmd + ' --include fail')).body.remaining, ['A']);
+  assert.equal((await exec(cmd + ' --include invalid')).code, 2);
+});
+
 for (const after of [false, true]) {
   test(`should stop after five failed scans ${after ? 'after' : 'before'} create`, async () => {
     const { db, sent, documents, page, exec } = setup();
@@ -148,7 +194,9 @@ test('should refuse stale starts, unknown or mixed ids, and keyless dry-run with
   assert.equal((await exec(start + ' --ids bad')).code, 2);
   assert.equal((await exec(start + ' --ids A --tier Essential')).code, 2);
   documents.queryWithProof = (q) => ({ ...page(q), metadata: { ...metadata, timeMs: now - 610000 } });
-  assert.equal((await exec(start)).code, 1);
+  const stale = await exec(start);
+  assert.equal(stale.code, 1);
+  assert.match(stale.body.error, /Missing or stale block time/);
   assert.equal(sent.length, 0);
 });
 
@@ -259,6 +307,42 @@ for (const landed of [true, false]) {
     assert.equal((await exec(finish.replace('abandoned', 'completed'))).code, 4);
   });
 }
+
+for (const action of ['heartbeat', 'forced start']) {
+  test(`should retry only the read after a confirmed ${action} when a node lags`, async () => {
+    const { db, documents, exec, sent } = setup();
+    const heartbeat = action === 'heartbeat';
+    if (!heartbeat) db.testSession = [];
+    const old = db.testSession[0];
+    const read = documents.getWithProof;
+    let reads = 0;
+    documents.getWithProof = (...args) => {
+      if (sent.length && ++reads === 1) return { data: old, metadata };
+      return read(...args);
+    };
+    const { code, body } = await exec(heartbeat ? 'heartbeat --session ' + mine + ' --note renewed' : start + ' --force');
+    assert.equal(code, 0);
+    assert.equal(body.session.id, mine);
+    if (heartbeat) assert.equal(body.session.note, 'renewed');
+    assert.equal(reads, 2);
+    assert.equal(sent.length, 1);
+  });
+}
+
+test('should stop after five read retries without resending a confirmed replace', async () => {
+  const { db, documents, exec, sent } = setup();
+  const old = db.testSession[0];
+  let reads = 0;
+  documents.getWithProof = () => {
+    if (sent.length) reads++;
+    return { data: old, metadata };
+  };
+  const { code, body } = await exec(finish);
+  assert.equal(code, 5);
+  assert.match(body.command, /show --session/);
+  assert.equal(reads, 6);
+  assert.equal(sent.length, 1);
+});
 
 test('should renew with full properties, advance revision and clear only the current test', async () => {
   const { exec, sent } = setup();
