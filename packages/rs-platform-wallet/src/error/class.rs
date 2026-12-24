@@ -346,6 +346,7 @@ impl PlatformWalletError {
             Self::FinalityTimeout(out_point)
             | Self::AssetLockRecipientMismatch { out_point, .. }
             | Self::AssetLockIdentityRecipientMismatch { out_point, .. }
+            | Self::AssetLockPlatformAddressRecipientMismatch { out_point, .. }
             // A bound top-up whose identity the wallet has not loaded yet: nothing was
             // submitted, and the resume goes on once it is.
             | Self::AssetLockIdentityNotLoaded { out_point, .. } => {

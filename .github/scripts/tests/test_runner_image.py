@@ -80,6 +80,19 @@ class SelectorTests(unittest.TestCase):
     def test_should_keep_npm_ordinary_pool_labels(self):
         self.assertEqual(json.loads(self.select({}, kind="npm")["labels"]), ["self-hosted", "npm-pr"])
 
+    def test_should_route_wasm_builds_to_the_matching_x64_pool_without_waiting(self):
+        for revision in (self.manifest["recipe_revision"], "a" * 40):
+            manifest = dict(self.manifest, recipe_revision=revision)
+            args = ["runner-image.py", "ordinary", "--kind", "rust", "--arch", "X64",
+                    "--output", str(self.output)]
+            with patch.object(sys, "argv", args), patch.object(runner, "read_manifest", return_value=manifest), \
+                    patch.object(runner, "api", side_effect=AssertionError("unexpected candidate lookup")):
+                runner.main()
+            key, labels = self.output.read_text().split("=", 1)
+            self.assertEqual(key, "labels")
+            self.assertEqual(json.loads(labels), runner.ordinary_labels(manifest, "rust", "X64"))
+            self.output.unlink()
+
     def test_new_head_or_closed_pr_rejects_stale_run(self):
         event = {"pull_request": copy.deepcopy(self.pr)}
         self.pr["head"]["sha"] = "e" * 40

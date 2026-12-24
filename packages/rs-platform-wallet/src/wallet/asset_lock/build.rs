@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLockReadGuard;
 
-use crate::changeset::{AssetLockRecipient, ShieldedRecipientRaw};
+use crate::changeset::{AssetLockRecipient, PlatformAddressRecipients, ShieldedRecipientRaw};
 use dashcore::Address as DashAddress;
 use dashcore::{OutPoint, ScriptBuf, Transaction, TxOut};
 use dpp::prelude::Identifier;
@@ -98,18 +98,18 @@ struct ReleasedFundingAddress {
 ///   fails, the lock is not tracked and is recovered by resuming the drain
 ///   with the same operation UUID, not by its outpoint.
 /// - For a lock whose row is made durable before the broadcast (an identity
-///   registration, an identity top-up, or a shielded funding on a backend that
-///   records shielded recipients) the callback likewise runs before the row
-///   is stored and before the lock is tracked. If that store fails, the row's
-///   removal is stored behind it: once that removal is durable the inputs are
-///   released and the call fails with
+///   registration, an identity top-up, an external Platform-address funding, or
+///   a shielded funding on a backend that records shielded recipients) the
+///   callback likewise runs before the row is stored and before the lock is
+///   tracked. If that store fails, the row's removal is stored behind it: once
+///   that removal is durable the inputs are released and the call fails with
 ///   [`PlatformWalletError::AssetLockAbandonedBeforeSend`], and nothing was
 ///   sent; otherwise the row may come back after a restart, the inputs stay
 ///   reserved, and the call fails with
 ///   [`PlatformWalletError::TransactionBroadcastUnconfirmed`].
 ///   A broadcaster rejection is judged as in the first case, except that a
-///   lock that funds an identity has its removal made durable before the call
-///   fails with [`PlatformWalletError::TransactionBroadcast`]. If that removal
+///   lock that funds an identity or an external Platform address has its
+///   removal made durable before the call fails with [`PlatformWalletError::TransactionBroadcast`]. If that removal
 ///   cannot be made durable, the inputs stay reserved and the call fails with
 ///   [`PlatformWalletError::TransactionBroadcastUnconfirmed`].
 ///
@@ -1402,10 +1402,66 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
     }
 
+    fn require_a_writable_store_for_external_funding(&self) -> WalletResult<()> {
+        if self.persister.refuses_writes() {
+            return Err(PlatformWalletError::Persistence(
+                "an external Platform-address funding requires a store that accepts writes: \
+                 this one is open read-only"
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// An external Platform-address funding is built only for a backend that
+    /// keeps its recipients across a restart
+    /// ([`PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING`]).
+    /// Nothing on chain names the payee, so a backend that loses the record
+    /// would reload the lock as an owned top-up, and a resume would refund
+    /// the sender instead of paying the payee. A backend opened read-only
+    /// declares what it can restore and stores nothing, so it is refused too.
+    /// Checked before anything is built or reserved.
+    pub(crate) fn require_platform_address_recipient_persistence(&self) -> WalletResult<()> {
+        self.require_a_writable_store_for_external_funding()?;
+        let capabilities = self.persister.persistence_capabilities();
+        let required = PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING;
+        if capabilities.contains(required) {
+            Ok(())
+        } else {
+            Err(PlatformWalletError::Persistence(format!(
+                "an external Platform-address funding requires persistence capabilities {:?}",
+                capabilities.missing(required).names()
+            )))
+        }
+    }
+
+    /// A resumed external Platform-address funding is submitted only on a
+    /// backend that can write the lock's row
+    /// ([`PersistenceCapabilities::TRACKED_ASSET_LOCKS`]): reading the
+    /// recipients back does not make the row's later `Consumed` status
+    /// durable, and a backend that drops it would load the paid lock as
+    /// pending after a restart. So would one opened read-only. Checked before
+    /// anything is submitted.
+    pub(crate) fn require_tracked_asset_lock_persistence(&self) -> WalletResult<()> {
+        self.require_a_writable_store_for_external_funding()?;
+        let capabilities = self.persister.persistence_capabilities();
+        let required = PersistenceCapabilities::TRACKED_ASSET_LOCKS;
+        if capabilities.contains(required) {
+            Ok(())
+        } else {
+            Err(PlatformWalletError::Persistence(format!(
+                "resuming an external Platform-address funding requires persistence \
+                 capabilities {:?}",
+                capabilities.missing(required).names()
+            )))
+        }
+    }
+
     /// The build → persist → track → broadcast pipeline every funded lock
     /// goes through. `recipient` is who the lock will pay. For a shielded
-    /// funding (Type 18, the Orchard address) and an unbound identity top-up
-    /// (the identity) it is recorded on the row created here (see
+    /// funding (Type 18, the Orchard address), an unbound identity top-up
+    /// (the identity) and an external Platform-address funding (the
+    /// recipient map) it is recorded on the row created here (see
     /// [`recorded_recipients`]), so it is exactly as durable before dispatch
     /// as `operation_id`: flushed before the broadcast for a drain, and for a
     /// recipient the backend can record; queued before it otherwise. The row
@@ -1465,10 +1521,16 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         if operation.is_some() {
             self.require_wallet_drain_persistence()?;
         }
-        let (shielded_recipient, identity_recipient) =
-            recorded_recipients(funding_type, recipient)?;
+        let RecordedRecipients {
+            shielded: shielded_recipient,
+            identity: identity_recipient,
+            platform_addresses: platform_address_recipients,
+        } = recorded_recipients(funding_type, recipient)?;
         if identity_recipient.is_some() {
             self.require_identity_recipient_persistence()?;
+        }
+        if platform_address_recipients.is_some() {
+            self.require_platform_address_recipient_persistence()?;
         }
         let amount = hold_top_up_to_minimum(funding_type, amount)?;
         // Serialize build→persist so a concurrent build cannot interleave its
@@ -1608,16 +1670,35 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // pool and failed for good, dropping it, or have written an older
         // pool after it, so the gate trusts only a store no other flush can
         // have emptied or written over (`WalletPersister::store_durably`).
-        // For a lock that funds an identity (see `funds_identity_durably`) the
-        // pool is the only record of the credit output's key index, which a
-        // resume after a restart needs to sign with: it is not stored here but
-        // in the same durable changeset as the row (below), so the two reach
-        // disk together or not at all, and a flush between two separate writes
-        // cannot commit the row without it.
+        // For a lock whose row must be durable before it is sent the pool is
+        // the only record of the credit output's key index, which a resume
+        // after a restart needs to sign the funded transition: it is not
+        // stored here but in the same durable changeset as that row (below),
+        // so the two reach disk together or not at all, and a flush between
+        // two separate writes cannot commit the row without it.
         // Aborting BEFORE broadcast is harmless (no tx on the wire); the other
         // asset-lock accounts keep their keys on-device, so they stay best-effort.
-        let funds_identity = operation.is_none() && funds_identity_durably(funding_type);
-        let (funding_pools, row_funding_pools) = if funds_identity {
+        //
+        // Those locks are the ones that fund an identity (see
+        // `funds_identity_durably`) and an external Platform-address funding,
+        // always: a crash after the broadcast would otherwise leave coins
+        // locked with no row to resume them from. Whatever the backend
+        // declares, one that refuses the row stops the send; the capability to
+        // keep a recorded identity or Platform-address recipient was required
+        // before the build. A shielded funding only where the backend can
+        // record its recipient: a host without the capability keeps the
+        // best-effort row every other funding has.
+        let platform_address_recipients_recorded = platform_address_recipients.is_some();
+        let funds_identity_or_external_address = operation.is_none()
+            && (funds_identity_durably(funding_type) || platform_address_recipients_recorded);
+        let row_must_be_durable = funds_identity_or_external_address
+            || (operation.is_none()
+                && shielded_recipient.is_some()
+                && self
+                    .persister
+                    .persistence_capabilities()
+                    .contains(PersistenceCapabilities::ASSET_LOCK_SHIELDED_RECIPIENTS));
+        let (funding_pools, row_funding_pools) = if row_must_be_durable {
             (Vec::new(), funding_pools)
         } else {
             (funding_pools, Vec::new())
@@ -1664,20 +1745,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             }
         }
 
-        // A lock that funds an identity always: a crash after the broadcast
-        // would otherwise leave coins locked with no row to resume them from.
-        // Whatever the backend declares, one that refuses the row stops the
-        // send. An unbound top-up's capability to keep the recipient was
-        // required before the build.
-        let row_must_be_durable = operation.is_none()
-            && (funds_identity
-                || (shielded_recipient.is_some()
-                    && self
-                        .persister
-                        .persistence_capabilities()
-                        .contains(PersistenceCapabilities::ASSET_LOCK_SHIELDED_RECIPIENTS)));
         let tracked = TrackedAssetLock {
-            platform_address_recipients: None,
+            platform_address_recipients,
             operation_id: operation.map(|context| context.operation_id),
             out_point,
             transaction: tx.clone(),
@@ -1691,15 +1760,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             identity_recipient,
             minimum_recipient_credits,
         };
-        // A rejected lock's row is removed durably for a drain and for a lock
-        // that funds an identity, whose row was stored durably: a lost removal
-        // would let that row come back after a restart and be resumed, paying
-        // a second time after the user funded another lock. Every other row
-        // is removed best-effort (#6308).
-        let removal_must_be_durable = operation.is_some() || funds_identity;
+        // A rejected lock's row is removed durably for a drain, for a lock
+        // that funds an identity and for an external Platform-address funding:
+        // a lost removal would let that row come back after a restart and be
+        // resumed, paying a second time after the user funded another lock.
+        // Every other row is removed best-effort (#6308).
+        let removal_must_be_durable = operation.is_some() || funds_identity_or_external_address;
         // Put back if that durable removal fails (below). A drain's row is
         // not: its operation context recovers it.
-        let kept_on_uncertain_removal = funds_identity.then(|| tracked.clone());
+        let kept_on_uncertain_removal = funds_identity_or_external_address.then(|| tracked.clone());
         if let Some(operation) = operation {
             operation.retain_checkpoint(tracked.clone());
             operation.set(AssetLockOperationState::Pending, Some(out_point));
@@ -1727,9 +1796,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             changeset.asset_locks.insert(out_point, (&tracked).into());
             // Durable only once no other flush of the wallet's records can
             // have dropped the row (`WalletPersister::store_durably`), and
-            // with the funding pool for a lock that funds an identity (see the
-            // pool gate above): a resume after a restart signs with the key
-            // index it records.
+            // with the funding pool (see the pool gate above): a resume after
+            // a restart signs with the key index it records.
             let durable = self.persister.store_durably(PlatformWalletChangeSet {
                 asset_locks: Some(changeset),
                 account_address_pools: row_funding_pools,
@@ -1810,10 +1878,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         ),
                     ));
                 };
-                let unstored = match (identity_recipient, shielded_recipient) {
-                    (Some(_), _) => "identity recipient",
-                    (None, Some(_)) => "shielded recipient",
-                    (None, None) => "row",
+                let unstored = if identity_recipient.is_some() {
+                    "identity recipient"
+                } else if platform_address_recipients_recorded {
+                    "Platform-address recipient"
+                } else if shielded_recipient.is_some() {
+                    "shielded recipient"
+                } else {
+                    "row"
                 };
                 if let Err(removal_error) = removal {
                     tracing::warn!(
@@ -1922,17 +1994,18 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             if matches!(e, crate::broadcaster::BroadcastError::Rejected { .. }) {
                 let cs_untrack = self.untrack_asset_lock(&out_point).await;
                 let removed_built_row = cs_untrack.removed.contains(&out_point);
-                // A drain's row and that of a lock funding an identity are
-                // removed durably (see `removal_must_be_durable`): the retry
-                // verdict is given only once the removal is durable.
+                // The row of a drain, of a lock funding an identity and of an
+                // external Platform-address funding is removed durably (see
+                // `removal_must_be_durable`): the retry verdict is given only
+                // once the removal is durable.
                 if removed_built_row && removal_must_be_durable {
                     let kind = match funding_type {
                         _ if operation.is_some() => "drain",
                         AssetLockFundingType::IdentityRegistration => "identity registration",
                         AssetLockFundingType::IdentityTopUp
                         | AssetLockFundingType::IdentityTopUpNotBound => "identity top-up",
+                        AssetLockFundingType::AssetLockAddressTopUp => "Platform-address funding",
                         AssetLockFundingType::IdentityInvitation
-                        | AssetLockFundingType::AssetLockAddressTopUp
                         | AssetLockFundingType::AssetLockShieldedAddressTopUp => "asset lock",
                     };
                     if let Err(error) = self.store_lock_removal_durably(cs_untrack) {
@@ -1951,14 +2024,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         // A drain's row stays out of memory: a generic resume
                         // must never dispatch it, and its operation context,
                         // still `Pending` with this outpoint, recovers it.
-                        // An identity-funding lock's row is stored durably
+                        // Any other row here (a lock funding an identity, an
+                        // external Platform-address funding) is stored durably
                         // again, as at its build (a resume may send it at once,
                         // and a recorded recipient exists nowhere else), then put
                         // back, `Built`: the unknown outcome's "resume this
                         // outpoint" finds it, a resume re-broadcasts it
                         // (`Rejected` with the production broadcaster means
                         // only that this send never left the device) and pays
-                        // the identity once, and the fence ends on its spend.
+                        // its recipient once, and the fence ends on its spend.
                         // If the store fails too, or the wallet was replaced
                         // meanwhile (the generation check in
                         // `track_asset_lock`), it stays out.
@@ -2018,9 +2092,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     .await;
                     // Rejected, and its row durably gone: nothing can send the
                     // lock, so its funding index goes back too. Only after a
-                    // durable removal (a drain or a lock that funds an
-                    // identity): every other type's removal is only queued
-                    // (#6308), so its row may come back after a restart, and
+                    // durable removal (a drain, a lock that funds an identity,
+                    // an external Platform-address funding): every other
+                    // lock's removal is only queued (#6308), so its row may come back after a restart, and
                     // a handed-back index would let the next lock share its
                     // funding address. Those keep the index used.
                     //
@@ -2199,8 +2273,16 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 }
 
-/// The recipients the tracked row of a new lock records, as
-/// `(shielded_recipient, identity_recipient)`.
+/// The recipients the tracked row of a new lock records (see
+/// [`recorded_recipients`]).
+#[derive(Debug, Default, PartialEq)]
+struct RecordedRecipients {
+    shielded: Option<ShieldedRecipientRaw>,
+    identity: Option<Identifier>,
+    platform_addresses: Option<PlatformAddressRecipients>,
+}
+
+/// The recipients the tracked row of a new lock records.
 ///
 /// - A shielded funding records its Orchard address when it has one.
 /// - An unbound identity top-up must name the identity it pays: its credit
@@ -2209,20 +2291,35 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 ///   could later be resumed into whichever identity a recovery passes.
 /// - A bound top-up may name its identity, but records nothing: the account's
 ///   registration index already names it.
+/// - A Platform-address funding records its recipient map when it pays
+///   someone else (an external funding); an owned one names none.
 /// - Every other pairing of a funding type and a recipient is refused, so a
 ///   recipient is never silently dropped.
 fn recorded_recipients(
     funding_type: AssetLockFundingType,
     recipient: Option<AssetLockRecipient>,
-) -> WalletResult<(Option<ShieldedRecipientRaw>, Option<Identifier>)> {
+) -> WalletResult<RecordedRecipients> {
     match (funding_type, recipient) {
         (
             AssetLockFundingType::AssetLockShieldedAddressTopUp,
             Some(AssetLockRecipient::Shielded(raw)),
-        ) => Ok((Some(raw), None)),
+        ) => Ok(RecordedRecipients {
+            shielded: Some(raw),
+            ..Default::default()
+        }),
         (AssetLockFundingType::IdentityTopUpNotBound, Some(AssetLockRecipient::Identity(id))) => {
-            Ok((None, Some(id)))
+            Ok(RecordedRecipients {
+                identity: Some(id),
+                ..Default::default()
+            })
         }
+        (
+            AssetLockFundingType::AssetLockAddressTopUp,
+            Some(AssetLockRecipient::PlatformAddresses(recipients)),
+        ) => Ok(RecordedRecipients {
+            platform_addresses: Some(recipients),
+            ..Default::default()
+        }),
         (
             AssetLockFundingType::IdentityTopUpNotBound,
             None | Some(AssetLockRecipient::Shielded(_) | AssetLockRecipient::PlatformAddresses(_)),
@@ -2230,7 +2327,7 @@ fn recorded_recipients(
             "an unbound identity top-up lock must name the identity it pays".into(),
         )),
         (AssetLockFundingType::IdentityTopUp, Some(AssetLockRecipient::Identity(_)))
-        | (_, None) => Ok((None, None)),
+        | (_, None) => Ok(RecordedRecipients::default()),
         (
             funding_type,
             Some(

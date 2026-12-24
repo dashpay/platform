@@ -1,4 +1,4 @@
-use crate::changeset::SHIELDED_RECIPIENT_SIZE;
+use crate::changeset::{PlatformAddressRecipients, SHIELDED_RECIPIENT_SIZE};
 use crate::error::payment_delivery_tests::table;
 use crate::wallet::core::WalletGeneration;
 use crate::{test_support::prelude::*, WalletResult};
@@ -2184,14 +2184,32 @@ async fn a_deferred_retry_stands_down_when_the_row_moved_on_meanwhile() {
 /// another identity recreated it), the retry sends nothing.
 #[tokio::test(start_paused = true)]
 async fn should_stand_down_a_deferred_retry_when_the_row_was_replaced_meanwhile() {
-    // The replacement records another identity recipient, or another
-    // shielded one.
-    for replace_shielded in [false, true] {
+    // The replacement records another identity recipient, another
+    // shielded one, other Platform addresses, or no Platform addresses
+    // where the approved row recorded some.
+    let payees = |tag: u8| {
+        PlatformAddressRecipients::new([(PlatformAddress::P2pkh([tag; 20]), None)].into()).unwrap()
+    };
+    for replaced in [
+        "identity",
+        "shielded",
+        "platform addresses",
+        "no platform addresses",
+    ] {
         let broadcaster = Arc::new(StartingUpBroadcaster::comes_up_after(
             TRANSPORT_COMES_UP_AFTER_THE_CEILING,
         ));
         let fixture = tracked_lock_at(broadcaster.clone(), AssetLockStatus::Built).await;
 
+        if replaced == "no platform addresses" {
+            let mut wm = fixture.wallet_manager.write().await;
+            wm.get_wallet_info_mut(&fixture.wallet_id)
+                .expect("wallet must remain registered")
+                .tracked_asset_locks
+                .get_mut(&fixture.out_point)
+                .expect("tracked")
+                .platform_address_recipients = Some(payees(0x0e));
+        }
         let _ = fixture
             .manager
             .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(300)))
@@ -2207,10 +2225,15 @@ async fn should_stand_down_a_deferred_retry_when_the_row_was_replaced_meanwhile(
                 .tracked_asset_locks
                 .get_mut(&fixture.out_point)
                 .expect("tracked");
-            if replace_shielded {
-                lock.shielded_recipient = Some([0x0c; SHIELDED_RECIPIENT_SIZE]);
-            } else {
-                lock.identity_recipient = Some(dpp::prelude::Identifier::from([0x0b; 32]));
+            match replaced {
+                "identity" => {
+                    lock.identity_recipient = Some(dpp::prelude::Identifier::from([0x0b; 32]));
+                }
+                "shielded" => {
+                    lock.shielded_recipient = Some([0x0c; SHIELDED_RECIPIENT_SIZE]);
+                }
+                "no platform addresses" => lock.platform_address_recipients = None,
+                _ => lock.platform_address_recipients = Some(payees(0x0d)),
             }
             assert_eq!(lock.status, AssetLockStatus::Built);
         }
@@ -2219,7 +2242,7 @@ async fn should_stand_down_a_deferred_retry_when_the_row_was_replaced_meanwhile(
         assert_eq!(
             broadcaster.attempts().len(),
             1,
-            "replace_shielded={replace_shielded}: the retry saw another lock at the \
+            "replaced {replaced}: the retry saw another lock at the \
                  outpoint and sent nothing"
         );
         assert!(!fixture.retry_deferred());

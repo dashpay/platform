@@ -6,6 +6,7 @@ use crate::{
         cold_mock_sdk_on_network_at, fund_test_platform_wallet, pinned_mock_sdk_on_network_at,
         platform_address_wallet_in, prelude::*, test_platform_wallet_manager,
         test_platform_wallet_manager_with, NoopTestPersister, P2pqkhStoringTestPersister,
+        RecordingPersister, WalletSigner,
     },
     wallet::{
         asset_lock::tracked::{AssetLockStatus, TrackedAssetLock},
@@ -659,9 +660,15 @@ async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock() {
     assert!(!info.tracked_asset_locks.contains_key(&seen[0]));
 }
 
+/// The same pass-through for the third-party entry point, whose remainder output is the wallet's
+/// own address. Its backend keeps the recipients, which an external funding requires.
 #[tokio::test]
 async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock_external() {
-    let (manager, wallet_id) = test_platform_wallet_manager().await;
+    let (manager, wallet_id) = test_platform_wallet_manager_with(Arc::new(
+        RecordingPersister::new()
+            .attesting(PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING),
+    ))
+    .await;
     let wallet = manager.registered_wallet(&wallet_id).await;
     wallet.sdk().mock_verified_protocol_version(15).unwrap();
     let signer = fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 10_000_000).await;
@@ -801,6 +808,28 @@ async fn should_refuse_a_p2pkh_recipient_before_building_an_asset_lock_on_a_netw
         fund_own_p2pkh_address_on(cold_mock_sdk_on_network_at(16)).await;
 
     assert_refused_as_deprecated_before_any_lock(&error, &address, &seen, tracked);
+}
+
+/// A network proven at a protocol version before address funding exists (it starts at 11) gets
+/// no asset lock: the transition would be refused only after the Core funds were locked.
+#[tokio::test]
+async fn should_refuse_a_recipient_before_building_an_asset_lock_on_a_network_proven_before_address_funding(
+) {
+    let (error, _address, seen, tracked) =
+        fund_own_p2pkh_address_on(cold_mock_sdk_on_network_at(10)).await;
+
+    assert!(seen.is_empty(), "no lock may be built: {seen:?}");
+    assert!(!tracked);
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    let PlatformWalletError::Sdk(source) = error.dispatched_source() else {
+        panic!("expected the SDK's consensus refusal, got {error:?}");
+    };
+    assert_matches!(
+        source.consensus_error(),
+        Some(ConsensusError::BasicError(
+            BasicError::StateTransitionNotActiveError(_)
+        ))
+    );
 }
 
 #[tokio::test]
@@ -1364,6 +1393,858 @@ async fn assert_refused_as_deprecated_on_a_resume(
             Some(ConsensusError::BasicError(
                 BasicError::DeprecatedPlatformAddressTypeError(refused)
             )) if fixture.addresses.contains_key(refused.address()));
+}
+
+/// A wallet on a backend attesting `capabilities`, holding 1 DASH, with its signer and an
+/// external payment: 1,000,000 credits to a third party and the wallet's own next address as the
+/// remainder. The network is proven at protocol version 15, which credits P2PKH addresses.
+struct ExternalFunding {
+    _manager: Arc<PlatformWalletManager<RecordingPersister>>,
+    wallet: Arc<PlatformWallet>,
+    persister: Arc<RecordingPersister>,
+    signer: WalletSigner,
+    recipients: BTreeMap<PlatformAddress, Option<Credits>>,
+}
+
+const EXTERNAL_PAYEE: u8 = 0x77;
+const EXTERNAL_FUNDING_DUFFS: u64 = 5_000_000;
+
+async fn external_funding_on(capabilities: PersistenceCapabilities) -> ExternalFunding {
+    external_funding_over(RecordingPersister::new().attesting(capabilities)).await
+}
+
+async fn external_funding_over(persister: RecordingPersister) -> ExternalFunding {
+    let persister = Arc::new(persister);
+    let (manager, wallet_id) = test_platform_wallet_manager_with(Arc::clone(&persister)).await;
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    wallet.sdk().mock_verified_protocol_version(15).unwrap();
+    let signer = fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 100_000_000).await;
+    let remainder = wallet
+        .platform()
+        .next_unused_receive_address(PlatformPaymentAccountKey {
+            account: ChildIndex::ZERO,
+            key_class: ChildIndex::ZERO,
+        })
+        .await
+        .unwrap();
+    ExternalFunding {
+        _manager: manager,
+        wallet,
+        persister,
+        signer,
+        recipients: BTreeMap::from([(remainder, None), (p2pkh(EXTERNAL_PAYEE), Some(1_000_000))]),
+    }
+}
+
+impl ExternalFunding {
+    /// Funds `recipients` from the wallet balance through the external entry point. Returns the
+    /// error (the never-started SPV client sends nothing) and every lock the builder reported.
+    async fn fund(
+        &self,
+        recipients: BTreeMap<PlatformAddress, Option<Credits>>,
+    ) -> (PlatformWalletError, Vec<OutPoint>) {
+        let seen = Mutex::new(Vec::new());
+        let observer = |out_point: OutPoint| seen.lock().unwrap().push(out_point);
+        let error = self
+            .wallet
+            .platform()
+            .fund_from_asset_lock_external(
+                AssetLockFunding::FromWalletBalance {
+                    amount_duffs: EXTERNAL_FUNDING_DUFFS,
+                    account_index: 0,
+                    max_fee_duffs: None,
+                },
+                0,
+                recipients,
+                &NullAddressSigner,
+                &self.signer,
+                None,
+                Some(&observer),
+            )
+            .await
+            .expect_err("the call cannot complete without Core or Platform");
+        (error, seen.into_inner().unwrap())
+    }
+
+    /// The first changeset the backend was handed that stores a row for `out_point`.
+    fn row_write(&self, out_point: &OutPoint) -> Option<PlatformWalletChangeSet> {
+        self.persister.stored_changesets().into_iter().find(|cs| {
+            cs.asset_locks
+                .as_ref()
+                .is_some_and(|locks| locks.asset_locks.contains_key(out_point))
+        })
+    }
+
+    fn stored_lock_rows(&self) -> usize {
+        self.persister
+            .stored_changesets()
+            .iter()
+            .filter_map(|cs| cs.asset_locks.as_ref())
+            .map(|locks| locks.asset_locks.len())
+            .sum()
+    }
+
+    async fn tracked_locks(&self) -> usize {
+        let wm = self.wallet.wallet_manager().read().await;
+        wm.info(&self.wallet.wallet_id()).tracked_asset_locks.len()
+    }
+}
+
+/// An external payment records its recipients on the lock's row, in one write with the funding
+/// pool a resume signs with, and that write is committed before anything else is asked of the
+/// backend: whatever the host's built-lock callback did with the outpoint, the wallet knows whom
+/// the lock pays after a restart.
+#[tokio::test]
+async fn should_record_the_external_recipients_durably_before_the_lock_is_sent() {
+    let funding =
+        external_funding_on(PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING).await;
+
+    let (error, built) = funding.fund(funding.recipients.clone()).await;
+
+    let [out_point] = built.as_slice() else {
+        panic!("one lock is built: {error:?}");
+    };
+    let write = funding.row_write(out_point).expect("the row was stored");
+    let row = &write.asset_locks.as_ref().unwrap().asset_locks[out_point];
+    assert_eq!(
+        row.platform_address_recipients,
+        Some(PlatformAddressRecipients::new(funding.recipients.clone()).unwrap())
+    );
+    assert_eq!(
+        row.funding_type,
+        AssetLockFundingType::AssetLockAddressTopUp
+    );
+    assert_eq!(row.status, AssetLockStatus::Built);
+    assert!(
+        !write.account_address_pools.is_empty(),
+        "the funding pool is in the row's own write"
+    );
+    let committed = funding.persister.committed(&funding.wallet.wallet_id());
+    assert!(
+        committed.iter().any(|cs| cs
+            .asset_locks
+            .as_ref()
+            .is_some_and(|locks| locks.asset_locks.contains_key(out_point))),
+        "the row was flushed, not left buffered"
+    );
+}
+
+/// An owned funding records no recipients, on the same backend.
+#[tokio::test]
+async fn should_record_no_recipients_for_an_owned_funding() {
+    let funding =
+        external_funding_on(PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING).await;
+    let mut owned = funding.recipients.clone();
+    owned.retain(|_, amount| amount.is_none());
+    let seen = Mutex::new(Vec::new());
+    let observer = |out_point: OutPoint| seen.lock().unwrap().push(out_point);
+
+    funding
+        .wallet
+        .platform()
+        .fund_from_asset_lock(
+            AssetLockFunding::FromWalletBalance {
+                amount_duffs: EXTERNAL_FUNDING_DUFFS,
+                account_index: 0,
+                max_fee_duffs: None,
+            },
+            0,
+            owned,
+            vec![],
+            &NullAddressSigner,
+            &funding.signer,
+            None,
+            Some(&observer),
+        )
+        .await
+        .expect_err("the call cannot complete without Core or Platform");
+
+    let built = seen.into_inner().unwrap();
+    let write = funding.row_write(&built[0]).expect("the row was stored");
+    assert_eq!(
+        write.asset_locks.as_ref().unwrap().asset_locks[&built[0]].platform_address_recipients,
+        None
+    );
+}
+
+/// A backend that would lose the recipients across a restart, or keep them apart from the lock's
+/// row or its funding key, gets no external funding: nothing is built, stored or reported, the
+/// refusal names what is missing, and it is `NotSent`, so the host corrects its setup and no lock
+/// is waited for.
+#[tokio::test]
+async fn should_refuse_an_external_funding_on_a_backend_that_cannot_keep_its_recipients() {
+    use PersistenceCapabilities as C;
+    let without = |dropped: C| {
+        C::from_bits_retain(C::EXTERNAL_PLATFORM_ADDRESS_FUNDING.bits() & !dropped.bits())
+    };
+    for (declared, missing) in [
+        (C::NONE, "asset_lock_platform_address_recipients"),
+        (
+            C::IDENTITY_RECIPIENT_TOP_UP,
+            "asset_lock_platform_address_recipients",
+        ),
+        (without(C::ATOMIC_CHANGESETS), "atomic_changesets"),
+        // Every backend allowed to fund an external payment can also finish it: write its
+        // row's status and restore it.
+        (without(C::TRACKED_ASSET_LOCKS), "tracked_asset_locks"),
+        (without(C::WALLET_RESTORE), "wallet_restore"),
+        (
+            without(C::ASSET_LOCK_FUNDING_INDICES),
+            "asset_lock_funding_indices",
+        ),
+    ] {
+        let funding = external_funding_on(declared).await;
+
+        let (error, built) = funding.fund(funding.recipients.clone()).await;
+
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::Persistence(message) if message.contains(missing),
+            "{missing}: {error:?}"
+        );
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{missing}: {error:?}"
+        );
+        assert!(built.is_empty(), "{missing}: no lock was built");
+        assert_eq!(funding.stored_lock_rows(), 0, "{missing}");
+        assert_eq!(funding.tracked_locks().await, 0, "{missing}");
+    }
+}
+
+/// A store opened read-only, as SQLite is to recover a damaged database, still declares all it
+/// can restore. It takes no external payment, neither a new one nor a resumed one: Platform would
+/// be paid and the row would load as pending again.
+#[tokio::test]
+async fn should_refuse_an_external_payment_on_a_read_only_store() {
+    let read_only = || {
+        RecordingPersister::new()
+            .attesting(PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING)
+            .read_only()
+    };
+    let assert_refused = |error: &PlatformWalletError, delivery| {
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::Persistence(message) if message.contains("read-only"),
+            "{error:?}"
+        );
+        assert_eq!(error.payment_delivery(), delivery, "{error:?}");
+    };
+
+    let funding = external_funding_over(read_only()).await;
+    let (error, built) = funding.fund(funding.recipients.clone()).await;
+    assert_refused(&error, PaymentDelivery::NotSent);
+    assert!(built.is_empty());
+    assert_eq!(funding.stored_lock_rows(), 0);
+    assert_eq!(funding.tracked_locks().await, 0);
+
+    let fixture = recorded_lock_fixture_over(read_only(), true).await;
+    for refused in [
+        fixture.recorded_resume().await,
+        fixture.external_resume(fixture.recipients.clone()).await,
+    ] {
+        assert_refused(
+            &refused.unwrap_err(),
+            PaymentDelivery::LockHeld(fixture.out_point),
+        );
+        fixture.assert_untouched().await;
+    }
+}
+
+/// A fresh funding refused for its recipients (no remainder, two remainders, a remainder the
+/// account does not hold) or for an account the wallet does not have built and sent nothing: it
+/// is `NotSent`, whatever the refusal's variant alone would read as, so the host corrects the
+/// request instead of waiting for a payment that has no lock.
+#[tokio::test]
+async fn should_class_a_fresh_funding_refused_for_its_recipients_as_not_sent() {
+    let funding =
+        external_funding_on(PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING).await;
+    let payee = (p2pkh(EXTERNAL_PAYEE), Some(1_000_000));
+    let own = *funding
+        .recipients
+        .iter()
+        .find(|(_, amount)| amount.is_none())
+        .unwrap()
+        .0;
+    let fund_on_account = |account: u32, recipients| {
+        let funding = &funding;
+        async move {
+            let seen = Mutex::new(Vec::new());
+            let observer = |out_point: OutPoint| seen.lock().unwrap().push(out_point);
+            let error = funding
+                .wallet
+                .platform()
+                .fund_from_asset_lock_external(
+                    AssetLockFunding::FromWalletBalance {
+                        amount_duffs: EXTERNAL_FUNDING_DUFFS,
+                        account_index: 0,
+                        max_fee_duffs: None,
+                    },
+                    account,
+                    recipients,
+                    &NullAddressSigner,
+                    &funding.signer,
+                    None,
+                    Some(&observer),
+                )
+                .await
+                .unwrap_err();
+            (error, seen.into_inner().unwrap())
+        }
+    };
+    for (account, recipients, what) in [
+        (0, BTreeMap::from([payee]), "no remainder"),
+        (
+            0,
+            BTreeMap::from([(own, None), (p2pkh(0x7A), None)]),
+            "two remainders",
+        ),
+        (
+            0,
+            BTreeMap::from([payee, (p2pkh(0x7A), None)]),
+            "a remainder the account does not hold",
+        ),
+        (7, funding.recipients.clone(), "no such account"),
+    ] {
+        let (error, built) = fund_on_account(account, recipients).await;
+
+        assert!(built.is_empty(), "{what}: a lock was built: {error:?}");
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{what}: {error:?}"
+        );
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::AddressOperation(_)
+                | PlatformWalletError::AddressNotFound(_)
+                | PlatformWalletError::AddressSync(_),
+            "{what}: {error:?}"
+        );
+        assert_eq!(funding.stored_lock_rows(), 0, "{what}");
+    }
+}
+
+/// A recipient map DPP's structure rules refuse (an explicit output below the minimum, more
+/// outputs than a transition takes) would be refused by the SDK only after the lock is broadcast,
+/// stranding Core funds in a lock that recorded recipients pin to this map. It is refused before
+/// any lock is built, as `NotSent`.
+#[tokio::test]
+async fn should_refuse_a_recipient_map_dpp_rejects_before_building_a_lock() {
+    let limits = &LATEST_PLATFORM_VERSION.dpp.state_transitions;
+    let min_output_amount = limits.address_funds.min_output_amount;
+    let below_minimum = BTreeMap::from([(p2pkh(0xBB), Some(min_output_amount - 1))]);
+    // As many explicit outputs as a transition takes, plus the remainder: one too many.
+    let too_many: BTreeMap<_, _> = (0..limits.max_address_outputs)
+        .map(|i| {
+            let mut hash = [0xBB; 20];
+            hash[..2].copy_from_slice(&i.to_be_bytes());
+            (PlatformAddress::P2pkh(hash), Some(min_output_amount))
+        })
+        .collect();
+    for (explicit, what) in [(below_minimum, "below minimum"), (too_many, "too many")] {
+        let funding =
+            external_funding_on(PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING).await;
+        let mut recipients = explicit;
+        recipients.extend(
+            funding
+                .recipients
+                .iter()
+                .filter(|(_, amount)| amount.is_none())
+                .map(|(address, amount)| (*address, *amount)),
+        );
+
+        let (error, built) = funding.fund(recipients).await;
+
+        assert!(built.is_empty(), "{what}: a lock was built: {error:?}");
+        let PlatformWalletError::Sdk(source) = error.dispatched_source() else {
+            panic!("{what}: expected the SDK's consensus refusal, got {error:?}");
+        };
+        assert_matches!(
+            source.consensus_error(),
+            Some(ConsensusError::BasicError(
+                BasicError::OutputBelowMinimumError(_)
+                    | BasicError::TransitionOverMaxOutputsError(_)
+            )),
+            "{what}: {error:?}"
+        );
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{what}: {error:?}"
+        );
+        assert_eq!(funding.stored_lock_rows(), 0, "{what}");
+    }
+}
+
+/// The preflight validates the transition generation the submission would build at
+/// `platform_version`; a generation this wallet cannot build is refused before the asset lock
+/// exists instead of after it.
+#[test]
+fn should_refuse_a_funding_transition_generation_the_preflight_cannot_build() {
+    let addresses = BTreeMap::from([(p2pqkh(0x0A), Some(1_000_000)), (p2pqkh(0xBB), None)]);
+    let strategy = remainder_fee_strategy(&addresses).unwrap();
+
+    let latest = PlatformVersion::latest();
+    validate_funding_structure(&addresses, &strategy, latest)
+        .expect("the generation the latest version selects validates");
+
+    let mut unknown = latest.clone();
+    unknown
+        .dpp
+        .state_transition_conversion_versions
+        .address_funding_from_asset_lock_transition = 1;
+    assert_matches!(
+        validate_funding_structure(&addresses, &strategy, &unknown),
+        Err(PlatformWalletError::Sdk(dash_sdk::Error::Protocol(
+            ProtocolError::UnknownVersionMismatch { received: 1, .. }
+        )))
+    );
+}
+
+/// A wallet tracking one chain-locked Platform-address lock on a backend attesting
+/// `capabilities`, as a restart finds an external payment whose Platform submit failed. The row
+/// records `recipients` when given: a payment of 1,000,000 credits to a third party with the
+/// wallet's own address as the remainder, unless the test replaces them.
+struct RecordedLockFixture {
+    _manager: Arc<PlatformWalletManager<RecordingPersister>>,
+    wallet: Arc<PlatformWallet>,
+    recipients: BTreeMap<PlatformAddress, Option<Credits>>,
+    out_point: OutPoint,
+}
+
+async fn recorded_lock_fixture_on(
+    capabilities: PersistenceCapabilities,
+    records_recipients: bool,
+) -> RecordedLockFixture {
+    recorded_lock_fixture_over(
+        RecordingPersister::new().attesting(capabilities),
+        records_recipients,
+    )
+    .await
+}
+
+async fn recorded_lock_fixture_over(
+    persister: RecordingPersister,
+    records_recipients: bool,
+) -> RecordedLockFixture {
+    let ExternalFunding {
+        _manager,
+        wallet,
+        recipients,
+        ..
+    } = external_funding_over(persister).await;
+    let transaction = fixtures::transaction(3, vec![], vec![]);
+    let out_point = OutPoint::new(transaction.txid(), 0);
+    wallet
+        .wallet_manager()
+        .write()
+        .await
+        .info_mut(&wallet.wallet_id())
+        .tracked_asset_locks
+        .insert(
+            out_point,
+            TrackedAssetLock {
+                operation_id: None,
+                out_point,
+                transaction,
+                account_index: 0,
+                funding_type: AssetLockFundingType::AssetLockAddressTopUp,
+                identity_index: 0,
+                amount: 1_000_000,
+                status: AssetLockStatus::ChainLocked,
+                proof: Some(AssetLockProof::Chain(ChainAssetLockProof {
+                    core_chain_locked_height: 42,
+                    out_point,
+                })),
+                shielded_recipient: None,
+                identity_recipient: None,
+                minimum_recipient_credits: None,
+                platform_address_recipients: records_recipients
+                    .then(|| PlatformAddressRecipients::new(recipients.clone()).unwrap()),
+            },
+        );
+    RecordedLockFixture {
+        _manager,
+        wallet,
+        recipients,
+        out_point,
+    }
+}
+
+async fn recorded_lock_fixture() -> RecordedLockFixture {
+    recorded_lock_fixture_on(
+        PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING,
+        true,
+    )
+    .await
+}
+
+impl RecordedLockFixture {
+    fn resume(&self) -> AssetLockFunding {
+        AssetLockFunding::FromExistingAssetLock {
+            out_point: self.out_point,
+            consume_invitation_voucher: false,
+        }
+    }
+
+    async fn owned_resume(&self) -> WalletResult<PlatformAddressChangeSet> {
+        let mut owned = self.recipients.clone();
+        owned.retain(|_, amount| amount.is_none());
+        Box::pin(self.wallet.platform().fund_from_asset_lock(
+            self.resume(),
+            0,
+            owned,
+            vec![],
+            &NullAddressSigner,
+            &NullAssetLockSigner,
+            None,
+            None,
+        ))
+        .await
+    }
+
+    async fn external_resume(
+        &self,
+        recipients: BTreeMap<PlatformAddress, Option<Credits>>,
+    ) -> WalletResult<PlatformAddressChangeSet> {
+        Box::pin(self.wallet.platform().fund_from_asset_lock_external(
+            self.resume(),
+            0,
+            recipients,
+            &NullAddressSigner,
+            &NullAssetLockSigner,
+            None,
+            None,
+        ))
+        .await
+    }
+
+    async fn recorded_resume(&self) -> WalletResult<PlatformAddressChangeSet> {
+        Box::pin(
+            self.wallet
+                .platform()
+                .resume_platform_address_funding_to_recorded_recipients(
+                    self.out_point,
+                    &NullAddressSigner,
+                    &NullAssetLockSigner,
+                    None,
+                ),
+        )
+        .await
+    }
+
+    async fn edit_row(&self, edit: impl FnOnce(&mut TrackedAssetLock)) {
+        let mut wm = self.wallet.wallet_manager().write().await;
+        edit(
+            wm.info_mut(&self.wallet.wallet_id())
+                .tracked_asset_locks
+                .get_mut(&self.out_point)
+                .unwrap(),
+        );
+    }
+
+    /// The row is still tracked as it was: nothing was sent from it.
+    async fn assert_untouched(&self) {
+        let wm = self.wallet.wallet_manager().read().await;
+        let row = &wm.info(&self.wallet.wallet_id()).tracked_asset_locks[&self.out_point];
+        assert_eq!(row.status, AssetLockStatus::ChainLocked);
+    }
+}
+
+/// After a restart, an external payment whose Platform submit failed cannot be resumed as an
+/// owned funding (which would refund the sender), nor to other recipients: both are refused
+/// before anything is submitted, naming the lock as held. The recorded recipients resume it,
+/// named by the caller or read from the row.
+#[tokio::test]
+async fn should_resume_a_recorded_external_funding_only_to_its_recipients() {
+    let fixture = recorded_lock_fixture().await;
+    let recorded = PlatformAddressRecipients::new(fixture.recipients.clone()).unwrap();
+    let mut redirected = fixture.recipients.clone();
+    redirected.remove(&p2pkh(EXTERNAL_PAYEE));
+    redirected.insert(p2pkh(EXTERNAL_PAYEE + 1), Some(1_000_000));
+
+    for (refused, how) in [
+        (fixture.owned_resume().await, "owned"),
+        (fixture.external_resume(redirected).await, "redirected"),
+    ] {
+        let error = refused.expect_err(how);
+        assert_matches!(
+            &error,
+            PlatformWalletError::AssetLockPlatformAddressRecipientMismatch {
+                out_point,
+                recorded: r,
+            } if *out_point == fixture.out_point && **r == recorded,
+            "{how}: {error:?}"
+        );
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::LockHeld(fixture.out_point),
+            "{how}"
+        );
+        fixture.assert_untouched().await;
+    }
+
+    assert!(reached_resume(
+        fixture.external_resume(fixture.recipients.clone()).await
+    ));
+    assert!(reached_resume(fixture.recorded_resume().await));
+}
+
+/// A Platform-address lock that records no recipients (an owned funding, or an external one
+/// tracked before recipients were recorded) is resumed as before by a caller that names the
+/// payees: the wallet cannot tell the two apart, so which path resumes it is the host's call.
+/// The resume that names none is refused: it pays only what a lock recorded.
+#[tokio::test]
+async fn should_resume_a_lock_without_recipients_to_the_payees_the_caller_names() {
+    let fixture = recorded_lock_fixture_on(
+        PersistenceCapabilities::EXTERNAL_PLATFORM_ADDRESS_FUNDING,
+        false,
+    )
+    .await;
+
+    assert!(reached_resume(fixture.owned_resume().await));
+    assert!(reached_resume(
+        fixture.external_resume(fixture.recipients.clone()).await
+    ));
+
+    let refused = fixture.recorded_resume().await.unwrap_err();
+    assert_matches!(
+        refused.dispatched_source(),
+        PlatformWalletError::InvalidParameter(message) if message.contains("records no recipients"),
+        "{refused:?}"
+    );
+    // The lock still holds the payment's Core funds: named as held, so the host resumes it to
+    // the payees it saved rather than funding another.
+    assert_eq!(
+        refused.payment_delivery(),
+        PaymentDelivery::LockHeld(fixture.out_point)
+    );
+    fixture.assert_untouched().await;
+}
+
+/// The resume to recorded recipients refuses a lock it cannot pay before anything is submitted:
+/// one the wallet does not track, one of another funding type, a consumed one, and one whose
+/// recorded remainder no platform payment account of the wallet holds.
+#[tokio::test]
+async fn should_refuse_a_recorded_recipients_resume_of_a_lock_it_cannot_pay() {
+    let fixture = recorded_lock_fixture().await;
+
+    fixture
+        .edit_row(|row| row.funding_type = AssetLockFundingType::IdentityTopUp)
+        .await;
+    assert_matches!(
+        fixture.recorded_resume().await,
+        Err(PlatformWalletError::AssetLockFundingMismatch { .. })
+    );
+
+    fixture
+        .edit_row(|row| {
+            row.funding_type = AssetLockFundingType::AssetLockAddressTopUp;
+            row.status = AssetLockStatus::Consumed;
+        })
+        .await;
+    assert_matches!(
+        fixture.recorded_resume().await,
+        Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point))
+            if out_point == fixture.out_point
+    );
+
+    fixture
+        .edit_row(|row| {
+            row.status = AssetLockStatus::ChainLocked;
+            row.platform_address_recipients = Some(
+                PlatformAddressRecipients::new(BTreeMap::from([
+                    (p2pkh(EXTERNAL_PAYEE), Some(1_000_000)),
+                    (p2pkh(0x79), None),
+                ]))
+                .unwrap(),
+            );
+        })
+        .await;
+    let refused = fixture.recorded_resume().await.unwrap_err();
+    assert_matches!(
+        refused.dispatched_source(),
+        PlatformWalletError::AddressNotFound(_),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.payment_delivery(),
+        PaymentDelivery::LockHeld(fixture.out_point)
+    );
+    fixture.assert_untouched().await;
+
+    fixture
+        .wallet
+        .wallet_manager()
+        .write()
+        .await
+        .info_mut(&fixture.wallet.wallet_id())
+        .tracked_asset_locks
+        .remove(&fixture.out_point);
+    assert_matches!(
+        fixture.recorded_resume().await,
+        Err(PlatformWalletError::AssetLockNotTracked(out_point)) if out_point == fixture.out_point
+    );
+}
+
+/// A resume to the recipients read from a row needs the row it claims to still record them. A
+/// row that records the payees at the first read and is then recreated at the outpoint by an
+/// owned funding (recording none) is refused at the claim, and one that records none already at
+/// the first read is refused there: nothing is sent to the old payees either way, and the lock is
+/// named as held.
+#[tokio::test]
+async fn should_refuse_old_payees_for_a_row_that_no_longer_records_them() {
+    for recreated_after_the_first_check in [false, true] {
+        let fixture = recorded_lock_fixture().await;
+        let payees = PlatformAddressRecipients::new(fixture.recipients.clone()).unwrap();
+        if !recreated_after_the_first_check {
+            fixture
+                .edit_row(|row| row.platform_address_recipients = None)
+                .await;
+        }
+        let wallet_manager = Arc::clone(fixture.wallet.wallet_manager());
+        let wallet_id = fixture.wallet.wallet_id();
+        let out_point = fixture.out_point;
+        // Between the first check and the claim.
+        let recreate = move |seen: OutPoint| {
+            assert_eq!(seen, out_point);
+            let mut wm = wallet_manager
+                .try_write()
+                .expect("no manager lock is held between the two checks");
+            wm.info_mut(&wallet_id)
+                .tracked_asset_locks
+                .get_mut(&out_point)
+                .unwrap()
+                .platform_address_recipients = None;
+        };
+
+        let refused = fixture
+            .wallet
+            .platform()
+            .asset_locks
+            .resolve_funding_with_authority(
+                fixture.resume(),
+                AssetLockFundingType::AssetLockAddressTopUp,
+                0,
+                Some(AssetLockRecipient::PlatformAddresses(payees)),
+                ExistingLockAuthority::RecordedPlatformAddressRecipients,
+                &NullAssetLockSigner,
+                None,
+                recreate,
+            )
+            .await
+            .map(|_| ())
+            .expect_err("the row no longer records the payees");
+
+        assert_matches!(
+            refused.dispatched_source(),
+            PlatformWalletError::InvalidParameter(message)
+                if message.contains("no longer records the recipients"),
+            "recreated after the first check={recreated_after_the_first_check}: {refused:?}"
+        );
+        assert_eq!(
+            refused.payment_delivery(),
+            PaymentDelivery::LockHeld(out_point),
+            "recreated after the first check={recreated_after_the_first_check}: {refused:?}"
+        );
+        fixture.assert_untouched().await;
+    }
+}
+
+/// A resumed external payment is submitted only on a backend that can write the lock's row: one
+/// that reads the recipients back but drops the row's writes would report the paid lock pending
+/// after a restart. A backend allowed to fund one has the row writer (it is in the composite), so
+/// this is a host that dropped it across a restart. The refusal comes before anything is
+/// submitted, names what is missing and names the lock as held: it went out before, so it is
+/// never `NotSent`.
+#[tokio::test]
+async fn should_refuse_to_resume_an_external_payment_on_a_backend_without_a_row_writer() {
+    use PersistenceCapabilities as C;
+    let fixture = recorded_lock_fixture_on(
+        C::from_bits_retain(
+            C::EXTERNAL_PLATFORM_ADDRESS_FUNDING.bits() & !C::TRACKED_ASSET_LOCKS.bits(),
+        ),
+        true,
+    )
+    .await;
+
+    for refused in [
+        fixture.recorded_resume().await,
+        fixture.external_resume(fixture.recipients.clone()).await,
+    ] {
+        let refused = refused.unwrap_err();
+        assert_matches!(
+            refused.dispatched_source(),
+            PlatformWalletError::Persistence(message) if message.contains("tracked_asset_locks"),
+            "{refused:?}"
+        );
+        assert_eq!(
+            refused.payment_delivery(),
+            PaymentDelivery::LockHeld(fixture.out_point),
+            "{refused:?}"
+        );
+        fixture.assert_untouched().await;
+    }
+    // An owned resume of a lock that records none needs no row writer, as before.
+    fixture
+        .edit_row(|row| row.platform_address_recipients = None)
+        .await;
+    assert!(reached_resume(fixture.owned_resume().await));
+}
+
+/// The account a resume to recorded recipients credits is the one holding the recorded
+/// remainder address, of either address type the wallet funds; a remainder no account holds is
+/// refused.
+#[tokio::test]
+async fn should_resolve_the_remainder_account_from_the_recorded_recipients() {
+    let (manager, wallet_id) =
+        test_platform_wallet_manager_with(Arc::new(P2pqkhStoringTestPersister)).await;
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    let out_point = OutPoint::null();
+    let own_p2pkh = wallet
+        .platform()
+        .next_unused_receive_address(PlatformPaymentAccountKey {
+            account: ChildIndex::ZERO,
+            key_class: ChildIndex::ZERO,
+        })
+        .await
+        .unwrap();
+    let own_p2pqkh = wallet
+        .platform()
+        .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+        .await
+        .unwrap();
+    let paying = |remainder: PlatformAddress| {
+        PlatformAddressRecipients::new(BTreeMap::from([
+            (p2pqkh(EXTERNAL_PAYEE), Some(1_000_000)),
+            (remainder, None),
+        ]))
+        .unwrap()
+    };
+
+    for own in [own_p2pkh, own_p2pqkh] {
+        assert_eq!(
+            wallet
+                .platform()
+                .account_holding_remainder(&out_point, &paying(own))
+                .await
+                .unwrap(),
+            0,
+            "{own:?}"
+        );
+    }
+    for foreign in [p2pkh(0x79), p2pqkh(0x79)] {
+        assert_matches!(
+            wallet
+                .platform()
+                .account_holding_remainder(&out_point, &paying(foreign))
+                .await,
+            Err(PlatformWalletError::AddressNotFound(_)),
+            "{foreign:?}"
+        );
+    }
 }
 
 #[test]

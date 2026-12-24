@@ -8,6 +8,8 @@
     "node": ">=22"
   },
   "scripts": {
+    "update": "node src/update.mjs",
+    "session": "node src/session.mjs",
     "register": "node src/register.mjs",
     "seed": "node src/seed.mjs",
     "submit-run": "node src/submit-run.mjs",
@@ -18,6 +20,7 @@
     "derive-key": "node src/derive-identity-key.mjs"
   },
   "dependencies": {
-    "@dashevo/evo-sdk": "^5.0.3"
+    "@dashevo/evo-sdk": "^5.1.2",
+    "@dashevo/wasm-dpp2": "^5.1.2"
   }
 }
