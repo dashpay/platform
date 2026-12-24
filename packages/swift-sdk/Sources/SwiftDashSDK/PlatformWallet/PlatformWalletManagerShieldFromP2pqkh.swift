@@ -67,11 +67,22 @@ extension PlatformWalletManager {
     /// for the P2PQKH ones, before the next preflight.
     ///
     /// Admitted until its result is delivered, as [`shieldedShield`] is.
+    ///
+    /// `maxFeeCredits`, when given, is the most the shield may keep for its
+    /// fee: the `feeReserveCredits` [`shieldedShieldPreflightWithP2pqkh`]
+    /// showed. Rust plans the inputs again when the shield runs. One that
+    /// would keep more, as when a P2PQKH address received credits since the
+    /// fee was shown, throws
+    /// `.addressFeeAboveLimit(feeCredits:maxFeeCredits:payment:)` before
+    /// anything is signed, proved or sent (`payment` is not sent); Rust may
+    /// have read the mnemonic by then. Show `feeCredits` and shield again
+    /// with it as the limit once the user accepts it. `nil` sets no limit.
     public func shieldedShieldWithP2pqkh(
         walletId: Data,
         shieldedAccount: UInt32 = 0,
         paymentAccount: UInt32 = 0,
         amount: UInt64,
+        maxFeeCredits: UInt64? = nil,
         addressSigner: KeychainSigner,
         storage: WalletStorage = WalletStorage()
     ) async throws {
@@ -90,10 +101,17 @@ extension PlatformWalletManager {
                     else {
                         throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
                     }
-                    try calls.shieldWithP2pqkh(
-                        handle, widPtr, shieldedAccount, paymentAccount, amount,
-                        signerHandle, resolverHandle
-                    ).check()
+                    if let maxFeeCredits {
+                        try calls.shieldWithP2pqkhWithinFeeLimit(
+                            handle, widPtr, shieldedAccount, paymentAccount, amount,
+                            maxFeeCredits, signerHandle, resolverHandle
+                        ).check()
+                    } else {
+                        try calls.shieldWithP2pqkh(
+                            handle, widPtr, shieldedAccount, paymentAccount, amount,
+                            signerHandle, resolverHandle
+                        ).check()
+                    }
                 }
             }
         }
@@ -104,8 +122,8 @@ extension PlatformWalletManager {
     ///
     /// [`shieldedShieldToRecipient`] with both kinds of input: the recipient
     /// and `memo` are as there, and the inputs, `addressSigner`, `storage`,
-    /// what happens below protocol version 16, the errors and the balances
-    /// afterwards are as in [`shieldedShieldWithP2pqkh`].
+    /// what happens below protocol version 16, `maxFeeCredits`, the errors
+    /// and the balances afterwards are as in [`shieldedShieldWithP2pqkh`].
     public func shieldedShieldToRecipientWithP2pqkh(
         walletId: Data,
         shieldedAccount: UInt32 = 0,
@@ -113,6 +131,7 @@ extension PlatformWalletManager {
         recipientRaw43: Data,
         amount: UInt64,
         memo: String? = nil,
+        maxFeeCredits: UInt64? = nil,
         addressSigner: KeychainSigner,
         storage: WalletStorage = WalletStorage()
     ) async throws {
@@ -153,10 +172,18 @@ extension PlatformWalletManager {
                         // `nil` / empty → null pointer (no memo); otherwise the
                         // text as a C string. Rust checks the 32-byte limit.
                         let send: (UnsafePointer<CChar>?) throws -> Void = { memoCStr in
-                            try calls.shieldToRecipientWithP2pqkh(
-                                handle, widPtr, shieldedAccount, paymentAccount,
-                                recipientPtr, amount, memoCStr, signerHandle, resolverHandle
-                            ).check()
+                            if let maxFeeCredits {
+                                try calls.shieldToRecipientWithP2pqkhWithinFeeLimit(
+                                    handle, widPtr, shieldedAccount, paymentAccount,
+                                    recipientPtr, amount, memoCStr, maxFeeCredits,
+                                    signerHandle, resolverHandle
+                                ).check()
+                            } else {
+                                try calls.shieldToRecipientWithP2pqkh(
+                                    handle, widPtr, shieldedAccount, paymentAccount,
+                                    recipientPtr, amount, memoCStr, signerHandle, resolverHandle
+                                ).check()
+                            }
                         }
                         if let memo, !memo.isEmpty {
                             try memo.withCString { try send($0) }

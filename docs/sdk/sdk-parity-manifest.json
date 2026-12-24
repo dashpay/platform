@@ -100,6 +100,10 @@
     "platform_address_wallet_preflight_transfer_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/platform_addresses/fee_limit.rs",
     "platform_address_wallet_withdraw_to_address_within_fee_limit_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/fee_limit.rs",
     "platform_address_wallet_withdraw_amount_to_address_within_fee_limit_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/fee_limit.rs",
+    "platform_wallet_manager_shielded_shield_within_fee_limit": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+    "platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+    "platform_wallet_manager_shielded_shield_within_fee_limit_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
+    "platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_register_identity_from_account_addresses_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/identity_registration_account_addresses.rs",
     "platform_wallet_batch_list_pending": "packages/rs-platform-wallet-ffi/src/batch.rs",
     "platform_wallet_batch_resolve_pending": "packages/rs-platform-wallet-ffi/src/batch.rs",
@@ -6010,7 +6014,11 @@
         "platform_address_wallet_transfer_typed_within_fee_limit_with_mnemonic_resolver",
         "platform_address_wallet_preflight_transfer_with_p2pqkh",
         "platform_address_wallet_withdraw_to_address_within_fee_limit_with_mnemonic_resolver",
-        "platform_address_wallet_withdraw_amount_to_address_within_fee_limit_with_mnemonic_resolver"
+        "platform_address_wallet_withdraw_amount_to_address_within_fee_limit_with_mnemonic_resolver",
+        "platform_wallet_manager_shielded_shield_within_fee_limit",
+        "platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit",
+        "platform_wallet_manager_shielded_shield_within_fee_limit_with_mnemonic_resolver",
+        "platform_wallet_manager_shielded_shield_to_recipient_within_fee_limit_with_mnemonic_resolver"
       ],
       "required_persistence_capabilities": [
         "atomic_changesets"

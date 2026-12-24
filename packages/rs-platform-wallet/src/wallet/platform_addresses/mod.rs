@@ -61,6 +61,7 @@ pub use p2pqkh::{
 pub use provider::{
     PerAccountPlatformAddressState, PerWalletPlatformAddressState, PlatformAddressTag,
 };
+pub(crate) use transfer::refuse_fee_above_limit;
 pub use transfer::{TransferPlan, TransferPreflight};
 #[cfg(feature = "shielded")]
 pub(crate) use wallet::merge_platform_payment_candidate_addresses;

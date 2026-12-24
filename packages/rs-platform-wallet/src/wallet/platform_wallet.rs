@@ -54,6 +54,8 @@ use super::persister::PrivatePaymentRestoreRetry;
 use super::persister::WalletPersister;
 #[cfg(feature = "shielded")]
 use super::platform_addresses::merge_platform_payment_candidate_addresses;
+#[cfg(feature = "shielded")]
+use super::platform_addresses::refuse_fee_above_limit;
 use super::platform_addresses::PlatformAddressWallet;
 #[cfg(feature = "shielded")]
 use super::platform_addresses::DEFAULT_P2PQKH_KEY_TYPE;

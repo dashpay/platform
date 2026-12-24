@@ -21,6 +21,10 @@ use key_wallet::bip32::ChildIndex;
 use key_wallet::{Mnemonic, Network, PlatformP2PKHAddress};
 
 use super::*;
+use crate::changeset::{
+    ClientStartState, PersistenceCapabilities, PersistenceError, PlatformWalletChangeSet,
+    PlatformWalletPersistence,
+};
 use crate::error::PaymentDelivery;
 use crate::test_support::{
     pinned_mock_sdk_on_network_at, NoopTestEventHandler, P2pqkhStoringTestPersister,
@@ -29,11 +33,13 @@ use crate::test_support::{
 use crate::wallet::platform_addresses::{
     P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhSeedSigner, DEFAULT_P2PQKH_KEY_TYPE,
 };
+use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::platform_wallet::{plan_shield_inputs, plan_shield_inputs_of_key_types};
 use crate::wallet::shielded::operations::{
     shield_fee_reserve_credits, shield_fee_reserve_for_inputs, shield_size_budget_for_inputs,
 };
 use crate::wallet::shielded::viewing_key_bind_tests::coordinator_at;
+use crate::wallet::shielded::OrchardKeySet;
 use crate::PlatformWalletManager;
 
 const DASH: Credits = 100_000_000_000;
@@ -500,5 +506,213 @@ async fn should_refuse_the_seed_of_another_wallet_before_anything_is_planned() {
             if matches!(*source, PlatformWalletError::ShieldedBuildError(_))
     );
     assert_eq!(host.asked.load(Ordering::SeqCst), 0);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+/// Stores nothing, and declares what a wallet needs of its store to hold `P2pqkh` addresses
+/// and to bind shielded keys.
+struct ShieldBindingTestPersister;
+
+impl PlatformWalletPersistence for ShieldBindingTestPersister {
+    fn store(&self, _: WalletId, _: PlatformWalletChangeSet) -> Result<(), PersistenceError> {
+        Ok(())
+    }
+
+    fn flush(&self, _: WalletId) -> Result<(), PersistenceError> {
+        Ok(())
+    }
+
+    fn load(&self) -> Result<ClientStartState, PersistenceError> {
+        Ok(ClientStartState::default())
+    }
+
+    fn persistence_capabilities(&self) -> PersistenceCapabilities {
+        PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES
+            .union(PersistenceCapabilities::SHIELDED_FVK_RESTART)
+    }
+}
+
+/// A wallet with its shielded keys bound on a coordinator, one `P2pkh` address holding 1 DASH,
+/// and the fee reserve its preflight shows for that.
+async fn bound_wallet_shown_a_fee(
+    tag: &str,
+) -> (
+    Arc<PlatformWalletManager<ShieldBindingTestPersister>>,
+    Arc<PlatformWallet>,
+    Arc<NetworkShieldedCoordinator>,
+    std::path::PathBuf,
+    Credits,
+) {
+    let latest = PlatformVersion::latest().protocol_version;
+    let manager = Arc::new(PlatformWalletManager::new(
+        Arc::new(pinned_mock_sdk_on_network_at(latest)),
+        Arc::new(ShieldBindingTestPersister),
+        Arc::new(NoopTestEventHandler),
+    ));
+    let wallet = manager.seeded_wallet(Network::Testnet, &seed()).await;
+    let directory = std::env::temp_dir().join(format!(
+        "shield_fee_limit_{tag}_{}_{}",
+        std::process::id(),
+        hex::encode(&wallet.wallet_id()[..4])
+    ));
+    let coordinator = coordinator_at(&directory);
+    wallet
+        .bind_shielded(&seed()[..], &[0], &coordinator)
+        .await
+        .unwrap();
+    fund_p2pkh(&wallet, [1; 20], DASH).await;
+    let shown = wallet
+        .shielded_shield_preflight_with_held_p2pqkh(0)
+        .await
+        .unwrap()
+        .fee_reserve_credits;
+    (manager, wallet, coordinator, directory, shown)
+}
+
+#[tokio::test]
+async fn should_refuse_a_shield_above_its_fee_limit_without_signing() {
+    let (_manager, wallet, coordinator, directory, shown) = bound_wallet_shown_a_fee("above").await;
+    // Credits arrive on a `P2pqkh` address after the fee was shown: its witness raises the
+    // reserve of the shield the wallet would now make.
+    fund_p2pqkh(&wallet, 0, 3 * DASH).await;
+    let now = wallet
+        .shielded_shield_preflight_with_held_p2pqkh(0)
+        .await
+        .unwrap()
+        .fee_reserve_credits;
+    assert!(now > shown);
+    let host = HostSigner::default();
+    let recipient = OrchardKeySet::from_seed(&[0x24; 32], Network::Testnet, 0)
+        .unwrap()
+        .default_address
+        .to_raw_address_bytes();
+
+    let into_own_pool = wallet
+        .shielded_shield_from_account_with_p2pqkh_seed_within_fee_limit(
+            &coordinator,
+            0,
+            0,
+            DASH / 2,
+            Some(shown),
+            Some(seed()),
+            &host,
+            UnreachableProver,
+        )
+        .await
+        .unwrap_err();
+    assert_matches!(
+        into_own_pool,
+        PlatformWalletError::AddressFeeAboveLimit { fee_credits, max_fee_credits }
+            if fee_credits == now && max_fee_credits == shown
+    );
+    assert_eq!(into_own_pool.payment_delivery(), PaymentDelivery::NotSent);
+
+    // The classical shield plans from the `P2pkh` address alone, which keeps the fee shown: a
+    // limit one credit below it is refused the same way.
+    let classical = wallet
+        .shielded_shield_from_account_within_fee_limit(
+            &coordinator,
+            0,
+            0,
+            DASH / 2,
+            Some(shown - 1),
+            &host,
+            UnreachableProver,
+        )
+        .await
+        .unwrap_err();
+    assert_matches!(
+        classical,
+        PlatformWalletError::AddressFeeAboveLimit { fee_credits, max_fee_credits }
+            if fee_credits == shown && max_fee_credits == shown - 1
+    );
+    assert_eq!(classical.payment_delivery(), PaymentDelivery::NotSent);
+
+    // To a third party's address, with and without the seed.
+    assert_matches!(
+        wallet
+            .shielded_shield_from_account_to_recipient_with_p2pqkh_seed_within_fee_limit(
+                &coordinator,
+                0,
+                0,
+                &recipient,
+                DASH / 2,
+                [0; 36],
+                Some(shown),
+                Some(seed()),
+                &host,
+                UnreachableProver,
+            )
+            .await,
+        Err(PlatformWalletError::AddressFeeAboveLimit { fee_credits, .. }) if fee_credits == now
+    );
+    assert_matches!(
+        wallet
+            .shielded_shield_from_account_to_recipient_within_fee_limit(
+                &coordinator,
+                0,
+                0,
+                &recipient,
+                DASH / 2,
+                [0; 36],
+                Some(shown - 1),
+                &host,
+                UnreachableProver,
+            )
+            .await,
+        Err(PlatformWalletError::AddressFeeAboveLimit { fee_credits, .. }) if fee_credits == shown
+    );
+    assert_eq!(host.asked.load(Ordering::SeqCst), 0);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[tokio::test]
+async fn should_pass_a_shield_at_its_fee_limit_and_leave_one_with_no_limit_unchanged() {
+    let (_manager, wallet, coordinator, directory, shown) = bound_wallet_shown_a_fee("at").await;
+    let host = HostSigner::default();
+
+    // Past the limit the shield goes on to read its inputs' nonces from Platform, which this
+    // mock SDK does not answer: the same refusal with the limit met and with none given.
+    let mut outcomes = Vec::new();
+    for max_fee_credits in [Some(shown), Some(Credits::MAX), None] {
+        let error = wallet
+            .shielded_shield_from_account_with_p2pqkh_seed_within_fee_limit(
+                &coordinator,
+                0,
+                0,
+                DASH / 2,
+                max_fee_credits,
+                Some(seed()),
+                &host,
+                UnreachableProver,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            !matches!(error, PlatformWalletError::AddressFeeAboveLimit { .. }),
+            "{error:?}"
+        );
+        outcomes.push(error.to_string());
+    }
+    let without_limit = wallet
+        .shielded_shield_from_account_with_p2pqkh_seed(
+            &coordinator,
+            0,
+            0,
+            DASH / 2,
+            Some(seed()),
+            &host,
+            UnreachableProver,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        without_limit.contains("fetch input nonces"),
+        "{without_limit}"
+    );
+    for outcome in outcomes {
+        assert_eq!(outcome, without_limit);
+    }
     let _ = std::fs::remove_dir_all(directory);
 }
