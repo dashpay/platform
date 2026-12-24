@@ -11,7 +11,7 @@
 //! its own configuration.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dpp::balances::credits::TokenAmount;
@@ -27,7 +27,7 @@ use dash_async::ThreadRegistry;
 
 use crate::changeset::{PlatformWalletPersistence, TokenBalanceChangeSet};
 use crate::manager::sync_loop::{
-    start_sync_loop, sync_controls, Admission, SyncCoordinator, SyncLoop,
+    start_sync_loop, sync_controls, Admission, StreamTrigger, SyncCoordinator, SyncLoop,
 };
 use crate::manager::{QuiesceGuard, WalletWorker, COORDINATOR_DRAIN_BUDGET};
 use crate::wallet::identity::BlockTime;
@@ -149,6 +149,28 @@ impl IdentitySyncPassSummary {
     }
 }
 
+/// What the state transition watch asks of the token coordinator, whatever it persists to.
+pub(crate) trait TokenReadsOnDemand: Send + Sync {
+    /// The trigger of the coordinator's loop.
+    fn trigger(&self) -> &StreamTrigger;
+
+    /// [`IdentitySyncManager::mark_tokens_due`].
+    fn mark_tokens_due(&self, identity_id: Identifier, changed_at: u64);
+}
+
+impl<P> TokenReadsOnDemand for IdentitySyncManager<P>
+where
+    P: PlatformWalletPersistence + 'static,
+{
+    fn trigger(&self) -> &StreamTrigger {
+        self.sync.trigger()
+    }
+
+    fn mark_tokens_due(&self, identity_id: Identifier, changed_at: u64) {
+        IdentitySyncManager::mark_tokens_due(self, identity_id, changed_at);
+    }
+}
+
 /// Periodic per-identity token state sync coordinator.
 pub struct IdentitySyncManager<P>
 where
@@ -158,6 +180,10 @@ where
     persister: Arc<P>,
     sync: SyncLoop,
     state: RwLock<BTreeMap<Identifier, IdentityTokenSyncState>>,
+    /// The identities whose token balances a state transition match said may have changed, and
+    /// the block of the latest such match, until a pass reads them proved at that block or
+    /// above. Several matches of one identity make one entry, and so one read.
+    tokens_due: std::sync::Mutex<BTreeMap<Identifier, u64>>,
 }
 
 impl<P> IdentitySyncManager<P>
@@ -181,7 +207,29 @@ where
                 DEFAULT_SYNC_INTERVAL_SECS,
             ),
             state: RwLock::new(BTreeMap::new()),
+            tokens_due: Default::default(),
         }
+    }
+
+    fn tokens_due(&self) -> std::sync::MutexGuard<'_, BTreeMap<Identifier, u64>> {
+        self.tokens_due
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Ask for a read of the token balances `identity_id` watches, outside the timed pass: the
+    /// caller then wakes the loop with [`StreamTrigger::wake_for_due`]. A state transition match
+    /// asks, with the block it is of. A read proved below that block has not seen what the match
+    /// reported and stays owed. An identity that is not registered is not marked.
+    pub(crate) fn mark_tokens_due(&self, identity_id: Identifier, changed_at: u64) {
+        let mut due = self.tokens_due();
+        let latest = due.entry(identity_id).or_insert(changed_at);
+        *latest = (*latest).max(changed_at);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tokens_marked_due(&self) -> BTreeMap<Identifier, u64> {
+        self.tokens_due().clone()
     }
 
     /// Add or replace the registry row for `identity_id`.
@@ -215,6 +263,7 @@ where
     pub async fn unregister_identity(&self, identity_id: &Identifier) {
         let mut state = self.state.write().await;
         state.remove(identity_id);
+        self.tokens_due().remove(identity_id);
     }
 
     #[cfg(test)]
@@ -377,6 +426,7 @@ where
         let mut summary = IdentitySyncPassSummary::default();
         for (identity_id, token_ids) in per_identity {
             let outcome = self.sync_identity(identity_id, &token_ids).await;
+            self.settle_tokens_due(&identity_id, &outcome);
             summary.identity_results.insert(identity_id, outcome);
         }
 
@@ -414,6 +464,51 @@ where
                     }
                 }
             }
+        }
+    }
+
+    /// Run only the token reads state transition matches asked for
+    /// ([`Self::mark_tokens_due`]). Returns whether the pass ran: not while another pass holds
+    /// the slot, which then makes them.
+    pub(crate) async fn read_tokens_due_now(&self) -> bool {
+        let Admission::Admitted(_permit) = self.sync.admit_sweep() else {
+            return false;
+        };
+        let due: Vec<Identifier> = self.tokens_due().keys().copied().collect();
+        for identity_id in due {
+            let token_ids: Option<Vec<Identifier>> = {
+                let state = self.state.read().await;
+                state
+                    .get(&identity_id)
+                    .map(|row| row.tokens.iter().map(|token| token.token_id).collect())
+            };
+            match token_ids {
+                Some(token_ids) if !token_ids.is_empty() => {
+                    let outcome = self.sync_identity(identity_id, &token_ids).await;
+                    self.settle_tokens_due(&identity_id, &outcome);
+                }
+                // Not registered, or watching no token: nothing to read.
+                _ => {
+                    self.tokens_due().remove(&identity_id);
+                }
+            }
+        }
+        true
+    }
+
+    /// `identity_id`'s watched tokens were read with `outcome`: a read asked for by a match is
+    /// made once every batch is proved at the block of the match or above.
+    fn settle_tokens_due(&self, identity_id: &Identifier, outcome: &IdentityTokenSyncOutcome) {
+        let mut due = self.tokens_due();
+        let Some(changed_at) = due.get(identity_id).copied() else {
+            return;
+        };
+        let seen = outcome.batches.iter().all(|batch| match batch {
+            TokenBalanceBatchOutcome::Ok { proved_at, .. } => proved_at.height >= changed_at,
+            TokenBalanceBatchOutcome::Err { .. } => false,
+        });
+        if seen {
+            due.remove(identity_id);
         }
     }
 
@@ -563,6 +658,10 @@ where
 
     async fn background_pass(&self) {
         self.sync_now().await;
+    }
+
+    async fn due_pass(&self) {
+        self.read_tokens_due_now().await;
     }
 }
 

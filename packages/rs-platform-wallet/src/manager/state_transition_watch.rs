@@ -1,6 +1,8 @@
 //! Prefers a state transition stream to polling, and falls back to polling when the stream
 //! does not work.
 
+mod own_identities;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -12,6 +14,7 @@ use dash_sdk::dapi_grpc::Message;
 use dash_sdk::dash_platform_queries::subscriptions::{
     subscribe_request, DocumentAction, DocumentActionMatch, DocumentFilter, ResolvedFilters, Role,
     StateTransitionFilter, MAX_ACTIONS_PER_DOCUMENT_FILTER, MAX_ADDRESSES_PER_FILTER, MAX_FILTERS,
+    MAX_IDENTITIES_PER_FILTER,
 };
 use dash_sdk::dpp::address_funds::PlatformAddress;
 use dash_sdk::dpp::data_contracts::SystemDataContract;
@@ -23,13 +26,20 @@ use dash_sdk::drive::query::{WhereClause, WhereOperator};
 use dash_sdk::platform::subscriptions::{
     StateTransitionEvent, StateTransitionSubscription, SubscriptionEvent,
 };
+use dash_sdk::platform::transition::own_submissions::OwnSubmission;
 use dash_sdk::Sdk;
 use tokio::sync::Notify;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use self::own_identities::{changes_for_signer, OwnIdentities};
 use crate::error::PlatformWalletError;
 use crate::manager::dashpay_sync::DashPaySyncManager;
+use crate::manager::dpns_sync::DpnsSyncManager;
+use crate::manager::identity_sync::TokenReadsOnDemand;
 use crate::manager::platform_address_sync::PlatformAddressSyncManager;
+#[cfg(feature = "shielded")]
+use crate::manager::shielded_sync::ShieldedSyncManager;
 use crate::manager::sync_loop::{StreamTrigger, SyncCoordinator};
 use crate::manager::{coordinator_worker_config, WalletWorker};
 use crate::wallet::identity::network::dashpay_contract;
@@ -51,6 +61,22 @@ const MAX_IN_VALUES: usize = 100;
 
 const MAX_REQUEST_BYTES: usize = 112 * 1024;
 
+/// How long a match of a transition this client is still sending, or waiting for the result
+/// of, waits for that to end. A wait that outlasts it is taken as one that will not tell: the
+/// match is then acted on like anyone else's.
+const OWN_WAIT_GRACE: Duration = Duration::from_secs(60);
+
+/// How long a match of a transition whose result this client was given waits before the
+/// balances are checked, so that its sender has stored what the result proved.
+const OWN_RESULT_SETTLE: Duration = Duration::from_secs(2);
+
+/// How often the matches that wait for their sender are looked at.
+const HELD_MATCH_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How many matches wait for their sender at once. One more is acted on at once, as if
+/// another client had sent it.
+const MAX_HELD_MATCHES: usize = 64;
+
 /// What a filter of the watch reports, and so what a match of it wakes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Covered {
@@ -62,6 +88,9 @@ enum Covered {
     /// A DashPay profile anyone created, replaced or deleted: when its owner is a contact of the
     /// wallets, the DashPay coordinator's contact-profile sweep, which reads that profile.
     ContactProfiles,
+    /// A transition an identity of the wallets signed, or one that credits it: what
+    /// [`Reads::of`] says it may have changed.
+    OwnIdentities,
 }
 
 type Filters = Vec<(StateTransitionFilter, Covered)>;
@@ -71,6 +100,8 @@ type Filters = Vec<(StateTransitionFilter, Covered)>;
 struct Watched {
     addresses: BTreeSet<PlatformAddress>,
     identities: BTreeSet<Identifier>,
+    /// The identities the wallets own, a part of `identities`: not the ones they only observe.
+    own_identities: BTreeSet<Identifier>,
     /// Whether an identity of the wallets keeps the profile of a contact.
     contact_profiles: bool,
 }
@@ -81,6 +112,7 @@ impl Watched {
         for kind in [
             self.contact_request_filters(),
             self.contact_profile_filters(),
+            self.own_identity_filters(),
             self.address_filters(),
         ] {
             if kind.is_empty() {
@@ -142,6 +174,23 @@ impl Watched {
             StateTransitionFilter::Documents(filter),
             Covered::ContactProfiles,
         )]
+    }
+
+    /// Everything an identity the wallets own signs, and every credit transfer and top-up to
+    /// it. The contact request filters already name the same identities in the same request.
+    fn own_identity_filters(&self) -> Filters {
+        let ids: Vec<Identifier> = self.own_identities.iter().copied().collect();
+        ids.chunks(MAX_IDENTITIES_PER_FILTER)
+            .map(|chunk| {
+                (
+                    StateTransitionFilter::Identities {
+                        identity_ids: chunk.to_vec(),
+                        role: Role::Any,
+                    },
+                    Covered::OwnIdentities,
+                )
+            })
+            .collect()
     }
 
     fn address_filters(&self) -> Filters {
@@ -209,15 +258,97 @@ impl Stream {
     }
 }
 
+/// What a match of a transition that involves the wallets' own identities asks to be read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Reads {
+    /// The identities whose credit balance to read, each with whether to read its keys too.
+    identities: BTreeMap<Identifier, bool>,
+    /// The identities whose token balances to read.
+    tokens: BTreeSet<Identifier>,
+    /// A pass of the DashPay coordinator.
+    dashpay: bool,
+    /// A pass of the DPNS coordinator.
+    names: bool,
+    /// A pass of the platform address coordinator.
+    addresses: bool,
+    /// A pass of the shielded coordinator.
+    shielded: bool,
+}
+
+impl Reads {
+    /// What `transition` may have changed for the identities it involves: the balance of each,
+    /// and for the one that signed it whatever [`changes_for_signer`] names. A credit says
+    /// nothing about who paid it, so it asks for the balance only.
+    fn of(
+        transition: &StateTransition,
+        own: &OwnIdentities,
+        platform_version: &PlatformVersion,
+    ) -> Self {
+        let mut reads = Self::default();
+        for involved in own.involved(transition, platform_version) {
+            let keys = reads.identities.entry(involved.identity_id).or_default();
+            if !involved.signed {
+                continue;
+            }
+            let changes = changes_for_signer(transition);
+            *keys |= changes.keys;
+            if changes.tokens {
+                reads.tokens.insert(involved.identity_id);
+            }
+            reads.dashpay |= changes.dashpay;
+            reads.names |= changes.names;
+            reads.addresses |= changes.addresses;
+            reads.shielded |= changes.shielded;
+        }
+        reads
+    }
+
+    /// What is left to read of a transition this client sent itself and was given the result
+    /// of: only the balances, which the DashPay coordinator reads only where the wallet does
+    /// not hold one proved at the transition's block already
+    /// ([`DashPaySyncManager::mark_identity_due`]). Its sender applied the rest.
+    fn after_own_result(self) -> Self {
+        Self {
+            identities: self.identities.into_keys().map(|id| (id, false)).collect(),
+            ..Default::default()
+        }
+    }
+}
+
+/// A match of a transition this client sent itself, waiting for its sender to apply the result.
+#[derive(Debug)]
+struct HeldMatch {
+    /// The transition's id.
+    transition_id: [u8; 32],
+    /// The block the match is of.
+    height: u64,
+    reads: Reads,
+    since: Instant,
+}
+
+/// The coordinators the watch wakes.
+pub(crate) struct Woken {
+    pub(crate) address_sync: Arc<PlatformAddressSyncManager>,
+    pub(crate) dashpay_sync: Arc<DashPaySyncManager>,
+    pub(crate) token_sync: Arc<dyn TokenReadsOnDemand>,
+    pub(crate) dpns_sync: Arc<DpnsSyncManager>,
+    #[cfg(feature = "shielded")]
+    pub(crate) shielded_sync: Arc<ShieldedSyncManager>,
+}
+
 /// Keeps a state transition subscription on what the running DashPay and platform address
-/// coordinators sync, wakes them on a match, and paces their timers by whether it works. It
-/// reads nothing itself: a match only says what to read, and the coordinators read it with
-/// proof.
+/// coordinators sync and on the wallets' own identities, wakes the coordinators on a match, and
+/// paces their timers by whether it works. It reads nothing itself: a match only says what to
+/// read, and the coordinators read it with proof.
 pub struct StateTransitionWatch {
     sdk: Arc<Sdk>,
     wallets: Arc<ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>>,
     address_sync: Arc<PlatformAddressSyncManager>,
     dashpay_sync: Arc<DashPaySyncManager>,
+    token_sync: Arc<dyn TokenReadsOnDemand>,
+    dpns_sync: Arc<DpnsSyncManager>,
+    #[cfg(feature = "shielded")]
+    shielded_sync: Arc<ShieldedSyncManager>,
     registry: Arc<ThreadRegistry<WalletWorker>>,
     streaming: AtomicBool,
     stream_addresses: AtomicBool,
@@ -230,15 +361,18 @@ impl StateTransitionWatch {
     pub(crate) fn new(
         sdk: Arc<Sdk>,
         wallets: Arc<ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>>,
-        address_sync: Arc<PlatformAddressSyncManager>,
-        dashpay_sync: Arc<DashPaySyncManager>,
+        woken: Woken,
         registry: Arc<ThreadRegistry<WalletWorker>>,
     ) -> Arc<Self> {
         let watch = Arc::new(Self {
             sdk,
             wallets,
-            address_sync,
-            dashpay_sync,
+            address_sync: woken.address_sync,
+            dashpay_sync: woken.dashpay_sync,
+            token_sync: woken.token_sync,
+            dpns_sync: woken.dpns_sync,
+            #[cfg(feature = "shielded")]
+            shielded_sync: woken.shielded_sync,
             registry,
             streaming: AtomicBool::new(false),
             stream_addresses: AtomicBool::new(false),
@@ -341,6 +475,8 @@ impl StateTransitionWatch {
         self.dashpay_sync.set_contact_profiles_streamed_from(
             profiles_from.filter(|_| covered.contains(&Covered::ContactProfiles)),
         );
+        self.dashpay_sync
+            .set_own_identities_streamed(covered.contains(&Covered::OwnIdentities));
         for (trigger, kind) in [
             (self.address_trigger(), Covered::PlatformAddresses),
             (self.dashpay_trigger(), Covered::ContactRequests),
@@ -380,15 +516,22 @@ impl StateTransitionWatch {
 
     /// Act on a transition the stream delivered: wake what each filter it matches reports.
     /// The filters are evaluated here, against the proved transition, not taken from the node.
+    /// A match that has to wait for its sender is added to `held`.
     async fn act_on(
         &self,
-        resolved: &ResolvedFilters,
-        wakes: &[Covered],
+        matching: &Matching,
         event: &StateTransitionEvent,
+        held: &mut Vec<HeldMatch>,
     ) {
         let platform_version =
             PlatformVersion::get(event.protocol_version).unwrap_or_else(|_| self.sdk.version());
-        for kind in woken(resolved, wakes, &event.state_transition, platform_version) {
+        let transition = &event.state_transition;
+        for kind in woken(
+            &matching.resolved,
+            &matching.wakes,
+            transition,
+            platform_version,
+        ) {
             match kind {
                 Covered::PlatformAddresses => self.address_trigger().wake(),
                 Covered::ContactRequests => self.dashpay_trigger().wake(),
@@ -397,8 +540,98 @@ impl StateTransitionWatch {
                         self.dashpay_trigger().wake_for_due();
                     }
                 }
+                Covered::OwnIdentities => {
+                    let reads = Reads::of(transition, &matching.own, platform_version);
+                    self.read_or_hold(event, reads, held);
+                }
             }
         }
+    }
+
+    /// Ask for `reads`, unless this client sent the transition itself: its sender applies the
+    /// result, so the match waits in `held` for what the sender learns
+    /// ([`Self::release_held`]).
+    fn read_or_hold(&self, event: &StateTransitionEvent, reads: Reads, held: &mut Vec<HeldMatch>) {
+        let own = self.sdk.own_submission(&event.state_transition_hash);
+        if own.is_none() || held.len() >= MAX_HELD_MATCHES {
+            self.ask_for(&reads, event.block_height);
+            return;
+        }
+        held.push(HeldMatch {
+            transition_id: event.state_transition_hash,
+            height: event.block_height,
+            reads,
+            since: Instant::now(),
+        });
+    }
+
+    /// Look at the matches that wait for their sender, and act on the ones whose wait is over:
+    ///
+    /// - The sender never learned the outcome (its wait failed, timed out or was dropped): the
+    ///   match is the only news of the transition, so everything it reports is read, at once.
+    /// - The sender was given the result, [`OWN_RESULT_SETTLE`] ago or more: it applied it, so
+    ///   only the balances are asked for, and read only where the wallet does not already hold
+    ///   one proved at the transition's block.
+    /// - The sender has been sending or waiting for [`OWN_WAIT_GRACE`]: everything is read.
+    ///
+    /// A wrong answer about whose a transition is can only delay a read, to a grace or to the
+    /// coordinators' timed passes.
+    fn release_held(&self, held: &mut Vec<HeldMatch>) {
+        let now = Instant::now();
+        held.retain(|held| {
+            let waited = now.duration_since(held.since);
+            match self.sdk.own_submission(&held.transition_id) {
+                None => self.ask_for(&held.reads, held.height),
+                Some(OwnSubmission::Executed) if waited >= OWN_RESULT_SETTLE => {
+                    self.ask_for(&held.reads.clone().after_own_result(), held.height)
+                }
+                Some(OwnSubmission::InFlight) if waited >= OWN_WAIT_GRACE => {
+                    self.ask_for(&held.reads, held.height)
+                }
+                Some(_) => return true,
+            }
+            false
+        });
+    }
+
+    /// Mark what `reads` names as due at the block `height`, and wake the coordinators that
+    /// read it and run.
+    fn ask_for(&self, reads: &Reads, height: u64) {
+        if self.dashpay_sync_runs() {
+            for (identity_id, keys) in &reads.identities {
+                self.dashpay_sync
+                    .mark_identity_due(*identity_id, *keys, height);
+            }
+            if reads.dashpay {
+                self.dashpay_trigger().wake();
+            } else if !reads.identities.is_empty() {
+                self.dashpay_trigger().wake_for_due();
+            }
+        }
+        if !reads.tokens.is_empty() && self.runs(WalletWorker::IdentitySync) {
+            for identity_id in &reads.tokens {
+                self.token_sync.mark_tokens_due(*identity_id, height);
+            }
+            self.token_sync.trigger().wake_for_due();
+        }
+        if reads.names && self.runs(WalletWorker::DpnsSync) {
+            self.dpns_sync.sync_loop().trigger().wake();
+        }
+        if reads.addresses && self.address_sync_runs() {
+            self.address_trigger().wake();
+        }
+        #[cfg(feature = "shielded")]
+        if reads.shielded && self.runs(WalletWorker::ShieldedSync) {
+            self.shielded_sync.sync_loop().trigger().wake();
+        }
+    }
+
+    fn runs(&self, worker: WalletWorker) -> bool {
+        #[cfg(test)]
+        if self.scripted().is_some() {
+            return true;
+        }
+        self.registry.is_running(worker)
     }
 
     /// Mark the profile of the identity that signed `event`'s batch as changed, in every wallet
@@ -450,6 +683,10 @@ impl StateTransitionWatch {
                 watched
                     .identities
                     .extend(info.identity_manager.identity_ids());
+                watched.own_identities.extend(
+                    info.identity_manager
+                        .wallet_identity_ids(&wallet.wallet_id()),
+                );
                 watched.contact_profiles |= info
                     .identity_manager
                     .managed_identities()
@@ -479,7 +716,13 @@ impl StateTransitionWatch {
         // The block profile changes have been delivered from without a gap, across streams that
         // each took over at the resume height of the one before.
         let mut profiles_from: Option<u64> = None;
+        // Matches of transitions this client sent itself, waiting for their sender.
+        let mut held: Vec<HeldMatch> = Vec::new();
         loop {
+            // No stream is read now, so nothing looks at these again: act on them as they are.
+            for held in held.drain(..) {
+                self.ask_for(&held.reads, held.height);
+            }
             let Some(mut watched) = self.snapshot(cancel).await else {
                 return;
             };
@@ -495,8 +738,15 @@ impl StateTransitionWatch {
             }
             let (filters, wakes): (Vec<_>, Vec<_>) = sent.iter().cloned().unzip();
             let covered: BTreeSet<Covered> = wakes.iter().copied().collect();
-            let resolved = match resolve(&filters, self.sdk.version()) {
-                Ok(resolved) => resolved,
+            let matching = match resolve(&filters, self.sdk.version()) {
+                Ok(resolved) => Matching {
+                    resolved,
+                    wakes,
+                    own: OwnIdentities::of(
+                        watched.own_identities.iter().copied(),
+                        self.sdk.version(),
+                    ),
+                },
                 Err(error) => {
                     tracing::debug!(%error, "cannot resolve the stream's filters; polling");
                     self.stop_streaming();
@@ -540,12 +790,14 @@ impl StateTransitionWatch {
                     .filter(|_| from.is_some())
                     .unwrap_or_else(|| subscription.resume_height())
             });
-            let start = tokio::time::Instant::now() + RECHECK_INTERVAL;
+            let start = Instant::now() + RECHECK_INTERVAL;
             let mut recheck = tokio::time::interval_at(start, RECHECK_INTERVAL);
+            let mut held_check = tokio::time::interval(HELD_MATCH_CHECK_INTERVAL);
             loop {
                 tokio::select! {
                     biased;
                     _ = cancel.cancelled() => return,
+                    _ = held_check.tick(), if !held.is_empty() => self.release_held(&mut held),
                     _ = self.stream_addresses_changed.notified() => {
                         self.stop_streaming();
                         resume_from = Some(subscription.resume_height());
@@ -574,7 +826,7 @@ impl StateTransitionWatch {
                             tokio::select! {
                                 biased;
                                 _ = cancel.cancelled() => return,
-                                () = self.act_on(&resolved, &wakes, &event) => {}
+                                () = self.act_on(&matching, &event, &mut held) => {}
                             }
                         }
                         Ok(SubscriptionEvent::Checkpoint { .. } | SubscriptionEvent::Resumed) => {
@@ -600,6 +852,14 @@ impl StateTransitionWatch {
             }
         }
     }
+}
+
+/// What the watch checks a delivered transition against: the subscription's filters with what
+/// each wakes, and the wallets' identities.
+struct Matching {
+    resolved: ResolvedFilters,
+    wakes: Vec<Covered>,
+    own: OwnIdentities,
 }
 
 fn resolve(

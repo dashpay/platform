@@ -2,10 +2,10 @@
 
 The platform wallet (`rs-platform-wallet`) syncs DashPay contact requests, its contacts'
 profiles and Platform address balances by polling on a timer. From protocol version 16 it also
-keeps one event subscription, the **state transition watch**, on what those syncs read. A match
-wakes the sync it concerns at once, and while the stream works the timers only run as a
-backstop. The Swift, Kotlin and React Native wallets get this from Rust without any code of
-their own.
+keeps one event subscription, the **state transition watch**, on what those syncs read and on
+the wallets' own identities. A match wakes the sync it concerns at once, and while the stream
+works the timers only run as a backstop. The Swift, Kotlin and React Native wallets get this
+from Rust without any code of their own.
 
 The watch is a trigger, not a source of data. A match only starts a sync, and the sync reads
 proved state as it always does. That is why the watch can start live, does not save a resume
@@ -20,11 +20,12 @@ what the running syncs cover, across every loaded wallet:
 |---|---|---|
 | DashPay | New contact requests addressed to any of the wallets' identities | `contactRequest` creates on the DashPay contract where `toUserId` is one of the identities: up to 100 ids per clause, 12 clauses per filter |
 | DashPay | Only while an identity has a contact or a pending incoming request: every DashPay profile that anyone creates, replaces or deletes | One filter on the `profile` type of the DashPay contract with the three actions, and no owner |
+| DashPay | Everything an identity the wallets own signs, and every credit transfer and top-up to it | Identity filters of up to 64 identities each, either side |
 | Platform addresses | Only once the app turns address streaming on: every address the wallets have derived | Address filters of up to 256 addresses each, either side |
 
 The filters must fit one request: 16 filters and 112 KiB at most. Contact requests are added
-first, then the profile filter, then addresses. A kind that does not fit whole is left out, and
-its sync keeps polling at its normal pace.
+first, then the profile filter, then the wallets' own identities, then addresses. A kind that
+does not fit whole is left out, and its sync keeps polling at its normal pace.
 
 Every 15 seconds the watch reads again what it covers. When the filters it would send have
 changed (a wallet loaded, a new identity, a new address derived), it opens a new subscription
@@ -36,6 +37,11 @@ While a stream works (it has sent a checkpoint, a match or a resumed event), eac
 covers is **streamed**: its timer slows to a backstop of two minutes, or the sync's own
 interval when that is longer. On a match the watch evaluates the filters itself, against the
 proved transition, and wakes the sync whose filter matched.
+
+A woken sync runs at once, and once more five seconds later, because the node it reads from
+may not have the block of the match yet. A sync that was woken less than five seconds ago runs
+again only when those five seconds have passed. So matches that come close together share a
+pass, and something that changes in every block is read every five seconds, not in every block.
 
 When the stream is interrupted, or the subscription ends with an error, both syncs go back to
 their normal timers. After an error the watch waits 5 seconds before it subscribes again,
@@ -78,6 +84,85 @@ anywhere on the network costs a wallet about 4.5 kB while the app runs: 1,000 ch
 are 4.5 MB a day. A wallet without a contact or a pending request does not subscribe to
 profiles at all.
 
+## The wallets' own identities
+
+Another device with the same seed, or another app that holds a key of the identity, can act
+for an identity of this wallet. Before the stream, the wallet learned of that at its next
+timed pass, and an identity's balance and keys were read only after the wallet's own
+operations, or when the app asked.
+
+The watch subscribes to what the identities the wallets own sign, and to what credits them. A
+match says what may have changed, and only that is read:
+
+| The transition | What is read |
+|---|---|
+| Anything the identity signed | Its credit balance (it paid the fee) |
+| A credit transfer or a top-up to the identity | Its credit balance |
+| A batch with a document of the DashPay contract | And a DashPay pass: its profile, the contact requests it sent, its contact info |
+| A batch with a document of the DPNS contract | And a pass of the DPNS sync |
+| A batch with a token transition | And the balances of the tokens the identity watches |
+| An identity update, or a key limits update | And its keys |
+| A credit transfer to Platform addresses | And a pass of the Platform address sync |
+| A shield from the identity | And a pass of the shielded sync |
+
+A read proved below the block of the match has not seen what the match reported, so it stays
+owed until a read is proved at that block or above. Several matches of one identity before a
+pass make one read.
+
+While the stream reports these, the DashPay sync also reads the credit balance and the
+revision of every identity the wallets own, with one proof per identity, every two minutes, and
+the identity's keys when the revision moved. That is the backstop for what no match reports
+(see below). Without a stream nothing reads an identity on a timer, as before: the wallet's own
+operations update it, and the app reads it when it wants to.
+
+A key learned this way is stored without the information that says how to derive it from the
+seed: another device may have added a key this wallet cannot derive, and nothing in this read
+checks it. A key the wallet already held keeps what it had. No pass completes such a key on its
+own. Loading the identity by its index again (`load_identity_by_index`), or a discovery scan
+that starts at or below its index, derives the candidate keys, checks each against the key on
+Platform, and stores the ones that are the wallet's with that information.
+
+### What this wallet did itself
+
+The wallet's own operations already apply what they changed, so their matches must not start
+the same reads again. The SDK keeps the ids of the transitions it sent, in memory, and the
+watch asks it about each match:
+
+- **The SDK was given the transition's verified result.** The operation that sent it applied
+  it. Two seconds later the watch asks only for the balances of the identities involved, and a
+  balance the wallet already holds, proved at the block of the match or above, is not read. So
+  nothing is read for the sender. The recipient of a transfer between two identities of the
+  wallet is read, because the sending operation stores only the sender's balance.
+- **The SDK is still sending it, or still waiting for its result.** The match waits for that
+  to end, for at most 60 seconds.
+- **Anything else** is read like another client's transition: a transition the SDK does not
+  know, and one whose result it never learned, because the wait failed or timed out, or the
+  app was closed and started again. The match is then the only news of it.
+
+A wrong answer can only delay a read, to the two seconds, the 60 seconds, or the next timed
+pass. Nothing about it is stored on disk, and the SDK remembers the last 512 transitions.
+
+### What stays unseen until the timed read
+
+A subscription delivers only transitions that executed, and reports a change of an identity's
+balance only where the transition itself names it. These show at the two-minute read:
+
+- a transition of the identity that failed and still cost a fee;
+- storage refunds, sale proceeds, rewards, and what a gas sponsor paid;
+- an identity update that no match reported: the revision shows it. A key limits update does
+  not move the revision, so one the stream left out shows only when the identity is read
+  whole.
+
+And these the stream does not report either:
+
+- a document or tokens that someone else transfers to the identity: the DPNS and token syncs
+  read those at their own pace;
+- an identity made from the same seed on another device: discovery finds it.
+
+An incoming credit changes the balance the wallet shows. It does not yet add a "Received" row
+to the identity's history: that is tracked in
+[#6976](https://github.com/dashpay/platform/issues/6976).
+
 ## Turning on address streaming
 
 Address streaming is off by default, on every launch. An app that wants to keep the choice
@@ -99,7 +184,9 @@ Turn it on only where faster balance updates are worth that.
 
 Each node the watch streams from sees all of its filters in one request:
 
-- **Contact requests:** the identities of every loaded wallet, together.
+- **Contact requests and own identities:** the identities of every loaded wallet, together.
+  The filter on what they sign and receive names the same identities the contact request
+  filter already names in the same request, so it shows a node nothing new.
 - **Profiles:** only that the wallet has at least one contact. The filter is the same for
   every wallet and names no contact. The read that follows a match names the one contact whose
   profile changed, to the node that serves the read; the hourly read names every contact of an

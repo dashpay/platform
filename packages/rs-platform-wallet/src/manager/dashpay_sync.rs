@@ -1,18 +1,24 @@
-//! Periodic DashPay (contact-request + profile) sync coordinator.
+//! Periodic DashPay (contact-request + profile) sync coordinator. It is also the loop that reads
+//! the credit balance and keys of the wallets' identities, on a timer and when a state
+//! transition match says they may have changed.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use dash_async::ThreadRegistry;
+use dpp::prelude::Identifier;
+use tokio::time::Instant;
 
+use crate::error::PlatformWalletError;
 use crate::manager::sync_loop::{
     start_sync_loop, sync_controls, Admission, SyncCoordinator, SyncLoop,
 };
 use crate::manager::{QuiesceGuard, WalletWorker, COORDINATOR_DRAIN_BUDGET};
+use crate::wallet::identity::network::FoldStoreFailure;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
 use crate::WalletResult;
@@ -21,6 +27,23 @@ use crate::WalletResult;
 pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 15;
 
 const DASHPAY_SYNC_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+/// How often a pass reads the credit balance and the revision of every identity the wallets
+/// own, whether or not anything reported a change, while a stream reports what those
+/// identities do. It is the only read that shows what no state transition match reports: a fee
+/// paid for a transition that failed, a refund, sale proceeds, a reward. Without a stream
+/// nothing is read on a timer, as before there was one: the app reads when it wants to.
+pub(crate) const IDENTITY_READ_INTERVAL: Duration = Duration::from_secs(120);
+
+/// A read of one identity that a state transition match asked for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct IdentityRead {
+    /// Read its keys too, not only its credit balance and revision.
+    pub(crate) keys: bool,
+    /// The block the match is of. A read proved below it has not seen what the match
+    /// reported, and leaves the read owed.
+    pub(crate) changed_at: u64,
+}
 
 /// Outcome of syncing a single wallet's DashPay state in a pass.
 #[derive(Debug)]
@@ -74,6 +97,14 @@ pub struct DashPaySyncManager {
     /// The first block of the profile changes a working stream delivers, as
     /// the state transition watch last said. `0`: no stream delivers them.
     contact_profiles_streamed_from: AtomicU64,
+    /// The reads of an identity that state transition matches asked for and no pass has made
+    /// yet. Several matches of one identity make one entry, and so one read.
+    identities_due: std::sync::Mutex<BTreeMap<Identifier, IdentityRead>>,
+    /// When a pass last read every identity.
+    identities_read_at: std::sync::Mutex<Option<Instant>>,
+    /// Whether a working stream reports what the wallets' own identities sign and receive, as
+    /// the state transition watch last said.
+    own_identities_streamed: AtomicBool,
 }
 
 impl DashPaySyncManager {
@@ -89,7 +120,159 @@ impl DashPaySyncManager {
                 DEFAULT_SYNC_INTERVAL_SECS,
             ),
             contact_profiles_streamed_from: AtomicU64::new(0),
+            identities_due: Default::default(),
+            identities_read_at: Default::default(),
+            own_identities_streamed: AtomicBool::new(false),
         }
+    }
+
+    /// The state transition watch's word on whether a working stream reports what the wallets'
+    /// own identities sign and receive. While one does, the timed pass also reads every
+    /// identity once per [`IDENTITY_READ_INTERVAL`].
+    pub(crate) fn set_own_identities_streamed(&self, streamed: bool) {
+        self.own_identities_streamed
+            .store(streamed, Ordering::Release);
+    }
+
+    fn identities_due(&self) -> std::sync::MutexGuard<'_, BTreeMap<Identifier, IdentityRead>> {
+        self.identities_due
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Ask for a read of `identity_id`'s credit balance and revision, and with `keys` of its
+    /// keys, outside the timed pass: the caller then wakes the loop with
+    /// [`StreamTrigger::wake_for_due`](crate::manager::sync_loop::StreamTrigger::wake_for_due).
+    /// A state transition match asks, with the block it is of. Reads asked for before a pass
+    /// made them are merged, so matches that come close together make one read. A read proved
+    /// below `changed_at` has not seen what the match reported and stays owed.
+    ///
+    /// A balance the wallet already holds proved at `changed_at` or above is not read again:
+    /// whatever stored it, this wallet's own send included, has seen the block of the match.
+    pub(crate) fn mark_identity_due(&self, identity_id: Identifier, keys: bool, changed_at: u64) {
+        let mut due = self.identities_due();
+        let read = due.entry(identity_id).or_default();
+        read.keys |= keys;
+        read.changed_at = read.changed_at.max(changed_at);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn identities_marked_due(&self) -> BTreeMap<Identifier, IdentityRead> {
+        self.identities_due().clone()
+    }
+
+    /// Make the identity reads marked as due. One that fails, or is proved below the block of
+    /// the match that asked for it, is marked again for the next pass.
+    async fn read_due_identities(&self) {
+        let due = std::mem::take(&mut *self.identities_due());
+        for (identity_id, read) in due {
+            if !read.keys
+                && self
+                    .holds_balance_proved_at(&identity_id, read.changed_at)
+                    .await
+            {
+                continue;
+            }
+            let seen = self
+                .read_identity(&identity_id, read.keys)
+                .await
+                .is_some_and(|proved_at| proved_at >= read.changed_at);
+            if !seen {
+                self.mark_identity_due(identity_id, read.keys, read.changed_at);
+            }
+        }
+    }
+
+    /// Whether a wallet holds a credit balance of `identity_id` proved at `height` or above.
+    async fn holds_balance_proved_at(&self, identity_id: &Identifier, height: u64) -> bool {
+        for wallet in self.wallets.load_full().values() {
+            let wallets = wallet.wallet_manager().read().await;
+            let proved_at = wallets
+                .get_wallet_info(&wallet.wallet_id())
+                .and_then(|info| {
+                    info.identity_manager
+                        .wallet_identity(&wallet.wallet_id(), identity_id)
+                })
+                .and_then(|managed| managed.last_updated_balance_block_time);
+            if proved_at.is_some_and(|proved_at| proved_at.height >= height) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// While a stream reports what the wallets' identities do, once per
+    /// [`IDENTITY_READ_INTERVAL`]: read the credit balance and revision of every identity the
+    /// wallets own, and the keys of one whose revision moved.
+    async fn read_every_identity_when_due(&self) {
+        if !self.own_identities_streamed.load(Ordering::Acquire) {
+            return;
+        }
+        {
+            let mut read_at = self
+                .identities_read_at
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if read_at.is_some_and(|at| at.elapsed() < IDENTITY_READ_INTERVAL) {
+                return;
+            }
+            *read_at = Some(Instant::now());
+        }
+        for wallet in self.wallets.load_full().values() {
+            let identity_ids = {
+                let wallets = wallet.wallet_manager().read().await;
+                let Some(info) = wallets.get_wallet_info(&wallet.wallet_id()) else {
+                    continue;
+                };
+                info.identity_manager
+                    .wallet_identity_ids(&wallet.wallet_id())
+            };
+            for identity_id in identity_ids {
+                self.read_identity(&identity_id, false).await;
+            }
+        }
+    }
+
+    /// Read the credit balance and revision of `identity_id` in the wallet that owns it, and
+    /// its keys when `keys` is asked for or Platform holds a later revision. Returns the lowest
+    /// height the answers were proved at: `u64::MAX` when no loaded wallet owns the identity,
+    /// as there is nothing to read, and `None` when a read failed.
+    ///
+    /// The keys are folded as [`IdentityWallet::refresh_identity`] folds them: a key the wallet
+    /// did not hold is stored without a derivation breadcrumb, and a key it held keeps the one
+    /// it has. Another device may have added a key this wallet cannot derive, and nothing here
+    /// has the seed to check.
+    ///
+    /// [`IdentityWallet::refresh_identity`]: crate::wallet::identity::network::IdentityWallet::refresh_identity
+    async fn read_identity(&self, identity_id: &Identifier, keys: bool) -> Option<u64> {
+        for wallet in self.wallets.load_full().values() {
+            let identity = wallet.identity();
+            let (revision_ahead, mut proved_at) =
+                match identity.refresh_balance_and_revision(identity_id).await {
+                    Ok(read) => read,
+                    Err(PlatformWalletError::IdentityNotFound(_)) => continue,
+                    Err(error) => {
+                        tracing::warn!(identity = %identity_id, %error,
+                            "Reading an identity's balance and revision failed");
+                        return None;
+                    }
+                };
+            if keys || revision_ahead {
+                match identity
+                    .fetch_and_fold_identity(identity_id, FoldStoreFailure::Return)
+                    .await
+                {
+                    Ok((_, keys_proved_at)) => proved_at = proved_at.min(keys_proved_at),
+                    Err(error) => {
+                        tracing::warn!(identity = %identity_id, %error,
+                            "Reading an identity's keys failed");
+                        return None;
+                    }
+                }
+            }
+            return Some(proved_at);
+        }
+        Some(u64::MAX)
     }
 
     /// The state transition watch's word that a working stream delivers every
@@ -160,6 +343,8 @@ impl DashPaySyncManager {
             };
             summary.wallet_results.insert(wallet_id, outcome);
         }
+        self.read_due_identities().await;
+        self.read_every_identity_when_due().await;
 
         let now = SyncLoop::unix_now();
         summary.sync_unix_seconds = now;
@@ -168,11 +353,12 @@ impl DashPaySyncManager {
         summary
     }
 
-    /// Run only the contact-profile sweep, for every registered wallet: the
-    /// pass a stream match of a contact's profile asks for. Returns how many
-    /// cached contact profiles changed, `0` too when another pass holds the
-    /// slot; that pass, or the next one, reads what is due.
-    pub(crate) async fn sync_contact_profiles_now(&self) -> u32 {
+    /// Run only what state transition matches marked as due: the
+    /// contact-profile sweep, for every registered wallet, and the identity
+    /// reads ([`Self::mark_identity_due`]). Returns how many cached contact
+    /// profiles changed, `0` too when another pass holds the slot; that
+    /// pass, or the next one, reads what is due.
+    pub(crate) async fn read_due_now(&self) -> u32 {
         let Admission::Admitted(_permit) = self.sync.admit_sweep() else {
             return 0;
         };
@@ -193,6 +379,7 @@ impl DashPaySyncManager {
                 ),
             }
         }
+        self.read_due_identities().await;
         changed
     }
 
@@ -298,7 +485,7 @@ impl SyncCoordinator for DashPaySyncManager {
     }
 
     async fn due_pass(&self) {
-        self.sync_contact_profiles_now().await;
+        self.read_due_now().await;
     }
 }
 

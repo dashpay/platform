@@ -6,6 +6,7 @@ use crate::mock::MockResponse;
 #[cfg(feature = "mocks")]
 use crate::mock::{provider::GrpcContextProvider, MockDashPlatformSdk};
 use crate::platform::emergency_switches::LastSwitchesRead;
+use crate::platform::transition::own_submissions::{OwnSubmission, OwnSubmissions};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::types::epoch::resolve_current_epoch;
 use crate::platform::Identifier;
@@ -347,6 +348,10 @@ pub struct Sdk {
     /// Nonce cache managed exclusively by the SDK.
     pub(crate) nonce_cache: Arc<NonceCache>,
 
+    /// The state transitions this SDK sent whose outcome it is learning or has learned; see
+    /// [`Sdk::own_submission`]. Shared between clones, kept in memory only.
+    pub(crate) own_submissions: Arc<OwnSubmissions>,
+
     /// Where the emergency switches stood when this SDK last read them, which it does itself
     /// when a node refuses a state transition by the switch of a key type. Shared between
     /// clones.
@@ -420,6 +425,7 @@ impl Clone for Sdk {
             inner: self.inner.clone(),
             proofs: self.proofs,
             nonce_cache: Arc::clone(&self.nonce_cache),
+            own_submissions: Arc::clone(&self.own_submissions),
             last_switches_read: Arc::clone(&self.last_switches_read),
             context_provider: Arc::clone(&self.context_provider),
             cancel_token: self.cancel_token.clone(),
@@ -1224,6 +1230,36 @@ impl Sdk {
         })
     }
 
+    /// What this SDK, or a clone of it, knows of the state transition `transition_id` (the
+    /// SHA-256 of its bytes as a block holds them, which an event subscription reports as
+    /// `state_transition_hash`), when it sent that transition itself:
+    ///
+    /// - [`OwnSubmission::InFlight`] while a send of it, or a wait for its result, runs;
+    /// - [`OwnSubmission::Executed`] once a wait returned its verified result;
+    /// - `None` for every other transition: one another client sent, and one this SDK sent
+    ///   whose outcome it did not learn, because the wait failed, timed out or was dropped, or
+    ///   because it was sent without a wait.
+    ///
+    /// A client that also watches the network can use it to leave out what it did itself.
+    /// The answer is advice, not proof: the record holds the last 512 transitions, lives in
+    /// memory only, and forgets a transition to make room, which makes it look like someone
+    /// else's. So treat `None` as news, and never take an answer as a reason to drop a
+    /// change for good.
+    pub fn own_submission(&self, transition_id: &[u8; 32]) -> Option<OwnSubmission> {
+        self.own_submissions.get(transition_id)
+    }
+
+    /// Test-only: record a send or a wait of `transition_id` as running, as the SDK does when
+    /// it sends or waits, until the returned guard is dropped (the outcome was not learned) or
+    /// told that the transition executed.
+    #[cfg(feature = "mocks")]
+    pub fn mock_own_submission(
+        &self,
+        transition_id: [u8; 32],
+    ) -> crate::platform::transition::own_submissions::Running {
+        self.own_submissions.running(transition_id)
+    }
+
     /// Marks identity nonce cache entries as stale so they are re-fetched from
     /// Platform on the next call to [`get_identity_nonce`] or
     /// [`get_identity_contract_nonce`].
@@ -2018,6 +2054,7 @@ impl SdkBuilder {
                     context_provider: Arc::new(ArcSwap::from_pointee(context_provider)),
                     cancel_token: self.cancel_token,
                     nonce_cache: Default::default(),
+                    own_submissions: Arc::default(),
                     last_switches_read: Arc::default(),
                     // Seed atomic with the initial version; whether the version is
                     // pinned is controlled separately by `version_pinned`.
@@ -2070,6 +2107,7 @@ impl SdkBuilder {
                     dump_dir: self.dump_dir.clone(),
                     proofs:self.proofs,
                     nonce_cache: Default::default(),
+                    own_submissions: Arc::default(),
                     last_switches_read: Arc::default(),
                     protocol_version: Arc::new(atomic::AtomicU32::new(initial_version.protocol_version)),
                     version_pinned: self.version_pinned,

@@ -166,6 +166,7 @@ fn should_put_addresses_after_contact_requests_and_profiles_256_per_filter() {
         addresses: addresses(300),
         identities: identities(2),
         contact_profiles: true,
+        own_identities: BTreeSet::new(),
     };
     let filters = watched.filters();
     assert_eq!(
@@ -197,6 +198,7 @@ fn should_leave_out_addresses_that_do_not_fit_whole() {
         addresses: addresses((MAX_FILTERS - 1) * MAX_ADDRESSES_PER_FILTER + 1),
         identities: identities(1),
         contact_profiles: false,
+        own_identities: BTreeSet::new(),
     };
     assert_eq!(kinds(&watched.filters()), [Covered::ContactRequests]);
     let only_addresses = Watched {
@@ -213,6 +215,7 @@ fn should_keep_the_profile_filter_over_addresses_that_no_longer_fit() {
         addresses: addresses((MAX_FILTERS - 1) * MAX_ADDRESSES_PER_FILTER),
         identities: identities(1),
         contact_profiles: false,
+        own_identities: BTreeSet::new(),
     };
     assert_eq!(fits_without_profiles.filters().len(), MAX_FILTERS);
     let with_profiles = Watched {
@@ -231,6 +234,7 @@ fn should_leave_out_addresses_beyond_the_request_size() {
         addresses: addresses(13 * MAX_ADDRESSES_PER_FILTER),
         identities: many_identities(2400),
         contact_profiles: true,
+        own_identities: BTreeSet::new(),
     };
     assert_eq!(
         watched.contact_request_filters().len()
@@ -257,11 +261,13 @@ fn should_send_the_same_filters_when_only_left_out_addresses_change() {
         addresses: addresses(13 * MAX_ADDRESSES_PER_FILTER),
         identities: identities.clone(),
         contact_profiles: true,
+        own_identities: BTreeSet::new(),
     };
     let after = Watched {
         addresses: addresses(13 * MAX_ADDRESSES_PER_FILTER + 1),
         identities,
         contact_profiles: true,
+        own_identities: BTreeSet::new(),
     };
     assert_ne!(before, after);
     assert_eq!(before.filters(), after.filters());
@@ -751,10 +757,7 @@ impl ContactWatch {
 
     /// The pass a wake for what is due runs.
     async fn due_pass(&self) -> u32 {
-        self.manager
-            .dashpay_sync()
-            .sync_contact_profiles_now()
-            .await
+        self.manager.dashpay_sync().read_due_now().await
     }
 
     async fn cached_name(&self) -> Option<String> {
@@ -782,8 +785,8 @@ impl ContactWatch {
     }
 }
 
-/// A profile a contact changed is read at once, though its check is a moment old; anyone
-/// else's profile change wakes nothing and marks nothing.
+/// A profile a contact changed is read at once, though its check is a moment old; a
+/// stranger's profile change wakes nothing and marks nothing.
 #[tokio::test(start_paused = true)]
 async fn should_read_a_contact_profile_when_the_stream_reports_its_change() {
     let changed_at = LIVE_START + 20;
@@ -807,8 +810,12 @@ async fn should_read_a_contact_profile_when_the_stream_reports_its_change() {
             assert_eq!(fixture.dashpay_wake(), None);
             let own = profile_replaced_by(identifier(OWNER), "Me");
             script.deliver(changed_at - 1, own).await;
-            assert_eq!(fixture.dashpay_wake(), None);
-            assert!(fixture.changes().await.is_empty());
+            assert_eq!(
+                fixture.dashpay_wake(),
+                Some(true),
+                "our own profile, changed elsewhere, is read by a whole pass"
+            );
+            assert!(fixture.changes().await.is_empty(), "it is no contact's");
             assert_eq!(fixture.due_pass().await, 0);
 
             let contact = profile_replaced_by(identifier(CONTACT), "Bobby");
@@ -1002,4 +1009,489 @@ async fn should_stop_on_shutdown_while_a_match_waits_for_a_wallet() {
     let ((), held) = stopped.expect("the watch stopped while the wallet was locked");
     drop(held);
     assert!(fixture.changes().await.is_empty(), "the mark was given up");
+}
+
+// ---- The wallets' own identities ----
+
+fn credit_transfer(from: Identifier, to: Identifier) -> StateTransition {
+    StateTransition::IdentityCreditTransfer(IdentityCreditTransferTransition::V0(
+        IdentityCreditTransferTransitionV0 {
+            identity_id: from,
+            recipient_id: to,
+            amount: 10,
+            ..Default::default()
+        },
+    ))
+}
+
+fn dpns_document_of(owner_id: Identifier) -> StateTransition {
+    batch_of(
+        owner_id,
+        DocumentTransition::Delete(DocumentDeleteTransition::V0(DocumentDeleteTransitionV0 {
+            base: DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
+                id: identifier(8u8),
+                identity_contract_nonce: 1,
+                document_type_name: "domain".to_string(),
+                data_contract_id: SystemDataContract::DPNS.id(),
+            }),
+        })),
+    )
+}
+
+fn token_burn_by(owner_id: Identifier) -> StateTransition {
+    use dash_sdk::dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransition;
+    use dash_sdk::dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
+    use dash_sdk::dpp::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
+    use dash_sdk::dpp::state_transition::batch_transition::token_burn_transition::{
+        TokenBurnTransition, TokenBurnTransitionV0,
+    };
+
+    StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+        owner_id,
+        transitions: vec![BatchedTransition::Token(TokenTransition::Burn(
+            TokenBurnTransition::V0(TokenBurnTransitionV0 {
+                base: TokenBaseTransition::V0(TokenBaseTransitionV0 {
+                    identity_contract_nonce: 1,
+                    token_contract_position: 0,
+                    data_contract_id: identifier(0x60),
+                    token_id: identifier(0x61),
+                    using_group_info: None,
+                }),
+                burn_amount: 1,
+                public_note: None,
+            }),
+        ))],
+        ..Default::default()
+    }))
+}
+
+fn own(identity_ids: &[u8]) -> OwnIdentities {
+    OwnIdentities::of(
+        identity_ids.iter().copied().map(identifier),
+        PlatformVersion::latest(),
+    )
+}
+
+fn reads_of(transition: &StateTransition, identity_ids: &[u8]) -> Reads {
+    Reads::of(transition, &own(identity_ids), PlatformVersion::latest())
+}
+
+fn balance_of(identity_ids: &[u8]) -> Reads {
+    Reads {
+        identities: identity_ids
+            .iter()
+            .map(|id| (identifier(*id), false))
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// The filter names the identities the wallets own, either side, 64 to a filter, after the
+/// DashPay filters and before the addresses. An identity a wallet only observes is not named.
+#[test]
+fn should_watch_what_the_wallets_own_identities_sign_and_are_credited() {
+    let watched = Watched {
+        identities: identities(3),
+        own_identities: identities(2),
+        addresses: addresses(1),
+        contact_profiles: true,
+    };
+    let filters = watched.filters();
+    assert_eq!(
+        kinds(&filters),
+        [
+            Covered::ContactRequests,
+            Covered::ContactProfiles,
+            Covered::OwnIdentities,
+            Covered::PlatformAddresses,
+        ]
+    );
+    assert_eq!(
+        filters[2].0,
+        StateTransitionFilter::Identities {
+            identity_ids: identities(2).into_iter().collect(),
+            role: Role::Any,
+        }
+    );
+    assert!(resolves(&filters));
+
+    let many = Watched {
+        own_identities: many_identities(130),
+        ..Default::default()
+    };
+    let sizes: Vec<usize> = many
+        .filters()
+        .iter()
+        .map(|(filter, _)| match filter {
+            StateTransitionFilter::Identities { identity_ids, .. } => identity_ids.len(),
+            other => panic!("an identity filter, not {other:?}"),
+        })
+        .collect();
+    assert_eq!(sizes, [64, 64, 2]);
+}
+
+/// What each kind of transition asks to be read: always the balance of the identity it
+/// involves, and for the one that signed it what that kind changes.
+#[test]
+fn should_ask_for_what_each_kind_of_transition_may_have_changed() {
+    use dash_sdk::dpp::state_transition::identity_credit_transfer_to_addresses_transition::v0::IdentityCreditTransferToAddressesTransitionV0;
+    use dash_sdk::dpp::state_transition::identity_credit_transfer_to_addresses_transition::IdentityCreditTransferToAddressesTransition;
+    use dash_sdk::dpp::state_transition::identity_key_limits_update_transition::v0::IdentityKeyLimitsUpdateTransitionV0;
+    use dash_sdk::dpp::state_transition::identity_key_limits_update_transition::IdentityKeyLimitsUpdateTransition;
+    use dash_sdk::dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
+    use dash_sdk::dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
+    use dash_sdk::dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
+    use dash_sdk::dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
+
+    let me = identifier(OWNER);
+    let stranger = identifier(STRANGER);
+    let mine = [OWNER];
+
+    assert_eq!(
+        reads_of(&credit_transfer(me, stranger), &mine),
+        balance_of(&mine),
+        "a transfer we signed: only the balance"
+    );
+    assert_eq!(
+        reads_of(&credit_transfer(stranger, me), &mine),
+        balance_of(&mine),
+        "a transfer to us: only the balance"
+    );
+    assert_eq!(
+        reads_of(&credit_transfer(me, identifier(CONTACT)), &[OWNER, CONTACT]),
+        balance_of(&[OWNER, CONTACT]),
+        "between two of our identities: both balances"
+    );
+    assert_eq!(
+        reads_of(&credit_transfer(stranger, identifier(CONTACT)), &mine),
+        Reads::default(),
+        "not ours"
+    );
+    let top_up =
+        StateTransition::IdentityTopUp(IdentityTopUpTransition::V0(IdentityTopUpTransitionV0 {
+            identity_id: me,
+            ..Default::default()
+        }));
+    assert_eq!(
+        reads_of(&top_up, &mine),
+        balance_of(&mine),
+        "a top-up says nothing about who paid: only the balance"
+    );
+
+    let dashpay = profile_replaced_by(me, "Me");
+    assert_eq!(
+        reads_of(&dashpay, &mine),
+        Reads {
+            dashpay: true,
+            ..balance_of(&mine)
+        }
+    );
+    assert_eq!(
+        reads_of(&dpns_document_of(me), &mine),
+        Reads {
+            names: true,
+            ..balance_of(&mine)
+        }
+    );
+    assert_eq!(
+        reads_of(&token_burn_by(me), &mine),
+        Reads {
+            tokens: BTreeSet::from([me]),
+            ..balance_of(&mine)
+        }
+    );
+    let with_keys = Reads {
+        identities: BTreeMap::from([(me, true)]),
+        ..Default::default()
+    };
+    let update =
+        StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(IdentityUpdateTransitionV0 {
+            identity_id: me,
+            ..Default::default()
+        }));
+    assert_eq!(reads_of(&update, &mine), with_keys);
+    let limits = StateTransition::IdentityKeyLimitsUpdate(IdentityKeyLimitsUpdateTransition::V0(
+        IdentityKeyLimitsUpdateTransitionV0 {
+            identity_id: me,
+            ..Default::default()
+        },
+    ));
+    assert_eq!(reads_of(&limits, &mine), with_keys);
+    let to_addresses = StateTransition::IdentityCreditTransferToAddresses(
+        IdentityCreditTransferToAddressesTransition::V0(
+            IdentityCreditTransferToAddressesTransitionV0 {
+                identity_id: me,
+                ..Default::default()
+            },
+        ),
+    );
+    assert_eq!(
+        reads_of(&to_addresses, &mine),
+        Reads {
+            addresses: true,
+            ..balance_of(&mine)
+        }
+    );
+    let other_contract = created(me, "contactInfo", BTreeMap::new());
+    assert!(reads_of(&other_contract, &mine).dashpay);
+}
+
+impl Script {
+    /// [`Self::deliver`], of a transition with the id `transition_id`.
+    async fn deliver_with_id(
+        &self,
+        block_height: u64,
+        transition_id: [u8; 32],
+        state_transition: StateTransition,
+    ) {
+        let mut event = matched(block_height, state_transition);
+        if let Ok(SubscriptionEvent::StateTransition(event)) = &mut event {
+            event.state_transition_hash = transition_id;
+        }
+        self.send(event).await;
+    }
+}
+
+impl ContactWatch {
+    /// What the coordinators were asked for and have not been given yet: the identities
+    /// marked as due at the DashPay coordinator, each with whether its keys are, and the wake
+    /// waiting at each coordinator (`Some(true)`: a whole pass).
+    fn asked(&self) -> Asked {
+        let wake = |trigger: &StreamTrigger| trigger.take_wake_for_test();
+        Asked {
+            identities: self
+                .manager
+                .dashpay_sync()
+                .identities_marked_due()
+                .into_iter()
+                .map(|(id, read)| (id, (read.keys, read.changed_at)))
+                .collect(),
+            tokens: self.manager.identity_sync().tokens_marked_due(),
+            dashpay: wake(self.manager.dashpay_sync().sync_loop().trigger()),
+            tokens_wake: wake(self.manager.identity_sync().sync_loop().trigger()),
+            names: wake(self.manager.dpns_sync().sync_loop().trigger()),
+            addresses: wake(self.manager.platform_address_sync().sync_loop().trigger()),
+        }
+    }
+
+    /// The wallet holds a balance of [`OWNER`] proved at `height`, as after its own send.
+    async fn holds_balance_proved_at(&self, height: u64) {
+        let mut wallets = self.wallet.wallet_manager().write().await;
+        wallets
+            .info_mut(&self.wallet.wallet_id())
+            .managed_mut(&identifier(OWNER))
+            .last_updated_balance_block_time = Some(crate::BlockTime::new(height, 0, 0));
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Asked {
+    identities: BTreeMap<Identifier, (bool, u64)>,
+    tokens: BTreeMap<Identifier, u64>,
+    dashpay: Option<bool>,
+    tokens_wake: Option<bool>,
+    names: Option<bool>,
+    addresses: Option<bool>,
+}
+
+const SECOND: Duration = Duration::from_secs(1);
+
+/// What our identity did on another device is read at once: its balance by the DashPay
+/// coordinator's due pass, and whatever else the transition names by the coordinator that
+/// keeps it. Matches that come before a pass make one read.
+#[tokio::test(start_paused = true)]
+async fn should_read_what_another_client_did_with_our_identity() {
+    let fixture = ContactWatch::new(LIVE_START).await;
+    let me = identifier(OWNER);
+    fixture
+        .following(async {
+            let script = &fixture.script;
+            script.checkpoint(CACHED_AT).await;
+            assert_eq!(fixture.dashpay_wake(), Some(true));
+
+            let sent = credit_transfer(me, identifier(STRANGER));
+            script.deliver(LIVE_START + 1, sent.clone()).await;
+            script.deliver(LIVE_START + 2, sent).await;
+            let received = credit_transfer(identifier(STRANGER), me);
+            script.deliver(LIVE_START + 3, received).await;
+            assert_eq!(
+                fixture.asked(),
+                Asked {
+                    identities: BTreeMap::from([(me, (false, LIVE_START + 3))]),
+                    dashpay: Some(false),
+                    ..Default::default()
+                },
+                "three matches, one read, and no whole DashPay pass"
+            );
+
+            script
+                .deliver(LIVE_START + 4, profile_replaced_by(me, "Me"))
+                .await;
+            script.deliver(LIVE_START + 5, dpns_document_of(me)).await;
+            script.deliver(LIVE_START + 6, token_burn_by(me)).await;
+            assert_eq!(
+                fixture.asked(),
+                Asked {
+                    identities: BTreeMap::from([(me, (false, LIVE_START + 6))]),
+                    tokens: BTreeMap::from([(me, LIVE_START + 6)]),
+                    dashpay: Some(true),
+                    tokens_wake: Some(false),
+                    names: Some(true),
+                    addresses: None,
+                }
+            );
+
+            let stranger = credit_transfer(identifier(STRANGER), identifier(CONTACT));
+            script.deliver(LIVE_START + 7, stranger).await;
+            assert_eq!(fixture.asked().dashpay, None, "not our identity");
+        })
+        .await;
+}
+
+/// A transition this wallet sent itself and was given the result of is not read again: once
+/// its sender has stored the balance the result proved, nothing is left to read, though the
+/// transition was a DashPay document.
+#[tokio::test(start_paused = true)]
+async fn should_not_read_again_what_this_wallet_sent_and_applied() {
+    let fixture = ContactWatch::new(LIVE_START).await;
+    let me = identifier(OWNER);
+    let id = [0x51; 32];
+    let sdk = fixture.wallet.sdk().clone();
+    fixture
+        .following(async {
+            let script = &fixture.script;
+            script.checkpoint(CACHED_AT).await;
+            assert_eq!(fixture.dashpay_wake(), Some(true));
+
+            let sending = sdk.mock_own_submission(id);
+            script
+                .deliver_with_id(LIVE_START + 4, id, profile_replaced_by(me, "Me"))
+                .await;
+            tokio::time::sleep(5 * SECOND).await;
+            assert_eq!(fixture.asked(), Asked::default(), "the result is awaited");
+
+            sending.executed();
+            fixture.holds_balance_proved_at(LIVE_START + 4).await;
+            tokio::time::sleep(OWN_RESULT_SETTLE + SECOND).await;
+            assert_eq!(
+                fixture.asked(),
+                Asked {
+                    identities: BTreeMap::from([(me, (false, LIVE_START + 4))]),
+                    dashpay: Some(false),
+                    ..Default::default()
+                },
+                "only the balance is checked: no whole DashPay pass"
+            );
+            assert_eq!(fixture.due_pass().await, 0);
+            assert_eq!(
+                fixture.asked(),
+                Asked::default(),
+                "the wallet holds the balance of that block, so nothing was read"
+            );
+        })
+        .await;
+}
+
+/// A match that arrives after the sender was given the result waits only for it to store
+/// what the result proved.
+#[tokio::test(start_paused = true)]
+async fn should_wait_for_the_sender_to_store_a_result_it_already_has() {
+    let fixture = ContactWatch::new(LIVE_START).await;
+    let me = identifier(OWNER);
+    let id = [0x52; 32];
+    fixture.wallet.sdk().mock_own_submission(id).executed();
+    fixture
+        .following(async {
+            let script = &fixture.script;
+            script.checkpoint(CACHED_AT).await;
+            assert_eq!(fixture.dashpay_wake(), Some(true));
+            let sent = credit_transfer(me, identifier(STRANGER));
+            script.deliver_with_id(LIVE_START + 4, id, sent).await;
+            assert_eq!(fixture.asked(), Asked::default());
+            tokio::time::sleep(OWN_RESULT_SETTLE + SECOND).await;
+            assert_eq!(
+                fixture.asked().identities,
+                BTreeMap::from([(me, (false, LIVE_START + 4))])
+            );
+        })
+        .await;
+}
+
+/// A transition this wallet sent whose outcome it never learned (the wait failed, timed out,
+/// or the caller gave up) is news like anyone else's: everything the match names is read, as
+/// soon as the wait has ended.
+#[tokio::test(start_paused = true)]
+async fn should_read_everything_when_the_sender_never_learned_the_outcome() {
+    let fixture = ContactWatch::new(LIVE_START).await;
+    let me = identifier(OWNER);
+    let id = [0x53; 32];
+    let sdk = fixture.wallet.sdk().clone();
+    fixture
+        .following(async {
+            let script = &fixture.script;
+            script.checkpoint(CACHED_AT).await;
+            assert_eq!(fixture.dashpay_wake(), Some(true));
+
+            let waiting = sdk.mock_own_submission(id);
+            script
+                .deliver_with_id(LIVE_START + 4, id, profile_replaced_by(me, "Me"))
+                .await;
+            tokio::time::sleep(5 * SECOND).await;
+            assert_eq!(fixture.asked(), Asked::default());
+
+            drop(waiting);
+            tokio::time::sleep(2 * SECOND).await;
+            assert_eq!(
+                fixture.asked(),
+                Asked {
+                    identities: BTreeMap::from([(me, (false, LIVE_START + 4))]),
+                    dashpay: Some(true),
+                    ..Default::default()
+                }
+            );
+        })
+        .await;
+}
+
+/// A sender that is still waiting after the grace will not be waited for: everything is read.
+/// So is every match that waits when the stream ends.
+#[tokio::test(start_paused = true)]
+async fn should_not_wait_for_a_sender_longer_than_the_grace_or_past_the_stream() {
+    let fixture = ContactWatch::new(LIVE_START).await;
+    let me = identifier(OWNER);
+    let sdk = fixture.wallet.sdk().clone();
+    fixture
+        .following(async {
+            let script = &fixture.script;
+            script.checkpoint(CACHED_AT).await;
+            assert_eq!(fixture.dashpay_wake(), Some(true));
+            let whole = Asked {
+                identities: BTreeMap::from([(me, (false, LIVE_START + 4))]),
+                dashpay: Some(true),
+                ..Default::default()
+            };
+
+            let _slow = sdk.mock_own_submission([0x54; 32]);
+            script
+                .deliver_with_id(LIVE_START + 4, [0x54; 32], profile_replaced_by(me, "Me"))
+                .await;
+            tokio::time::sleep(OWN_WAIT_GRACE - 2 * SECOND).await;
+            assert_eq!(fixture.asked(), Asked::default());
+            tokio::time::sleep(3 * SECOND).await;
+            assert_eq!(fixture.asked(), whole);
+            fixture.manager.dashpay_sync().read_due_now().await;
+
+            let _other = sdk.mock_own_submission([0x55; 32]);
+            script
+                .deliver_with_id(LIVE_START + 4, [0x55; 32], profile_replaced_by(me, "Me"))
+                .await;
+            script
+                .send(Err(dash_sdk::Error::Generic("ended".to_string())))
+                .await;
+            script.asked(2).await;
+            let asked = fixture.asked();
+            assert_eq!(asked.identities, whole.identities);
+            assert_eq!(asked.dashpay, Some(true));
+        })
+        .await;
 }

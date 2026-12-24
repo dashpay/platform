@@ -816,3 +816,86 @@ async fn should_keep_new_loop_cancellable_after_stop_then_quick_start() {
         "clean shutdown after restart: {report:?}"
     );
 }
+
+/// A token read a state transition match asked for reads only the marked identity. A read
+/// proved below the block of the match has not seen it, so it stays owed; one proved at that
+/// block settles it.
+#[tokio::test]
+async fn should_read_only_the_tokens_a_match_marked_until_proved_at_its_block() {
+    let (id_a, id_b) = (identifier(1u8), identifier(2u8));
+    let token_x = identifier(10u8);
+    let query_a = IdentityTokenBalancesQuery {
+        identity_id: id_a,
+        token_ids: vec![token_x],
+    };
+    let answer: IdentityTokenBalances = [(token_x, Some(7u64))].into_iter().collect();
+    let (mgr, persister) = make_answering_manager(vec![(query_a, answer)]).await;
+    mgr.register_identity(id_a, [token_x]).await;
+    mgr.register_identity(id_b, [token_x]).await;
+
+    assert!(mgr.read_tokens_due_now().await);
+    assert!(persister.stored().is_empty(), "nothing is marked");
+
+    mgr.mark_tokens_due(id_a, PROVED_HEIGHT + 1);
+    mgr.mark_tokens_due(id_a, PROVED_HEIGHT - 5);
+    assert!(mgr.read_tokens_due_now().await);
+    assert_eq!(
+        persister.stored().len(),
+        1,
+        "only the marked identity is read"
+    );
+    assert_eq!(
+        mgr.tokens_marked_due(),
+        BTreeMap::from([(id_a, PROVED_HEIGHT + 1)]),
+        "proved a block below the match: still owed"
+    );
+    assert_eq!(
+        mgr.last_sync_unix_seconds(),
+        None,
+        "not a whole pass: the identity whose read would fail was not read"
+    );
+
+    mgr.mark_tokens_due(id_a, PROVED_HEIGHT);
+    assert_eq!(
+        mgr.tokens_marked_due(),
+        BTreeMap::from([(id_a, PROVED_HEIGHT + 1)]),
+        "the later match is the one owed"
+    );
+}
+
+/// A read proved at the block of the match settles it, in the due pass and in a whole pass;
+/// an identity that watches no token, or was removed, owes nothing.
+#[tokio::test]
+async fn should_settle_a_marked_token_read_proved_at_the_block_of_the_match() {
+    let id_a = identifier(1u8);
+    let token_x = identifier(10u8);
+    let query_a = || IdentityTokenBalancesQuery {
+        identity_id: id_a,
+        token_ids: vec![token_x],
+    };
+    let answer = || -> IdentityTokenBalances { [(token_x, Some(7u64))].into_iter().collect() };
+
+    let (mgr, _) = make_answering_manager(vec![(query_a(), answer())]).await;
+    mgr.register_identity(id_a, [token_x]).await;
+    mgr.mark_tokens_due(id_a, PROVED_HEIGHT);
+    assert!(mgr.read_tokens_due_now().await);
+    assert!(mgr.tokens_marked_due().is_empty());
+
+    let (mgr, _) = make_answering_manager(vec![(query_a(), answer())]).await;
+    mgr.register_identity(id_a, [token_x]).await;
+    mgr.mark_tokens_due(id_a, PROVED_HEIGHT);
+    assert!(mgr.sync_now().await.pass_ran());
+    assert!(
+        mgr.tokens_marked_due().is_empty(),
+        "a whole pass reads it too"
+    );
+
+    let unregistered = identifier(3u8);
+    mgr.mark_tokens_due(unregistered, 1);
+    assert!(mgr.read_tokens_due_now().await);
+    assert!(mgr.tokens_marked_due().is_empty(), "nothing to read");
+
+    mgr.mark_tokens_due(id_a, PROVED_HEIGHT + 1);
+    mgr.unregister_identity(&id_a).await;
+    assert!(mgr.tokens_marked_due().is_empty());
+}

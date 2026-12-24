@@ -112,7 +112,7 @@ pub(super) fn receipt(transition: &StateTransition, code: u32) -> TransactionRec
 
 /// The answer that proves `transition` executed in block [`HEIGHT`], with the state before
 /// that block when given.
-fn proved(
+pub(super) fn proved(
     transition: &StateTransition,
     state_before_block: Option<StateBeforeBlockInResponse>,
 ) -> WaitForStateTransitionResultResponseV1 {
@@ -160,7 +160,7 @@ pub(super) async fn answer(
 }
 
 /// The balances a transfer's proof reads.
-fn transfer_outcome() -> StateTransitionProofOutcome {
+pub(super) fn transfer_outcome() -> StateTransitionProofOutcome {
     let partial = |id: u8, balance| PartialIdentity {
         id: Identifier::from([id; 32]),
         loaded_public_keys: Default::default(),

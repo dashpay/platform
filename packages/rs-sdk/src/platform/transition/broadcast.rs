@@ -875,18 +875,26 @@ impl TransitionSubmission<'_> {
             require: AffectedState,
             ..policy
         };
+        // The caller is given a result only below, once the guarantee it asked for holds.
+        let waiting = sdk.own_submissions.running(self.id());
         let refusal = match self
-            .wait_verified::<SendWaitError>(sdk, settings, reported)
+            .wait_verified_unrecorded::<SendWaitError>(sdk, settings, reported)
             .await
         {
             Ok(wait) => {
                 return match require {
                     ExecutionProved => match wait.require_execution_proved() {
-                        Ok(wait) => Ok(wait),
+                        Ok(wait) => {
+                            waiting.executed();
+                            Ok(wait)
+                        }
                         // Missing execution evidence leaves the submission unconfirmed.
                         Err(error) => Err(self.wait_failure(sdk, settings, error).await),
                     },
-                    AffectedState => Ok(wait),
+                    AffectedState => {
+                        waiting.executed();
+                        Ok(wait)
+                    }
                 };
             }
             Err(SendWaitError::Failed(error)) => {
@@ -1096,6 +1104,9 @@ impl<'a> TransitionSubmission<'a> {
             sdk.dapi_client_settings
                 .override_by(settings.request_settings)
         });
+        // In flight for as long as this send runs. A wait that follows takes over; without
+        // one, nothing here learns what became of the transition.
+        let _sending = sdk.own_submissions.running(self.id());
         let result = broadcast_with_retries(
             self,
             sdk.address_list(),
@@ -1510,8 +1521,26 @@ impl TransitionSubmission<'_> {
             .await
     }
 
-    /// Verify against the exact request across retries and quorum key fetches.
+    /// Verify against the exact request across retries and quorum key fetches. The transition
+    /// is one of this SDK's own while the wait runs, and for good once it returns a result
+    /// ([`Sdk::own_submission`]).
     pub(super) async fn wait_verified<E: From<Error> + From<WaitRefusal>>(
+        &self,
+        sdk: &Sdk,
+        settings: Option<PutSettings>,
+        policy: WaitPolicy,
+    ) -> Result<StateTransitionWaitResult, E> {
+        let waiting = sdk.own_submissions.running(self.id());
+        let result = self.wait_verified_unrecorded(sdk, settings, policy).await;
+        if result.is_ok() {
+            waiting.executed();
+        }
+        result
+    }
+
+    /// [`Self::wait_verified`] for a caller that records the wait itself, because it decides
+    /// after the wait whether its own caller is given the result.
+    async fn wait_verified_unrecorded<E: From<Error> + From<WaitRefusal>>(
         &self,
         sdk: &Sdk,
         settings: Option<PutSettings>,
@@ -1851,6 +1880,9 @@ mod paid_refusal_tests;
 
 #[cfg(all(test, feature = "mocks"))]
 mod inclusion_tests;
+
+#[cfg(all(test, feature = "mocks"))]
+mod own_submission_tests;
 
 #[cfg(test)]
 mod tests {

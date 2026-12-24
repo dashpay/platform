@@ -61,6 +61,7 @@ pub(crate) use key_admission::refuse_keys_the_network_refuses_now;
 mod key_limits;
 mod key_selection;
 mod loading;
+pub(crate) use loading::FoldStoreFailure;
 mod master_key_lookup;
 mod multiple_choice_proposal;
 mod new_identity_keys;
