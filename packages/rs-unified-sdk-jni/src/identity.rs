@@ -478,19 +478,41 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_provis
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
+        let slot = identity.0.identity_index;
         let blob = unsafe { encode_provisioned_identity(&identity.0) };
         drop(identity);
         let blob = match blob {
             Ok(blob) => blob,
             Err(message) => {
+                give_back_provisioned_slot(wallet_handle as Handle, slot);
                 throw_sdk_exception(env, 99, &message);
                 return ptr::null_mut();
             }
         };
-        env.byte_array_from_slice(&blob)
-            .map(|a| a.into_raw())
-            .unwrap_or(ptr::null_mut())
+        match env.byte_array_from_slice(&blob) {
+            Ok(array) => array.into_raw(),
+            Err(_) => {
+                // Kotlin gets no slot to register at: it is given back.
+                give_back_provisioned_slot(wallet_handle as Handle, slot);
+                ptr::null_mut()
+            }
+        }
     })
+}
+
+/// Gives back the slot a provisioning held when its result could not be handed to Kotlin, which
+/// then never learns it (`platform_wallet_release_provisioned_identity_slot`). A wallet gone
+/// meanwhile holds no slot, so its error is not reported.
+fn give_back_provisioned_slot(wallet_handle: Handle, identity_index: u32) {
+    let mut released = false;
+    // SAFETY: `released` is a valid out-parameter for the call.
+    let _ = unsafe {
+        platform_wallet_ffi::platform_wallet_release_provisioned_identity_slot(
+            wallet_handle,
+            identity_index,
+            &mut released,
+        )
+    };
 }
 
 /// Gives back the slot `provisionNewIdentity` provisioned at `identityIndex` of the wallet, for a
