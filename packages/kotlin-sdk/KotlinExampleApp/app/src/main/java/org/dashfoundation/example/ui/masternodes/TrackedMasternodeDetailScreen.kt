@@ -45,6 +45,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import org.dashfoundation.dashsdk.wallet.MasternodeKeyRole
@@ -54,6 +55,7 @@ import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.GatedBottomSheet
 import org.dashfoundation.example.ui.components.LabeledContent
+import org.dashfoundation.example.ui.components.ReleasePaymentHoldButton
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.util.KeyLimitsFormatting
 import org.dashfoundation.example.util.hexToBytes
@@ -77,7 +79,8 @@ fun TrackedMasternodeDetailScreen(proTxHashHex: String, navController: NavHostCo
     val container = LocalAppContainer.current
     val manager by container.walletManagerStore.activeManager.collectAsStateWithLifecycle()
     val sdk by LocalAppState.current.sdk.collectAsStateWithLifecycle()
-    val model: TrackedMasternodeDetailViewModel = viewModel()
+    val model: TrackedMasternodeDetailViewModel =
+        viewModel { TrackedMasternodeDetailViewModel(createSavedStateHandle()) }
     val proTxHash = remember(proTxHashHex) { proTxHashHex.hexToBytes() }
 
     // The manager and the SDK are the network: another one resets the screen.
@@ -86,6 +89,7 @@ fun TrackedMasternodeDetailScreen(proTxHashHex: String, navController: NavHostCo
         model.bind(
             proTxHash = proTxHash,
             manager = manager,
+            network = manager?.network?.networkName,
             calls = manager?.let(::ManagerTrackedMasternodeCalls),
             sdk = activeSdk,
             readBalance = activeSdk?.let { read -> { identityId -> read.identities.fetchBalance(identityId) } },
@@ -257,7 +261,29 @@ private fun BalanceSection(model: TrackedMasternodeDetailViewModel) {
         // Here too: an outcome that is not known outlives the form.
         if (!model.withdrawFormOpen) {
             model.withdrawError?.let { ErrorText(it, "trackedMasternode.withdraw.lastError") }
+            WithdrawalHold(model)
         }
+    }
+}
+
+/**
+ * Under a held withdrawal's text: the balances that inform the person, and
+ * the confirmed release. Nothing when no withdrawal is held. Shown under the
+ * balance, or in the form while it is open, never in both at once.
+ */
+@Composable
+private fun WithdrawalHold(model: TrackedMasternodeDetailViewModel) {
+    val held = model.heldWithdrawal ?: return
+    model.heldBalancesText?.let { Note(it, Modifier.testTag("trackedMasternode.withdraw.heldBalances")) }
+    if (!model.withdrawing) {
+        ReleasePaymentHoldButton(
+            failure = held,
+            testTagPrefix = "trackedMasternode.withdraw",
+            label = MasternodeCredits.RELEASE_LABEL,
+            dialogTitle = MasternodeCredits.RELEASE_DIALOG_TITLE,
+            dialogText = MasternodeCredits.RELEASE_DIALOG_TEXT,
+            onRelease = model::releaseHold,
+        )
     }
 }
 
@@ -379,6 +405,7 @@ private fun WithdrawSheet(model: TrackedMasternodeDetailViewModel, payoutAddress
             }
 
             model.withdrawError?.let { ErrorText(it, "trackedMasternode.withdraw.error") }
+            WithdrawalHold(model)
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(

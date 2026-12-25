@@ -9735,7 +9735,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.trackedMasternodeWithdraw marshals one JNI export (TrackedMasternodesNative.withdraw) and MasternodeCapabilities.holding another; which roles withdraw, the owner-key and destination rules and the signing are Rust's. The typed key crosses as UTF-8 bytes into a buffer the JNI layer zeroes after the one call, and Kotlin zeroes its copy (the wallet function's own copy for the call is not zeroed); it is never stored (Android keeps only the voting key). The call uses the cancellation contract of masternodeWithdraw (a completed result is returned to a cancelled caller). PlatformWalletManager.verifyMasternodeKey marshals a third (TrackedMasternodesNative.verifyKey, the key held the same way) and answers MATCHES, DOES_NOT_MATCH or UNVERIFIABLE, which is not a pass. KotlinExampleApp's withdrawal form (TEST_PLAN CORE-47) offers the roles Rust says can withdraw and keeps the key in memory for the one attempt. It calls verifyMasternodeKey first and uses only what it throws: a throw (text that is not a key, a WIF of another network) reads \"Nothing was sent.\" and does not hold the form; the verdict is not used, since it prefers a loaded wallet's record over the tracked one. An error of the withdraw call holds the form by the app's rule for every payment (possibly sent, a held lock, or no class) and for the masternode-withdrawal-unconfirmed error (code 42). The hold ends only when a balance read returns a balance lower than the one the withdrawal was submitted on; the same or a higher balance (an evonode earns credits) keeps it and says the balance has not gone down, which is stricter than the Swift screens (they release on any balance read that succeeds); only a failure Rust classed as not sent, such as a key that is not the chosen role's, is an ordinary error. Partial because nothing was run on a device and no funded withdrawal was made with this build."
+          "reason": "PlatformWalletManager.trackedMasternodeWithdraw marshals one JNI export (TrackedMasternodesNative.withdraw) and MasternodeCapabilities.holding another; which roles withdraw, the owner-key and destination rules and the signing are Rust's. The typed key crosses as UTF-8 bytes into a buffer the JNI layer zeroes after the one call, and Kotlin zeroes its copy (the wallet function's own copy for the call is not zeroed); it is never stored (Android keeps only the voting key). The call uses the cancellation contract of masternodeWithdraw (a completed result is returned to a cancelled caller). PlatformWalletManager.verifyMasternodeKey marshals a third (TrackedMasternodesNative.verifyKey, the key held the same way) and answers MATCHES, DOES_NOT_MATCH or UNVERIFIABLE, which is not a pass. KotlinExampleApp's withdrawal form (TEST_PLAN CORE-47) offers the roles Rust says can withdraw and keeps the key in memory for the one attempt. It calls verifyMasternodeKey first and uses only what it throws: a throw (text that is not a key, a WIF of another network) reads \"Nothing was sent.\" and does not hold the form; the verdict is not used, since it prefers a loaded wallet's record over the tracked one. An error of the withdraw call holds the form by the app's rule for every payment (possibly sent, a held lock, or no class) and for the masternode-withdrawal-unconfirmed error (code 42). The hold is never released automatically: no balance read ends it, since other activity on the identity changes the balance too; a read only shows the balance beside the one the withdrawal was submitted on. The person releases it through a confirmation (ReleasePaymentHoldButton, as on the app's other payment screens), and it is kept in saved state per network, so it survives the process being ended; leaving the screen drops it. The Swift screens release the hold on a successful balance read; only a failure Rust classed as not sent, such as a key that is not the chosen role's, is an ordinary error. Partial because nothing was run on a device and no funded withdrawal was made with this build."
         }
       },
       "verification": [
@@ -9807,7 +9807,7 @@
           "host": "kotlin",
           "kind": "unit",
           "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/masternodes/TrackedMasternodeDetailViewModelTest.kt",
-          "id": "shouldKeepTheHoldWhenTheBalanceReadReturnsTheSameBalance",
+          "id": "shouldNotReleaseTheHoldOnAnyBalanceRead",
           "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
           "covers_restart": false
         },
@@ -9815,7 +9815,15 @@
           "host": "kotlin",
           "kind": "unit",
           "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/masternodes/TrackedMasternodeDetailViewModelTest.kt",
-          "id": "shouldReleaseTheHoldWhenTheBalanceReadReturnsALowerBalance",
+          "id": "shouldClearTheHoldAndEnableTheFormWhenReleased",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/masternodes/TrackedMasternodeDetailViewModelTest.kt",
+          "id": "shouldKeepTheHoldInANewProcess",
           "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
           "covers_restart": false
         },

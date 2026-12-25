@@ -3,6 +3,7 @@ package org.dashfoundation.example.ui.masternodes
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import java.lang.ref.WeakReference
@@ -11,6 +12,8 @@ import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.wallet.MasternodeKeyRole
 import org.dashfoundation.dashsdk.wallet.PlatformMasternode
 import org.dashfoundation.example.util.KeyLimitsFormatting
+import org.dashfoundation.example.util.PaymentFailure
+import org.dashfoundation.example.util.PaymentRecovery
 
 /**
  * The state of [TrackedMasternodeDetailScreen]: one tracked masternode's
@@ -19,12 +22,20 @@ import org.dashfoundation.example.util.KeyLimitsFormatting
  *
  * Everything here belongs to one wallet manager and one SDK, which are one
  * network. When the screen is bound to another ([bind]) all of it is reset,
- * the withdrawal hold and the typed key included, and an answer to a call
+ * the typed key included, and an answer to a call
  * made on the previous one is dropped instead of being shown for a network
  * it does not belong to. One thing outlives the change: while a withdrawal
  * already submitted has not returned, [withdrawing] stays set, so no balance
  * is read and no withdrawal is offered until it has, and the balance is read
  * once it returns.
+ *
+ * A withdrawal whose outcome is not known holds the form
+ * ([outcomeUnconfirmed]) until the person releases it ([releaseHold]). The
+ * hold, its text and the balance the withdrawal was submitted on are kept in
+ * [saved] under the network they belong to, as `PaymentFormViewModel` keeps
+ * a payment's, so they survive the process being ended; nothing else is
+ * saved. A hold is shown only while its own network is bound: a change of
+ * network resets the screen and shows the new network's hold, if it has one.
  *
  * The typed key ([keyText]) lives in this object's memory only: never in
  * saved state, a store, a log or the clipboard. It is cleared when the one
@@ -32,7 +43,7 @@ import org.dashfoundation.example.util.KeyLimitsFormatting
  * SDK's local key check stopped it, when the form closes, when the manager
  * changes and when the screen leaves.
  */
-internal class TrackedMasternodeDetailViewModel : ViewModel() {
+internal class TrackedMasternodeDetailViewModel(private val saved: SavedStateHandle) : ViewModel() {
 
     /** False until the tracked list was read once for the bound manager, and while there is none. */
     var loaded by mutableStateOf(false)
@@ -81,24 +92,49 @@ internal class TrackedMasternodeDetailViewModel : ViewModel() {
 
     /**
      * A withdrawal's outcome is not known: it may have executed, so none is
-     * submitted while this is set. It is cleared only by a balance read that
-     * returns a balance lower than the one the form held when that
-     * withdrawal was submitted. The same or a higher balance proves nothing
-     * (the same may be the balance from before the withdrawal executed, a
-     * higher one can be credits the evonode earned meanwhile), so it keeps
-     * the hold and says so; a failed read, and one that finds no identity,
-     * keep it too. A balance read never overlaps a
-     * withdrawal, so every read began after it ended. Kept in memory only:
-     * it is gone when the screen is closed for good or the network changes.
+     * submitted while this is set. Never cleared automatically: no balance
+     * read settles it, since a balance changes for other reasons too
+     * (credits the evonode earns, another withdrawal or a transfer from the
+     * same identity). The person checks whether the withdrawal went through
+     * and releases the hold ([releaseHold]). It belongs to the network the
+     * withdrawal was submitted on: bound to another network the screen does
+     * not show it, and shows it again when that network is bound again.
+     * Read from [saved] whenever a manager is bound ([adoptHold]), so a new
+     * process holds what the last one held, a withdrawal the process ended
+     * in included.
      */
     var outcomeUnconfirmed by mutableStateOf(false)
         private set
 
     /** The balance the form held when the withdrawal [outcomeUnconfirmed] is about was submitted. */
-    private var unconfirmedSubmittedBalance: Long? = null
+    private var heldSubmittedBalance by mutableStateOf<Long?>(null)
 
-    /** The text of that withdrawal's failure, before anything a later balance read added. */
-    private var unconfirmedText: String? = null
+    /** Whether a balance was read since the hold began: only then is there a "now" to show beside it. */
+    private var balanceReadSinceHold by mutableStateOf(false)
+
+    /**
+     * While a withdrawal is held: the balance it was submitted on and the
+     * one last read since, to inform the person. Null when nothing is held.
+     */
+    val heldBalancesText: String?
+        get() = if (outcomeUnconfirmed) {
+            MasternodeCredits.heldBalancesText(heldSubmittedBalance, balance.takeIf { balanceReadSinceHold })
+        } else {
+            null
+        }
+
+    /**
+     * The held withdrawal as the app's payment screens present a hold the
+     * person may release after checking: an outcome that is not known, with
+     * no asset lock to resume (a withdrawal holds none). Null when nothing
+     * is held.
+     */
+    val heldWithdrawal: PaymentFailure?
+        get() = if (outcomeUnconfirmed) {
+            PaymentFailure(PaymentRecovery.Unconfirmed, withdrawError.orEmpty())
+        } else {
+            null
+        }
 
     /** The key roles Rust says can sign a withdrawal; empty until read. */
     var withdrawalRoles by mutableStateOf<List<MasternodeKeyRole>>(emptyList())
@@ -115,12 +151,18 @@ internal class TrackedMasternodeDetailViewModel : ViewModel() {
     private var sdkOwner: WeakReference<Any>? = null
     private var calls: TrackedMasternodeCalls? = null
     private var readBalance: (suspend (identityIdBase58: String) -> Long?)? = null
+    private var network: String = ""
 
     /** Counts manager and SDK changes: an answer whose call began under another count is dropped. */
     private var generation = 0
 
-    /** Withdraw calls submitted and not yet returned, whatever was bound when they began. */
-    private var withdrawalsInFlight = 0
+    /**
+     * Withdrawal attempts begun and not yet ended, whatever was bound when
+     * they began, with the network of the one that runs. While one runs
+     * [withdrawing] stays set across every [bind], so there is never a second.
+     */
+    private var attemptsInFlight = 0
+    private var attemptNetwork: String? = null
 
     /** Whether [bind] ran before: the first binding always opens the screen. */
     private var loadedOnce = false
@@ -146,10 +188,14 @@ internal class TrackedMasternodeDetailViewModel : ViewModel() {
      * the state, reads the record, refreshes it once (Rust refuses an
      * owner-key withdrawal until a refresh learned the owner key hash) and
      * reads the balance. Binding again to the same ones changes nothing.
+     *
+     * [network] names the manager's network: the hold saved for it, if
+     * any, is shown, and no other network's.
      */
     fun bind(
         proTxHash: ByteArray,
         manager: Any?,
+        network: String?,
         calls: TrackedMasternodeCalls?,
         sdk: Any?,
         readBalance: (suspend (identityIdBase58: String) -> Long?)?,
@@ -171,6 +217,7 @@ internal class TrackedMasternodeDetailViewModel : ViewModel() {
         sdkOwner = sdk?.let(::WeakReference)
         this.calls = calls.takeIf { manager != null }
         this.readBalance = readBalance.takeIf { sdk != null }
+        this.network = network.orEmpty()
         reset()
         open()
     }
@@ -191,12 +238,14 @@ internal class TrackedMasternodeDetailViewModel : ViewModel() {
         withdrawFormOpen = false
         // A withdrawal already submitted keeps the screen busy until it returns, on
         // whichever network the screen shows by then: no balance is read meanwhile.
-        withdrawing = withdrawalsInFlight > 0
+        withdrawing = attemptsInFlight > 0
         withdrawError = null
         withdrawResult = null
         outcomeUnconfirmed = false
-        unconfirmedSubmittedBalance = null
-        unconfirmedText = null
+        heldSubmittedBalance = null
+        balanceReadSinceHold = false
+        // What is held for the network bound now, if anything.
+        adoptHold()
         withdrawalRoles = emptyList()
         amountText = ""
         role = MasternodeKeyRole.OWNER
@@ -320,7 +369,8 @@ internal class TrackedMasternodeDetailViewModel : ViewModel() {
             if (started != generation) return
             balance = credits
             if (credits == null) balanceError = "This masternode has no Platform identity yet."
-            if (outcomeUnconfirmed) settleUnconfirmed(credits)
+            // A held withdrawal is not settled by a balance: the read only informs.
+            if (outcomeUnconfirmed && credits != null) balanceReadSinceHold = true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -329,26 +379,6 @@ internal class TrackedMasternodeDetailViewModel : ViewModel() {
             balanceError = "Couldn't read the balance. Try Refresh Balance.\n\n${describeError(e)}"
         } finally {
             if (started == generation) balanceLoading = false
-        }
-    }
-
-    /**
-     * What a successful balance read of [credits] means for a held
-     * withdrawal: a balance lower than the one it was submitted on releases
-     * it, the same or a higher balance keeps it and says so, and no balance
-     * at all (no identity found) leaves it as it is. Without a remembered
-     * balance to compare with, nothing releases it.
-     */
-    private fun settleUnconfirmed(credits: Long?) {
-        if (credits == null) return
-        val submitted = unconfirmedSubmittedBalance ?: return
-        if (credits < submitted) {
-            outcomeUnconfirmed = false
-            unconfirmedSubmittedBalance = null
-            unconfirmedText = null
-            withdrawError = null
-        } else {
-            withdrawError = unconfirmedText?.let(MasternodeCredits::stillUnconfirmedText)
         }
     }
 
@@ -412,12 +442,17 @@ internal class TrackedMasternodeDetailViewModel : ViewModel() {
             signingRole == MasternodeKeyRole.OWNER_PAYOUT && it.isNotEmpty()
         }
         val started = generation
-        // What a later balance read is compared with, should the outcome stay unknown.
+        val submittedOn = network
+        // Shown beside later balance reads, should the outcome stay unknown.
         val submittedBalance = balance
         withdrawing = true
         withdrawError = null
+        attemptsInFlight++
+        attemptNetwork = submittedOn
+        // Before the first suspension: Android may save the state while the attempt runs,
+        // and a process ended then must come back holding a withdrawal sent after the save.
+        saveHold(submittedOn, HOLD_OUTSTANDING, text = null, submittedBalance)
         viewModelScope.launch {
-            var dispatched = false
             try {
                 // Only for reading the key text: the withdraw call refuses text that is
                 // not a key without a class, which holds the form like an unknown outcome.
@@ -430,13 +465,17 @@ internal class TrackedMasternodeDetailViewModel : ViewModel() {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    clearSavedHold(submittedOn)
                     if (started == generation) withdrawError = MasternodeCredits.keyCheckFailedText(e)
                     return@launch
                 }
-                if (started != generation) return@launch
-                dispatched = true
-                withdrawalsInFlight++
+                if (started != generation) {
+                    // The manager changed during the check: nothing was sent.
+                    clearSavedHold(submittedOn)
+                    return@launch
+                }
                 val newBalance = calls.withdraw(proTxHash, amount, signingRole, key, destination)
+                clearSavedHold(submittedOn)
                 if (started != generation) return@launch
                 balance = newBalance
                 balanceError = null
@@ -446,35 +485,89 @@ internal class TrackedMasternodeDetailViewModel : ViewModel() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (started != generation) return@launch
                 if (MasternodeCredits.mayHaveBeenSent(e)) {
-                    val text = MasternodeCredits.unconfirmedText(e)
-                    outcomeUnconfirmed = true
-                    unconfirmedSubmittedBalance = submittedBalance
-                    unconfirmedText = text
-                    withdrawError = text
+                    // Kept for its network also when the screen shows another one by now.
+                    saveHold(submittedOn, HOLD_HELD, MasternodeCredits.unconfirmedText(e), submittedBalance)
                 } else {
-                    withdrawError = describeError(e)
+                    clearSavedHold(submittedOn)
+                    if (started == generation) withdrawError = describeError(e)
                 }
             } finally {
-                if (dispatched) withdrawalsInFlight--
+                attemptsInFlight--
+                attemptNetwork = null
                 if (started == generation) {
                     // After every attempt, whatever its outcome.
                     keyText = ""
                     withdrawing = false
-                } else if (dispatched && withdrawalsInFlight == 0) {
-                    // The outcome belongs to the previous network and was dropped. That
-                    // cannot lead to a second payment: no balance was read while the call
-                    // ran, so the next withdrawal, on either network, is offered only
-                    // after a balance read that began after it ended.
+                } else if (attemptsInFlight == 0) {
+                    // The answer belongs to what was bound before. Its result and its
+                    // balance are dropped; a hold it left is kept for its network.
+                    // No balance was read while the attempt ran, so read it now.
                     withdrawing = false
                     refreshBalance()
                 }
+                if (network == submittedOn) adoptHold()
             }
         }
     }
 
+    /**
+     * The person checked whether the held withdrawal went through and lets
+     * the form submit again. Clears the hold and its text, here and in
+     * [saved]; sends nothing. The screen asks for a confirmation first.
+     */
+    fun releaseHold() {
+        if (!outcomeUnconfirmed || withdrawing) return
+        clearSavedHold(network)
+        outcomeUnconfirmed = false
+        heldSubmittedBalance = null
+        balanceReadSinceHold = false
+        withdrawError = null
+    }
+
+    /**
+     * Show what [saved] holds for the bound network: a withdrawal whose
+     * outcome is not known, or one whose outcome never came back (the
+     * process ended while it ran). One that still runs is not held yet: its
+     * end decides. Nothing saved leaves the form as it is.
+     */
+    private fun adoptHold() {
+        val state = saved.get<String>(holdKey(HOLD_STATE, network)) ?: return
+        if (state == HOLD_OUTSTANDING && attemptNetwork == network) return
+        outcomeUnconfirmed = true
+        heldSubmittedBalance = saved.get<String>(holdKey(HOLD_SUBMITTED_BALANCE, network))?.toLongOrNull()
+        balanceReadSinceHold = false
+        withdrawError = saved.get<String>(holdKey(HOLD_TEXT, network))?.takeIf { state == HOLD_HELD }
+            ?: MasternodeCredits.OUTCOME_NOT_RECEIVED_TEXT
+    }
+
+    /** Only these three values are ever saved: never the key, the amount or the destination. */
+    private fun saveHold(network: String, state: String, text: String?, submittedBalance: Long?) {
+        saved[holdKey(HOLD_STATE, network)] = state
+        saved[holdKey(HOLD_TEXT, network)] = text
+        saved[holdKey(HOLD_SUBMITTED_BALANCE, network)] = submittedBalance?.toString()
+    }
+
+    private fun clearSavedHold(network: String) {
+        for (name in HOLD_NAMES) saved.remove<String>(holdKey(name, network))
+    }
+
     override fun onCleared() {
         keyText = ""
+    }
+
+    private companion object {
+        /** [HOLD_OUTSTANDING] while an attempt runs, [HOLD_HELD] once its outcome is not known. */
+        const val HOLD_STATE = "withdrawalHold"
+        const val HOLD_OUTSTANDING = "outstanding"
+        const val HOLD_HELD = "held"
+        const val HOLD_TEXT = "withdrawalHoldText"
+
+        /** Credits as decimal text. */
+        const val HOLD_SUBMITTED_BALANCE = "withdrawalHoldSubmittedBalance"
+        val HOLD_NAMES = listOf(HOLD_STATE, HOLD_TEXT, HOLD_SUBMITTED_BALANCE)
+
+        /** One hold per network: the saved-state key of [name] for [network]. */
+        fun holdKey(name: String, network: String) = "$name.$network"
     }
 }

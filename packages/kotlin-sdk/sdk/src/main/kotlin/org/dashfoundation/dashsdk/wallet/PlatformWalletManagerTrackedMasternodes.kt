@@ -363,8 +363,9 @@ suspend fun PlatformWalletManager.refreshTrackedMasternode(proTxHash: ByteArray)
  * the proved balance throws the masternode-withdrawal-unconfirmed error
  * (code 42,
  * [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.MasternodeWithdrawalUnconfirmed]):
- * the withdrawal may have executed, so do not retry before reading the
- * claimable balance again.
+ * the withdrawal may have executed, so do not retry before checking whether
+ * it went through. The claimable balance alone does not prove it, since
+ * other activity on the identity changes it too.
  *
  * Cancellation: if the caller is cancelled after the native call completed,
  * the new balance is still returned (see [opReturningCompletedResult]).

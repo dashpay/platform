@@ -290,10 +290,9 @@ call returns. The same holds for a key passed to `locateMasternode`.
   of another network.
 
 `DashSdkError.PlatformWallet.MasternodeWithdrawalUnconfirmed` (code 42) means
-the withdrawal may have executed. Do not send it again: read the identity's
-balance first, and send again only once it is lower than the balance before
-the call. The same balance may be from before the withdrawal executed, and a
-higher one can be credits the evonode earned meanwhile. Read every error of the withdraw call by its `delivery`, never
+the withdrawal may have executed. Do not send it again: check whether the
+withdrawal went through first. The balance alone does not prove it, since
+other activity on the identity changes it too. Read every error of the withdraw call by its `delivery`, never
 by its type or text. `MAYBE_SENT` and no `delivery` at all read the same way
 as code 42: no class says nothing about whether the withdrawal was sent. Only
 `NOT_SENT` is an ordinary error that can be corrected and sent again. The call

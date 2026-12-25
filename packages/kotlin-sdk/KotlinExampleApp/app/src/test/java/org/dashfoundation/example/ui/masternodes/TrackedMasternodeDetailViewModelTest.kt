@@ -1,5 +1,6 @@
 package org.dashfoundation.example.ui.masternodes
 
+import androidx.lifecycle.SavedStateHandle
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -64,12 +65,17 @@ class TrackedMasternodeDetailViewModelTest {
         balances: Balances = Balances(balance),
         manager: Any = Any(),
         sdk: Any = Any(),
+        saved: SavedStateHandle = SavedStateHandle(),
     ): TrackedMasternodeDetailViewModel {
-        val model = TrackedMasternodeDetailViewModel()
-        model.bind(hash(1), manager, calls, sdk, balances.read)
+        val model = TrackedMasternodeDetailViewModel(saved)
+        model.bind(hash(1), manager, TESTNET, calls, sdk, balances.read)
         advanceUntilIdle()
         return model
     }
+
+    /** What Android would hand a new process: a copy of everything [saved] holds. */
+    private fun restoredFrom(saved: SavedStateHandle): SavedStateHandle =
+        SavedStateHandle(saved.keys().associateWith { saved.get<Any?>(it) })
 
     /** The form filled for a withdrawal of 0.01 DASH with [key]. */
     private fun TestScope.fill(
@@ -85,6 +91,11 @@ class TrackedMasternodeDetailViewModelTest {
 
     private fun unconfirmed() =
         nativeWalletError(42, "the result was not proved", PaymentDelivery.MAYBE_SENT)
+
+    private companion object {
+        const val TESTNET = "testnet"
+        const val MAINNET = "mainnet"
+    }
 
     // The record.
 
@@ -117,7 +128,7 @@ class TrackedMasternodeDetailViewModelTest {
         val model = opened(calls, balances, manager, sdk)
         model.labelText = "being typed"
 
-        model.bind(hash(1), manager, calls, sdk, balances.read)
+        model.bind(hash(1), manager, TESTNET, calls, sdk, balances.read)
         advanceUntilIdle()
 
         assertEquals(1, calls.refreshes)
@@ -241,8 +252,8 @@ class TrackedMasternodeDetailViewModelTest {
 
     @Test
     fun shouldSayWhenThereIsNoSdkToReadTheBalanceFrom() = runTest(dispatcher) {
-        val model = TrackedMasternodeDetailViewModel()
-        model.bind(hash(1), Any(), FakeCalls(records = listOf(record(1))), null, null)
+        val model = TrackedMasternodeDetailViewModel(SavedStateHandle())
+        model.bind(hash(1), Any(), TESTNET, FakeCalls(records = listOf(record(1))), null, null)
         advanceUntilIdle()
 
         assertNotNull(model.record)
@@ -481,12 +492,11 @@ class TrackedMasternodeDetailViewModelTest {
             advanceUntilIdle()
             assertEquals("no second withdrawal was submitted", 1, calls.withdrawals.size)
 
-            // A balance read that shows a lower balance releases it.
+            // No balance read releases it.
             balances.answer = 900_000_000L
             model.refreshBalance()
             advanceUntilIdle()
-            assertFalse(model.outcomeUnconfirmed)
-            assertNull(model.withdrawError)
+            assertTrue(model.outcomeUnconfirmed)
         }
     }
 
@@ -502,7 +512,7 @@ class TrackedMasternodeDetailViewModelTest {
         advanceUntilIdle()
         assertTrue(model.withdrawing)
 
-        model.bind(hash(1), Any(), FakeCalls(records = listOf(record(1))), Any(), Balances(77L).read)
+        model.bind(hash(1), Any(), MAINNET, FakeCalls(records = listOf(record(1))), Any(), Balances(77L).read)
         advanceUntilIdle()
         gate.complete(Unit)
         advanceUntilIdle()
@@ -511,15 +521,23 @@ class TrackedMasternodeDetailViewModelTest {
         assertNull(model.withdrawError)
         assertFalse(model.withdrawing)
         assertEquals(77L, model.balance)
+
+        // Nothing was sent, so nothing is held on the network it was typed for either.
+        model.bind(hash(1), Any(), TESTNET, testnet, Any(), Balances(balance).read)
+        advanceUntilIdle()
+        assertFalse(model.outcomeUnconfirmed)
     }
 
     /** A model whose withdrawal of 0.01 DASH ended with code 42, the form closed. */
     private fun TestScope.heldAfterAnUnconfirmedWithdrawal(
         calls: FakeCalls,
         balances: Balances,
+        saved: SavedStateHandle = SavedStateHandle(),
+        manager: Any = Any(),
+        sdk: Any = Any(),
     ): TrackedMasternodeDetailViewModel {
         calls.withdraw = { throw unconfirmed() }
-        val model = opened(calls, balances)
+        val model = opened(calls, balances, manager, sdk, saved)
         fill(model)
         model.withdraw()
         advanceUntilIdle()
@@ -534,6 +552,8 @@ class TrackedMasternodeDetailViewModelTest {
         calls.withdraw = { throw unconfirmed() }
         val balances = Balances(balance)
         val model = opened(calls, balances)
+        assertNull(model.heldWithdrawal)
+        assertNull(model.heldBalancesText)
         fill(model)
 
         model.withdraw()
@@ -542,8 +562,11 @@ class TrackedMasternodeDetailViewModelTest {
         assertTrue(model.outcomeUnconfirmed)
         assertTrue(model.withdrawError!!.startsWith(MasternodeCredits.UNCONFIRMED_NOTE))
         assertTrue(model.withdrawError!!.contains("the result was not proved"))
-        assertFalse(model.withdrawError!!.contains(MasternodeCredits.BALANCE_NOT_LOWER_NOTE))
         assertEquals("", model.keyText)
+        // A hold the person may release after checking: no lock to resume.
+        assertTrue(model.heldWithdrawal!!.releasableAfterReconciliation)
+        // No balance was read since: only the one it was submitted on is shown.
+        assertEquals("Balance when submitted: 0.02 DASH.", model.heldBalancesText)
         // The form holds whatever is typed into it.
         model.onKeyTextChange("cOwnerKeyInWif")
         assertFalse(model.canSubmitWithdrawal)
@@ -563,39 +586,68 @@ class TrackedMasternodeDetailViewModelTest {
     }
 
     /**
-     * A balance read that returns the balance the form held when the
-     * withdrawal was submitted proves nothing: it may be the balance from
-     * before the withdrawal executed. The hold stays, the form cannot be
-     * submitted, and the text says the balance has not gone down.
+     * No balance read releases a held withdrawal: a balance changes for
+     * other reasons too (credits the evonode earns, another withdrawal or a
+     * transfer from the same identity), so the same, a lower and a higher
+     * balance all leave the hold and its text as they are, and a failed read
+     * does too. A read that succeeds only shows the balance beside the one
+     * the withdrawal was submitted on.
      */
     @Test
-    fun shouldKeepTheHoldWhenTheBalanceReadReturnsTheSameBalance() = runTest(dispatcher) {
+    fun shouldNotReleaseTheHoldOnAnyBalanceRead() = runTest(dispatcher) {
         val calls = FakeCalls(records = listOf(record(1)))
         val balances = Balances(balance)
         val model = heldAfterAnUnconfirmedWithdrawal(calls, balances)
         val heldText = model.withdrawError!!
 
-        repeat(2) {
-            model.refreshBalance()
-            advanceUntilIdle()
-
-            assertEquals(balance, model.balance)
-            assertTrue(model.outcomeUnconfirmed)
-            assertEquals(
-                heldText + "\n\n" + MasternodeCredits.BALANCE_NOT_LOWER_NOTE,
-                model.withdrawError,
-            )
+        fun assertStillHeld(what: String) {
+            assertTrue(what, model.outcomeUnconfirmed)
+            assertEquals(what, heldText, model.withdrawError)
+            assertNotNull(what, model.heldWithdrawal)
+            assertTrue(what, model.withdrawalBlocked)
         }
-        assertEquals(
-            "The balance has not gone down since the withdrawal was submitted. " +
-                "Wait and refresh the balance again.",
-            MasternodeCredits.BALANCE_NOT_LOWER_NOTE,
-        )
 
-        // The form shows the same text and stays unsubmittable, whatever is typed.
-        fill(model)
-        assertTrue(model.withdrawError!!.endsWith(MasternodeCredits.BALANCE_NOT_LOWER_NOTE))
-        assertTrue(model.withdrawalBlocked)
+        // The same balance.
+        model.refreshBalance()
+        advanceUntilIdle()
+        assertStillHeld("the same balance")
+        assertEquals("Balance when submitted: 0.02 DASH. Balance now: 0.02 DASH.", model.heldBalancesText)
+
+        // A lower one, by the amount of the withdrawal even.
+        balances.answer = balance - 1_000_000_000L
+        model.refreshBalance()
+        advanceUntilIdle()
+        assertStillHeld("a lower balance")
+        assertEquals(balance - 1_000_000_000L, model.balance)
+        assertEquals("Balance when submitted: 0.02 DASH. Balance now: 0.01 DASH.", model.heldBalancesText)
+
+        // A higher one.
+        balances.answer = balance + 500_000_000L
+        model.refreshBalance()
+        advanceUntilIdle()
+        assertStillHeld("a higher balance")
+        assertEquals("Balance when submitted: 0.02 DASH. Balance now: 0.025 DASH.", model.heldBalancesText)
+
+        // A failed read changes nothing; there is no balance to show beside the submitted one.
+        balances.failure = DashSdkError.NetworkError("no node answered")
+        model.refreshBalance()
+        advanceUntilIdle()
+        assertStillHeld("a failed read")
+        assertNull(model.balance)
+        assertEquals("Balance when submitted: 0.02 DASH.", model.heldBalancesText)
+
+        // Neither does a read that finds no identity.
+        balances.failure = null
+        balances.answer = null
+        model.refreshBalance()
+        advanceUntilIdle()
+        assertStillHeld("no identity found")
+
+        // The form stays unsubmittable, whatever is typed.
+        balances.answer = balance - 1_000_000_000L
+        model.refreshBalance()
+        advanceUntilIdle()
+        fill(model, amount = "0.004")
         assertFalse(model.canSubmitWithdrawal)
         model.withdraw()
         advanceUntilIdle()
@@ -603,128 +655,189 @@ class TrackedMasternodeDetailViewModelTest {
         assertEquals("no second key check either", 1, calls.keyChecks.size)
     }
 
-    /** A balance read that returns a lower balance shows the withdrawal's effect and releases the hold. */
+    /** The person checked the withdrawal and releases the hold: its text goes and the form submits again. */
     @Test
-    fun shouldReleaseTheHoldWhenTheBalanceReadReturnsALowerBalance() = runTest(dispatcher) {
+    fun shouldClearTheHoldAndEnableTheFormWhenReleased() = runTest(dispatcher) {
         val calls = FakeCalls(records = listOf(record(1)))
         val balances = Balances(balance)
-        val model = heldAfterAnUnconfirmedWithdrawal(calls, balances)
+        val saved = SavedStateHandle()
+        val model = heldAfterAnUnconfirmedWithdrawal(calls, balances, saved)
+        assertFalse("the hold is in the saved state", saved.keys().isEmpty())
 
-        // The same balance first: still held.
-        model.refreshBalance()
-        advanceUntilIdle()
-        assertTrue(model.outcomeUnconfirmed)
-
-        // One credit lower is lower.
-        balances.answer = balance - 1
-        model.refreshBalance()
-        advanceUntilIdle()
+        model.releaseHold()
 
         assertFalse(model.outcomeUnconfirmed)
         assertNull(model.withdrawError)
-        assertEquals(balance - 1, model.balance)
-        fill(model, amount = "0.004")
-        assertTrue(model.canSubmitWithdrawal)
+        assertNull(model.heldWithdrawal)
+        assertNull(model.heldBalancesText)
+        assertFalse(model.withdrawalBlocked)
+        assertTrue("nothing of it stays saved", saved.keys().isEmpty())
+        assertEquals("releasing sends nothing", 1, calls.withdrawals.size)
+        assertEquals("and reads nothing", 1, balances.reads.size)
 
-        // A later hold compares with the balance of its own submission, not the first one's:
-        // the first one's balance is higher than this one's, so it does not release.
+        calls.withdraw = { 900_000_000L }
+        fill(model)
+        assertTrue(model.canSubmitWithdrawal)
         model.withdraw()
         advanceUntilIdle()
-        assertTrue(model.outcomeUnconfirmed)
-        model.closeWithdrawForm()
-        balances.answer = balance
-        model.refreshBalance()
+        assertEquals(2, calls.withdrawals.size)
+        assertEquals(900_000_000L, model.balance)
+
+        // Releasing with nothing held does nothing.
+        model.releaseHold()
+        assertNull(model.withdrawError)
+    }
+
+    /** A hold is not released while a withdrawal runs. */
+    @Test
+    fun shouldNotReleaseWhileAnAttemptRuns() = runTest(dispatcher) {
+        val calls = FakeCalls(records = listOf(record(1)))
+        val gate = CompletableDeferred<Unit>()
+        calls.withdrawGate = gate
+        calls.withdraw = { throw unconfirmed() }
+        val model = opened(calls)
+        fill(model)
+        model.withdraw()
         advanceUntilIdle()
-        assertTrue(model.outcomeUnconfirmed)
-        balances.answer = balance - 2
-        model.refreshBalance()
+        assertTrue(model.withdrawing)
+
+        model.releaseHold()
+        gate.complete(Unit)
         advanceUntilIdle()
-        assertFalse(model.outcomeUnconfirmed)
+
+        assertTrue(model.outcomeUnconfirmed)
     }
 
     /**
-     * An evonode earns credits, so a balance higher than the one the
-     * withdrawal was submitted on proves nothing about the withdrawal: the
-     * hold stays, the form cannot be submitted, and the text says the
-     * balance has not gone down. A later lower balance still releases it,
-     * compared with the balance at submission, not with the higher one.
+     * The hold outlives the process: a view model built again from the same
+     * saved state holds the form with the same text and the balance the
+     * withdrawal was submitted on, and only a release clears it.
      */
     @Test
-    fun shouldKeepTheHoldWhenTheBalanceReadReturnsAHigherBalance() = runTest(dispatcher) {
+    fun shouldKeepTheHoldInANewProcess() = runTest(dispatcher) {
         val calls = FakeCalls(records = listOf(record(1)))
-        val balances = Balances(balance)
-        val model = heldAfterAnUnconfirmedWithdrawal(calls, balances)
-        val heldText = model.withdrawError!!
+        val saved = SavedStateHandle()
+        val first = heldAfterAnUnconfirmedWithdrawal(calls, Balances(balance), saved)
+        val heldText = first.withdrawError!!
 
-        for (higher in listOf(balance + 1, balance + 5_000_000_000L)) {
-            balances.answer = higher
-            model.refreshBalance()
+        val restoredState = restoredFrom(saved)
+        val balances = Balances(balance - 1_000_000_000L)
+        val restored = opened(FakeCalls(records = listOf(record(1))), balances, saved = restoredState)
+
+        assertTrue(restored.outcomeUnconfirmed)
+        assertEquals(heldText, restored.withdrawError)
+        // The screen read the balance when it opened; it informs and releases nothing.
+        assertEquals("Balance when submitted: 0.02 DASH. Balance now: 0.01 DASH.", restored.heldBalancesText)
+        fill(restored, amount = "0.004")
+        assertFalse(restored.canSubmitWithdrawal)
+        restored.closeWithdrawForm()
+
+        // Released there, a third process holds nothing.
+        restored.releaseHold()
+        assertFalse(restored.outcomeUnconfirmed)
+        val third = opened(FakeCalls(records = listOf(record(1))), Balances(balance), saved = restoredFrom(restoredState))
+        assertFalse(third.outcomeUnconfirmed)
+        assertNull(third.withdrawError)
+    }
+
+    /**
+     * A process ended while a withdrawal ran never saw its outcome: the next
+     * one holds the form and says so. A withdrawal that came back, sent or
+     * refused before anything was sent, leaves nothing saved.
+     */
+    @Test
+    fun shouldHoldAWithdrawalTheProcessEndedIn() = runTest(dispatcher) {
+        val calls = FakeCalls(records = listOf(record(1)))
+        calls.withdrawGate = CompletableDeferred()
+        val saved = SavedStateHandle()
+        val model = opened(calls, saved = saved)
+        fill(model)
+        model.withdraw()
+        advanceUntilIdle()
+        assertTrue(model.withdrawing)
+
+        // The process ends here; the call never returns to it.
+        val restored = opened(FakeCalls(records = listOf(record(1))), Balances(balance), saved = restoredFrom(saved))
+
+        assertTrue(restored.outcomeUnconfirmed)
+        assertEquals(MasternodeCredits.OUTCOME_NOT_RECEIVED_TEXT, restored.withdrawError)
+        assertTrue(restored.withdrawError!!.endsWith("The app was closed before the outcome was known."))
+        assertEquals("Balance when submitted: 0.02 DASH. Balance now: 0.02 DASH.", restored.heldBalancesText)
+        assertFalse(restored.withdrawing)
+
+        // Nothing is left saved once a withdrawal returned.
+        for (outcome in listOf<() -> Long>(
+            { 900_000_000L },
+            { throw nativeWalletError(2, "this key does not match", PaymentDelivery.NOT_SENT) },
+        )) {
+            val returned = FakeCalls(records = listOf(record(1)))
+            returned.withdraw = { outcome() }
+            val state = SavedStateHandle()
+            val done = opened(returned, saved = state)
+            fill(done)
+            done.withdraw()
             advanceUntilIdle()
+            assertTrue(state.keys().isEmpty())
+        }
+        // Nor by an attempt the local key check stopped.
+        val stopped = FakeCalls(records = listOf(record(1)))
+        stopped.verifyKey = { _, _ -> throw nativeWalletError(2, "not a valid private key", delivery = null) }
+        val state = SavedStateHandle()
+        val checked = opened(stopped, saved = state)
+        fill(checked)
+        checked.withdraw()
+        advanceUntilIdle()
+        assertTrue(state.keys().isEmpty())
+    }
 
-            assertEquals(higher, model.balance)
-            assertTrue(model.outcomeUnconfirmed)
+    /**
+     * Only the hold, its text and the balance at submission are saved: the
+     * typed key, the amount and the destination are in no saved value, while
+     * the attempt runs or after it.
+     */
+    @Test
+    fun shouldNeverSaveTheKey() = runTest(dispatcher) {
+        val key = "cSecretPayoutKeyInWif"
+        val destination = "yDestinationAddress"
+        val calls = FakeCalls(records = listOf(record(1)))
+        val gate = CompletableDeferred<Unit>()
+        calls.withdrawGate = gate
+        calls.withdraw = { throw unconfirmed() }
+        val saved = SavedStateHandle()
+        val model = opened(calls, saved = saved)
+
+        fun assertNothingSecretIsSaved(whenText: String) {
+            assertFalse(whenText, saved.keys().isEmpty())
+            for (name in saved.keys()) {
+                val value = saved.get<Any?>(name)?.toString().orEmpty()
+                assertFalse("$whenText: $name holds the key", value.contains(key))
+                assertFalse("$whenText: $name holds the destination", value.contains(destination))
+                assertFalse("$whenText: $name names the key", name.contains("key", ignoreCase = true))
+            }
             assertEquals(
-                heldText + "\n\n" + MasternodeCredits.BALANCE_NOT_LOWER_NOTE,
-                model.withdrawError,
+                whenText,
+                setOf(
+                    "withdrawalHold.testnet",
+                    "withdrawalHoldText.testnet",
+                    "withdrawalHoldSubmittedBalance.testnet",
+                ),
+                saved.keys(),
             )
         }
 
-        fill(model)
-        assertTrue(model.withdrawalBlocked)
-        assertFalse(model.canSubmitWithdrawal)
+        fill(model, key = key)
+        model.role = MasternodeKeyRole.OWNER_PAYOUT
+        model.destinationText = destination
+        assertTrue("typing saves nothing", saved.keys().isEmpty())
         model.withdraw()
         advanceUntilIdle()
-        assertEquals("no second withdrawal was submitted", 1, calls.withdrawals.size)
-        model.closeWithdrawForm()
+        assertNothingSecretIsSaved("while the withdrawal runs")
 
-        // Lower than the higher balance just read, but not lower than the one at submission.
-        balances.answer = balance
-        model.refreshBalance()
+        gate.complete(Unit)
         advanceUntilIdle()
         assertTrue(model.outcomeUnconfirmed)
-
-        balances.answer = balance - 1
-        model.refreshBalance()
-        advanceUntilIdle()
-        assertFalse(model.outcomeUnconfirmed)
-        assertNull(model.withdrawError)
-    }
-
-    /** A balance read that fails, or finds no identity, says nothing about the withdrawal: the hold stays. */
-    @Test
-    fun shouldKeepTheHoldWhenTheBalanceReadFails() = runTest(dispatcher) {
-        val calls = FakeCalls(records = listOf(record(1)))
-        val balances = Balances(balance)
-        val model = heldAfterAnUnconfirmedWithdrawal(calls, balances)
-        val heldText = model.withdrawError!!
-
-        balances.failure = DashSdkError.NetworkError("no node answered")
-        model.refreshBalance()
-        advanceUntilIdle()
-
-        assertTrue(model.outcomeUnconfirmed)
-        assertEquals(heldText, model.withdrawError)
-        assertNull(model.balance)
-        assertTrue(model.balanceError!!.contains("no node answered"))
-
-        // No identity found is no balance to compare.
-        balances.failure = null
-        balances.answer = null
-        model.refreshBalance()
-        advanceUntilIdle()
-        assertTrue(model.outcomeUnconfirmed)
-        assertEquals(heldText, model.withdrawError)
-
-        // The balance it was submitted on is still what a later read is compared with.
-        balances.answer = balance
-        model.refreshBalance()
-        advanceUntilIdle()
-        assertTrue(model.outcomeUnconfirmed)
-        assertTrue(model.withdrawError!!.endsWith(MasternodeCredits.BALANCE_NOT_LOWER_NOTE))
-        balances.answer = 900_000_000L
-        model.refreshBalance()
-        advanceUntilIdle()
-        assertFalse(model.outcomeUnconfirmed)
+        assertNothingSecretIsSaved("once it is held")
+        assertEquals("2000000000", saved.get<String>("withdrawalHoldSubmittedBalance.testnet"))
     }
 
     /** The form cannot be closed while a withdrawal runs, and the key field does not change. */
@@ -773,7 +886,7 @@ class TrackedMasternodeDetailViewModelTest {
         fill(model)
         model.screenLeft()
         assertEquals("", model.keyText)
-        model.bind(hash(1), manager, calls, sdk, balances.read)
+        model.bind(hash(1), manager, TESTNET, calls, sdk, balances.read)
         advanceUntilIdle()
 
         // A form opened again starts without one.
@@ -786,35 +899,25 @@ class TrackedMasternodeDetailViewModelTest {
 
     /**
      * An unknown outcome is kept while the screen is away (a rotation, a tab
-     * switch): it is released by a balance read that shows a lower balance,
-     * not by leaving.
+     * switch): only a release ends it, not leaving and coming back.
      */
     @Test
     fun shouldKeepTheHoldWhileTheScreenIsAway() = runTest(dispatcher) {
         val calls = FakeCalls(records = listOf(record(1)))
-        calls.withdraw = { throw unconfirmed() }
         val balances = Balances(balance)
         val manager = Any()
         val sdk = Any()
-        val model = opened(calls, balances, manager, sdk)
-        fill(model)
-        model.withdraw()
-        advanceUntilIdle()
-        model.closeWithdrawForm()
+        val model = heldAfterAnUnconfirmedWithdrawal(calls, balances, manager = manager, sdk = sdk)
+        val heldText = model.withdrawError
 
         model.screenLeft()
-        model.bind(hash(1), manager, calls, sdk, balances.read)
+        model.bind(hash(1), manager, TESTNET, calls, sdk, balances.read)
         advanceUntilIdle()
 
         assertTrue(model.outcomeUnconfirmed)
-        assertNotNull(model.withdrawError)
+        assertEquals(heldText, model.withdrawError)
         assertEquals("nothing was read again", 1, balances.reads.size)
-        model.refreshBalance()
-        advanceUntilIdle()
-        assertTrue("the same balance keeps it", model.outcomeUnconfirmed)
-        balances.answer = 900_000_000L
-        model.refreshBalance()
-        advanceUntilIdle()
+        model.releaseHold()
         assertFalse(model.outcomeUnconfirmed)
     }
 
@@ -837,7 +940,7 @@ class TrackedMasternodeDetailViewModelTest {
         // The same masternode hash is tracked on the other network too.
         val mainnet = FakeCalls(records = listOf(record(1, "mainnet node")))
         val mainnetBalances = Balances(77L)
-        model.bind(hash(1), Any(), mainnet, Any(), mainnetBalances.read)
+        model.bind(hash(1), Any(), MAINNET, mainnet, Any(), mainnetBalances.read)
         assertNull("the old record is gone before the new one is read", model.record)
         assertNull(model.balance)
         advanceUntilIdle()
@@ -845,31 +948,99 @@ class TrackedMasternodeDetailViewModelTest {
         assertEquals("mainnet node", model.record!!.label)
         assertEquals("mainnet node", model.labelText)
         assertEquals(77L, model.balance)
-        assertFalse(model.outcomeUnconfirmed)
+        assertFalse("the hold belongs to the other network's record", model.outcomeUnconfirmed)
         assertNull(model.withdrawError)
+        assertNull(model.heldWithdrawal)
+        assertNull(model.heldBalancesText)
         assertNull(model.withdrawResult)
         assertNull(model.refreshError)
         assertFalse(model.withdrawFormOpen)
         assertEquals("", model.keyText)
         assertEquals(1, mainnet.refreshes)
+        // Nothing is held here, so a withdrawal of this network's masternode can be submitted.
+        mainnet.withdraw = { 7L }
+        fill(model, amount = "0.0000000005")
+        assertTrue(model.canSubmitWithdrawal)
+        model.closeWithdrawForm()
 
-        // A new SDK alone is a new network too.
+        // A new SDK alone resets the screen too.
         val later = Balances(5L)
         val manager = Any()
-        model.bind(hash(1), manager, mainnet, Any(), later.read)
+        model.bind(hash(1), manager, MAINNET, mainnet, Any(), later.read)
         advanceUntilIdle()
         assertEquals(5L, model.balance)
     }
 
     /**
-     * A withdrawal answered after the network changed is dropped, not shown
-     * for the new network. Until it returns the screen stays busy and reads
-     * no balance, so no withdrawal is offered on a balance read while it ran;
-     * the balance is read once it has returned.
+     * A manager or an SDK built again for the same network resets the screen
+     * and reads the record and the balance again, and the withdrawal held
+     * for that network is still held.
+     */
+    @Test
+    fun shouldKeepTheHoldWhenTheManagerIsReplacedOnTheSameNetwork() = runTest(dispatcher) {
+        val calls = FakeCalls(records = listOf(record(1)))
+        val model = heldAfterAnUnconfirmedWithdrawal(calls, Balances(balance))
+        val heldText = model.withdrawError
+
+        val rebuilt = Balances(balance - 1_000_000_000L)
+        model.bind(hash(1), Any(), TESTNET, FakeCalls(records = listOf(record(1))), Any(), rebuilt.read)
+        advanceUntilIdle()
+
+        assertEquals(1, rebuilt.reads.size)
+        assertTrue(model.outcomeUnconfirmed)
+        assertEquals(heldText, model.withdrawError)
+        assertEquals("Balance when submitted: 0.02 DASH. Balance now: 0.01 DASH.", model.heldBalancesText)
+    }
+
+    /**
+     * A change of network does not release a held withdrawal: the hold is
+     * kept for its own network and is back, with its text, when that network
+     * is shown again. Only a release ends it.
+     */
+    @Test
+    fun shouldShowTheHoldAgainWhenItsNetworkIsBoundAgain() = runTest(dispatcher) {
+        val testnet = FakeCalls(records = listOf(record(1)))
+        val saved = SavedStateHandle()
+        val model = heldAfterAnUnconfirmedWithdrawal(testnet, Balances(balance), saved)
+        val heldText = model.withdrawError
+
+        model.bind(hash(1), Any(), MAINNET, FakeCalls(records = listOf(record(1))), Any(), Balances(77L).read)
+        advanceUntilIdle()
+        assertFalse(model.outcomeUnconfirmed)
+        // Releasing here releases nothing of the other network.
+        model.releaseHold()
+
+        model.bind(hash(1), Any(), TESTNET, testnet, Any(), Balances(balance).read)
+        advanceUntilIdle()
+
+        assertTrue(model.outcomeUnconfirmed)
+        assertEquals(heldText, model.withdrawError)
+        assertEquals("Balance when submitted: 0.02 DASH. Balance now: 0.02 DASH.", model.heldBalancesText)
+        fill(model)
+        assertFalse(model.canSubmitWithdrawal)
+        model.closeWithdrawForm()
+
+        // A new process on the other network holds nothing, and on this one it does.
+        val elsewhere = TrackedMasternodeDetailViewModel(restoredFrom(saved))
+        elsewhere.bind(hash(1), Any(), MAINNET, FakeCalls(records = listOf(record(1))), Any(), Balances(77L).read)
+        advanceUntilIdle()
+        assertFalse(elsewhere.outcomeUnconfirmed)
+        assertTrue(opened(FakeCalls(records = listOf(record(1))), saved = restoredFrom(saved)).outcomeUnconfirmed)
+    }
+
+    /**
+     * A withdrawal answered after the network changed is not shown for the
+     * new network: its result and its balance are dropped. Until it returns
+     * the screen stays busy and reads no balance, and the balance is read
+     * once it has returned. An outcome that is not known is still held, for
+     * the network the withdrawal was submitted on.
      */
     @Test
     fun shouldDropAWithdrawalResultOfThePreviousNetwork() = runTest(dispatcher) {
-        for (outcome in listOf<() -> Long>({ 900_000_000L }, { throw unconfirmed() })) {
+        for ((outcome, heldOnTestnet) in listOf<Pair<() -> Long, Boolean>>(
+            { 900_000_000L } to false,
+            { throw unconfirmed() } to true,
+        )) {
             val testnet = FakeCalls(records = listOf(record(1)))
             val gate = CompletableDeferred<Unit>()
             testnet.withdrawGate = gate
@@ -882,10 +1053,11 @@ class TrackedMasternodeDetailViewModelTest {
 
             val mainnet = FakeCalls(records = listOf(record(1, "mainnet node")))
             val mainnetBalances = Balances(77L)
-            model.bind(hash(1), Any(), mainnet, Any(), mainnetBalances.read)
+            model.bind(hash(1), Any(), MAINNET, mainnet, Any(), mainnetBalances.read)
             advanceUntilIdle()
             assertEquals("mainnet node", model.record!!.label)
             assertTrue("busy until the submitted withdrawal returns", model.withdrawing)
+            assertFalse("a withdrawal that still runs is not held yet", model.outcomeUnconfirmed)
             assertTrue("no balance is read while it runs", mainnetBalances.reads.isEmpty())
             assertNull(model.balance)
             model.refreshBalance()
@@ -902,8 +1074,14 @@ class TrackedMasternodeDetailViewModelTest {
             assertEquals(77L, model.balance)
             assertNull(model.withdrawResult)
             assertNull(model.withdrawError)
-            assertFalse(model.outcomeUnconfirmed)
+            assertFalse("nothing of it is shown for the new network", model.outcomeUnconfirmed)
             assertEquals("", model.keyText)
+
+            // Back on the network it was submitted on.
+            model.bind(hash(1), Any(), TESTNET, testnet, Any(), Balances(balance).read)
+            advanceUntilIdle()
+            assertEquals(heldOnTestnet, model.outcomeUnconfirmed)
+            assertEquals(heldOnTestnet, model.withdrawError != null)
         }
     }
 
@@ -913,12 +1091,12 @@ class TrackedMasternodeDetailViewModelTest {
         val testnetBalances = Balances(balance)
         val gate = CompletableDeferred<Unit>()
         testnetBalances.gate = gate
-        val model = TrackedMasternodeDetailViewModel()
-        model.bind(hash(1), Any(), FakeCalls(records = listOf(record(1))), Any(), testnetBalances.read)
+        val model = TrackedMasternodeDetailViewModel(SavedStateHandle())
+        model.bind(hash(1), Any(), TESTNET, FakeCalls(records = listOf(record(1))), Any(), testnetBalances.read)
         advanceUntilIdle()
         assertTrue(model.balanceLoading)
 
-        model.bind(hash(1), Any(), FakeCalls(records = listOf(record(1))), Any(), Balances(77L).read)
+        model.bind(hash(1), Any(), TESTNET, FakeCalls(records = listOf(record(1))), Any(), Balances(77L).read)
         advanceUntilIdle()
         assertEquals(77L, model.balance)
         gate.complete(Unit)
@@ -930,8 +1108,8 @@ class TrackedMasternodeDetailViewModelTest {
 
     @Test
     fun shouldWaitWithoutAManager() = runTest(dispatcher) {
-        val model = TrackedMasternodeDetailViewModel()
-        model.bind(hash(1), null, null, null, null)
+        val model = TrackedMasternodeDetailViewModel(SavedStateHandle())
+        model.bind(hash(1), null, null, null, null, null)
         advanceUntilIdle()
 
         assertFalse(model.loaded)

@@ -167,11 +167,37 @@ class TrackedMasternodeSupportTest {
         assertTrue(refused.startsWith(PLATFORM_REFUSAL_NOTE))
         assertTrue(refused.contains("Consensus error code: 40500"))
 
-        // After a balance read that returned a balance that is not lower, the text says so at its end.
         assertEquals(
-            "$text\n\nThe balance has not gone down since the withdrawal was submitted. " +
-                "Wait and refresh the balance again.",
-            MasternodeCredits.stillUnconfirmedText(text),
+            "The withdrawal may have reached the network, but its result couldn't be confirmed: " +
+                "it may have gone through. Check whether it went through before trying again.",
+            MasternodeCredits.UNCONFIRMED_NOTE,
+        )
+    }
+
+    /** The balances under a held withdrawal inform; the text claims nothing about them. */
+    @Test
+    fun shouldShowTheBalanceAtSubmissionBesideTheOneReadSince() {
+        assertEquals(
+            "Balance when submitted: 0.02 DASH. Balance now: 0.01 DASH.",
+            MasternodeCredits.heldBalancesText(2_000_000_000L, 1_000_000_000L),
+        )
+        assertEquals(
+            "Balance when submitted: 0.02 DASH. Balance now: 0.02 DASH.",
+            MasternodeCredits.heldBalancesText(2_000_000_000L, 2_000_000_000L),
+        )
+        assertEquals("Balance when submitted: 0.02 DASH.", MasternodeCredits.heldBalancesText(2_000_000_000L, null))
+        assertNull(MasternodeCredits.heldBalancesText(null, 1_000_000_000L))
+    }
+
+    @Test
+    fun shouldWordTheReleaseOfAHeldWithdrawal() {
+        assertEquals("Withdrawal checked: release", MasternodeCredits.RELEASE_LABEL)
+        assertEquals("Release this withdrawal?", MasternodeCredits.RELEASE_DIALOG_TITLE)
+        assertEquals(
+            "Release only after you have checked whether the withdrawal went through, for example " +
+                "that the payout arrived on Core or that the balance went down by its amount. " +
+                "A new withdrawal may otherwise pay twice.",
+            MasternodeCredits.RELEASE_DIALOG_TEXT,
         )
     }
 

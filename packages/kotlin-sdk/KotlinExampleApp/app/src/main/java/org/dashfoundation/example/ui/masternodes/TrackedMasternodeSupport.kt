@@ -171,8 +171,7 @@ internal object MasternodeCredits {
 
     /**
      * Whether an error thrown by the withdraw call holds the form, so that
-     * no second withdrawal is offered until a balance read shows the
-     * balance has gone down.
+     * no second withdrawal is offered until the person released the hold.
      *
      * The app's rule for every payment, with nothing added for this call:
      * what [PaymentFailure] says holds its slot. That is a failure Rust
@@ -206,21 +205,34 @@ internal object MasternodeCredits {
 
     const val UNCONFIRMED_NOTE: String =
         "The withdrawal may have reached the network, but its result couldn't be confirmed: " +
-            "it may have gone through. Refresh the balance before trying again."
+            "it may have gone through. Check whether it went through before trying again."
 
     /**
-     * Added to the text of a held withdrawal when a balance read returned a
-     * balance that is not lower than the one the form held when the
-     * withdrawal was submitted. That proves nothing: the same balance may be
-     * the one from before the withdrawal executed, and a higher one can be
-     * credits the evonode earned meanwhile. So the form stays held.
+     * What the screen shows of a withdrawal whose outcome never reached it
+     * (the process ended while it ran): nothing came back, so its outcome is
+     * not known.
      */
-    const val BALANCE_NOT_LOWER_NOTE: String =
-        "The balance has not gone down since the withdrawal was submitted. " +
-            "Wait and refresh the balance again."
+    const val OUTCOME_NOT_RECEIVED_TEXT: String =
+        "$UNCONFIRMED_NOTE\n\nThe app was closed before the outcome was known."
 
-    /** [unconfirmedText] after a balance read that returned a balance that is not lower. */
-    fun stillUnconfirmedText(unconfirmedText: String): String = "$unconfirmedText\n\n$BALANCE_NOT_LOWER_NOTE"
+    /**
+     * The balances shown under a held withdrawal's text: the one the
+     * withdrawal was submitted on and, once a read since then returned one,
+     * the one last read. Shown to inform; it says nothing about what the
+     * numbers mean and releases nothing. Null without a balance at submission.
+     */
+    fun heldBalancesText(submitted: Long?, now: Long?): String? {
+        if (submitted == null) return null
+        val submittedPart = "Balance when submitted: ${KeyLimitsFormatting.dash(submitted.toULong())}."
+        return if (now == null) submittedPart else "$submittedPart Balance now: ${KeyLimitsFormatting.dash(now.toULong())}."
+    }
+
+    const val RELEASE_LABEL: String = "Withdrawal checked: release"
+    const val RELEASE_DIALOG_TITLE: String = "Release this withdrawal?"
+    const val RELEASE_DIALOG_TEXT: String =
+        "Release only after you have checked whether the withdrawal went through, for example " +
+            "that the payout arrived on Core or that the balance went down by its amount. " +
+            "A new withdrawal may otherwise pay twice."
 }
 
 /** [error] in words for a screen: the SDK's own text, then Platform's consensus code when it carries one. */
