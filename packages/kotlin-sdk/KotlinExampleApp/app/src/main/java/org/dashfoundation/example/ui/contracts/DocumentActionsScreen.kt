@@ -127,7 +127,7 @@ fun DocumentActionsScreen(
     val seededLists = remember { mutableStateMapOf<String, List<String>>() }
     var seededForId by remember { mutableStateOf<String?>(null) }
 
-    var recipient by remember { mutableStateOf<RecipientSelection?>(null) }
+    var pickedRecipient by remember { mutableStateOf<RecipientSelection?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showEraseConfirm by remember { mutableStateOf(false) }
 
@@ -218,6 +218,9 @@ fun DocumentActionsScreen(
     val probedDoc = probed
     val hasRules = hasPermissionRules(schema)
     val mayOfferAction = mayOfferDocumentAction(schema, probedDoc?.ownerBase58, actingB58)
+    // Whoever signs, the document leaves its owner
+    val ownerIdHex = probedDoc?.ownerBase58?.let { Base58.decodeIdentifier(it) }?.toHex()
+    val recipient = transferRecipientFor(pickedRecipient, ownerIdHex)
 
     Scaffold(
         topBar = {
@@ -574,11 +577,9 @@ fun DocumentActionsScreen(
                 }
                 RecipientPicker(
                     selection = recipient,
-                    onSelectionChange = { recipient = it },
+                    onSelectionChange = { pickedRecipient = it },
                     networkRaw = network.ffiValue,
-                    // Whoever signs, the document leaves its owner
-                    excludeIdentityIdHex = probedDoc?.ownerBase58
-                        ?.let { Base58.decodeIdentifier(it) }?.toHex(),
+                    excludeIdentityIdHex = ownerIdHex,
                 )
                 transferSuccess?.let {
                     Text(
@@ -827,6 +828,13 @@ private fun seedReplaceFields(
         }
     }
 }
+
+/**
+ * The recipient a transfer goes to: the one [picked], unless it owns the document shown now. It
+ * can come to own it after it was picked, by another document id or by the transfer itself.
+ */
+internal fun transferRecipientFor(picked: RecipientSelection?, ownerIdHex: String?): RecipientSelection? =
+    picked?.takeIf { it.identityIdHex != ownerIdHex }
 
 /**
  * Who acts on the document: the identity [picked] by hand, else the document's owner when it

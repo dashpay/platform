@@ -2,7 +2,10 @@ package org.dashfoundation.example.ui.contracts
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import org.dashfoundation.example.ui.components.RecipientSelection
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -42,5 +45,14 @@ class DocumentActionOfferTest {
             assertFalse(mayOfferDocumentAction(type, ownerBase58 = null, actingBase58 = null))
             assertFalse(mayOfferDocumentAction(type, ownerBase58 = "owner", actingBase58 = null))
         }
+    }
+
+    @Test
+    fun shouldDropAPickedRecipientOnceItOwnsTheDocument() {
+        val picked = RecipientSelection(identityIdHex = "0b", label = "bob")
+        assertSame(picked, transferRecipientFor(picked, ownerIdHex = null))
+        assertSame(picked, transferRecipientFor(picked, ownerIdHex = "0a"))
+        assertNull(transferRecipientFor(picked, ownerIdHex = "0b"))
+        assertNull(transferRecipientFor(null, ownerIdHex = "0a"))
     }
 }
