@@ -621,8 +621,11 @@ pub unsafe extern "C" fn platform_wallet_fetch_sent_contact_requests(
 // Send payment
 // ---------------------------------------------------------------------------
 
-/// Reserve a fresh contact Core address for a Platform or shielded withdrawal.
+/// Reserve a contact Core address for a Platform or shielded withdrawal.
 /// The address is durably consumed before success; callers must not reuse it.
+/// It is one no earlier call returned while the contact watches such an address;
+/// after that an earlier one is returned again, so an address does not identify
+/// a payout.
 /// This does not submit a payment or record payment history.
 ///
 /// # Safety

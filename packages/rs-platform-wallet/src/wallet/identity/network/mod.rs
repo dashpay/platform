@@ -30,6 +30,7 @@ pub use batch::{
     SplitBatchRelay, WalletBatch, WalletBatchError, WalletBatchOutcome, BATCH_SIGNING_PURPOSES,
     MAX_BATCH_ATTEMPTS, MIN_BATCH_ITEMS,
 };
+mod contact_payment_window;
 mod contract;
 pub use contract::{ContractSectionChanges, DataContractUpdatePreview};
 mod contract_fee_claim;
