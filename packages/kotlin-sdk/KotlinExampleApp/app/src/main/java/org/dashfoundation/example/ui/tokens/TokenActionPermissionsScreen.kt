@@ -32,7 +32,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
@@ -123,20 +122,24 @@ fun TokenActionPermissionsScreen(
     // TokenActionPermissionsView.swift's `refreshLiveState`.
     var liveBalance by remember { mutableStateOf<ULong?>(null) }
     var livePaused by remember { mutableStateOf<Boolean?>(null) }
-    // A balance the token sync stores while the screen is open replaces the
-    // one read when it opened.
+    // The stored balance shows until the read below answers, and one the token
+    // sync stores while the screen is open replaces it. No row when the screen
+    // opens means not read yet, not zero.
     LaunchedEffect(resolvedIdentity?.identityId?.toHex(), token?.id?.toHex()) {
+        liveBalance = null
         val identityId = resolvedIdentity?.identityId ?: return@LaunchedEffect
         val rowId = token?.id ?: return@LaunchedEffect
+        var opened = false
         container.database.tokenDao().observeBalancesByIdentity(identityId)
             .map { rows -> rows.firstOrNull { it.tokenRef.contentEquals(rowId) }?.balance?.value }
             .distinctUntilChanged()
-            .drop(1)
-            .collect { liveBalance = it ?: 0uL }
+            .collect { stored ->
+                if (stored != null || opened) liveBalance = stored ?: 0uL
+                opened = true
+            }
     }
     LaunchedEffect(sdk, resolvedIdentity?.identityId?.toHex(), token?.contractId?.toHex(),
         token?.position) {
-        liveBalance = null
         livePaused = null
         val activeSdk = sdk ?: return@LaunchedEffect
         val identity = resolvedIdentity ?: return@LaunchedEffect
@@ -151,10 +154,10 @@ fun TokenActionPermissionsScreen(
         runCatching {
             activeSdk.tokenQueries.identityTokenBalances(identityBase58, listOf(canonicalId))
         }.getOrNull()?.let { json ->
-            liveBalance = runCatching {
+            runCatching {
                 LenientJson.parseToJsonElement(json).jsonObject[canonicalId]
                     ?.jsonPrimitive?.content?.toULongOrNull()
-            }.getOrNull()
+            }.getOrNull()?.let { liveBalance = it }
         }
         // Statuses: {"<canonicalId>": {"paused": bool}}
         runCatching { activeSdk.tokenQueries.statuses(listOf(canonicalId)) }

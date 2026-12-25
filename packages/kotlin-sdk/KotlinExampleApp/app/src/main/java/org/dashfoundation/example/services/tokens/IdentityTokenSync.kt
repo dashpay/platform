@@ -95,11 +95,11 @@ object IdentityTokenSync {
 
     /**
      * Register each of [identityIds] with no tokens, without a sync pass, and
-     * then, still under the lock, run [then]. Contract deletion deletes the
-     * contract in [then]: a pass already reading the contract's tokens cannot
-     * store their balances after the delete (platform-wallet stores a result
-     * only for tokens still watched), and a refresh queued meanwhile runs
-     * after the delete and leaves the deleted tokens out. The caller runs a
+     * then, still under the lock, run [then]. Contract deletion and Data
+     * Management delete their rows in [then]: a pass already reading those
+     * tokens cannot store their balances after the delete (platform-wallet
+     * stores a result only for tokens still watched), and a refresh queued
+     * meanwhile runs after the delete and leaves the deleted rows out. The caller runs a
      * [refresh] afterwards to watch the remaining tokens again. Returns false,
      * without running [then], when registration failed.
      */

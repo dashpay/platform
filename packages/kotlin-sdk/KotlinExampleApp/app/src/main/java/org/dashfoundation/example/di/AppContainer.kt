@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.withLock
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.wallet.allIdentityTokenSyncRows
+import org.dashfoundation.example.services.runWalletSyncOperationsBestEffort
 import org.dashfoundation.example.services.shielded.asWalletDrainWallet
 import org.dashfoundation.example.services.tokens.IdentityTokenSync
 import org.dashfoundation.example.state.AppState
@@ -306,6 +307,29 @@ class AppContainer(private val context: Context) {
         }
     }
 
+    /**
+     * Run [delete], which removes stored contracts, tokens or identities,
+     * without leaving their balances watched. The active network's identities
+     * are registered with no tokens first, so a token sync pass that is
+     * reading them stores nothing afterwards, and [delete] runs under the same
+     * lock, so a refresh queued meanwhile sees the rows gone. What is left is
+     * watched again after that. Returns false, and does not delete, when the
+     * watches could not be cleared; with no active manager nothing is
+     * watched, and it just deletes.
+     */
+    suspend fun unwatchTokensThenDelete(delete: suspend () -> Unit): Boolean {
+        val manager = walletManagerStore.activeManager.value
+            ?: return IdentityTokenSync.withWatchLock { delete(); true }
+        val identityIds = database.identityDao()
+            .observeWalletOwnedByNetwork(manager.network.ffiValue).first()
+            .map { it.identityId }
+        return try {
+            IdentityTokenSync.clear(identityIds, manager::registerIdentityForTokenSync, delete)
+        } finally {
+            refreshIdentityTokens()
+        }
+    }
+
     private suspend fun refreshIdentityTokenWatch(
         manager: org.dashfoundation.dashsdk.wallet.PlatformWalletManager,
         sdk: Sdk,
@@ -454,17 +478,13 @@ class AppContainer(private val context: Context) {
             // No wallets on the active network: stop the loops and reset the
             // per-wallet service surfaces, so the Sync tab shows zeros instead
             // of leaking values from another network's wallet.
-            try {
-                manager.stopPlatformAddressSync()
-                if (shieldedService.isAvailable) {
-                    manager.stopShieldedSync()
-                }
-                manager.stopDashPaySync()
-                manager.stopDpnsSync()
-                manager.stopIdentitySync()
-            } catch (e: Exception) {
-                android.util.Log.w(TAG, "Failed to stop sync coordinators", e)
-            }
+            runWalletSyncOperationsBestEffort(
+                "platform address" to { manager.stopPlatformAddressSync() },
+                "shielded" to { if (shieldedService.isAvailable) manager.stopShieldedSync() },
+                "DashPay" to { manager.stopDashPaySync() },
+                "DPNS" to { manager.stopDpnsSync() },
+                "token" to { manager.stopIdentitySync() },
+            ) { name, e -> android.util.Log.w(TAG, "Failed to stop the $name sync", e) }
             platformBalanceSyncService.reset()
             shieldedService.unbind()
         } else {
@@ -509,36 +529,31 @@ class AppContainer(private val context: Context) {
                         )
                     }
                 }
-                // Fallible sync-start calls run AFTER the shielded bind +
-                // engine-bind pass above: if the platform-address running
-                // check or start throws, control jumps to the catch — and
-                // starting it earlier would strand the non-mirror wallets'
-                // shielded coordinators unregistered until a later rebind
-                // or relaunch (review lesson).
-                if (!manager.isPlatformAddressSyncRunning()) {
-                    manager.startPlatformAddressSync()
-                }
-                if (shieldedService.isAvailable && !manager.isShieldedSyncRunning()) {
-                    manager.startShieldedSync()
-                }
-                // DashPay contact/profile/payment sync — the load-bearing
-                // prerequisite for the DashPay tab (← iOS
-                // rebindWalletScopedServices starting it alongside the
-                // address/shielded loops on the wallet-present branch).
-                if (!manager.isDashPaySyncRunning()) {
-                    manager.startDashPaySync()
-                }
-                if (!manager.isDpnsSyncRunning()) {
-                    manager.startDpnsSync()
-                }
-                // Rust reads a token balance after a transfer only while this
-                // sync runs. What it follows is registered by `tokenWatchJob`.
-                if (!manager.isIdentitySyncRunning()) {
-                    manager.startIdentitySync()
-                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e(TAG, "Failed to bind wallet-scoped services", e)
             }
+            // The starts run AFTER the shielded bind + engine-bind pass above,
+            // so the first shielded pass covers every wallet, and each on its
+            // own, so one that fails does not keep the later ones stopped.
+            runWalletSyncOperationsBestEffort(
+                "platform address" to {
+                    if (!manager.isPlatformAddressSyncRunning()) manager.startPlatformAddressSync()
+                },
+                "shielded" to {
+                    if (shieldedService.isAvailable && !manager.isShieldedSyncRunning()) {
+                        manager.startShieldedSync()
+                    }
+                },
+                // DashPay contact/profile/payment sync: the load-bearing
+                // prerequisite for the DashPay tab.
+                "DashPay" to { if (!manager.isDashPaySyncRunning()) manager.startDashPaySync() },
+                "DPNS" to { if (!manager.isDpnsSyncRunning()) manager.startDpnsSync() },
+                // Rust reads a token balance after a transfer only while this
+                // sync runs. What it follows is registered by `tokenWatchJob`.
+                "token" to { if (!manager.isIdentitySyncRunning()) manager.startIdentitySync() },
+            ) { name, e -> android.util.Log.e(TAG, "Failed to start the $name sync", e) }
         }
     }
 
