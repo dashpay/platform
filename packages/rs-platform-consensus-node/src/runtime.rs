@@ -1115,6 +1115,7 @@ impl ConsensusTask {
                 let id = peer.id().to_string();
                 self.gossip.peer_down(&id);
                 self.peers.remove(&id);
+                self.workers.forget(peer.number());
                 self.inbox.forget(peer.number());
                 self.inbox.push_own(Input::PeerDisconnected(id));
             }
