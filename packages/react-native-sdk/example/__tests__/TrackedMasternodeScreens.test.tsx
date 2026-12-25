@@ -1041,6 +1041,8 @@ describe('a withdrawal with a typed key', () => {
     expect(nativeCalls().verifyMasternodeKey).toBeUndefined();
     expect(nativeCalls().trackedMasternodeWithdraw).toBeUndefined();
     expect(withdrawalHolds.get(key)).toBe(elsewhere);
+    // The refused attempt drops the typed key like any other attempt.
+    expect(inputValue('trackedMasternode.withdraw.keyField')).toBe('');
   });
 
   test('should not show a balance whose read began before the withdrawal was held as the balance now, and read again', async () => {

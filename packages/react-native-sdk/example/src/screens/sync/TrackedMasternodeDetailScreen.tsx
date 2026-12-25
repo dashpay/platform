@@ -467,8 +467,10 @@ function TrackedMasternodeDetail({
     const attempt = newWithdrawalAttempt(balance);
     // The store decides, not what this screen rendered: while the
     // masternode has any hold (another submit of this same tick included)
-    // nothing is sent.
+    // nothing is sent. The key is dropped on that path too: every attempt,
+    // a refused one included, needs it typed again.
     if (!withdrawalHolds.acquire(holdKey, attempt)) {
+      setKeyText('');
       return;
     }
     ownAttempt.current = attempt;
