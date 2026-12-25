@@ -60,6 +60,7 @@ use dpp::{
     state_transition::{batch_transition::BatchTransition, StateTransition},
     ProtocolError,
 };
+use key_wallet::Seed;
 use key_wallet::{account::account_collection::DashpayAccountKey, bip32::DerivationPath};
 use platform_encryption::{
     account_reference_version, decrypt_account_label, decrypt_extended_public_key,
@@ -223,8 +224,8 @@ fn seed(phrase: &str) -> [u8; 64] {
 }
 
 fn identity_secret_key(phrase: &str, key_id: KeyID) -> SecretKey {
-    let wallet = key_wallet::wallet::Wallet::from_seed_bytes(
-        seed(phrase),
+    let wallet = key_wallet::wallet::Wallet::from_seed(
+        Seed::new(seed(phrase)),
         Network::Testnet,
         WalletAccountCreationOptions::None,
     )
@@ -6192,7 +6193,7 @@ async fn should_read_the_store_again_once_an_identity_gains_a_scanning_key() {
 
     bob_wallet
         .identity()
-        .refresh_identity(&bob.id())
+        .refresh_identity(&bob.id(), None)
         .await
         .unwrap();
     view.reconcile_private_scan_keys().await.unwrap();
@@ -6576,7 +6577,7 @@ async fn should_count_a_rewound_read_by_the_height_of_the_page_reaching_the_end(
 
     bob_wallet
         .identity()
-        .refresh_identity(&bob.id())
+        .refresh_identity(&bob.id(), None)
         .await
         .unwrap();
     view.reconcile_private_scan_keys().await.unwrap();

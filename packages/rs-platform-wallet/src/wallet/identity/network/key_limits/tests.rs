@@ -251,7 +251,8 @@ fn should_submit_only_the_limits_and_signing_key_that_were_reviewed() {
     );
     assert_matches!(
             &result,
-            Err(PlatformWalletError::InvalidIdentityData(message)) if message.contains("changed since they were reviewed"));
+            Err(PlatformWalletError::InvalidIdentityData(message))
+                if message.contains("changed since they were reviewed") && !message.contains("Some("));
 
     let mut twin = identity();
     twin.public_keys_mut().insert(
@@ -356,7 +357,8 @@ fn should_refuse_a_change_that_leaves_the_key_expired_at_a_proved_block() {
     );
     assert_matches!(
             &result,
-            Err(PlatformWalletError::IdentityKeysUpdateRefused(message)) if message.contains("still be expired"));
+            Err(PlatformWalletError::IdentityKeysUpdateRefused(message))
+                if message.contains("still be expired") && message.contains(&utc_text(EXPIRES_AT + 10)));
     let result = previewed(&identity(), 4, Some(10), None, proved_time, &signer);
     assert!(result.is_err(), "{result:?}");
     let result = to_submit(
@@ -595,7 +597,8 @@ fn should_refuse_a_budget_above_what_a_temporary_key_may_carry() {
     assert_matches!(
         &result,
         Err(PlatformWalletError::IdentityKeysUpdateRefused(message))
-            if message.contains("total budget may be at most"));
+            if message == "key 4 is a temporary key, whose total budget may be at most 10 DASH: \
+                this update would leave it at 10.00000000001 DASH");
     let result = to_submit(&identity(), 4, Some(room + 1), None, proved, None, &signer);
     assert!(result.is_err(), "{result:?}");
 }
@@ -612,14 +615,20 @@ fn should_refuse_an_expiry_later_than_a_temporary_key_may_last_from_the_proved_b
         &identity(),
         4,
         None,
-        Some(NOW + longest + 1),
+        Some(NOW + longest + DAY),
         proved,
         &signer,
     );
+    let expected = format!(
+        "key 4 is a temporary key, whose expiry may be at most 14 days after the last proved \
+         block, {}: this update would leave it at {}; ask for an earlier expiry, or refresh the \
+         identity",
+        utc_text(NOW + longest),
+        utc_text(NOW + longest + DAY)
+    );
     assert_matches!(
         &result,
-        Err(PlatformWalletError::IdentityKeysUpdateRefused(message))
-            if message.contains("temporary key") && message.contains("refresh the identity"));
+        Err(PlatformWalletError::IdentityKeysUpdateRefused(message)) if *message == expected);
     let result = to_submit(
         &identity(),
         4,

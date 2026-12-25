@@ -536,7 +536,7 @@ struct CreateIdentityView: View {
                         .textSelection(.enabled)
                 }
             }
-        case .unconfirmed(let identityId, let message):
+        case .unconfirmed(let identityId, let message, let refused):
             Section {
                 VStack(alignment: .leading, spacing: 8) {
                     Label(
@@ -553,13 +553,7 @@ struct CreateIdentityView: View {
                         .font(.callout)
                         .foregroundColor(.primary)
                         .textSelection(.enabled)
-                    Text(
-                        "The transition may have reached the network, but its "
-                        + "result couldn't be confirmed. If it went through, the "
-                        + "identity will appear in the Identities tab after a "
-                        + "later sync. Do NOT re-register these keys: the slot "
-                        + "is held to prevent burning funds."
-                    )
+                    Text(IdentityRegistrationController.Phase.unconfirmedGuidance(refused: refused))
                     .font(.caption)
                     .foregroundColor(.secondary)
                     // Plain sheet dismiss only — leave the controller on the
