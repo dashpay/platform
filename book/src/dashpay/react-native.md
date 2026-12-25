@@ -469,8 +469,10 @@ The flow of [Contacts](contacts.md) at protocol version 15, with private request
 | Read how a contact was made, and its shielded address | `privateContact(manager, walletId, ourIdentityId, contactIdentityId)` |
 | Get the next Core address to pay a contact | `reserveContactPaymentAddress(manager, walletId, fromIdentityId, toContactIdentityId)` |
 
-- `sendContactRequest` needs the sender's classical DashPay keys, which identities created at
-  protocol version 16 do not have. `accountLabel` and `autoAcceptProof` are optional.
+- `sendContactRequest` needs both identities' classical DashPay keys. An identity created at
+  protocol version 16 has none until it adds them: pass the rows of
+  `prepareClassicalDashPayKeys(manager, walletId, identityId)` to `updateIdentity` unchanged
+  (`[]` means it needs none). `accountLabel` and `autoAcceptProof` are optional.
 - `sendPrivateContactRequest` is paid from the shielded account `account`.
 - `acceptContactRequest` replies the way the request came: privately, paid from the shielded
   account `account`, to a private request, and with a `contactRequest` otherwise. When the
@@ -677,9 +679,10 @@ The module passes the differences between the two SDKs on rather than hiding the
   reserved one, with its own Core code.
 - **Devnets, regtest and explicit DAPI addresses.** The Swift SDK takes no DAPI configuration
   at construction yet.
-- **Contacts for identities created at protocol version 16.** They need the post-quantum
-  contact flow, which the SDKs do not have yet
-  (see [Protocol version 16](contacts.md#protocol-version-16)).
+- **Contact requests through a key exchange**, the post-quantum contact flow of protocol
+  version 16 (see [Protocol version 16](contacts.md#protocol-version-16)). An identity created
+  at version 16 uses the calls above once it has added the classical DashPay keys
+  ([Contacts](#contacts)).
 
 ## More
 

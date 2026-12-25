@@ -396,7 +396,8 @@ export interface UpdateIdentityArgs {
    * identity's index and the key's id: a key generated or received outside the
    * wallet, or derived at another path, such as an app's session key. They are
    * stored without a derivation path. The wallet cannot tell them apart by
-   * itself; omit when {@link deriveAndStoreIdentityKey} made every added key.
+   * itself; omit when {@link deriveAndStoreIdentityKey} or
+   * {@link prepareClassicalDashPayKeys} made every added key.
    */
   externalKeyIds?: number[];
   disablePublicKeyIds: number[];
@@ -514,7 +515,8 @@ export function newIdentityFundingMinimumCredits(
  *   with `withClassicalDashPayKeys` and only where the network takes it
  *   (before protocol version 16), the classical DashPay pair. From protocol
  *   version 16 no pair is added: the keys already hold the two for key
- *   exchanges.
+ *   exchanges, and the identity adds the pair once it is registered
+ *   ({@link prepareClassicalDashPayKeys}).
  *
  * For a custom key set, or to resume a registration at a tracked lock's slot,
  * use {@link prepareNewIdentityKeys} and {@link deriveAndStoreIdentityKey}.
@@ -1094,13 +1096,82 @@ export function identityWithdrawals(
 // ---------------------------------------------------------------------------
 
 /**
+ * Whether the wallet's identity `identityId` has yet to add a classical
+ * DashPay key: an enabled secp256k1 key it can send a `contactRequest` or a
+ * `privateContactRequest` with, or one such a request can be encrypted to.
+ * Rust answers on the identity as the network holds it, the same at every
+ * protocol version. An identity created at protocol version 16 lacks both,
+ * so it can neither send nor receive such a request until it adds them
+ * ({@link prepareClassicalDashPayKeys}). Reads no seed and sends nothing.
+ *
+ * iOS: `ManagedPlatformWallet.identityNeedsClassicalDashPayKeys(identityId:)`.
+ * Android: `identityRegistration.identityNeedsClassicalDashPayKeys(walletHandle, identityId)`.
+ */
+export function identityNeedsClassicalDashPayKeys(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+): Promise<boolean> {
+  return call(() => NativeDashSdkIdentities.identityNeedsClassicalDashPayKeys(
+      managerId,
+      walletId,
+      identityId,
+    ));
+}
+
+/**
+ * Derives the classical DashPay keys the wallet's identity `identityId`
+ * lacks, stores each private key where the SDK's signer finds it, and returns
+ * their rows in key id order: the secp256k1 ENCRYPTION key, the DECRYPTION
+ * key, or both. Rust decides which are missing, their key ids and their bounds
+ * to DashPay's `contactRequest`. The private keys never cross the bridge.
+ * Nothing is sent: pass the rows to {@link updateIdentity} as `addPublicKeys`
+ * unchanged, without `externalKeyIds`.
+ *
+ * `[]` means the identity needs none: do not call {@link updateIdentity} then.
+ *
+ * An identity that also lacks its keys for key exchanges, such as one created
+ * before protocol version 16, would be offered the same key ids for those by
+ * the native SDKs until one update has landed: add one kind before preparing
+ * the other. This package has no call for the key exchange keys yet.
+ *
+ * Rejects with `domain` `wallet` and `code` 119 where Platform, at the
+ * protocol version the network runs, would refuse the keys in an identity
+ * update; no key was derived or stored then. A key stored before another
+ * failure stays stored on both platforms; calling again stores the same key
+ * over it.
+ *
+ * iOS: `ManagedPlatformWallet.prePersistClassicalDashPayKeys(identityId:)`,
+ * which stores the keys in the Keychain itself. Android:
+ * `identityRegistration.classicalDashPayKeys(walletHandle, mnemonicResolverHandle, identityId)`,
+ * then
+ * `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId, forIdentityId)`
+ * for each key, as the Kotlin SDK asks its caller to, then
+ * `ClassicalDashPayKeySet.close()`, which zeroes the private keys.
+ */
+export function prepareClassicalDashPayKeys(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+): Promise<IdentityKey[]> {
+  return call(
+    () => NativeDashSdkIdentities.prepareClassicalDashPayKeys(
+        managerId,
+        walletId,
+        identityId,
+      ) as Promise<IdentityKey[]>,
+  );
+}
+
+/**
  * Adds keys to the identity and disables keys of it in one identity update,
  * signed by its MASTER key.
  *
  * An added key of a type that signs, such as `ECDSA_SECP256K1`, signs the
  * update too, to prove who holds it. Its private key must already be stored
- * ({@link deriveAndStoreIdentityKey}), also when `externalKeyIds` names it. A
- * key of a hash type, such as the `ECDSA_HASH160` login key of a browser, or of
+ * ({@link deriveAndStoreIdentityKey}, {@link prepareClassicalDashPayKeys}),
+ * also when `externalKeyIds` names it. A key of a hash type, such as the
+ * `ECDSA_HASH160` login key of a browser, or of
  * an encryption type proves nothing: the wallet needs its private key only to
  * use the key later.
  *
