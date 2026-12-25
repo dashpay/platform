@@ -260,7 +260,7 @@ rs-dapi exposes a JSON-RPC gateway alongside gRPC. Axum powers JSON-RPC routing 
   - Unit tests cover translation and error paths
 
 Operational notes:
-- Compression: rs-dapi gzip-compresses gRPC responses for clients that list gzip in `grpc-accept-encoding` (`server::grpc`); Envoy gzips grpc-web responses for clients that send `Accept-Encoding`. JSON-RPC responses are not compressed
+- Compression: rs-dapi gzip-compresses native gRPC response messages for clients that list gzip in `grpc-accept-encoding` (`server::grpc`). Envoy serves grpc-web bodies without HTTP compression because some clients fail to parse trailer frames split across decompressed chunks. JSON-RPC responses are uncompressed
 - Access logging: HTTP/JSON-RPC and gRPC traffic share the same access logging layer when configured, so all protocols emit uniform access entries
 
 - Platform event streaming is handled via a direct upstream proxy:
